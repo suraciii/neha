@@ -78,6 +78,14 @@ spec:
             # deploy/k8s/overlays/cluster/saas-compute-pools/pool-gateway/.
             - name: NEHA_GATEWAY_POOL_ONLY
               value: "0"
+            # Dedicated cookie-less origin for public read-only Page links,
+            # outside NEHA_DOMAIN and (in multi-Space mode) its Space wildcard.
+            # Point the public origin's ingress and certificate at this
+            # Gateway Service, and set it on every Gateway that may route a
+            # public Page (including a Pool Gateway). When unset, the Gateway
+            # falls back to NEHA_PUBLIC_PAGES_ORIGIN.
+            # - name: NEHA_GATEWAY_PUBLIC_PAGES_ORIGIN
+            #   value: https://pages.example.net
             - name: NEHA_GATEWAY_SECRET
               valueFrom:
                 secretKeyRef:

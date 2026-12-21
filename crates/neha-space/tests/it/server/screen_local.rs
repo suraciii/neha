@@ -1250,6 +1250,7 @@ async fn member_leave_resumes_another_bot_on_the_same_local_computer() {
                 assert!(!held);
                 control_ended = true;
             }
+            HostFrame::RemoveEmptyBotDir { .. } => {}
             other => panic!("expected the leave's screen notices, got {other:?}"),
         }
     }
@@ -1260,6 +1261,7 @@ async fn member_leave_resumes_another_bot_on_the_same_local_computer() {
     let (id, named, action) = loop {
         match next_host_frame(&mut device).await {
             HostFrame::ScreenClose { .. } => {}
+            HostFrame::RemoveEmptyBotDir { .. } => {}
             HostFrame::Action {
                 id, bot, action, ..
             } => break (id, bot, action),

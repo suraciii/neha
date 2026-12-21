@@ -1,5 +1,5 @@
 //! The Primary Bot digest projection: recent unread Board Task outcomes, the
-//! process-local watermark, and the summary thresholds of `digest_snapshot`.
+//! persisted watermark, and the summary thresholds of `digest_snapshot`.
 
 use axum::Router;
 use axum::body::Body;
@@ -507,8 +507,8 @@ async fn attention_list_names_unread_outcomes_and_the_watermark_clears_them() {
         "a non-owner sees no outcome: {listed}"
     );
 
-    // Marking the backlog seen writes the process-local watermark and drops
-    // the outcomes from the next read.
+    // Marking the backlog seen persists the watermark and drops the outcomes
+    // from the next read.
     let acked = command(&space, &owner, CommandCall::DigestAck { up_to_seq: None }).await;
     assert!(acked["seen_at"].as_str().is_some());
     let listed = command(&space, &owner, CommandCall::AttentionList).await;
@@ -813,7 +813,7 @@ async fn a_group_task_outcome_names_its_group_and_thread() {
 }
 
 #[tokio::test]
-async fn outcomes_skip_other_owners_and_archived_boards() {
+async fn shared_board_outcomes_reach_readers_and_archived_boards_drop_them() {
     let space = TestSpace::open().await;
     let owner = super::super::fixtures::account(true);
     let other = super::super::fixtures::account(false);
@@ -836,8 +836,20 @@ async fn outcomes_skip_other_owners_and_archived_boards() {
         )
         .await;
     let task = seed_task(&space, &owner, board, root, "completed", None).await;
+    let (private_board, private_root) = seed_board(&space, &owner, "Private Board").await;
+    let _private_task = seed_task(
+        &space,
+        &owner,
+        private_board,
+        private_root,
+        "completed",
+        None,
+    )
+    .await;
 
-    // The other User reads this Board, but owns no Task on it.
+    // The other User reads the granted Board, so its outcome reaches them even
+    // though they own no Task on it; the unreadable private Board stays
+    // hidden.
     assert!(
         space
             .plane
@@ -848,14 +860,21 @@ async fn outcomes_skip_other_owners_and_archived_boards() {
         "the other User can read the Board"
     );
     let listed = command(&space, &other, CommandCall::AttentionList).await;
-    assert!(
-        listed.get("recent_outcomes").is_none(),
-        "a readable Board whose Task belongs to another User is not an outcome: {listed}"
+    assert_eq!(
+        listed["recent_outcomes"][0]["task"],
+        json!(task),
+        "a readable shared Board's outcome reaches its readers: {listed}"
+    );
+    assert_eq!(
+        listed["recent_outcomes"].as_array().unwrap().len(),
+        1,
+        "the unreadable private Board's outcome never leaks: {listed}"
     );
 
-    // The owner still sees it, and archiving the Board drops it.
+    // The owner still sees both, and archiving the shared Board drops its
+    // outcome for the other reader.
     let listed = command(&space, &owner, CommandCall::AttentionList).await;
-    assert_eq!(listed["recent_outcomes"][0]["task"], json!(task));
+    assert_eq!(listed["recent_outcomes"].as_array().unwrap().len(), 2);
     space
         .record(
             Id::new(),
@@ -868,14 +887,17 @@ async fn outcomes_skip_other_owners_and_archived_boards() {
             json!({}),
         )
         .await;
-    let listed = command(&space, &owner, CommandCall::AttentionList).await;
+    let listed = command(&space, &other, CommandCall::AttentionList).await;
     assert!(
         listed.get("recent_outcomes").is_none(),
-        "an archived Board drops its outcomes: {listed}"
+        "an archived Board drops its outcomes for its readers: {listed}"
     );
-    let snapshot = command(&space, &owner, CommandCall::DigestSnapshot { locale: None }).await;
-    assert_eq!(snapshot["unread_outcomes"], json!(0));
-    assert_eq!(snapshot["backlog"], json!(0));
+    let listed = command(&space, &owner, CommandCall::AttentionList).await;
+    assert_eq!(
+        listed["recent_outcomes"].as_array().unwrap().len(),
+        1,
+        "only the private Board's outcome remains for the owner: {listed}"
+    );
 }
 
 #[tokio::test]
@@ -1024,6 +1046,44 @@ async fn an_unacknowledged_restart_does_not_revive_an_outcome() {
     let snapshot = command(&space, &owner, CommandCall::DigestSnapshot { locale: None }).await;
     assert_eq!(snapshot["unread_outcomes"], json!(0));
     assert_eq!(snapshot["backlog"], json!(0));
+}
+
+#[tokio::test]
+async fn a_persisted_digest_watermark_survives_a_restart() {
+    let space = TestSpace::open().await;
+    let owner = super::super::fixtures::account(true);
+    let other = super::super::fixtures::account(false);
+    seed_people(&space, &owner, &other).await;
+    let (board, root) = seed_board(&space, &owner, "Launch Board").await;
+    restart_process(&space).await;
+    let first = seed_task(&space, &owner, board, root, "completed", None).await;
+    let listed = command(&space, &owner, CommandCall::AttentionList).await;
+    assert_eq!(listed["recent_outcomes"][0]["task"], json!(first));
+    let acked = command(&space, &owner, CommandCall::DigestAck { up_to_seq: None }).await;
+    assert!(acked["seen_at"].as_str().is_some());
+
+    // A new process (or another Pod) reads the persisted watermark instead of
+    // a process-local map: the acknowledged outcome stays seen and its wall
+    // time stays reported.
+    restart_process(&space).await;
+    let listed = command(&space, &owner, CommandCall::AttentionList).await;
+    assert!(
+        listed.get("recent_outcomes").is_none(),
+        "the persisted watermark keeps the acknowledged outcome hidden: {listed}"
+    );
+    assert!(listed["digest_seen_at"].as_str().is_some());
+    let snapshot = command(&space, &owner, CommandCall::DigestSnapshot { locale: None }).await;
+    assert_eq!(snapshot["unread_outcomes"], json!(0));
+    assert_eq!(snapshot["backlog"], json!(0));
+
+    // An outcome that changes after the persisted watermark is still unread.
+    let newer = seed_task(&space, &owner, board, root, "failed", Some("Broke")).await;
+    let listed = command(&space, &owner, CommandCall::AttentionList).await;
+    let outcomes = listed["recent_outcomes"]
+        .as_array()
+        .expect("the newer outcome after the restart");
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0]["task"], json!(newer));
 }
 
 #[tokio::test]
@@ -1307,8 +1367,11 @@ async fn digest_ack_clamps_a_cursor_to_the_record_end() {
     .await;
     let watermark = space
         .plane
-        .presence
+        .store
+        .reader()
         .digest_watermark(owner.id)
+        .await
+        .unwrap()
         .expect("the watermark");
     assert_eq!(
         watermark.seq, last,

@@ -234,4 +234,11 @@
     background: var(--ink-hover-soft);
     color: var(--ink);
   }
+
+  /* The regular lists page; a quiet control below them asks for the next
+     window, while the pinned area above always stays complete. */
+  .board-library__more {
+    display: flex;
+    justify-content: center;
+  }
 }

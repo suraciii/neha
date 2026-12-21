@@ -1452,6 +1452,97 @@ pub mod test_support {
     }
 }
 
+/// Removes one empty Bot folder under a Computer's Workspace root.
+///
+/// `workspace_dir` is the Bot's single-component folder name. The folder must
+/// pass [`neha::folder::is_safe_bot_folder_name`] (which refuses `shared`) and
+/// resolve to a direct, non-symlink child of the resolved Workspace root.
+/// Removal is a non-recursive `std::fs::remove_dir`: a missing, non-empty, or
+/// replaced path is left alone and nothing is ever deleted recursively. A
+/// symlink swapped in after the check is refused by `remove_dir` itself.
+pub fn remove_empty_bot_dir(workspace: &Path, workspace_dir: &str) {
+    if !neha::folder::is_safe_bot_folder_name(workspace_dir) {
+        tracing::warn!(
+            target: "neha::computer",
+            event = "computer.bot_dir.refused",
+            "the Space asked to remove an unsafe Bot folder name"
+        );
+        return;
+    }
+    let Ok(root) = std::fs::canonicalize(workspace) else {
+        return;
+    };
+    let Ok(root_metadata) = std::fs::symlink_metadata(&root) else {
+        return;
+    };
+    if !root_metadata.is_dir() {
+        return;
+    }
+    let candidate = root.join(workspace_dir);
+    let metadata = match std::fs::symlink_metadata(&candidate) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        Err(error) => {
+            tracing::debug!(
+                target: "neha::computer",
+                event = "computer.bot_dir.skipped",
+                %error,
+                "the Bot folder could not be inspected"
+            );
+            return;
+        }
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        tracing::warn!(
+            target: "neha::computer",
+            event = "computer.bot_dir.refused",
+            "the Bot folder is not a real directory"
+        );
+        return;
+    }
+    let Ok(resolved) = std::fs::canonicalize(&candidate) else {
+        return;
+    };
+    let style = workspace_path_style(&root);
+    if !resolved.parent().is_some_and(|parent| {
+        neha::folder::paths_equal(&parent.to_string_lossy(), &root.to_string_lossy(), style)
+    }) {
+        tracing::warn!(
+            target: "neha::computer",
+            event = "computer.bot_dir.refused",
+            "the Bot folder resolves outside its Workspace root"
+        );
+        return;
+    }
+    match std::fs::remove_dir(&candidate) {
+        Ok(()) => {}
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::DirectoryNotEmpty
+            ) => {}
+        Err(error) => {
+            tracing::debug!(
+                target: "neha::computer",
+                event = "computer.bot_dir.skipped",
+                %error,
+                "the Bot folder could not be removed"
+            );
+        }
+    }
+}
+
+fn workspace_path_style(workspace: &Path) -> neha::folder::PathStyle {
+    let text = workspace.to_string_lossy();
+    let bytes = text.as_bytes();
+    let drive_letter = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    if drive_letter || text.starts_with("\\\\") {
+        neha::folder::PathStyle::Windows
+    } else {
+        neha::folder::PathStyle::Posix
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

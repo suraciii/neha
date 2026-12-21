@@ -1624,7 +1624,7 @@ fn spawn_reader(
                             // id, and a refused or non-empty folder is left
                             // alone instead of making the channel fail.
                             let workspace = active_workspace_path(&reader_active_workspace);
-                            remove_empty_bot_dir(&workspace, &workspace_dir);
+                            crate::local::remove_empty_bot_dir(&workspace, &workspace_dir);
                         }
                         Ok(HostFrame::McpList { id, server }) => {
                             // Computer MCP requests run beside the action
@@ -2268,101 +2268,6 @@ fn screen_geometry_answer(
                 },
                 true,
             )
-        }
-    }
-}
-
-/// Removes one empty Bot folder under a Computer's current Workspace.
-///
-/// The frame carries only the Bot's single-component folder name. The daemon
-/// accepts one safe folder name ([`neha::folder::is_safe_bot_folder_name`],
-/// which also refuses `shared`), resolves the Workspace root and the folder,
-/// and requires the folder to be a direct, non-symlink child of the resolved
-/// root. Removal is a non-recursive `remove_dir`: a missing, non-empty, or
-/// replaced path is left alone and nothing is ever deleted recursively.
-///
-/// A Hosted Worker's Workspace is its container's working directory, so the
-/// same fence applies there without a special case.
-fn remove_empty_bot_dir(workspace: &Path, workspace_dir: &str) {
-    if !neha::folder::is_safe_bot_folder_name(workspace_dir) {
-        tracing::warn!(
-            target: "neha::computer",
-            event = "computer.bot_dir.refused",
-            "the Space asked to remove an unsafe Bot folder name"
-        );
-        return;
-    }
-    let root = resolved_path(workspace);
-    let root_metadata = match std::fs::symlink_metadata(&root) {
-        Ok(metadata) => metadata,
-        Err(_) => return,
-    };
-    if !root_metadata.is_dir() {
-        return;
-    }
-    let candidate = root.join(workspace_dir);
-    let metadata = match std::fs::symlink_metadata(&candidate) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
-        Err(error) => {
-            tracing::debug!(
-                target: "neha::computer",
-                event = "computer.bot_dir.skipped",
-                %error,
-                "the Bot folder could not be inspected"
-            );
-            return;
-        }
-    };
-    if metadata.file_type().is_symlink() || !metadata.is_dir() {
-        tracing::warn!(
-            target: "neha::computer",
-            event = "computer.bot_dir.refused",
-            "the Bot folder is not a real directory"
-        );
-        return;
-    }
-    // The folder must resolve to a direct child of the resolved Workspace
-    // root. A symlink swapped in after the check above is refused by
-    // `remove_dir` itself (it never follows a symbolically linked directory).
-    let resolved = match std::fs::canonicalize(&candidate) {
-        Ok(resolved) => resolved,
-        Err(error) => {
-            tracing::debug!(
-                target: "neha::computer",
-                event = "computer.bot_dir.skipped",
-                %error,
-                "the Bot folder could not be resolved"
-            );
-            return;
-        }
-    };
-    let style = workspace_path_style(&root);
-    if !resolved
-        .parent()
-        .is_some_and(|parent| same_workspace_path(parent, &root, style))
-    {
-        tracing::warn!(
-            target: "neha::computer",
-            event = "computer.bot_dir.refused",
-            "the Bot folder resolves outside its Workspace root"
-        );
-        return;
-    }
-    match std::fs::remove_dir(&candidate) {
-        Ok(()) => {}
-        Err(error)
-            if matches!(
-                error.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::DirectoryNotEmpty
-            ) => {}
-        Err(error) => {
-            tracing::debug!(
-                target: "neha::computer",
-                event = "computer.bot_dir.skipped",
-                %error,
-                "the Bot folder could not be removed"
-            );
         }
     }
 }

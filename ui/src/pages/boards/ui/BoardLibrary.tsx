@@ -5,6 +5,8 @@ import type {
   BoardView,
   Commands,
   FileSummary,
+  Group,
+  LibraryPageCursor,
   LibraryPinKey,
   PageSummary,
   User,
@@ -38,6 +40,8 @@ type LibraryFilter = "all" | "pages" | "files";
 interface BoardLibraryProps {
   board: BoardView;
   boards: BoardView[];
+  // Every readable Group, so a Page can restore sharing with its source Group.
+  groups?: Group[];
   account: Account;
   // A one-person Local Deployment has nobody to share a Page with.
   soloLocal?: boolean;
@@ -65,6 +69,11 @@ const EMPTY: BoardLibraryResult = { pages: [], files: [], pins: [] };
 
 export default function BoardLibrary(props: BoardLibraryProps) {
   const [library, setLibrary] = createSignal<BoardLibraryResult>(EMPTY);
+  // The cursors the Space named for the next page of regular (unpinned)
+  // Pages and Files. Pinned items are always complete in every answer.
+  const [nextPagesCursor, setNextPagesCursor] = createSignal<LibraryPageCursor | null>(null);
+  const [nextFilesCursor, setNextFilesCursor] = createSignal<string | null>(null);
+  const [loadingMore, setLoadingMore] = createSignal<"pages" | "files" | null>(null);
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal<string | null>(null);
   const [filter, setFilter] = createSignal<LibraryFilter>("all");
@@ -115,6 +124,8 @@ export default function BoardLibrary(props: BoardLibraryProps) {
         setPins(new Set(listed.map((pin) => keyOf(pin.item_kind, pin.item_id))));
       }
       setLibrary({ pages, files, pins: listed });
+      setNextPagesCursor(answer.next_pages_cursor ?? null);
+      setNextFilesCursor(answer.next_files_cursor ?? null);
       const armed = untrack(armedFile);
       if (armed !== null && !files.some((known) => known.id === armed)) {
         setArmedFile(null);
@@ -125,6 +136,79 @@ export default function BoardLibrary(props: BoardLibraryProps) {
       setError(boardCommandError(reason));
     } finally {
       if (!disposed && current === generation) setLoading(false);
+    }
+  }
+
+  // Loads the next page of regular Pages. Pinned Pages arrive in every answer;
+  // appending by identifier keeps the already shown pinned row in place.
+  async function loadMorePages(): Promise<void> {
+    const cursor = nextPagesCursor();
+    if (cursor === null || loadingMore() !== null) return;
+    const targetBoard = props.board.board;
+    const current = generation;
+    setLoadingMore("pages");
+    setActionError(null);
+    try {
+      const answer = await props.commands.command("board_library", {
+        board: targetBoard,
+        pages_cursor: cursor,
+      });
+      if (disposed || current !== generation || props.board.board !== targetBoard) return;
+      const more = Array.isArray(answer.pages) ? answer.pages : [];
+      const listed = Array.isArray(answer.pins) ? answer.pins : [];
+      setLibrary((known) => {
+        const seen = new Set(known.pages.map((page) => page.id));
+        return {
+          ...known,
+          pages: [...known.pages, ...more.filter((page) => !seen.has(page.id))],
+          pins: listed,
+        };
+      });
+      if ((pinWrites.get(targetBoard) ?? 0) === 0) {
+        setPins(new Set(listed.map((pin) => keyOf(pin.item_kind, pin.item_id))));
+      }
+      setNextPagesCursor(answer.next_pages_cursor ?? null);
+    } catch (reason) {
+      if (disposed || current !== generation || props.board.board !== targetBoard) return;
+      setActionError(boardCommandError(reason));
+    } finally {
+      if (!disposed && current === generation) setLoadingMore(null);
+    }
+  }
+
+  // Loads the next page of regular Files, older than the last File shown.
+  async function loadMoreFiles(): Promise<void> {
+    const cursor = nextFilesCursor();
+    if (cursor === null || loadingMore() !== null) return;
+    const targetBoard = props.board.board;
+    const current = generation;
+    setLoadingMore("files");
+    setActionError(null);
+    try {
+      const answer = await props.commands.command("board_library", {
+        board: targetBoard,
+        files_cursor: cursor,
+      });
+      if (disposed || current !== generation || props.board.board !== targetBoard) return;
+      const more = Array.isArray(answer.files) ? answer.files : [];
+      const listed = Array.isArray(answer.pins) ? answer.pins : [];
+      setLibrary((known) => {
+        const seen = new Set(known.files.map((file) => file.id));
+        return {
+          ...known,
+          files: [...known.files, ...more.filter((file) => !seen.has(file.id))],
+          pins: listed,
+        };
+      });
+      if ((pinWrites.get(targetBoard) ?? 0) === 0) {
+        setPins(new Set(listed.map((pin) => keyOf(pin.item_kind, pin.item_id))));
+      }
+      setNextFilesCursor(answer.next_files_cursor ?? null);
+    } catch (reason) {
+      if (disposed || current !== generation || props.board.board !== targetBoard) return;
+      setActionError(boardCommandError(reason));
+    } finally {
+      if (!disposed && current === generation) setLoadingMore(null);
     }
   }
 
@@ -187,6 +271,9 @@ export default function BoardLibrary(props: BoardLibraryProps) {
         openedFocus = null;
         setLoading(true);
         setLibrary(EMPTY);
+        setNextPagesCursor(null);
+        setNextFilesCursor(null);
+        setLoadingMore(null);
         setPins(new Set<string>());
         setFilter("all");
         setQuery("");
@@ -647,6 +734,35 @@ export default function BoardLibrary(props: BoardLibraryProps) {
               </section>
             </Show>
           </Show>
+
+          {/* Pinned items always arrive complete; only the regular lists page,
+              so a Board with more than one window offers Load more below them. */}
+          <Show when={kindAllows("page") && nextPagesCursor() !== null}>
+            <div class="board-library__more">
+              <Button
+                variant="quiet"
+                disabled={loadingMore() !== null}
+                onClick={() => void loadMorePages()}
+              >
+                {loadingMore() === "pages"
+                  ? t("common.loading")
+                  : t("boards.library.loadMorePages")}
+              </Button>
+            </div>
+          </Show>
+          <Show when={kindAllows("file") && nextFilesCursor() !== null}>
+            <div class="board-library__more">
+              <Button
+                variant="quiet"
+                disabled={loadingMore() !== null}
+                onClick={() => void loadMoreFiles()}
+              >
+                {loadingMore() === "files"
+                  ? t("common.loading")
+                  : t("boards.library.loadMoreFiles")}
+              </Button>
+            </div>
+          </Show>
         </Show>
       </Show>
 
@@ -657,6 +773,7 @@ export default function BoardLibrary(props: BoardLibraryProps) {
             commands={props.commands}
             account={props.account}
             users={props.users}
+            groups={props.groups ?? []}
             boards={props.boards}
             soloLocal={props.soloLocal}
             publicPagesEnabled={props.publicPagesEnabled}

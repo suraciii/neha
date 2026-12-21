@@ -1,6 +1,6 @@
 //! PostgreSQL offline Space access for Hosting.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -16,7 +16,7 @@ use sqlx::postgres::{PgConnection, PgRow};
 
 use super::{
     DepartureBoardRow, DepartureBotRow, DepartureGroupRow, DepartureImpact, DeparturePageRow,
-    DepartureStandingWorkRow,
+    DepartureStandingWorkRow, DepartureTaskRow,
 };
 use crate::identity::Identity;
 use neha::record::{EventDraft, EventKind};
@@ -83,10 +83,11 @@ async fn read_marker(
              (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'hot_state_manifest_version') AS manifest_version, \
              (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'max_authority_kind_version') AS max_authority_kind_version, \
              (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'used_bot_workspace_dirs') AS used_bot_workspace_dirs, \
+             (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'used_bot_workspace_dirs_by_computer') AS used_bot_workspace_dirs_by_computer, \
              (SELECT value FROM meta WHERE space_id = c.space_id AND key = 'legacy_computer_mcp_rules_repaired_seq') AS legacy_computer_mcp_rules_repaired_seq \
            FROM space_cursors c WHERE c.space_id = $1 \
          ) \
-         SELECT last_seq, floor_seq, rebuild_cursor, projection_seq, manifest_version, max_authority_kind_version, used_bot_workspace_dirs, legacy_computer_mcp_rules_repaired_seq FROM marker",
+         SELECT last_seq, floor_seq, rebuild_cursor, projection_seq, manifest_version, max_authority_kind_version, used_bot_workspace_dirs, used_bot_workspace_dirs_by_computer, legacy_computer_mcp_rules_repaired_seq FROM marker",
     )
     .bind(*space_id.as_uuid())
     .fetch_optional(&mut *transaction)
@@ -109,6 +110,12 @@ async fn read_marker(
     let used_bot_workspace_dirs = used_bot_workspace_dirs
         .and_then(|value| serde_json::from_str(&value).ok())
         .unwrap_or_default();
+    let used_bot_workspace_dirs_by_computer: Option<String> =
+        row.try_get("used_bot_workspace_dirs_by_computer")?;
+    let used_bot_workspace_dirs_by_computer: BTreeMap<Id, BTreeSet<String>> =
+        used_bot_workspace_dirs_by_computer
+            .and_then(|value| serde_json::from_str(&value).ok())
+            .unwrap_or_default();
     let Some(legacy_computer_mcp_rules_repaired_seq) =
         parse_optional_meta_seq(row.try_get("legacy_computer_mcp_rules_repaired_seq")?)
     else {
@@ -125,6 +132,7 @@ async fn read_marker(
         hot_projections: None,
         has_projection_rows: None,
         used_bot_workspace_dirs,
+        used_bot_workspace_dirs_by_computer,
         legacy_computer_mcp_rules_repaired_seq,
     }))
 }
@@ -169,6 +177,7 @@ fn parse_roster_watermark_row(row: &PgRow) -> Result<Option<Seq>, sqlx::Error> {
         hot_projections: None,
         has_projection_rows: None,
         used_bot_workspace_dirs: Vec::new(),
+        used_bot_workspace_dirs_by_computer: BTreeMap::new(),
         legacy_computer_mcp_rules_repaired_seq: None,
     };
     if offline_marker_seq(&metadata) != Some(last_seq) {
@@ -379,7 +388,12 @@ impl PgSpaceBackend {
             }
             let mut bots: Vec<(Id, Id, BotAccess)> = Vec::new();
             let mut standing_works: Vec<(Id, Id)> = Vec::new();
-            let mut groups: Vec<(Id, Vec<neha_record::state::GroupMemberView>)> = Vec::new();
+            let mut groups: Vec<(
+                Id,
+                Id,
+                Option<GroupRole>,
+                Vec<neha_record::state::GroupMemberView>,
+            )> = Vec::new();
             let mut boards: Vec<OwnedBoardRow> = Vec::new();
 
             {
@@ -441,13 +455,16 @@ impl PgSpaceBackend {
                     standing_works.push((bot, creator));
                 }
 
-                let group_rows =
-                    sqlx::query("SELECT group_id, owner_id FROM groups WHERE space_id = $1")
-                        .bind(*space_id.as_uuid())
-                        .fetch_all(tx.conn_mut())
-                        .await
-                        .map_err(crate::space_backend::database)?;
+                let group_rows = sqlx::query(
+                    "SELECT group_id, owner_id, everyone_role FROM groups WHERE space_id = $1",
+                )
+                .bind(*space_id.as_uuid())
+                .fetch_all(tx.conn_mut())
+                .await
+                .map_err(crate::space_backend::database)?;
                 let mut group_owners: HashMap<Id, Id> = HashMap::with_capacity(group_rows.len());
+                let mut group_everyone: HashMap<Id, Option<GroupRole>> =
+                    HashMap::with_capacity(group_rows.len());
                 let mut group_members: HashMap<Id, Vec<neha_record::state::GroupMemberView>> =
                     HashMap::with_capacity(group_rows.len());
                 for row in group_rows {
@@ -465,7 +482,20 @@ impl PgSpaceBackend {
                     else {
                         return Ok(None);
                     };
+                    let everyone = match row
+                        .try_get::<Option<String>, _>("everyone_role")
+                        .map_err(crate::space_backend::database)?
+                    {
+                        Some(raw) => match serde_json::from_value::<GroupRole>(
+                            serde_json::Value::String(raw),
+                        ) {
+                            Ok(role) => Some(role),
+                            Err(_) => return Ok(None),
+                        },
+                        None => None,
+                    };
                     group_owners.insert(group_id, owner);
+                    group_everyone.insert(group_id, everyone);
                     group_members.insert(group_id, Vec::new());
                 }
                 let member_rows = sqlx::query(
@@ -540,7 +570,8 @@ impl PgSpaceBackend {
                 }
                 for (group_id, owner) in group_owners {
                     let members = group_members.remove(&group_id).unwrap_or_default();
-                    groups.push((owner, members));
+                    let everyone = group_everyone.remove(&group_id).flatten();
+                    groups.push((group_id, owner, everyone, members));
                 }
 
                 let board_rows = sqlx::query(
@@ -674,6 +705,46 @@ impl PgSpaceBackend {
                     });
                 }
             }
+            let task_rows = sqlx::query(
+                "SELECT task_id, group_id, owner_id, state FROM tasks \
+                 WHERE space_id = $1 AND owner_id = $2 \
+                   AND (state = 'waiting' OR state = 'ready')",
+            )
+            .bind(*space_id.as_uuid())
+            .bind(account.to_string())
+            .fetch_all(tx.conn_mut())
+            .await
+            .map_err(crate::space_backend::database)?;
+            let mut orphan_tasks: Vec<DepartureTaskRow> = Vec::with_capacity(task_rows.len());
+            for row in task_rows {
+                let Ok(group) = row
+                    .try_get::<String, _>("group_id")
+                    .map_err(crate::space_backend::database)?
+                    .parse::<Id>()
+                else {
+                    return Ok(None);
+                };
+                let Ok(owner) = row
+                    .try_get::<String, _>("owner_id")
+                    .map_err(crate::space_backend::database)?
+                    .parse::<Id>()
+                else {
+                    return Ok(None);
+                };
+                let state: String = row
+                    .try_get("state")
+                    .map_err(crate::space_backend::database)?;
+                let state = match state.as_str() {
+                    "waiting" => neha::record::TaskState::Waiting,
+                    "ready" => neha::record::TaskState::Ready,
+                    _ => continue,
+                };
+                orphan_tasks.push(DepartureTaskRow {
+                    group,
+                    owner,
+                    state,
+                });
+            }
             let solo_boards: HashSet<Id> = boards
                 .iter()
                 .filter(|board| {
@@ -772,10 +843,14 @@ impl PgSpaceBackend {
                         bot: *bot,
                         creator: *creator,
                     }),
-                groups.iter().map(|(owner, members)| DepartureGroupRow {
-                    owner: *owner,
-                    members,
-                }),
+                groups
+                    .iter()
+                    .map(|(group, owner, everyone, members)| DepartureGroupRow {
+                        group: *group,
+                        owner: *owner,
+                        members,
+                        everyone: *everyone,
+                    }),
                 boards.iter().map(|row| DepartureBoardRow {
                     board: row.board,
                     owner: row.owner,
@@ -784,6 +859,7 @@ impl PgSpaceBackend {
                     everyone: row.everyone,
                 }),
                 std::iter::empty::<DeparturePageRow<'_>>(),
+                orphan_tasks,
                 account,
             );
             Ok(Some(page_tally.finish_with(impact)))
@@ -1834,6 +1910,7 @@ mod tests {
             shared_pages_to_archive: 3,
             private_pages_deleted: 1,
             groups_needing_successor: 1,
+            open_tasks_to_cancel: 0,
         };
         let mut tally = {
             let shared_state = fixture.projected.shared_state();
@@ -2282,6 +2359,7 @@ mod tests {
             shared_pages_to_archive: 3,
             private_pages_deleted: 1,
             groups_needing_successor: 1,
+            open_tasks_to_cancel: 0,
         };
         let last_seq = fixture.projected.seq().as_i64();
         set_marker(&fixture.pool, fixture.space, "projection_seq", None).await;
@@ -2413,6 +2491,7 @@ mod tests {
             shared_pages_to_archive: 3,
             private_pages_deleted: 1,
             groups_needing_successor: 1,
+            open_tasks_to_cancel: 0,
         };
         // Break pre-marker history so any accidental fallback to full event
         // replay fails loudly instead of masking a direct-read regression.
@@ -2471,6 +2550,7 @@ mod tests {
             shared_pages_to_archive: 3,
             private_pages_deleted: 1,
             groups_needing_successor: 1,
+            open_tasks_to_cancel: 0,
         };
         break_history_before_marker(&fixture.admin, fixture.space).await;
         let writer = {

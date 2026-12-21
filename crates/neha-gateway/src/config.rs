@@ -201,6 +201,13 @@ pub struct Config {
     /// The Gateway reads this mode from its deployment configuration, never from
     /// a request header. The Space id and Owner still come from the Directory.
     pub single_space_address: Option<String>,
+    /// The dedicated cookie-less origin public Page snapshots are served from.
+    ///
+    /// Read from `NEHA_GATEWAY_PUBLIC_PAGES_ORIGIN`, falling back to the shared
+    /// `NEHA_PUBLIC_PAGES_ORIGIN`. A Gateway without one never serves a public
+    /// snapshot host. The origin must lie outside the deployment domain and its
+    /// Space wildcard, so public Pages never share cookies with a Space.
+    pub public_pages_origin: Option<String>,
     /// Compute pools whose Pod IPs this Gateway can reach directly.
     pub local_compute_pools: Vec<String>,
     /// Remote compute-pool Gateway endpoints keyed by compute pool name.
@@ -251,6 +258,12 @@ impl Config {
         }
         let pool_only = parse_pool_only(optional("NEHA_GATEWAY_POOL_ONLY")?.as_deref())?;
         validate_topology(&root_upstreams, single_space_address.as_deref(), pool_only)?;
+        let public_pages_origin = parse_public_pages_origin(
+            optional("NEHA_GATEWAY_PUBLIC_PAGES_ORIGIN")?.as_deref(),
+            optional("NEHA_PUBLIC_PAGES_ORIGIN")?.as_deref(),
+            &domain,
+            single_space_address.is_none(),
+        )?;
         let local_compute_pools =
             parse_local_compute_pools(optional("NEHA_LOCAL_COMPUTE_POOLS")?.as_deref())?;
         let compute_pool_gateways = parse_compute_pool_gateways(
@@ -294,6 +307,7 @@ impl Config {
             domain,
             root_upstreams,
             single_space_address,
+            public_pages_origin,
             local_compute_pools,
             compute_pool_gateways,
             pool_only,
@@ -358,6 +372,38 @@ fn validate_topology(
         ));
     }
     Ok(())
+}
+
+/// Chooses and validates the Gateway's public Pages origin.
+///
+/// `NEHA_GATEWAY_PUBLIC_PAGES_ORIGIN` wins over the shared
+/// `NEHA_PUBLIC_PAGES_ORIGIN`. `space_subdomains` is true when Spaces answer
+/// on `<address>.<domain>`, so the whole wildcard belongs to signed-in Space
+/// hosts and the public origin must stay outside it as well as the root domain.
+fn parse_public_pages_origin(
+    gateway: Option<&str>,
+    shared: Option<&str>,
+    domain: &str,
+    space_subdomains: bool,
+) -> Result<Option<String>, ConfigError> {
+    let selected = gateway
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| ("NEHA_GATEWAY_PUBLIC_PAGES_ORIGIN", value))
+        .or_else(|| {
+            shared
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(|value| ("NEHA_PUBLIC_PAGES_ORIGIN", value))
+        });
+    let Some((name, raw)) = selected else {
+        return Ok(None);
+    };
+    let origin = neha::config::PublicPagesConfig::parse_origin(raw)
+        .map_err(|detail| ConfigError(format!("{name} {detail}")))?;
+    neha::config::PublicPagesConfig::check_origin_isolation(&origin, domain, space_subdomains)
+        .map_err(ConfigError)?;
+    Ok(Some(origin))
 }
 
 fn validate_compute_pool_name(value: &str) -> Result<(), ConfigError> {
@@ -618,8 +664,8 @@ mod tests {
     use super::{
         DEFAULT_GATEWAY_ROLE, DEFAULT_MAX_CONNECTIONS, DEFAULT_RUNTIME_ROLE, GatewayDatabaseConfig,
         PoolGatewayUrl, parse_compute_pool_gateways, parse_local_compute_pools, parse_pool_only,
-        parse_response_header_timeout, validate_compute_pool_name, validate_topology,
-        validate_upstream,
+        parse_public_pages_origin, parse_response_header_timeout, validate_compute_pool_name,
+        validate_topology, validate_upstream,
     };
     use neha::compute_pool::{COMPUTE_POOL_MAX_LEN, DEFAULT_COMPUTE_POOL, valid_compute_pool};
 
@@ -662,6 +708,93 @@ mod tests {
             "neha-host:7337",
         ] {
             assert!(validate_upstream(value).is_err(), "{value}");
+        }
+    }
+
+    #[test]
+    fn a_gateway_public_pages_origin_is_validated_against_its_deployment_namespace() {
+        // Unset or blank on both variables keeps public Pages off.
+        assert_eq!(
+            parse_public_pages_origin(None, None, "neha.example", false).unwrap(),
+            None
+        );
+        assert_eq!(
+            parse_public_pages_origin(Some(" "), Some(""), "neha.example", false).unwrap(),
+            None
+        );
+        // The Gateway variable wins over the shared deployment variable.
+        assert_eq!(
+            parse_public_pages_origin(
+                Some(" https://pages.example.net/ "),
+                Some("https://other.example.net"),
+                "neha.example",
+                false,
+            )
+            .unwrap()
+            .as_deref(),
+            Some("https://pages.example.net")
+        );
+        assert_eq!(
+            parse_public_pages_origin(
+                None,
+                Some("https://pages.example.net"),
+                "neha.example",
+                true
+            )
+            .unwrap()
+            .as_deref(),
+            Some("https://pages.example.net")
+        );
+        // The root domain is reserved in both topologies; a Subdomain
+        // deployment also reserves every `<address>.<domain>` Space host.
+        for space_subdomains in [false, true] {
+            assert!(
+                parse_public_pages_origin(
+                    Some("https://neha.example"),
+                    None,
+                    "neha.example",
+                    space_subdomains,
+                )
+                .is_err(),
+                "the root domain is refused (space_subdomains={space_subdomains})"
+            );
+        }
+        for origin in ["https://team.neha.example", "https://a.b.neha.example:8443"] {
+            assert!(
+                parse_public_pages_origin(Some(origin), None, "neha.example", true).is_err(),
+                "{origin} must stay outside the Space wildcard"
+            );
+        }
+        assert!(
+            parse_public_pages_origin(
+                Some("https://pages.neha.example"),
+                None,
+                "neha.example",
+                false
+            )
+            .is_ok(),
+            "SingleOrigin has no Space wildcard"
+        );
+        // A malformed origin names its variable and follows the same http
+        // loopback rule as a Space's public origin.
+        for (gateway, shared, expected) in [
+            (
+                Some("https://neha.example/path"),
+                None,
+                "NEHA_GATEWAY_PUBLIC_PAGES_ORIGIN",
+            ),
+            (
+                None,
+                Some("http://pages.example"),
+                "NEHA_PUBLIC_PAGES_ORIGIN",
+            ),
+        ] {
+            let error =
+                parse_public_pages_origin(gateway, shared, "neha.example", false).unwrap_err();
+            assert!(
+                error.to_string().contains(expected),
+                "{error} must name {expected}"
+            );
         }
     }
 

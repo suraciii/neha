@@ -21,10 +21,6 @@ Users want their Bots to reach external services, follow reusable workflows, and
 - **A View Card is not a Page**: A View Card (`present_card`) summarizes for a glance in the Message stream, and an Action Card (`present_action`) only opens a typed page. A Page is the complete deliverable a User reads again, versions, exports, and shares.
 - **Bounded script execution**: A Hosted Computer runs companion Skill scripts inside its isolation, a Local Computer runs them natively under its owner's policy, and both follow Approval rules. Rendered Pages execute inside strict no-network, no-Space sandboxes.
 
-## Gaps
-
-- Selecting or restoring Group or Board sharing directly from the Page viewer is not yet available.
-
 ## User stories
 
 - [S1 · Tell the Bot, and it gets done](USER-STORIES.md#s1--tell-the-bot-and-it-gets-done)

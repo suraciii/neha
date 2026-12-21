@@ -90,11 +90,37 @@ pub struct SpaceConfig {
 impl SpaceConfig {
     /// Whether this Space serves public Page snapshots in `mode`.
     ///
-    /// The deployment policy is part of the gate: only Standalone SingleOrigin
-    /// currently has a public Page route that can reach this Space.
+    /// Every Hosted deployment has a public Page route; a Local deployment
+    /// never serves one, even with an origin and the link switch configured.
     #[must_use]
     pub fn public_pages_enabled(&self, mode: DeploymentMode) -> bool {
         self.public_pages.enabled(mode, &self.policy.address_mode)
+    }
+
+    /// Builds the public read-only link for one snapshot token, or returns
+    /// `None` when this Space cannot serve public Pages in `deployment`.
+    ///
+    /// A Standalone SingleOrigin link is `/p/<token>`; a Subdomain or Cluster
+    /// deployment scopes the link by the immutable Space id,
+    /// `/p/<space_id>/<token>`.
+    #[must_use]
+    pub fn public_pages_link(
+        &self,
+        deployment: DeploymentMode,
+        space_id: &str,
+        token: &str,
+    ) -> Option<String> {
+        if !self.public_pages_enabled(deployment) {
+            return None;
+        }
+        let origin = self.public_pages.origin.as_deref()?;
+        Some(PublicPagesConfig::public_link_url(
+            origin,
+            token,
+            deployment,
+            &self.policy.address_mode,
+            space_id,
+        ))
     }
 }
 
@@ -596,6 +622,17 @@ impl DeploymentPlan {
         .with_outbound_allowlist(outbound_allowlist)
         .with_private_endpoints(private_endpoints_override)
         .with_outbound_proxy(outbound_proxy);
+        // A deployment-level public Pages origin must stay outside the root
+        // domain and, in multi-Space mode, the whole Space wildcard. Per-Space
+        // `config.toml` origins are checked again when that Space starts.
+        if let Some(origin) = PublicPagesConfig::origin_from_env_lookup(&mut lookup)? {
+            let (deployment_domain, space_subdomains) = match &policy.address_mode {
+                AddressMode::Subdomain { domain } => (domain.as_str(), true),
+                AddressMode::SingleOrigin { .. } => (domain.unwrap_or(""), false),
+            };
+            PublicPagesConfig::check_origin_isolation(&origin, deployment_domain, space_subdomains)
+                .map_err(ConfigError::Invalid)?;
+        }
         let passivation_idle = passivation_idle_from_lookup(&mut lookup);
         let gateway_url = gateway_url_from_lookup(&mut lookup);
 
@@ -1953,13 +1990,7 @@ impl PublicPagesSettings {
     fn from_env_lookup(
         mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
     ) -> Result<Self, ConfigError> {
-        let origin = match utf8_env(&mut lookup, "NEHA_PUBLIC_PAGES_ORIGIN")? {
-            Some(value) if value.trim().is_empty() => None,
-            Some(value) => Some(PublicPagesConfig::parse_origin(&value).map_err(|detail| {
-                ConfigError::Invalid(format!("NEHA_PUBLIC_PAGES_ORIGIN {detail}"))
-            })?),
-            None => None,
-        };
+        let origin = PublicPagesConfig::origin_from_env_lookup(&mut lookup)?;
 
         Ok(Self {
             origin,

@@ -411,3 +411,224 @@ async fn a_working_directory_change_is_validated_before_any_daemon_round_trip() 
         "/home/ada/private"
     );
 }
+
+#[tokio::test]
+async fn two_computers_lock_same_named_bots_in_their_own_folders() {
+    let fixture = setup().await;
+    let context = fixture.space.context();
+    let session = session();
+
+    let first = execute(
+        &context,
+        &fixture.owner,
+        &session,
+        Id::new(),
+        CommandCall::BotCreate(create_bot("Scout", fixture.laptop)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(first.result["bot"]["workspace_dir"], "Scout");
+    let second = execute(
+        &context,
+        &fixture.owner,
+        &session,
+        Id::new(),
+        CommandCall::BotCreate(create_bot("Scout", fixture.second_laptop)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        second.result["bot"]["workspace_dir"], "Scout",
+        "another Computer's Scout does not take a suffixed folder"
+    );
+    let first_id: Id = first.result["bot"]["id"].as_str().unwrap().parse().unwrap();
+    let state = fixture.space.plane.state.read().unwrap();
+    assert!(
+        state
+            .used_bot_workspace_dirs_for_computer(fixture.laptop)
+            .contains("scout")
+    );
+    assert!(
+        state
+            .used_bot_workspace_dirs_for_computer(fixture.second_laptop)
+            .contains("scout")
+    );
+    drop(state);
+    // Both `meta` keys persist so an N-1 reader and a restarted Pod agree.
+    {
+        use neha_record::store::RecordBackend as _;
+        let metadata = fixture
+            .space
+            .plane
+            .store
+            .record()
+            .projection_metadata()
+            .await
+            .expect("the record reads its metadata");
+        assert!(
+            metadata
+                .used_bot_workspace_dirs
+                .iter()
+                .any(|dir| dir == "scout")
+        );
+        assert!(
+            metadata
+                .used_bot_workspace_dirs_by_computer
+                .get(&fixture.laptop)
+                .is_some_and(|dirs| dirs.contains("scout"))
+        );
+        assert!(
+            metadata
+                .used_bot_workspace_dirs_by_computer
+                .get(&fixture.second_laptop)
+                .is_some_and(|dirs| dirs.contains("scout"))
+        );
+    }
+
+    // Moving one onto the other's folder would make two Bots share files.
+    let refused = refused(
+        execute(
+            &context,
+            &fixture.owner,
+            &session,
+            Id::new(),
+            CommandCall::BotMove {
+                bot: first_id,
+                computer: fixture.second_laptop,
+            },
+        )
+        .await,
+    );
+    assert_eq!(refused.code(), neha::error::ErrorCode::InvalidArgument);
+    assert!(refused.message().contains("already uses this Bot's folder"));
+}
+
+#[tokio::test]
+async fn deleting_a_bot_removes_only_an_empty_process_local_hosted_folder() {
+    let space = crate::commands::fixtures::TestSpace::open().await;
+    let owner = account(true);
+    let hosted = Id::new();
+    space
+        .record(
+            Id::new(),
+            "hosted-bot-dir-setup",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner.id),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner.id),
+                    json!({
+                        "computer": hosted,
+                        "owner": owner.id,
+                        "kind": "hosted",
+                        "workspace": "workspaces/hosted",
+                        "name": "Hosted",
+                        "sharing": "shared",
+                    }),
+                ),
+            ],
+            json!({"owner": owner.id}),
+        )
+        .await;
+    let context = space.context();
+    let session = session();
+    let create = |name: &str| {
+        let context = &context;
+        let owner = &owner;
+        let session = &session;
+        let name = name.to_owned();
+        async move {
+            execute(
+                context,
+                owner,
+                session,
+                Id::new(),
+                CommandCall::BotCreate(create_bot(&name, hosted)),
+            )
+            .await
+            .unwrap()
+        }
+    };
+    let root = space
+        .home
+        .root()
+        .join("workspaces")
+        .join(hosted.to_string());
+    std::fs::create_dir_all(&root).unwrap();
+
+    let delete = |bot: Id, command: Id| {
+        let context = &context;
+        let owner = &owner;
+        let session = &session;
+        async move {
+            execute(
+                context,
+                owner,
+                session,
+                command,
+                CommandCall::BotDelete { bot },
+            )
+            .await
+        }
+    };
+    // A User's Primary Bot cannot be deleted, so create enough Bots to keep
+    // three deletable ones whatever their identifier order makes Primary.
+    let mut bots = Vec::new();
+    for name in ["Empty", "Keeper", "Linked", "Spare"] {
+        let created = create(name).await;
+        let id: Id = created.result["bot"]["id"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let folder = created.result["bot"]["workspace_dir"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        bots.push((id, folder));
+    }
+    let primary = space.plane.state.read().unwrap().primary_bot(owner.id);
+    let mut deletable = bots
+        .into_iter()
+        .filter(|(id, _)| Some(*id) != primary)
+        .map(|(id, folder)| (id, root.join(folder)));
+    let (empty_id, empty_dir) = deletable.next().expect("a deletable Bot");
+    let (full_id, full_dir) = deletable.next().expect("a second deletable Bot");
+
+    // An empty folder is removed, and a retry of the same delete stays safe.
+    std::fs::create_dir_all(&empty_dir).unwrap();
+    let command = Id::new();
+    delete(empty_id, command).await.unwrap();
+    assert!(!empty_dir.exists(), "an empty Bot folder is removed");
+    delete(empty_id, command).await.unwrap();
+    assert!(!empty_dir.exists(), "a replayed delete stays idempotent");
+
+    // A folder holding files is never touched, let alone recursively deleted.
+    std::fs::create_dir_all(&full_dir).unwrap();
+    std::fs::write(full_dir.join("notes.txt"), "keep").unwrap();
+    delete(full_id, Id::new()).await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(full_dir.join("notes.txt")).unwrap(),
+        "keep",
+        "a non-empty Bot folder keeps every file"
+    );
+
+    // A symlinked Bot folder is never removed or followed.
+    #[cfg(unix)]
+    {
+        let (link_id, link_dir) = deletable.next().expect("a third deletable Bot");
+        let outside = space.home.root().join("outside-bot");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &link_dir).unwrap();
+        delete(link_id, Id::new()).await.unwrap();
+        assert!(
+            link_dir.symlink_metadata().is_ok(),
+            "a symlinked Bot folder is preserved"
+        );
+        assert!(outside.exists(), "the symlink target stays intact");
+    }
+}

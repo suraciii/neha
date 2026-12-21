@@ -75,8 +75,14 @@ where
         },
     );
     let mut used_workspace_dirs = state.used_bot_workspace_dirs();
-    used_workspace_dirs.insert(used_workspace_dir);
+    used_workspace_dirs.insert(used_workspace_dir.clone());
     state.set_used_bot_workspace_dirs(used_workspace_dirs);
+    let mut by_computer = state.used_bot_workspace_dirs_by_computer();
+    by_computer
+        .entry(data.computer)
+        .or_default()
+        .insert(used_workspace_dir);
+    state.set_used_bot_workspace_dirs_by_computer(by_computer);
     state.remove_screen_moved_from(&data.bot);
     Ok(())
 }
@@ -89,6 +95,7 @@ pub(super) fn apply_moved<S: StateAccess>(state: &mut S, data: BotMoved) -> Resu
     if current.computer != data.from {
         return Err("a move starts from the Bot's Computer".to_owned());
     }
+    let folder = current.effective_workspace_dir().to_ascii_lowercase();
     let target = state
         .computer(&data.to)
         .ok_or("a move goes to an existing Computer")?;
@@ -98,6 +105,16 @@ pub(super) fn apply_moved<S: StateAccess>(state: &mut S, data: BotMoved) -> Resu
         || state
             .computer_grants_iter()
             .any(|(granted, bot)| *granted == data.to && *bot != data.bot);
+    // Two Computers may each hold a folder with the same name, but one
+    // Computer's Workspace never holds two Bots in one folder: a move would
+    // otherwise make two Bots share their files.
+    if state.bots().any(|bot| {
+        bot.computer == data.to
+            && bot.id != data.bot
+            && bot.effective_workspace_dir().eq_ignore_ascii_case(&folder)
+    }) {
+        return Err("a moved Bot's folder must be free on its new Computer".to_owned());
+    }
     let exclusive = target.sharing == ComputerSharing::Exclusive;
     let target_access = state
         .bot(&data.bot)
@@ -122,6 +139,13 @@ pub(super) fn apply_moved<S: StateAccess>(state: &mut S, data: BotMoved) -> Resu
     // The end of the screen's control follows this event, and it belongs to
     // the screen the Bot left.
     state.insert_screen_moved_from(data.bot, data.from);
+    // The Bot keeps its folder name, so the target Computer now reserves it.
+    let mut used_workspace_dirs = state.used_bot_workspace_dirs();
+    used_workspace_dirs.insert(folder.clone());
+    state.set_used_bot_workspace_dirs(used_workspace_dirs);
+    let mut by_computer = state.used_bot_workspace_dirs_by_computer();
+    by_computer.entry(data.to).or_default().insert(folder);
+    state.set_used_bot_workspace_dirs_by_computer(by_computer);
     Ok(())
 }
 
@@ -209,6 +233,23 @@ pub(super) fn apply_updated<S: StateAccess>(state: &mut S, data: BotUpdated) -> 
     } else if let Some(description) = data.description {
         bot.description = Some(description);
     }
+    // A Bot hydrated from a record written before per-Computer tracking still
+    // reserves its folder on its Home Computer after any update.
+    let (home, folder) = state
+        .bot(&data.bot)
+        .map(|view| {
+            (
+                view.computer,
+                view.effective_workspace_dir().to_ascii_lowercase(),
+            )
+        })
+        .ok_or("an updated Bot must exist")?;
+    let mut by_computer = state.used_bot_workspace_dirs_by_computer();
+    by_computer.entry(home).or_default().insert(folder.clone());
+    state.set_used_bot_workspace_dirs_by_computer(by_computer);
+    let mut used_workspace_dirs = state.used_bot_workspace_dirs();
+    used_workspace_dirs.insert(folder);
+    state.set_used_bot_workspace_dirs(used_workspace_dirs);
     Ok(())
 }
 
@@ -260,6 +301,10 @@ where
         return Err("only a Bot's owner deletes it".to_owned());
     }
     let name = bot.name.clone();
+    let (home, folder) = (
+        bot.computer,
+        bot.effective_workspace_dir().to_ascii_lowercase(),
+    );
     let chats = state
         .chats_entries()
         .filter(|(_, chat)| chat.bot == data.bot)
@@ -420,11 +465,41 @@ where
     state.retain_primary_bots(|_, bot| *bot != data.bot);
     // The deleted Bot's folder name stays in `used_bot_workspace_dirs`: the
     // directory may still hold its files, so no later Bot may inherit it.
+    {
+        let mut by_computer = state.used_bot_workspace_dirs_by_computer();
+        by_computer.entry(home).or_default().insert(folder.clone());
+        state.set_used_bot_workspace_dirs_by_computer(by_computer);
+        let mut used_workspace_dirs = state.used_bot_workspace_dirs();
+        used_workspace_dirs.insert(folder);
+        state.set_used_bot_workspace_dirs(used_workspace_dirs);
+    }
     state.remove_bot(&data.bot);
     Ok(())
 }
 
 impl State {
+    /// Returns every folder name reserved in one Computer's Workspace.
+    ///
+    /// The answer combines the recorded per-Computer tombstones, the folders
+    /// its live Bots hold, and — for a record written before per-Computer
+    /// tracking — the flat Space-wide names, so an older record keeps its
+    /// collision rules until it is rewritten.
+    #[must_use]
+    pub fn used_bot_workspace_dirs_for_computer(&self, computer: Id) -> BTreeSet<String> {
+        let mut used = self
+            .used_bot_workspace_dirs_by_computer
+            .get(&computer)
+            .cloned()
+            .unwrap_or_default();
+        for bot in self.bots.values().filter(|bot| bot.computer == computer) {
+            used.insert(bot.effective_workspace_dir().to_ascii_lowercase());
+        }
+        if self.used_bot_workspace_dirs_by_computer.is_empty() {
+            used.extend(self.used_bot_workspace_dirs.iter().cloned());
+        }
+        used
+    }
+
     /// Returns a Bot the User owns.
     #[must_use]
     pub fn owned_bot(&self, bot: Id, owner: Id) -> Option<&BotView> {

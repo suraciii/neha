@@ -974,6 +974,12 @@ pub(super) fn write_departure_impact(
         impact.groups_needing_successor,
         "Group needing an in-Group successor",
         "Groups needing an in-Group successor",
+    )?;
+    write_departure_count(
+        output,
+        impact.open_tasks_to_cancel,
+        "Unfinished Task to cancel",
+        "Unfinished Tasks to cancel",
     )
 }
 
@@ -1330,6 +1336,7 @@ mod tests {
             shared_pages_to_archive: 1,
             private_pages_deleted: 3,
             groups_needing_successor: 1,
+            open_tasks_to_cancel: 2,
         };
         let mut output = Vec::new();
         super::write_departure_impact(&mut output, &impact).unwrap();
@@ -1343,6 +1350,7 @@ mod tests {
                 "  Shared Page to archive as read-only: 1\n",
                 "  Private Pages to delete: 3\n",
                 "  Group needing an in-Group successor: 1\n",
+                "  Unfinished Tasks to cancel: 2\n",
             )
         );
     }

@@ -794,6 +794,7 @@ async fn group_search(socket: &mut Socket, query: &str, file: bool) -> Value {
             since: None,
             until: None,
             older: false,
+            before: None,
         }),
     )
     .await

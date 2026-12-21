@@ -246,11 +246,21 @@ impl CommandPlane {
         crate::space_backend::tally_owned_departure_pages(&reader, account, &mut tally)
             .await
             .map_err(crate::commands::store_error)?;
-        let state = self
-            .state
-            .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
-        Ok(tally.finish(&state))
+        let (mut impact, containers) = {
+            let state = self
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            (
+                tally.finish(&state),
+                crate::space_backend::departure_orphan_task_containers(&state, account),
+            )
+        };
+        impact.open_tasks_to_cancel =
+            crate::space_backend::count_departing_orphan_tasks(&reader, &containers, account)
+                .await
+                .map_err(crate::commands::store_error)?;
+        Ok(impact)
     }
 
     /// Stops every Run that acts for one Account or uses one of its Bots.

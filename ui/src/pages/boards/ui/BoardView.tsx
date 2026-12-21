@@ -7,6 +7,7 @@ import type {
   Commands,
   Computer,
   FileSummary,
+  Group,
   NotificationScope,
   TaskView,
   ThreadSummary,
@@ -81,6 +82,8 @@ interface BoardViewProps {
   publicPagesEnabled?: boolean;
   // Every readable Board, so a Page in Library names its Board.
   boards: Board[];
+  // Every readable Group, so a Page in Library can restore Group sharing.
+  groups?: Group[];
   users: User[];
   bots: Bot[];
   computers: Computer[];
@@ -1137,6 +1140,7 @@ export default function BoardView(props: BoardViewProps) {
                   boards={props.boards}
                   account={props.account}
                   users={props.users}
+                  groups={props.groups}
                   soloLocal={props.soloLocal}
                   publicPagesEnabled={props.publicPagesEnabled}
                   commands={props.commands}

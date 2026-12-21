@@ -857,6 +857,7 @@ export default function ChatPage(props: ChatPageProps) {
             publicPagesEnabled={props.shell.publicPagesEnabled()}
             account={account()}
             users={users()}
+            groups={groups()}
             boards={boards()}
             commands={commands}
             pageEvents={pageEvents()}

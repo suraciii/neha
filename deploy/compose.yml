@@ -113,6 +113,12 @@ services:
       # The native SMTP alternative to NEHA_MAIL_URL; setting both refuses to
       # start.
       NEHA_SMTP_URL: ${NEHA_SMTP_URL:-}
+      # Optional dedicated origin for public read-only Page links. It must be
+      # a different host from NEHA_DOMAIN and, in multi-Space mode, outside
+      # `<address>.NEHA_DOMAIN`; route that host to this service in your TLS
+      # proxy as well (see docs/storage.md#public-page-origin).
+      NEHA_PUBLIC_PAGES_ORIGIN: ${NEHA_PUBLIC_PAGES_ORIGIN:-}
+      NEHA_ALLOW_PUBLIC_PAGE_LINKS: ${NEHA_ALLOW_PUBLIC_PAGE_LINKS:-}
       NEHA_PUBLIC_URL: https://${NEHA_DOMAIN:?set NEHA_DOMAIN in .env}
       NEHA_TRUSTED_PROXIES: caddy
       NEHA_BOT_SPACE_URL: http://space:7337

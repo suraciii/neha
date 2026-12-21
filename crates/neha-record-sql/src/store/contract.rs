@@ -25,9 +25,10 @@ use crate::store::read::{
     StandingBaselineRequest, SubagentQuery, WakeupHydrationRequest,
 };
 use crate::store::{
-    AppendRequest, ContinuationWrite, InboundClaim, MemberQuotaWrite, QuotaPolicyWrite,
-    ReasoningRow, ReasoningWrite, RecordBackend, RoutingIds, RunMetadataWrite, SecretWrite, Store,
-    StoreError, StoredChannelConnection, StoredPushSubscription, VaultValueWrite,
+    AppendRequest, ContinuationWrite, DigestWatermark, InboundClaim, MemberQuotaWrite,
+    QuotaPolicyWrite, ReasoningRow, ReasoningWrite, RecordBackend, RoutingIds, RunMetadataWrite,
+    SecretWrite, Store, StoreError, StoredChannelConnection, StoredPushSubscription,
+    VaultValueWrite,
 };
 use neha_record::state::cold_read::ColdReadRequest;
 use neha_record::store::MAX_LIBRARY_PINS_PER_SCOPE;
@@ -5154,6 +5155,134 @@ async fn library_pins_round_trip_cap_and_scope_isolation<F: ContractFixture>() {
     );
 }
 
+/// `digest_watermarks` round-trips identically on SQLite and PostgreSQL: a
+/// watermark never moves backwards, each User's watermark stays theirs, a
+/// projection rebuild leaves it alone, and removing the User clears it.
+async fn digest_watermarks_round_trip_forward_only_and_user_removal<F: ContractFixture>() {
+    let (first, second) = F::open_pair().await;
+    let user = Id::new();
+    let other = Id::new();
+    let seq = |value: i64| Seq::from_i64(value).unwrap();
+    let at = |micros: i64| Timestamp::from_microseconds(micros).unwrap();
+    let reader = first.store.reader();
+    assert_eq!(
+        reader.digest_watermark(user).await.unwrap(),
+        None,
+        "a User starts without a digest watermark"
+    );
+    let first_write = first
+        .store
+        .set_digest_watermark(user, seq(10), at(100))
+        .await
+        .unwrap();
+    assert_eq!(
+        first_write,
+        DigestWatermark {
+            seq: seq(10),
+            at: at(100)
+        }
+    );
+    assert_eq!(
+        reader.digest_watermark(user).await.unwrap(),
+        Some(first_write)
+    );
+    assert_eq!(
+        reader.digest_watermark(other).await.unwrap(),
+        None,
+        "another User's watermark is theirs alone"
+    );
+
+    // A stale cursor keeps the newer cursor and the newer wall time.
+    let stale = first
+        .store
+        .set_digest_watermark(user, seq(4), at(20))
+        .await
+        .unwrap();
+    assert_eq!(stale, first_write);
+    // The same cursor advances only the time; a later cursor moves the cursor
+    // and keeps the newer time.
+    let same = first
+        .store
+        .set_digest_watermark(user, seq(10), at(200))
+        .await
+        .unwrap();
+    assert_eq!(
+        same,
+        DigestWatermark {
+            seq: seq(10),
+            at: at(200)
+        }
+    );
+    let later = first
+        .store
+        .set_digest_watermark(user, seq(12), at(90))
+        .await
+        .unwrap();
+    assert_eq!(
+        later,
+        DigestWatermark {
+            seq: seq(12),
+            at: at(200)
+        }
+    );
+    assert_eq!(reader.digest_watermark(user).await.unwrap(), Some(later));
+
+    // Another Space never sees the watermark, and a rebuild keeps it because
+    // it is stored beside the record rather than projected from events.
+    assert_eq!(
+        second.store.reader().digest_watermark(user).await.unwrap(),
+        None,
+        "watermarks are isolated by Space"
+    );
+    first.rebuild_projections().await;
+    assert_eq!(reader.digest_watermark(user).await.unwrap(), Some(later));
+
+    // Removing a User clears their watermark.
+    first
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "digest:seed",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(other),
+                    json!({"display_name": "Grace", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(user),
+                    json!({"display_name": "Ada", "is_admin": false}),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    first.rebuild_projections().await;
+    // Remove the User through a live projection, as a command does: the
+    // projection writer cascades the auxiliary row beside the record.
+    let projected = neha_record::store::ProjectedStore::open(first.store.backend())
+        .await
+        .unwrap();
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "digest:remove-member",
+            vec![EventDraft::new(
+                EventKind::UserRemoved,
+                Author::User(user),
+                json!({"user": user, "owner": other}),
+            )],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        reader.digest_watermark(user).await.unwrap(),
+        None,
+        "removing the User clears their digest watermark"
+    );
+}
+
 /// Page title search matches case-insensitively on SQLite and PostgreSQL,
 /// takes a LIKE pattern literally, and honors the Conversation and update
 /// window; the caller still applies the search fold and the Page ACL.
@@ -5697,6 +5826,40 @@ async fn search_messages_and_files_respect_escapes_and_filters<F: ContractFixtur
             .is_empty()
     );
 
+    // Keyset cursor pagination walks every matching Message once, newest
+    // first in `(seq, id)` order, on both dialects.
+    let all_messages = reader
+        .search_messages("100%_raw\\path", &[group_a, group_b], false, None, None, 10)
+        .await
+        .unwrap();
+    let mut walked = Vec::new();
+    let mut before = None;
+    loop {
+        let page = reader
+            .search_messages_before(
+                "100%_raw\\path",
+                &[group_a, group_b],
+                false,
+                None,
+                None,
+                before,
+                1,
+            )
+            .await
+            .unwrap();
+        let Some(last) = page.last() else {
+            break;
+        };
+        assert!(page.len() <= 1, "a cursor page respects its limit");
+        walked.push(last.id);
+        before = Some((last.seq, last.id));
+    }
+    assert_eq!(
+        walked,
+        all_messages.iter().map(|m| m.id).collect::<Vec<_>>(),
+        "keyset Message pages cover every match once"
+    );
+
     // Author filter (`instr` vs `position`) paired with wildcard + short terms.
     for (author, expected) in [
         (HistoryAuthor::User, vec![msg_wild_user]),
@@ -5744,6 +5907,31 @@ async fn search_messages_and_files_respect_escapes_and_filters<F: ContractFixtur
     assert_eq!(orphan_files.len(), 1);
     assert_eq!(orphan_files[0].file.id, file_unattached);
     assert!(orphan_files[0].carrier.is_none());
+
+    // File search cursor pages walk every matching File once on both dialects.
+    let all_files = reader
+        .search_files("q1", &[group_a, group_b], None, None, 10)
+        .await
+        .unwrap();
+    let mut walked_files = Vec::new();
+    let mut before = None;
+    loop {
+        let page = reader
+            .search_files_before("q1", &[group_a, group_b], None, None, before, 1)
+            .await
+            .unwrap();
+        let Some(last) = page.last() else {
+            break;
+        };
+        assert!(page.len() <= 1, "a cursor page respects its limit");
+        walked_files.push(last.file.id);
+        before = Some((last.file.seq, last.file.id));
+    }
+    assert_eq!(
+        walked_files,
+        all_files.iter().map(|m| m.file.id).collect::<Vec<_>>(),
+        "keyset File pages cover every match once"
+    );
 
     let timed_files = reader
         .search_files(
@@ -11445,10 +11633,7 @@ async fn tasks_by_assignee_and_outcome_pages_walk_keyset_batches<F: ContractFixt
     let mut collected = Vec::new();
     let mut after = None;
     loop {
-        let page = reader
-            .terminal_tasks_for_owner_page(owner, None, after, 2)
-            .await
-            .unwrap();
+        let page = reader.terminal_tasks_page(None, after, 2).await.unwrap();
         assert!(page.len() <= 2);
         if page.is_empty() {
             break;
@@ -11477,10 +11662,7 @@ async fn tasks_by_assignee_and_outcome_pages_walk_keyset_batches<F: ContractFixt
     assert_eq!(unique, expected_terminal);
 
     let floor = Some(collected[2].0);
-    let floored = reader
-        .terminal_tasks_for_owner_page(owner, floor, None, 32)
-        .await
-        .unwrap();
+    let floored = reader.terminal_tasks_page(floor, None, 32).await.unwrap();
     assert_eq!(
         floored.iter().map(|task| task.task).collect::<Vec<_>>(),
         collected[..2]
@@ -11595,6 +11777,7 @@ macro_rules! contract_tests {
             contract_case!(bot_deletion_keeps_read_only_page_archives);
 
             contract_case!(library_pins_round_trip_cap_and_scope_isolation);
+            contract_case!(digest_watermarks_round_trip_forward_only_and_user_removal);
             contract_case!(approval_exceptions_follow_events_and_user_removal);
             contract_case!(labs_overrides_follow_events_and_user_removal);
 

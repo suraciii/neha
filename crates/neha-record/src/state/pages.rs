@@ -173,8 +173,17 @@ where
     if page.view.access != data.previous {
         return Err("a Page sharing change must start from its current access".to_owned());
     }
-    if page.view.access == PageAccess::Group || data.access == PageAccess::Group {
-        return Err("a Group Page is shared with its Group".to_owned());
+    // Group access follows the original source, exactly like Board access:
+    // the owner may switch between Group and the other audiences only while
+    // they belong to the source Group, and a Page is never retargeted to
+    // another Group.
+    if data.access == PageAccess::Group
+        && (state.container_kind(page.view.chat) != Some(ContainerKind::Group)
+            || !state
+                .container_role(page.view.chat, author)
+                .is_some_and(|role| role.includes(neha::record::GroupRole::Read)))
+    {
+        return Err("a Page can be shared only with its source Group".to_owned());
     }
     if data.access == PageAccess::Board
         && (state.container_kind(page.view.chat) != Some(ContainerKind::Board)

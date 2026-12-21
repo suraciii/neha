@@ -104,6 +104,7 @@ fn single_origin_config(root_upstream: SocketAddr) -> neha_gateway::Config {
         domain: DOMAIN.to_owned(),
         root_upstreams: vec![root_upstream.to_string()],
         single_space_address: Some("default".to_owned()),
+        public_pages_origin: None,
         local_compute_pools: vec!["default".to_owned()],
         compute_pool_gateways: HashMap::new(),
         pool_only: false,
@@ -2243,6 +2244,7 @@ async fn a_stalled_root_upstream_times_out_with_504() {
         domain: DOMAIN.to_owned(),
         root_upstreams: vec![stalled_addr.to_string()],
         single_space_address: None,
+        public_pages_origin: None,
         local_compute_pools: vec!["default".to_owned()],
         compute_pool_gateways: HashMap::new(),
         pool_only: false,
@@ -2821,6 +2823,7 @@ async fn a_failed_directory_refresh_is_shared_by_concurrent_421s() {
         domain: DOMAIN.to_owned(),
         root_upstreams: Vec::new(),
         single_space_address: None,
+        public_pages_origin: None,
         local_compute_pools: vec!["default".to_owned()],
         compute_pool_gateways: HashMap::new(),
         pool_only: false,
@@ -3121,6 +3124,7 @@ async fn root_retry_fails_over_upstreams_and_recovers_from_idle_keepalive_close(
         domain: DOMAIN.to_owned(),
         root_upstreams: vec![dead_addr.to_string(), live.addr.to_string()],
         single_space_address: None,
+        public_pages_origin: None,
         local_compute_pools: vec!["default".to_owned()],
         compute_pool_gateways: HashMap::new(),
         pool_only: false,
@@ -3182,6 +3186,7 @@ async fn root_retry_fails_over_upstreams_and_recovers_from_idle_keepalive_close(
         domain: DOMAIN.to_owned(),
         root_upstreams: vec![root_addr.to_string()],
         single_space_address: None,
+        public_pages_origin: None,
         local_compute_pools: vec!["default".to_owned()],
         compute_pool_gateways: HashMap::new(),
         pool_only: false,
@@ -3261,6 +3266,7 @@ async fn cold_wake_on_single_replica_replacement_reaches_new_pod() {
         domain: DOMAIN.to_owned(),
         root_upstreams: vec!["127.0.0.1:1".to_owned()],
         single_space_address: None,
+        public_pages_origin: None,
         local_compute_pools: vec!["default".to_owned()],
         compute_pool_gateways: HashMap::new(),
         pool_only: false,
@@ -3325,6 +3331,7 @@ async fn root_delete_does_not_retry_after_connection_closed_before_response() {
         domain: DOMAIN.to_owned(),
         root_upstreams: vec![root_addr.to_string()],
         single_space_address: None,
+        public_pages_origin: None,
         local_compute_pools: vec!["default".to_owned()],
         compute_pool_gateways: HashMap::new(),
         pool_only: false,
@@ -4527,6 +4534,96 @@ async fn an_owner_refresh_cooldown_does_not_hide_an_invalidated_live_space() {
         "a live Space whose cache was invalidated by 421 must not become 404 inside the owner-refresh cooldown"
     );
     assert_eq!(b_moved.await.unwrap(), StatusCode::SERVICE_UNAVAILABLE);
+    gateway.shutdown().await;
+}
+
+/// A dedicated public Pages origin serves only Space-scoped snapshot links,
+/// routed by the immutable Space id through the Cluster directory.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_public_pages_origin_routes_space_snapshots_by_space_id() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let state = Arc::clone(&requests);
+    let space = server(Router::new().fallback(move |request: Request<Body>| {
+        let state = Arc::clone(&state);
+        async move {
+            record(&state, request).await;
+            (StatusCode::OK, "public snapshot")
+        }
+    }))
+    .await;
+    let active: Id = Id::new();
+    let inactive_id: Id = Id::new();
+    let mut inactive = placement(inactive_id, Some(space.addr));
+    inactive.active = false;
+    let snapshot = snapshot(
+        vec![node(space.addr, false)],
+        vec![placement(active, Some(space.addr)), inactive],
+    );
+    let mut config = base_config(Vec::new());
+    config.public_pages_origin = Some("https://pages.example.net".to_owned());
+    config.unknown_rate_limit = 2;
+    let (gateway, _directory) = gateway_with_config(config, snapshot).await;
+
+    // The public origin routes `/p/<space_id>/<token>` to the Space that id
+    // names, preserving the public Host and exact path.
+    let (status, body) = get_response(
+        gateway.addr,
+        "pages.example.net",
+        &format!("/p/{active}/token-1"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, "public snapshot");
+    {
+        let recorded = requests.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].target, format!("/p/{active}/token-1"));
+        assert_eq!(
+            recorded[0].headers.get("host").unwrap(),
+            "pages.example.net"
+        );
+    }
+
+    // A disabled or deleted Space answers 404 even though the id lookup keeps
+    // it visible for Owner control, and the Space is never contacted.
+    let (status, _) = get_response(
+        gateway.addr,
+        "pages.example.net",
+        &format!("/p/{inactive_id}/token-1"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(requests.lock().unwrap().len(), 1);
+
+    // A legacy single-token link, any other path, or another Host never
+    // reaches a Space through the public origin.
+    for (host, path) in [
+        ("pages.example.net", "/p/token-1".to_owned()),
+        ("pages.example.net", "/api/me".to_owned()),
+        ("other.example.net", format!("/p/{active}/token-1")),
+    ] {
+        let (status, _) = get_response(gateway.addr, host, &path).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{host} {path}");
+    }
+    assert_eq!(requests.lock().unwrap().len(), 1);
+
+    // An unknown Space id is negative-cached and rate-limited like an unknown
+    // subdomain, so an anonymous caller cannot probe the Space directory.
+    let unknown: Id = Id::new();
+    let path = format!("/p/{unknown}/token-1");
+    assert_eq!(
+        get_response(gateway.addr, "pages.example.net", &path)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        get_response(gateway.addr, "pages.example.net", &path)
+            .await
+            .0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(requests.lock().unwrap().len(), 1);
     gateway.shutdown().await;
 }
 

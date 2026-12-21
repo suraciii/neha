@@ -542,9 +542,14 @@ export class FakeCommands {
         } satisfies CommandResultMap["conversation_read"];
       }
       case "search": {
-        const asked = args as { query: string };
+        const asked = args as { query: string; before?: unknown };
         space.searches.push(asked as unknown as Record<string, unknown>);
         if (space.searchDelay) await space.searchDelay();
+        if (asked.before !== undefined) {
+          return (space.searchOlderAnswers[asked.query] ?? {
+            groups: [],
+          }) satisfies CommandResultMap["search"];
+        }
         return (space.searchAnswers[asked.query] ?? {
           groups: [],
         }) satisfies CommandResultMap["search"];

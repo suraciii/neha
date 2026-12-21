@@ -80,6 +80,7 @@ function openChooser(initialUpdate, options = {}) {
   const connectCalls = [];
   const pushCalls = [];
   const forgetCalls = [];
+  const syncCalls = [];
   const elements = new Map();
   const listeners = new Map();
   const docListeners = new Map();
@@ -103,6 +104,13 @@ function openChooser(initialUpdate, options = {}) {
   };
   const plugin = {
     state: async () => state,
+    syncCatalog: options.oldShell
+      ? undefined
+      : async () => {
+          syncCalls.push("sync");
+          if (options.syncCatalog) return options.syncCatalog();
+          return state;
+        },
     connect: async ({ address }) => {
       connectCalls.push(address);
       if (options.connectError) throw options.connectError;
@@ -205,6 +213,7 @@ function openChooser(initialUpdate, options = {}) {
     connectCalls,
     pushCalls,
     forgetCalls,
+    syncCalls,
     scan(handler) {
       scan = handler;
     },
@@ -844,4 +853,76 @@ test("forgetting a non-active Space refreshes UnifiedPush rows and removes the f
     chooser.element("push-spaces").children[0].children[0].children[1].textContent,
     "a.example.com",
   );
+});
+
+test("the chooser merges a Hosted catalog sync without changing the active Space", async () => {
+  const local = {
+    origin: "https://team.example.com",
+    spaces: [
+      { origin: "https://team.example.com", label: "team.example.com", active: true },
+    ],
+    active: "https://team.example.com",
+    limit: 20,
+  };
+  const merged = {
+    origin: "https://team.example.com",
+    spaces: [
+      { origin: "https://team.example.com", label: "team.example.com", active: true },
+      { origin: "https://ops.example.com", label: "ops.example.com", active: false },
+    ],
+    active: "https://team.example.com",
+    limit: 20,
+  };
+  const chooser = openChooser(undefined, {
+    state: local,
+    syncCatalog: () => merged,
+  });
+  await settle();
+
+  assert.deepEqual(chooser.syncCalls, ["sync"]);
+  assert.equal(chooser.element("spaces").children.length, 2);
+  assert.equal(
+    chooser.element("spaces").children[1].children[0].children[0].children[0].textContent,
+    "ops.example.com",
+  );
+});
+
+test("an offline catalog sync keeps the locally saved list", async () => {
+  const chooser = openChooser(undefined, {
+    state: {
+      origin: "https://team.example.com",
+      spaces: [
+        { origin: "https://team.example.com", label: "team.example.com", active: true },
+      ],
+      active: "https://team.example.com",
+      limit: 20,
+    },
+    syncCatalog: async () => {
+      throw new Error("offline");
+    },
+  });
+  await settle();
+
+  assert.equal(chooser.syncCalls.length, 1);
+  assert.equal(chooser.element("spaces").children.length, 1);
+  assert.equal(chooser.element("error").hidden, true);
+});
+
+test("an older shell without catalog sync still loads the saved list", async () => {
+  const chooser = openChooser(undefined, {
+    oldShell: true,
+    state: {
+      origin: "https://team.example.com",
+      spaces: [
+        { origin: "https://team.example.com", label: "team.example.com", active: true },
+      ],
+      active: "https://team.example.com",
+      limit: 20,
+    },
+  });
+  await settle();
+
+  assert.equal(chooser.syncCalls.length, 0);
+  assert.equal(chooser.element("spaces").children.length, 1);
+  assert.equal(chooser.element("error").hidden, true);
 });

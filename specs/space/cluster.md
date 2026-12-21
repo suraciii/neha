@@ -16,6 +16,7 @@ A single-process Standalone deployment fits a personal server or small team. Mul
 - **Fail-closed self-fencing**: A Pod that loses heartbeat renewal fences itself locally rather than continuing to serve stale state.
 - **Cold Spaces wake cleanly**: Scheduled Automations, incoming requests, and Gateway traffic activate sleeping Spaces on demand without scanning full event histories on startup.
 - **Irreversible Space purge**: Once a Space is purged, durable tombstones MUST prevent delayed requests from resurrecting its Workers or storage.
+- **Public Pages route by Space id**: Public Pages use an origin outside the root domain and Space wildcard; `/p/<space_id>/<token>` names the owning Space without a cross-database token index.
 
 ## User stories
 

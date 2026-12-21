@@ -1062,7 +1062,12 @@ async fn execute_inner(
             )
             .await
         }
-        CommandCall::BoardLibrary { board } => page::board_library(context, account, board).await,
+        CommandCall::BoardLibrary {
+            board,
+            pages_cursor,
+            files_cursor,
+            limit,
+        } => page::board_library(context, account, board, pages_cursor, files_cursor, limit).await,
         CommandCall::BoardFileDelete { board, file } => {
             board::board_file_delete(
                 CommandEnvelope {

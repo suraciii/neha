@@ -191,6 +191,29 @@ final class SpaceBootstrap {
         return DNS_LABEL.matcher(label).matches();
     }
 
+    /**
+     * Builds the direct-subdomain origin for one catalog address beneath
+     * {@code rootOrigin}, or {@code null} when the address or root is invalid.
+     */
+    static String subdomainOrigin(String rootOrigin, String address) {
+        String root = normalizeRootOrigin(rootOrigin);
+        if (root == null || address == null) return null;
+        String label = address.trim().toLowerCase(Locale.ROOT);
+        if (!DNS_LABEL.matcher(label).matches()) return null;
+        URI uri = parseUri(root);
+        if (uri == null || uri.getHost() == null) return null;
+        String host = uri.getHost().toLowerCase(Locale.ROOT);
+        int port = uri.getPort();
+        String candidate =
+            uri.getScheme()
+                + "://"
+                + label
+                + "."
+                + host
+                + (port == -1 ? "" : ":" + port);
+        return isDirectSubdomainOf(candidate, root) ? candidate : null;
+    }
+
     /** Whether {@code url} stays on the validated {@code rootOrigin} with no credentials. */
     static boolean isRootOriginUrl(String rootOrigin, String url) {
         String normalizedRoot = normalizeRootOrigin(rootOrigin);

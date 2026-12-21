@@ -639,9 +639,35 @@ describe("the search surface", () => {
     expect(rows(view)[0]?.textContent).toContain("created");
   });
 
-  it("narrows with a Bot, a File, and a time range, and widens to older matches", async () => {
+  it("narrows with a Bot, a File, and a time range, and loads older matches by cursor", async () => {
     space.chats = [space.chat, space.otherChat, space.thirdChat];
-    space.searchAnswers.budget = groupedAnswer();
+    space.searchAnswers.budget = {
+      ...groupedAnswer(),
+      next_cursor: {
+        message: { seq: "1", id: "m2" },
+        file: { seq: "1", id: "f1" },
+        bot: { at: "2026-11-01T09:00:00.000Z", id: "b3" },
+      },
+    };
+    space.searchOlderAnswers.budget = {
+      groups: [
+        {
+          kind: "message",
+          more: false,
+          results: [
+            {
+              id: "m0",
+              place: "h1",
+              message: "m0",
+              snippet: "an older budget note",
+              author: { kind: "user", id: "u1" },
+              acting: null,
+              at: "2026-11-19T09:00:00.000Z",
+            },
+          ],
+        },
+      ],
+    };
     const view = await openChat();
     await openSearch(view);
     await type(view, "budget");
@@ -670,15 +696,19 @@ describe("the search surface", () => {
       expect(Number.isNaN(Date.parse(String(since)))).toBe(false);
     });
 
-    // The recent answer says older matches exist; widening asks for them.
-    await waitFor(() => expect(button(view, "Show older results")).toBeTruthy());
-    flush(() => fireEvent.click(button(view, "Show older results")));
-    await waitFor(() => expect(lastSearch()).toMatchObject({ older: true }));
+    // The answer names a cursor; Load more asks for the older matches with it
+    // and appends them to the rows already on screen.
+    await waitFor(() => expect(button(view, "Load more")).toBeTruthy());
+    await waitFor(() => expect(button(view, "Load more").disabled).toBe(false));
+    flush(() => fireEvent.click(button(view, "Load more")));
     await waitFor(() =>
-      expect(element(view, ".search__body").textContent).toContain(
-        "Older matches exist beyond the results shown.",
-      ),
+      expect(lastSearch()).toMatchObject({
+        query: "budget",
+        before: { message: { seq: "1", id: "m2" } },
+      }),
     );
+    await waitFor(() => expect(rows(view)).toHaveLength(5));
+    expect(element(view, ".search__body").textContent).toContain("an older budget note");
   });
 
   it("offers recent visits when Search reopens after opening a result", async () => {

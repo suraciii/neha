@@ -8,6 +8,8 @@
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 
+use crate::id::Id;
+
 /// The deployment addressing topology used to classify incoming HTTP requests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoutingTopology<'a> {
@@ -100,6 +102,45 @@ pub fn is_space_well_known_path(path: &str) -> bool {
 #[must_use]
 pub fn is_space_api_path(path: &str) -> bool {
     path == "/api" || path.starts_with("/api/") || is_space_well_known_path(path)
+}
+
+/// One public read-only Page snapshot path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PublicSnapshotPath<'a> {
+    /// The Standalone SingleOrigin link `/p/<token>`: the single default
+    /// Space is implicit.
+    Token(&'a str),
+    /// The Space-scoped link `/p/<space_id>/<token>` that a multi-Space
+    /// Subdomain or Cluster deployment routes through its Space directory.
+    Space {
+        /// The immutable Space identifier named by the link.
+        space_id: Id,
+        /// The opaque bearer token segment.
+        token: &'a str,
+    },
+}
+
+/// Parses a public Page snapshot path, or returns `None` for every other
+/// shape.
+///
+/// A path is either the single-Space `/p/<token>` or the Space-scoped
+/// `/p/<space_id>/<token>` whose first segment is a canonical Space id. The
+/// token is only checked as one non-empty segment here; the snapshot handler
+/// owns its exact 32-byte encoding and every malformed or unknown link answers
+/// the same 404.
+#[must_use]
+pub fn classify_public_snapshot_path(path: &str) -> Option<PublicSnapshotPath<'_>> {
+    let rest = path.strip_prefix("/p/")?;
+    let mut segments = rest.split('/');
+    let first = segments.next().filter(|segment| !segment.is_empty())?;
+    match (segments.next(), segments.next()) {
+        (None, _) => Some(PublicSnapshotPath::Token(first)),
+        (Some(token), None) if !token.is_empty() => Some(PublicSnapshotPath::Space {
+            space_id: first.parse::<Id>().ok()?,
+            token,
+        }),
+        _ => None,
+    }
 }
 
 /// Returns whether `path` belongs to the Hosted Console's own routes.
@@ -255,10 +296,12 @@ fn strip_domain_suffix<'a>(host: &'a str, domain: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::{
-        RequestTarget, RoutingTopology, classify_request, classify_single_origin_path,
-        is_console_path, is_host_api_path, is_internal_path, is_ip_authority, is_probe_path,
-        is_space_api_path, is_space_well_known_path, normalize_domain, valid_subdomain_label,
+        PublicSnapshotPath, RequestTarget, RoutingTopology, classify_public_snapshot_path,
+        classify_request, classify_single_origin_path, is_console_path, is_host_api_path,
+        is_internal_path, is_ip_authority, is_probe_path, is_space_api_path,
+        is_space_well_known_path, normalize_domain, valid_subdomain_label,
     };
+    use crate::id::Id;
 
     #[test]
     fn normalize_domain_strips_trailing_dots_and_lowercases() {
@@ -438,6 +481,41 @@ mod tests {
                 is_api: false,
             }
         );
+    }
+
+    #[test]
+    fn public_snapshot_paths_accept_one_token_or_a_space_id_and_one_token() {
+        let space_id = Id::new();
+        let space = space_id.to_string();
+        assert_eq!(
+            classify_public_snapshot_path("/p/token-value"),
+            Some(PublicSnapshotPath::Token("token-value"))
+        );
+        assert_eq!(
+            classify_public_snapshot_path(&format!("/p/{space}/token-value")),
+            Some(PublicSnapshotPath::Space {
+                space_id,
+                token: "token-value",
+            })
+        );
+        for rejected in [
+            "/p",
+            "/p/",
+            "/p//token",
+            "/p/token/",
+            "/p/token/extra",
+            &format!("/p/{space}/"),
+            &format!("/p/{space}/tok/extra"),
+            "/p/not-an-id/token",
+            "/p/01890a5d-ac96-474b-bcce-b302099a8057/token",
+            "/pages/token",
+        ] {
+            assert_eq!(
+                classify_public_snapshot_path(rejected),
+                None,
+                "{rejected:?}"
+            );
+        }
     }
 
     #[test]

@@ -1145,6 +1145,11 @@ impl PostgresStore {
                 &state.used_bot_workspace_dirs,
             )
             .await?;
+            crate::projection::writer::write_used_bot_workspace_dirs_by_computer(
+                &mut tx.exec(),
+                &state.used_bot_workspace_dirs_by_computer,
+            )
+            .await?;
         }
         let now = Timestamp::now();
         let base_wakeup = wakeup.next_wakeup_at(&state, now);
@@ -3008,6 +3013,7 @@ mod tests {
                 files_only: false,
                 since: None,
                 until: None,
+                before: None,
                 limit: 2,
             }))
             .await

@@ -888,6 +888,16 @@ pub struct BoardLibraryResult {
     /// The caller's pins among the currently readable Pages and Files.
     #[serde(default)]
     pub pins: Vec<neha::surface::LibraryPinKey>,
+    /// The cursor for the next page of regular (unpinned) Pages, when more
+    /// exist.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub next_pages_cursor: Option<neha::surface::LibraryPageCursor>,
+    /// The cursor for the next page of regular (unpinned) Files, when more
+    /// exist.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub next_files_cursor: Option<Seq>,
 }
 
 /// The kind of Container a Bot's run token is bound to.
@@ -1474,7 +1484,7 @@ pub struct AttentionListResult {
     #[ts(optional)]
     pub recent_outcomes: Option<Vec<BoardTaskOutcome>>,
     /// When the caller last marked every recent Board Task result seen, when
-    /// this Space process holds such a watermark.
+    /// they ever have; the watermark is persisted beside the record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub digest_seen_at: Option<Timestamp>,
@@ -1506,9 +1516,9 @@ pub struct OutcomePage {
 
 /// One Board Task that recently reached a terminal state for the caller.
 ///
-/// Only a finished or failed Task owned by the caller enters the list, and
-/// only while the caller may still read its Board. The digest watermark drops
-/// an outcome once the caller marks the backlog seen.
+/// A finished or failed Task enters the list while the caller may still read
+/// its Board or Group, whether the caller owns it or shares the Board. The
+/// digest watermark drops an outcome once the caller marks the backlog seen.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "commands.ts")]
 pub struct BoardTaskOutcome {

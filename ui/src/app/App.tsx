@@ -1843,6 +1843,7 @@ export default function App() {
                                   commands={commands}
                                   account={account()}
                                   users={chatState.users}
+                                  groups={chatState.groups}
                                   boards={allBoards()}
                                   soloLocal={soloLocal()}
                                   publicPagesEnabled={publicPagesEnabled()}

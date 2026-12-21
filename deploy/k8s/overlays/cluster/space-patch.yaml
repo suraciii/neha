@@ -36,6 +36,11 @@ spec:
               value: cluster
             - name: NEHA_MULTI_SPACE
               value: "1"
+            # Optional dedicated origin for public read-only Page links. It
+            # must sit outside NEHA_DOMAIN and its `<address>.<domain>` Space
+            # wildcard, and match the Host and Gateway settings.
+            # - name: NEHA_PUBLIC_PAGES_ORIGIN
+            #   value: https://pages.example.net
             - name: NEHA_DATABASE_URL
               valueFrom:
                 secretKeyRef:

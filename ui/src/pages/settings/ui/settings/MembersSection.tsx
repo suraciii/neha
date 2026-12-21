@@ -32,6 +32,7 @@ function impactSummary(impact: DepartureImpact): string {
     sharedPages: impact.shared_pages_to_archive,
     privatePages: impact.private_pages_deleted,
     groups: impact.groups_needing_successor,
+    tasks: impact.open_tasks_to_cancel,
   });
 }
 

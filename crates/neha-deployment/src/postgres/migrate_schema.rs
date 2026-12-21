@@ -12,6 +12,7 @@ use neha_record_sql::postgres::schema::{
     finalize_event_delete_guard, preserve_finalized_event_delete_guard, quote_pg_identifier,
     release_schema_session_lock, space_tables_present, table_exists, v56_schema_present,
     v57_schema_present, v58_schema_present, v59_schema_present, v60_schema_present,
+    v61_schema_present,
 };
 use neha_record_sql::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 use sqlx::Connection as _;
@@ -409,13 +410,14 @@ async fn verify_contract_objects_present(
         || !v58_schema_present(connection).await?
         || !v59_schema_present(connection).await?
         || !v60_schema_present(connection).await?
+        || !v61_schema_present(connection).await?
         || !clean_space_indexes_valid(connection).await?
         || !host_v15_schema_present(connection).await?
         || !host_v16_schema_present(connection).await?
         || !host_v17_schema_present(connection).await?
     {
         return Err(PostgresError::Config(
-            "contract requires Space tables, schema 56, 57, 58, 59, 60 (including valid clean indexes), and Host schema 15/16/17 objects; run migrate-schema --expand first"
+            "contract requires Space tables, schema 56, 57, 58, 59, 60, 61 (including valid clean indexes), and Host schema 15/16/17 objects; run migrate-schema --expand first"
                 .to_owned(),
         ));
     }
@@ -553,6 +555,7 @@ mod tests {
     use neha_record_sql::postgres::{PostgresError, drop_test_schema};
     use neha_record_sql::schema::{
         SCHEMA_VERSION, V37_TABLES, V38_TABLES, V56_TABLES, V58_TABLES, V59_TABLES, V60_TABLES,
+        V61_TABLES,
     };
     use neha_space::test_support::postgres::purge_space_for_test as purge;
     use sqlx::Connection as _;
@@ -954,6 +957,7 @@ mod tests {
             .chain(V58_TABLES)
             .chain(V59_TABLES)
             .chain(V60_TABLES)
+            .chain(V61_TABLES)
             .chain(["space_worker_cleanups"])
         {
             sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -1110,6 +1114,7 @@ mod tests {
             .chain(V58_TABLES)
             .chain(V59_TABLES)
             .chain(V60_TABLES)
+            .chain(V61_TABLES)
         {
             let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
                 .bind(table)
@@ -1529,6 +1534,7 @@ mod tests {
             .chain(V58_TABLES)
             .chain(V59_TABLES)
             .chain(V60_TABLES)
+            .chain(V61_TABLES)
         {
             let columns: Vec<(String, String)> = sqlx::query_as(
                 "SELECT column_name, data_type FROM information_schema.columns \
@@ -1599,6 +1605,7 @@ mod tests {
             .chain(V58_TABLES)
             .chain(V59_TABLES)
             .chain(V60_TABLES)
+            .chain(V61_TABLES)
         {
             let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "SELECT COUNT(*) FROM {table} WHERE space_id = $1"
@@ -1905,20 +1912,20 @@ mod tests {
         let admin = test_admin_pool(&url, &schema).await.unwrap();
         let mut conn = admin.acquire().await.unwrap();
 
-        // Rewind to an authentic N-2 (58/58) baseline predating schema 59/60.
+        // Rewind to an authentic N-2 (59/59) baseline predating schema 60/61.
         for statement in [
-            "DROP TABLE IF EXISTS approval_exceptions",
             "DROP TABLE IF EXISTS labs_overrides",
+            "DROP TABLE IF EXISTS digest_watermarks",
         ] {
             sqlx::query(statement).execute(&mut *conn).await.unwrap();
         }
         sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
-            .bind(58)
+            .bind(59)
             .execute(&mut *conn)
             .await
             .unwrap();
-        assert!(!super::v59_schema_present(&mut conn).await.unwrap());
         assert!(!super::v60_schema_present(&mut conn).await.unwrap());
+        assert!(!super::v61_schema_present(&mut conn).await.unwrap());
 
         // Seed a Space with an unpruned terminal Run and a pruned terminal Run
         // written before `finished_at` was backfilled (no `finished_at`).
@@ -1965,18 +1972,19 @@ mod tests {
             tx.commit().await.unwrap();
         }
 
-        // 1. Expand keeps the v57 objects, installs the v58/v59 tables,
+        // 1. Expand keeps the v57 objects, installs the v58/v59/v60/v61 tables,
         //    backfills `run-pre-expand`, skips `run-pruned`, and keeps
         //    `neha.migration_resume` active while `min_reader_version < 57`.
         let expanded = super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Expand)
             .await
             .unwrap();
-        assert_eq!(expanded.space_version, 58);
-        assert_eq!(expanded.space_min_reader_version, 58);
+        assert_eq!(expanded.space_version, 59);
+        assert_eq!(expanded.space_min_reader_version, 59);
         assert!(super::v57_schema_present(&mut conn).await.unwrap());
         assert!(super::v58_schema_present(&mut conn).await.unwrap());
         assert!(super::v59_schema_present(&mut conn).await.unwrap());
         assert!(super::v60_schema_present(&mut conn).await.unwrap());
+        assert!(super::v61_schema_present(&mut conn).await.unwrap());
         assert!(super::clean_space_indexes_valid(&mut conn).await.unwrap());
 
         let pre_expand_finished: Option<i64> = sqlx::query_scalar(

@@ -34,6 +34,7 @@
     <string name="error_scan_bundled_only">Scanning is available only in the Neha app.</string>
     <string name="error_scan_empty">That QR code did not contain a Space address.</string>
     <string name="error_updates_bundled_only">Updates are available only in the Neha app.</string>
+    <string name="error_catalog_bundled_only">Your Spaces sync is available only in the Neha app.</string>
     <string name="error_updater_unavailable">The Android updater is not available.</string>
     <string name="error_receive_beta_invalid">enabled must be true or false.</string>
     <string name="camera_permission_message">Camera access is needed to scan a QR code. You can still type the address.</string>

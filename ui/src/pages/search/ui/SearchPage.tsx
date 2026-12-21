@@ -108,7 +108,7 @@ export default function SearchPage(props: SearchPageProps) {
     if (filters.board !== null) arguments_.chat = filters.board;
     if (filters.file) arguments_.file = true;
     if (filters.since !== null) arguments_.since = filters.since;
-    if (filters.older) arguments_.older = true;
+    if (filters.before !== undefined) arguments_.before = filters.before;
 
     return props.commands.command("search", arguments_);
   }

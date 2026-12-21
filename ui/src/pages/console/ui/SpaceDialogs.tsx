@@ -31,6 +31,7 @@ const departureImpactFields = [
   },
   { key: "private_pages_deleted", label: "console.departure_impact.private_pages_deleted" },
   { key: "groups_needing_successor", label: "console.departure_impact.groups_needing_successor" },
+  { key: "open_tasks_to_cancel", label: "console.departure_impact.open_tasks_to_cancel" },
 ] as const;
 
 interface DepartureImpactPreviewProps {

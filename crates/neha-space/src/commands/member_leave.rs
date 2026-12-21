@@ -4,7 +4,8 @@ use std::collections::HashSet;
 
 use neha::id::Id;
 use neha::record::{
-    Author, EventDraft, EventKind, PageAccess, PagePublicLinkRevoked, PageTransferred, UserRemoved,
+    Author, EventDraft, EventKind, PageAccess, PagePublicLinkRevoked, PageTransferred, TaskState,
+    TaskStateChanged, TaskUpdated, UserRemoved,
 };
 use neha::time::Timestamp;
 use serde_json::json;
@@ -541,9 +542,15 @@ async fn remove_account_inner(
     containers.sort_unstable();
     containers.dedup();
     let _groups = context.locks.groups().lock_many(&containers).await;
+    // Unfinished Tasks the departing Member owns in a container they will
+    // lose Post permission in would stay permanently unclaimable. Cancel them
+    // in the same commit, before UserRemoved drops their roles; never hand
+    // them to someone else.
+    let task_drafts = canceled_departing_tasks(&context, account.id).await?;
     let had_secret_writes = !secret_writes.is_empty();
-    let mut drafts = Vec::with_capacity(1 + rule_drafts.len());
+    let mut drafts = Vec::with_capacity(1 + rule_drafts.len() + task_drafts.len());
     drafts.extend(rule_drafts);
+    drafts.extend(task_drafts);
     drafts.push(draft);
     let appended = append_with_secrets(
         context.store,
@@ -589,6 +596,66 @@ fn owned_work(context: &CommandContext<'_>, account: Id) -> Result<Vec<Id>, ApiE
         .collect::<Vec<_>>();
     work.sort_unstable();
     Ok(work)
+}
+
+/// Builds the canceling drafts for the departing Member's unfinished Tasks in
+/// containers whose Post permission they lose when they leave.
+async fn canceled_departing_tasks(
+    context: &CommandContext<'_>,
+    account: Id,
+) -> Result<Vec<EventDraft>, ApiError> {
+    let containers = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        crate::space_backend::departure_orphan_task_containers(&state, account)
+    };
+    if containers.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut groups: Vec<Id> = containers.iter().copied().collect();
+    groups.sort_unstable();
+    let tasks = context
+        .store
+        .reader()
+        .tasks_for_groups(&groups, false)
+        .await
+        .map_err(store_error)?;
+    let mut orphan_tasks: Vec<_> = tasks
+        .into_iter()
+        .filter(|task| crate::space_backend::departure_task_is_orphan(task, &containers, account))
+        .collect();
+    orphan_tasks.sort_by_key(|task| task.task);
+    let mut drafts = Vec::with_capacity(orphan_tasks.len() * 2);
+    for task in orphan_tasks {
+        drafts.push(EventDraft::new(
+            EventKind::TaskUpdated,
+            Author::User(account),
+            serde_json::to_value(TaskUpdated {
+                task: task.task,
+                assignee: None,
+                clear_assignee: Some(true),
+                tags: None,
+                needs: None,
+            })
+            .map_err(super::json_error)?,
+        ));
+        drafts.push(EventDraft::new(
+            EventKind::TaskStateChanged,
+            Author::User(account),
+            serde_json::to_value(TaskStateChanged {
+                task: task.task,
+                state: TaskState::Canceled,
+                run: None,
+                bot: None,
+                by: task.owner,
+                reason: Some("owner left the Space".to_owned()),
+            })
+            .map_err(super::json_error)?,
+        ));
+    }
+    Ok(drafts)
 }
 
 fn owned_bots(context: &CommandContext<'_>, account: Id) -> Result<Vec<Id>, ApiError> {

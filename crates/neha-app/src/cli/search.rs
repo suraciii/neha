@@ -92,6 +92,7 @@ pub(super) async fn run(command: SearchCommand) -> Result<()> {
             since,
             until,
             older,
+            before: None,
         }),
     )
     .await?;

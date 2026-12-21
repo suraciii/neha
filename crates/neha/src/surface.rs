@@ -1058,9 +1058,26 @@ pub enum CommandCall {
         content: String,
     },
     /// Lists readable Pages and Files in a Board's Library.
+    ///
+    /// Pinned items are always returned whole; the regular lists page with
+    /// `pages_cursor` and `files_cursor`.
     BoardLibrary {
         /// The Board.
         board: Id,
+        /// Continues the regular Page list after this Page cursor, when named.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        pages_cursor: Option<LibraryPageCursor>,
+        /// Continues the regular File list older than this record cursor, when
+        /// named.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        files_cursor: Option<Seq>,
+        /// Maximum number of regular Pages and Files to return (clamped to
+        /// [`MAX_LIBRARY_ITEMS`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        limit: Option<usize>,
     },
     /// Removes a File from a Board's Library.
     BoardFileDelete {
@@ -1242,7 +1259,8 @@ pub enum CommandCall {
     /// Searches the record the caller can read.
     ///
     /// The answer groups the newest matches by kind; `older` widens each
-    /// group to older matches.
+    /// group to older matches, and `before` continues from the `next_cursor`
+    /// a previous answer named.
     Search(Search),
     /// Sends a Message to a Chat.
     MessageSend(MessageSend),
@@ -3759,6 +3777,68 @@ pub struct Search {
     /// Widens each kind to older matches.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub older: bool,
+    /// Reads only matches older than this cursor, when named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub before: Option<SearchCursor>,
+}
+
+/// One search kind's position in the record-cursor order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct SearchSeqCursor {
+    /// The last returned item's record cursor.
+    pub seq: Seq,
+    /// The last returned item's identifier.
+    pub id: Id,
+}
+
+/// One search kind's position in the time order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct SearchTimeCursor {
+    /// The last returned item's time.
+    pub at: Timestamp,
+    /// The last returned item's identifier.
+    pub id: Id,
+}
+
+/// Where one search page ended for each kind it returned.
+///
+/// A client passes the `next_cursor` of one answer back as `before` to read
+/// older matches: each kind continues strictly after the position its group
+/// ended at, so no result repeats and a crowded kind cannot starve another.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct SearchCursor {
+    /// The last Message shown, ordered by `(seq, id)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub message: Option<SearchSeqCursor>,
+    /// The last File shown, ordered by `(seq, id)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub file: Option<SearchSeqCursor>,
+    /// The last Page shown, ordered by `(updated, id)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub page: Option<SearchTimeCursor>,
+    /// The last Bot shown, ordered by `(created, id)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub bot: Option<SearchTimeCursor>,
+    /// The last Group shown, ordered by `(created, id)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub group: Option<SearchTimeCursor>,
+    /// The last Board or Board Canvas result, ordered by time then id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub board: Option<SearchTimeCursor>,
+    /// The last Group Canvas result, ordered by time then id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub canvas: Option<SearchTimeCursor>,
 }
 
 /// The kind of thing a search matched.
@@ -3831,6 +3911,11 @@ pub struct SearchResults {
     ///
     /// A kind the search matched nothing of has no group.
     pub groups: Vec<SearchGroup>,
+    /// The cursor to pass as `before` for the next (older) page, when some
+    /// group has older matches left.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub next_cursor: Option<SearchCursor>,
 }
 
 /// The parameters of `run_list`.
@@ -4765,6 +4850,20 @@ pub struct PageLibraryView {
     /// The caller's pins among the currently readable Pages and Files.
     #[serde(default)]
     pub pins: Vec<LibraryPinKey>,
+}
+
+/// The position of one Page in a Board Library's regular Page list.
+///
+/// The cursor names the last Page the previous page returned, in the
+/// `updated DESC, page_id DESC` order the Board Library reads, so the next
+/// page continues with older Pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct LibraryPageCursor {
+    /// The last returned Page's update time.
+    pub updated: Timestamp,
+    /// The last returned Page's identifier.
+    pub page: Id,
 }
 
 /// What kind of Library item a pin names.

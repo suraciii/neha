@@ -800,8 +800,16 @@ pub(super) async fn board(command: BoardCommand) -> Result<()> {
         BoardCommand::Library {
             command: BoardLibraryCommand::List { board, json },
         } => {
-            let library: BoardLibraryResult =
-                client::command_typed(&credential, CommandCall::BoardLibrary { board }).await?;
+            let library: BoardLibraryResult = client::command_typed(
+                &credential,
+                CommandCall::BoardLibrary {
+                    board,
+                    pages_cursor: None,
+                    files_cursor: None,
+                    limit: None,
+                },
+            )
+            .await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&library)?);
             } else if library.pages.is_empty() && library.files.is_empty() {

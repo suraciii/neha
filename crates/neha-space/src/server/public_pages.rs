@@ -32,6 +32,26 @@ pub(super) async fn public_page(
     headers: HeaderMap,
     PathParams(token): PathParams<String>,
 ) -> Response {
+    serve_public_page(server, &headers, &token).await
+}
+
+/// Serves one Space-scoped public Page snapshot under `/p/<space_id>/<token>`.
+///
+/// A link naming another Space answers the same 404 as an unknown token, so
+/// one Space's public route never reveals or serves another's snapshots.
+pub(super) async fn public_page_scoped(
+    State(server): State<Arc<SpaceServer>>,
+    headers: HeaderMap,
+    PathParams((space_id, token)): PathParams<(String, String)>,
+) -> Response {
+    if space_id != server.plane.space_id {
+        return not_found();
+    }
+    serve_public_page(server, &headers, &token).await
+}
+
+/// Answers one public snapshot request on the configured public origin.
+async fn serve_public_page(server: Arc<SpaceServer>, headers: &HeaderMap, token: &str) -> Response {
     let public_pages = &server.plane.config.public_pages;
     let origin = public_pages.origin.as_deref();
     let enabled = server
@@ -53,7 +73,7 @@ pub(super) async fn public_page(
     if !super::same_authority(origin, host, scheme) {
         return not_found();
     }
-    let Some(hash) = token_hash(&token) else {
+    let Some(hash) = token_hash(token) else {
         return not_found();
     };
     let bytes = match server.blobs.get_public_page(&hash).await {
@@ -162,6 +182,59 @@ mod tests {
         options.delegated = None;
         let opened = crate::OpeningSpace::open(options).await.unwrap();
         (directory, opened)
+    }
+
+    /// Opens one delegated Space under a multi-Space Subdomain or Cluster
+    /// policy whose configuration names `origin` as its public Pages origin.
+    async fn delegated_public_pages_server(
+        origin: &str,
+        deployment: crate::config::DeploymentMode,
+        multi_space: bool,
+        domain: &str,
+        space_id: neha::id::Id,
+    ) -> Result<(tempfile::TempDir, crate::OpeningSpace), crate::ServerError> {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(
+            directory.path().join("config.toml"),
+            format!("[public_pages]\norigin = \"{origin}\"\nallow_public_page_links = true\n"),
+        )
+        .unwrap();
+        let home = Home::open(directory.path()).unwrap();
+        let mut options = crate::server::SpaceOptions::from_env(home).unwrap();
+        options.public_url = Some(format!("https://team.{domain}"));
+        options.proxy = if deployment == crate::config::DeploymentMode::Cluster {
+            neha_net::proxy::ProxyConfig::cluster_for_test("public-pages-test", "127.0.0.1/32")
+                .unwrap()
+        } else {
+            neha_net::proxy::ProxyConfig::standalone_for_test()
+        };
+        options.workers = crate::config::WorkerPlan::LocalOnly;
+        options.database_plan = Some(crate::config::DatabasePlan::Sqlite);
+        options.delegated = Some(crate::server::DelegatedSpaceOptions {
+            authority: Arc::new(crate::server::test_support::TestSessionAuthority),
+            directory: Arc::new(crate::server::test_support::TestSpaceDirectory),
+            space_id: Some(space_id.to_string()),
+            policy: crate::config::DeploymentPolicy::resolve(
+                deployment,
+                multi_space,
+                Some(domain),
+                false,
+                false,
+                None,
+            )
+            .unwrap(),
+            cluster_node: None,
+            database: None,
+            space_id_override: None,
+            storage: None,
+            shared: None,
+            models: None,
+            deployment_plugins: None,
+            deployment_flags: None,
+            hosted_compute: None,
+        });
+        let opened = crate::OpeningSpace::open(options).await?;
+        Ok((directory, opened))
     }
 
     fn request(path: &str, host: &str) -> Request<Body> {
@@ -282,6 +355,186 @@ mod tests {
         let token = URL_SAFE_NO_PAD.encode([9_u8; 32]);
         let response = disabled
             .server()
+            .router()
+            .oneshot(request(&format!("/p/{token}"), "pages.example.com"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn a_space_scoped_public_snapshot_serves_only_its_own_space_id() {
+        let (_directory, opened) =
+            public_pages_server(Some("https://pages.example.com"), true).await;
+        let server = opened.server().clone();
+        let raw = [0x21_u8; 32];
+        let token = URL_SAFE_NO_PAD.encode(raw);
+        let hash = token_hash(&token).unwrap();
+        server
+            .blobs
+            .put_public_page(&hash, bytes::Bytes::from_static(b"<h1>Scoped</h1>"))
+            .await
+            .unwrap();
+        let app = server.router();
+        let space_id = server.plane.space_id.clone();
+        let other = neha::id::Id::new();
+
+        let served = app
+            .clone()
+            .oneshot(request(
+                &format!("/p/{space_id}/{token}"),
+                "pages.example.com",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(served.status(), StatusCode::OK);
+        assert!(served.headers().get(SET_COOKIE).is_none());
+        let body = axum::body::to_bytes(served.into_body(), 4096)
+            .await
+            .unwrap();
+        assert_eq!(&body[..], b"<h1>Scoped</h1>");
+
+        for path in [
+            format!("/p/{other}/{token}"),
+            format!("/p/not-an-id/{token}"),
+            format!("/p/{space_id}/{token}/extra"),
+        ] {
+            let refused = app
+                .clone()
+                .oneshot(request(&path, "pages.example.com"))
+                .await
+                .unwrap();
+            assert_eq!(refused.status(), StatusCode::NOT_FOUND, "{path}");
+        }
+
+        // The signed-in Space origin never serves the scoped public route.
+        let refused = app
+            .clone()
+            .oneshot(request(
+                &format!("/p/{space_id}/{token}"),
+                "space.example.com",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn subdomain_and_cluster_deployments_serve_space_scoped_public_pages() {
+        for deployment in [
+            crate::config::DeploymentMode::Standalone,
+            crate::config::DeploymentMode::Cluster,
+        ] {
+            let space_id = neha::id::Id::new();
+            let (_directory, opened) = delegated_public_pages_server(
+                "https://pages.example.net",
+                deployment,
+                true,
+                "neha.example.com",
+                space_id,
+            )
+            .await
+            .unwrap_or_else(|error| panic!("{deployment:?}: {error}"));
+            let server = opened.server().clone();
+            assert!(
+                server.plane.config.public_pages_enabled(deployment),
+                "{deployment:?} serves public Pages"
+            );
+            let raw = [0x31_u8; 32];
+            let token = URL_SAFE_NO_PAD.encode(raw);
+            let hash = token_hash(&token).unwrap();
+            server
+                .blobs
+                .put_public_page(&hash, bytes::Bytes::from_static(b"<h1>Multi</h1>"))
+                .await
+                .unwrap();
+            let app = server.router();
+
+            let served = app
+                .clone()
+                .oneshot(request(
+                    &format!("/p/{space_id}/{token}"),
+                    "pages.example.net",
+                ))
+                .await
+                .unwrap();
+            assert_eq!(served.status(), StatusCode::OK, "{deployment:?}");
+            // The Space's own subdomain never serves the public snapshot.
+            let refused = app
+                .clone()
+                .oneshot(request(
+                    &format!("/p/{space_id}/{token}"),
+                    "team.neha.example.com",
+                ))
+                .await
+                .unwrap();
+            assert_eq!(refused.status(), StatusCode::NOT_FOUND, "{deployment:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_public_pages_origin_inside_the_deployment_namespace_is_refused() {
+        for deployment in [
+            crate::config::DeploymentMode::Standalone,
+            crate::config::DeploymentMode::Cluster,
+        ] {
+            for origin in [
+                "https://neha.example.com",
+                "https://team.neha.example.com",
+                "https://a.b.neha.example.com",
+            ] {
+                let result = delegated_public_pages_server(
+                    origin,
+                    deployment,
+                    true,
+                    "neha.example.com",
+                    neha::id::Id::new(),
+                )
+                .await;
+                match result {
+                    Ok(_) => panic!("{deployment:?} accepted public origin {origin}"),
+                    Err(crate::ServerError::Config(crate::config::ConfigError::Invalid(
+                        message,
+                    ))) => {
+                        assert!(message.contains("must differ"), "{origin}: {message}");
+                    }
+                    Err(other) => panic!("{origin}: unexpected start error: {other}"),
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_local_space_never_serves_public_pages() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(
+            directory.path().join("config.toml"),
+            "[public_pages]\norigin = \"https://pages.example.com\"\nallow_public_page_links = true\n",
+        )
+        .unwrap();
+        let home = Home::open(directory.path()).unwrap();
+        let mut options = crate::server::SpaceOptions::from_env(home).unwrap();
+        options.proxy = neha_net::proxy::ProxyConfig::local_for_test();
+        options.workers = crate::config::WorkerPlan::LocalOnly;
+        options.database_plan = Some(crate::config::DatabasePlan::Sqlite);
+        options.delegated = None;
+        let opened = crate::OpeningSpace::open(options).await.unwrap();
+        let server = opened.server().clone();
+        assert!(
+            !server
+                .plane
+                .config
+                .public_pages_enabled(crate::config::DeploymentMode::Local)
+        );
+        let raw = [0x41_u8; 32];
+        let token = URL_SAFE_NO_PAD.encode(raw);
+        let hash = token_hash(&token).unwrap();
+        server
+            .blobs
+            .put_public_page(&hash, bytes::Bytes::from_static(b"<h1>Local</h1>"))
+            .await
+            .unwrap();
+        let response = server
             .router()
             .oneshot(request(&format!("/p/{token}"), "pages.example.com"))
             .await

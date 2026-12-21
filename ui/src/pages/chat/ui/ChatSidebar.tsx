@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { For, Show } from "solid-js";
-import type { Account, BoardView, Bot, Commands, Message, User } from "@/shared/api";
+import type { Account, BoardView, Bot, Commands, Group, Message, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
@@ -22,6 +22,7 @@ export default function ChatSidebar(props: {
   publicPagesEnabled?: boolean;
   account: Account;
   users: User[];
+  groups?: Group[];
   boards?: BoardView[];
   commands: Commands;
   pageEvents: number;
@@ -138,6 +139,7 @@ export default function ChatSidebar(props: {
             publicPagesEnabled={props.publicPagesEnabled}
             account={props.account}
             users={props.users}
+            groups={props.groups ?? []}
             boards={props.boards ?? []}
             commands={props.commands}
             pageEvents={props.pageEvents}

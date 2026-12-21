@@ -36,6 +36,11 @@ pub struct DepartureImpact {
     pub private_pages_deleted: usize,
     /// Groups whose owner must choose an in-Group successor.
     pub groups_needing_successor: usize,
+    /// Open Tasks the Member owns in shared containers whose workspaces they
+    /// leave when they go; the departure cancels these rather than leaving
+    /// them permanently unclaimable.
+    #[serde(default)]
+    pub open_tasks_to_cancel: usize,
 }
 
 /// The offline directory facts the hosting layer reconciles.

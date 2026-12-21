@@ -95,6 +95,7 @@ export default function BoardsPage(props: BoardsPageProps) {
             soloLocal={props.soloLocal?.() === true}
             publicPagesEnabled={props.publicPagesEnabled?.() === true}
             boards={[...props.boards(), ...props.archivedBoards()]}
+            groups={props.groups()}
             users={props.users()}
             bots={props.bots()}
             computers={props.computers()}

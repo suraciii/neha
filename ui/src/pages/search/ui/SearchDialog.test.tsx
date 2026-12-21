@@ -337,7 +337,6 @@ describe("the command palette", () => {
       board: null,
       file: false,
       since: null,
-      older: false,
     });
     expect(scope.classList.contains("is-active")).toBe(true);
 
@@ -371,7 +370,6 @@ describe("the command palette", () => {
       board: null,
       file: false,
       since: null,
-      older: false,
     });
     expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
     expect(scope.value).toBe("all");

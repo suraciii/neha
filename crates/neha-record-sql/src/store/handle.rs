@@ -262,6 +262,18 @@ impl Store {
             .await
     }
 
+    /// Records a User's Attention Digest watermark without appending events.
+    ///
+    /// The watermark never moves backwards. Returns the watermark now held.
+    pub async fn set_digest_watermark(
+        &self,
+        user: Id,
+        seq: Seq,
+        at: neha::time::Timestamp,
+    ) -> Result<crate::store::DigestWatermark, StoreError> {
+        self.backend.set_digest_watermark(user, seq, at).await
+    }
+
     /// Claims a command identifier before an idempotent effect runs.
     pub async fn claim_command(
         &self,
@@ -1166,6 +1178,14 @@ impl RecordBackend for Store {
     ) -> BoxFuture<'_, Result<bool, StoreError>> {
         self.backend
             .set_library_pin(user, scope, item_kind, item_id, pinned, pinned_at)
+    }
+    fn set_digest_watermark(
+        &self,
+        user: Id,
+        seq: Seq,
+        at: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<crate::store::DigestWatermark, StoreError>> {
+        self.backend.set_digest_watermark(user, seq, at)
     }
     fn continuation(
         &self,

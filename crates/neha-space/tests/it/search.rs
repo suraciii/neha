@@ -327,6 +327,7 @@ fn query() -> Search {
         since: None,
         until: None,
         older: false,
+        before: None,
     }
 }
 
@@ -701,6 +702,7 @@ async fn a_search_pages_the_newest_pages_and_reports_more() {
 
     let widened = Search {
         older: true,
+        before: None,
         ..portfolio
     };
     let answer = search(&seeded, &seeded.ada, widened).await.unwrap();
@@ -831,6 +833,7 @@ async fn page_search_reads_past_unreadable_matches_and_bounds_the_library() {
     // unreadable ones, and reports no further visible match.
     let widened = Search {
         older: true,
+        before: None,
         ..starvation
     };
     let answer = search(&seeded, &seeded.ada, widened).await.unwrap();
@@ -1156,4 +1159,94 @@ async fn an_old_nul_message_survives_restart_and_rebuild() {
         .close()
         .await
         .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn search_cursor_paginates_older_matches_without_repeating_a_kind() {
+    let seeded = seeded().await;
+    let mut added = Vec::new();
+    for index in 0..25 {
+        let message = Id::new();
+        added.push(message);
+        append_at(
+            &seeded,
+            &format!("search-cursor:{index}"),
+            Timestamp::from_microseconds(1_700_000_000_000_000 + i64::from(index)).unwrap(),
+            vec![EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(seeded.ada.id),
+                json!({
+                    "message": message,
+                    "chat": seeded.scout_chat,
+                    "text": format!("budget follow-up {index}"),
+                }),
+            )],
+        )
+        .await;
+    }
+
+    // The first page holds 20 Messages (the default page size) and leaves
+    // seven older "budget" Messages for the next pages.
+    let first = search(&seeded, &seeded.ada, query()).await.unwrap();
+    let first_messages = group(&first, SearchKind::Message).expect("Messages match");
+    assert_eq!(first_messages.results.len(), 20);
+    assert!(first_messages.more);
+    assert!(
+        group(&first, SearchKind::Bot).is_some(),
+        "the first page still lists the matching Bot"
+    );
+    assert!(group(&first, SearchKind::Page).is_some());
+    let mut handled: Vec<Id> = first_messages.results.iter().map(|row| row.id).collect();
+    let mut cursor = first.next_cursor.clone();
+    {
+        let current = cursor
+            .as_ref()
+            .expect("a page with older matches names a cursor");
+        assert!(current.message.is_some());
+        assert!(current.bot.is_some());
+        assert!(current.file.is_some());
+        assert!(current.page.is_some());
+    }
+
+    let mut rounds = 0;
+    while let Some(before) = cursor.take() {
+        let answer = search(
+            &seeded,
+            &seeded.ada,
+            Search {
+                before: Some(before),
+                ..query()
+            },
+        )
+        .await
+        .unwrap();
+        if let Some(messages) = group(&answer, SearchKind::Message) {
+            assert!(messages.results.len() <= 20);
+            handled.extend(messages.results.iter().map(|row| row.id));
+        }
+        // Kinds exhausted on the first page do not come back on a later page:
+        // their cursor position advanced past the only result they showed.
+        assert!(
+            group(&answer, SearchKind::Bot).is_none(),
+            "the Bot kind does not repeat across pages"
+        );
+        assert!(group(&answer, SearchKind::Page).is_none());
+        assert!(group(&answer, SearchKind::File).is_none());
+        cursor = answer.next_cursor;
+        rounds += 1;
+        assert!(rounds < 5, "the cursor chain terminates");
+    }
+    assert_eq!(
+        handled.len(),
+        27,
+        "the pages cover the two seeded Messages and all 25 added ones once"
+    );
+    let mut unique = handled;
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), 27, "no Message repeats across pages");
+    assert!(
+        added.iter().all(|message| unique.contains(message)),
+        "every added Message is reachable through the cursor"
+    );
 }

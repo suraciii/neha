@@ -2,3 +2,12 @@
 	encode zstd gzip
 	reverse_proxy space:7337
 }
+
+# Public read-only Page links use a dedicated origin outside the deployment
+# domain and its Space wildcard (for example pages.example.net). Route that
+# host to the same listener too, and set NEHA_PUBLIC_PAGES_ORIGIN on the
+# deployment:
+#
+# pages.example.net {
+# 	reverse_proxy space:7337
+# }

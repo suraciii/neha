@@ -29,7 +29,7 @@ use crate::store::background::BackgroundProcessRow;
 
 use super::{
     AppendPlanner, AppendRequest, AppendResult, BotCostTotals, CommandRecord,
-    ComputeUsageRecordRow, EventPage, MemberQuotaWrite, PlannedAppend, Projection,
+    ComputeUsageRecordRow, DigestWatermark, EventPage, MemberQuotaWrite, PlannedAppend, Projection,
     ProjectionMetadata, QuotaPolicyWrite, ReadBackend, ReasoningSummary, RecordBackend, Routing,
     RoutingIds, RunCostTotals, StoreError, StoreReader, StoredChannelConnection, StoredMemberQuota,
     StoredPushSubscription, StoredQuotaPolicy, StoredReasoning, StoredRunMetadata, StoredSecret,
@@ -321,6 +321,18 @@ impl ProjectedStore {
             .record
             .set_library_pin(user, scope, item_kind, item_id, pinned, pinned_at)
             .await
+    }
+
+    /// Records a User's Attention Digest watermark without appending events.
+    ///
+    /// The watermark never moves backwards. Returns the watermark now held.
+    pub async fn set_digest_watermark(
+        &self,
+        user: Id,
+        seq: Seq,
+        at: neha::time::Timestamp,
+    ) -> Result<DigestWatermark, StoreError> {
+        self.inner.record.set_digest_watermark(user, seq, at).await
     }
 
     /// Claims a command identifier before an idempotent effect runs.
@@ -1975,6 +1987,14 @@ impl RecordBackend for ProjectedStore {
         self.inner
             .record
             .set_library_pin(user, scope, item_kind, item_id, pinned, pinned_at)
+    }
+    fn set_digest_watermark(
+        &self,
+        user: Id,
+        seq: Seq,
+        at: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<DigestWatermark, StoreError>> {
+        self.inner.record.set_digest_watermark(user, seq, at)
     }
     fn continuation(
         &self,

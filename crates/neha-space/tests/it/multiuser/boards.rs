@@ -109,9 +109,17 @@ async fn attaching_a_standalone_board_does_not_grant_group_readers_access() {
     .await;
     assert!(try_command(&mut fixture.member, read(board)).await.is_err());
     assert!(
-        try_command(&mut fixture.member, CommandCall::BoardLibrary { board })
-            .await
-            .is_err()
+        try_command(
+            &mut fixture.member,
+            CommandCall::BoardLibrary {
+                board,
+                pages_cursor: None,
+                files_cursor: None,
+                limit: None
+            }
+        )
+        .await
+        .is_err()
     );
     fixture.close().await;
 }
@@ -816,8 +824,16 @@ async fn bot_file_download_follows_board_grants_not_global_bot_access() {
         },
     )
     .await;
-    let after_member_delete =
-        command(&mut fixture.owner, CommandCall::BoardLibrary { board }).await;
+    let after_member_delete = command(
+        &mut fixture.owner,
+        CommandCall::BoardLibrary {
+            board,
+            pages_cursor: None,
+            files_cursor: None,
+            limit: None,
+        },
+    )
+    .await;
     assert_eq!(after_member_delete["files"].as_array().unwrap().len(), 1);
     assert_eq!(after_member_delete["files"][0]["id"], json!(file_id));
     assert_eq!(
@@ -1152,6 +1168,190 @@ async fn member_leave_deletes_solo_board_and_its_pages_while_keeping_shared_boar
     .await;
     assert_eq!(kept_page["owner"], json!(fixture.owner_id));
     assert_eq!(kept_page["read_only"], json!(true));
+
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn member_leave_cancels_their_unfinished_tasks_only_where_they_lose_post() {
+    let (mut fixture, _outsider) = group_fixture(&["Scout"], Vec::new()).await;
+    let bot = fixture.bots[0];
+    // Member owns a shared Board and a Task in it.
+    let shared_board = id(&command(
+        &mut fixture.member,
+        create(vec![fixture.owner_id], vec![bot]),
+    )
+    .await["board"]);
+    // A public Group keeps Everyone's Post role after the Member leaves, so a
+    // Task there is not orphaned.
+    let public_group = id(&command(
+        &mut fixture.owner,
+        CommandCall::GroupCreate(neha::surface::GroupCreate {
+            description: None,
+            name: "Open".to_owned(),
+            users: Vec::new(),
+            bots: vec![bot],
+            public: true,
+        }),
+    )
+    .await["group"]);
+    command(
+        &mut fixture.owner,
+        CommandCall::GroupGrantSet {
+            group: public_group,
+            principal: GroupPrincipal::Everyone,
+            role: GroupRole::Post,
+        },
+    )
+    .await;
+    // An assigned Task in a plain Group is claimed at once. A Waiting Task
+    // that depends on it stays unclaimed and unfinished.
+    let group_root = id(&command(
+        &mut fixture.owner,
+        CommandCall::TaskCreate {
+            group: fixture.group,
+            text: "group root".to_owned(),
+            assignee: Some(bot),
+            tags: Vec::new(),
+            needs: Vec::new(),
+        },
+    )
+    .await["task"]);
+    let public_root = id(&command(
+        &mut fixture.owner,
+        CommandCall::TaskCreate {
+            group: public_group,
+            text: "public root".to_owned(),
+            assignee: Some(bot),
+            tags: Vec::new(),
+            needs: Vec::new(),
+        },
+    )
+    .await["task"]);
+    let board_task = id(&command(
+        &mut fixture.member,
+        CommandCall::TaskCreate {
+            group: shared_board,
+            text: "board orphan".to_owned(),
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+        },
+    )
+    .await["task"]);
+    let group_task = id(&command(
+        &mut fixture.member,
+        CommandCall::TaskCreate {
+            group: fixture.group,
+            text: "group orphan".to_owned(),
+            assignee: Some(bot),
+            tags: Vec::new(),
+            needs: vec![group_root],
+        },
+    )
+    .await["task"]);
+    let public_task = id(&command(
+        &mut fixture.member,
+        CommandCall::TaskCreate {
+            group: public_group,
+            text: "public task".to_owned(),
+            assignee: Some(bot),
+            tags: Vec::new(),
+            needs: vec![public_root],
+        },
+    )
+    .await["task"]);
+    let owner_task = id(&command(
+        &mut fixture.owner,
+        CommandCall::TaskCreate {
+            group: shared_board,
+            text: "owner task".to_owned(),
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+        },
+    )
+    .await["task"]);
+
+    let impact =
+        neha_space::test_support::server::departure_impact(&fixture.running, fixture.member_id)
+            .await;
+    assert_eq!(
+        impact.open_tasks_to_cancel, 2,
+        "only the Member's unfinished Tasks in containers where they lose Post count: {impact:?}"
+    );
+
+    let leaving = neha_space::identity::Account {
+        id: fixture.member_id,
+        display_name: "Member".to_owned(),
+        role: neha::role::Role::Member,
+        is_admin: false,
+    };
+    neha_space::test_support::server::remove_account(&fixture.running, &leaving, 1)
+        .await
+        .unwrap();
+
+    for task in [board_task, group_task] {
+        let shown = command(&mut fixture.owner, CommandCall::TaskShow { task }).await;
+        assert_eq!(shown["state"], json!("canceled"), "{shown}");
+        assert_eq!(shown["assignee"], json!(null), "{shown}");
+    }
+    for task in [public_task, owner_task] {
+        let shown = command(&mut fixture.owner, CommandCall::TaskShow { task }).await;
+        assert_ne!(shown["state"], json!("canceled"), "{shown}");
+    }
+    assert_eq!(
+        command(
+            &mut fixture.owner,
+            CommandCall::TaskShow { task: owner_task }
+        )
+        .await["state"],
+        json!("ready")
+    );
+
+    // The canceling events commit before UserRemoved, so replay removes the
+    // Member's roles only after their owned work is settled.
+    let events = fixture
+        .running
+        .test_fields()
+        .store
+        .events_from(neha::seq::Seq::ZERO, 100_000)
+        .await
+        .unwrap()
+        .events;
+    let removed_seq = events
+        .iter()
+        .find(|event| event.kind == EventKind::UserRemoved)
+        .expect("the departure commits UserRemoved")
+        .seq;
+    for task in [board_task, group_task] {
+        let updated = events
+            .iter()
+            .find(|event| {
+                event.kind == EventKind::TaskUpdated
+                    && event.data["task"] == json!(task)
+                    && event.data["clear_assignee"] == json!(true)
+            })
+            .expect("the orphan Task clears its assignee");
+        let canceled = events
+            .iter()
+            .find(|event| {
+                event.kind == EventKind::TaskStateChanged
+                    && event.data["task"] == json!(task)
+                    && event.data["state"] == json!("canceled")
+            })
+            .expect("the orphan Task is canceled");
+        assert_eq!(
+            canceled.data["reason"],
+            json!("owner left the Space"),
+            "{canceled:?}"
+        );
+        assert!(
+            updated.seq < removed_seq,
+            "clear assignee precedes UserRemoved"
+        );
+        assert!(canceled.seq < removed_seq, "cancel precedes UserRemoved");
+    }
 
     fixture.close().await;
 }

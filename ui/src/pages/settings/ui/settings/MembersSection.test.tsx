@@ -53,6 +53,7 @@ const impact: DepartureImpact = {
   shared_pages_to_archive: 0,
   private_pages_deleted: 0,
   groups_needing_successor: 0,
+  open_tasks_to_cancel: 2,
 };
 
 type TestDeployment = DeploymentConfig & { direct_invitations?: boolean };
@@ -171,6 +172,7 @@ describe("MembersSection", () => {
     expect(onRemoveImpact).toHaveBeenCalledWith("u2");
     expect(onRemove).not.toHaveBeenCalled();
     expect(view.getByText(/Cleanup: 1 owned Bots/)).toBeTruthy();
+    expect(view.getByText(/2 unfinished Tasks canceled/)).toBeTruthy();
 
     flush(() => fireEvent.click(view.getByRole("button", { name: "Confirm remove" })));
     await waitFor(() => expect(onRemove).toHaveBeenCalledWith("u2"));

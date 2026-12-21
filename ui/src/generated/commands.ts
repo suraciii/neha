@@ -8,7 +8,7 @@ import type { FlagReason, FlagStage, LabsScope } from "./flags";
 import type { PathStyle } from "./folder";
 import type { ActionStatus, ApprovalMode, ApprovalReason, ApprovalScope, Author, BotAccess, Caution, GroupBotSubscription, GroupPrincipal, GroupRole, InFlightMode, McpScope, McpTransport, MemoryKind, MemoryScope, MemorySourceKind, NotificationScope, OAuthTokenAuthMethod, OutgoingDraft, OutgoingDraftValues, PageAccess, PlanEntry, QuestionDecision, RuleEffect, RunOrigin, RunStatus, SkillFile, SkillLibrary, SkillScript, StandingOutcome, TaskState, VaultBots, VaultKind, VaultSchema, VaultTemplate, VaultVariable } from "./record";
 import type { ApprovalAudienceView, ApprovalExceptionView, BotUsage, BotView, ChatView, ComputerAccess, ComputerMcpServerConfig, ComputerView, MessageView, QuestionView, RunWaitView, StandingWorkView, StepView, TaskView, UserView } from "./state";
-import type { BotPicture, BotResponseMode, FileSummary, LibraryPinKey, LibraryPinKind, McpOAuthClientSource, McpOAuthClientView, ModelFieldSources, ModelOverrides, ModelSource, PagePublicLinkView, PageSummary, ProviderDiscoveryMode, ProviderProtocol, Thinking, ThinkingLevel } from "./surface";
+import type { BotPicture, BotResponseMode, FileSummary, LibraryPageCursor, LibraryPinKey, LibraryPinKind, McpOAuthClientSource, McpOAuthClientView, ModelFieldSources, ModelOverrides, ModelSource, PagePublicLinkView, PageSummary, ProviderDiscoveryMode, ProviderProtocol, Thinking, ThinkingLevel } from "./surface";
 import type { ModelPricing, ProviderScope, Usage } from "./usage";
 
 /**
@@ -326,7 +326,7 @@ items: Array<AttentionItem>,
 recent_outcomes?: Array<BoardTaskOutcome>,
 /**
  * When the caller last marked every recent Board Task result seen, when
- * this Space process holds such a watermark.
+ * they ever have; the watermark is persisted beside the record.
  */
 digest_seen_at?: string | null, };
 
@@ -358,7 +358,17 @@ files: Array<FileSummary>,
 /**
  * The caller's pins among the currently readable Pages and Files.
  */
-pins: Array<LibraryPinKey>, };
+pins: Array<LibraryPinKey>,
+/**
+ * The cursor for the next page of regular (unpinned) Pages, when more
+ * exist.
+ */
+next_pages_cursor?: LibraryPageCursor,
+/**
+ * The cursor for the next page of regular (unpinned) Files, when more
+ * exist.
+ */
+next_files_cursor?: string, };
 
 /**
  * The Board a write names.
@@ -372,9 +382,9 @@ board: string, };
 /**
  * One Board Task that recently reached a terminal state for the caller.
  *
- * Only a finished or failed Task owned by the caller enters the list, and
- * only while the caller may still read its Board. The digest watermark drops
- * an outcome once the caller marks the backlog seen.
+ * A finished or failed Task enters the list while the caller may still read
+ * its Board or Group, whether the caller owns it or shares the Board. The
+ * digest watermark drops an outcome once the caller marks the backlog seen.
  */
 export type BoardTaskOutcome = {
 /**

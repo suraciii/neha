@@ -2581,6 +2581,7 @@ fn search_args(query: &str) -> Search {
         since: None,
         until: None,
         older: false,
+        before: None,
     }
 }
 
@@ -3130,6 +3131,7 @@ async fn search_contract(fixture: &Fixture) {
         &base.owner,
         Search {
             older: true,
+            before: None,
             ..search_args("pagination")
         },
     )
@@ -3425,7 +3427,15 @@ async fn board_library_and_page_access_follow_the_live_board_grants() {
     )
     .await;
     let library = fixture
-        .command_ok(&base.member, CommandCall::BoardLibrary { board })
+        .command_ok(
+            &base.member,
+            CommandCall::BoardLibrary {
+                board,
+                pages_cursor: None,
+                files_cursor: None,
+                limit: None,
+            },
+        )
         .await;
     assert_eq!(library["pages"][0]["id"], json!(page));
     assert_eq!(library["files"][0]["id"], json!(file));
@@ -3489,7 +3499,15 @@ async fn board_library_and_page_access_follow_the_live_board_grants() {
         .await;
     assert!(
         fixture
-            .command(&base.member, CommandCall::BoardLibrary { board })
+            .command(
+                &base.member,
+                CommandCall::BoardLibrary {
+                    board,
+                    pages_cursor: None,
+                    files_cursor: None,
+                    limit: None
+                }
+            )
             .await
             .is_err()
     );
@@ -5841,7 +5859,15 @@ async fn assert_message_pagination_previews_and_bounded_reads(fixture: &Fixture)
         .await;
     let _board_file = add_file(fixture, &base, board, owner_author, "spec.md", b"spec").await;
     let library = fixture
-        .command_ok(&base.owner, CommandCall::BoardLibrary { board })
+        .command_ok(
+            &base.owner,
+            CommandCall::BoardLibrary {
+                board,
+                pages_cursor: None,
+                files_cursor: None,
+                limit: None,
+            },
+        )
         .await;
     assert_eq!(library["pages"].as_array().unwrap().len(), 2);
     assert_eq!(library["files"].as_array().unwrap().len(), 1);

@@ -833,6 +833,14 @@ async fn fixture() -> Fixture {
         }),
     );
     fixture.push_row(
+        "digest_watermarks",
+        json!({
+            "user_id": ids.owner.to_string(),
+            "seen_seq": 12_i64,
+            "seen_at": 1_700_000_000_000_002_i64,
+        }),
+    );
+    fixture.push_row(
         "accounts",
         json!({
             "id": ids.owner.to_string(),
@@ -1156,7 +1164,7 @@ async fn import_sqlite_archive_round_trip_sanitizes_and_verifies() {
     );
     assert_eq!(
         meta.get("min_reader_version").map(String::as_str),
-        Some("60")
+        Some("61")
     );
     assert_eq!(
         meta.get("space_scope").map(String::as_str),
@@ -1269,6 +1277,21 @@ async fn import_sqlite_archive_round_trip_sanitizes_and_verifies() {
                 8,
             ),
         ]
+    );
+    let watermarks: Vec<(String, i64, i64)> = sqlx::query_as(
+        "SELECT user_id, seen_seq, seen_at FROM digest_watermarks \
+         ORDER BY user_id ASC",
+    )
+    .fetch_all(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(
+        watermarks,
+        vec![(
+            fixture.ids.owner.to_string(),
+            12_i64,
+            1_700_000_000_000_002_i64,
+        )]
     );
 
     let identities: Vec<(String, String, String)> =
@@ -2394,6 +2417,21 @@ mod postgres {
                     8,
                 ),
             ]
+        );
+        let watermarks: Vec<(String, i64, i64)> = sqlx::query_as(
+            "SELECT user_id, seen_seq::BIGINT, seen_at::BIGINT FROM digest_watermarks \
+             ORDER BY user_id ASC",
+        )
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(
+            watermarks,
+            vec![(
+                fixture.ids.owner.to_string(),
+                12_i64,
+                1_700_000_000_000_002_i64,
+            )]
         );
         for table in [
             "space_secrets",
