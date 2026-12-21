@@ -111,7 +111,7 @@ The mention picker sends resolved member ids. A handwritten `@Name` resolves onl
 
 An explicit address takes precedence over a Reply. The picker can still choose every Bot explicitly when a member is named `all`.
 
-The Bot owner can set its Group response mode to `mentions` or `all`. In `all`, an unaddressed Message also starts that Bot; an explicit `@User` still starts no Bot. A Bot in `all` can finish silently without an empty Message.
+The Bot owner can set its Group response mode to `mentions` or `all` in the Bot's settings page; the switch saves at once and is separate from a Group's Bot subscription. In `all`, an unaddressed Message also starts that Bot; an explicit `@User` still starts no Bot. A Bot in `all` can finish silently without an empty Message.
 
 ## Several Bots work in parallel
 

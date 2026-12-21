@@ -1,7 +1,16 @@
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Bot, BotAccess, Commands, Computer, MemoryList, Model } from "@/shared/api";
+import type {
+  Bot,
+  BotAccess,
+  Commands,
+  Computer,
+  MemoryList,
+  Model,
+  ResponseMode,
+  User,
+} from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
 import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/interaction";
 import { FakeCommands, space } from "@/test/fakeSpace";
@@ -12,6 +21,9 @@ const memories = (): MemoryList => ({ entries: [], used: {}, limits: {} });
 
 interface Options {
   bot?: Bot;
+  getBot?: () => Bot;
+  getUsers?: () => User[];
+  users?: User[];
   initialTab?: "info" | "share";
   soloLocal?: boolean;
   mobile?: boolean;
@@ -23,8 +35,9 @@ interface Options {
   onRename?: (name: string) => Promise<boolean>;
   onInstructions?: (text: string) => Promise<boolean>;
   onRequestDelete?: () => void;
-  onAccess?: (access: BotAccess) => void | Promise<unknown>;
+  onAccess?: (access: BotAccess) => unknown;
   onOpenComputerSettings?: (computer: string) => void;
+  onResponseMode?: (mode: ResponseMode) => Promise<boolean>;
   standingSupported?: boolean;
 }
 
@@ -33,6 +46,8 @@ function renderPanel(options: Options = {}) {
   const answer = vi.fn(async () => true);
   const standing = emptyStandingWork();
   standing.supported = options.standingSupported ?? true;
+  const bot = () => (options.getBot ? options.getBot() : (options.bot ?? space.bot));
+  const users = () => (options.getUsers ? options.getUsers() : (options.users ?? []));
   return render(() => (
     <BotPanel
       initialTab={options.initialTab}
@@ -41,7 +56,7 @@ function renderPanel(options: Options = {}) {
       account={space.account}
       boards={[]}
       commands={commands}
-      bot={options.bot ?? space.bot}
+      bot={bot()}
       computer={options.computer ?? null}
       computers={options.computers ?? []}
       models={options.models ?? []}
@@ -49,7 +64,7 @@ function renderPanel(options: Options = {}) {
       allowPersonalProviders={options.allowPersonalProviders}
       rules={[]}
       memories={options.memories ?? memories()}
-      users={[]}
+      users={users()}
       skills={[]}
       mcps={[]}
       status="idle"
@@ -62,7 +77,7 @@ function renderPanel(options: Options = {}) {
       onInstructions={options.onInstructions ?? answer}
       onPicture={answer}
       onAccess={options.onAccess ?? (() => {})}
-      onResponseMode={answer}
+      onResponseMode={options.onResponseMode ?? answer}
       onManagePlugins={() => {}}
       onOpenComputerSettings={options.onOpenComputerSettings}
       onRequestDelete={options.onRequestDelete ?? (() => {})}
@@ -116,6 +131,117 @@ function type(view: { container: HTMLElement }, name: string, value: string): vo
 
 function leave(view: { container: HTMLElement }, name: string): void {
   flush(() => fireEvent.blur(field(view, name)));
+}
+
+type View = { container: HTMLElement };
+
+function member(id: string, display_name: string, role: User["role"] = "member"): User {
+  return { id, display_name, role, authenticator: false };
+}
+
+function spaceUsers(...rest: User[]): User[] {
+  return [member("u1", "Ada", "owner"), ...rest];
+}
+
+function accessRadio(view: View, value: BotAccess["kind"]): HTMLInputElement {
+  const input = view.container.querySelector<HTMLInputElement>(
+    `input[name="bot_access"][value="${value}"]`,
+  );
+  if (!input) throw new Error(`no access radio ${value}`);
+  return input;
+}
+
+function saveAccessButton(view: View): HTMLButtonElement {
+  const button = view.container.querySelector<HTMLButtonElement>("[data-bot-access-save]");
+  if (!button) throw new Error("no Save access button");
+  return button;
+}
+
+function picker(): HTMLElement {
+  const dialog = document.querySelector<HTMLElement>(".bot-picker");
+  if (!dialog) throw new Error("no member picker");
+  return dialog;
+}
+
+function pickerCheckbox(id: string): HTMLInputElement {
+  const input = document.querySelector<HTMLInputElement>(`input[name="access_user_${id}"]`);
+  if (!input) throw new Error(`no picker checkbox ${id}`);
+  return input;
+}
+
+function pickerButton(label: string): HTMLButtonElement {
+  const button = [...picker().querySelectorAll<HTMLButtonElement>("button")].find(
+    (known) => known.textContent?.trim() === label,
+  );
+  if (!button) throw new Error(`no picker button ${label}`);
+  return button;
+}
+
+function openPicker(view: View): void {
+  const trigger = view.container.querySelector<HTMLButtonElement>("[data-bot-access-pick]");
+  if (!trigger) throw new Error("no Named Users picker trigger");
+  flush(() => fireEvent.click(trigger));
+}
+
+function pickMembers(view: View, ids: string[]): void {
+  openPicker(view);
+  for (const id of ids) {
+    flush(() => fireEvent.click(pickerCheckbox(id)));
+  }
+  flush(() =>
+    fireEvent.click(document.querySelector<HTMLButtonElement>("[data-bot-picker-done]")!),
+  );
+}
+
+// One panel whose bot and User list the test can change, with writes that only
+// move the server-held Bot once they succeed. It models the shell around the
+// panel, never the command surface.
+function renderLive(options: { bot?: Bot; users?: User[]; models?: Model[] } = {}) {
+  const [bot, setBot] = createSignal<Bot>(options.bot ?? { ...space.bot });
+  const [users, setUsers] = createSignal<User[]>(
+    options.users ?? spaceUsers(member("u2", "Grace"), member("u3", "Linus")),
+  );
+  const accesses: BotAccess[] = [];
+  const responses: ResponseMode[] = [];
+  let refuseAccess = false;
+  let refuseResponse = false;
+  const onAccess = vi.fn(async (access: BotAccess) => {
+    accesses.push(access);
+    if (refuseAccess) return false;
+    setBot((known) => ({ ...known, access }));
+    return true;
+  });
+  const onResponseMode = vi.fn(async (mode: ResponseMode) => {
+    responses.push(mode);
+    if (refuseResponse) return false;
+    setBot((known) => ({ ...known, response_mode: mode }));
+    return true;
+  });
+  const view = renderPanel({
+    initialTab: "share",
+    getBot: bot,
+    getUsers: users,
+    models: options.models,
+    onAccess,
+    onResponseMode,
+  });
+  return {
+    view,
+    bot,
+    setBot,
+    users,
+    setUsers,
+    accesses,
+    responses,
+    onAccess,
+    onResponseMode,
+    refuseAccess: (value: boolean) => {
+      refuseAccess = value;
+    },
+    refuseResponse: (value: boolean) => {
+      refuseResponse = value;
+    },
+  };
 }
 
 beforeAll(() => {
@@ -753,5 +879,379 @@ describe("the Bot's Home Computer", () => {
       fireEvent.click(within(group).getByRole("button", { name: "Open Studio Laptop settings" })),
     );
     expect(onOpenComputerSettings).toHaveBeenCalledWith("p1");
+  });
+});
+
+describe("sharing a Bot with Named Users", () => {
+  it("keeps picker changes in the draft until Done and only saves after acceptance", async () => {
+    const live = renderLive({
+      users: spaceUsers(member("u2", "Grace"), member("u3", "Linus")),
+    });
+    flush(() => fireEvent.click(accessRadio(live.view, "named")));
+    await waitFor(() =>
+      expect(live.view.container.querySelector("[data-bot-access-pick]")?.textContent).toContain(
+        t("bot.access.named.choose"),
+      ),
+    );
+    expect(saveAccessButton(live.view).disabled).toBe(true);
+
+    // The owner is never offered, and the picker only fills the draft: Cancel
+    // closes it without moving the draft or writing to the Space.
+    openPicker(live.view);
+    expect(document.querySelector('input[name="access_user_u1"]')).toBeNull();
+    expect(pickerButton(t("bot.access.picker.done")).disabled).toBe(true);
+    flush(() => fireEvent.click(pickerCheckbox("u2")));
+    flush(() => fireEvent.click(pickerButton(t("common.cancel"))));
+    await waitFor(() => expect(document.querySelector(".bot-picker")).toBeNull());
+    expect(live.view.container.querySelector("[data-bot-access-pick]")?.textContent).toContain(
+      t("bot.access.named.choose"),
+    );
+    expect(saveAccessButton(live.view).disabled).toBe(true);
+    expect(live.accesses).toEqual([]);
+
+    openPicker(live.view);
+    flush(() => fireEvent.click(pickerCheckbox("u2")));
+    expect(live.accesses).toEqual([]);
+    flush(() =>
+      fireEvent.click(document.querySelector<HTMLButtonElement>("[data-bot-picker-done]")!),
+    );
+    await waitFor(() => expect(document.querySelector(".bot-picker")).toBeNull());
+    expect(live.view.container.querySelector("[data-bot-access-pick]")?.textContent).toContain(
+      "Grace",
+    );
+    expect(live.accesses).toEqual([]);
+    expect(saveAccessButton(live.view).disabled).toBe(false);
+
+    flush(() => fireEvent.click(saveAccessButton(live.view)));
+    await waitFor(() => expect(live.accesses).toEqual([{ kind: "named", users: ["u2"] }]));
+    await waitFor(() => expect(live.bot().access).toEqual({ kind: "named", users: ["u2"] }));
+    await waitFor(() => expect(saveAccessButton(live.view).disabled).toBe(true));
+  });
+
+  it("searches Members, dedupes by account id, and keeps same-named accounts", async () => {
+    const users = spaceUsers(member("u2", "Grace"), member("u4", "Grace"), member("u3", "Linus"));
+    // The same account twice in the read is still one row; two accounts that
+    // share a display name are two rows and two picks.
+    const live = renderLive({ users: [...users, member("u2", "Grace")] });
+    flush(() => fireEvent.click(accessRadio(live.view, "named")));
+    openPicker(live.view);
+    expect(document.querySelectorAll('input[name="access_user_u2"]')).toHaveLength(1);
+    expect(document.querySelector('input[name="access_user_u4"]')).toBeTruthy();
+    expect(document.querySelector('input[name="access_user_u3"]')).toBeTruthy();
+    expect(document.querySelector('input[name="access_user_u1"]')).toBeNull();
+
+    const search = picker().querySelector<HTMLInputElement>(
+      'input[name="bot_access_member_search"]',
+    );
+    if (!search) throw new Error("no member search field");
+    flush(() => fireEvent.input(search, { target: { value: "lin" } }));
+    await waitFor(() =>
+      expect(document.querySelector('input[name="access_user_u3"]')).toBeTruthy(),
+    );
+    expect(document.querySelector('input[name="access_user_u2"]')).toBeNull();
+    flush(() => fireEvent.input(search, { target: { value: "nobody" } }));
+    await waitFor(() => expect(picker().textContent).toContain(t("bot.access.picker.noMatch")));
+    expect(pickerButton(t("bot.access.picker.done")).disabled).toBe(true);
+    flush(() => fireEvent.input(search, { target: { value: "" } }));
+    flush(() => fireEvent.click(pickerCheckbox("u2")));
+    flush(() => fireEvent.click(pickerCheckbox("u4")));
+    expect(picker().textContent).toContain(t("bot.access.picker.selected", { count: 2 }));
+    flush(() =>
+      fireEvent.click(document.querySelector<HTMLButtonElement>("[data-bot-picker-done]")!),
+    );
+    await waitFor(() => expect(document.querySelector(".bot-picker")).toBeNull());
+    expect(live.view.container.querySelector("[data-bot-access-pick]")?.textContent).toContain(
+      "Grace, Grace",
+    );
+
+    // A third pick is summarised by count, and all three ids reach the Space.
+    openPicker(live.view);
+    flush(() => fireEvent.click(pickerCheckbox("u3")));
+    flush(() =>
+      fireEvent.click(document.querySelector<HTMLButtonElement>("[data-bot-picker-done]")!),
+    );
+    await waitFor(() => expect(document.querySelector(".bot-picker")).toBeNull());
+    expect(live.view.container.querySelector("[data-bot-access-pick]")?.textContent).toContain(
+      t("bot.access.named.more", { names: "Grace, Grace", count: 3 }),
+    );
+    flush(() => fireEvent.click(saveAccessButton(live.view)));
+    await waitFor(() =>
+      expect(live.accesses).toEqual([{ kind: "named", users: ["u2", "u3", "u4"] }]),
+    );
+  });
+
+  it("shows an empty picker when the Space has no other Member", async () => {
+    const live = renderLive({ users: spaceUsers() });
+    flush(() => fireEvent.click(accessRadio(live.view, "named")));
+    openPicker(live.view);
+    expect(picker().textContent).toContain(t("bot.access.named.empty"));
+    expect(pickerButton(t("bot.access.picker.done")).disabled).toBe(true);
+    flush(() => fireEvent.click(pickerButton(t("common.cancel"))));
+    await waitFor(() => expect(document.querySelector(".bot-picker")).toBeNull());
+    expect(saveAccessButton(live.view).disabled).toBe(true);
+  });
+
+  it("recalculates the draft and picker when a Member leaves the Space", async () => {
+    const live = renderLive({
+      bot: { ...space.bot, access: { kind: "named", users: ["u2", "u3"] } },
+      users: spaceUsers(member("u2", "Grace"), member("u3", "Linus")),
+    });
+    await waitFor(() =>
+      expect(live.view.container.querySelector("[data-bot-access-pick]")?.textContent).toContain(
+        "Grace, Linus",
+      ),
+    );
+    expect(saveAccessButton(live.view).disabled).toBe(true);
+
+    openPicker(live.view);
+    expect(picker().textContent).toContain(t("bot.access.picker.selected", { count: 2 }));
+    live.setUsers(spaceUsers(member("u2", "Grace")));
+    await waitFor(() =>
+      expect(picker().textContent).toContain(t("bot.access.picker.selected", { count: 1 })),
+    );
+    expect(document.querySelector('input[name="access_user_u3"]')).toBeNull();
+    flush(() =>
+      fireEvent.click(document.querySelector<HTMLButtonElement>("[data-bot-picker-done]")!),
+    );
+    await waitFor(() => expect(document.querySelector(".bot-picker")).toBeNull());
+    expect(live.view.container.querySelector("[data-bot-access-pick]")?.textContent).toContain(
+      "Grace",
+    );
+    // The server still holds the Member who left, so the recalculated list is a
+    // change the owner can save.
+    expect(saveAccessButton(live.view).disabled).toBe(false);
+    flush(() => fireEvent.click(saveAccessButton(live.view)));
+    await waitFor(() => expect(live.accesses).toEqual([{ kind: "named", users: ["u2"] }]));
+    await waitFor(() => expect(live.bot().access).toEqual({ kind: "named", users: ["u2"] }));
+  });
+
+  it("keeps the draft and names the server range when saving fails, then retries", async () => {
+    const live = renderLive({ users: spaceUsers(member("u2", "Grace")) });
+    flush(() => fireEvent.click(accessRadio(live.view, "named")));
+    pickMembers(live.view, ["u2"]);
+    await waitFor(() => expect(document.querySelector(".bot-picker")).toBeNull());
+    live.refuseAccess(true);
+    expect(saveAccessButton(live.view).textContent).toBe(t("bot.access.save"));
+    flush(() => fireEvent.click(saveAccessButton(live.view)));
+    await waitFor(() =>
+      expect(live.view.container.querySelector("[data-bot-access-error]")).toBeTruthy(),
+    );
+    expect(live.view.container.querySelector("[data-bot-access-error]")?.textContent).toBe(
+      t("bot.access.save.error", { access: t("bot.access.ownerOnly") }),
+    );
+    expect(live.bot().access).toEqual({ kind: "owner_only" });
+    expect(live.view.container.querySelector("[data-bot-access-pick]")?.textContent).toContain(
+      "Grace",
+    );
+    expect(saveAccessButton(live.view).textContent).toBe(t("bot.access.save.retry"));
+    expect(saveAccessButton(live.view).disabled).toBe(false);
+
+    // The Group reply write succeeds independently: it neither saves the range
+    // nor clears the access failure or the unsaved members.
+    const modes = () => [
+      ...live.view.container.querySelectorAll<HTMLButtonElement>(
+        'fieldset[aria-label="Group response mode"] button',
+      ),
+    ];
+    flush(() => fireEvent.click(modes()[1] as HTMLButtonElement));
+    await waitFor(() => expect(live.bot().response_mode).toBe("all"));
+    await waitFor(() => expect(modes()[1]?.getAttribute("aria-pressed")).toBe("true"));
+    expect(live.accesses).toEqual([{ kind: "named", users: ["u2"] }]);
+    expect(saveAccessButton(live.view).textContent).toBe(t("bot.access.save.retry"));
+    expect(live.view.container.querySelector("[data-bot-access-error]")).toBeTruthy();
+    expect(live.view.container.querySelector("[data-bot-access-pick]")?.textContent).toContain(
+      "Grace",
+    );
+
+    live.refuseAccess(false);
+    flush(() => fireEvent.click(saveAccessButton(live.view)));
+    await waitFor(() => expect(live.bot().access).toEqual({ kind: "named", users: ["u2"] }));
+    await waitFor(() =>
+      expect(live.view.container.querySelector("[data-bot-access-error]")).toBeNull(),
+    );
+    expect(saveAccessButton(live.view).disabled).toBe(true);
+  });
+
+  it("follows a revoke while the draft is clean and keeps a draft the owner changed", async () => {
+    const live = renderLive({
+      bot: { ...space.bot, access: { kind: "named", users: ["u2", "u3"] } },
+      users: spaceUsers(member("u2", "Grace"), member("u3", "Linus")),
+    });
+    await waitFor(() =>
+      expect(live.view.container.querySelector("[data-bot-access-pick]")?.textContent).toContain(
+        "Grace, Linus",
+      ),
+    );
+
+    // Another client withdraws the share: a clean draft follows the Space.
+    live.setBot((known) => ({ ...known, access: { kind: "owner_only" } }));
+    await waitFor(() => expect(accessRadio(live.view, "owner_only").checked).toBe(true));
+    expect(live.view.container.querySelector("[data-bot-access-pick]")).toBeNull();
+    expect(saveAccessButton(live.view).disabled).toBe(true);
+
+    // The owner starts a new named draft; a later server change no longer
+    // replaces what they chose.
+    flush(() => fireEvent.click(accessRadio(live.view, "named")));
+    await waitFor(() =>
+      expect(live.view.container.querySelector("[data-bot-access-pick]")).toBeTruthy(),
+    );
+    pickMembers(live.view, ["u2"]);
+    await waitFor(() => expect(document.querySelector(".bot-picker")).toBeNull());
+    expect(saveAccessButton(live.view).disabled).toBe(false);
+    live.setBot((known) => ({ ...known, access: { kind: "everyone" } }));
+    await waitFor(() => expect(live.bot().access).toEqual({ kind: "everyone" }));
+    expect(accessRadio(live.view, "named").checked).toBe(true);
+    expect(live.view.container.querySelector("[data-bot-access-pick]")?.textContent).toContain(
+      "Grace",
+    );
+    expect(saveAccessButton(live.view).disabled).toBe(false);
+  });
+
+  it("starts over with the new Bot's range, error, and closed picker", async () => {
+    const live = renderLive({ users: spaceUsers(member("u2", "Grace")) });
+    flush(() => fireEvent.click(accessRadio(live.view, "named")));
+    pickMembers(live.view, ["u2"]);
+    await waitFor(() => expect(document.querySelector(".bot-picker")).toBeNull());
+    live.refuseAccess(true);
+    flush(() => fireEvent.click(saveAccessButton(live.view)));
+    await waitFor(() =>
+      expect(live.view.container.querySelector("[data-bot-access-error]")).toBeTruthy(),
+    );
+
+    openPicker(live.view);
+    expect(document.querySelector(".bot-picker")).toBeTruthy();
+    live.setBot((known) => ({
+      ...known,
+      id: "b2",
+      name: "Other",
+      access: { kind: "everyone" },
+    }));
+    await waitFor(() => expect(document.querySelector(".bot-picker")).toBeNull());
+    await waitFor(() => expect(accessRadio(live.view, "everyone").checked).toBe(true));
+    expect(live.view.container.querySelector("[data-bot-access-error]")).toBeNull();
+    expect(live.view.container.querySelector("[data-bot-access-pick]")).toBeNull();
+    expect(saveAccessButton(live.view).textContent).toBe(t("bot.access.save"));
+    expect(saveAccessButton(live.view).disabled).toBe(true);
+  });
+
+  it("saves the Group reply mode at once and rolls it back without clearing the draft", async () => {
+    const live = renderLive({ users: spaceUsers(member("u2", "Grace")) });
+    flush(() => fireEvent.click(accessRadio(live.view, "named")));
+    pickMembers(live.view, ["u2"]);
+    await waitFor(() => expect(document.querySelector(".bot-picker")).toBeNull());
+    const group = () =>
+      live.view.container.querySelector<HTMLElement>('fieldset[aria-label="Group response mode"]')!;
+    const modes = () => [...group().querySelectorAll<HTMLButtonElement>("button")];
+
+    live.refuseResponse(true);
+    flush(() => fireEvent.click(modes()[1] as HTMLButtonElement));
+    await waitFor(() => expect(live.responses).toEqual(["all"]));
+    await waitFor(() => expect(modes()[1]?.getAttribute("aria-pressed")).toBe("false"));
+    expect(modes()[0]?.getAttribute("aria-pressed")).toBe("true");
+    expect(live.bot().response_mode).toBe("mentions");
+    expect(live.view.container.querySelector("[data-bot-access-pick]")?.textContent).toContain(
+      "Grace",
+    );
+    expect(saveAccessButton(live.view).disabled).toBe(false);
+    expect(live.accesses).toEqual([]);
+
+    live.refuseResponse(false);
+    flush(() => fireEvent.click(modes()[1] as HTMLButtonElement));
+    await waitFor(() => expect(live.bot().response_mode).toBe("all"));
+    await waitFor(() => expect(modes()[1]?.getAttribute("aria-pressed")).toBe("true"));
+    expect(live.accesses).toEqual([]);
+    expect(saveAccessButton(live.view).disabled).toBe(false);
+    flush(() => fireEvent.click(saveAccessButton(live.view)));
+    await waitFor(() => expect(live.accesses).toEqual([{ kind: "named", users: ["u2"] }]));
+    expect(live.bot().response_mode).toBe("all");
+  });
+
+  it("shows a shared reader only the range, owner, visible Members, and Group reply mode", () => {
+    const view = renderPanel({
+      bot: {
+        ...space.bot,
+        owner: "u2",
+        access: { kind: "named", users: ["u1", "u3"] },
+        owner_memory_count: 3,
+        uses_personal_model: true,
+        response_mode: "all",
+      },
+      users: spaceUsers(member("u2", "Grace", "owner"), member("u3", "Linus")),
+      initialTab: "share",
+    });
+    expect(view.container.querySelector("[data-bot-access-members]")?.textContent).toContain(
+      t("bot.access.member.you", { name: "Ada" }),
+    );
+    expect(view.container.querySelector("[data-bot-access-members]")?.textContent).toContain(
+      "Linus",
+    );
+    expect(view.container.textContent).toContain("Grace");
+    expect(view.container.textContent).toContain(t("bot.response.all"));
+    expect(view.container.querySelector("[data-bot-access-pick]")).toBeNull();
+    expect(view.container.querySelector("[data-bot-access-save]")).toBeNull();
+    expect(view.container.querySelector('input[name="bot_access"]')).toBeNull();
+    expect(view.container.querySelector("[data-shared-memory-note]")).toBeNull();
+    expect(view.container.querySelector("[data-personal-model-note]")).toBeNull();
+    expect(view.container.querySelector("[data-sharing-risk-note]")).toBeNull();
+    expect(view.container.querySelector("fieldset")).toBeNull();
+    expect(view.container.querySelector("[data-bot-access-error]")).toBeNull();
+  });
+
+  it("blocks a Personal Model share and still lets the owner return to only themselves", async () => {
+    const base = space.models[0];
+    if (!base) throw new Error("no default Model");
+    const personal: Model = {
+      ...base,
+      id: "personal-1",
+      name: "personal-1",
+      display_name: "Personal One",
+      scope: "personal",
+      is_default: false,
+    };
+    const live = renderLive({
+      bot: {
+        ...space.bot,
+        access: { kind: "named", users: ["u2"] },
+        model: personal.id,
+        uses_personal_model: true,
+      },
+      users: spaceUsers(member("u2", "Grace")),
+      models: [personal],
+    });
+    await waitFor(() =>
+      expect(live.view.container.querySelector("[data-personal-model-note]")).toBeTruthy(),
+    );
+    expect(
+      [...live.view.container.querySelectorAll<HTMLButtonElement>("button")].some(
+        (button) => button.textContent?.trim() === t("bot.share.switchModel"),
+      ),
+    ).toBe(true);
+    expect(saveAccessButton(live.view).disabled).toBe(true);
+
+    flush(() => fireEvent.click(accessRadio(live.view, "everyone")));
+    await waitFor(() =>
+      expect(live.view.container.querySelector("[data-personal-model-note]")).toBeTruthy(),
+    );
+    expect(saveAccessButton(live.view).disabled).toBe(true);
+
+    // Returning to only themselves clears the conflict and saves the withdrawal
+    // from the earlier named range.
+    flush(() => fireEvent.click(accessRadio(live.view, "owner_only")));
+    await waitFor(() =>
+      expect(live.view.container.querySelector("[data-personal-model-note]")).toBeNull(),
+    );
+    expect(saveAccessButton(live.view).disabled).toBe(false);
+    flush(() => fireEvent.click(saveAccessButton(live.view)));
+    await waitFor(() => expect(live.bot().access).toEqual({ kind: "owner_only" }));
+  });
+
+  it("omits the memory note when the owner keeps no memories", async () => {
+    const live = renderLive({
+      bot: { ...space.bot, owner_memory_count: 0 },
+      users: spaceUsers(member("u2", "Grace")),
+    });
+    flush(() => fireEvent.click(accessRadio(live.view, "everyone")));
+    await waitFor(() => expect(saveAccessButton(live.view).disabled).toBe(false));
+    expect(live.view.container.querySelector("[data-shared-memory-note]")).toBeNull();
   });
 });
