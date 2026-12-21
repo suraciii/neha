@@ -122,9 +122,11 @@ its body and the four reference names (`pptx.md`, `docx.md`, `xlsx.md`, and
 `pdf.md`); loading a reference returns that text. It carries no scripts, so the
 Bot needs no script approval to read it.
 
-Installing the Office package takes over with the recorded Skill, and disabling
-the package hides the Skill instead of falling back to the built-in entry. The
-guide `neha:doc` stays separate and unchanged.
+Installing the Office package records its own `office` Skill and hides the
+embedded fallback for the Space; the package's ordinary Bot enablement decides
+which Bots see the recorded Skill. Disabling the package hides the Skill
+instead of falling back to the built-in entry, and removing the package
+restores the embedded entry. The guide `neha:doc` stays separate and unchanged.
 
 ## Plugin reference files
 

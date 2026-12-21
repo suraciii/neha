@@ -29,8 +29,11 @@ with `pptx.md`, `docx.md`, `xlsx.md`, and `pdf.md` references for creating,
 editing, and validating Word, PowerPoint, Excel, and PDF files with Python.
 Before the Office package is installed, a Bot still sees the read-only
 `office` Skill on demand unless an enabled Skill has the same name; installing
-the package takes over, and disabling it hides the Skill. draw.io and
-Excalidraw are in the Design category. Built-in entries use the same
+the package records its own `office` Skill and hides that built-in fallback
+for the Space. The package's ordinary Bot enablement decides which Bots can
+use the recorded Skill, and disabling the package hides it. Removing the
+package restores the built-in fallback. draw.io and Excalidraw are in the
+Design category. Built-in entries use the same
 validation, digest, preview, and installation path as external entries. They
 need no network request, and external archive rules do not apply to them.
 
