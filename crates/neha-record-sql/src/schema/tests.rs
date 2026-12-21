@@ -1,9 +1,13 @@
 use super::{
-    RETIRED_V39_TABLES, SCHEMA_VERSION, SchemaError, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES,
-    V40_TABLES, V42_TABLES, V44_TABLES, V45_TABLES, V50_TABLES, V51_TABLES, V52_TABLES, V56_TABLES,
-    V58_TABLES, V59_TABLES, V60_TABLES, V61_TABLES, V63_TABLES, build_schema_version, migrate,
-    parse_schema_build_label, schema_build_label, verify_current_reader,
+    BASELINE_V61_STATEMENTS, REQUIRED_AUXILIARY_COLUMNS, REQUIRED_AUXILIARY_INDEXES,
+    REQUIRED_AUXILIARY_TABLES, RETIRED_V39_TABLES, SCHEMA_VERSION, SchemaError, V37_TABLES,
+    V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES, V44_TABLES, V45_TABLES, V50_TABLES,
+    V51_TABLES, V52_TABLES, V56_TABLES, V58_TABLES, V59_TABLES, V60_TABLES, V61_TABLES, V63_TABLES,
+    build_schema_version, migrate, parse_schema_build_label, schema_build_label,
+    verify_current_reader,
 };
+use std::collections::BTreeSet;
+
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Connection, SqliteConnection};
 
@@ -314,6 +318,51 @@ async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
             "ALTER TABLE runs DROP COLUMN finished_at",
         ),
         ("runs_active_bot_chat", "DROP INDEX runs_active_bot_chat"),
+        (
+            "page_public_links_token",
+            "DROP INDEX page_public_links_token",
+        ),
+        (
+            "usage_records_idempotency",
+            "DROP INDEX usage_records_idempotency",
+        ),
+        (
+            "compute_usage_idempotency",
+            "DROP INDEX compute_usage_idempotency",
+        ),
+        (
+            "channel_connections_user_kind",
+            "DROP INDEX channel_connections_user_kind",
+        ),
+        (
+            "channel_approval_tags_tag",
+            "DROP INDEX channel_approval_tags_tag",
+        ),
+        (
+            "run_actions.computer_id",
+            "ALTER TABLE run_actions DROP COLUMN computer_id",
+        ),
+        ("runs.tainted", "ALTER TABLE runs DROP COLUMN tainted"),
+        (
+            "standing_firings.seq",
+            "ALTER TABLE standing_firings DROP COLUMN seq",
+        ),
+        (
+            "questions.call_index",
+            "ALTER TABLE questions DROP COLUMN call_index",
+        ),
+        (
+            "questions.answer_app_context_seq",
+            "ALTER TABLE questions DROP COLUMN answer_app_context_seq",
+        ),
+        (
+            "questions.answer_app_context_json",
+            "ALTER TABLE questions DROP COLUMN answer_app_context_json",
+        ),
+        (
+            "messages.automation_json",
+            "ALTER TABLE messages DROP COLUMN automation_json",
+        ),
     ] {
         let mut opened = connection().await;
         migrate(&mut opened).await.unwrap();
@@ -396,6 +445,123 @@ async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
             .unwrap();
         migrate(&mut opened).await.unwrap();
         assert!(verify_current_reader(&mut opened).await.unwrap());
+    }
+}
+
+#[tokio::test]
+async fn required_auxiliary_catalog_matches_the_fresh_schema_and_old_repairs() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+
+    // Every static index in the folded schema 61 baseline and the additive
+    // schema 62 step must be in the required catalog (and no stale entry may
+    // remain), so adding an index to the baseline DDL without extending the
+    // catalog fails this test.
+    let actual_indexes: Vec<(String, String)> = sqlx::query_as(
+        "SELECT name, tbl_name FROM sqlite_master \
+         WHERE type = 'index' AND sql IS NOT NULL AND name NOT LIKE 'sqlite_%' \
+         ORDER BY name",
+    )
+    .fetch_all(&mut connection)
+    .await
+    .unwrap();
+    let baseline_statements = BASELINE_V61_STATEMENTS
+        .iter()
+        .copied()
+        .chain(std::iter::once(super::V62_ACTIVE_BOT_CHAT_INDEX));
+    let mut baseline_indexes = BTreeSet::new();
+    for statement in baseline_statements {
+        let lower = statement.to_ascii_lowercase();
+        let rest = lower
+            .strip_prefix("create index ")
+            .or_else(|| lower.strip_prefix("create unique index "));
+        let Some(rest) = rest else {
+            continue;
+        };
+        let rest = rest.strip_prefix("if not exists ").unwrap_or(rest);
+        let name = rest.split_whitespace().next().unwrap_or_default();
+        assert!(!name.is_empty(), "unparsable index DDL: {statement}");
+        baseline_indexes.insert(name.to_owned());
+    }
+    let actual_names: BTreeSet<String> = actual_indexes
+        .iter()
+        .map(|(name, _)| name.clone())
+        .collect();
+    let required_names: BTreeSet<String> = REQUIRED_AUXILIARY_INDEXES
+        .iter()
+        .map(|(name, _)| (*name).to_owned())
+        .collect();
+    assert_eq!(
+        baseline_indexes, actual_names,
+        "every baseline index DDL must materialize on a fresh schema"
+    );
+    assert_eq!(
+        actual_names, required_names,
+        "the required catalog must cover every baseline and schema 62 static index"
+    );
+    for (name, table) in &actual_indexes {
+        let required_table = REQUIRED_AUXILIARY_INDEXES
+            .iter()
+            .find(|(required, _)| required == name)
+            .map(|(_, table)| *table)
+            .expect("the required catalog covers every fresh index");
+        assert_eq!(
+            table, required_table,
+            "required catalog owner table mismatch for {name}"
+        );
+    }
+
+    // Every listed requirement must exist on a fresh schema (catches typos or
+    // stale names) and the old ensure_v37_columns repair columns must all be
+    // represented in the required column catalog.
+    for table in REQUIRED_AUXILIARY_TABLES {
+        assert!(table_exists(&mut connection, table).await, "{table}");
+    }
+    for (table, columns) in REQUIRED_AUXILIARY_COLUMNS {
+        let present: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT name FROM pragma_table_info('{table}')"
+        )))
+        .fetch_all(&mut connection)
+        .await
+        .unwrap();
+        for column in *columns {
+            assert!(
+                present.iter().any(|name| name == column),
+                "required column {table}.{column} is absent from the fresh schema"
+            );
+        }
+    }
+    for (table, column) in [
+        ("runs", "subagent"),
+        ("runs", "subagent_title"),
+        ("runs", "subagent_parent"),
+        ("runs", "input"),
+        ("runs", "result"),
+        ("runs", "delivered"),
+        ("runs", "standing_command"),
+        ("runs", "standing_interval"),
+        ("runs", "standing_generation"),
+        ("runs", "standing_manual"),
+        ("runs", "tainted"),
+        ("runs", "finished_at"),
+        ("run_actions", "computer_id"),
+        ("run_actions", "screenshot_generation"),
+        ("standing_firings", "seq"),
+        ("messages", "automation_json"),
+        ("messages", "bot_id"),
+        ("messages", "files_json"),
+        ("questions", "call_index"),
+        ("questions", "answer_app_context_seq"),
+        ("questions", "answer_app_context_json"),
+        ("commands", "created_at"),
+    ] {
+        assert!(
+            REQUIRED_AUXILIARY_COLUMNS
+                .iter()
+                .any(|(required_table, columns)| *required_table == table
+                    && columns.contains(&column)),
+            "old ensure repair column {table}.{column} is missing from the required catalog"
+        );
     }
 }
 
