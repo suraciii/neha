@@ -18,6 +18,7 @@ const COPY = {
     approval: "Needs your approval.",
     credential: "Waits for a credential.",
     question: "Has a question for you.",
+    takeover: "Waiting for you to take control.",
     standing_stopped: "An Automation you created stopped.",
     title: {
       standing_stopped: "Automation stopped",
@@ -29,6 +30,7 @@ const COPY = {
     approval: "等待你的审批。",
     credential: "等待你提供凭证。",
     question: "有一个问题要问你。",
+    takeover: "等待你接管屏幕。",
     standing_stopped: "你创建的自动化已停止。",
     title: {
       standing_stopped: "自动化已停止",

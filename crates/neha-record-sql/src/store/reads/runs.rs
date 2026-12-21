@@ -620,7 +620,16 @@ pub(super) async fn read_push_notifications(
 
     let mut task_threads = request.task_threads;
     for run in notifications.runs.values() {
-        task_threads.push((run.chat, run.message));
+        let thread = run
+            .thread
+            .or_else(|| {
+                notifications
+                    .messages
+                    .get(&run.message)
+                    .and_then(|message| message.thread)
+            })
+            .unwrap_or(run.message);
+        task_threads.push((run.chat, thread));
     }
     task_threads.sort_unstable();
     task_threads.dedup();

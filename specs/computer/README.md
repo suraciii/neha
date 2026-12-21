@@ -18,8 +18,8 @@ A Bot runs actions on a Hosted Computer, a Local Computer the User controls, or 
 - **One execution policy per machine**: The owner chooses `Run directly`, `Ask once`, or `Ask every time` for each Local Computer, Home or granted; machines start at `Ask once`. An SSH Computer instead starts at `Ask every time`, offers only it or `Run directly`, and resets when its connection settings change.
 - **One working directory per Computer**: A Local Computer's owner sets one working directory; a Bot has no own folder setting and only a Run MAY name one. Each Bot works in a folder locked from its name at creation beside an as-needed shared folder, as on a Hosted Computer.
 - **What still guards a Local Computer**: Process-tree cleanup, environment hygiene, and file tools' refusal of Neha's configuration directories always apply. A non-owner, shared Group or Board, unattended Run, blind Vault fill, and explicit `Ask` rule MUST still ask.
-- **Grants stay in solo containers**: A Computer Grant lets a Bot reach another owned Local or SSH Computer only in the owner's solo containers and trusted origins. Revoking a Grant stops background processes on that Computer.
-- **Background processes are terminals**: A Bot MAY leave a long-running command or terminal past its Run, from a Subagent delivery, or on a granted Local Computer in a solo container. An SSH Computer keeps no background process; the Computer wakes the Bot on exit or idle.
+- **Grants stay in solo containers**: A Computer Grant reaches another owned Local or SSH Computer in solo containers and trusted origins, including owner-watched Subagents on an already-allowed Local Computer. Revoking a Grant stops its background processes.
+- **Background processes are terminals**: A Bot MAY leave a process past its Run, from a delivery, or on a granted Local Computer, holding a Board Task until settled. SSH keeps none.
 - **Screen inside Chat**: Watching a Computer's screen builds trust, and taking control lets a User handle login prompts, dialogs, or browsers inside Chat. Solo Groups and Boards share that control with their owner.
 - **Semantic work on a Hosted browser**: A Hosted Computer's browser serves a semantic channel over an inherited DevTools pipe with no TCP port. A Bot navigates, reads a bounded snapshot, and acts; a Vault secret fills only after its HTTPS origin is checked, never reaching the Model or record.
 
@@ -42,7 +42,7 @@ A Bot runs actions on a Hosted Computer, a Local Computer the User controls, or 
 - Wayland capture takes one portal screenshot per frame instead of a PipeWire stream.
 - Local Wayland control has no process-isolation protection: the compositor routes input to whatever window has focus, so Neha cannot exclude its own windows. The portal's user permission is the security boundary; control stays read-only unless the machine's owner accepts that unfenced risk and enables it.
 - Working directory save/restore and cleanup on Bot deletion are not yet implemented.
-- Physical-machine acceptance for Local app control (DSH helper and agent-desktop fallback), Wayland, Windows/macOS Screen input remains pending. Linux tests cover Local screen/app, browser, MCP, taint, review targets; Hosted-worker noVNC needs Docker.
+- Physical-machine acceptance for Local app control (DSH helper and fallback), Wayland, and Windows/macOS Screen input remains pending; Hosted-worker noVNC needs Docker.
 
 ## User stories
 

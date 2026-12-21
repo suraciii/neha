@@ -722,8 +722,10 @@ async fn review_context(log: &RunLog<'_>) -> Option<(String, String, String)> {
     let (
         chat,
         message,
+        thread_id,
         acting,
         origin,
+        subagent_parent,
         bot_name,
         bot_role,
         standing_id,
@@ -763,8 +765,10 @@ async fn review_context(log: &RunLog<'_>) -> Option<(String, String, String)> {
         (
             run.chat,
             run.message,
+            run.thread_id,
             run.acting,
             run.origin,
+            run.subagent_parent,
             bot.name.clone(),
             bot.instructions.clone().unwrap_or_default(),
             standing_id,
@@ -812,7 +816,10 @@ async fn review_context(log: &RunLog<'_>) -> Option<(String, String, String)> {
     // A solo Board Task carries the Bot-authored Task root Message; its real
     // User request is `TaskCreated.origin_message` when the Task was created
     // from one, or the root Message when the User created the Task directly on
-    // the Board. A shared Board never verifies a Board Task request here.
+    // the Board. A `ProcessEvent` wake bound to that solo Board Task inherits
+    // the same verified User origin; an unbound `ProcessEvent` (e.g. a 1:1
+    // Chat wake) falls through to the ordinary anchoring Message check below.
+    // A shared Board never verifies a Board Task request here.
     let board_task = if origin == RunOrigin::BoardTask && standing_prompt.is_none() {
         if !solo {
             return None;
@@ -830,6 +837,31 @@ async fn review_context(log: &RunLog<'_>) -> Option<(String, String, String)> {
             .flatten()
             .and_then(|origin| origin.origin_message);
         Some((origin_message, task.root_message))
+    } else if origin == RunOrigin::ProcessEvent && standing_prompt.is_none() && solo {
+        let task_thread = thread_id.unwrap_or(message);
+        let task = match reader.task_for_active_run(run_id).await.ok().flatten() {
+            Some(task) => Some(task),
+            None => match subagent_parent {
+                Some(parent) => reader.task_for_active_run(parent).await.ok().flatten(),
+                None => None,
+            },
+        };
+        match task {
+            Some(task)
+                if neha_record::state::task_chain::is_bound(task.state)
+                    && task.group == chat
+                    && task.thread == task_thread =>
+            {
+                let origin_message = reader
+                    .task_created_origin(task.task)
+                    .await
+                    .ok()
+                    .flatten()
+                    .and_then(|origin| origin.origin_message);
+                Some((origin_message, task.root_message))
+            }
+            _ => None,
+        }
     } else {
         None
     };

@@ -316,6 +316,18 @@ impl BotHost for WeakPlaneHost {
         })
     }
 
+    fn settle_thread_tasks<'a>(
+        &'a self,
+        chat: Id,
+        thread: Id,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let Some(plane) = self.0.upgrade() else {
+                return Ok(());
+            };
+            BotHost::settle_thread_tasks(plane.as_ref(), chat, thread).await
+        })
+    }
     fn computer_resetting(&self, computer: Id) -> bool {
         let Some(plane) = self.0.upgrade() else {
             return true;
@@ -437,6 +449,63 @@ impl BotHost for CommandPlane {
         })
     }
 
+    fn settle_thread_tasks<'a>(
+        &'a self,
+        chat: Id,
+        thread: Id,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            // `ProjectedStore::append` publishes committed events through
+            // `ServerEventPublisher`; calling `BotHost::publish` again would
+            // double-publish and trip `FanoutRouter`'s gap detector.
+            let completed = crate::board::settle_thread_tasks(&self.store, chat, thread)
+                .await
+                .map_err(|error| error.to_string())?;
+            if completed {
+                // Schedule unlocked dependent Tasks asynchronously inside a
+                // fresh `command_root` so callers holding `Rank::Groups`,
+                // `Rank::Admit`, `Rank::ComputerAssignments`,
+                // `Rank::Revocations`, or worker lifecycle locks never
+                // self-deadlock or invert lock rank.
+                let scope = self
+                    .bot_runtime
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .process_sessions
+                    .event_scope();
+                let store = Arc::clone(&self.store);
+                let state = self.state.clone();
+                let locks = Arc::clone(&self.locks);
+                let runs = Arc::clone(&self.runs);
+                let closed = Arc::clone(&self.closed);
+                tokio::spawn(crate::commands::command_root(async move {
+                    if closed.load(std::sync::atomic::Ordering::SeqCst) {
+                        return;
+                    }
+                    if let Some(deps) = scope.and_then(|scope| scope.upgrade()) {
+                        if deps.plane.is_closed() {
+                            return;
+                        }
+                        if let Ok(bots) = deps.plane.host.schedule_container(chat).await {
+                            for bot in bots {
+                                deps.plane.runs.enqueue_deps(&deps, bot);
+                            }
+                        }
+                    } else {
+                        let _ = crate::commands::board::schedule_container(
+                            &store,
+                            &state,
+                            locks.groups(),
+                            &runs,
+                            chat,
+                        )
+                        .await;
+                    }
+                }));
+            }
+            Ok(())
+        })
+    }
     fn computer_resetting(&self, computer: Id) -> bool {
         runtime_resetting(&self.runtime, computer)
     }

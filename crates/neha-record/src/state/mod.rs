@@ -32,6 +32,7 @@ pub mod view;
 pub use overlay::MaterializeStateDelta;
 pub use overlay::{Change, GroupChange, OrderDelta, OverlayState, StateDelta, VecDelta};
 pub use overlay::{Touch, VecAppend, VecBaseChange};
+pub use runs::parse_process_wake_thread;
 pub use view::*;
 
 /// The deterministic command that records a User's one initial Bot offer.

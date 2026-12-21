@@ -378,6 +378,16 @@ pub trait BotHost: Send + Sync {
     /// Offers one Bot with nothing left to run the Ready Tasks it may claim
     /// in any container.
     fn schedule_for_bot<'a>(&'a self, bot: Id) -> BoxFuture<'a, Result<Vec<Id>, String>>;
+    /// Re-evaluates bound Board Tasks in `(chat, thread)` after a background
+    /// process ended or was removed without queuing a wake Run.
+    fn settle_thread_tasks<'a>(
+        &'a self,
+        chat: Id,
+        thread: Id,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        let _ = (chat, thread);
+        Box::pin(async { Ok(()) })
+    }
     /// Returns whether one Computer's Workspace is resetting, or the host
     /// cannot tell; a host that cannot read its runtime keeps Runs off the
     /// Computer.

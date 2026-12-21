@@ -91,7 +91,8 @@ pub fn toolchain_bin_dirs(home: &Path) -> Vec<PathBuf> {
 }
 
 /// The same discovery for an explicit office runtime switch.
-fn toolchain_bin_dirs_with(home: &Path, office_runtime: bool) -> Vec<PathBuf> {
+#[must_use]
+pub fn toolchain_bin_dirs_with(home: &Path, office_runtime: bool) -> Vec<PathBuf> {
     let mut found = Vec::new();
     for root in TOOLCHAIN_ROOTS {
         collect_bin_dirs(&home.join(root), 0, 3, &mut found);

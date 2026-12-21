@@ -186,10 +186,11 @@ pub(crate) fn background_start_refusal(
         );
     }
     if target != bot.computer {
-        // A Granted Computer hosts a lasting process only when the owner
-        // permanently allowed this Bot there and the Conversation is still the
-        // owner's alone: a Grant has no standing in a shared container, and a
-        // Group's run-scoped first-use answer cannot outlive its Run.
+        // A Granted Computer hosts a lasting process only when the owner owns
+        // both the Bot and the Local Computer and the Conversation is still
+        // the owner's alone: a Grant has no standing in a shared container,
+        // and a run-scoped first-use answer cannot outlive its Run (checked
+        // below alongside Home Local Computers).
         if kind != "local" || !state.has_computer_grant(target, bot_id) {
             return Some(
                 "a background process can start only on the Bot's own Home Computer, or on a Local Computer granted to it"
@@ -208,16 +209,6 @@ pub(crate) fn background_start_refusal(
                     .to_owned(),
             );
         }
-        if state.effective_local_execution_policy(computer)
-            != neha::record::LocalExecutionPolicy::Allow
-            && !state.first_use_allowed(bot_id, acting, target)
-        {
-            return Some(
-                "this Bot has not been allowed on this granted Local Computer for good; a background process outlives the Run, so allow the Bot on this Computer for good first"
-                    .to_owned(),
-            );
-        }
-        return None;
     }
     if kind == "local"
         && state.local_run_allowed(run_id)

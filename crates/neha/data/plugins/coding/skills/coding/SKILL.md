@@ -15,7 +15,7 @@ description: "Use whenever the task involves software, a codebase, or a coding a
 
 Complete this setup gate before starting code work; skip straight to Step 2 once a chosen agent is installed and ready.
 
-- **Computer**: Target a Local Computer (Home, or Granted in the owner's solo private conversation). Hosted Workers have a read-only root filesystem and SSH Computers have no `process_*` sessions—if the current Computer cannot run local coding CLIs, help the User switch to or pair a Local Computer first.
+- **Computer**: Works on any Computer that supports `process_*` sessions—Local or Hosted (Home, or a Granted Local Computer in the owner's solo private conversation). SSH Computers have no `process_*` sessions, so if the target is SSH-only, help the User switch to or pair a Local Computer (or run on a Hosted Computer). On a Hosted Worker container, the root filesystem is read-only and `/tmp` is `noexec`, so install user-space binaries under `$HOME` (for example `$HOME/.local/bin` or `npm install -g`, which join `PATH` automatically) and set `TMPDIR="$HOME/.tmp"` when an installer unpacks executables.
 - **Detect**: Check what is already installed (`command -v dsh pi claude codex agy opencode` on POSIX; `Get-Command` on Windows). Honor an explicit User choice (including another installed CLI via its `--help`) or saved Memory preference; otherwise reuse an already ready agent, preferring `dsh` or `pi`.
 - **If none is installed**: Ask the User which coding agent they want to install—offer 2–3 clear choices suited to their setup (such as `pi` or `opencode` for multi-provider, `dsh` for DeepSeek/sandbox, or `claude`/`codex`/`agy` if they use those accounts). Confirm before installing unless they already asked for that CLI (`Run directly` executes without an Approval card), then load its reference and install it.
 - **If installed but not configured**: Check readiness using the tool's reference, then help the User finish setup:
@@ -29,14 +29,16 @@ Complete this setup gate before starting code work; skip straight to Step 2 once
 Load the chosen agent's reference before its first run in the conversation.
 
 - Work in the target repository, a clean subfolder under the Bot's working directory, or a `git worktree` for parallel tracks.
-- Start coding-agent runs with `process_start(background: true, notify_on_exit: true, label: "<tool> · <short task>")` (inside a Subagent, use Run-bound `process_start(background: false)` with `process_read(wait_for_exit: true)`).
+- Start coding-agent runs with `process_start(background: true, notify_on_exit: true, watch_idle_secs: 180, label: "<tool> · <short task>")` so stalled prompts or hung commands wake you after 3 minutes of silence rather than sitting unnoticed (inside a Subagent, use Run-bound `process_start(background: false)` with `process_read(wait_for_exit: true)`).
+- On a silence wake, check the latest output: if it is still compiling or running tests, renew the watch (`process_read` with `watch_idle_secs: 180`) and answer `NO_REPLY`; if it is waiting on a prompt or stuck, intervene with `process_write` or `process_stop`.
 - Keep session and resume flags in the position the reference specifies (before `-p` for `pi`, `claude`, and `agy`; `codex exec resume <thread_id>` leading for `codex`; `-s`/`--session` on `opencode run`) so the Background Processes panel identifies the tool and offers one-click session copy.
-- Wait on exit or silence wakes rather than tight polling.
+- Wait on exit or silence wakes rather than tight polling, and keep raw multi-thousand-line logs out of the main conversation context.
 
 ## 3. Verify and deliver
 
 - Confirm the run truly finished: check structured JSON final status when a CLI exits `0` on model errors, and confirm its build/test checks passed.
-- Deliver concrete outcomes matched to what the User wants (summary, screenshots, local preview URL, or a saved Page). Stay in Chat by default; suggest a Board for multi-track or ongoing work.
+- On a worker-backed Hosted Computer, use the built-in browser (`browser_navigate` to `http://127.0.0.1:<port>`) or Screen to verify web apps live; on a Local Computer, share the `localhost` URL or attach screenshots via File.
+- Deliver layered outcomes matched to what the User wants: a concise summary in Chat, a compact `present_card` with a `copy` button for the coding agent's resume command or working directory so it remains one click away even after history compaction, screenshots/artifacts via File, or a saved Page for deep code reviews and multi-file reports. Stay in Chat by default; suggest a Board for multi-track or ongoing work.
 
 ## References
 

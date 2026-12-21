@@ -775,6 +775,7 @@ fn the_last_delivery_the_budget_allows_still_reads_its_results_and_settles_the_t
         active_children: 0,
         undelivered: 0,
         delivery: None,
+        process_wake: None,
         budget_exhausted: None,
         resolved: true,
     };
@@ -1392,5 +1393,641 @@ async fn enqueue_delivery_resolves_evicted_claim_chain_before_suppressing_ordina
         queued_ordinary_deliveries.len(),
         1,
         "a queued claim delivery whose predecessor left Hot must not suppress an ordinary child"
+    );
+}
+
+#[tokio::test]
+async fn a_running_notify_on_exit_background_process_holds_a_board_task_until_its_wake_settles() {
+    use neha_record::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
+
+    // Ordering 1 (slow background process): parent Run finishes while a
+    // `notify_on_exit` background process is running -> Task stays Claimed ->
+    // process exits and queues a linked ProcessEvent wake -> Task binds the
+    // wake -> wake finishes -> Task settles Completed.
+    let mut scope = ClaimSpace::open().await;
+    let computer = scope
+        .space
+        .plane
+        .state
+        .read()
+        .unwrap()
+        .bots
+        .get(&scope.bot)
+        .unwrap()
+        .computer;
+    let owner_key = neha_bot::process_events::owner_key(scope.group, Some(scope.root), scope.owner);
+    scope
+        .space
+        .plane
+        .store
+        .insert_background_process(BackgroundProcessRow {
+            computer_id: computer,
+            session_id: "bg-slow".to_owned(),
+            bot_id: scope.bot,
+            chat_id: scope.group,
+            thread_id: Some(scope.root),
+            origin_message_id: scope.root,
+            acting_user_id: scope.owner,
+            owner_key: owner_key.clone(),
+            label: "codex · implement".to_owned(),
+            command_summary: "codex exec 'implement'".to_owned(),
+            cwd: "/tmp/workspace".to_owned(),
+            pty: false,
+            notify_on_exit: true,
+            watch_id: None,
+            watch_idle_secs: Some(180),
+            watch_max_secs: Some(3600),
+            consecutive_auto_wakes: 0,
+            status: BackgroundProcessStatus::Running,
+            exit_code: None,
+            created_at: 1_000,
+            updated_at: 1_000,
+            exited_at: None,
+            expires_at: None,
+        })
+        .await
+        .unwrap();
+
+    scope
+        .record(
+            vec![scope.finished(scope.parent, RunStatus::Succeeded)],
+            "parent-finishes-while-bg-running",
+        )
+        .await;
+    let task = scope
+        .space
+        .plane
+        .store
+        .reader()
+        .task_by_id(scope.task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        task.state,
+        neha::record::TaskState::Claimed,
+        "running notify_on_exit background process holds Board Task Claimed"
+    );
+    assert_eq!(task.active_run, Some(scope.parent));
+
+    scope
+        .space
+        .plane
+        .store
+        .mark_background_process_exited(computer, "bg-slow".to_owned(), Some(0), 2_000)
+        .await
+        .unwrap();
+    let wake = Id::new();
+    scope
+        .record(
+            vec![scope.queued(wake, "process_event", Some(scope.parent), None)],
+            "wake-queued-after-parent",
+        )
+        .await;
+    let task = scope
+        .space
+        .plane
+        .store
+        .reader()
+        .task_by_id(scope.task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(task.state, neha::record::TaskState::Claimed);
+    assert_eq!(
+        task.active_run,
+        Some(wake),
+        "linked ProcessEvent wake takes over the Board Task binding"
+    );
+
+    scope
+        .record(
+            vec![
+                scope.started(wake, None),
+                scope.finished(wake, RunStatus::Succeeded),
+            ],
+            "wake-finishes",
+        )
+        .await;
+    let task = scope
+        .space
+        .plane
+        .store
+        .reader()
+        .task_by_id(scope.task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        task.state,
+        neha::record::TaskState::Completed,
+        "Task settles Completed once the bound wake finishes with no active background processes"
+    );
+
+    // Ordering 2 (fast background process): process exits and queues its
+    // linked ProcessEvent wake while `parent` is still Running -> `parent`
+    // finishes -> Task binds the already-queued Hot wake instead of settling
+    // Completed early -> wake finishes -> Task settles Completed.
+    let mut fast = ClaimSpace::open().await;
+    let fast_wake = Id::new();
+    fast.record(
+        vec![fast.queued(fast_wake, "process_event", Some(fast.parent), None)],
+        "fast-wake-queued-while-parent-running",
+    )
+    .await;
+    let task = fast
+        .space
+        .plane
+        .store
+        .reader()
+        .task_by_id(fast.task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(task.state, neha::record::TaskState::Claimed);
+    assert_eq!(task.active_run, Some(fast.parent));
+
+    fast.record(
+        vec![fast.finished(fast.parent, RunStatus::Succeeded)],
+        "fast-parent-finishes",
+    )
+    .await;
+    let task = fast
+        .space
+        .plane
+        .store
+        .reader()
+        .task_by_id(fast.task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(task.state, neha::record::TaskState::Claimed);
+    assert_eq!(
+        task.active_run,
+        Some(fast_wake),
+        "parent finishing binds an already-queued Hot ProcessEvent wake instead of settling early"
+    );
+
+    fast.record(
+        vec![
+            fast.started(fast_wake, None),
+            fast.finished(fast_wake, RunStatus::Succeeded),
+        ],
+        "fast-wake-finishes",
+    )
+    .await;
+    let task = fast
+        .space
+        .plane
+        .store
+        .reader()
+        .task_by_id(fast.task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(task.state, neha::record::TaskState::Completed);
+
+    // Fire-and-forget process (`notify_on_exit: false`) does NOT hold a Task open.
+    let mut detached = ClaimSpace::open().await;
+    let detached_computer = detached
+        .space
+        .plane
+        .state
+        .read()
+        .unwrap()
+        .bots
+        .get(&detached.bot)
+        .unwrap()
+        .computer;
+    detached
+        .space
+        .plane
+        .store
+        .insert_background_process(BackgroundProcessRow {
+            computer_id: detached_computer,
+            session_id: "bg-dev-server".to_owned(),
+            bot_id: detached.bot,
+            chat_id: detached.group,
+            thread_id: Some(detached.root),
+            origin_message_id: detached.root,
+            acting_user_id: detached.owner,
+            owner_key: neha_bot::process_events::owner_key(
+                detached.group,
+                Some(detached.root),
+                detached.owner,
+            ),
+            label: "dev server".to_owned(),
+            command_summary: "npm run dev".to_owned(),
+            cwd: "/tmp/workspace".to_owned(),
+            pty: false,
+            notify_on_exit: false,
+            watch_id: None,
+            watch_idle_secs: None,
+            watch_max_secs: None,
+            consecutive_auto_wakes: 0,
+            status: BackgroundProcessStatus::Running,
+            exit_code: None,
+            created_at: 1_000,
+            updated_at: 1_000,
+            exited_at: None,
+            expires_at: None,
+        })
+        .await
+        .unwrap();
+    detached
+        .record(
+            vec![detached.finished(detached.parent, RunStatus::Succeeded)],
+            "detached-parent-finishes",
+        )
+        .await;
+    let task = detached
+        .space
+        .plane
+        .store
+        .reader()
+        .task_by_id(detached.task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        task.state,
+        neha::record::TaskState::Completed,
+        "a notify_on_exit=false background process must not pin a Board Task open"
+    );
+
+    // Real `process_wake::enqueue` links a `notify_on_exit` exit wake on an
+    // attached Group Board (ContainerKind::Group) so the reactor rebinds the
+    // Task instead of settling early.
+    let mut group_enqueue = ClaimSpace::open().await;
+    let ge_computer = group_enqueue
+        .space
+        .plane
+        .state
+        .read()
+        .unwrap()
+        .bots
+        .get(&group_enqueue.bot)
+        .unwrap()
+        .computer;
+    group_enqueue
+        .space
+        .plane
+        .store
+        .insert_background_process(BackgroundProcessRow {
+            computer_id: ge_computer,
+            session_id: "bg-group-real-wake".to_owned(),
+            bot_id: group_enqueue.bot,
+            chat_id: group_enqueue.group,
+            thread_id: Some(group_enqueue.root),
+            origin_message_id: group_enqueue.root,
+            acting_user_id: group_enqueue.owner,
+            owner_key: neha_bot::process_events::owner_key(
+                group_enqueue.group,
+                Some(group_enqueue.root),
+                group_enqueue.owner,
+            ),
+            label: "codex · group".to_owned(),
+            command_summary: "codex exec 'group'".to_owned(),
+            cwd: "/tmp/workspace".to_owned(),
+            pty: false,
+            notify_on_exit: true,
+            watch_id: None,
+            watch_idle_secs: None,
+            watch_max_secs: None,
+            consecutive_auto_wakes: 0,
+            status: BackgroundProcessStatus::Running,
+            exit_code: None,
+            created_at: 1_000,
+            updated_at: 1_000,
+            exited_at: None,
+            expires_at: None,
+        })
+        .await
+        .unwrap();
+    group_enqueue
+        .record(
+            vec![group_enqueue.finished(group_enqueue.parent, RunStatus::Succeeded)],
+            "group-parent-finishes",
+        )
+        .await;
+    group_enqueue
+        .space
+        .plane
+        .store
+        .mark_background_process_exited(
+            ge_computer,
+            "bg-group-real-wake".to_owned(),
+            Some(0),
+            2_000,
+        )
+        .await
+        .unwrap();
+    let outcome = neha_bot::run::process_wake::enqueue(
+        &group_enqueue.space.deps().plane,
+        ge_computer,
+        "bg-group-real-wake",
+        neha_bot::run::process_wake::WakeKind::Ended {
+            exit_code: Some(0),
+            signal: None,
+            stop_reason: None,
+            snapshot: Some("all tests passed\n"),
+            stage: neha_bot::run::process_wake::EndStage::Confirmed,
+        },
+    )
+    .await;
+    assert_eq!(
+        outcome,
+        neha_bot::run::process_wake::WakeOutcome::Queued(group_enqueue.bot)
+    );
+    let task = group_enqueue
+        .space
+        .plane
+        .store
+        .reader()
+        .task_by_id(group_enqueue.task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        task.state,
+        neha::record::TaskState::Claimed,
+        "attached Group Board Task must stay Claimed when real process_wake::enqueue binds the wake"
+    );
+    assert_ne!(
+        task.active_run,
+        Some(group_enqueue.parent),
+        "attached Group Board Task must rebind to the enqueued ProcessEvent wake"
+    );
+
+    // An unbound linked ProcessEvent wake that already started (`Running`)
+    // while `parent` was `Waiting` must neither allow premature Completed
+    // settlement nor leak if `parent` fails (cascade cancels it).
+    let mut active_wake = ClaimSpace::open().await;
+    let req_id = Id::new();
+    let wake_id = Id::new();
+    active_wake
+        .record(
+            vec![
+                active_wake.asks_the_person(active_wake.parent, req_id),
+                active_wake.queued(wake_id, "process_event", Some(active_wake.parent), None),
+                active_wake.started(wake_id, None),
+            ],
+            "unbound-wake-running-while-parent-waiting",
+        )
+        .await;
+    active_wake
+        .record(
+            vec![active_wake.finished(active_wake.parent, RunStatus::Failed)],
+            "parent-fails-cascading-running-wake",
+        )
+        .await;
+    let task = active_wake
+        .space
+        .plane
+        .store
+        .reader()
+        .task_by_id(active_wake.task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(task.state, neha::record::TaskState::Failed);
+    let wake_row = active_wake
+        .space
+        .plane
+        .store
+        .reader()
+        .run_by_id(wake_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        wake_row.status,
+        RunStatus::Cancelled,
+        "failing the Task must cascade-cancel an active unbound ProcessEvent wake"
+    );
+
+    // Cleanup cascade removing the last holding background process settles the
+    // held Board Task instead of stranding it in Claimed.
+    let mut cascade = ClaimSpace::open().await;
+    let cascade_computer = cascade
+        .space
+        .plane
+        .state
+        .read()
+        .unwrap()
+        .bots
+        .get(&cascade.bot)
+        .unwrap()
+        .computer;
+    cascade
+        .space
+        .plane
+        .store
+        .insert_background_process(BackgroundProcessRow {
+            computer_id: cascade_computer,
+            session_id: "bg-cascade".to_owned(),
+            bot_id: cascade.bot,
+            chat_id: cascade.group,
+            thread_id: Some(cascade.root),
+            origin_message_id: cascade.root,
+            acting_user_id: cascade.owner,
+            owner_key: neha_bot::process_events::owner_key(
+                cascade.group,
+                Some(cascade.root),
+                cascade.owner,
+            ),
+            label: "codex · cascade".to_owned(),
+            command_summary: "codex exec 'cascade'".to_owned(),
+            cwd: "/tmp/workspace".to_owned(),
+            pty: false,
+            notify_on_exit: true,
+            watch_id: None,
+            watch_idle_secs: None,
+            watch_max_secs: None,
+            consecutive_auto_wakes: 0,
+            status: BackgroundProcessStatus::Running,
+            exit_code: None,
+            created_at: 1_000,
+            updated_at: 1_000,
+            exited_at: None,
+            expires_at: None,
+        })
+        .await
+        .unwrap();
+    cascade
+        .record(
+            vec![cascade.finished(cascade.parent, RunStatus::Succeeded)],
+            "cascade-parent-finishes",
+        )
+        .await;
+    let holder = cascade.space.deps().plane.clone();
+    let cleanup = neha_bot::process_events::Cleanup::from_parts(
+        holder.store.as_ref(),
+        holder.secrets.as_ref(),
+        holder.links.as_ref(),
+        holder.process_sessions(),
+    )
+    .with_settler(&holder.host);
+    cleanup.bot_on_computer(cascade.bot, cascade_computer).await;
+    let task = cascade
+        .space
+        .plane
+        .store
+        .reader()
+        .task_by_id(cascade.task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        task.state,
+        neha::record::TaskState::Completed,
+        "cascade removing a holding background process must settle the bound Board Task"
+    );
+
+    // Lock-rank regression test: revoking a Computer Grant under
+    // `Rank::ComputerAssignments` inside `command_root` while a granted-Local
+    // `notify_on_exit` process holds a bound Task with a dependent `Waiting`
+    // Task must neither self-deadlock nor invert lock rank, must settle the
+    // held Task `Completed`, and must unlock the dependent Task asynchronously.
+    let mut grant_revoke = ClaimSpace::open().await;
+    let granted_local = Id::new();
+    let dep_root = Id::new();
+    let dep_task = Id::new();
+    grant_revoke
+        .record(
+            vec![
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(grant_revoke.owner),
+                    json!({
+                        "computer": granted_local,
+                        "owner": grant_revoke.owner,
+                        "kind": "local",
+                        "name": "DevBox",
+                        "workspace": "/tmp/devbox",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerGrantAdded,
+                    Author::User(grant_revoke.owner),
+                    json!({
+                        "computer": granted_local,
+                        "bot": grant_revoke.bot,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(grant_revoke.owner),
+                    json!({"message": dep_root, "chat": grant_revoke.group, "text": "dependent"}),
+                ),
+                EventDraft::new(
+                    EventKind::TaskCreated,
+                    Author::User(grant_revoke.owner),
+                    json!({
+                        "task": dep_task,
+                        "group": grant_revoke.group,
+                        "root_message": dep_root,
+                        "owner": grant_revoke.owner,
+                        "state": "waiting",
+                        "tags": [],
+                        "needs": [grant_revoke.task],
+                    }),
+                ),
+            ],
+            "grant-and-dependent-task",
+        )
+        .await;
+    grant_revoke
+        .space
+        .plane
+        .store
+        .insert_background_process(BackgroundProcessRow {
+            computer_id: granted_local,
+            session_id: "bg-granted-revoke".to_owned(),
+            bot_id: grant_revoke.bot,
+            chat_id: grant_revoke.group,
+            thread_id: Some(grant_revoke.root),
+            origin_message_id: grant_revoke.root,
+            acting_user_id: grant_revoke.owner,
+            owner_key: neha_bot::process_events::owner_key(
+                grant_revoke.group,
+                Some(grant_revoke.root),
+                grant_revoke.owner,
+            ),
+            label: "codex · granted".to_owned(),
+            command_summary: "codex exec 'granted'".to_owned(),
+            cwd: "/tmp/devbox".to_owned(),
+            pty: false,
+            notify_on_exit: true,
+            watch_id: None,
+            watch_idle_secs: None,
+            watch_max_secs: None,
+            consecutive_auto_wakes: 0,
+            status: BackgroundProcessStatus::Running,
+            exit_code: None,
+            created_at: 1_000,
+            updated_at: 1_000,
+            exited_at: None,
+            expires_at: None,
+        })
+        .await
+        .unwrap();
+    grant_revoke
+        .record(
+            vec![grant_revoke.finished(grant_revoke.parent, RunStatus::Succeeded)],
+            "granted-parent-finishes",
+        )
+        .await;
+    let owner_account = crate::identity::Account {
+        id: grant_revoke.owner,
+        ..account(true)
+    };
+    let revoke_plane = grant_revoke.space.plane.clone();
+    let bot_id = grant_revoke.bot;
+    let revoke_result = crate::commands::command_root(async move {
+        let context = revoke_plane.context(Id::new());
+        crate::commands::computer_grant_remove(
+            &context,
+            &owner_account,
+            Id::new(),
+            "revoke-granted-local".to_owned(),
+            granted_local,
+            bot_id,
+        )
+        .await
+    })
+    .await;
+    if let Err(error) = revoke_result {
+        panic!(
+            "computer_grant_remove must succeed without lock-rank violation: {}",
+            error.test_message()
+        );
+    }
+    let task = grant_revoke
+        .space
+        .plane
+        .store
+        .reader()
+        .task_by_id(grant_revoke.task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(task.state, neha::record::TaskState::Completed);
+    let dep = grant_revoke
+        .space
+        .plane
+        .store
+        .reader()
+        .task_by_id(dep_task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(
+            dep.state,
+            neha::record::TaskState::Ready | neha::record::TaskState::Claimed
+        ),
+        "dependent Task must unlock when the revoked-grant background process settles the parent Task: {:?}",
+        dep.state
     );
 }

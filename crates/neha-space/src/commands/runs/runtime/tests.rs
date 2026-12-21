@@ -318,14 +318,22 @@ async fn background_start_eligibility_closes_each_forbidden_context() {
             .is_some_and(|reason| reason.contains("private conversation")),
         "{answer:?}"
     );
-    let mut no_first_use = BackgroundEligibility::granted_local();
-    no_first_use.first_use = false;
-    let answer = background_eligibility(no_first_use).await;
+    let mut run_scoped_only = BackgroundEligibility::granted_local();
+    run_scoped_only.first_use = false;
+    run_scoped_only.local_run = true;
+    let answer = background_eligibility(run_scoped_only).await;
     assert!(
         answer
             .as_deref()
-            .is_some_and(|reason| reason.contains("for good")),
+            .is_some_and(|reason| reason.contains("current Run only")),
         "{answer:?}"
+    );
+    let mut ask_first_without_first_use = BackgroundEligibility::granted_local();
+    ask_first_without_first_use.first_use = false;
+    assert_eq!(
+        background_eligibility(ask_first_without_first_use).await,
+        None,
+        "a granted Local Computer shares Home Local's background start rule once approval (or NeverAsk) admits the call"
     );
     let mut allow_policy_without_first_use = BackgroundEligibility::granted_local();
     allow_policy_without_first_use.first_use = false;

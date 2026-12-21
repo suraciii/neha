@@ -26,6 +26,8 @@ export interface DesktopNotifications {
 export function createDesktopNotifications(deps: DesktopNotificationsDeps): DesktopNotifications {
   const notified = new Set<string>();
   const NOTIFIED_LIMIT = 128;
+  const viewCardByRun = new Map<string, string>();
+  const VIEW_CARD_LIMIT = 128;
 
   function rememberNotice(key: string): void {
     notified.add(key);
@@ -34,12 +36,37 @@ export function createDesktopNotifications(deps: DesktopNotificationsDeps): Desk
     if (oldest !== undefined) notified.delete(oldest);
   }
 
+  function rememberViewCard(run: string, message: string): void {
+    viewCardByRun.delete(run);
+    viewCardByRun.set(run, message);
+    if (viewCardByRun.size <= VIEW_CARD_LIMIT) return;
+    const oldest = viewCardByRun.keys().next().value;
+    if (oldest !== undefined) viewCardByRun.delete(oldest);
+  }
+
   function botName(bot: string): string {
     return deps.bots().find((known) => known.id === bot)?.name ?? t("group.member");
   }
 
   function notify(event: RecordEvent): void {
-    if (!nativeNotificationsAvailable() || windowIsWatched()) return;
+    if (!nativeNotificationsAvailable()) return;
+    if (event.kind === "neha.message.added") {
+      if (
+        event.data.run != null &&
+        event.data.card?.kind === "view" &&
+        typeof event.data.message === "string" &&
+        event.data.message !== ""
+      ) {
+        rememberViewCard(event.data.run, event.data.message);
+      }
+      return;
+    }
+    let cardMessage: string | null = null;
+    if (event.kind === "neha.run.finished") {
+      cardMessage = viewCardByRun.get(event.data.run) ?? null;
+      viewCardByRun.delete(event.data.run);
+    }
+    if (windowIsWatched()) return;
     const accountId = deps.accountId();
     if (accountId === null) return;
     const muted = (chat: string | null, bot: string | null): boolean => {
@@ -73,12 +100,15 @@ export function createDesktopNotifications(deps: DesktopNotificationsDeps): Desk
       const key = `run:${data.run}`;
       if (notified.has(key)) return;
       // A failed Run may have no reply Message, so its finish event alone names
-      // the failure; an answer only opens a Message a successful Run wrote.
+      // the failure; a successful Run opens its reply Message, or a view Card
+      // it presented when it finished without prose.
       let message: string | null = null;
-      if (!failed) {
-        const reply = data.reply;
+      if (data.status === "succeeded") {
+        const reply = data.reply ?? cardMessage;
         if (reply === null) return;
         message = reply;
+      } else if (!failed) {
+        return;
       }
       rememberNotice(key);
       showNativeNotification({

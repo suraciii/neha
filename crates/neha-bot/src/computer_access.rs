@@ -11,8 +11,8 @@
 //! 4. the Conversation is a solo owner container (the owner's 1:1 Chat, solo
 //!    Group, or solo Board);
 //! 5. the Run came from the acting User, a solo Board Task, a Subagent
-//!    delivery, or a background process wake — not from Automation or a
-//!    Subagent's own Run.
+//!    delivery, a background process wake, or an owner-watched Subagent
+//!    inheriting an already-allowed Local Computer (never SSH or Automation).
 
 use neha::folder::PathStyle;
 use neha::id::Id;
@@ -25,10 +25,11 @@ use crate::ports::BotLinksPort;
 /// Returns whether one Run origin may use a granted Computer in a solo owner
 /// container.
 ///
-/// `Subagent` and `StandingWork` stay out: a child Run never inherits a grant,
-/// and a scheduled Automation Run is not the owner watching. `ProcessEvent` is
-/// included so a background process the Bot started can wake it to act on the
-/// same granted Local Computer.
+/// `StandingWork` stays out: a scheduled Automation Run is not the owner
+/// watching. `ProcessEvent` is included so a background process the Bot
+/// started can wake it to act on the same granted Local Computer. `Subagent`
+/// is gated separately by [`run_allows_granted_computer`] (solo `OwnerWatched`
+/// Local grants only, never SSH).
 #[must_use]
 pub const fn origin_allows_granted_computer(origin: RunOrigin) -> bool {
     matches!(
@@ -38,6 +39,44 @@ pub const fn origin_allows_granted_computer(origin: RunOrigin) -> bool {
             | RunOrigin::SubagentDelivery
             | RunOrigin::ProcessEvent
     )
+}
+
+/// Returns whether `run` may use the granted `computer` owned by `bot.owner`.
+///
+/// Top-level owner-driven Runs (`User`, `BoardTask`, `SubagentDelivery`,
+/// `ProcessEvent`) may use any granted Local or SSH Computer in a solo owner
+/// container. A `Subagent` may inherit a granted **Local** Computer only when
+/// it was spawned from an owner-watched solo Run (`origin_attended`) and the
+/// owner has already permanently allowed the parent Bot on that Local Computer
+/// (`Allow`, or `AskFirst` with prior lasting first-use consent — never
+/// `AskEvery`, `Disabled`, or SSH).
+#[must_use]
+pub fn run_allows_granted_computer(
+    state: &State,
+    run: &RunView,
+    bot: &BotView,
+    computer: &ComputerView,
+) -> bool {
+    if run.acting != bot.owner || computer.owner != run.acting {
+        return false;
+    }
+    if !neha_record::state::StateAccess::is_solo_owner_container(state, run.chat, run.acting) {
+        return false;
+    }
+    if origin_allows_granted_computer(run.origin) {
+        return true;
+    }
+    run.origin == RunOrigin::Subagent
+        && run.origin_attended
+        && computer.kind == "local"
+        && match state.effective_local_execution_policy(computer) {
+            neha::record::LocalExecutionPolicy::Allow => true,
+            neha::record::LocalExecutionPolicy::AskFirst => {
+                state.first_use_allowed(bot.id, run.acting, computer.id)
+            }
+            neha::record::LocalExecutionPolicy::AskEvery
+            | neha::record::LocalExecutionPolicy::Disabled => false,
+        }
 }
 
 /// Returns whether a Run is owner-watched for its Computer's local MCP tools.
@@ -259,10 +298,9 @@ pub fn resolve_run_computer_use(
     if !state.has_computer_grant(target, bot.id) {
         return Err(ComputerUseError::NotGranted);
     }
-    // Cross-Computer access belongs only to a solo owner container.
-    if !origin_allows_granted_computer(run.origin)
-        || !neha_record::state::StateAccess::is_solo_owner_container(state, run.chat, run.acting)
-    {
+    // Cross-Computer access belongs only to a solo owner container (and for
+    // Subagents, only owner-watched spawns onto an already-allowed Local grant).
+    if !run_allows_granted_computer(state, run, bot, computer) {
         return Err(ComputerUseError::RequiresPrivateAttendedChat);
     }
     Ok(ComputerUseKind::Granted)
@@ -358,20 +396,20 @@ pub fn computer_mcp_refusal(
 /// stay exactly what they always were.
 #[must_use]
 pub fn eligible_granted_computers(state: &State, run: &RunView, bot: &BotView) -> Vec<Id> {
-    if run.acting != bot.owner
-        || !origin_allows_granted_computer(run.origin)
-        || !neha_record::state::StateAccess::is_solo_owner_container(state, run.chat, run.acting)
-    {
+    if run.acting != bot.owner {
         return Vec::new();
     }
+    let home = home_computer(run, bot);
     state
         .granted_computers(bot.id)
         .into_iter()
         .filter(|computer| {
-            state
-                .computers
-                .get(computer)
-                .is_some_and(|view| view.owner == run.acting && view.id != home_computer(run, bot))
+            state.computers.get(computer).is_some_and(|view| {
+                view.owner == run.acting
+                    && view.id != home
+                    && matches!(view.kind.as_str(), "local" | "ssh")
+                    && run_allows_granted_computer(state, run, bot, view)
+            })
         })
         .collect()
 }
