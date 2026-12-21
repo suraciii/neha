@@ -335,8 +335,9 @@ type SessionSlot = OwnedMutexGuard<()>;
 enum LoopEvent {
     /// A text delta of one Run's reply, or a restart of its Provider attempt.
     Reply(ReplyEvent),
-    /// An event of the realtime transcription session.
-    Stt(SttEvent),
+    /// An event of the realtime transcription session, tagged with the
+    /// generation whose session emitted it.
+    Stt { generation: u64, event: SttEvent },
     /// The recording endpoint's answer for the generation that asked.
     Transcribed {
         generation: u64,
@@ -1189,6 +1190,16 @@ impl Conversation {
         self.force_state(state, detail).await;
     }
 
+    /// Returns to listening unless a screen wait still holds the
+    /// conversation, in which case the Dock keeps waiting.
+    async fn settle_listening(&mut self) {
+        if self.waiting.is_empty() {
+            self.set_state("listening", None).await;
+        } else {
+            self.set_state("waiting", None).await;
+        }
+    }
+
     /// Tells the listener the conversation's state even when it did not
     /// change, after a break the client must hear about.
     async fn force_state(&mut self, state: &'static str, detail: Option<String>) {
@@ -1233,7 +1244,7 @@ impl Conversation {
         match event {
             LoopEvent::Reply(ReplyEvent::Delta(run, text)) => self.on_delta(run, &text).await,
             LoopEvent::Reply(ReplyEvent::Restart(run)) => self.on_restart(run),
-            LoopEvent::Stt(event) => self.on_stt(event).await,
+            LoopEvent::Stt { generation, event } => self.on_stt(generation, event).await,
             LoopEvent::Transcribed {
                 generation,
                 milliseconds,
@@ -1318,12 +1329,12 @@ impl Conversation {
         // billable utterance is the one the socket accepts, and a shorter
         // one bills its measured length when it ends.
         if !self.reserve_transcription(MAX_UTTERANCE_MS).await {
-            self.set_state("listening", None).await;
+            self.settle_listening().await;
             return;
         }
         self.utterance.recording = true;
         self.start_streaming_stt();
-        self.set_state("listening", None).await;
+        self.settle_listening().await;
     }
 
     /// Remembers the mode the client asked for.
@@ -1347,7 +1358,7 @@ impl Conversation {
         } else if self.utterance.pcm.len() < MIN_UTTERANCE_BYTES {
             // Nothing worth a Provider's while: no Message, no ledger row.
             self.cancel_utterance();
-            self.set_state("listening", None).await;
+            self.settle_listening().await;
         } else if let Some(session) = &self.stt_session {
             session.commit();
             self.finalizing = true;
@@ -1510,7 +1521,7 @@ impl Conversation {
             "the speech-to-text Provider did not answer; try again",
         )
         .await;
-        self.set_state("listening", None).await;
+        self.settle_listening().await;
     }
 
     /// Starts the realtime transcription handshake without blocking the
@@ -1576,7 +1587,7 @@ impl Conversation {
                 let events = self.events.clone();
                 tokio::spawn(async move {
                     while let Some(event) = receiver.recv().await {
-                        if events.send(LoopEvent::Stt(event)).is_err() {
+                        if events.send(LoopEvent::Stt { generation, event }).is_err() {
                             break;
                         }
                     }
@@ -1598,8 +1609,14 @@ impl Conversation {
         }
     }
 
-    /// Handles one event of the realtime transcription session.
-    async fn on_stt(&mut self, event: SttEvent) {
+    /// Handles one event of the realtime transcription session. Events from
+    /// an older generation, or after the session was already cleared, are
+    /// ignored: the adapter always follows an Error with a Closed, and a new
+    /// utterance's session may open before the old socket finishes closing.
+    async fn on_stt(&mut self, generation: u64, event: SttEvent) {
+        if generation != self.stt_generation || self.stt_session.is_none() {
+            return;
+        }
         match event {
             SttEvent::Ready | SttEvent::SpeechStarted => {}
             SttEvent::Partial(text) => {
@@ -1675,7 +1692,7 @@ impl Conversation {
         let text = text.trim().to_owned();
         if text.is_empty() {
             self.utterance.reset();
-            self.set_state("listening", None).await;
+            self.settle_listening().await;
             return;
         }
         tracing::info!(
@@ -1705,9 +1722,7 @@ impl Conversation {
             // WAV upload leaves the Space.
             if !self.reserve_transcription(MAX_UTTERANCE_MS).await {
                 self.utterance.reset();
-                if self.waiting.is_empty() {
-                    self.set_state("listening", None).await;
-                }
+                self.settle_listening().await;
                 return;
             }
         }
@@ -1788,7 +1803,7 @@ impl Conversation {
                 )
                 .await;
                 self.utterance.reset();
-                self.set_state("listening", None).await;
+                self.settle_listening().await;
                 return;
             }
         };
@@ -1805,7 +1820,7 @@ impl Conversation {
         if text.is_empty() {
             // A successful answer with no words: nothing to send.
             self.utterance.reset();
-            self.set_state("listening", None).await;
+            self.settle_listening().await;
             return;
         }
         tracing::info!(
@@ -1862,8 +1877,9 @@ impl Conversation {
         }) = self.waiting.take_only_question()
         else {
             // Any Approval, Vault request, takeover, or second wait keeps the
-            // words from dispatching a Message or deciding a card.
-            self.set_state("waiting", None).await;
+            // words from dispatching a Message or deciding a card. Tell the
+            // client waiting again even when its state was already waiting.
+            self.force_state("waiting", None).await;
             return;
         };
         let decision = QuestionDecision::Answered {
@@ -1890,7 +1906,7 @@ impl Conversation {
                         },
                         summary,
                     );
-                    self.set_state("waiting", None).await;
+                    self.force_state("waiting", None).await;
                 }
             }
         }
@@ -1927,7 +1943,7 @@ impl Conversation {
             }
             Err(error) => {
                 self.error("run_failed", error.message()).await;
-                self.set_state("listening", None).await;
+                self.settle_listening().await;
             }
         }
     }

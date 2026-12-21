@@ -65,6 +65,9 @@ struct RealtimeScript {
     final_text: String,
     /// Refuse the handshake, so the Space falls back to a recording.
     refuse: bool,
+    /// Fail after the first audio append: the adapter emits Error then
+    /// Closed, exactly as it does when a live Provider drops mid-utterance.
+    fail_mid: bool,
     sessions: Arc<AtomicUsize>,
     appends: Arc<AtomicUsize>,
     commits: Arc<AtomicUsize>,
@@ -208,6 +211,10 @@ impl FakeUpstream {
 
     fn refuse_realtime(&self) {
         self.state.realtime.lock().unwrap().refuse = true;
+    }
+
+    fn fail_realtime_mid_utterance(&self) {
+        self.state.realtime.lock().unwrap().fail_mid = true;
     }
 
     fn speech_inputs(&self) -> Vec<String> {
@@ -395,6 +402,21 @@ async fn realtime_session(mut socket: WebSocket, state: Arc<Upstream>) {
             "input_audio_buffer.append" if !appended => {
                 appended = true;
                 script.appends.fetch_add(1, Ordering::SeqCst);
+                if script.fail_mid {
+                    let partial = json!({
+                        "type": "conversation.item.input_audio_transcription.delta",
+                        "delta": script.partial,
+                    });
+                    let _ = socket
+                        .send(WsMessage::Text(partial.to_string().into()))
+                        .await;
+                    let error = json!({
+                        "type": "error",
+                        "error": {"message": "the Provider failed mid-utterance"},
+                    });
+                    let _ = socket.send(WsMessage::Text(error.to_string().into())).await;
+                    break;
+                }
                 json!({
                     "type": "conversation.item.input_audio_transcription.delta",
                     "delta": script.partial,
@@ -1703,6 +1725,18 @@ async fn two_waiting_runs_resolve_independently_and_voice_stays_closed() {
         "the cancelled resolved Run must not return the Dock to listening while waits remain: {seen:?}"
     );
 
+    // A silent stop is a terminal STT path too; it must not clear waiting.
+    voice
+        .send(json!({"type": "start", "mode": "hands_free"}))
+        .await;
+    voice.send(json!({"type": "stop"})).await;
+    voice.send(json!({"type": "ping"})).await;
+    let (_, seen) = voice.until("pong").await;
+    assert!(
+        !has_state(&seen, "listening"),
+        "a silent utterance while an Approval waits must not return to listening: {seen:?}"
+    );
+
     // A barge-in while any Approval still waits must not stop Runs.
     voice.send(json!({"type": "barge_in"})).await;
     let (state, _) = voice.until("state").await;
@@ -1929,5 +1963,63 @@ async fn a_fallback_transcription_admits_its_own_quota_before_uploading() {
 
     voice.close().await;
     member_socket.close(None).await.ok();
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mid_utterance_realtime_error_falls_back_once_with_its_recording() {
+    let mut fixture = fixture(&["gpt-4o-transcribe"], &["tts-1"]).await;
+    fixture.upstream.fail_realtime_mid_utterance();
+    fixture
+        .upstream
+        .set_reply(&["A short reply that is spoken."]);
+    {
+        let mut realtime = fixture.upstream.state.realtime.lock().unwrap();
+        realtime.partial = "partial words".to_owned();
+        realtime.final_text = "not reached".to_owned();
+    }
+    let (mut voice, _) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+
+    voice
+        .send(json!({"type": "start", "mode": "hands_free"}))
+        .await;
+    voice.send_pcm(pcm(600)).await;
+    let (partial, _) = voice.until("partial_transcript").await;
+    assert_eq!(partial["text"], json!("partial words"));
+    // The adapter now emits Error followed by Closed while the utterance is
+    // still recording; the HTTP fallback must be enabled once and survive.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    voice.send(json!({"type": "stop"})).await;
+    let (transcript, _) =
+        tokio::time::timeout(Duration::from_secs(5), voice.until("final_transcript"))
+            .await
+            .expect("the buffered recording still transcribes after the live error");
+    assert_eq!(transcript["text"], json!("hello from the recording"));
+    voice.send(json!({"type": "ping"})).await;
+    voice.until("pong").await;
+    let messages = chat_messages(&mut fixture.socket, fixture.chat).await;
+    assert!(
+        user_messages(&messages)
+            .iter()
+            .any(|message| message["text"] == json!("hello from the recording")),
+        "the recording fallback sends the ordinary Message: {messages:?}"
+    );
+    assert_eq!(
+        fixture.upstream.stt_requests(),
+        1,
+        "the live error falls back to one WAV upload, not two"
+    );
+    let rows = ledger_rows(&fixture.running, fixture.owner).await;
+    let transcribe: Vec<_> = rows
+        .iter()
+        .filter(|row| row.call_kind == UsageCallKind::Transcribe)
+        .collect();
+    assert_eq!(
+        transcribe.len(),
+        1,
+        "one fallback transcription is billed: {rows:?}"
+    );
+
+    voice.close().await;
     shutdown(fixture).await;
 }
