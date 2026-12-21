@@ -456,10 +456,12 @@ async function withBrowser(options, mock, home, username, password) {
     await page.locator("form.provider-connect").first().waitFor({ state: "hidden" });
     await page.getByRole("button", { name: /^new$/i }).click();
     await page.getByRole("menuitem", { name: /new bot/i }).click();
-    await page.locator('input[name="bot_name"]').fill("Smoke");
+    // A short name can't catch a missing slot opposite Back on a phone.
+    const botName = "Smoke release verification assistant";
+    await page.locator('input[name="bot_name"]').fill(botName);
     await page.getByRole("button", { name: /create bot/i }).click();
     // The previous Chat can still have a mounted composer while navigation settles.
-    await page.locator(".chat__head").getByText("Smoke", { exact: true }).waitFor();
+    await page.locator(".chat__head").getByText(botName, { exact: true }).waitFor();
     await page.locator('textarea[name="message"]').waitFor({ timeout: 60_000 });
     log("provider connected; the first Bot and its Chat are open");
 
@@ -480,9 +482,14 @@ async function withBrowser(options, mock, home, username, password) {
         open.x + open.width > more.x || Math.abs(name.x + name.width / 2 - phone.width / 2) > 1) {
       fail(`the primary Chat and its menu must not compete for a tap: ${JSON.stringify({ open, name, more })}`);
     }
-    await page.locator("[data-bot-row]").filter({ hasText: "Smoke" }).click();
+    await page.locator("[data-bot-row]").filter({ hasText: botName }).click();
     const identity = page.locator(".chat__head .chat__name");
-    await identity.getByText("Smoke", { exact: true }).waitFor();
+    const title = identity.getByText(botName, { exact: true });
+    await title.waitFor();
+    const text = await title.boundingBox();
+    if (!text || Math.abs(text.x + text.width / 2 - phone.width / 2) > 1) {
+      fail(`the long Bot name is not centered: ${JSON.stringify(text)}`);
+    }
     const navigation = await page.locator(".chat__head :is(.chat__back, .chat__more)").evaluateAll(
       (buttons) => buttons.map((button) => button.getBoundingClientRect().toJSON()),
     );

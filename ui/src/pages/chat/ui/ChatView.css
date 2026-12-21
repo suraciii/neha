@@ -3116,6 +3116,17 @@
       padding: var(--sp-1) var(--sp-2);
     }
 
+    /* Match Back even when More is absent. If off-screen audio adds a
+       second action, reserve that same space on both sides of the title. */
+    .chat__head--quiet .chat__tools {
+      min-width: var(--h-ctl-lg);
+      gap: var(--gap-detail);
+    }
+
+    .chat__head--quiet:has(.chat__audio-pause + .chat__more-wrap) .chat__back {
+      margin-inline-end: calc(var(--h-ctl-lg) + var(--gap-detail));
+    }
+
     .chat--single .chat__back .icon {
       width: 24px;
       height: 24px;
@@ -3290,6 +3301,13 @@
       grid-row: 1;
       min-width: 5em;
       padding-inline: var(--draft-inset, 2px);
+    }
+
+    /* A long Bot name shouldn't grow an empty draft into multiple lines. */
+    .chat--single .composer__input:placeholder-shown {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
 
     .chat--single .chat-model {
