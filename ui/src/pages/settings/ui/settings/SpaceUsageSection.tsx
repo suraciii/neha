@@ -1,12 +1,4 @@
-import {
-  createEffect,
-  createMemo,
-  createSignal,
-  createUniqueId,
-  For,
-  onCleanup,
-  Show,
-} from "solid-js";
+import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
 import { roleLabel } from "@/shared/account";
 import type {
   Account,
@@ -146,9 +138,10 @@ export default function SpaceUsageSection(props: {
       props.onHead?.(value);
     },
   );
-  onCleanup(() => {
-    props.onHead?.(null);
-  });
+  createEffect(
+    () => props.onHead,
+    (onHead) => (onHead ? () => onHead(null) : undefined),
+  );
   const [editingDefault, setEditingDefault] = createSignal(false);
   const [defaultDraft, setDefaultDraft] = createSignal("");
   const [defaultError, setDefaultError] = createSignal<string | null>(null);

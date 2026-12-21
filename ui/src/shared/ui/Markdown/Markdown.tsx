@@ -295,6 +295,7 @@ function TableBlock(props: { table: Table }) {
       .map((row) => ({ row, align: align() })),
   );
   return (
+    // biome-ignore lint/a11y/noNoninteractiveTabindex: horizontally scrollable table wrapper takes focus so keyboard users can scroll wide tables.
     <section class="md-table" aria-label={t("chat.markdown.table")} tabindex="0">
       <table>
         <Show when={head()}>
@@ -377,6 +378,7 @@ function CodeBlock(props: { code: string; lang?: string | null }) {
               : ""}
         </span>
       </div>
+      {/* biome-ignore lint/a11y/noNoninteractiveTabindex: horizontally scrollable code block takes focus so keyboard users can scroll wide lines. */}
       <pre tabindex="0">
         <code ref={codeRef}>{props.code}</code>
       </pre>

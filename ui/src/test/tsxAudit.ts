@@ -28,9 +28,7 @@ export type TsxFile = {
   assignments: AstNode[];
 };
 export type JsxValue =
-  | { kind: "none" }
-  | { kind: "string"; value: string }
-  | { kind: "expression"; node: AstNode };
+  { kind: "none" } | { kind: "string"; value: string } | { kind: "expression"; node: AstNode };
 export type JsxAttribute = { name: string; node: AstNode; value: JsxValue };
 export type JsxSpread = { spread: true; node: AstNode; argument: AstNode };
 export type JsxElement = {

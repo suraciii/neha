@@ -129,7 +129,7 @@ export function createScreenLayout(inputs: ScreenLayoutInputs) {
     const query = window.matchMedia(LANDSCAPE_QUERY);
     landscapeQuery = query;
     syncLandscape = () => {
-      const wasLandscape = landscape();
+      const wasLandscape = untrack(landscape);
       setLandscape(query.matches);
       if (!query.matches) {
         setChromeCollapsed(false);

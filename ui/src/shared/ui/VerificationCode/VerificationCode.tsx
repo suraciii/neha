@@ -35,6 +35,7 @@ export default function VerificationCode(props: VerificationCodeProps) {
           codeValue = element;
         }}
         class="verification-code__value"
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: focusable verification code lets keyboard users select it and serves as the clipboard copy fallback.
         tabindex="0"
         aria-live={props.live ? "polite" : undefined}
       >

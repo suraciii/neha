@@ -890,9 +890,7 @@ export interface PlanRead {
 // What a Chat's row shows about its latest Message. `at` is when the Space
 // recorded that Message, so the row can name the time beside it.
 export type Preview =
-  | { text: string; file: boolean; card?: boolean; at?: string }
-  | { error: true }
-  | null;
+  { text: string; file: boolean; card?: boolean; at?: string } | { error: true } | null;
 
 // The HTTP bodies of the push endpoints. They are not the command surface: the
 // Space declares them beside the routes in `server.rs`, as private structs the

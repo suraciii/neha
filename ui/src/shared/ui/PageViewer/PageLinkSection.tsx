@@ -89,6 +89,7 @@ export default function PageLinkSection(props: PageLinkSectionProps) {
         {(link) => (
           <>
             <div class="page-link__url">
+              {/* biome-ignore lint/a11y/noNoninteractiveTabindex: focusable public link receives focus on clipboard copy fallback and when revoke confirmation closes. */}
               <code class="page-link__address" ref={address} tabindex="0">
                 {link().url}
               </code>

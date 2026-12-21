@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onCleanup } from "solid-js";
+import { createEffect, createSignal } from "solid-js";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
 import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
@@ -23,7 +23,6 @@ export default function RosterAppsMenu(props: {
   onOpenChange?: (open: boolean) => void;
 }) {
   const [open, setOpen] = createSignal(false);
-  let reported = false;
   let trigger: HTMLButtonElement | undefined;
   const workspaceOpen = () =>
     props.libraryOpen || props.boardsOpen || props.allTasksOpen || props.automationsOpen;
@@ -31,16 +30,13 @@ export default function RosterAppsMenu(props: {
   // The roster counts its resident menus, so an open one is reported as it
   // changes and cleared when the row goes away.
   createEffect(
-    () => open(),
-    (shown) => {
-      if (shown === reported) return;
-      reported = shown;
-      props.onOpenChange?.(shown);
+    () => ({ open: open(), onOpenChange: props.onOpenChange }),
+    ({ open: shown, onOpenChange }) => {
+      if (!shown || !onOpenChange) return;
+      onOpenChange(true);
+      return () => onOpenChange(false);
     },
   );
-  onCleanup(() => {
-    if (reported) props.onOpenChange?.(false);
-  });
 
   // Closing a Workspace surface returns the keyboard to the entry's trigger
   // when the close left focus on the body, as removing the surface's own Back

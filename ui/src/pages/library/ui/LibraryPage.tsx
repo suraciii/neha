@@ -231,7 +231,7 @@ export default function LibraryPage(props: LibraryPageProps) {
   onCleanup(() => {
     disposed = true;
     navigationGeneration += 1;
-    session.actions.finish();
+    session.actions.dispose();
   });
 
   createEffect(

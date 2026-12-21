@@ -146,11 +146,15 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
     setRun(next);
   }
 
-  function dispose() {
+  function teardown() {
     disposed = true;
     window.removeEventListener("popstate", onPopState);
     if (recordedRun() !== null) history.replaceState(withoutRunDetails(), "");
     layers = [];
+  }
+
+  function dispose() {
+    teardown();
     setFocusAction(null);
   }
 
@@ -166,7 +170,7 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
   }
 
   window.addEventListener("popstate", onPopState);
-  onCleanup(dispose);
+  onCleanup(teardown);
 
   return { run, focusAction, open, close, reset, dispose };
 }
