@@ -17,7 +17,7 @@ The same `compose.yml` runs the stack on `linux/amd64` and `linux/arm64`, pullin
 | Supervisor | Manages Workspaces and creates, starts, stops, and removes worker containers through the Docker API | The Space on a private network; it publishes no port |
 | Computer worker | One Hosted Computer's files, tools, and shell; connects out to the Space | No network listener |
 
-The Space creates one worker container per Hosted Computer. A Computer's Bots share its worker and its Workspace, each in a folder of its own. The worker mounts only that Computer's Workspace root at `/workspace`.
+The Space creates one worker container per Hosted Computer. A Computer's Bots share its worker and its working directory, each in a folder of its own. The worker mounts only that Computer's working directory root at `/workspace`.
 
 The Space trusts the `caddy` service as its TLS proxy (`NEHA_TRUSTED_PROXIES=caddy` in `compose.yml`), so sign-in limits count each client's forwarded address. Caddy shares only the internal network with the Space and has a fixed address there, outside the dynamic range; a proxy container recreated on its own does not leave the Space naming a stale address. Restart the Space if you replace the proxy outside this stack.
 
@@ -82,7 +82,7 @@ docker build -f deploy/space.Dockerfile --target supervisor -t neha-supervisor:d
 
 The Space and worker images run as UID 10001. The `supervisor`, `worker`, and default `space` targets of `deploy/space.Dockerfile` each compile only their own binary (`neha-supervisor-docker`, `neha-worker`, and `neha`) in a target stage backed by the same BuildKit Cargo cache mounts. Direct `docker build` defaults to `CARGO_PROFILE=release`.
 
-The `supervisor` target skips the browser client build and runs `neha-supervisor-docker --mode standalone` as `root` for Docker socket and Workspace management. The build needs network access for the Rust and browser dependencies. The first build takes a few minutes; later builds reuse the BuildKit layer and Cargo caches.
+The `supervisor` target skips the browser client build and runs `neha-supervisor-docker --mode standalone` as `root` for Docker socket and working directory management. The build needs network access for the Rust and browser dependencies. The first build takes a few minutes; later builds reuse the BuildKit layer and Cargo caches.
 
 Every target builds for `linux/amd64` and `linux/arm64`; the bake file requests both by default and the release workflow pushes them under one manifest. `docker build` on an Apple Silicon Mac produces an arm64 image. The worker's `uv` download selects its architecture from BuildKit's `TARGETARCH`, falling back to `dpkg --print-architecture` when BuildKit does not set it, and refuses any architecture other than `amd64` or `arm64`.
 
@@ -127,10 +127,10 @@ Edit `.env`:
 | `NEHA_WORKER_MEMORY` | Memory per worker; `2g` by default |
 | `NEHA_WORKER_PIDS` | Processes and threads per worker; `2048` by default, because Chromium alone holds about a hundred threads and the cgroup `pids` counter counts threads |
 | `NEHA_WORKER_SHM_SIZE` | `/dev/shm` per worker; `256m` by default |
-| `NEHA_WORKER_ALWAYS_ON` | `0` to wake a worker when it has work; `1` to keep every worker running and disable Workspace archiving |
+| `NEHA_WORKER_ALWAYS_ON` | `0` to wake a worker when it has work; `1` to keep every worker running and disable working directory archiving |
 | `NEHA_WORKER_IDLE_SECONDS` | How long a worker with no work stays running; the default is 600 seconds |
 | `NEHA_WORKER_WATCHER_IDLE_SECONDS` | How long a worker stays up after a silent Watcher check woke it with no other work; the default is 60 seconds, clamped to `NEHA_WORKER_IDLE_SECONDS` |
-| `NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` | Archive a Hosted Computer Workspace to S3 and release its volume after this many days without use; `0` (the default) disables it, and `0` through `3650` is accepted. Only a Cluster deployment with S3 storage and the Kubernetes Supervisor archives; the Docker and Compose Supervisor has no archive or restore route, and an enabled start without S3 storage or a Supervisor is refused |
+| `NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` | Archive a Hosted Computer's working directory to S3 and release its volume after this many days without use; `0` (the default) disables it, and `0` through `3650` is accepted. Only a Cluster deployment with S3 storage and the Kubernetes Supervisor archives; the Docker and Compose Supervisor has no archive or restore route, and an enabled start without S3 storage or a Supervisor is refused |
 | `NEHA_WORKER_ORPHAN_DISCONNECT_SECONDS` | How long a Worker that cannot reach any Space waits before exiting for the Supervisor to replace it; the default is 1800 seconds |
 | `NEHA_HOSTED_COMPUTE_RATE_USD_PER_HOUR` | The default hourly rate for worker runtime when the Control Plane names no rate; `0` is Free. `neha operator compute price` sets the rate on the Control Plane |
 | `NEHA_WORKER_EGRESS` | `auto`, `restricted`, or `open`; [Worker egress](#worker-egress) explains the tradeoff |
@@ -158,9 +158,9 @@ sudo chown -R 10001:10001 data
 
 The one-shot `init` service repeats the directory and ownership setup before the Space and Supervisor start. It repairs a fresh host where Docker created `data/workspaces` as root, and it is why a first `up` does not need a second one.
 
-Both modes use the unified layout: each Workspace lives under `data/spaces/<space_id>/workspaces`, mounted at `/spaces` read-write for the Supervisor. The Supervisor is trusted deployment infrastructure and manages that tree; it resolves and verifies one Computer's Workspace, then maps the verified path onto the host path in `NEHA_HOST_DATA_DIR` for Docker. It creates a missing Workspace root as UID/GID 10001 and clears or removes Workspaces for reset and deletion. It never passes another Space's home to a worker. It runs as root only because the Docker socket and Workspace management need that authority.
+Both modes use the unified layout: each working directory lives under `data/spaces/<space_id>/workspaces`, mounted at `/spaces` read-write for the Supervisor. The Supervisor is trusted deployment infrastructure and manages that tree; it resolves and verifies one Computer's working directory, then maps the verified path onto the host path in `NEHA_HOST_DATA_DIR` for Docker. It creates a missing working directory root as UID/GID 10001 and clears or removes working directories for reset and deletion. It never passes another Space's home to a worker. It runs as root only because the Docker socket and working directory management need that authority.
 
-On macOS, do not create `deploy/data`; `NEHA_HOST_DATA_DIR` is ignored by the override. The Docker engine runs in a Linux VM, and a bind mount from the Mac reaches it through VirtioFS, where file ownership does not map to UID 10001 and file locking degrades on large trees. The override file moves the mutable Space and Workspace trees to named volumes on the VM's native filesystem (PostgreSQL already uses the `postgres_data` named volume):
+On macOS, do not create `deploy/data`; `NEHA_HOST_DATA_DIR` is ignored by the override. The Docker engine runs in a Linux VM, and a bind mount from the Mac reaches it through VirtioFS, where file ownership does not map to UID 10001 and file locking degrades on large trees. The override file moves the mutable Space and working directory trees to named volumes on the VM's native filesystem (PostgreSQL already uses the `postgres_data` named volume):
 
 | Volume | Container path | Holds |
 | --- | --- | --- |
@@ -172,7 +172,7 @@ On macOS, do not create `deploy/data`; `NEHA_HOST_DATA_DIR` is ignored by the ov
 
 The Supervisor checks for the named-volume mode at start: it asks Docker for its API version through `GET /version` and refuses to run below 1.45 (Docker Engine 26.0), where `VolumeOptions.Subpath` does not exist. In that mode it mounts only one Computer's verified subpath into a worker, never a shared volume root, so workers stay isolated across Computers and Spaces.
 
-The Space container mounts only its own data tree at `/data` (a host directory on Linux, the `neha-space-data` volume on macOS); Worker mode does not read or write the Workspace paths under it. The Supervisor owns those paths. During a rolling upgrade, a batch delete without `keep_data` removes containers and preserves Workspace data; only `keep_data=false` purges it.
+The Space container mounts only its own data tree at `/data` (a host directory on Linux, the `neha-space-data` volume on macOS); Worker mode does not read or write the working directory paths under it. The Supervisor owns those paths. During a rolling upgrade, a batch delete without `keep_data` removes containers and preserves working directory data; only `keep_data=false` purges it.
 
 ## Start the stack
 
@@ -224,7 +224,7 @@ The answer is `ok`. Caddy obtains the certificate on the first request for the d
 
 ## Hosted Computers
 
-A new Bot starts on its owner's Default Computer, a shared Hosted Computer the Space creates on first use. Creating the Computer records it only: the Space asks the Supervisor to ensure its Workspace root and create a Worker the first time work needs it — a Run using the Computer, a Wake, a watched screen, a managed background process, or `NEHA_WORKER_ALWAYS_ON=1`. A Computer that never had work costs no container and no Workspace disk.
+A new Bot starts on its owner's Default Computer, a shared Hosted Computer the Space creates on first use. Creating the Computer records it only: the Space asks the Supervisor to ensure its working directory root and create a Worker the first time work needs it — a Run using the Computer, a Wake, a watched screen, a managed background process, or `NEHA_WORKER_ALWAYS_ON=1`. A Computer that never had work costs no container and no working directory disk.
 
 Send a Message to a Bot and the Model turn starts without a Worker:
 
@@ -236,11 +236,11 @@ Send a Message to a Bot and the Model turn starts without a Worker:
 
 A worker that has stopped starts again when the next Computer tool needs it. An Action already sent when the Computer's channel drops is recorded as failed or unknown, as the Computer contract says; a disconnect between two Actions rebinds the channel and the Run continues.
 
-The Space asks the Supervisor to reconcile a worker before every wake. The Supervisor reuses a container whose image and resources match the current configuration, and replaces a stopped one whose image or resources differ in place, on the same Workspace, so a rebuilt image or a changed default above reaches an existing Computer without touching its files. A running worker is never replaced under a Bot; it is replaced on a later wake, after the idle stop.
+The Space asks the Supervisor to reconcile a worker before every wake. The Supervisor reuses a container whose image and resources match the current configuration, and replaces a stopped one whose image or resources differ in place, on the same working directory, so a rebuilt image or a changed default above reaches an existing Computer without touching its files. A running worker is never replaced under a Bot; it is replaced on a later wake, after the idle stop.
 
-The worker's shell starts in the Bot's own folder under `/workspace`, and the whole Computer Workspace is readable and writable, so Bots on one Computer share files. A worker's `/tmp` is temporary and disappears when the container stops.
+The worker's shell starts in the Bot's own folder under `/workspace`, and the whole Computer working directory is readable and writable, so Bots on one Computer share files. A worker's `/tmp` is temporary and disappears when the container stops.
 
-Resetting a Hosted Computer clears every entry in its Workspace and keeps the root. Stop a running Worker before you reset it; the Supervisor rejects a reset while that container is running. The Supervisor accepts the reset with `202` and returns its generation. The Space waits until that generation reports complete. Deleting a Hosted Computer asks the Supervisor to remove both its worker and its Workspace.
+Resetting a Hosted Computer clears every entry in its working directory and keeps the root. Stop a running Worker before you reset it; the Supervisor rejects a reset while that container is running. The Supervisor accepts the reset with `202` and returns its generation. The Space waits until that generation reports complete. Deleting a Hosted Computer asks the Supervisor to remove both its worker and its working directory.
 
 A worker-backed Hosted Computer has a Screen and a browser of its own; [Screen](screen.md) covers what a Bot does on it and how its User watches and takes control. A Vault entry reaches a Bot's shell and skill scripts on a worker-backed Hosted Computer, and the file tools receive no Vault value.
 
@@ -467,7 +467,7 @@ Start the channel in the foreground, or under your process supervisor:
 neha computer run
 ```
 
-Without `--space`, `neha computer run` serves every saved pairing; with `--space <url>` it serves only that one. In the Space, choose a Bot's Computer when the Bot needs this machine's files, GPU, screen, or Mac applications; keep untrusted work on Worker-backed Hosted Computers. Moving a Bot keeps its record and its Computer choice changes, but its working files do not migrate: the old Computer keeps them, and the new one gives the Bot a fresh directory in its own Workspace ([Computer](../specs/computer/README.md)).
+Without `--space`, `neha computer run` serves every saved pairing; with `--space <url>` it serves only that one. In the Space, choose a Bot's Computer when the Bot needs this machine's files, GPU, screen, or Mac applications; keep untrusted work on Worker-backed Hosted Computers. Moving a Bot keeps its record and its Computer choice changes, but its working files do not migrate: the old Computer keeps them, and the new one gives the Bot a fresh directory in its own working directory ([Computer](../specs/computer/README.md)).
 
 Three practical notes:
 
@@ -668,13 +668,13 @@ Back up the data directory before an upgrade. The schema migration runs when the
 | The setup or invitation link does not open | DNS points at the host, ports 80 and 443 are open, and `docker compose logs caddy` shows a certificate. On macOS, check that Docker Desktop or OrbStack publishes ports 80 and 443 on the Mac. |
 | The deployment exits at start | `data` must be writable by UID 10001; check its ownership (or the `init` service output for the named volumes). A `space.start.failed` line names the failing phase and the private report under `data/logs`; [Diagnostics](diagnostics.md) covers the report. |
 | The Supervisor exits at start | In named-volume mode it needs Docker API 1.45 or newer (Engine 26.0); the log names the version it read. In bind mode it exits when `NEHA_HOST_DATA_DIR` is unset or relative. |
-| A Hosted Computer stays offline | `docker compose logs supervisor` shows the Docker API error. A missing worker image, an unavailable Docker socket, an old Docker API, or a Workspace path that leaves `/workspaces` or `/spaces` appears there. A wrong `NEHA_HOST_DATA_DIR` lets Docker create the missing host directory, so look for worker permission errors and check that the value is the absolute `deploy/data` path. |
+| A Hosted Computer stays offline | `docker compose logs supervisor` shows the Docker API error. A missing worker image, an unavailable Docker socket, an old Docker API, or a working directory path that leaves `/workspaces` or `/spaces` appears there. A wrong `NEHA_HOST_DATA_DIR` lets Docker create the missing host directory, so look for worker permission errors and check that the value is the absolute `deploy/data` path. |
 | A worker starts and immediately exits | `docker compose logs <worker container>`. The log names a failed `auto` egress guard (`nft`, Space DNS, or privilege drop) or the Space URL and public `Host` value the Supervisor injected. |
 | The Supervisor answers `502` and names a missing egress-guard label | The `NEHA_WORKER_IMAGE` is older than the Supervisor. Rebuild or pull the Worker image from the same version as the Space and Supervisor; `auto` refuses an image without `org.neha.egress-guard=1`. |
 | macOS permission or volume-mount errors on `/data` | The bind-mounted `deploy/data` was used instead of the named volumes. Start with both `-f compose.yml -f compose.macos.yml` and confirm the merged `config` shows a volume for `/data`. |
 | An MCP server URL is refused or TLS fails | The URL must be `https://` and the Space must trust the CA in `SSL_CERT_FILE`; check the bundle contains the public roots and Caddy's root, and that Caddy's internal network alias resolves. |
 | `neha computer pair` answers 403 on a local name | Use `--pairing-code`: the containerized Space cannot accept the Local ticket flow through Caddy. |
-| A Bot cannot install a system package | The worker root filesystem is read-only. The Workspace is writable; the operating system is not. |
+| A Bot cannot install a system package | The worker root filesystem is read-only. The working directory is writable; the operating system is not. |
 | A Bot needs internet but `restricted` is set | Use `auto` (the default), which reaches the internet but refuses the LAN and metadata addresses. Use `open` only if the Bot must reach the LAN. |
 
 The Space, Supervisor, and worker logs are the primary evidence. All three are ordinary Docker logs.
@@ -692,17 +692,17 @@ The lifecycle manager can then create a fresh worker for each recorded Computer.
 
 ## Security limits
 
-- The Supervisor controls the host's Docker daemon and manages the Workspace trees. Anyone who can reach its token can create containers with host authority. Keep the token in `.env`, keep the Supervisor on the internal network, and do not publish port 8787.
+- The Supervisor controls the host's Docker daemon and manages the working directory trees. Anyone who can reach its token can create containers with host authority. Keep the token in `.env`, keep the Supervisor on the internal network, and do not publish port 8787.
 - The named-volume mode mounts only one Computer's verified subpath into a Worker; the Supervisor refuses a Docker API below 1.45 rather than mount a volume root. The shared volume still holds every Computer's files, so back it up and restrict access to the Docker socket accordingly.
 - Workers share the host kernel. The worker container is the isolation boundary this release provides; a stronger per-Computer boundary such as a VM or gVisor is not part of this release.
 - The public origin is Caddy's; do not publish the Space's port 7337.
-- Bots on one Computer share its Workspace and are not isolated from each other.
+- Bots on one Computer share its working directory and are not isolated from each other.
 - A Local Computer paired to the Space belongs to its Owner and is invisible to other members, including Admins; the Space and Worker containers never mount a host work directory, and the Local Computer reaches the Space only through its outbound channel.
 - Caddy's internal root CA is a deployment credential: keep the `caddy_data` volume private, and distribute only the root certificate to clients, never its private key.
 
 ## What this deployment does not do
 
-- Removing the last Bot from a Hosted Computer does not remove its worker or Workspace root while another Bot uses them; deleting the Computer asks the Supervisor to remove both after its Bots move off.
+- Removing the last Bot from a Hosted Computer does not remove its worker or working directory root while another Bot uses them; deleting the Computer asks the Supervisor to remove both after its Bots move off.
 - A Vault entry reaches a Bot's shell and skill scripts on a worker-backed Hosted Computer; the file tools receive no Vault value. The Computer's User can watch and take control of its screen ([screen](screen.md)).
 - Worker egress in `auto` mode is a fixed allow/drop set, not a configurable per-destination policy; `open` does no filtering. Neither replaces a VM or gVisor boundary between mutually hostile users.
 - Kubernetes and multi-host scheduling are out of scope. Pairing a Local Computer on another machine uses the CLI flow in [Computer](computer.md); this guide covers the same-machine case.

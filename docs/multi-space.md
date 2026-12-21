@@ -18,7 +18,7 @@ must never unlock two Spaces. Without a KEK, each Space keeps its own
 its deployment KEK.
 
 A Hosted Computer runs in a worker container owned by its Space. The Supervisor
-checks the `space_id` and mounts only that Space's Workspace; a worker never
+checks the `space_id` and mounts only that Space's working directories; a worker never
 sees another Space's home. Production deployments must set
 `NEHA_WORKER_SUPERVISOR_URL`; without it Hosted Computers run inside the Neha
 process and are not a tenant security boundary.
@@ -311,7 +311,7 @@ deployment holds, separately from each Account's Space quota. The Supervisor
 must mount `data/spaces` at `/spaces` read-only and set
 `NEHA_CONTAINER_SPACES_DIR=/spaces`; `deploy/compose.yml` does both. The
 Supervisor is trusted deployment infrastructure: its read-only mount can see
-each Space home, and it mounts exactly one verified Workspace into a worker.
+each Space home, and it mounts exactly one verified working directory into a worker.
 
 Hosting reads its pairwise subject key from `host/host.key` by default. Set
 `NEHA_HOST_KEY` to 64 hexadecimal characters to inject the same 32-byte key from

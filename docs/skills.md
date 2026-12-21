@@ -120,7 +120,7 @@ and replaces them when the Plugin updates.
 
 ## Scripts
 
-A Bot runs a script a skill carries with the `run_skill_script` action on its Computer. The Space passes the script's exact bytes to the Computer, which runs them under the same execution policy as a shell command and returns their output. A Hosted Computer mounts the bytes read-only inside its sandbox: no file in the Workspace holds the script, so the file a run executes is the one the Space recorded.
+A Bot runs a script a skill carries with the `run_skill_script` action on its Computer. The Space passes the script's exact bytes to the Computer, which runs them under the same execution policy as a shell command and returns their output. A Hosted Computer mounts the bytes read-only inside its sandbox: no file in the working directory holds the script, so the file a run executes is the one the Space recorded.
 
 On a Local Computer, a skill's first script run follows the machine's execution policy. A Hosted Computer runs an enabled skill's script without asking unless an Ask rule names it. Always allow makes a lasting Allow rule for that skill and script alone, so another script of the same skill asks on its first run. The reason on the card is `first_script_run`.
 

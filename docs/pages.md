@@ -12,7 +12,7 @@ Ask the Bot for a report in its Chat:
 Make me a one-page Q3 report with the numbers in the table and a short summary.
 ```
 
-The Bot writes the HTML in its Workspace and saves it with `neha page save`. The first save posts a Page Card in the Chat. Choosing the Card opens the Page.
+The Bot writes the HTML in its working directory and saves it with `neha page save`. The first save posts a Page Card in the Chat. Choosing the Card opens the Page.
 
 Ask the Bot to update the same Page when the numbers change. It saves a new version, and the Card says **New updates available**. The Card always opens the current version; the Chat itself is not changed.
 
