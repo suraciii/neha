@@ -2619,25 +2619,44 @@ const app = {
     "This removes {name}'s Authenticator. They can add one again from Account & security.",
   "settings.members.count": "{count} people",
   "settings.members.count.one": "{count} person",
-  "settings.members.impact.summary":
-    "Cleanup: {bots} owned Bots, {sharedBots} shared Bots, {standing} Automations other Members created, {sharedPages} shared Pages moved read-only, {privatePages} private Pages deleted, {groups} Groups needing a successor.",
+  "settings.members.impact.groups": "Groups needing a new owner",
+  "settings.members.impact.groups.many": "{count} Groups",
+  "settings.members.impact.groups.one": "1 Group",
+  "settings.members.impact.otherWork": "Other Members' Automations",
+  "settings.members.impact.otherWork.count": "{count} affected",
+  "settings.members.impact.ownedBots": "Owned Bots",
+  "settings.members.impact.ownedBots.many": "{count} Bots",
+  "settings.members.impact.ownedBots.one": "1 Bot",
+  "settings.members.impact.ownedBots.shared": "{count} Bots, {shared} shared",
+  "settings.members.impact.ownedBots.sharedOne": "1 Bot, 1 shared",
+  "settings.members.impact.privatePages": "Private Pages",
+  "settings.members.impact.privatePages.count": "{count} will be deleted",
+  "settings.members.impact.sharedPages": "Shared Pages",
+  "settings.members.impact.sharedPages.count": "{count} moved to read-only",
   "settings.members.list": "Members",
   "settings.members.manage": "Manage",
   "settings.members.ownership": "Ownership",
   "settings.members.leave": "Leave Space",
   "settings.members.leave.confirm": "Confirm leave",
+  "settings.members.leave.confirm.footnote":
+    "This cannot be undone. Your account and other Spaces are unaffected.",
+  "settings.members.leave.confirm.hint":
+    "Leave “{space}”? You lose access to it immediately. Your personal Bots, files, and credentials will be cleaned up.",
   "settings.members.leave.done": "You left the Space.",
-  "settings.members.leave.hint":
-    "Access ends at once. Personal Space resources are cleaned up, shared Pages move to the Space Owner, and a new invitation is needed to return.",
   "settings.members.leave.pending": "You left the Space. Cleanup will finish in the background.",
+  "settings.members.leave.preview.failed":
+    "Could not load what leaving will clean up. You are still in this Space.",
   "settings.members.remove": "Remove from Space",
   "settings.members.remove.confirm": "Confirm remove",
+  "settings.members.remove.confirm.footnote":
+    "This cannot be undone. Their account and other Spaces are unaffected.",
   "settings.members.remove.confirm.hint":
-    "Remove {name} from this Space? Their access ends at once, and their personal Bots, files, and credentials are cleaned up. This cannot be undone.",
+    "Remove {name} from “{space}”? {name} loses access immediately. Their personal Bots, files, and credentials will be cleaned up.",
   "settings.members.remove.done": "Member removed",
-  "settings.members.remove.hint":
-    "This ends their access at once. Their personal Bots, work, credentials, and Computers are cleaned up; their Account and other Spaces are unchanged. This cannot be undone.",
   "settings.members.remove.pending": "Member removed; cleanup will finish in the background.",
+  "settings.members.remove.preview.failed":
+    "Could not load what removing {name} will clean up. {name} is still in this Space.",
+  "settings.members.thisSpace": "this Space",
   "settings.models.catalog.summary": "{state} · {count} vendors",
   "settings.models.collapse": "Collapse",
   "settings.models.config.back": "Back to Models",
@@ -2755,6 +2774,7 @@ const app = {
   "settings.people.invite.email": "Email address",
   "settings.people.invite.email.placeholder": "name@example.com",
   "settings.people.invite.email.required": "Enter an email address.",
+  "settings.people.invite.join": "They join this Space as a Member.",
   "settings.people.invite.link": "Invitation link",
   "settings.people.invite.local":
     "A Local Space's link works only from a device that can reach this machine.",

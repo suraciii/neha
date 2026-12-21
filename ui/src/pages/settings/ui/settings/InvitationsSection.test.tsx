@@ -316,19 +316,33 @@ describe("InvitationsSection", () => {
     expect(view.getByRole("button", { name: "Revoke Grace" })).toBeTruthy();
   });
 
-  it("keeps the one-time link after a phone's Back and clears it only with Done", async () => {
+  it("retires the one-time answer when the section is left and keeps only the pending list", async () => {
     const state = createInvitationsSectionState();
-    let view = renderSection({ state, onInvite: async () => submittedAnswer() });
-    openForm(view);
+    const [shown, setShown] = createSignal(true);
+    const view = render(() => (
+      <InvitationsSection
+        shown={shown()}
+        state={state}
+        invitations={[invitation]}
+        status="ready"
+        busy={false}
+        onRefresh={async () => {}}
+        onInvite={async () => submittedAnswer()}
+        onRevokeInvitation={async () => true}
+        onNote={() => {}}
+      />
+    ));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Invite member" })));
     flush(() => fireEvent.click(view.getByRole("button", { name: "Create invitation" })));
     await waitFor(() => expect(view.getByText(/one-time-secret/)).toBeTruthy());
 
-    cleanup();
-    view = renderSection({ state });
-    expect(view.getByText(/one-time-secret/)).toBeTruthy();
-    expect(view.getByRole("img", { name: "Invitation QR code" })).toBeTruthy();
-    expect(view.getByRole("button", { name: "Done" })).toBeTruthy();
-    expect(view.queryByRole("button", { name: "Invite member" })).toBeNull();
+    flush(() => setShown(false));
+    flush(() => setShown(true));
+    expect(view.queryByText(/one-time-secret/)).toBeNull();
+    expect(view.queryByRole("img", { name: "Invitation QR code" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Done" })).toBeNull();
+    expect(view.getByRole("button", { name: "Invite member" })).toBeTruthy();
+    expect(view.getByText("Grace")).toBeTruthy();
   });
 
   it("clears the answer when its link is revoked from the result", async () => {
@@ -501,7 +515,13 @@ describe("InvitationsSection", () => {
       recipient: "linus@example.com",
       status: "declined",
     };
-    const view = renderSection({ invitations: [pendingDirect, declinedDirect] });
+    // Declined rows stay below every pending row regardless of the list order.
+    const view = renderSection({ invitations: [declinedDirect, pendingDirect] });
+    const rows = Array.from(view.container.querySelectorAll<HTMLElement>(".row.settings-invite"));
+    expect(rows.map((row) => row.textContent)).toEqual([
+      expect.stringContaining("grace@example.com"),
+      expect.stringContaining("linus@example.com"),
+    ]);
 
     const pendingRow = invitationRow(view, "grace@example.com");
     expect(pendingRow.textContent).toContain("Pending");
@@ -521,5 +541,74 @@ describe("InvitationsSection", () => {
     expect(view.queryByRole("button", { name: "Revoke linus@example.com" })).toBeNull();
     expect(view.queryByRole("img", { name: "Invitation QR code" })).toBeNull();
     expect(view.queryByRole("button", { name: "Copy link" })).toBeNull();
+  });
+
+  it("names the Space and what joining means on the invitation form", () => {
+    const view = renderSection({ spaceName: "English Team" });
+    openForm(view);
+
+    expect(view.getByText("English Team")).toBeTruthy();
+    expect(view.getByText("They join this Space as a Member.")).toBeTruthy();
+    expect(view.container.querySelector(".settings-invites__space")).toBeTruthy();
+  });
+
+  it("clears the other mode's fields when switching invitation kinds", () => {
+    const view = renderSection({ deployment: hostedDeployment });
+    openForm(view);
+
+    flush(() => fireEvent.change(view.getByLabelText("Uses"), { target: { value: "10" } }));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "By email" })));
+    const recipient = view.getByRole("textbox", { name: "Email address" }) as HTMLInputElement;
+    flush(() => fireEvent.input(recipient, { target: { value: "grace@example.com" } }));
+    expect(view.queryByLabelText("Uses")).toBeNull();
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Shareable link" })));
+    expect(view.queryByRole("textbox", { name: "Email address" })).toBeNull();
+    expect((view.getByLabelText("Uses") as HTMLSelectElement).value).toBe("1");
+
+    flush(() => fireEvent.change(view.getByLabelText("Uses"), { target: { value: "50" } }));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "By email" })));
+    expect((view.getByRole("textbox", { name: "Email address" }) as HTMLInputElement).value).toBe(
+      "",
+    );
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Shareable link" })));
+    expect((view.getByLabelText("Uses") as HTMLSelectElement).value).toBe("1");
+  });
+
+  it("asks for a username when the Deployment admits direct invitations without email", () => {
+    const view = renderSection({
+      deployment: { ...hostedDeployment, require_email: false },
+    });
+    openForm(view);
+
+    expect(view.getByRole("button", { name: "By username" })).toBeTruthy();
+    expect(view.queryByRole("button", { name: "By email" })).toBeNull();
+    flush(() => fireEvent.click(view.getByRole("button", { name: "By username" })));
+    const recipient = view.getByRole("textbox", { name: "Username" }) as HTMLInputElement;
+    expect(recipient.type).toBe("text");
+  });
+
+  it("keeps the selectable link when copying fails", async () => {
+    const writeText = vi.fn().mockRejectedValue(new Error("clipboard refused"));
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    try {
+      const onNote = vi.fn();
+      const view = renderSection({ onNote, onInvite: async () => submittedAnswer() });
+      openForm(view);
+      flush(() => fireEvent.click(view.getByRole("button", { name: "Create invitation" })));
+      await waitFor(() => expect(view.getByText(/one-time-secret/)).toBeTruthy());
+
+      const code = view.container.querySelector<HTMLElement>(".invite__link");
+      flush(() => fireEvent.click(view.getByRole("button", { name: "Copy link" })));
+      await waitFor(() => expect(onNote).toHaveBeenCalledWith("settings.people.copy.failed"));
+      expect(code?.textContent).toContain("one-time-secret");
+      expect(code?.getAttribute("tabindex")).toBe("0");
+      expect(document.activeElement).toBe(code);
+    } finally {
+      Reflect.deleteProperty(navigator, "clipboard");
+    }
   });
 });
