@@ -1316,3 +1316,43 @@ async fn an_unstated_max_output_is_omitted_from_responses() {
     );
     task.abort();
 }
+
+#[tokio::test]
+async fn a_sink_hears_the_output_text_deltas_and_nothing_else() {
+    let stream = sse(&[
+        json!({"type": "response.reasoning_summary_text.delta", "delta": "quiet"}),
+        json!({"type": "response.output_text.delta", "delta": "Hel"}),
+        json!({"type": "response.output_text.delta", "delta": ""}),
+        json!({"type": "response.function_call_arguments.delta", "item_id": "fc_1", "delta": "{}"}),
+        json!({"type": "response.output_text.delta", "delta": "lo"}),
+        json!({
+            "type": "response.completed",
+            "response": {"status": "completed", "output": [], "usage": {"input_tokens": 1, "output_tokens": 1}},
+        }),
+    ]);
+    let app = Router::new().route(
+        "/v1/responses",
+        post(move || {
+            let stream = stream.clone();
+            async move { event_stream(stream) }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+    let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = Arc::clone(&heard);
+    let mut req = responses_request(&base);
+    req.on_text_delta = Some(Arc::new(move |delta| {
+        sink.lock().unwrap().push(delta.to_owned())
+    }));
+
+    let reply = client.chat(req).await.unwrap();
+
+    assert_eq!(reply.text, "Hello");
+    assert_eq!(
+        *heard.lock().unwrap(),
+        ["Hel", "lo"],
+        "empty, reasoning, and tool argument deltas are not text"
+    );
+    task.abort();
+}

@@ -5326,6 +5326,7 @@ mod compaction {
     fn flush_compactor<'a>(model: &'a dyn BotModelPort, base_url: String) -> Compactor<'a> {
         Compactor {
             model_port: model,
+            run: neha::id::Id::new(),
             base_url,
             api_key: "sk-test".to_owned(),
             model: "test-model".to_owned(),

@@ -327,6 +327,14 @@ pub const VOICE_INPUT_CAPABILITY: &str = "voice_input";
 /// closed vocabulary knows.
 pub const VOICE_SPEECH_CAPABILITY: &str = "voice_speech";
 
+/// The capability a Space advertises when it serves a realtime voice
+/// conversation over `GET /api/voice/session`.
+///
+/// It is additive: a client that sees it offers the voice entry on an empty
+/// 1:1 Chat; an older Space never advertises it, so the entry stays hidden
+/// and dictation keeps working as before.
+pub const VOICE_SESSION_CAPABILITY: &str = "voice_session";
+
 /// The capability a caller names to read an approval's editable outgoing
 /// draft and send edited values back.
 ///

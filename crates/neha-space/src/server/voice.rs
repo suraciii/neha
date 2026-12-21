@@ -25,7 +25,9 @@ use axum::response::Response;
 use neha::billing::{CallEstimate, UsageMeter as _};
 use neha::error::ErrorCode;
 use neha::id::Id;
-use neha::model::{SpeechRole, speech_role_for_name};
+use neha::model::{
+    SpeechRole, speech_role_for_name, streaming_only_transcribe, streaming_transcribe_kind,
+};
 use neha::surface::ProviderProtocol;
 use neha::usage::{ModelPricing, ProviderScope, Usage};
 use neha_model_client::{
@@ -142,8 +144,11 @@ pub(super) struct VoiceConfigResponse {
 }
 
 /// One speech Model of one role the acting Account may call.
+///
+/// The type is shared with the voice conversation socket, which resolves the
+/// same candidates and targets a dictation or a read-aloud does.
 #[derive(Clone)]
-struct Candidate {
+pub(super) struct Candidate {
     model: ModelView,
     provider: ProviderView,
     protocol: ProviderProtocol,
@@ -168,19 +173,35 @@ impl Candidate {
                 .unwrap_or_else(|| self.model.name.clone()),
         }
     }
+
+    /// Returns whether a realtime transcription session can feed this
+    /// Model's audio as it arrives, rather than one recording at a time.
+    pub(super) fn streams_transcription(&self) -> bool {
+        streaming_transcribe_kind(&self.model.name).is_some()
+    }
+
+    /// Returns whether only a realtime session can feed this transcription
+    /// Model, so the batch endpoint cannot serve a fallback recording.
+    pub(super) fn live_only_transcription(&self) -> bool {
+        streaming_only_transcribe(&self.model.name)
+    }
 }
 
 /// One resolved voice target and its billing identity.
-struct Target {
-    base_url: String,
-    api_key: String,
-    model_name: String,
-    provider_id: Id,
-    provider_label: String,
-    model_id: Id,
-    scope: ProviderScope,
-    protocol: ProviderProtocol,
-    pricing: Option<ModelPricing>,
+///
+/// Shared with the voice conversation socket, whose transcription and
+/// synthesis calls bill through the same identity.
+#[derive(Clone)]
+pub(super) struct Target {
+    pub(super) base_url: String,
+    pub(super) api_key: String,
+    pub(super) model_name: String,
+    pub(super) provider_id: Id,
+    pub(super) provider_label: String,
+    pub(super) model_id: Id,
+    pub(super) scope: ProviderScope,
+    pub(super) protocol: ProviderProtocol,
+    pub(super) pricing: Option<ModelPricing>,
 }
 
 /// The optional override and hints a transcription carries.
@@ -361,7 +382,7 @@ pub(super) async fn transcribe(
         .min(MAX_DURATION_MILLISECONDS);
     let polish = query.polish.as_deref().is_some_and(flag_enabled);
 
-    let candidates = candidates_for(&server, account.id, SpeechRole::Transcribe).await?;
+    let candidates = candidates_for_role(&server, account.id, SpeechRole::Transcribe).await?;
     let candidate = choose_candidate(candidates, selection, NO_TRANSCRIPTION_MODEL)?;
     let target = resolve_target(&server, &candidate, SpeechRole::Transcribe).await?;
     let meter = usage_meter(&server, account.id, &target, SpeechRole::Transcribe);
@@ -489,7 +510,7 @@ pub(super) async fn speech(
     };
     let bot_id = bot.as_ref().map(|(id, _)| *id);
 
-    let candidates = candidates_for(&server, account.id, SpeechRole::Synthesize).await?;
+    let candidates = candidates_for_role(&server, account.id, SpeechRole::Synthesize).await?;
     let candidate = choose_candidate(
         candidates,
         request.provider.zip(request.model),
@@ -571,10 +592,63 @@ pub(super) async fn speech(
     Ok(audio_response(stream, format))
 }
 
+/// Who a candidate list serves.
+///
+/// Dictation and read-aloud call a Model with one plain HTTP request, so they
+/// take only the Models such a request can serve alone. A voice conversation
+/// feeds audio to a realtime session as it arrives, so it also takes the
+/// Models only a realtime session can use, and prefers them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Audience {
+    /// Dictation and read-aloud, one request each.
+    Request,
+    /// A realtime voice conversation.
+    Conversation,
+}
+
 /// Builds the ordered transcription and synthesis candidates from one read.
 async fn all_candidates(
     server: &SpaceServer,
     account: Id,
+) -> Result<(Vec<Candidate>, Vec<Candidate>), ApiError> {
+    candidates_for(server, account, Audience::Request).await
+}
+
+/// Builds the ordered transcription and synthesis candidates one voice
+/// conversation may use, from one read.
+pub(super) async fn conversation_candidates(
+    server: &SpaceServer,
+    account: Id,
+) -> Result<(Vec<Candidate>, Vec<Candidate>), ApiError> {
+    candidates_for(server, account, Audience::Conversation).await
+}
+
+/// Resolves the HTTP transcription Model a conversation falls back to when
+/// its realtime session cannot open or fails.
+///
+/// A realtime-only Model cannot serve `/audio/transcriptions`, so this asks
+/// the plain-request audience for a separate Model; `None` means this Space
+/// has no HTTP-capable transcription Model and the conversation must report
+/// that there is no fallback instead of posting WAV audio to a live-only one.
+pub(super) async fn http_transcription_target(
+    server: &SpaceServer,
+    account: Id,
+) -> Result<Option<Target>, ApiError> {
+    let (transcribe, _) = candidates_for(server, account, Audience::Request).await?;
+    match choose_candidate(transcribe, None, "no speech-to-text Model is connected") {
+        Ok(candidate) => Ok(Some(
+            resolve_target(server, &candidate, SpeechRole::Transcribe).await?,
+        )),
+        Err(error) if error.code() == ErrorCode::InvalidArgument => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Builds both roles' ordered candidates for one audience from one read.
+async fn candidates_for(
+    server: &SpaceServer,
+    account: Id,
+    audience: Audience,
 ) -> Result<(Vec<Candidate>, Vec<Candidate>), ApiError> {
     let catalog =
         crate::model::deployment::load_deployment_catalog(server.plane.delegated_models()).await;
@@ -584,13 +658,25 @@ async fn all_candidates(
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
     Ok((
-        role_candidates(&state, catalog.as_ref(), account, SpeechRole::Transcribe),
-        role_candidates(&state, catalog.as_ref(), account, SpeechRole::Synthesize),
+        role_candidates(
+            &state,
+            catalog.as_ref(),
+            account,
+            SpeechRole::Transcribe,
+            audience,
+        ),
+        role_candidates(
+            &state,
+            catalog.as_ref(),
+            account,
+            SpeechRole::Synthesize,
+            audience,
+        ),
     ))
 }
 
 /// Builds the ordered candidates of one speech role available to one Account.
-async fn candidates_for(
+async fn candidates_for_role(
     server: &SpaceServer,
     account: Id,
     role: SpeechRole,
@@ -609,24 +695,30 @@ fn role_candidates(
     catalog: Option<&DeploymentModelCatalog>,
     account: Id,
     role: SpeechRole,
+    audience: Audience,
 ) -> Vec<Candidate> {
-    let mut candidates = state_candidates(state, account, role);
+    let mut candidates = state_candidates(state, account, role, audience);
     if let Some(catalog) = catalog {
-        candidates.extend(deployment_candidates(catalog, role));
+        candidates.extend(deployment_candidates(catalog, role, audience));
     }
-    sort_candidates(&mut candidates, role);
+    sort_candidates(&mut candidates, role, audience);
     candidates
 }
 
 /// Lists the Space and own Personal speech Models of one role a candidate
 /// view may use.
-fn state_candidates(state: &RecordState, account: Id, role: SpeechRole) -> Vec<Candidate> {
+fn state_candidates(
+    state: &RecordState,
+    account: Id,
+    role: SpeechRole,
+    audience: Audience,
+) -> Vec<Candidate> {
     let allow_personal = state.allow_personal_providers();
     state
         .models
         .values()
         .filter_map(|model| {
-            if speech_role_for_name(&model.name) != Some(role) {
+            if !serves_audience(&model.name, role, audience) {
                 return None;
             }
             if model
@@ -673,12 +765,16 @@ fn state_candidates(state: &RecordState, account: Id, role: SpeechRole) -> Vec<C
 }
 
 /// Lists the Deployment speech Models of one role an Account may use.
-fn deployment_candidates(catalog: &DeploymentModelCatalog, role: SpeechRole) -> Vec<Candidate> {
+fn deployment_candidates(
+    catalog: &DeploymentModelCatalog,
+    role: SpeechRole,
+    audience: Audience,
+) -> Vec<Candidate> {
     catalog
         .models
         .iter()
         .filter_map(|model| {
-            if speech_role_for_name(&model.name) != Some(role) {
+            if !serves_audience(&model.name, role, audience) {
                 return None;
             }
             if model
@@ -714,6 +810,20 @@ fn deployment_candidates(catalog: &DeploymentModelCatalog, role: SpeechRole) -> 
         .collect()
 }
 
+/// Returns whether one Model of a speech role may serve one audience.
+///
+/// Every caller takes the Models whose name implies the role. A Model only a
+/// realtime transcription session can feed never serves a plain request:
+/// dictation would otherwise pick a Model its HTTP call cannot use.
+fn serves_audience(name: &str, role: SpeechRole, audience: Audience) -> bool {
+    if speech_role_for_name(name) != Some(role) {
+        return false;
+    }
+    role != SpeechRole::Transcribe
+        || audience == Audience::Conversation
+        || !streaming_only_transcribe(name)
+}
+
 /// Parses one Provider's stored protocol name.
 fn parse_protocol(provider: &ProviderView) -> Option<ProviderProtocol> {
     serde_json::from_value(Value::String(provider.protocol.clone())).ok()
@@ -729,10 +839,13 @@ fn openai_compatible(protocol: ProviderProtocol) -> bool {
 
 /// Orders candidates by scope, the role's preferred Model names, and stable
 /// tie-breakers.
-fn sort_candidates(candidates: &mut [Candidate], role: SpeechRole) {
+fn sort_candidates(candidates: &mut [Candidate], role: SpeechRole, audience: Audience) {
     candidates.sort_by(|left, right| {
         scope_rank(left.scope)
             .cmp(&scope_rank(right.scope))
+            // A conversation prefers a Model a realtime session can feed;
+            // within that, the ordinary preference order stands.
+            .then_with(|| realtime_rank(left, audience).cmp(&realtime_rank(right, audience)))
             .then_with(|| {
                 preference_rank(&left.model.name, role)
                     .cmp(&preference_rank(&right.model.name, role))
@@ -752,6 +865,14 @@ fn sort_candidates(candidates: &mut [Candidate], role: SpeechRole) {
             .then_with(|| left.provider.id.cmp(&right.provider.id))
             .then_with(|| left.model.id.cmp(&right.model.id))
     });
+}
+
+/// Where one candidate sits relative to the Models a realtime session feeds.
+fn realtime_rank(candidate: &Candidate, audience: Audience) -> u8 {
+    match audience {
+        Audience::Request => 0,
+        Audience::Conversation => u8::from(!candidate.streams_transcription()),
+    }
 }
 
 /// The scope priority of the automatic choice: Personal, then Space, then Deployment.
@@ -819,7 +940,7 @@ const NO_SYNTHESIS_MODEL: &str =
     "no speech synthesis Model is connected; add one in Models settings";
 
 /// Selects the requested or automatic candidate.
-fn choose_candidate(
+pub(super) fn choose_candidate(
     candidates: Vec<Candidate>,
     selection: Option<(Id, Id)>,
     missing_model: &'static str,
@@ -837,7 +958,7 @@ fn choose_candidate(
 }
 
 /// Resolves the Provider key or Deployment runtime for one candidate.
-async fn resolve_target(
+pub(super) async fn resolve_target(
     server: &SpaceServer,
     candidate: &Candidate,
     role: SpeechRole,
@@ -909,28 +1030,28 @@ async fn resolve_target(
 }
 
 /// How one voice service names itself in refusals and logs.
-struct Service {
-    event: &'static str,
-    noun: &'static str,
-    capability: &'static str,
+pub(super) struct Service {
+    pub(super) event: &'static str,
+    pub(super) noun: &'static str,
+    pub(super) capability: &'static str,
 }
 
 /// The transcription service in refusals and logs.
-const TRANSCRIPTION: &Service = &Service {
+pub(super) const TRANSCRIPTION: &Service = &Service {
     event: "voice.transcribe",
     noun: "speech-to-text",
     capability: "transcription",
 };
 
 /// The speech synthesis service in refusals and logs.
-const SYNTHESIS: &Service = &Service {
+pub(super) const SYNTHESIS: &Service = &Service {
     event: "voice.speech",
     noun: "speech synthesis",
     capability: "speech synthesis",
 };
 
 /// Returns how the speech service of one role names itself.
-fn service_for(role: SpeechRole) -> &'static Service {
+pub(super) fn service_for(role: SpeechRole) -> &'static Service {
     match role {
         SpeechRole::Transcribe => TRANSCRIPTION,
         SpeechRole::Synthesize => SYNTHESIS,
@@ -938,7 +1059,7 @@ fn service_for(role: SpeechRole) -> &'static Service {
 }
 
 /// Builds the usage meter of one voice call from its resolved target.
-fn usage_meter(
+pub(super) fn usage_meter(
     server: &SpaceServer,
     acting: Id,
     target: &Target,
@@ -989,7 +1110,7 @@ fn usage_meter(
 }
 
 /// Maps one Model client failure to the stable HTTP refusal vocabulary.
-fn voice_error(
+pub(super) fn voice_error(
     error: ModelError,
     service: &'static Service,
 ) -> (ApiError, &'static str, Option<u16>) {
@@ -1113,7 +1234,7 @@ async fn synthesize(
 /// OpenAI's `/audio/speech` rejects a request without a voice, so its TTS
 /// family resolves "Default" to `alloy`. Other synthesis Providers own their
 /// voice identifiers and their defaults, so no foreign id is forced on them.
-fn default_voice_for(model: &str) -> Option<&'static str> {
+pub(super) fn default_voice_for(model: &str) -> Option<&'static str> {
     let name = model.to_ascii_lowercase();
     let openai_tts = matches!(
         name.as_str(),
@@ -1343,7 +1464,7 @@ fn table_row(line: &str) -> String {
 }
 
 /// Strips the inline Markdown of one prose line.
-fn strip_inline(line: &str) -> String {
+pub(super) fn strip_inline(line: &str) -> String {
     let line = strip_list_prefixes(line);
     let line = strip_links(line);
     let line = strip_autolinks(&line);

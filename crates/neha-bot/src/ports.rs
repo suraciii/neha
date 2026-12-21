@@ -490,6 +490,16 @@ pub trait BotQuotaPort: Send + Sync {
 
 /// The provider-neutral Model call one step or private compaction makes.
 pub struct PrivateModelCall<'a> {
+    /// The Run this call belongs to, for attribution.
+    pub run: Id,
+    /// The Chat whose open voice conversation, if any, receives this call's
+    /// text deltas as they stream.
+    ///
+    /// Only a Run's conversational step names its Chat. A private call that
+    /// must never be spoken — compaction — names none, so the Space finds no
+    /// voice sink for it and the Provider request stays byte-for-byte what it
+    /// was.
+    pub chat: Option<Id>,
     /// The Provider endpoint.
     pub base_url: &'a str,
     /// The unsealed Provider API key.

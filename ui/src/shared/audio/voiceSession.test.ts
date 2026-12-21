@@ -1,0 +1,924 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  createVoiceSession,
+  currentVoiceSession,
+  openVoiceSession,
+  stopVoiceSession,
+  VOICE_SESSION_CAPTURE_RATE,
+  VOICE_SESSION_HANDSHAKE_TIMEOUT_MS,
+  VOICE_SESSION_PING_INTERVAL_MS,
+  VOICE_SESSION_PLAYBACK_RATE,
+  type VoiceSession,
+  type VoiceSessionCallbacks,
+  type VoiceSessionOptions,
+  type VoiceTransport,
+  voiceSessionUrl,
+} from "./voiceSession";
+
+class FakeTransport implements VoiceTransport {
+  binaryType = "";
+  readonly sent: Array<string | ArrayBuffer> = [];
+  closed = false;
+  onopen: VoiceTransport["onopen"] = null;
+  onmessage: VoiceTransport["onmessage"] = null;
+  onerror: VoiceTransport["onerror"] = null;
+  onclose: VoiceTransport["onclose"] = null;
+
+  open() {
+    this.onopen?.(new Event("open"));
+  }
+
+  send(data: string | ArrayBuffer) {
+    if (this.closed) throw new Error("the socket is closed");
+    this.sent.push(data);
+  }
+
+  close() {
+    this.closed = true;
+  }
+
+  message(value: unknown) {
+    this.onmessage?.({ data: JSON.stringify(value) } as MessageEvent);
+  }
+
+  binary(bytes: ArrayBuffer | Uint8Array) {
+    const data =
+      bytes instanceof Uint8Array
+        ? bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
+        : bytes;
+    this.onmessage?.({ data } as MessageEvent);
+  }
+
+  serverClose() {
+    this.onclose?.({ code: 1006, reason: "" } as CloseEvent);
+  }
+
+  jsonFrames(): Array<Record<string, unknown>> {
+    return this.sent
+      .filter((frame): frame is string => typeof frame === "string")
+      .map((frame) => JSON.parse(frame) as Record<string, unknown>);
+  }
+
+  binaryFrames(): ArrayBuffer[] {
+    return this.sent.filter((frame): frame is ArrayBuffer => typeof frame !== "string");
+  }
+}
+
+class FakeWorkletNode {
+  static instances: FakeWorkletNode[] = [];
+  readonly port = {
+    onmessage: null as ((event: { data: unknown }) => void) | null,
+    postMessage: vi.fn(),
+  };
+  onprocessorerror: (() => void) | null = null;
+  connections: unknown[] = [];
+  readonly name: string;
+
+  constructor(
+    readonly context: FakeContext,
+    name: string,
+    _options?: unknown,
+  ) {
+    this.name = name;
+    FakeWorkletNode.instances.push(this);
+  }
+
+  connect(destination: unknown) {
+    this.connections.push(destination);
+  }
+
+  disconnect() {
+    this.connections = [];
+  }
+}
+
+class FakeContext {
+  static instances: FakeContext[] = [];
+  readonly sampleRate: number;
+  readonly destination = { kind: "context-destination" };
+  readonly modules: string[] = [];
+  readonly audioWorklet: { addModule: (url: string) => Promise<void> };
+  readonly streamDestination = {
+    kind: "stream-destination",
+    stream: {
+      getAudioTracks: () => [{ kind: "audio" }],
+      getTracks: () => [{ kind: "audio", stop: vi.fn() }],
+    },
+  };
+  resumed = 0;
+  closed = false;
+
+  constructor(options?: { sampleRate?: number }) {
+    this.sampleRate = options?.sampleRate ?? 44100;
+    const modules = this.modules;
+    this.audioWorklet = {
+      addModule: vi.fn(async (url: string) => {
+        modules.push(url);
+      }),
+    };
+    FakeContext.instances.push(this);
+  }
+
+  resume() {
+    this.resumed += 1;
+    return Promise.resolve();
+  }
+
+  close() {
+    this.closed = true;
+    return Promise.resolve();
+  }
+
+  createMediaStreamSource() {
+    return { connect: vi.fn(), disconnect: vi.fn() };
+  }
+
+  createMediaStreamDestination() {
+    return this.streamDestination;
+  }
+}
+
+class FakePeer {
+  static instances: FakePeer[] = [];
+  static connectOnAnswer = true;
+  static failOnAnswer = false;
+
+  onicecandidate: ((event: { candidate: unknown }) => void) | null = null;
+  ontrack: ((event: { streams: MediaStream[]; track: unknown }) => void) | null = null;
+  onconnectionstatechange: (() => void) | null = null;
+  oniceconnectionstatechange: (() => void) | null = null;
+  connectionState = "new";
+  iceConnectionState = "new";
+  closed = false;
+  tracks: Array<{ track: unknown; stream: unknown }> = [];
+
+  constructor(readonly config?: RTCConfiguration) {
+    FakePeer.instances.push(this);
+  }
+
+  addTrack(track: unknown, stream: unknown) {
+    this.tracks.push({ track, stream });
+  }
+
+  async createOffer() {
+    return { type: "offer" };
+  }
+
+  async setLocalDescription() {}
+
+  async createAnswer() {
+    return { type: "answer" };
+  }
+
+  async setRemoteDescription(description: { type?: string }) {
+    if (description.type !== "answer") return;
+    const offerer = FakePeer.instances[0];
+    const answerer = FakePeer.instances[1];
+    if (!offerer || !answerer) return;
+    if (FakePeer.failOnAnswer) {
+      offerer.connectionState = "failed";
+      offerer.onconnectionstatechange?.();
+      return;
+    }
+    if (!FakePeer.connectOnAnswer) return;
+    const sent = offerer.tracks[0];
+    answerer.ontrack?.({ streams: [sent?.stream as MediaStream], track: { kind: "audio" } });
+    offerer.connectionState = "connected";
+    offerer.oniceconnectionstatechange?.();
+    offerer.onconnectionstatechange?.();
+  }
+
+  async addIceCandidate() {}
+
+  close() {
+    this.closed = true;
+    this.connectionState = "closed";
+  }
+}
+
+interface CallbackMocks {
+  onPhase: ReturnType<typeof vi.fn>;
+  onState: ReturnType<typeof vi.fn>;
+  onTranscript: ReturnType<typeof vi.fn>;
+  onWaiting: ReturnType<typeof vi.fn>;
+  onError: ReturnType<typeof vi.fn>;
+  onLevel: ReturnType<typeof vi.fn>;
+  onMode: ReturnType<typeof vi.fn>;
+  onMute: ReturnType<typeof vi.fn>;
+  onReady: ReturnType<typeof vi.fn>;
+  onAec: ReturnType<typeof vi.fn>;
+  onClose: ReturnType<typeof vi.fn>;
+}
+
+interface Env {
+  session: VoiceSession;
+  transport: FakeTransport;
+  callbacks: CallbackMocks;
+  transportFactory: ReturnType<typeof vi.fn>;
+  getUserMedia: ReturnType<typeof vi.fn>;
+  tracks: Array<{ stop: ReturnType<typeof vi.fn> }>;
+  audio: {
+    srcObject: unknown;
+    play: ReturnType<typeof vi.fn>;
+    pause: ReturnType<typeof vi.fn>;
+  };
+}
+
+function makeCallbacks(): CallbackMocks {
+  return {
+    onPhase: vi.fn(),
+    onState: vi.fn(),
+    onTranscript: vi.fn(),
+    onWaiting: vi.fn(),
+    onError: vi.fn(),
+    onLevel: vi.fn(),
+    onMode: vi.fn(),
+    onMute: vi.fn(),
+    onReady: vi.fn(),
+    onAec: vi.fn(),
+    onClose: vi.fn(),
+  };
+}
+
+function setup(overrides: Partial<VoiceSessionOptions> & { useSingleton?: boolean } = {}): Env {
+  const { useSingleton, ...sessionOverrides } = overrides;
+  const transport = new FakeTransport();
+  const callbacks = makeCallbacks();
+  const transportFactory = vi.fn(() => transport);
+  const tracks = [{ stop: vi.fn() }];
+  const mediaStream = {
+    getTracks: () => tracks,
+    getAudioTracks: () => tracks,
+  } as unknown as MediaStream;
+  const getUserMedia = vi.fn(async () => mediaStream);
+  const audio = {
+    srcObject: null as unknown,
+    play: vi.fn(async () => {}),
+    pause: vi.fn(),
+  };
+  const options: VoiceSessionOptions = {
+    chatId: "chat 1",
+    callbacks: callbacks as unknown as VoiceSessionCallbacks,
+    location: { protocol: "https:", host: "space.example" },
+    createTransport: transportFactory,
+    AudioContext: FakeContext as unknown as typeof AudioContext,
+    AudioWorkletNode: FakeWorkletNode as unknown as typeof AudioWorkletNode,
+    mediaDevices: { getUserMedia } as unknown as Navigator["mediaDevices"],
+    RTCPeerConnection: FakePeer as unknown as typeof RTCPeerConnection,
+    createAudio: () => audio as unknown as HTMLAudioElement,
+    ...sessionOverrides,
+  };
+  const session = useSingleton ? openVoiceSession(options) : createVoiceSession(options);
+  return { session, transport, callbacks, transportFactory, getUserMedia, tracks, audio };
+}
+
+const READY_FRAME = {
+  type: "ready",
+  stt: "gpt-4o-transcribe",
+  tts: "tts-1",
+  streaming_stt: true,
+  tts_wire: "http",
+  mode: "hands_free",
+};
+
+async function flush(): Promise<void> {
+  for (let turn = 0; turn < 40; turn += 1) await Promise.resolve();
+}
+
+async function open(env: Env, ready: Record<string, unknown> = {}): Promise<void> {
+  const starting = env.session.start();
+  env.transport.open();
+  env.transport.message({ ...READY_FRAME, ...ready });
+  await starting;
+  await flush();
+}
+
+function worklet(name: string): FakeWorkletNode {
+  const node = FakeWorkletNode.instances.find((instance) => instance.name === name);
+  if (!node) throw new Error(`no ${name} worklet was created`);
+  return node;
+}
+
+function pcmFrame(tag: number): ArrayBuffer {
+  const buffer = new ArrayBuffer(640);
+  new DataView(buffer).setInt16(0, tag, true);
+  return buffer;
+}
+
+function emitCapture(level: number | null, pcm?: ArrayBuffer): void {
+  const capture = worklet("neha-pcm-capture");
+  if (level !== null) {
+    capture.port.onmessage?.({ data: { type: "level", rms: level, peak: level } });
+  }
+  if (pcm !== undefined) {
+    capture.port.onmessage?.({ data: { type: "pcm", buffer: pcm } });
+  }
+}
+
+function serverAudio(seq: number, samples: number[]): ArrayBuffer {
+  const buffer = new ArrayBuffer(4 + samples.length * 2);
+  const view = new DataView(buffer);
+  view.setUint32(0, seq, false);
+  samples.forEach((sample, index) => {
+    view.setInt16(4 + index * 2, sample, true);
+  });
+  return buffer;
+}
+
+function serverAudioBytes(seq: number, bytes: number[]): ArrayBuffer {
+  const buffer = new ArrayBuffer(4 + bytes.length);
+  const view = new DataView(buffer);
+  view.setUint32(0, seq, false);
+  bytes.forEach((byte, index) => {
+    view.setUint8(4 + index, byte);
+  });
+  return buffer;
+}
+
+function playbackCalls(playback: FakeWorkletNode, type: string): Array<Record<string, unknown>> {
+  return playback.port.postMessage.mock.calls
+    .map(([message]) => message as Record<string, unknown>)
+    .filter((message) => message.type === type);
+}
+
+beforeEach(() => {
+  FakeWorkletNode.instances = [];
+  FakeContext.instances = [];
+  FakePeer.instances = [];
+  FakePeer.connectOnAnswer = true;
+  FakePeer.failOnAnswer = false;
+  vi.stubGlobal("RTCPeerConnection", undefined);
+  window.dispatchEvent(new Event("neha:window-hidden"));
+});
+
+afterEach(() => {
+  stopVoiceSession();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  FakeWorkletNode.instances = [];
+  FakeContext.instances = [];
+  FakePeer.instances = [];
+});
+
+describe("voice session transport", () => {
+  it("builds the session URL from the page location", () => {
+    expect(voiceSessionUrl("chat 1", { protocol: "https:", host: "space.example" })).toBe(
+      "wss://space.example/api/voice/session?chat=chat%201",
+    );
+    expect(voiceSessionUrl("abc", { protocol: "http:", host: "localhost:8080" })).toBe(
+      "ws://localhost:8080/api/voice/session?chat=abc",
+    );
+  });
+
+  it("connects, greets, and starts 16 kHz capture inside the gesture stack", async () => {
+    const env = setup();
+    const starting = env.session.start();
+    expect(FakeContext.instances.map((context) => context.sampleRate)).toEqual([
+      VOICE_SESSION_CAPTURE_RATE,
+      VOICE_SESSION_PLAYBACK_RATE,
+    ]);
+    expect(FakeContext.instances.every((context) => context.resumed === 1)).toBe(true);
+    expect(env.transportFactory).toHaveBeenCalledWith(
+      "wss://space.example/api/voice/session?chat=chat%201",
+    );
+    expect(env.transport.binaryType).toBe("arraybuffer");
+    env.transport.open();
+    env.transport.message(READY_FRAME);
+    await starting;
+    await flush();
+
+    const [captureContext, playbackContext] = FakeContext.instances;
+    expect(captureContext?.modules).toEqual(["/pcm-capture.worklet.js"]);
+    expect(playbackContext?.modules).toEqual(["/pcm-player.worklet.js"]);
+    expect(env.getUserMedia).toHaveBeenCalledWith({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+        channelCount: 1,
+      },
+    });
+    expect(worklet("neha-pcm-capture").connections.length).toBeGreaterThan(0);
+    expect(env.callbacks.onReady).toHaveBeenCalledWith({
+      stt: "gpt-4o-transcribe",
+      tts: "tts-1",
+      streamingStt: true,
+      ttsWire: "http",
+      mode: "hands_free",
+    });
+    expect(env.callbacks.onPhase.mock.calls.map((call) => call[0])).toEqual([
+      "connecting",
+      "listening",
+    ]);
+    expect(env.callbacks.onAec).toHaveBeenCalledWith(true);
+    expect(env.session.aecActive()).toBe(true);
+    expect(env.session.phase()).toBe("listening");
+    expect(worklet("neha-pcm-player").connections).toEqual([playbackContext?.streamDestination]);
+  });
+
+  it("adopts the Space default mode when the Device set none, and syncs a Device choice", async () => {
+    const adopted = setup();
+    await open(adopted, { mode: "push_to_talk" });
+    expect(adopted.session.mode()).toBe("push_to_talk");
+    expect(adopted.callbacks.onMode).toHaveBeenCalledWith("push_to_talk");
+    expect(adopted.transport.jsonFrames().some((frame) => frame.type === "mode")).toBe(false);
+
+    const chosen = setup({ mode: "push_to_talk" });
+    await open(chosen, { mode: "hands_free" });
+    expect(chosen.session.mode()).toBe("push_to_talk");
+    expect(chosen.callbacks.onMode).not.toHaveBeenCalled();
+    expect(chosen.transport.jsonFrames()).toContainEqual({
+      type: "mode",
+      mode: "push_to_talk",
+    });
+
+    chosen.session.setMode("hands_free");
+    expect(chosen.session.mode()).toBe("hands_free");
+    expect(chosen.callbacks.onMode).toHaveBeenCalledWith("hands_free");
+    expect(chosen.transport.jsonFrames()).toContainEqual({
+      type: "mode",
+      mode: "hands_free",
+    });
+  });
+
+  it("times out when the Space never answers the handshake", async () => {
+    vi.useFakeTimers();
+    const env = setup();
+    const starting = env.session.start();
+    env.transport.open();
+    await vi.advanceTimersByTimeAsync(VOICE_SESSION_HANDSHAKE_TIMEOUT_MS);
+    await starting;
+    expect(env.callbacks.onError).toHaveBeenCalledWith({ kind: "timeout", recoverable: true });
+    expect(env.callbacks.onClose).toHaveBeenCalledWith({
+      reason: "failed",
+      failure: { kind: "timeout", recoverable: true },
+    });
+    expect(env.transport.closed).toBe(true);
+    expect(env.getUserMedia).not.toHaveBeenCalled();
+  });
+
+  it("keeps the relay alive with a ping every 25 seconds", async () => {
+    vi.useFakeTimers();
+    const env = setup();
+    await open(env);
+    await vi.advanceTimersByTimeAsync(VOICE_SESSION_PING_INTERVAL_MS);
+    const pings = env.transport.jsonFrames().filter((frame) => frame.type === "ping");
+    expect(pings).toEqual([{ type: "ping" }]);
+    env.session.hangUp();
+  });
+
+  it("fails before opening the microphone when no speech model is connected", async () => {
+    const env = setup();
+    const starting = env.session.start();
+    env.transport.open();
+    env.transport.message({
+      type: "error",
+      code: "no_model",
+      message: "No speech-to-text Model is connected yet.",
+    });
+    await starting;
+    expect(env.getUserMedia).not.toHaveBeenCalled();
+    expect(env.callbacks.onError).toHaveBeenCalledWith({
+      kind: "no-model",
+      message: "No speech-to-text Model is connected yet.",
+      recoverable: false,
+    });
+    expect(env.callbacks.onClose).toHaveBeenCalledWith({
+      reason: "failed",
+      failure: {
+        kind: "no-model",
+        message: "No speech-to-text Model is connected yet.",
+        recoverable: false,
+      },
+    });
+    expect(env.transport.closed).toBe(true);
+    expect(env.session.phase()).toBe("failed");
+    expect(FakeContext.instances.every((context) => context.closed)).toBe(true);
+  });
+
+  it("reports a rejected socket before ready as a failed session", async () => {
+    const env = setup();
+    const starting = env.session.start();
+    env.transport.open();
+    env.transport.serverClose();
+    await starting;
+    expect(env.callbacks.onError).toHaveBeenCalledWith({ kind: "network", recoverable: true });
+    expect(env.callbacks.onClose).toHaveBeenCalledWith({
+      reason: "failed",
+      failure: { kind: "network", recoverable: true },
+    });
+    expect(env.session.phase()).toBe("failed");
+  });
+
+  it("reports an unexpected close during the conversation and releases the microphone", async () => {
+    const env = setup();
+    await open(env);
+    env.transport.serverClose();
+    await flush();
+    expect(env.callbacks.onError).toHaveBeenCalledWith({ kind: "network", recoverable: true });
+    expect(env.callbacks.onClose).toHaveBeenCalledWith({
+      reason: "closed",
+      failure: { kind: "network", recoverable: true },
+    });
+    expect(env.tracks[0]?.stop).toHaveBeenCalledTimes(1);
+    expect(env.session.phase()).toBe("failed");
+  });
+
+  it("keeps a recoverable server error from ending the session", async () => {
+    const env = setup();
+    await open(env);
+    env.transport.message({ type: "error", code: "stt_failed", message: "No speech" });
+    await flush();
+    expect(env.callbacks.onError).toHaveBeenCalledWith({
+      kind: "stt-failed",
+      message: "No speech",
+      recoverable: true,
+    });
+    expect(env.callbacks.onClose).not.toHaveBeenCalled();
+    expect(env.transport.closed).toBe(false);
+    expect(env.session.phase()).toBe("listening");
+  });
+});
+
+describe("voice session capture and playback", () => {
+  it("streams 16 kHz PCM after the energy gate opens a hands-free utterance and stops after silence", async () => {
+    const env = setup();
+    await open(env);
+    const a = pcmFrame(1);
+    const b = pcmFrame(2);
+    const c = pcmFrame(3);
+    const d = pcmFrame(4);
+
+    // Silent frames sit in the pre-roll buffer and send nothing.
+    emitCapture(0, a);
+    emitCapture(0, b);
+    expect(env.transport.binaryFrames()).toHaveLength(0);
+
+    // One loud frame is not enough; the second opens the utterance and the
+    // buffered pre-roll precedes the triggering frame, after the start frame.
+    emitCapture(0.2, c);
+    expect(env.transport.binaryFrames()).toHaveLength(0);
+    expect(env.transport.jsonFrames().some((frame) => frame.type === "start")).toBe(false);
+    emitCapture(0.2, d);
+
+    const starts = env.transport.jsonFrames().filter((frame) => frame.type === "start");
+    expect(starts).toEqual([{ type: "start", mode: "hands_free" }]);
+    expect(env.transport.binaryFrames()).toEqual([a, b, c, d]);
+
+    // 40 quiet frames (800 ms) close the utterance.
+    for (let frame = 0; frame < 39; frame += 1) emitCapture(0);
+    expect(env.transport.jsonFrames().some((frame) => frame.type === "stop")).toBe(false);
+    emitCapture(0);
+    expect(env.transport.jsonFrames()).toContainEqual({ type: "stop" });
+
+    // While quiet the next frame returns to the pre-roll and is not sent.
+    emitCapture(0, pcmFrame(5));
+    expect(env.transport.binaryFrames()).toHaveLength(4);
+  });
+
+  it("clears playback at once on barge-in and opens the new utterance", async () => {
+    const env = setup();
+    await open(env);
+    const playback = worklet("neha-pcm-player");
+    env.transport.message({ type: "state", state: "speaking" });
+    env.transport.message({ type: "speaking", seq: 1, text: "Let me explain." });
+    env.transport.binary(serverAudio(1, [0x4000]));
+    expect(playbackCalls(playback, "pcm")).toHaveLength(1);
+
+    // Speaking over the Bot interrupts it: barge_in precedes the new start and
+    // the player's queue is dropped immediately.
+    emitCapture(0.2, pcmFrame(1));
+    emitCapture(0.2, pcmFrame(2));
+    const types = env.transport
+      .jsonFrames()
+      .map((frame) => frame.type)
+      .filter((type) => type === "barge_in" || type === "start");
+    expect(types).toEqual(["barge_in", "start"]);
+    expect(playbackCalls(playback, "stop")).toHaveLength(1);
+
+    // A stale audio frame for the interrupted sentence never reaches the player.
+    env.transport.binary(serverAudio(1, [0x4000]));
+    expect(playbackCalls(playback, "pcm")).toHaveLength(1);
+  });
+
+  it("plays 24 kHz speech frames by sequence, drains on audio_end, and drops stale frames", async () => {
+    const env = setup();
+    await open(env);
+    const playback = worklet("neha-pcm-player");
+
+    // No sentence has started: audio cannot play yet.
+    env.transport.binary(serverAudio(1, [0x4000]));
+    expect(playbackCalls(playback, "pcm")).toHaveLength(0);
+
+    env.transport.message({ type: "speaking", seq: 2, text: "Hello there." });
+    // A frame from an older sentence is dropped.
+    env.transport.binary(serverAudio(1, [0x4000]));
+    expect(playbackCalls(playback, "pcm")).toHaveLength(0);
+
+    env.transport.binary(serverAudio(2, [0x4000, -0x4000]));
+    const played = playbackCalls(playback, "pcm");
+    expect(played).toHaveLength(1);
+    const buffer = played[0]?.buffer as ArrayBuffer;
+    expect(Array.from(new Float32Array(buffer))).toEqual([0.5, -0.5]);
+    // The float buffer is transferred, not copied.
+    const call = playback.port.postMessage.mock.calls.find(
+      ([message]) => (message as { type?: string }).type === "pcm",
+    );
+    expect(call?.[1]).toEqual([buffer]);
+
+    // A sample split across two frames keeps its leftover byte.
+    env.transport.message({ type: "speaking", seq: 3, text: "Split sample." });
+    env.transport.binary(serverAudioBytes(3, [0x00, 0x40, 0x01]));
+    env.transport.binary(serverAudioBytes(3, [0x40]));
+    const split = playbackCalls(playback, "pcm");
+    expect(split).toHaveLength(3);
+    expect(Array.from(new Float32Array(split[1]?.buffer as ArrayBuffer))).toEqual([0.5]);
+    expect(Array.from(new Float32Array(split[2]?.buffer as ArrayBuffer))[0]).toBeCloseTo(
+      0x4001 / 32768,
+      5,
+    );
+
+    env.transport.message({ type: "audio_end", seq: 3 });
+    expect(playbackCalls(playback, "drain")).toHaveLength(1);
+
+    // A finished turn lets the next one number its sentences from the start.
+    env.transport.message({ type: "done" });
+    env.transport.message({ type: "speaking", seq: 1, text: "A new turn." });
+    env.transport.binary(serverAudio(1, [0x4000]));
+    expect(playbackCalls(playback, "pcm")).toHaveLength(4);
+
+    // Barge-in clears the queue at once and stops accepting the old sentence.
+    env.session.bargeIn();
+    expect(playbackCalls(playback, "stop")).toHaveLength(1);
+    expect(env.transport.jsonFrames()).toContainEqual({ type: "barge_in" });
+    env.transport.binary(serverAudio(1, [0x4000]));
+    expect(playbackCalls(playback, "pcm")).toHaveLength(4);
+  });
+
+  it("drops transcripts that echo the Bot's own speech", async () => {
+    let now = 1000;
+    const env = setup({ now: () => now });
+    await open(env);
+    env.transport.message({ type: "speaking", seq: 1, text: "The weather is nice today." });
+
+    env.transport.message({ type: "partial_transcript", text: "the weather is" });
+    expect(env.callbacks.onTranscript).not.toHaveBeenCalled();
+    env.transport.message({ type: "partial_transcript", text: "please open the notes" });
+    expect(env.callbacks.onTranscript).toHaveBeenLastCalledWith({
+      kind: "partial",
+      text: "please open the notes",
+    });
+    env.transport.message({ type: "final_transcript", text: "The weather is nice today" });
+    expect(env.callbacks.onTranscript).toHaveBeenCalledTimes(1);
+    env.transport.message({ type: "final_transcript", text: "please open the notes" });
+    expect(env.callbacks.onTranscript).toHaveBeenLastCalledWith({
+      kind: "final",
+      text: "please open the notes",
+    });
+
+    // Outside the playback window the same words are a fresh request.
+    now = 20_000;
+    env.transport.message({ type: "final_transcript", text: "The weather is nice today" });
+    expect(env.callbacks.onTranscript).toHaveBeenLastCalledWith({
+      kind: "final",
+      text: "The weather is nice today",
+    });
+  });
+
+  it("reports state, waiting, and done transitions and drops waiting after it resolves", async () => {
+    const env = setup();
+    await open(env);
+
+    env.transport.message({ type: "state", state: "thinking", detail: "Reading files" });
+    expect(env.callbacks.onState).toHaveBeenLastCalledWith("thinking", "Reading files");
+    expect(env.session.state()).toBe("thinking");
+
+    env.transport.message({ type: "waiting", kind: "approval", summary: "Run a command" });
+    expect(env.callbacks.onWaiting).toHaveBeenLastCalledWith({
+      kind: "approval",
+      summary: "Run a command",
+    });
+    expect(env.session.phase()).toBe("waiting");
+    env.transport.message({ type: "state", state: "waiting" });
+    expect(env.session.waiting()).toEqual({ kind: "approval", summary: "Run a command" });
+
+    env.transport.message({ type: "state", state: "thinking" });
+    expect(env.callbacks.onWaiting).toHaveBeenLastCalledWith(null);
+    expect(env.session.waiting()).toBeNull();
+
+    env.transport.message({ type: "waiting", kind: "question", summary: "Which file?" });
+    env.transport.message({ type: "state", state: "waiting" });
+    env.transport.message({ type: "done" });
+    expect(env.callbacks.onWaiting).toHaveBeenLastCalledWith(null);
+    expect(env.session.phase()).toBe("listening");
+    expect(env.session.state()).toBe("listening");
+  });
+
+  it("holds an approval wait without starting an utterance and accepts a question answer", async () => {
+    const env = setup();
+    await open(env);
+    env.transport.message({ type: "waiting", kind: "approval", summary: "Run a command" });
+    env.transport.message({ type: "state", state: "waiting" });
+
+    emitCapture(0.2, pcmFrame(1));
+    emitCapture(0.2, pcmFrame(2));
+    expect(env.transport.jsonFrames().some((frame) => frame.type === "start")).toBe(false);
+    expect(env.transport.binaryFrames()).toHaveLength(0);
+
+    // Barge-in during an approval wait only stops playback; the wait stays.
+    env.session.bargeIn();
+    expect(env.session.waiting()).toEqual({ kind: "approval", summary: "Run a command" });
+
+    env.transport.message({ type: "state", state: "listening" });
+    expect(env.session.waiting()).toBeNull();
+    env.transport.message({ type: "waiting", kind: "question", summary: "Which file?" });
+    env.transport.message({ type: "state", state: "waiting" });
+
+    emitCapture(0.2, pcmFrame(1));
+    emitCapture(0.2, pcmFrame(2));
+    expect(env.transport.jsonFrames()).toContainEqual({ type: "start", mode: "hands_free" });
+    expect(env.transport.binaryFrames()).toHaveLength(2);
+  });
+
+  it("supports hold-to-talk press and release, including an empty press", async () => {
+    const env = setup({ mode: "push_to_talk" });
+    await open(env, { mode: "push_to_talk" });
+    env.session.setMode("hands_free");
+    // Hands-free levels do not open an utterance while the mode is hold-to-talk.
+    env.session.setMode("push_to_talk");
+    emitCapture(0.2, pcmFrame(1));
+    emitCapture(0.2, pcmFrame(2));
+    expect(env.transport.jsonFrames().some((frame) => frame.type === "start")).toBe(false);
+
+    env.session.pressStart();
+    expect(env.transport.jsonFrames()).toContainEqual({ type: "start", mode: "push_to_talk" });
+    emitCapture(0.2, pcmFrame(3));
+    expect(env.transport.binaryFrames()).toEqual([pcmFrame(3)]);
+    env.session.pressEnd();
+    expect(env.transport.jsonFrames()).toContainEqual({ type: "stop" });
+
+    // Releasing without speaking tells the User nothing was picked up.
+    const before = env.callbacks.onError.mock.calls.length;
+    env.session.pressStart();
+    env.session.pressEnd();
+    expect(env.callbacks.onError.mock.calls.length).toBe(before + 1);
+    expect(env.callbacks.onError).toHaveBeenLastCalledWith({
+      kind: "no-speech",
+      recoverable: true,
+    });
+  });
+
+  it("stops sending frames while muted and resumes after unmuting", async () => {
+    const env = setup();
+    await open(env);
+    env.session.setMuted(true);
+    expect(env.callbacks.onMute).toHaveBeenCalledWith(true);
+    expect(env.callbacks.onLevel).toHaveBeenLastCalledWith({ rms: 0, peak: 0 });
+
+    emitCapture(0.2, pcmFrame(1));
+    emitCapture(0.2, pcmFrame(2));
+    expect(env.transport.jsonFrames().some((frame) => frame.type === "start")).toBe(false);
+    expect(env.transport.binaryFrames()).toHaveLength(0);
+    expect(env.callbacks.onLevel).toHaveBeenLastCalledWith({ rms: 0, peak: 0 });
+
+    // Muting mid-utterance closes it cleanly.
+    env.session.setMuted(false);
+    emitCapture(0.2, pcmFrame(3));
+    emitCapture(0.2, pcmFrame(4));
+    expect(env.transport.jsonFrames().some((frame) => frame.type === "start")).toBe(true);
+    env.session.setMuted(true);
+    expect(env.transport.jsonFrames()).toContainEqual({ type: "stop" });
+    env.session.setMuted(true);
+    expect(env.callbacks.onMute).toHaveBeenCalledTimes(3);
+    expect(env.callbacks.onMute).toHaveBeenLastCalledWith(true);
+  });
+});
+
+describe("voice session lifecycle and echo cancellation", () => {
+  it("releases the microphone, socket, audio contexts, and loopback on hangUp", async () => {
+    const env = setup();
+    await open(env);
+    const playback = worklet("neha-pcm-player");
+    const capture = worklet("neha-pcm-capture");
+    env.transport.message({ type: "speaking", seq: 1, text: "Hello." });
+    env.transport.binary(serverAudio(1, [0x4000]));
+
+    env.session.hangUp();
+    env.session.hangUp();
+    expect(env.callbacks.onClose).toHaveBeenCalledTimes(1);
+    expect(env.callbacks.onClose).toHaveBeenCalledWith({ reason: "hangup" });
+    expect(env.session.phase()).toBe("closed");
+    expect(env.transport.closed).toBe(true);
+    expect(env.tracks[0]?.stop).toHaveBeenCalledTimes(1);
+    expect(FakeContext.instances.every((context) => context.closed)).toBe(true);
+    expect(playback.connections).toEqual([]);
+    expect(capture.connections).toEqual([]);
+    expect(playbackCalls(playback, "stop").length).toBeGreaterThanOrEqual(1);
+    expect(capture.port.postMessage).toHaveBeenCalledWith({ type: "reset" });
+    expect(FakePeer.instances.every((peer) => peer.closed)).toBe(true);
+  });
+
+  it("hangs up when the page hides, the Electron window hides, or read-aloud takes over", async () => {
+    const hidden = setup({ useSingleton: true });
+    await open(hidden);
+    expect(currentVoiceSession()).toBe(hidden.session);
+    window.dispatchEvent(new Event("neha:window-hidden"));
+    expect(hidden.callbacks.onClose).toHaveBeenCalledWith({ reason: "hangup" });
+    expect(hidden.tracks[0]?.stop).toHaveBeenCalledTimes(1);
+    expect(currentVoiceSession()).toBeNull();
+
+    const hiddenPage = setup({ useSingleton: true });
+    await open(hiddenPage);
+    Object.defineProperty(document, "hidden", { configurable: true, value: true });
+    try {
+      document.dispatchEvent(new Event("visibilitychange"));
+    } finally {
+      Object.defineProperty(document, "hidden", { configurable: true, value: false });
+    }
+    expect(hiddenPage.callbacks.onClose).toHaveBeenCalledWith({ reason: "hangup" });
+    expect(hiddenPage.tracks[0]?.stop).toHaveBeenCalledTimes(1);
+
+    const takenOver = setup({ useSingleton: true });
+    await open(takenOver);
+    stopVoiceSession();
+    expect(takenOver.callbacks.onClose).toHaveBeenCalledWith({ reason: "hangup" });
+    expect(takenOver.tracks[0]?.stop).toHaveBeenCalledTimes(1);
+    expect(currentVoiceSession()).toBeNull();
+    // Stopping again is quiet.
+    stopVoiceSession();
+    expect(takenOver.callbacks.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("falls back to direct playback when loopback AEC is unavailable and holds barge-in to hold-to-talk", async () => {
+    vi.stubGlobal("RTCPeerConnection", undefined);
+    const env = setup({ RTCPeerConnection: undefined });
+    await open(env);
+    expect(env.callbacks.onAec).toHaveBeenCalledWith(false);
+    expect(env.session.aecActive()).toBe(false);
+    const playback = worklet("neha-pcm-player");
+    const playbackContext = FakeContext.instances[1];
+    expect(playback.connections).toEqual([playbackContext?.destination]);
+    expect(env.audio.play).not.toHaveBeenCalled();
+
+    // Without an echo reference, a loud room during speech must not cut the
+    // Bot off by itself.
+    env.transport.message({ type: "state", state: "speaking" });
+    env.transport.message({ type: "speaking", seq: 1, text: "A long reply." });
+    emitCapture(0.4, pcmFrame(1));
+    emitCapture(0.4, pcmFrame(2));
+    expect(env.transport.jsonFrames().some((frame) => frame.type === "barge_in")).toBe(false);
+    expect(env.transport.jsonFrames().some((frame) => frame.type === "start")).toBe(false);
+
+    // Hold-to-talk remains the deliberate way to interrupt.
+    env.session.setMode("push_to_talk");
+    env.session.pressStart();
+    const types = env.transport
+      .jsonFrames()
+      .map((frame) => frame.type)
+      .filter((type) => type === "barge_in" || type === "start");
+    expect(types).toEqual(["barge_in", "start"]);
+  });
+
+  it("uses the loopback destination when AEC connects", async () => {
+    const env = setup();
+    await open(env);
+    const playback = worklet("neha-pcm-player");
+    const playbackContext = FakeContext.instances[1];
+    expect(env.session.aecActive()).toBe(true);
+    expect(playback.connections).toEqual([playbackContext?.streamDestination]);
+    expect(env.audio.play).toHaveBeenCalledTimes(1);
+    expect(FakePeer.instances[0]?.config).toEqual({ iceServers: [] });
+  });
+
+  it("falls back when loopback negotiation fails", async () => {
+    FakePeer.failOnAnswer = true;
+    const env = setup();
+    await open(env);
+    expect(env.session.aecActive()).toBe(false);
+    expect(env.callbacks.onAec).toHaveBeenCalledWith(false);
+    const playback = worklet("neha-pcm-player");
+    expect(playback.connections).toEqual([FakeContext.instances[1]?.destination]);
+  });
+
+  it("reports microphone permission denial as a friendly failure and releases resources", async () => {
+    const env = setup();
+    const starting = env.session.start();
+    env.transport.open();
+    env.transport.message(READY_FRAME);
+    env.getUserMedia.mockRejectedValueOnce(
+      Object.assign(new Error("denied"), { name: "NotAllowedError" }),
+    );
+    await starting;
+    await flush();
+    expect(env.callbacks.onError).toHaveBeenCalledWith({
+      kind: "permission",
+      recoverable: false,
+    });
+    expect(env.callbacks.onClose).toHaveBeenLastCalledWith({
+      reason: "failed",
+      failure: { kind: "permission", recoverable: false },
+    });
+    expect(env.transport.closed).toBe(true);
+    expect(FakeContext.instances.every((context) => context.closed)).toBe(true);
+  });
+});

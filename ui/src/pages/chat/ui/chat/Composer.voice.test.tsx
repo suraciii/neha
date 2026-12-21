@@ -1,0 +1,468 @@
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { createSignal, flush } from "solid-js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  type Account as AccountType,
+  api,
+  type Bot,
+  type Chat,
+  type Commands,
+  type Group,
+  type Model,
+  type Provider,
+} from "@/shared/api";
+import type { VoiceSessionCallbacks, VoiceSessionOptions } from "@/shared/audio";
+import { t } from "@/shared/i18n";
+import Composer from "./Composer";
+import { createChatIdentity } from "./identity";
+import { createChatStatus } from "./status";
+import { createComposer } from "./useComposer";
+
+const voiceMocks = vi.hoisted(() => ({
+  openVoiceSession: vi.fn(),
+  stopSpeak: vi.fn(),
+}));
+
+vi.mock("@/shared/audio", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/shared/audio")>();
+  return {
+    ...actual,
+    openVoiceSession: voiceMocks.openVoiceSession,
+    stopSpeak: voiceMocks.stopSpeak,
+  };
+});
+
+const account = {
+  id: "u1",
+  display_name: "Mira",
+  is_admin: true,
+  role: "owner",
+} as unknown as AccountType;
+
+const baseBot = {
+  id: "b1",
+  owner: "u1",
+  name: "Scout",
+  computer: "p1",
+  chat: "chat1",
+  created: "2026-01-01T00:00:00.000Z",
+  access: { kind: "owner_only" },
+  manage_bots: false,
+  full_access: false,
+  grants: [],
+  read_grants: [],
+  computer_access: {},
+  thinking: null,
+  model: null,
+  response_mode: "mentions",
+  usage: {},
+  skills: [],
+  mcps: [],
+} as unknown as Bot;
+
+const baseChat = { id: "chat1", bot: "b1" } as unknown as Chat;
+
+// A Group the account can post in: used only to prove the voice entry stays
+// out of Groups even when the Space advertises the capability.
+const baseGroup = {
+  id: "g1",
+  name: "Crew",
+  owner: "u1",
+  everyone: "post",
+  members: [],
+  deleted_bots: [],
+  waiting: null,
+} as unknown as Group;
+
+interface FakeSession {
+  chatId: string;
+  start: ReturnType<typeof vi.fn>;
+  hangUp: ReturnType<typeof vi.fn>;
+  pressStart: ReturnType<typeof vi.fn>;
+  pressEnd: ReturnType<typeof vi.fn>;
+  setMode: ReturnType<typeof vi.fn>;
+  setMuted: ReturnType<typeof vi.fn>;
+}
+
+interface OpenedSession {
+  session: FakeSession;
+  options: VoiceSessionOptions;
+}
+
+let opened: OpenedSession[] = [];
+
+function installVoiceSessions(): void {
+  opened = [];
+  voiceMocks.openVoiceSession.mockImplementation((options: VoiceSessionOptions) => {
+    const session: FakeSession = {
+      chatId: options.chatId,
+      start: vi.fn(async () => {}),
+      hangUp: vi.fn(),
+      pressStart: vi.fn(),
+      pressEnd: vi.fn(),
+      setMode: vi.fn(),
+      setMuted: vi.fn(),
+    };
+    opened.push({ session, options });
+    return session;
+  });
+}
+
+function latestSession(): OpenedSession {
+  const last = opened.at(-1);
+  if (!last) throw new Error("no voice session was opened");
+  return last;
+}
+
+function mount(
+  options: {
+    draft?: string;
+    voiceSessionSupported?: boolean;
+    voiceInputSupported?: boolean;
+    busy?: boolean;
+    chat?: Chat | null;
+    group?: Group | null;
+    modelBlockedPlaceholder?: string;
+    onOpenModelsSettings?: () => void;
+  } = {},
+) {
+  const [draft, setDraft] = createSignal(options.draft ?? "");
+  const [bot, setBot] = createSignal<Bot | null>(baseBot);
+  const [chat, setChat] = createSignal<Chat | null>(
+    options.chat === undefined ? baseChat : options.chat,
+  );
+  const [group] = createSignal<Group | null>(options.group ?? null);
+  const [busy, setBusy] = createSignal(options.busy ?? false);
+  const [retiring, setRetiring] = createSignal(false);
+  const edits = { count: 0 };
+  const onOpenModelsSettings = options.onOpenModelsSettings ?? vi.fn();
+  const onOpenPersonalModelsSettings = vi.fn();
+  const commands = {
+    supportsVoiceInput: () => options.voiceInputSupported ?? true,
+    supportsVoiceSession: () => options.voiceSessionSupported ?? true,
+    connectionRevision: () => 0,
+    command: vi.fn(async () => ({})),
+  } as unknown as Commands;
+  const models: Model[] = [];
+  const providers: Provider[] = [];
+  const view = render(() => {
+    const identity = createChatIdentity({
+      account,
+      bot: bot(),
+      chat: chat(),
+      group: group(),
+      bots: [],
+      users: [],
+    });
+    const status = createChatStatus(
+      {
+        account,
+        group: group(),
+        bot: bot(),
+        chat: chat(),
+        approvals: [],
+        credentials: [],
+        questions: {},
+        status: "idle",
+        queue: null,
+        waiting: null,
+        waitingRun: null,
+        groupWaitingOn: null,
+      } as Parameters<typeof createChatStatus>[0],
+      identity,
+    );
+    const composer = createComposer(
+      {
+        group: group(),
+        bot: bot(),
+        submitting: false,
+        get draft() {
+          return draft();
+        },
+        get edits() {
+          return edits.count;
+        },
+        get retiring() {
+          return retiring();
+        },
+        onDraft: setDraft,
+        onEdit: (text: string) => {
+          edits.count += 1;
+          setDraft(text);
+        },
+        onSend: async () => "sent" as const,
+        messages: [],
+      },
+      identity,
+      () => {},
+    );
+    return (
+      <Composer
+        account={account}
+        bot={bot()}
+        chat={chat()}
+        group={group()}
+        models={models}
+        providers={providers}
+        vendors={[]}
+        groups={[]}
+        submitting={false}
+        draft={draft()}
+        mobile={false}
+        busy={busy()}
+        canStop={false}
+        inFlightMode="steer"
+        error={null}
+        onRefreshConversation={undefined}
+        onBotModel={undefined}
+        allowPersonalProviders={true}
+        onOpenModelsSettings={onOpenModelsSettings}
+        onOpenPersonalModelsSettings={onOpenPersonalModelsSettings}
+        commands={commands}
+        retiring={retiring()}
+        modelBlockedPlaceholder={options.modelBlockedPlaceholder}
+        identity={identity}
+        status={status}
+        composer={composer}
+      />
+    );
+  });
+  return {
+    view,
+    container: view.container,
+    setDraft,
+    setBot,
+    setChat,
+    setBusy,
+    setRetiring,
+    onOpenModelsSettings,
+  };
+}
+
+function query<T extends Element>(container: HTMLElement, selector: string): T | null {
+  return container.querySelector<T>(selector);
+}
+
+function need<T extends Element>(container: HTMLElement, selector: string): T {
+  const found = query<T>(container, selector);
+  if (!found) throw new Error(`no ${selector} in the composer`);
+  return found;
+}
+
+async function openDock(container: HTMLElement): Promise<OpenedSession> {
+  flush(() => fireEvent.click(need<HTMLButtonElement>(container, ".composer__voice")));
+  await waitFor(() => expect(query(container, ".voice-dock")).not.toBeNull());
+  return latestSession();
+}
+
+function dockState(container: HTMLElement): string {
+  return query<HTMLElement>(container, ".voice-dock__state")?.textContent ?? "";
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  voiceMocks.openVoiceSession.mockReset();
+  voiceMocks.stopSpeak.mockReset();
+  installVoiceSessions();
+  vi.spyOn(api, "voiceConfig").mockResolvedValue({
+    available: true,
+    auto: null,
+    models: [],
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  localStorage.clear();
+});
+
+describe("the composer's voice conversation entry", () => {
+  it("replaces an empty 1:1 send for a capable Space only", () => {
+    const empty = mount();
+    expect(query(empty.container, ".composer__voice")).not.toBeNull();
+    expect(query(empty.container, ".composer__send")).toBeNull();
+    expect(query(empty.container, ".composer__mic")).not.toBeNull();
+    expect(need(empty.container, ".composer__voice").getAttribute("aria-label")).toBe(
+      t("chatActions.voiceDock.open"),
+    );
+    empty.view.unmount();
+
+    const typed = mount({ draft: "Hello" });
+    expect(query(typed.container, ".composer__voice")).toBeNull();
+    expect(query(typed.container, ".composer__send")).not.toBeNull();
+    typed.view.unmount();
+
+    const legacy = mount({ voiceSessionSupported: false });
+    expect(query(legacy.container, ".composer__voice")).toBeNull();
+    expect(query(legacy.container, ".composer__send")).not.toBeNull();
+    legacy.view.unmount();
+
+    const busy = mount({ busy: true });
+    expect(query(busy.container, ".composer__voice")).toBeNull();
+    expect(query(busy.container, ".composer__send")).not.toBeNull();
+    busy.view.unmount();
+
+    const noChat = mount({ chat: null });
+    expect(query(noChat.container, ".composer__voice")).toBeNull();
+    noChat.view.unmount();
+
+    const blocked = mount({ modelBlockedPlaceholder: "Pick a model first" });
+    expect(query(blocked.container, ".composer__voice")).toBeNull();
+    blocked.view.unmount();
+
+    const group = mount({ group: baseGroup, chat: null });
+    expect(query(group.container, ".composer__voice")).toBeNull();
+    group.view.unmount();
+  });
+
+  it("opens the dock in place, stops read-aloud first, and uses the device mode", async () => {
+    const screen = mount();
+    const openedSession = await openDock(screen.container);
+    expect(voiceMocks.stopSpeak).toHaveBeenCalledTimes(1);
+    expect(openedSession.options.chatId).toBe("chat1");
+    expect(openedSession.options.mode).toBe("hands_free");
+    expect(openedSession.session.start).toHaveBeenCalledTimes(1);
+    expect(query(screen.container, ".composer__voice")).toBeNull();
+    expect(query(screen.container, ".composer__send")).toBeNull();
+    expect(query(screen.container, ".composer__input")).toBeNull();
+    expect(dockState(screen.container)).toBe(t("chatActions.voiceDock.connecting"));
+    screen.view.unmount();
+
+    localStorage.setItem("neha.voice.session.mode", "push_to_talk");
+    const held = mount();
+    const heldSession = await openDock(held.container);
+    expect(heldSession.options.mode).toBe("push_to_talk");
+    held.view.unmount();
+  });
+
+  it("drives the dock from the session's callbacks", async () => {
+    const screen = mount();
+    const { options } = await openDock(screen.container);
+    const callbacks = options.callbacks as VoiceSessionCallbacks;
+
+    flush(() => callbacks.onPhase?.("speaking"));
+    expect(dockState(screen.container)).toBe(t("chatActions.voiceDock.speaking"));
+
+    flush(() => {
+      callbacks.onWaiting?.({ kind: "question", summary: "Which file?" });
+      callbacks.onPhase?.("waiting");
+    });
+    expect(screen.container.textContent).toContain("Which file?");
+    expect(dockState(screen.container)).toBe(t("chatActions.voiceDock.waiting"));
+
+    flush(() => {
+      callbacks.onMode?.("push_to_talk");
+      callbacks.onMute?.(true);
+    });
+    expect(query(screen.container, ".voice-dock__talk")).not.toBeNull();
+    expect(screen.container.querySelector(".voice-dock__mute")?.getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+
+    flush(() => {
+      callbacks.onError?.({ kind: "no-model", recoverable: false });
+      callbacks.onPhase?.("failed");
+    });
+    expect(screen.container.textContent).toContain(
+      "No speech-to-text Model is connected yet. Add one in Settings → Models.",
+    );
+    flush(() => fireEvent.click(screen.view.getByRole("button", { name: "Open model settings" })));
+    expect(screen.onOpenModelsSettings).toHaveBeenCalledTimes(1);
+
+    // The failed session stays in the dock until the reader leaves it.
+    expect(query(screen.container, ".voice-dock")).not.toBeNull();
+    flush(() => fireEvent.click(screen.view.getByRole("button", { name: "Switch to keyboard" })));
+    await waitFor(() => expect(query(screen.container, ".composer__input")).not.toBeNull());
+    expect(query(screen.container, ".voice-dock")).toBeNull();
+  });
+
+  it("switches back to the keyboard and hangs up from the dock", async () => {
+    const screen = mount();
+    const first = await openDock(screen.container);
+    flush(() => fireEvent.click(screen.view.getByRole("button", { name: "Switch to keyboard" })));
+    expect(first.session.hangUp).toHaveBeenCalled();
+    await waitFor(() => expect(query(screen.container, ".composer__input")).not.toBeNull());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        need<HTMLTextAreaElement>(screen.container, ".composer__input"),
+      ),
+    );
+
+    const second = await openDock(screen.container);
+    flush(() => fireEvent.click(screen.view.getByRole("button", { name: "Hang up" })));
+    expect(second.session.hangUp).toHaveBeenCalled();
+    await waitFor(() => expect(query(screen.container, ".voice-dock")).toBeNull());
+    expect(query(screen.container, ".composer__voice")).not.toBeNull();
+  });
+
+  it("offers a retry after a connection failure and closes on an external hang-up", async () => {
+    const screen = mount();
+    const { options } = await openDock(screen.container);
+    const callbacks = options.callbacks as VoiceSessionCallbacks;
+    const failure = { kind: "network" as const, recoverable: true };
+    flush(() => {
+      callbacks.onError?.(failure);
+      callbacks.onPhase?.("failed");
+      callbacks.onClose?.({ reason: "failed", failure });
+    });
+    expect(query(screen.container, ".voice-dock")).not.toBeNull();
+    expect(screen.view.getByRole("alert").textContent).toContain(
+      t("chatActions.voiceDock.sessionFailed"),
+    );
+
+    flush(() => fireEvent.click(screen.view.getByRole("button", { name: "Try again" })));
+    await waitFor(() => expect(opened).toHaveLength(2));
+    expect(opened[0]?.session.hangUp).toHaveBeenCalled();
+    expect(opened[1]?.session.start).toHaveBeenCalled();
+    expect(query(screen.container, ".voice-dock")).not.toBeNull();
+
+    // A hang-up from another surface (read-aloud, hiding the window) closes it.
+    const current = latestSession();
+    flush(() => current.options.callbacks?.onClose?.({ reason: "hangup" }));
+    await waitFor(() => expect(query(screen.container, ".voice-dock")).toBeNull());
+    expect(query(screen.container, ".composer__input")).not.toBeNull();
+  });
+
+  it("hangs up when the Chat changes, the window hides, the page hides, or the composer unmounts", async () => {
+    const switched = mount();
+    const switchedSession = await openDock(switched.container);
+    flush(() => switched.setChat({ id: "chat2", bot: "b1" } as unknown as Chat));
+    expect(switchedSession.session.hangUp).toHaveBeenCalled();
+    await waitFor(() => expect(query(switched.container, ".voice-dock")).toBeNull());
+    switched.view.unmount();
+
+    const hiddenWindow = mount();
+    const hiddenSession = await openDock(hiddenWindow.container);
+    window.dispatchEvent(new Event("neha:window-hidden"));
+    expect(hiddenSession.session.hangUp).toHaveBeenCalled();
+    await waitFor(() => expect(query(hiddenWindow.container, ".voice-dock")).toBeNull());
+    hiddenWindow.view.unmount();
+
+    const hiddenPage = mount();
+    const pageSession = await openDock(hiddenPage.container);
+    Object.defineProperty(document, "hidden", { configurable: true, value: true });
+    try {
+      document.dispatchEvent(new Event("visibilitychange"));
+    } finally {
+      Object.defineProperty(document, "hidden", { configurable: true, value: false });
+    }
+    expect(pageSession.session.hangUp).toHaveBeenCalled();
+    await waitFor(() => expect(query(hiddenPage.container, ".voice-dock")).toBeNull());
+    hiddenPage.view.unmount();
+
+    const unmounted = mount();
+    const unmountedSession = await openDock(unmounted.container);
+    unmounted.view.unmount();
+    expect(unmountedSession.session.hangUp).toHaveBeenCalled();
+  });
+
+  it("hangs up when the visit starts retiring", async () => {
+    const screen = mount();
+    const { session } = await openDock(screen.container);
+    flush(() => screen.setRetiring(true));
+    expect(session.hangUp).toHaveBeenCalled();
+    await waitFor(() => expect(query(screen.container, ".voice-dock")).toBeNull());
+  });
+});

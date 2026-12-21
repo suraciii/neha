@@ -18,8 +18,11 @@ const settingsGrants = {
   "settings.voice.title": "Voice models (optional)",
   "settings.voice.note":
     "Voice input turns a recording into text, and read-aloud speaks Bot replies. Each uses an available Model automatically, and you can choose preferred Models here.",
-  "settings.voice.group": "Voice input",
+  "settings.voice.group": "Voice",
   "settings.voice.group.note": "Kept on this device only.",
+  "settings.voice.sessionMode": "Default voice conversation mode",
+  "settings.voice.sessionMode.handsFree": "Hands-free",
+  "settings.voice.sessionMode.pushToTalk": "Hold to talk",
   "settings.voice.selectLabel": "Speech-to-text Model",
   "settings.voice.auto": "Auto",
   "settings.voice.autoOption": "Auto (recommended)",

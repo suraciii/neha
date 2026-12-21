@@ -896,6 +896,7 @@ fn negotiate_hello(
             neha::surface::LABS_CAPABILITY.to_owned(),
             neha::surface::VOICE_INPUT_CAPABILITY.to_owned(),
             neha::surface::VOICE_SPEECH_CAPABILITY.to_owned(),
+            neha::surface::VOICE_SESSION_CAPABILITY.to_owned(),
         ],
         release,
     })
@@ -1652,8 +1653,9 @@ mod tests {
                 neha::surface::LABS_CAPABILITY.to_owned(),
                 neha::surface::VOICE_INPUT_CAPABILITY.to_owned(),
                 neha::surface::VOICE_SPEECH_CAPABILITY.to_owned(),
+                neha::surface::VOICE_SESSION_CAPABILITY.to_owned(),
             ],
-            "the hello keeps the protocol-44 capabilities, adds workdays, feature_flags, labs, voice input, and read-aloud, and advertises no direct staging"
+            "the hello keeps the protocol-44 capabilities, adds workdays, feature_flags, labs, voice input, read-aloud, and the voice conversation, and advertises no direct staging"
         );
         assert!(
             capabilities.contains(&STANDING_WORK_WORKDAYS_CAPABILITY.to_owned()),

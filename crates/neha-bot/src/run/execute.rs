@@ -1756,6 +1756,8 @@ pub async fn execute_run<R: RunActionRuntime>(
         None => (None, None, None),
     };
     let step_call = PrivateModelCall {
+        run: pending.run,
+        chat: Some(pending.chat.id()),
         base_url: &pending.provider.base_url,
         api_key: &pending.api_key,
         model: &pending.model.name,

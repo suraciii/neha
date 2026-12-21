@@ -1438,6 +1438,31 @@ struct PlaneModel {
     client: Arc<ModelClient>,
 }
 
+/// The spoken-reply style a Run reads while a voice conversation listens.
+///
+/// It is appended to the Run's first System message only for a Run whose
+/// Chat has an open voice session, so an ordinary chat Run keeps its prompt.
+const VOICE_STYLE_INSTRUCTION: &str = "Voice conversation: answer in short, natural spoken sentences. \
+Lead with the conclusion. Never read code blocks, file paths, URLs, or raw tables aloud; put details \
+in the message.";
+
+/// Appends the spoken-reply style to the Run's first System message, or
+/// inserts a System message when the request carries none.
+fn with_voice_style(mut request: neha_loop::ModelRequest) -> neha_loop::ModelRequest {
+    let style = match request.messages.first_mut() {
+        Some(message) if message.role == neha::model::Role::System => {
+            let base = message.content.take().unwrap_or_default();
+            message.content = Some(format!("{base}\n\n{VOICE_STYLE_INSTRUCTION}"));
+            return request;
+        }
+        _ => VOICE_STYLE_INSTRUCTION,
+    };
+    request
+        .messages
+        .insert(0, neha::model::Message::system(style));
+    request
+}
+
 impl PlaneModel {
     fn missing_bot_model_error(&self, bot: &BotView) -> BotError {
         let message = match bot.model_name.as_deref() {
@@ -1667,6 +1692,22 @@ impl BotModelPort for PlaneModel {
             if let Some(meter) = &call.meter {
                 model = model.with_usage_meter(Arc::clone(meter));
             }
+            // Only a Run step whose Chat has an open voice conversation
+            // streams its text; every other call keeps the non-streaming
+            // request, byte for byte, and reads nothing here.
+            let request = match call.chat.and_then(|chat| self.plane.voice.sink(chat)) {
+                Some(sink) => {
+                    let (delta, restart) = (Arc::clone(&sink), Arc::clone(&sink));
+                    let run = call.run;
+                    model = model
+                        .with_text_delta(Some(Arc::new(move |delta_text| {
+                            (delta.delta)(run, delta_text);
+                        })))
+                        .with_text_restart(Some(Arc::new(move || (restart.restart)(run))));
+                    with_voice_style(request)
+                }
+                None => request,
+            };
             neha_loop::Model::complete(&model, request).await
         })
     }
@@ -1717,6 +1758,8 @@ impl BotModelPort for PlaneModel {
                 allow_empty: false,
                 cache_key: None,
                 disable_tools: false,
+                on_text_delta: None,
+                on_text_restart: None,
             };
             match self
                 .client

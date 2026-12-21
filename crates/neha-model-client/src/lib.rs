@@ -3,6 +3,7 @@
 //! The Space speaks one protocol to a Provider, streams the reply, and
 //! records the usage the Provider reports in one normalized form.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -52,7 +53,9 @@ pub use discovery::{
 };
 pub use loop_model::SpaceModel;
 pub use speech::{
-    SpeechAudioFormat, SynthesizeRequest, SynthesizeStream, TranscribeReply, TranscribeRequest,
+    CosyVoiceRequest, CosyVoiceSession, RealtimeSttRequest, RealtimeSttSession, SpeechAudioFormat,
+    SttDialect, SttEvent, SynthesizeRequest, SynthesizeStream, TranscribeReply, TranscribeRequest,
+    TtsEvent,
 };
 
 #[cfg(test)]
@@ -252,7 +255,26 @@ pub struct ChatRequest<'a> {
     /// The tools stay in the request so the cached prefix keeps them; only
     /// the Model's choice is disabled.
     pub disable_tools: bool,
+    /// Receives each non-empty text increment as the Provider streams it,
+    /// before the complete reply exists.
+    ///
+    /// Only a caller that speaks the reply aloud while it arrives registers a
+    /// sink; the reply itself is unchanged, and `None` (every text Chat) keeps
+    /// the ordinary non-streaming behavior byte for byte. A sink must return
+    /// promptly: it runs on the stream's own poll, and a panic inside it is
+    /// contained without reaching the Provider stream.
+    pub on_text_delta: Option<TextDeltaSink>,
+    /// Tells the caller that the next attempt starts from an empty reply.
+    ///
+    /// A retried step streams its text again from the beginning, so a sink
+    /// that already received text of a failed attempt hears this first and
+    /// discards what it showed. It runs only when the failed attempt emitted
+    /// at least one text increment.
+    pub on_text_restart: Option<Arc<dyn Fn() + Send + Sync>>,
 }
+
+/// The sink that receives a reply's text increments while they stream in.
+pub type TextDeltaSink = Arc<dyn Fn(&str) + Send + Sync>;
 
 impl ChatRequest<'_> {
     /// The native state left by this same Provider, Model, and protocol.
@@ -269,6 +291,38 @@ impl ChatRequest<'_> {
             return None;
         }
         Some(&continuation.state)
+    }
+
+    /// Hands one text increment to the sink; an empty increment is not text.
+    fn emit_text_delta(&self, delta: &str) {
+        if let Some(sink) = &self.on_text_delta
+            && !delta.is_empty()
+        {
+            sink(delta);
+        }
+    }
+
+    /// The same request carrying `sink` in place of its own, for one attempt.
+    fn with_text_delta(&self, sink: TextDeltaSink) -> ChatRequest<'_> {
+        ChatRequest {
+            base_url: self.base_url,
+            api_key: self.api_key,
+            model: self.model,
+            provider: self.provider,
+            provider_scope: self.provider_scope,
+            messages: self.messages.clone(),
+            tools: self.tools.clone(),
+            max_output: self.max_output,
+            protocol: self.protocol,
+            thinking: self.thinking,
+            thinking_map: self.thinking_map,
+            continuation: self.continuation.clone(),
+            allow_empty: self.allow_empty,
+            cache_key: self.cache_key.clone(),
+            disable_tools: self.disable_tools,
+            on_text_delta: Some(sink),
+            on_text_restart: self.on_text_restart.clone(),
+        }
     }
 }
 
@@ -689,6 +743,9 @@ impl ModelClient {
         let mut attempt = 0_u32;
         let mut reported = Usage::default();
         let estimate = estimate_request(request);
+        // Whether the current attempt streamed text to the sink. A retry
+        // starts the reply over, so the sink hears a restart first.
+        let emitted = Arc::new(AtomicBool::new(false));
         loop {
             if let Some(guard) = guard
                 && let Err(message) = guard()
@@ -744,22 +801,23 @@ impl ModelClient {
             // lane until the attempt ends. The Run budget stays on `guard`, so
             // it is checked between attempts and during retry waits rather than
             // cutting a streaming reply off before its next safe point.
-            let outcome = match abort.or(guard) {
-                Some(abort) => {
-                    let mut attempt = Box::pin(self.attempt(request));
-                    loop {
-                        tokio::select! {
-                            biased;
-                            result = attempt.as_mut() => break result,
-                            _ = tokio::time::sleep(GUARD_POLL) => {
-                                if let Err(message) = abort() {
-                                    break Err(ModelError::BudgetExceeded(message));
-                                }
-                            }
-                        }
-                    }
+            //
+            // A registered sink hears this attempt's text through a wrapper
+            // that records whether any was emitted, so the retry below knows
+            // to announce a restart, and that keeps a panicking sink off the
+            // Provider stream. Without a sink the request is sent as it is.
+            let outcome = match &request.on_text_delta {
+                Some(sink) => {
+                    let emitted = Arc::clone(&emitted);
+                    let sink = Arc::clone(sink);
+                    let observed: TextDeltaSink = Arc::new(move |delta: &str| {
+                        emitted.store(true, Ordering::SeqCst);
+                        contained(|| sink(delta));
+                    });
+                    let observed = request.with_text_delta(observed);
+                    self.guarded_attempt(&observed, abort.or(guard)).await
                 }
-                None => self.attempt(request).await,
+                None => self.guarded_attempt(request, abort.or(guard)).await,
             };
             match outcome {
                 Ok(mut reply) => {
@@ -805,6 +863,14 @@ impl ModelClient {
                                     source: Box::new(error),
                                 }
                             });
+                        }
+                        // The text a sink received from the failed attempt will
+                        // stream again from the beginning; it hears that now,
+                        // before the backoff, so it can drop what it showed.
+                        if let Some(restart) = &request.on_text_restart
+                            && emitted.swap(false, Ordering::SeqCst)
+                        {
+                            contained(|| restart());
                         }
                         let delay = error.retry_after().unwrap_or_else(|| self.backoff(attempt));
                         let mut remaining = delay.min(self.policy.max_delay);
@@ -858,6 +924,31 @@ impl ModelClient {
         base.mul_f64(factor).min(self.policy.max_delay)
     }
 
+    /// Runs one Provider attempt while polling `abort`, so an in-flight stop
+    /// ends the stream promptly instead of holding the Bot's lane until the
+    /// attempt ends. `None` lets the attempt run to its own end.
+    async fn guarded_attempt(
+        &self,
+        request: &ChatRequest<'_>,
+        abort: Option<&(dyn Fn() -> Result<(), String> + Send + Sync)>,
+    ) -> Result<ChatReply, ModelError> {
+        let Some(abort) = abort else {
+            return self.attempt(request).await;
+        };
+        let mut attempt = Box::pin(self.attempt(request));
+        loop {
+            tokio::select! {
+                biased;
+                result = attempt.as_mut() => return result,
+                _ = tokio::time::sleep(GUARD_POLL) => {
+                    if let Err(message) = abort() {
+                        return Err(ModelError::BudgetExceeded(message));
+                    }
+                }
+            }
+        }
+    }
+
     async fn attempt(&self, request: &ChatRequest<'_>) -> Result<ChatReply, ModelError> {
         // The mapping resolves before the call: a level the Model does not
         // offer, or a value its protocol cannot send, fails without asking the
@@ -874,6 +965,21 @@ impl ModelClient {
                 anthropic::anthropic_messages(self, request, &reasoning).await
             }
         }
+    }
+}
+
+/// Runs one caller-registered callback of a streaming reply.
+///
+/// A panic inside a sink or restart callback is logged by category and
+/// dropped: the Provider stream keeps reading, and the reply it builds is
+/// the one it would have built without the callback.
+fn contained(callback: impl FnOnce()) {
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(callback)).is_err() {
+        tracing::warn!(
+            target: "neha::model",
+            event = "model.callback_panicked",
+            "a text streaming callback panicked; the reply continues without it"
+        );
     }
 }
 
@@ -2219,6 +2325,8 @@ mod tests {
             allow_empty: false,
             cache_key: None,
             disable_tools: false,
+            on_text_delta: None,
+            on_text_restart: None,
         }
     }
 
@@ -2689,6 +2797,88 @@ mod tests {
         assert_eq!(reply.text, "complete");
         assert_eq!(reply.usage.uncached_input, 48);
         assert_eq!(reply.usage.output, 14);
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_sink_hears_each_text_increment_and_a_restart_before_the_retry() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&attempts);
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move || {
+                let seen = Arc::clone(&seen);
+                async move {
+                    let attempt = seen.fetch_add(1, Ordering::SeqCst);
+                    // The first attempt cuts off after text it already
+                    // streamed; the retry streams the whole reply again.
+                    let body = if attempt == 0 {
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"par\"}}]}\n\n\
+                         data: {\"choices\":[{\"delta\":{\"content\":\"tial\"}}]}\n\n"
+                    } else {
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"com\"}}]}\n\n\
+                         data: {\"choices\":[{\"delta\":{\"content\":\"plete\"}}]}\n\n\
+                         data: [DONE]\n\n"
+                    };
+                    Response::builder()
+                        .header(CONTENT_TYPE, "text/event-stream")
+                        .body(Body::from(body))
+                        .unwrap()
+                }
+            }),
+        );
+        let (base, task) = provider(app).await;
+        let client = ModelClient::fast_retry().unwrap();
+        let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let deltas = Arc::clone(&heard);
+        let restarts = Arc::clone(&heard);
+        let mut request = request(&base, "sk-test");
+        request.on_text_delta = Some(Arc::new(move |delta| {
+            deltas.lock().unwrap().push(format!("delta {delta}"));
+        }));
+        request.on_text_restart = Some(Arc::new(move || {
+            restarts.lock().unwrap().push("restart".to_owned());
+        }));
+
+        let reply = client.chat(request).await.unwrap();
+
+        assert_eq!(reply.text, "complete");
+        assert_eq!(
+            *heard.lock().unwrap(),
+            [
+                "delta par",
+                "delta tial",
+                "restart",
+                "delta com",
+                "delta plete"
+            ],
+            "the failed attempt's text is withdrawn before the retry streams"
+        );
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_sink_that_panics_never_reaches_the_provider_stream() {
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(|| async {
+                event_stream(sse(&[
+                    json!({"choices": [{"delta": {"content": "Hel"}}]}),
+                    json!({"choices": [{"delta": {"content": "lo"}, "finish_reason": "stop"}]}),
+                ]))
+            }),
+        );
+        let (base, task) = provider(app).await;
+        let client = ModelClient::fast_retry().unwrap();
+        let mut request = request(&base, "sk-test");
+        request.on_text_delta = Some(Arc::new(|_| panic!("a sink with a bug")));
+
+        let reply = client.chat(request).await.unwrap();
+
+        assert_eq!(reply.text, "Hello", "the reply is what the Provider sent");
         task.abort();
     }
 

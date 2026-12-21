@@ -6,7 +6,9 @@ in a browser, in Neha Desktop, and in the Android app.
 
 Voice input inserts text. It does not send a message, attach an audio file, or
 create a separate conversation history. Read-aloud turns an existing Bot reply
-into speech on demand; real-time voice conversation is a separate capability.
+into speech on demand. Real-time voice conversation in a one-to-one Chat is a
+third, separate capability: you speak, the Bot answers aloud, and both sides
+still appear as ordinary Messages.
 
 ## Dictate a message
 
@@ -178,6 +180,61 @@ Provider-specific voice identifier. This choice is stored on this device only,
 so another browser or a shared Bot member can choose a different voice. It
 does not change the Bot's Record or its Model.
 
+## Talk to a Bot
+
+Real-time voice conversation is available in a one-to-one Chat when the Space
+advertises it. It is not offered in Groups or Board Task threads.
+
+1. Open a Chat, leave the composer empty, and select the voice button at the
+   right of the composer. The composer is replaced by the Voice Dock while the
+   conversation is open.
+2. Wait for **Listening**. Speak in **Hands-free** mode, or change the mode to
+   **Hold to talk** and press and hold the talk control while you speak.
+3. The transcript is sent as your Message. The Bot's reply is synthesized while
+   it arrives and appears in the Chat as an ordinary Message; it is spoken
+   sentence by sentence. Its messages, approvals, Questions, and Runs are the
+   same records you see when typing.
+4. Select **Hang up** to end the conversation. Switching Chat or Bot, hiding the
+   page, or leaving the view also ends it, releases the microphone, and stops
+   playback.
+
+The Dock shows **Connecting…**, **Listening**, **Thinking**, **Speaking**,
+**Working in background**, or **Waiting for you**. A long tool that runs for
+more than a moment is announced as **Working in background**. During speech,
+starting to talk (or pressing the hold-to-talk control) interrupts the current
+reply. The Bot stops speaking, its active Run is cancelled, and no extra
+Message is written. Say nothing and the Dock keeps listening.
+
+When a Run waits for an Approval, a credential, or a takeover, the Dock only
+tells you that the card is waiting on screen; it never reviews or resolves that
+card for you. Answer it with the button or form on the card. Approval and
+credential decisions are never accepted by voice. A Question is different: its
+options can be answered aloud when the Question card says you can answer, or
+you can use the card on screen. While an approval, credential, or takeover is
+waiting, interrupting only stops the Bot's speech, not the waiting Run.
+
+**Echo and microphones.** Hands-free conversation asks the browser for echo
+cancellation and gates capture locally; on browsers that cannot provide a
+loopback echo reference the Dock still works, but echo from the Bot's own
+speech can come back through the microphone. Headphones are the reliable
+choice there, and **Hold to talk** always works. A very quiet room or a low
+microphone level is treated as silence and not sent. The microphone permission
+prompt appears when you open the conversation, not at startup. The Dock offers
+**Mute microphone**, a keyboard switch that closes the conversation without
+hanging up the Chat, and **Hang up**.
+
+Your choice of **Default voice conversation mode** is stored on this device
+under **Settings → Voice**. It does not change the Bot or the Space.
+
+**Limits.** Voice conversation needs a same-origin WebSocket, a speech-to-text
+Model, and a speech synthesis Model. Without a speech-to-text Model the Dock
+opens and explains what to add without asking for the microphone. Without a
+speech synthesis Model the Dock also explains what to add and closes before
+listening, so the microphone never opens and no reply can be spoken. Real-time
+transcription and speech endpoints follow the Provider's current
+Realtime/CosyVoice protocol and may need updating when a Provider changes it.
+Live conversation is not part of spaces that do not advertise the capability.
+
 ## What is stored, and what is billed
 
 - The Space does not keep the audio, the raw transcript, or a voice message.
@@ -187,6 +244,9 @@ does not change the Bot's Record or its Model.
   is not stored as a File, Page, or Message. The Space logs the Model, character
   count, audio format, and optional Bot/Message identifiers, never the reply
   text or audio bytes.
+- A voice conversation also stores no audio. The transcript becomes an ordinary
+  User Message, and the Bot's reply is an ordinary Bot Message; the Space keeps
+  those Messages like any others.
 - The Space does not log audio bytes or transcript text.
 - One recording may be at most 25 MiB. Accepted media types are `audio/webm`,
   `audio/mp4` (including `audio/m4a` and `audio/x-m4a`), `audio/ogg`,
@@ -216,6 +276,11 @@ does not change the Bot's Record or its Model.
   billed separately under the `review` call kind. A synthesis is billed when
   the Provider accepts the text, before the audio streams; disconnecting stops
   playback but keeps that ledger row.
+- A voice conversation writes the same `transcribe` and `speech` usage rows as
+  dictation and read-aloud. Each turn's speech-to-text call is recorded when
+  the utterance ends; each sentence the synthesis Provider accepts is recorded
+  as its own `speech` row, attributed to the acting User and the Bot. No extra
+  record is written for the conversation itself.
 - Provider admission follows the usual rules: a Personal Model is not metered
   against Space limits; a Space Model passes Space monthly limits and is
   refused when the acting User's limit is exhausted or the Model is unpriced
@@ -240,3 +305,9 @@ does not change the Bot's Record or its Model.
 | "The speech service is busy. Try again shortly." | The synthesis Provider or Space rate-limited the request. | Wait a moment, then select **Read aloud** again. |
 | "Could not read this aloud. Try again." | The Provider refused the request, or the response could not be played. | Check the synthesis Model, then select **Read aloud** again. |
 | "This browser cannot play streamed speech." | The browser could not play either the PCM stream or the MP3 fallback. | Update the browser or use Neha Desktop. |
+| "No speech-to-text Model is connected yet. Add one in Settings → Models." (in the Voice Dock) | A voice conversation needs a speech-to-text Model before it can open the microphone. | Connect an OpenAI-compatible Provider with a `whisper` or `transcribe` Model, or declare one on a custom Provider. |
+| "No speech Model is connected yet. Add one in Settings → Models." (in the Voice Dock) | The conversation needs a speech synthesis Model; it does not open without one. | Connect a synthesis Model in **Settings → Models**, then open the conversation again. |
+| "The voice conversation could not continue. Try again in a moment." | The voice connection ended or the Space could not keep the session. | Open the conversation again; check the Provider and the Space connection. |
+| "The voice service is busy. Try again shortly." | The voice connection or its speech service is rate-limited. | Wait a moment, then open the conversation again. |
+| "The microphone is blocked. Allow microphone access in the browser or system settings." | The browser or system refused microphone access when the Dock asked. | Allow microphone access for the Neha origin, then open the conversation again. |
+| "This browser or page cannot run a voice conversation." | This browser lacks the audio or WebSocket support the Dock needs. | Use a current browser or Neha Desktop. |

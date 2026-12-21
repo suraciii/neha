@@ -1,0 +1,1301 @@
+// One live voice conversation with a 1:1 Chat. The Space answers on
+// `/api/voice/session` with JSON control frames and 24 kHz Int16LE speech
+// frames, while the browser streams 16 kHz Int16LE microphone frames back.
+//
+// The module owns the whole session: the WebSocket, the microphone capture
+// worklet, the playback worklet, local energy gating (hands-free) or
+// hold-to-talk, the loopback echo cancellation reference, and the text echo
+// filter that drops transcripts echoing the Bot's own speech. It imports no
+// page code and takes every browser primitive through injection seams so the
+// state machine runs in tests without a browser or a server.
+
+import { PlaybackEchoGuard } from "./echoFilter";
+import { LoopbackAec } from "./loopbackAec";
+import type { VoiceSessionMode } from "./preferences";
+
+export type VoiceSessionState = "listening" | "thinking" | "speaking" | "working" | "waiting";
+
+export type VoiceSessionPhase = "idle" | "connecting" | VoiceSessionState | "failed" | "closed";
+
+export type VoiceSessionWaitKind = "approval" | "question" | "credential" | "takeover";
+
+export interface VoiceSessionWait {
+  kind: VoiceSessionWaitKind;
+  summary: string;
+}
+
+export interface VoiceSessionReady {
+  stt?: string;
+  tts?: string;
+  streamingStt: boolean;
+  ttsWire: string;
+  mode: VoiceSessionMode;
+}
+
+export interface VoiceSessionLevel {
+  rms: number;
+  peak: number;
+}
+
+export interface VoiceSessionTranscript {
+  kind: "partial" | "final";
+  text: string;
+}
+
+export type VoiceSessionFailureKind =
+  | "no-model"
+  | "no-tts"
+  | "stt-failed"
+  | "tts-failed"
+  | "run-failed"
+  | "rate-limited"
+  | "quota"
+  | "bad-request"
+  | "internal"
+  | "no-speech"
+  | "permission"
+  | "unsupported"
+  | "recording"
+  | "network"
+  | "timeout";
+
+export interface VoiceSessionFailure {
+  kind: VoiceSessionFailureKind;
+  message?: string;
+  recoverable: boolean;
+}
+
+export type VoiceSessionCloseReason = "hangup" | "failed" | "closed";
+
+export interface VoiceSessionClose {
+  reason: VoiceSessionCloseReason;
+  failure?: VoiceSessionFailure;
+}
+
+export interface VoiceSessionCallbacks {
+  onPhase?: (phase: VoiceSessionPhase) => void;
+  onState?: (state: VoiceSessionState, detail?: string) => void;
+  onTranscript?: (transcript: VoiceSessionTranscript) => void;
+  onWaiting?: (waiting: VoiceSessionWait | null) => void;
+  onError?: (failure: VoiceSessionFailure) => void;
+  onLevel?: (level: VoiceSessionLevel) => void;
+  onMode?: (mode: VoiceSessionMode) => void;
+  onMute?: (muted: boolean) => void;
+  onReady?: (ready: VoiceSessionReady) => void;
+  onAec?: (active: boolean) => void;
+  onClose?: (close: VoiceSessionClose) => void;
+}
+
+// The WebSocket methods the session uses. A test injects its own stand-in
+// with the same shape as a browser WebSocket.
+export interface VoiceTransport {
+  binaryType: string;
+  send(data: string | ArrayBuffer): void;
+  close(): void;
+  onopen: ((event: Event) => void) | null;
+  onmessage: ((event: MessageEvent) => void) | null;
+  onerror: ((event: Event) => void) | null;
+  onclose: ((event: CloseEvent) => void) | null;
+}
+
+export interface VoiceLocation {
+  protocol: string;
+  host: string;
+}
+
+export interface VoiceVadOptions {
+  // RMS amplitude (0..1) that reads as speech (~ -36 dBFS).
+  speechRms: number;
+  // Consecutive loud frames before a hands-free utterance opens.
+  speechFrames: number;
+  // Quiet frames after which a hands-free utterance closes.
+  silenceFrames: number;
+  // Frames kept ahead of the trigger so the first syllable is not clipped.
+  prebufferFrames: number;
+}
+
+export interface VoiceSessionOptions {
+  chatId: string;
+  // The Device's preference; omitted lets the Space's ready frame choose.
+  mode?: VoiceSessionMode;
+  callbacks?: VoiceSessionCallbacks;
+  // Test seams and explicit overrides.
+  url?: string;
+  location?: VoiceLocation;
+  createTransport?: (url: string) => VoiceTransport;
+  AudioContext?: typeof AudioContext;
+  AudioWorkletNode?: typeof AudioWorkletNode;
+  mediaDevices?: Pick<Navigator, "mediaDevices">["mediaDevices"];
+  RTCPeerConnection?: typeof RTCPeerConnection;
+  createAudio?: (stream: MediaStream) => HTMLAudioElement | null;
+  now?: () => number;
+  handshakeTimeoutMs?: number;
+  pingIntervalMs?: number;
+  vad?: Partial<VoiceVadOptions>;
+  echoGuard?: PlaybackEchoGuard;
+}
+
+export interface VoiceSession {
+  readonly chatId: string;
+  start(): Promise<void>;
+  stop(): void;
+  pressStart(): void;
+  pressEnd(): void;
+  bargeIn(): void;
+  setMode(mode: VoiceSessionMode): void;
+  setMuted(muted: boolean): void;
+  hangUp(): void;
+  phase(): VoiceSessionPhase;
+  state(): VoiceSessionState | null;
+  mode(): VoiceSessionMode;
+  muted(): boolean;
+  waiting(): VoiceSessionWait | null;
+  failure(): VoiceSessionFailure | null;
+  level(): VoiceSessionLevel;
+  aecActive(): boolean;
+  ready(): VoiceSessionReady | null;
+}
+
+export const VOICE_SESSION_CAPTURE_WORKLET_URL = "/pcm-capture.worklet.js";
+export const VOICE_SESSION_PLAYER_WORKLET_URL = "/pcm-player.worklet.js";
+export const VOICE_SESSION_CAPTURE_RATE = 16000;
+export const VOICE_SESSION_PLAYBACK_RATE = 24000;
+export const VOICE_SESSION_HANDSHAKE_TIMEOUT_MS = 10_000;
+export const VOICE_SESSION_PING_INTERVAL_MS = 25_000;
+
+export const VOICE_SESSION_VAD: VoiceVadOptions = {
+  speechRms: 0.015,
+  speechFrames: 2,
+  silenceFrames: 40,
+  prebufferFrames: 12,
+};
+
+export function voiceSessionUrl(chatId: string, location?: VoiceLocation | null): string {
+  const loc =
+    location ??
+    (typeof globalThis !== "undefined" && "location" in globalThis
+      ? (globalThis as { location?: VoiceLocation }).location
+      : undefined);
+  const protocol = loc?.protocol ?? "http:";
+  const host = loc?.host ?? "localhost";
+  const secure = protocol === "https:" || protocol === "wss:";
+  return `${secure ? "wss:" : "ws:"}//${host}/api/voice/session?chat=${encodeURIComponent(chatId)}`;
+}
+
+type WebAudioScope = typeof globalThis & {
+  webkitAudioContext?: typeof AudioContext;
+  AudioWorkletNode?: typeof AudioWorkletNode;
+};
+
+function audioContextConstructor(
+  override: typeof AudioContext | undefined,
+): typeof AudioContext | undefined {
+  if (override !== undefined) return override;
+  const scope = globalThis as WebAudioScope;
+  return scope.AudioContext ?? scope.webkitAudioContext;
+}
+
+function audioWorkletNodeConstructor(
+  override: typeof AudioWorkletNode | undefined,
+): typeof AudioWorkletNode | undefined {
+  if (override !== undefined) return override;
+  const scope = globalThis as WebAudioScope;
+  return typeof scope.AudioWorkletNode === "function" ? scope.AudioWorkletNode : undefined;
+}
+
+function createAudioContext(Context: typeof AudioContext, sampleRate: number): AudioContext | null {
+  try {
+    return new Context({ sampleRate });
+  } catch {
+    try {
+      return new Context();
+    } catch {
+      return null;
+    }
+  }
+}
+
+function resumeAudioContext(context: AudioContext): void {
+  try {
+    const resumed = context.resume();
+    if (resumed && typeof resumed.catch === "function") resumed.catch(() => undefined);
+  } catch {
+    // A context that cannot resume still belongs to the caller for closing.
+  }
+}
+
+function closeAudioContext(context: AudioContext | null): void {
+  if (!context) return;
+  try {
+    const closed = context.close();
+    if (closed && typeof closed.catch === "function") closed.catch(() => undefined);
+  } catch {
+    // A context that is already closed needs no second close.
+  }
+}
+
+function stopStream(stream: MediaStream | null): void {
+  if (!stream) return;
+  try {
+    for (const track of stream.getTracks()) {
+      try {
+        track.stop();
+      } catch {
+        // A released track stays released.
+      }
+    }
+  } catch {
+    // A stream without tracks needs no release.
+  }
+}
+
+function errorName(error: unknown): string {
+  if (typeof error === "object" && error !== null && "name" in error) {
+    return String((error as { name?: unknown }).name ?? "");
+  }
+  return "";
+}
+
+function clamp01(value: number): number {
+  return Math.max(0, Math.min(1, value));
+}
+
+function numberValue(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : null;
+}
+
+function asMode(value: unknown): VoiceSessionMode | null {
+  return value === "hands_free" || value === "push_to_talk" ? value : null;
+}
+
+function asState(value: unknown): VoiceSessionState | null {
+  return value === "listening" ||
+    value === "thinking" ||
+    value === "speaking" ||
+    value === "working" ||
+    value === "waiting"
+    ? value
+    : null;
+}
+
+function asWaitKind(value: unknown): VoiceSessionWaitKind | null {
+  return value === "approval" ||
+    value === "question" ||
+    value === "credential" ||
+    value === "takeover"
+    ? value
+    : null;
+}
+
+// Same tolerant Int16LE decoder the read-aloud player uses: a chunk can end
+// between the two bytes of a sample, so the leftover byte waits for the next.
+function decodePcmChunk(
+  bytes: Uint8Array,
+  carry: Uint8Array | null,
+): { samples: Float32Array; carry: Uint8Array | null } {
+  let data = bytes;
+  if (carry !== null && carry.length > 0) {
+    data = new Uint8Array(carry.length + bytes.length);
+    data.set(carry, 0);
+    data.set(bytes, carry.length);
+  }
+  const sampleCount = Math.floor(data.length / 2);
+  const nextCarry = data.length % 2 === 1 ? data.slice(data.length - 1) : null;
+  if (sampleCount === 0) return { samples: new Float32Array(0), carry: nextCarry };
+  const view = new DataView(data.buffer, data.byteOffset, sampleCount * 2);
+  const samples = new Float32Array(sampleCount);
+  for (let index = 0; index < sampleCount; index += 1) {
+    samples[index] = view.getInt16(index * 2, true) / 32768;
+  }
+  return { samples, carry: nextCarry };
+}
+
+// The playback context should be 24 kHz; a browser that ignored the rate gets
+// a linear resample so speech keeps its tempo instead of playing too fast.
+function resamplePlayback(samples: Float32Array, toRate: number): Float32Array {
+  if (samples.length === 0 || toRate <= 0 || toRate === VOICE_SESSION_PLAYBACK_RATE) {
+    return samples;
+  }
+  const ratio = VOICE_SESSION_PLAYBACK_RATE / toRate;
+  const length = Math.max(1, Math.round(samples.length / ratio));
+  const out = new Float32Array(length);
+  for (let index = 0; index < length; index += 1) {
+    const position = index * ratio;
+    const lower = Math.min(Math.floor(position), samples.length - 1);
+    const upper = Math.min(lower + 1, samples.length - 1);
+    const fraction = position - Math.floor(position);
+    const first = samples[lower] ?? 0;
+    const second = samples[upper] ?? first;
+    out[index] = first + (second - first) * fraction;
+  }
+  return out;
+}
+
+function failureFromServerCode(code: string, message?: string): VoiceSessionFailure {
+  switch (code) {
+    case "no_model":
+      return { kind: "no-model", message, recoverable: false };
+    case "no_tts":
+      return { kind: "no-tts", message, recoverable: false };
+    case "stt_failed":
+      return { kind: "stt-failed", message, recoverable: true };
+    case "tts_failed":
+      return { kind: "tts-failed", message, recoverable: true };
+    case "run_failed":
+      return { kind: "run-failed", message, recoverable: true };
+    case "rate_limited":
+      return { kind: "rate-limited", message, recoverable: true };
+    case "quota":
+      return { kind: "quota", message, recoverable: true };
+    case "bad_request":
+      return { kind: "bad-request", message, recoverable: true };
+    default:
+      return { kind: "internal", message, recoverable: true };
+  }
+}
+
+function browserTransport(url: string): VoiceTransport {
+  if (typeof WebSocket !== "function") throw new Error("WebSocket is unavailable");
+  return new WebSocket(url) as unknown as VoiceTransport;
+}
+
+export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
+  const callbacks = options.callbacks ?? {};
+  const now = options.now ?? (() => Date.now());
+  const echoGuard = options.echoGuard ?? new PlaybackEchoGuard({ now });
+  const vad: VoiceVadOptions = { ...VOICE_SESSION_VAD, ...options.vad };
+  const handshakeTimeoutMs = options.handshakeTimeoutMs ?? VOICE_SESSION_HANDSHAKE_TIMEOUT_MS;
+  const pingIntervalMs = options.pingIntervalMs ?? VOICE_SESSION_PING_INTERVAL_MS;
+
+  let phase: VoiceSessionPhase = "idle";
+  let serverState: VoiceSessionState | null = null;
+  let mode: VoiceSessionMode = options.mode === "push_to_talk" ? "push_to_talk" : "hands_free";
+  let muted = false;
+  let waiting: VoiceSessionWait | null = null;
+  let failure: VoiceSessionFailure | null = null;
+  let ready: VoiceSessionReady | null = null;
+  let level: VoiceSessionLevel = { rms: 0, peak: 0 };
+  let aecActive = false;
+
+  let transport: VoiceTransport | null = null;
+  let wsOpen = false;
+  let started = false;
+  let closed = false;
+  let closeNotified = false;
+  let setupGeneration = 0;
+  let settleStart: (() => void) | null = null;
+  let startPromise: Promise<void> | null = null;
+  let handshakeTimer: ReturnType<typeof setTimeout> | null = null;
+  let pingTimer: ReturnType<typeof setInterval> | null = null;
+
+  let workletNodeCtor: typeof AudioWorkletNode | undefined;
+  let captureContext: AudioContext | null = null;
+  let playbackContext: AudioContext | null = null;
+  let captureModule: Promise<void> | null = null;
+  let playbackModule: Promise<void> | null = null;
+  let stream: MediaStream | null = null;
+  let captureSource: MediaStreamAudioSourceNode | null = null;
+  let captureNode: AudioWorkletNode | null = null;
+  let playbackNode: AudioWorkletNode | null = null;
+  let loopback: LoopbackAec | null = null;
+  let captureReady = false;
+
+  // Utterance state. In hands-free mode the energy gate opens and closes the
+  // utterance; in hold-to-talk the pointer does.
+  let utteranceActive = false;
+  let utteranceHadSpeech = false;
+  let speechFrames = 0;
+  let silenceFrames = 0;
+  let prebuffer: ArrayBuffer[] = [];
+
+  // Playback queue state.
+  let speakingSeq: number | null = null;
+  let playbackCarry: Uint8Array | null = null;
+  let playbackCarrySeq: number | null = null;
+
+  function setPhase(next: VoiceSessionPhase): void {
+    if (phase === next) return;
+    phase = next;
+    callbacks.onPhase?.(phase);
+  }
+
+  function clearHandshake(): void {
+    if (handshakeTimer !== null) {
+      clearTimeout(handshakeTimer);
+      handshakeTimer = null;
+    }
+  }
+
+  function clearTimers(): void {
+    clearHandshake();
+    if (pingTimer !== null) {
+      clearInterval(pingTimer);
+      pingTimer = null;
+    }
+  }
+
+  function startPing(): void {
+    if (pingTimer !== null) return;
+    pingTimer = setInterval(() => {
+      sendJson({ type: "ping" });
+    }, pingIntervalMs);
+  }
+
+  function sendJson(frame: unknown): void {
+    if (closed || transport === null || !wsOpen) return;
+    try {
+      transport.send(JSON.stringify(frame));
+    } catch {
+      // A socket that is closing drops the frame; its close event reports it.
+    }
+  }
+
+  function sendPcm(buffer: ArrayBuffer): void {
+    if (closed || transport === null || !wsOpen) return;
+    try {
+      transport.send(buffer);
+    } catch {
+      // A socket that is closing drops the frame; its close event reports it.
+    }
+  }
+
+  function onVisibilityChange(): void {
+    if (
+      typeof document !== "undefined" &&
+      (document.visibilityState === "hidden" || document.hidden)
+    ) {
+      hangUp();
+    }
+  }
+
+  function onWindowHidden(): void {
+    hangUp();
+  }
+
+  let lifecycleInstalled = false;
+
+  function installLifecycle(): void {
+    if (lifecycleInstalled) return;
+    if (typeof document === "undefined" && typeof window === "undefined") return;
+    lifecycleInstalled = true;
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+    if (typeof window !== "undefined") {
+      window.addEventListener("neha:window-hidden", onWindowHidden);
+    }
+  }
+
+  function removeLifecycle(): void {
+    if (!lifecycleInstalled) return;
+    lifecycleInstalled = false;
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    }
+    if (typeof window !== "undefined") {
+      window.removeEventListener("neha:window-hidden", onWindowHidden);
+    }
+  }
+
+  function clearPlayback(): void {
+    speakingSeq = null;
+    playbackCarry = null;
+    playbackCarrySeq = null;
+    if (playbackNode !== null) {
+      try {
+        playbackNode.port.postMessage({ type: "stop" });
+      } catch {
+        // A worklet whose port closed is already quiet.
+      }
+    }
+  }
+
+  function releaseAudio(): void {
+    stopStream(stream);
+    stream = null;
+    if (captureSource !== null) {
+      try {
+        captureSource.disconnect();
+      } catch {
+        // Disconnecting a released source is harmless.
+      }
+      captureSource = null;
+    }
+    if (captureNode !== null) {
+      const node = captureNode;
+      captureNode = null;
+      node.port.onmessage = null;
+      node.onprocessorerror = null;
+      try {
+        node.port.postMessage({ type: "reset" });
+      } catch {
+        // A closed port needs no reset.
+      }
+      try {
+        node.disconnect();
+      } catch {
+        // Disconnecting a released node is harmless.
+      }
+    }
+    if (playbackNode !== null) {
+      const node = playbackNode;
+      playbackNode = null;
+      node.port.onmessage = null;
+      node.onprocessorerror = null;
+      try {
+        node.port.postMessage({ type: "stop" });
+      } catch {
+        // A closed port needs no stop.
+      }
+      try {
+        node.disconnect();
+      } catch {
+        // Disconnecting a released node is harmless.
+      }
+    }
+    if (loopback !== null) {
+      const instance = loopback;
+      loopback = null;
+      instance.close();
+    }
+    closeAudioContext(captureContext);
+    closeAudioContext(playbackContext);
+    captureContext = null;
+    playbackContext = null;
+    captureModule = null;
+    playbackModule = null;
+    captureReady = false;
+    aecActive = false;
+    utteranceActive = false;
+    utteranceHadSpeech = false;
+    speechFrames = 0;
+    silenceFrames = 0;
+    prebuffer = [];
+    speakingSeq = null;
+    playbackCarry = null;
+    playbackCarrySeq = null;
+  }
+
+  function finish(reason: VoiceSessionCloseReason, closeFailure?: VoiceSessionFailure): void {
+    if (closed) return;
+    closed = true;
+    setupGeneration += 1;
+    clearTimers();
+    removeLifecycle();
+    releaseAudio();
+    const socket = transport;
+    transport = null;
+    wsOpen = false;
+    if (socket !== null) {
+      socket.onopen = null;
+      socket.onmessage = null;
+      socket.onerror = null;
+      socket.onclose = null;
+      try {
+        socket.close();
+      } catch {
+        // A socket that is already closing needs no second close.
+      }
+    }
+    if (closeFailure !== undefined) failure = closeFailure;
+    setPhase(closeFailure !== undefined || reason === "failed" ? "failed" : "closed");
+    if (settleStart !== null) {
+      const settle = settleStart;
+      settleStart = null;
+      settle();
+    }
+    if (!closeNotified) {
+      closeNotified = true;
+      callbacks.onClose?.({
+        reason,
+        ...(closeFailure === undefined ? {} : { failure: closeFailure }),
+      });
+    }
+  }
+
+  function failFatal(next: VoiceSessionFailure, notify = true): void {
+    if (closed) return;
+    failure = next;
+    if (notify) callbacks.onError?.(next);
+    finish("failed", next);
+  }
+
+  function handleTransportClose(): void {
+    if (closed) return;
+    if (ready === null) {
+      failFatal({ kind: "network", recoverable: true });
+      return;
+    }
+    if (failure !== null) {
+      finish("failed", failure);
+      return;
+    }
+    const next: VoiceSessionFailure = { kind: "network", recoverable: true };
+    callbacks.onError?.(next);
+    finish("closed", next);
+  }
+
+  function canStartUtterance(): boolean {
+    if (closed || !wsOpen || ready === null || !captureReady || transport === null) return false;
+    if (waiting !== null && waiting.kind !== "question") return false;
+    if (serverState === "waiting" && waiting?.kind !== "question") return false;
+    return true;
+  }
+
+  function endUtterance(): void {
+    if (!utteranceActive) return;
+    utteranceActive = false;
+    speechFrames = 0;
+    silenceFrames = 0;
+    prebuffer = [];
+    sendJson({ type: "stop" });
+  }
+
+  function beginUtterance(source: VoiceSessionMode, flushPrebuffer: boolean): void {
+    if (closed || utteranceActive) return;
+    if (!wsOpen || ready === null || transport === null) return;
+    const interrupted =
+      serverState === "speaking" || serverState === "thinking" || serverState === "working";
+    if (interrupted) {
+      // Opening the microphone over the Bot's speech interrupts it first; the
+      // server stops the Run and resets its STT state before the new utterance.
+      sendJson({ type: "barge_in" });
+      clearPlayback();
+    }
+    sendJson({ type: "start", mode: source });
+    utteranceActive = true;
+    utteranceHadSpeech = false;
+    speechFrames = 0;
+    silenceFrames = 0;
+    if (flushPrebuffer) {
+      const pendingFrames = prebuffer;
+      prebuffer = [];
+      for (const frame of pendingFrames) sendPcm(frame);
+    } else {
+      prebuffer = [];
+    }
+  }
+
+  function handleCapturePcm(buffer: ArrayBuffer): void {
+    if (closed || muted || !captureReady) return;
+    if (utteranceActive) {
+      sendPcm(buffer);
+      return;
+    }
+    if (mode !== "hands_free") return;
+    prebuffer.push(buffer);
+    while (prebuffer.length > vad.prebufferFrames) prebuffer.shift();
+  }
+
+  function handleLevel(rms: number, peak: number): void {
+    if (closed) return;
+    const current = muted ? { rms: 0, peak: 0 } : { rms, peak };
+    level = current;
+    callbacks.onLevel?.(current);
+    if (muted || !captureReady) {
+      speechFrames = 0;
+      silenceFrames = 0;
+      return;
+    }
+    if (utteranceActive) {
+      if (rms >= vad.speechRms) {
+        utteranceHadSpeech = true;
+        silenceFrames = 0;
+      } else if (mode === "hands_free") {
+        silenceFrames += 1;
+        if (silenceFrames >= vad.silenceFrames) endUtterance();
+      }
+      return;
+    }
+    if (mode !== "hands_free") {
+      speechFrames = 0;
+      silenceFrames = 0;
+      return;
+    }
+    if (!canStartUtterance()) {
+      speechFrames = 0;
+      return;
+    }
+    // With no loopback echo reference the microphone hears the Bot's own
+    // voice. Hands-free speech then never interrupts a reply, or every spoken
+    // sentence would cut off its own TTS; hold-to-talk still interrupts.
+    if (serverState === "speaking" && !aecActive) {
+      speechFrames = 0;
+      return;
+    }
+    if (rms >= vad.speechRms) {
+      speechFrames += 1;
+      if (speechFrames >= vad.speechFrames) {
+        speechFrames = 0;
+        beginUtterance("hands_free", true);
+      }
+    } else {
+      speechFrames = 0;
+    }
+  }
+
+  function handleCaptureMessage(data: unknown): void {
+    if (closed || !captureReady) return;
+    const message = data as
+      | { type?: unknown; buffer?: unknown; rms?: unknown; peak?: unknown }
+      | null
+      | undefined;
+    if (!message || typeof message !== "object") return;
+    if (message.type === "level") {
+      const rms =
+        typeof message.rms === "number" && Number.isFinite(message.rms) ? clamp01(message.rms) : 0;
+      const peak =
+        typeof message.peak === "number" && Number.isFinite(message.peak)
+          ? clamp01(message.peak)
+          : 0;
+      handleLevel(rms, peak);
+      return;
+    }
+    if (
+      message.type === "pcm" &&
+      typeof message.buffer === "object" &&
+      message.buffer !== null &&
+      typeof (message.buffer as ArrayBuffer).byteLength === "number"
+    ) {
+      handleCapturePcm(message.buffer as ArrayBuffer);
+    }
+  }
+
+  function handleTranscript(kind: "partial" | "final", raw: unknown): void {
+    const text = typeof raw === "string" ? raw : "";
+    if (text.trim() === "") return;
+    // Speech that matches a sentence the Bot is still speaking is the room
+    // hearing the Bot, not the User: drop it before the surface shows it.
+    if (echoGuard.isEcho(text)) return;
+    callbacks.onTranscript?.({ kind, text });
+  }
+
+  function handleWaitingFrame(frame: Record<string, unknown>): void {
+    const kind = asWaitKind(frame.kind);
+    if (kind === null) return;
+    const summary = typeof frame.summary === "string" ? frame.summary : "";
+    waiting = { kind, summary };
+    callbacks.onWaiting?.(waiting);
+    if (!closed) setPhase("waiting");
+  }
+
+  function handleStateFrame(frame: Record<string, unknown>): void {
+    const state = asState(frame.state);
+    if (state === null) return;
+    serverState = state;
+    if (state !== "waiting" && waiting !== null) {
+      waiting = null;
+      callbacks.onWaiting?.(null);
+    }
+    if (state === "listening") {
+      speechFrames = 0;
+      silenceFrames = 0;
+    }
+    if (closed) return;
+    setPhase(state);
+    const detail =
+      typeof frame.detail === "string" && frame.detail !== "" ? frame.detail : undefined;
+    callbacks.onState?.(state, detail);
+  }
+
+  function handleSpeaking(frame: Record<string, unknown>): void {
+    const seq = numberValue(frame.seq);
+    if (seq === null) return;
+    speakingSeq = seq;
+    playbackCarry = null;
+    playbackCarrySeq = seq;
+    const text = typeof frame.text === "string" ? frame.text : "";
+    echoGuard.remember(text);
+  }
+
+  function handleAudioEnd(frame: Record<string, unknown>): void {
+    const seq = numberValue(frame.seq);
+    if (seq === null) return;
+    if (speakingSeq !== null && seq === speakingSeq && playbackNode !== null) {
+      try {
+        playbackNode.port.postMessage({ type: "drain" });
+      } catch {
+        // A closed port has nothing left to play.
+      }
+    }
+  }
+
+  function handleDone(): void {
+    if (waiting !== null) {
+      waiting = null;
+      callbacks.onWaiting?.(null);
+    }
+    serverState = "listening";
+    speechFrames = 0;
+    silenceFrames = 0;
+    prebuffer = [];
+    // The reply is fully played; the next turn may number its sentences from
+    // the start again.
+    speakingSeq = null;
+    playbackCarry = null;
+    playbackCarrySeq = null;
+    if (!closed) setPhase("listening");
+  }
+
+  function handleErrorFrame(frame: Record<string, unknown>): void {
+    const code = typeof frame.code === "string" ? frame.code : "internal";
+    const message = typeof frame.message === "string" ? frame.message : undefined;
+    const next = failureFromServerCode(code, message);
+    if (next.kind === "no-model" || next.kind === "no-tts") {
+      failFatal(next);
+      return;
+    }
+    callbacks.onError?.(next);
+  }
+
+  function handleBinary(bytes: Uint8Array): void {
+    if (closed || bytes.length < 4) return;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const seq = view.getUint32(0, false);
+    // Speech frames belong to the sentence named by the last `speaking` frame.
+    // Old sequence numbers (a barge-in's leftovers) are dropped.
+    if (speakingSeq === null || seq < speakingSeq) return;
+    if (seq > speakingSeq) speakingSeq = seq;
+    const payload = bytes.subarray(4);
+    if (payload.length === 0 || playbackNode === null || playbackContext === null) return;
+    if (playbackCarrySeq !== seq) {
+      playbackCarry = null;
+      playbackCarrySeq = seq;
+    }
+    const decoded = decodePcmChunk(payload, playbackCarry);
+    playbackCarry = decoded.carry;
+    if (decoded.samples.length === 0) return;
+    const playbackRate =
+      typeof playbackContext.sampleRate === "number" && playbackContext.sampleRate > 0
+        ? playbackContext.sampleRate
+        : VOICE_SESSION_PLAYBACK_RATE;
+    const samples =
+      playbackRate === VOICE_SESSION_PLAYBACK_RATE
+        ? decoded.samples
+        : resamplePlayback(decoded.samples, playbackRate);
+    if (samples.length === 0) return;
+    const buffer = samples.buffer as ArrayBuffer;
+    try {
+      playbackNode.port.postMessage({ type: "pcm", buffer }, [buffer]);
+    } catch {
+      // A closed port cannot play; the next sentence still queues normally.
+    }
+  }
+
+  function handleJson(raw: string): void {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    if (typeof parsed !== "object" || parsed === null) return;
+    const frame = parsed as Record<string, unknown>;
+    switch (frame.type) {
+      case "ready":
+        handleReady(frame);
+        break;
+      case "state":
+        handleStateFrame(frame);
+        break;
+      case "partial_transcript":
+        handleTranscript("partial", frame.text);
+        break;
+      case "final_transcript":
+        handleTranscript("final", frame.text);
+        break;
+      case "speaking":
+        handleSpeaking(frame);
+        break;
+      case "audio_end":
+        handleAudioEnd(frame);
+        break;
+      case "waiting":
+        handleWaitingFrame(frame);
+        break;
+      case "done":
+        handleDone();
+        break;
+      case "error":
+        handleErrorFrame(frame);
+        break;
+      case "pong":
+        break;
+      default:
+        break;
+    }
+  }
+
+  async function handleMessage(data: unknown): Promise<void> {
+    if (closed) return;
+    if (typeof data === "string") {
+      handleJson(data);
+      return;
+    }
+    let bytes: Uint8Array | null = null;
+    if (data instanceof ArrayBuffer) {
+      bytes = new Uint8Array(data);
+    } else if (ArrayBuffer.isView(data)) {
+      bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    } else if (typeof Blob !== "undefined" && data instanceof Blob) {
+      try {
+        bytes = new Uint8Array(await data.arrayBuffer());
+      } catch {
+        return;
+      }
+    }
+    if (bytes !== null && !closed) handleBinary(bytes);
+  }
+
+  function handleReady(frame: Record<string, unknown>): void {
+    if (closed || ready !== null) return;
+    clearHandshake();
+    const readyMode = asMode(frame.mode);
+    const info: VoiceSessionReady = {
+      stt: typeof frame.stt === "string" ? frame.stt : undefined,
+      tts: typeof frame.tts === "string" ? frame.tts : undefined,
+      streamingStt: frame.streaming_stt === true,
+      ttsWire: typeof frame.tts_wire === "string" ? frame.tts_wire : "http",
+      mode: readyMode ?? "hands_free",
+    };
+    ready = info;
+    if (options.mode === undefined && readyMode !== null) {
+      mode = readyMode;
+      callbacks.onMode?.(mode);
+    }
+    if (mode !== info.mode) sendJson({ type: "mode", mode });
+    startPing();
+    callbacks.onReady?.(info);
+    void setupAudio(setupGeneration);
+  }
+
+  function createPlaybackNode(): boolean {
+    if (playbackContext === null || workletNodeCtor === undefined) return false;
+    try {
+      const node = new workletNodeCtor(playbackContext, "neha-pcm-player", {
+        numberOfInputs: 0,
+        numberOfOutputs: 1,
+      });
+      playbackNode = node;
+      node.port.onmessage = () => undefined;
+      node.onprocessorerror = () => undefined;
+      node.connect(playbackContext.destination);
+      return true;
+    } catch {
+      playbackNode = null;
+      return false;
+    }
+  }
+
+  async function startLoopback(gen: number): Promise<void> {
+    if (playbackContext === null) return;
+    const instance = new LoopbackAec(playbackContext, {
+      ...(options.RTCPeerConnection === undefined
+        ? {}
+        : { RTCPeerConnection: options.RTCPeerConnection }),
+      ...(options.createAudio === undefined ? {} : { createAudio: options.createAudio }),
+    });
+    loopback = instance;
+    let active = false;
+    try {
+      active = await instance.start();
+    } catch {
+      active = false;
+    }
+    if (gen !== setupGeneration || closed) {
+      instance.close();
+      return;
+    }
+    if (!active) {
+      if (loopback === instance) loopback = null;
+      instance.close();
+      aecActive = false;
+      callbacks.onAec?.(false);
+      return;
+    }
+    aecActive = true;
+    if (playbackNode !== null) {
+      try {
+        playbackNode.disconnect();
+        playbackNode.connect(instance.destination);
+      } catch {
+        // The direct connection is gone; keep the session silent-safe rather
+        // than throwing during setup.
+      }
+    }
+    callbacks.onAec?.(true);
+  }
+
+  async function startMicrophone(gen: number): Promise<void> {
+    const devices =
+      options.mediaDevices ??
+      (typeof navigator !== "undefined" ? navigator.mediaDevices : undefined);
+    if (!devices || typeof devices.getUserMedia !== "function") {
+      if (gen === setupGeneration && !closed)
+        failFatal({ kind: "unsupported", recoverable: false });
+      return;
+    }
+    let mediaStream: MediaStream;
+    try {
+      mediaStream = await devices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          channelCount: 1,
+        },
+      });
+    } catch (error) {
+      if (gen !== setupGeneration || closed) return;
+      const name = errorName(error);
+      const kind =
+        name === "NotAllowedError" || name === "SecurityError" || name === "PermissionDeniedError"
+          ? "permission"
+          : "recording";
+      failFatal({ kind, recoverable: false });
+      return;
+    }
+    if (gen !== setupGeneration || closed) {
+      stopStream(mediaStream);
+      return;
+    }
+    stream = mediaStream;
+    try {
+      if (captureContext === null || workletNodeCtor === undefined) {
+        throw new Error("capture context is unavailable");
+      }
+      const node = new workletNodeCtor(captureContext, "neha-pcm-capture", {
+        numberOfInputs: 1,
+        numberOfOutputs: 1,
+        channelCount: 1,
+      });
+      captureNode = node;
+      node.port.onmessage = (event) => handleCaptureMessage(event?.data);
+      node.onprocessorerror = () => undefined;
+      const source = captureContext.createMediaStreamSource(mediaStream);
+      captureSource = source;
+      source.connect(node);
+      node.connect(captureContext.destination);
+      captureReady = true;
+    } catch {
+      if (gen === setupGeneration && !closed) {
+        failFatal({ kind: "unsupported", recoverable: false });
+      }
+      return;
+    }
+    if (gen !== setupGeneration || closed) return;
+    setPhase(serverState ?? "listening");
+    if (settleStart !== null) {
+      const settle = settleStart;
+      settleStart = null;
+      settle();
+    }
+  }
+
+  async function setupAudio(gen: number): Promise<void> {
+    try {
+      await Promise.all([captureModule, playbackModule]);
+    } catch {
+      if (gen === setupGeneration && !closed)
+        failFatal({ kind: "unsupported", recoverable: false });
+      return;
+    }
+    if (gen !== setupGeneration || closed) return;
+    if (!createPlaybackNode()) {
+      failFatal({ kind: "unsupported", recoverable: false });
+      return;
+    }
+    const loopbackTask = startLoopback(gen);
+    await startMicrophone(gen);
+    await loopbackTask;
+  }
+
+  function pressStart(): void {
+    if (closed || muted || mode !== "push_to_talk") return;
+    if (!canStartUtterance() || utteranceActive) return;
+    beginUtterance("push_to_talk", false);
+  }
+
+  function pressEnd(): void {
+    if (closed || mode !== "push_to_talk" || !utteranceActive) return;
+    const hadSpeech = utteranceHadSpeech;
+    endUtterance();
+    if (!hadSpeech) callbacks.onError?.({ kind: "no-speech", recoverable: true });
+  }
+
+  function stop(): void {
+    if (closed) return;
+    endUtterance();
+  }
+
+  function bargeIn(): void {
+    if (closed) return;
+    utteranceActive = false;
+    utteranceHadSpeech = false;
+    speechFrames = 0;
+    silenceFrames = 0;
+    prebuffer = [];
+    sendJson({ type: "barge_in" });
+    clearPlayback();
+  }
+
+  function setMode(next: VoiceSessionMode): void {
+    if (next !== "hands_free" && next !== "push_to_talk") return;
+    if (mode === next) return;
+    mode = next;
+    if (utteranceActive) endUtterance();
+    speechFrames = 0;
+    silenceFrames = 0;
+    prebuffer = [];
+    callbacks.onMode?.(mode);
+    if (ready !== null) sendJson({ type: "mode", mode });
+  }
+
+  function setMuted(next: boolean): void {
+    if (muted === next) return;
+    muted = next;
+    if (muted && utteranceActive) endUtterance();
+    speechFrames = 0;
+    silenceFrames = 0;
+    if (muted) {
+      prebuffer = [];
+      level = { rms: 0, peak: 0 };
+      callbacks.onLevel?.(level);
+    }
+    callbacks.onMute?.(muted);
+  }
+
+  function hangUp(): void {
+    if (closed) return;
+    finish("hangup");
+  }
+
+  function start(): Promise<void> {
+    if (startPromise !== null) return startPromise;
+    startPromise = new Promise<void>((resolve) => {
+      settleStart = resolve;
+    });
+    if (started) return startPromise;
+    started = true;
+    setPhase("connecting");
+    installLifecycle();
+
+    // Gesture stack: the context is created and resumed synchronously and the
+    // worklet modules start loading before any network or permission await.
+    const Context = audioContextConstructor(options.AudioContext);
+    workletNodeCtor = audioWorkletNodeConstructor(options.AudioWorkletNode);
+    if (Context === undefined || workletNodeCtor === undefined) {
+      failFatal({ kind: "unsupported", recoverable: false });
+      return startPromise;
+    }
+    captureContext = createAudioContext(Context, VOICE_SESSION_CAPTURE_RATE);
+    playbackContext = createAudioContext(Context, VOICE_SESSION_PLAYBACK_RATE);
+    if (
+      captureContext === null ||
+      playbackContext === null ||
+      !captureContext.audioWorklet ||
+      !playbackContext.audioWorklet
+    ) {
+      failFatal({ kind: "unsupported", recoverable: false });
+      return startPromise;
+    }
+    resumeAudioContext(captureContext);
+    resumeAudioContext(playbackContext);
+    try {
+      captureModule = captureContext.audioWorklet.addModule(VOICE_SESSION_CAPTURE_WORKLET_URL);
+      playbackModule = playbackContext.audioWorklet.addModule(VOICE_SESSION_PLAYER_WORKLET_URL);
+    } catch {
+      failFatal({ kind: "unsupported", recoverable: false });
+      return startPromise;
+    }
+    captureModule.catch(() => undefined);
+    playbackModule.catch(() => undefined);
+
+    let socket: VoiceTransport;
+    try {
+      const url = options.url ?? voiceSessionUrl(options.chatId, options.location);
+      socket = (options.createTransport ?? browserTransport)(url);
+    } catch {
+      failFatal({ kind: "network", recoverable: true });
+      return startPromise;
+    }
+    transport = socket;
+    try {
+      socket.binaryType = "arraybuffer";
+    } catch {
+      // A transport that refuses the assignment still delivers frames.
+    }
+    socket.onopen = () => {
+      wsOpen = true;
+    };
+    socket.onmessage = (event) => {
+      void handleMessage(event?.data);
+    };
+    socket.onerror = () => {
+      // Browsers follow an error with close; the close handler reports it.
+    };
+    socket.onclose = () => {
+      handleTransportClose();
+    };
+    handshakeTimer = setTimeout(() => {
+      handshakeTimer = null;
+      if (!closed && ready === null) failFatal({ kind: "timeout", recoverable: true });
+    }, handshakeTimeoutMs);
+    return startPromise;
+  }
+
+  return {
+    chatId: options.chatId,
+    start,
+    stop,
+    pressStart,
+    pressEnd,
+    bargeIn,
+    setMode,
+    setMuted,
+    hangUp,
+    phase: () => phase,
+    state: () => serverState,
+    mode: () => mode,
+    muted: () => muted,
+    waiting: () => waiting,
+    failure: () => failure,
+    level: () => level,
+    aecActive: () => aecActive,
+    ready: () => ready,
+  };
+}
+
+// One voice conversation runs at a time across the whole page, like the
+// single read-aloud player. The Chat opens one, and surfaces that must yield
+// (read-aloud, hiding the window) call the module-level stop.
+let currentSession: VoiceSession | null = null;
+
+export function currentVoiceSession(): VoiceSession | null {
+  return currentSession;
+}
+
+export function openVoiceSession(options: VoiceSessionOptions): VoiceSession {
+  stopVoiceSession();
+  const callbacks = options.callbacks;
+  let session: VoiceSession;
+  session = createVoiceSession({
+    ...options,
+    callbacks: {
+      ...callbacks,
+      onClose: (close) => {
+        if (currentSession === session) currentSession = null;
+        callbacks?.onClose?.(close);
+      },
+    },
+  });
+  currentSession = session;
+  return session;
+}
+
+export function stopVoiceSession(): void {
+  const session = currentSession;
+  if (session === null) return;
+  currentSession = null;
+  session.hangUp();
+}

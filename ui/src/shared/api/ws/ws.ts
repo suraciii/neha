@@ -596,6 +596,15 @@ export class Commands {
   }
 
   /**
+   * Whether this Space offers a live voice conversation. Before the greeting
+   * the answer is false so an older Space never sees a voice session socket
+   * and the composer hides the voice entry.
+   */
+  supportsVoiceSession(): boolean {
+    return this.serverCapabilities.has("voice_session");
+  }
+
+  /**
    * A reactive hello count. A surface mounted before the greeting reads this
    * to wait for it, and an older Space is then never asked for a command it
    * cannot answer.
@@ -971,6 +980,7 @@ export class Commands {
             "labs",
             "voice_input",
             "voice_speech",
+            "voice_session",
           ],
         };
         const release = pageRelease();

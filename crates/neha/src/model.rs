@@ -41,12 +41,20 @@ pub enum SpeechRole {
 /// Classifies a Model identifier by the speech role its name implies.
 ///
 /// This is the single authority catalog seeding, discovery, and the voice
-/// routes share. Non-batch speech families (realtime, live, and multimodal
-/// `audio` chat models without a speech marker) are not classified.
+/// routes share. A realtime or live transcriber (see
+/// [`streaming_transcribe_kind`]) is still a transcriber; the other realtime
+/// and live families, and multimodal `audio` chat models without a speech
+/// marker, are not classified.
 #[must_use]
 pub fn speech_role_for_name(name: &str) -> Option<SpeechRole> {
     let lower = name.trim().to_ascii_lowercase();
-    if lower.is_empty() || lower.contains("realtime") {
+    if lower.is_empty() {
+        return None;
+    }
+    if streaming_transcribe_kind(&lower).is_some() {
+        return Some(SpeechRole::Transcribe);
+    }
+    if lower.contains("realtime") {
         return None;
     }
     let tokens: Vec<&str> = lower
@@ -76,6 +84,75 @@ pub fn speech_role_for_name(name: &str) -> Option<SpeechRole> {
         return Some(SpeechRole::Synthesize);
     }
     None
+}
+
+/// The realtime transcription dialect a Model name implies.
+///
+/// A Model of this family transcribes a live audio stream over a WebSocket
+/// rather than one finished recording. The dialect names the wire protocol
+/// the Model client speaks; it is not a speech role, because most of these
+/// Models also serve batch dictation (see [`streaming_only_transcribe`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StreamingTranscribeKind {
+    /// OpenAI Realtime Transcription: the `gpt-4o-transcribe` family and
+    /// `live` transcribers.
+    OpenAiRealtime,
+    /// DashScope Qwen3-ASR Realtime, such as `qwen3-asr-flash-realtime`.
+    DashScopeQwenRealtime,
+}
+
+/// Classifies a Model identifier by the realtime transcription dialect its
+/// name implies.
+///
+/// The match is case-insensitive and reads the whole name, so a Provider
+/// prefix (`openai/gpt-4o-transcribe`) or a date suffix still resolves.
+/// Anything that is not a realtime transcriber is `None`.
+#[must_use]
+pub fn streaming_transcribe_kind(name: &str) -> Option<StreamingTranscribeKind> {
+    let lower = name.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return None;
+    }
+    if lower.contains("qwen") && lower.contains("asr") && lower.contains("realtime") {
+        return Some(StreamingTranscribeKind::DashScopeQwenRealtime);
+    }
+    let live = lower
+        .split(|character: char| !character.is_ascii_alphanumeric())
+        .any(|token| token == "live");
+    if lower.contains("transcrib") && (lower.contains("gpt-4o") || live) {
+        return Some(StreamingTranscribeKind::OpenAiRealtime);
+    }
+    None
+}
+
+/// Whether the Model transcribes live audio only, so the batch
+/// `/audio/transcriptions` endpoint cannot serve it.
+///
+/// The dictation candidates exclude such a Model: a recording has no live
+/// stream to send it. `gpt-4o-transcribe` and `gpt-4o-mini-transcribe` read
+/// a finished recording over HTTP as well, so they stay dictation candidates.
+#[must_use]
+pub fn streaming_only_transcribe(name: &str) -> bool {
+    if streaming_transcribe_kind(name).is_none() {
+        return false;
+    }
+    let lower = name.trim().to_ascii_lowercase();
+    !(lower.contains("gpt-4o-transcribe") || lower.contains("gpt-4o-mini-transcribe"))
+}
+
+/// The realtime synthesis dialect a Model name implies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StreamingTtsKind {
+    /// DashScope CosyVoice over the `run-task` WebSocket protocol.
+    CosyVoice,
+}
+
+/// Classifies a Model identifier by the realtime synthesis dialect its name
+/// implies; a Model the batch `/audio/speech` endpoint serves is `None`.
+#[must_use]
+pub fn streaming_tts_kind(name: &str) -> Option<StreamingTtsKind> {
+    let lower = name.trim().to_ascii_lowercase();
+    (lower.contains("cosyvoice")).then_some(StreamingTtsKind::CosyVoice)
 }
 
 /// A tool call a Model requested.
@@ -335,7 +412,10 @@ pub trait Model {
 
 #[cfg(test)]
 mod tests {
-    use super::{SpeechRole, speech_role_for_name};
+    use super::{
+        SpeechRole, StreamingTranscribeKind, StreamingTtsKind, speech_role_for_name,
+        streaming_only_transcribe, streaming_transcribe_kind, streaming_tts_kind,
+    };
 
     #[test]
     fn speech_roles_follow_model_name_families() {
@@ -346,8 +426,10 @@ mod tests {
             "gpt-4o-transcribe",
             "gpt-4o-mini-transcribe",
             "gpt-4o-transcribe-diarize",
+            "gpt-live-transcribe",
             "gemini-3.5-transcribe",
             "qwen3-asr-flash",
+            "qwen3-asr-flash-realtime",
             "stepaudio-2.5-asr",
             "FunAudioLLM/SenseVoiceSmall",
             "paraformer-v2-asr",
@@ -407,5 +489,103 @@ mod tests {
             speech_role_for_name("\tGemini-2.5-Flash-Preview-TTS\n"),
             Some(SpeechRole::Synthesize)
         );
+    }
+
+    #[test]
+    fn streaming_kinds_name_the_realtime_dialects_only() {
+        use StreamingTranscribeKind::{DashScopeQwenRealtime, OpenAiRealtime};
+
+        for name in [
+            "gpt-4o-transcribe",
+            "gpt-4o-mini-transcribe",
+            "gpt-4o-transcribe-2025-03-20",
+            "openai/gpt-4o-transcribe",
+            "gpt-live-transcribe",
+            "GPT-4o-Transcribe",
+        ] {
+            assert_eq!(
+                streaming_transcribe_kind(name),
+                Some(OpenAiRealtime),
+                "{name:?}"
+            );
+        }
+        for name in ["qwen3-asr-flash-realtime", "Qwen3-ASR-Flash-Realtime"] {
+            assert_eq!(
+                streaming_transcribe_kind(name),
+                Some(DashScopeQwenRealtime),
+                "{name:?}"
+            );
+        }
+        for name in [
+            "",
+            "  ",
+            "whisper-1",
+            "qwen3-asr-flash",
+            "paraformer-realtime-v2",
+            "gpt-realtime",
+            "gpt-4o-realtime-preview",
+            "gemini-2.0-flash-live-001",
+            "cosyvoice-realtime",
+            "tts-live",
+            "gpt-4o",
+        ] {
+            assert_eq!(streaming_transcribe_kind(name), None, "{name:?}");
+        }
+
+        // A realtime transcriber is a transcriber; the other realtime and
+        // live families stay unclassified, and so does a TTS Model.
+        assert_eq!(
+            speech_role_for_name("qwen3-asr-flash-realtime"),
+            Some(SpeechRole::Transcribe)
+        );
+        assert_eq!(
+            speech_role_for_name("gpt-live-transcribe"),
+            Some(SpeechRole::Transcribe)
+        );
+        for name in [
+            "gpt-realtime",
+            "gpt-4o-realtime-preview",
+            "cosyvoice-realtime",
+        ] {
+            assert_eq!(speech_role_for_name(name), None, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn only_websocket_transcribers_are_streaming_only() {
+        for name in [
+            "gpt-4o-transcribe",
+            "gpt-4o-mini-transcribe",
+            "openai/gpt-4o-mini-transcribe",
+            "whisper-1",
+            "qwen3-asr-flash",
+            "gpt-4o",
+            "",
+        ] {
+            assert!(!streaming_only_transcribe(name), "{name:?}");
+        }
+        for name in ["qwen3-asr-flash-realtime", "gpt-live-transcribe"] {
+            assert!(streaming_only_transcribe(name), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn cosyvoice_is_the_streaming_synthesizer() {
+        for name in ["cosyvoice-v2", "cosyvoice-v2-flash", "CosyVoice-v1"] {
+            assert_eq!(
+                streaming_tts_kind(name),
+                Some(StreamingTtsKind::CosyVoice),
+                "{name:?}"
+            );
+        }
+        for name in [
+            "",
+            "tts-1",
+            "gpt-4o-mini-tts",
+            "speech-02-hd",
+            "qwen3-tts-realtime",
+        ] {
+            assert_eq!(streaming_tts_kind(name), None, "{name:?}");
+        }
     }
 }

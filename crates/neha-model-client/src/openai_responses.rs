@@ -447,6 +447,7 @@ async fn read_responses_stream(
             "response.output_text.delta" => {
                 if let Some(delta) = value.get("delta").and_then(Value::as_str) {
                     text.push_str(delta);
+                    request.emit_text_delta(delta);
                 }
             }
             "response.function_call_arguments.delta" => {

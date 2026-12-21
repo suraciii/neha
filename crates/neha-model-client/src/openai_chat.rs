@@ -151,6 +151,7 @@ pub(super) async fn chat_completions(
             if finish_failure.is_none() {
                 if let Some(delta) = &choice.delta.content {
                     text.push_str(delta);
+                    request.emit_text_delta(delta);
                 }
                 if let Some(delta) = choice
                     .delta

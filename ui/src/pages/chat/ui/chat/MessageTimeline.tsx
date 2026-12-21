@@ -32,6 +32,7 @@ import {
   speakText,
   speechFailureMessageKey,
   stopSpeak,
+  stopVoiceSession,
 } from "@/shared/audio";
 import { localSpacePage } from "@/shared/desktop";
 import { locale, t } from "@/shared/i18n";
@@ -339,6 +340,9 @@ export function MessageActions(props: {
     }
     const text = props.text;
     if (!text || !speechVisible()) return;
+    // Reading a message aloud and a live voice conversation never talk over
+    // each other: starting a reading ends the voice session first.
+    stopVoiceSession();
     const visit = ++speechVisit;
     setSpeech({ status: "loading" });
     speakText({

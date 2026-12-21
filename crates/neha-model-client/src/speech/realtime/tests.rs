@@ -1,0 +1,907 @@
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::response::IntoResponse;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use futures_util::{SinkExt, StreamExt};
+use neha::surface::ProviderProtocol;
+use neha::usage::ProviderScope;
+use serde_json::{Value, json};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+
+use super::{
+    CosyVoiceRequest, RealtimeSttRequest, Resampler16To24, SttDialect, SttEvent, TtsEvent,
+    stt_endpoint, stt_frame, tts_endpoint,
+};
+use crate::{ModelClient, ModelError, TransportKind};
+
+type Socket = WebSocketStream<TcpStream>;
+type Shared = Arc<Mutex<Seen>>;
+
+/// What the fake Provider saw: its handshake and every frame, in order.
+#[derive(Debug, Default)]
+struct Seen {
+    uri: String,
+    headers: BTreeMap<String, String>,
+    frames: Vec<Value>,
+    closed: bool,
+}
+
+/// Starts one fake Provider WebSocket on loopback and returns the base URL a
+/// request names and the handle to what it saw.
+async fn fake_socket<F, Fut>(handler: F) -> (String, tokio::task::JoinHandle<Shared>)
+where
+    F: FnOnce(Socket, Shared) -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen: Shared = Arc::new(Mutex::new(Seen::default()));
+    let task = tokio::spawn({
+        let seen = Arc::clone(&seen);
+        async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let recorded = Arc::clone(&seen);
+            let socket = tokio_tungstenite::accept_hdr_async(
+                stream,
+                move |request: &Request, response: Response| {
+                    let mut seen = recorded.lock().unwrap();
+                    seen.uri = request.uri().to_string();
+                    seen.headers = request
+                        .headers()
+                        .iter()
+                        .map(|(name, value)| {
+                            (
+                                name.as_str().to_owned(),
+                                value.to_str().unwrap_or_default().to_owned(),
+                            )
+                        })
+                        .collect();
+                    Ok(response)
+                },
+            )
+            .await
+            .unwrap();
+            handler(socket, Arc::clone(&seen)).await;
+            seen
+        }
+    });
+
+    (format!("http://{addr}/v1"), task)
+}
+
+/// Reads the next frame as JSON and records it.
+async fn next_json(socket: &mut Socket, seen: &Shared) -> Value {
+    let message = socket
+        .next()
+        .await
+        .expect("a frame")
+        .expect("a clean frame");
+    let Message::Text(text) = message else {
+        panic!("expected a text frame, got {message:?}");
+    };
+    let value: Value = serde_json::from_str(text.as_str()).expect("a JSON frame");
+    seen.lock().unwrap().frames.push(value.clone());
+    value
+}
+
+async fn send_json(socket: &mut Socket, frame: &Value) {
+    socket.send(Message::text(frame.to_string())).await.unwrap();
+}
+
+/// Reads until the client commits the utterance, recording every frame;
+/// only audio may precede the commit.
+async fn read_until_commit(socket: &mut Socket, seen: &Shared) {
+    loop {
+        let frame = next_json(socket, seen).await;
+        match frame["type"].as_str() {
+            Some("input_audio_buffer.append") => {}
+            Some("input_audio_buffer.commit") => return,
+            _ => panic!("only audio precedes the commit: {frame}"),
+        }
+    }
+}
+
+/// Closes the socket from the Provider's side and reads the client's echo.
+async fn close_from_server(socket: &mut Socket) {
+    socket.send(Message::Close(None)).await.unwrap();
+    let _ = socket.next().await;
+}
+
+/// Reads until the client closes the socket, records every frame, and
+/// completes the closing handshake.
+async fn read_until_close(socket: &mut Socket, seen: &Shared) {
+    while let Some(frame) = socket.next().await {
+        match frame {
+            Ok(Message::Close(_)) | Err(_) => break,
+            Ok(Message::Binary(_)) => {}
+            Ok(Message::Text(text)) => seen
+                .lock()
+                .unwrap()
+                .frames
+                .push(serde_json::from_str(text.as_str()).unwrap()),
+            Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_)) => {}
+        }
+    }
+    let _ = socket.close(None).await;
+    seen.lock().unwrap().closed = true;
+}
+
+/// The next transcription event; a session that stays silent fails the test.
+async fn next_stt(events: &mut mpsc::UnboundedReceiver<SttEvent>) -> SttEvent {
+    tokio::time::timeout(Duration::from_secs(5), events.recv())
+        .await
+        .expect("an event in time")
+        .expect("the session stays open")
+}
+
+async fn next_tts(events: &mut mpsc::UnboundedReceiver<TtsEvent>) -> TtsEvent {
+    tokio::time::timeout(Duration::from_secs(5), events.recv())
+        .await
+        .expect("an event in time")
+        .expect("the session stays open")
+}
+
+fn partial(event: SttEvent) -> String {
+    match event {
+        SttEvent::Partial(text) => text,
+        other => panic!("expected a partial transcript, got {other:?}"),
+    }
+}
+
+fn final_(event: SttEvent) -> (String, Option<u64>) {
+    match event {
+        SttEvent::Final { text, duration_ms } => (text, duration_ms),
+        other => panic!("expected a final transcript, got {other:?}"),
+    }
+}
+
+fn audio(event: TtsEvent) -> Vec<u8> {
+    match event {
+        TtsEvent::Audio(bytes) => bytes,
+        other => panic!("expected audio, got {other:?}"),
+    }
+}
+
+fn provider_stream(error: ModelError) -> String {
+    match error {
+        ModelError::ProviderStream { message, .. } => message,
+        other => panic!("expected a provider stream error, got {other:?}"),
+    }
+}
+
+fn stt_request<'a>(base_url: &'a str, dialect: SttDialect) -> RealtimeSttRequest<'a> {
+    RealtimeSttRequest {
+        base_url,
+        api_key: "sk-test",
+        model: match dialect {
+            SttDialect::OpenAi => "gpt-4o-transcribe",
+            SttDialect::DashScopeQwen => "qwen3-asr-flash-realtime",
+        },
+        provider: "fake",
+        provider_scope: ProviderScope::Space,
+        protocol: ProviderProtocol::ChatCompletions,
+        dialect,
+        language: Some("en"),
+    }
+}
+
+fn tts_request<'a>(base_url: &'a str, voice: Option<&'a str>) -> CosyVoiceRequest<'a> {
+    CosyVoiceRequest {
+        base_url,
+        api_key: "sk-test",
+        model: "cosyvoice-v2",
+        provider: "dashscope",
+        provider_scope: ProviderScope::Space,
+        protocol: ProviderProtocol::ChatCompletions,
+        voice,
+        sample_rate: 24000,
+    }
+}
+
+/// 100 ms of a 16 kHz ascending ramp, 3200 bytes.
+fn ramp() -> Vec<u8> {
+    (0..1600_i32)
+        .flat_map(|sample| i16::try_from(sample * 7).unwrap().to_le_bytes())
+        .collect()
+}
+
+/// The audio every append frame carried, decoded and concatenated.
+fn appended_audio(seen: &Seen) -> Vec<u8> {
+    seen.frames
+        .iter()
+        .filter(|frame| frame["type"] == "input_audio_buffer.append")
+        .flat_map(|frame| STANDARD.decode(frame["audio"].as_str().unwrap()).unwrap())
+        .collect()
+}
+
+fn i16_samples(bytes: &[u8]) -> Vec<i16> {
+    bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| i16::from_le_bytes(*pair))
+        .collect()
+}
+
+#[tokio::test]
+async fn openai_transcription_session_speaks_the_realtime_protocol() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        let config = next_json(&mut socket, &seen).await;
+        assert_eq!(config["type"], "transcription_session.update");
+        send_json(
+            &mut socket,
+            &json!({"type": "session.created", "session": {"id": "sess_1"}}),
+        )
+        .await;
+        read_until_commit(&mut socket, &seen).await;
+        send_json(
+            &mut socket,
+            &json!({"type": "input_audio_buffer.speech_started", "audio_start_ms": 0}),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({"type": "conversation.item.input_audio_transcription.delta", "delta": "hel"}),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({"type": "conversation.item.input_audio_transcription.completed", "item_id": "item_1", "transcript": "hello"}),
+        )
+        .await;
+        close_from_server(&mut socket).await;
+        seen.lock().unwrap().closed = true;
+    })
+    .await;
+    let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+    let mut session = client
+        .connect_realtime_stt(stt_request(&base, SttDialect::OpenAi))
+        .await
+        .unwrap();
+    assert!(!session.is_closed());
+
+    session.send_pcm16(&ramp());
+    session.commit();
+    let events = session.events();
+    assert!(matches!(next_stt(events).await, SttEvent::Ready));
+    assert!(matches!(next_stt(events).await, SttEvent::SpeechStarted));
+    assert_eq!(partial(next_stt(events).await), "hel");
+    assert_eq!(
+        final_(next_stt(events).await),
+        ("hello".to_owned(), Some(100))
+    );
+    assert!(matches!(next_stt(events).await, SttEvent::Closed));
+    assert!(session.is_closed());
+    drop(session);
+
+    let seen = task.await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.uri, "/v1/realtime?intent=transcription");
+    assert_eq!(seen.headers["authorization"], "Bearer sk-test");
+    assert_eq!(seen.headers["openai-beta"], "realtime=v1");
+    assert_eq!(
+        seen.frames[0]["session"],
+        json!({
+            "input_audio_format": "pcm16",
+            "input_audio_transcription": {"model": "gpt-4o-transcribe", "language": "en"},
+            "turn_detection": null,
+        })
+    );
+    assert_eq!(
+        seen.frames.last().unwrap()["type"],
+        "input_audio_buffer.commit",
+        "the utterance ends with a commit"
+    );
+    // 100 ms of 16 kHz audio reaches the Provider as 24 kHz audio interpolated
+    // between the input samples; the output reading past the last input
+    // sample waits for the next chunk.
+    let audio = appended_audio(&seen);
+    assert_eq!(audio.len(), 2399 * 2);
+    assert_eq!(&i16_samples(&audio)[..4], &[0, 5, 9, 14]);
+    assert!(seen.closed, "the Provider's close ends the session");
+}
+
+#[tokio::test]
+async fn dashscope_transcription_session_passes_16khz_through_and_finishes() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        let config = next_json(&mut socket, &seen).await;
+        assert_eq!(config["type"], "session.update");
+        send_json(
+            &mut socket,
+            &json!({"type": "session.created", "session": {"id": "sess_1"}}),
+        )
+        .await;
+        // The commit and the finish may arrive back to back; each is answered
+        // in its turn.
+        loop {
+            let frame = next_json(&mut socket, &seen).await;
+            match frame["type"].as_str() {
+                Some("input_audio_buffer.append") => {}
+                Some("input_audio_buffer.commit") => {
+                    send_json(
+                        &mut socket,
+                        &json!({"type": "conversation.item.input_audio_transcription.text", "text": "你", "stash": "好"}),
+                    )
+                    .await;
+                    send_json(
+                        &mut socket,
+                        &json!({"type": "conversation.item.input_audio_transcription.completed", "transcript": "你好"}),
+                    )
+                    .await;
+                }
+                Some("session.finish") => break,
+                _ => panic!("unexpected frame: {frame}"),
+            }
+        }
+        send_json(&mut socket, &json!({"type": "session.finished"})).await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+    let mut session = client
+        .connect_realtime_stt(stt_request(&base, SttDialect::DashScopeQwen))
+        .await
+        .unwrap();
+
+    // An utterance arrives in arbitrary chunks, even one with an odd length.
+    let ramp = ramp();
+    session.send_pcm16(&ramp[..1333]);
+    session.send_pcm16(&ramp[1333..]);
+    session.commit();
+    session.finish();
+    let events = session.events();
+    assert!(matches!(next_stt(events).await, SttEvent::Ready));
+    assert_eq!(partial(next_stt(events).await), "你好");
+    assert_eq!(
+        final_(next_stt(events).await),
+        ("你好".to_owned(), Some(100))
+    );
+    assert!(matches!(next_stt(events).await, SttEvent::Closed));
+    assert!(session.is_closed());
+    drop(session);
+
+    let seen = task.await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(
+        seen.uri,
+        "/api-ws/v1/realtime?model=qwen3-asr-flash-realtime"
+    );
+    assert_eq!(seen.headers["authorization"], "Bearer sk-test");
+    assert!(!seen.headers.contains_key("openai-beta"));
+    assert_eq!(
+        seen.frames[0]["session"],
+        json!({
+            "input_audio_format": "pcm",
+            "sample_rate": 16000,
+            "input_audio_transcription": {"language": "en"},
+            "turn_detection": null,
+        })
+    );
+    assert_eq!(appended_audio(&seen), ramp, "16 kHz audio is not resampled");
+    assert!(seen.closed, "the finished session closes the socket");
+}
+
+#[tokio::test]
+async fn dropping_a_transcription_session_closes_its_socket() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        let frame = next_json(&mut socket, &seen).await;
+        assert_eq!(frame["type"], "transcription_session.update");
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+    let mut session = client
+        .connect_realtime_stt(stt_request(&base, SttDialect::OpenAi))
+        .await
+        .unwrap();
+    session.send_pcm16(&ramp());
+    let events = session.events();
+    assert!(matches!(next_stt(events).await, SttEvent::Ready));
+    drop(session);
+
+    let seen = task.await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.frames.len(), 2, "the configuration and one append");
+    assert!(seen.closed, "dropping the session closes the socket");
+}
+
+#[tokio::test]
+async fn a_provider_error_event_ends_the_transcription_session() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        next_json(&mut socket, &seen).await;
+        send_json(
+            &mut socket,
+            &json!({"type": "error", "error": {"type": "invalid_request_error", "code": "bad_audio", "message": "sk-test is not accepted here"}}),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+    let mut session = client
+        .connect_realtime_stt(stt_request(&base, SttDialect::OpenAi))
+        .await
+        .unwrap();
+    let events = session.events();
+    assert!(matches!(next_stt(events).await, SttEvent::Ready));
+    match next_stt(events).await {
+        SttEvent::Error(error) => {
+            assert_eq!(provider_stream(error), "[redacted] is not accepted here");
+        }
+        other => panic!("expected a provider error, got {other:?}"),
+    }
+    assert!(matches!(next_stt(events).await, SttEvent::Closed));
+    assert!(session.is_closed());
+    assert!(task.await.unwrap().lock().unwrap().closed);
+}
+
+#[tokio::test]
+async fn cosyvoice_task_runs_the_dashscope_run_task_protocol() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        let run = next_json(&mut socket, &seen).await;
+        assert_eq!(run["header"]["action"], "run-task");
+        send_json(
+            &mut socket,
+            &json!({"header": {"event": "task-started", "task_id": run["header"]["task_id"]}}),
+        )
+        .await;
+        let text = next_json(&mut socket, &seen).await;
+        assert_eq!(text["header"]["action"], "continue-task");
+        socket.send(Message::binary(vec![1, 2, 3])).await.unwrap();
+        socket.send(Message::binary(vec![4, 5])).await.unwrap();
+        let finish = next_json(&mut socket, &seen).await;
+        assert_eq!(finish["header"]["action"], "finish-task");
+        send_json(
+            &mut socket,
+            &json!({"header": {"event": "task-finished", "task_id": run["header"]["task_id"]}}),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+    let mut session = client
+        .connect_cosyvoice_tts(tts_request(&base, Some("longxiaochun_v2")))
+        .await
+        .unwrap();
+    session.send_text("你好，世界");
+    session.finish();
+    let events = session.events();
+    assert_eq!(audio(next_tts(events).await), vec![1, 2, 3]);
+    assert_eq!(audio(next_tts(events).await), vec![4, 5]);
+    assert!(matches!(next_tts(events).await, TtsEvent::Finished));
+    assert!(matches!(next_tts(events).await, TtsEvent::Closed));
+    assert!(session.is_closed());
+    drop(session);
+
+    let seen = task.await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.uri, "/api-ws/v1/inference");
+    assert_eq!(seen.headers["authorization"], "Bearer sk-test");
+    let task_id = seen.frames[0]["header"]["task_id"].as_str().unwrap();
+    assert_eq!(task_id.len(), 36, "a UUID names the task");
+    assert_eq!(seen.frames[0]["header"]["streaming"], "duplex");
+    assert_eq!(
+        seen.frames[0]["payload"],
+        json!({
+            "task_group": "audio",
+            "task": "tts",
+            "function": "SpeechSynthesizer",
+            "model": "cosyvoice-v2",
+            "input": {},
+            "parameters": {
+                "text_type": "PlainText",
+                "voice": "longxiaochun_v2",
+                "format": "pcm",
+                "sample_rate": 24000,
+            },
+        })
+    );
+    assert_eq!(seen.frames[1]["payload"]["input"]["text"], "你好，世界");
+    assert_eq!(seen.frames[1]["header"]["task_id"], task_id);
+    assert_eq!(seen.frames[2]["header"]["action"], "finish-task");
+    assert!(seen.closed, "the finished task closes the socket");
+}
+
+#[tokio::test]
+async fn a_failed_cosyvoice_task_is_an_error_without_the_credential() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        next_json(&mut socket, &seen).await;
+        send_json(
+            &mut socket,
+            &json!({"header": {"event": "task-failed", "error_code": "InvalidParameter", "error_message": "voice rejected for sk-test"}}),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+    let mut session = client
+        .connect_cosyvoice_tts(tts_request(&base, None))
+        .await
+        .unwrap();
+    session.send_text("hello");
+    session.finish();
+    let events = session.events();
+    match next_tts(events).await {
+        TtsEvent::Error(error) => {
+            assert_eq!(provider_stream(error), "voice rejected for [redacted]");
+        }
+        other => panic!("expected the task failure, got {other:?}"),
+    }
+    assert!(matches!(next_tts(events).await, TtsEvent::Closed));
+    assert!(session.is_closed());
+    let seen = task.await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(
+        seen.frames[0]["payload"]["parameters"]["voice"], "longxiaochun",
+        "a request without a voice uses the default"
+    );
+}
+
+#[tokio::test]
+async fn a_refused_handshake_maps_to_the_shared_status_vocabulary() {
+    let app = axum::Router::new()
+        .fallback(|| async { (axum::http::StatusCode::UNAUTHORIZED, "no key").into_response() });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let http = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+
+    let error = client
+        .connect_realtime_stt(stt_request(
+            &format!("http://{addr}/v1"),
+            SttDialect::OpenAi,
+        ))
+        .await
+        .err()
+        .expect("the handshake is refused");
+
+    assert!(matches!(
+        error,
+        ModelError::Unauthorized { status: 401, .. }
+    ));
+    let error = client
+        .connect_cosyvoice_tts(tts_request(&format!("http://{addr}/v1"), None))
+        .await
+        .err()
+        .expect("the synthesis handshake is refused");
+    assert!(matches!(
+        error,
+        ModelError::Unauthorized { status: 401, .. }
+    ));
+    http.abort();
+}
+
+#[tokio::test]
+async fn tenant_sessions_follow_the_egress_policy_and_deployment_ones_are_trusted() {
+    // A deployment that routes tenant requests through an outbound proxy
+    // cannot carry the WebSocket: the tenant call fails before any dial, and
+    // the caller falls back to the batch endpoint.
+    let proxied = neha_net::net::SecurityPolicy {
+        outbound_proxy: Some("http://127.0.0.1:9".into()),
+        ..neha_net::net::SecurityPolicy::default()
+    };
+    let client = ModelClient::new(proxied).unwrap();
+    let error = client
+        .connect_realtime_stt(stt_request("http://127.0.0.1:1/v1", SttDialect::OpenAi))
+        .await
+        .err()
+        .expect("a proxied tenant session is refused");
+    assert!(matches!(
+        error,
+        ModelError::Transport {
+            kind: TransportKind::Policy,
+            ..
+        }
+    ));
+
+    // A strict policy refuses a loopback literal for a tenant Provider too.
+    let strict = neha_net::net::SecurityPolicy {
+        allow_private_endpoints: false,
+        ..neha_net::net::SecurityPolicy::default()
+    };
+    let client = ModelClient::new(strict).unwrap();
+    let mut request = tts_request("http://127.0.0.1:1/v1", None);
+    request.provider_scope = ProviderScope::Personal;
+    let error = client
+        .connect_cosyvoice_tts(request)
+        .await
+        .err()
+        .expect("a loopback tenant session is refused");
+    assert!(matches!(
+        error,
+        ModelError::Transport {
+            kind: TransportKind::Policy,
+            ..
+        }
+    ));
+
+    // A Deployment Provider is trusted even under the proxy: its socket
+    // dials directly.
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        next_json(&mut socket, &seen).await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let client = ModelClient::new(neha_net::net::SecurityPolicy {
+        outbound_proxy: Some("http://127.0.0.1:9".into()),
+        ..neha_net::net::SecurityPolicy::default()
+    })
+    .unwrap();
+    let mut request = stt_request(&base, SttDialect::OpenAi);
+    request.provider_scope = ProviderScope::Deployment;
+    let session = client.connect_realtime_stt(request).await.unwrap();
+    assert!(!session.is_closed());
+    drop(session);
+    let seen = task.await.unwrap();
+    assert!(seen.lock().unwrap().closed);
+}
+
+#[test]
+fn endpoints_derive_from_the_base_address_of_each_dialect() {
+    fn request(base_url: &str, dialect: SttDialect) -> RealtimeSttRequest<'_> {
+        RealtimeSttRequest {
+            base_url,
+            api_key: "sk-test",
+            model: "qwen3-asr-flash-realtime",
+            provider: "dashscope",
+            provider_scope: ProviderScope::Space,
+            protocol: ProviderProtocol::ChatCompletions,
+            dialect,
+            language: None,
+        }
+    }
+    let openai = stt_endpoint(&request("https://api.openai.com/v1", SttDialect::OpenAi)).unwrap();
+    assert_eq!(
+        openai.url,
+        "wss://api.openai.com/v1/realtime?intent=transcription"
+    );
+    assert_eq!(openai.headers.len(), 2);
+
+    let prefixed = stt_endpoint(&request(
+        "https://gw.example.com/openai/v1/",
+        SttDialect::OpenAi,
+    ))
+    .unwrap();
+    assert_eq!(
+        prefixed.url,
+        "wss://gw.example.com/openai/v1/realtime?intent=transcription"
+    );
+
+    let bare = stt_endpoint(&request("http://127.0.0.1:1234", SttDialect::OpenAi)).unwrap();
+    assert_eq!(
+        bare.url,
+        "ws://127.0.0.1:1234/realtime?intent=transcription"
+    );
+
+    let dashscope = stt_endpoint(&request(
+        "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        SttDialect::DashScopeQwen,
+    ))
+    .unwrap();
+    assert_eq!(
+        dashscope.url,
+        "wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=qwen3-asr-flash-realtime"
+    );
+    assert_eq!(dashscope.headers.len(), 1, "no OpenAI beta header");
+
+    let already = stt_endpoint(&request(
+        "wss://dashscope-intl.aliyuncs.com/api-ws/v1/",
+        SttDialect::DashScopeQwen,
+    ))
+    .unwrap();
+    assert_eq!(
+        already.url,
+        "wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime?model=qwen3-asr-flash-realtime"
+    );
+
+    let mut keyed = tts_request("https://dashscope.aliyuncs.com/compatible-mode/v1", None);
+    keyed.api_key = " sk-test ";
+    let tts = tts_endpoint(&keyed).unwrap();
+    assert_eq!(tts.url, "wss://dashscope.aliyuncs.com/api-ws/v1/inference");
+    assert_eq!(
+        tts.headers[0],
+        ("authorization", "Bearer sk-test".to_owned())
+    );
+
+    assert!(stt_endpoint(&request("ftp://example.com/v1", SttDialect::OpenAi)).is_err());
+    assert!(stt_endpoint(&request("sk-test", SttDialect::OpenAi)).is_err());
+
+    // The dialect a Model name implies converts without a second table.
+    assert_eq!(
+        SttDialect::from(neha::model::StreamingTranscribeKind::DashScopeQwenRealtime),
+        SttDialect::DashScopeQwen
+    );
+    assert_eq!(
+        SttDialect::from(neha::model::StreamingTranscribeKind::OpenAiRealtime),
+        SttDialect::OpenAi
+    );
+}
+
+#[test]
+fn transcription_frames_accept_the_documented_event_aliases() {
+    use super::SttFrame;
+
+    let secrets = neha::redact::SecretSet::empty();
+    let partial = |kind: &str| match stt_frame(
+        &json!({"type": kind, "delta": "par", "text": "par", "stash": "tial"}),
+        &secrets,
+    ) {
+        Some(SttFrame::Partial(text)) => text,
+        other => panic!("expected a partial, got {other:?}"),
+    };
+    assert_eq!(
+        partial("conversation.item.input_audio_transcription.delta"),
+        "par"
+    );
+    assert_eq!(partial("input_audio_transcription.delta"), "par");
+    assert_eq!(
+        partial("conversation.item.input_audio_transcription.text"),
+        "partial"
+    );
+    assert!(matches!(
+        stt_frame(
+            &json!({"type": "conversation.item.input_audio_transcription.completed", "transcript": "done"}),
+            &secrets
+        ),
+        Some(SttFrame::Final(_))
+    ));
+    assert!(matches!(
+        stt_frame(
+            &json!({"type": "input_audio_transcription.done", "text": "done"}),
+            &secrets
+        ),
+        Some(SttFrame::Final(_))
+    ));
+    assert!(matches!(
+        stt_frame(
+            &json!({"type": "input_audio_buffer.speech_started"}),
+            &secrets
+        ),
+        Some(SttFrame::SpeechStarted)
+    ));
+    assert!(matches!(
+        stt_frame(&json!({"type": "session.finished"}), &secrets),
+        Some(SttFrame::Finished)
+    ));
+    // Frames that carry no text for the caller are not events.
+    for ignored in [
+        json!({"type": "session.created"}),
+        json!({"type": "session.updated"}),
+        json!({"type": "conversation.item.created", "item": {"id": "item_1"}}),
+        json!({"type": "conversation.item.input_audio_transcription.text", "text": "", "stash": ""}),
+        json!({"type": "input_audio_buffer.speech_stopped"}),
+    ] {
+        assert!(stt_frame(&ignored, &secrets).is_none(), "{ignored}");
+    }
+}
+
+#[test]
+fn resampler_interpolates_16khz_to_24khz_across_chunk_boundaries() {
+    let input: Vec<i16> = (0..1600)
+        .map(|sample| i16::try_from(sample * 7).unwrap())
+        .collect();
+    let bytes: Vec<u8> = input
+        .iter()
+        .flat_map(|sample| sample.to_le_bytes())
+        .collect();
+    let whole = Resampler16To24::default().push(&bytes);
+    // Output n reads input position 2n/3, so the last complete output reads
+    // between the last two input samples.
+    assert_eq!(whole.len(), 2399 * 2);
+    let samples = i16_samples(&whole);
+    assert_eq!(&samples[..6], &[0, 5, 9, 14, 19, 23]);
+    assert_eq!(*samples.last().unwrap(), 11191);
+    assert!(samples.windows(2).all(|pair| pair[0] <= pair[1]));
+
+    // Any chunking of the same bytes yields the same samples, odd lengths
+    // included.
+    for size in [1_usize, 2, 3, 7, 640, 1333, 3200] {
+        let mut resampler = Resampler16To24::default();
+        let mut output = Vec::new();
+        for chunk in bytes.chunks(size) {
+            output.extend(resampler.push(chunk));
+        }
+        assert_eq!(output, whole, "chunk size {size}");
+    }
+
+    // The output stays within the sample range at both ends.
+    let mut resampler = Resampler16To24::default();
+    assert_eq!(
+        resampler.push(&i16::MIN.to_le_bytes()),
+        i16::MIN.to_le_bytes()
+    );
+    let mut resampler = Resampler16To24::default();
+    assert_eq!(
+        resampler.push(&i16::MAX.to_le_bytes()),
+        i16::MAX.to_le_bytes()
+    );
+}
+
+#[tokio::test]
+async fn an_openai_session_finishes_on_the_transcript_of_its_last_utterance() {
+    // With a commit already waiting, `finish` repeats nothing: the session
+    // closes after that commit's transcript.
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        next_json(&mut socket, &seen).await;
+        read_until_commit(&mut socket, &seen).await;
+        send_json(
+            &mut socket,
+            &json!({"type": "conversation.item.input_audio_transcription.completed", "transcript": "first"}),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+    let mut session = client
+        .connect_realtime_stt(stt_request(&base, SttDialect::OpenAi))
+        .await
+        .unwrap();
+    session.send_pcm16(&ramp());
+    session.commit();
+    session.finish();
+    let events = session.events();
+    assert!(matches!(next_stt(events).await, SttEvent::Ready));
+    assert_eq!(
+        final_(next_stt(events).await),
+        ("first".to_owned(), Some(100))
+    );
+    assert!(matches!(next_stt(events).await, SttEvent::Closed));
+    drop(session);
+    {
+        let seen = task.await.unwrap();
+        let seen = seen.lock().unwrap();
+        let commits = seen
+            .frames
+            .iter()
+            .filter(|frame| frame["type"] == "input_audio_buffer.commit")
+            .count();
+        assert_eq!(commits, 1, "finish commits nothing after a pending commit");
+        assert!(seen.closed);
+    }
+
+    // Without a commit, `finish` commits the audio sent so far.
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        next_json(&mut socket, &seen).await;
+        read_until_commit(&mut socket, &seen).await;
+        send_json(
+            &mut socket,
+            &json!({"type": "conversation.item.input_audio_transcription.completed", "transcript": "only"}),
+        )
+        .await;
+        read_until_close(&mut socket, &seen).await;
+    })
+    .await;
+    let mut session = client
+        .connect_realtime_stt(stt_request(&base, SttDialect::OpenAi))
+        .await
+        .unwrap();
+    session.send_pcm16(&ramp());
+    session.finish();
+    let events = session.events();
+    assert!(matches!(next_stt(events).await, SttEvent::Ready));
+    assert_eq!(
+        final_(next_stt(events).await),
+        ("only".to_owned(), Some(100))
+    );
+    assert!(matches!(next_stt(events).await, SttEvent::Closed));
+    drop(session);
+    let seen = task.await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(
+        seen.frames.last().unwrap()["type"],
+        "input_audio_buffer.commit"
+    );
+}

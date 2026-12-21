@@ -61,6 +61,7 @@ mod subscriptions;
 mod tools;
 mod vault;
 mod voice;
+mod voice_session;
 mod workers;
 
 use std::time::Duration;

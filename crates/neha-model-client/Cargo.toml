@@ -27,7 +27,10 @@ reqwest = { workspace = true, features = ["json", "multipart", "rustls", "stream
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt", "sync", "time"] }
+tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
+# Realtime speech WebSockets (OpenAI Transcription, DashScope Qwen3-ASR and
+# CosyVoice); rustls with native roots matches the reqwest pools above.
+tokio-tungstenite = { workspace = true, features = ["rustls-tls-native-roots"] }
 tracing.workspace = true
 
 [dev-dependencies]

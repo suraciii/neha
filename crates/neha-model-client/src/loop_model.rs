@@ -12,7 +12,7 @@ use neha::model::{NON_VISION_PICTURE_NOTE, RunFailureCode};
 
 use super::{
     ChatImage, ChatMessage, ChatRequest, ChatRole, ChatTool, ChatToolCall, ModelClient, ModelError,
-    ProviderProtocol, Thinking,
+    ProviderProtocol, TextDeltaSink, Thinking,
 };
 
 /// The loop's Model seam, backed by this adapter.
@@ -34,6 +34,11 @@ pub struct SpaceModel<'a> {
     meter: Option<Arc<dyn UsageMeter>>,
     /// The stable cache-affinity key this Conversation sends.
     cache_key: Option<String>,
+    /// The sink that hears this call's text while it streams, if the caller
+    /// speaks the reply aloud.
+    text_delta: Option<TextDeltaSink>,
+    /// Tells the caller a retry starts the reply over.
+    text_restart: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl<'a> SpaceModel<'a> {
@@ -65,7 +70,28 @@ impl<'a> SpaceModel<'a> {
             abort: None,
             meter: None,
             cache_key: None,
+            text_delta: None,
+            text_restart: None,
         }
+    }
+
+    /// Registers the sink that receives each non-empty text increment of this
+    /// call's reply as the Provider streams it.
+    ///
+    /// Only a caller that speaks the reply aloud while it arrives registers a
+    /// sink; a text Chat passes `None` or nothing, and its reply stays whole.
+    #[must_use]
+    pub fn with_text_delta(mut self, sink: Option<TextDeltaSink>) -> Self {
+        self.text_delta = sink;
+        self
+    }
+
+    /// Registers the callback that hears, before a retry, that the reply
+    /// starts over because the failed attempt had already streamed text.
+    #[must_use]
+    pub fn with_text_restart(mut self, restart: Option<Arc<dyn Fn() + Send + Sync>>) -> Self {
+        self.text_restart = restart;
+        self
     }
 
     /// States whether this Model accepts image input.
@@ -280,6 +306,8 @@ impl neha::model::Model for SpaceModel<'_> {
                 allow_empty: request.allow_empty,
                 cache_key: self.cache_key.clone(),
                 disable_tools: request.disable_tools,
+                on_text_delta: self.text_delta.clone(),
+                on_text_restart: self.text_restart.clone(),
             };
             let meter_ref = self.meter.as_deref();
             let outcome = self
@@ -965,6 +993,68 @@ mod tests {
             "{}",
             failure.detail
         );
+        task.abort();
+    }
+}
+
+#[cfg(test)]
+mod text_delta_tests {
+    use std::sync::Arc;
+
+    use axum::Router;
+    use axum::routing::post;
+    use neha::model::{Message, ModelRequest};
+
+    use super::SpaceModel;
+    use crate::tests::{event_stream, provider};
+    use crate::{ModelClient, ProviderProtocol};
+
+    #[tokio::test]
+    async fn a_registered_sink_hears_the_reply_text_through_the_seam() {
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(|| async {
+                event_stream(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\n\
+                     data: {\"choices\":[{\"delta\":{\"content\":\"lo\"},\"finish_reason\":\"stop\"}]}\n\n",
+                )
+            }),
+        );
+        let (base, task) = provider(app).await;
+        let client = ModelClient::fast_retry().unwrap();
+        let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&heard);
+        let model = SpaceModel::new(
+            &client,
+            &base,
+            "sk-test",
+            "test-model",
+            "test-provider",
+            ProviderProtocol::ChatCompletions,
+            None,
+        )
+        .with_text_delta(Some(Arc::new(move |delta| {
+            sink.lock().unwrap().push(delta.to_owned())
+        })))
+        .with_text_restart(Some(Arc::new(|| {})));
+
+        let reply = neha::model::Model::complete(
+            &model,
+            ModelRequest {
+                messages: vec![Message::user("hello")],
+                tools: Vec::new(),
+                max_output: Some(128),
+                thinking: None,
+                continuation: None,
+                allow_empty: false,
+                disable_tools: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(reply.content.as_deref(), Some("Hello"));
+        assert_eq!(*heard.lock().unwrap(), ["Hel", "lo"]);
         task.abort();
     }
 }

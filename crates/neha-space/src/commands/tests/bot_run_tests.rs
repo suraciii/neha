@@ -5052,6 +5052,7 @@ mod journal {
             meter: None,
             compactor: Compactor {
                 model_port: &model,
+                run: neha::id::Id::new(),
                 base_url: "http://127.0.0.1:1/v1".to_owned(),
                 api_key: String::new(),
                 model: "test-model".to_owned(),

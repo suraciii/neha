@@ -1,0 +1,220 @@
+@layer pages {
+  /* The 1:1 Chat's empty-composer entry: the primary send position becomes a
+     quiet way into a live voice conversation. */
+  .composer__voice {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: var(--h-ctl-md);
+    height: var(--h-ctl-md);
+    padding: 0;
+    border-radius: 50%;
+    background: var(--ink);
+    color: var(--bg);
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
+  }
+
+  .composer__voice:hover:not(:disabled) {
+    background: var(--ink-2);
+    color: var(--bg);
+  }
+
+  .composer__voice:disabled {
+    background: var(--sunken);
+    color: var(--ink-4);
+    cursor: not-allowed;
+  }
+
+  .composer__voice .icon {
+    width: 16px;
+    height: 16px;
+  }
+
+  .chat--single .composer__voice {
+    width: var(--h-ctl-lg);
+    height: var(--h-ctl-lg);
+  }
+
+  /* The Inline Voice Dock replaces the ordinary composer controls in place.
+     One monochrome row carries the state, a small level meter, and the
+     controls; waiting briefs and failure rows sit quietly beneath it. */
+  .voice-dock {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: var(--gap-detail);
+    min-width: 0;
+  }
+
+  .voice-dock__row {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+    min-height: var(--h-ctl-md);
+  }
+
+  .chat--single .voice-dock__row {
+    min-height: var(--h-ctl-lg);
+  }
+
+  .voice-dock__state {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    color: var(--ink);
+    font-size: var(--text-md);
+    line-height: 1.35;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .voice-dock__level {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--sp-1);
+    width: 28px;
+    height: 20px;
+  }
+
+  .voice-dock__bar {
+    display: block;
+    flex: 1;
+    min-height: var(--sp-1);
+    border-radius: var(--r-pill);
+    background: var(--ink);
+    opacity: 0.6;
+    transition: height var(--dur-fast) var(--ease-soft);
+  }
+
+  .voice-dock__controls {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--gap-detail);
+    margin-inline-start: auto;
+  }
+
+  .voice-dock__control {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    gap: var(--sp-1);
+    min-width: var(--h-ctl-md);
+    height: var(--h-ctl-md);
+    padding: 0 var(--sp-2);
+    border-radius: var(--r-pill);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: 1;
+    white-space: nowrap;
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
+  }
+
+  .voice-dock__control:hover:not(:disabled) {
+    background: var(--sunken);
+    color: var(--ink);
+  }
+
+  .voice-dock__control:disabled {
+    color: var(--ink-4);
+    opacity: 0.7;
+    cursor: not-allowed;
+  }
+
+  .voice-dock__control[aria-pressed="true"] {
+    background: var(--sunken);
+    color: var(--ink);
+  }
+
+  .voice-dock__talk {
+    background: var(--ink);
+    color: var(--bg);
+  }
+
+  .voice-dock__talk[aria-pressed="true"] {
+    background: var(--ink-2);
+    color: var(--bg);
+  }
+
+  .voice-dock__talk:hover:not(:disabled) {
+    background: var(--ink-2);
+    color: var(--bg);
+  }
+
+  .voice-dock__note {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--gap-detail);
+    min-width: 0;
+  }
+
+  .voice-dock__note-text {
+    flex: 1 1 100%;
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+
+  .voice-dock__note-hint {
+    flex: 1 1 100%;
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+
+  .voice-dock__failure-text {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--gap-detail);
+    color: var(--danger);
+  }
+
+  .voice-dock__failure .icon {
+    flex: none;
+  }
+
+  .voice-dock__link,
+  .voice-dock__retry {
+    flex: none;
+  }
+
+  @media (max-width: 900px) {
+    .composer__voice {
+      width: var(--h-ctl-md);
+      height: var(--h-ctl-md);
+    }
+  }
+
+  @media (max-width: 560px) {
+    .voice-dock__row {
+      gap: var(--gap-detail);
+    }
+
+    .voice-dock__state {
+      white-space: normal;
+    }
+
+    .voice-dock__label {
+      display: none;
+    }
+
+    .voice-dock__control {
+      width: var(--h-ctl-md);
+      padding: 0;
+    }
+  }
+}

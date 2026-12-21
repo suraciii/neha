@@ -248,6 +248,7 @@ impl TestSpace {
             deployment_flags: None,
             hosted_compute: None,
             quota_reservations: Arc::new(neha_record::billing::QuotaReservations::default()),
+            voice: Arc::new(crate::commands::plane::VoiceSessions::default()),
             browser_host: "neha-test.localhost".to_owned(),
             public_url: Some("http://neha-test.localhost:8080".to_owned()),
             external_origin: None,

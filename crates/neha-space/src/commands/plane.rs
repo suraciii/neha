@@ -59,6 +59,84 @@ pub(crate) async fn member_active(
 
 pub use crate::space_backend::DepartureImpact;
 
+/// The voice conversations open over this Space, one per Chat at most.
+///
+/// A voice session registers its Chat's [`VoiceSink`] when its socket opens
+/// and the registration leaves with it. The Model adapter of every Run step
+/// asks the registry for the sink of the Chat the Run works in: a Run with a
+/// sink streams its reply's text deltas to the session as they arrive; every
+/// other call — an ordinary chat, an assist, an Auto review, a compaction —
+/// finds none and keeps its byte-for-byte non-streaming request.
+#[derive(Default)]
+pub(crate) struct VoiceSessions {
+    sinks: std::sync::Mutex<HashMap<Id, Arc<VoiceSink>>>,
+}
+
+/// Forwards one text delta of one Run to the voice session listening.
+pub(crate) type VoiceDelta = Box<dyn Fn(Id, &str) + Send + Sync>;
+
+/// Tells the voice session one Run's Provider attempt restarted.
+pub(crate) type VoiceRestart = Box<dyn Fn(Id) + Send + Sync>;
+
+/// Where a Run's reply text goes while a voice conversation listens.
+pub(crate) struct VoiceSink {
+    /// Forwards one non-empty text delta of one Run.
+    pub(crate) delta: VoiceDelta,
+    /// Tells the session one Run's Provider attempt restarted, so the text
+    /// it buffered from the failed attempt is dropped.
+    pub(crate) restart: VoiceRestart,
+}
+
+/// One registered voice sink; the Chat's entry leaves when this drops.
+pub(crate) struct VoiceRegistration {
+    chat: Id,
+    sink: Arc<VoiceSink>,
+    sessions: Arc<VoiceSessions>,
+}
+
+impl Drop for VoiceRegistration {
+    fn drop(&mut self) {
+        let mut sinks = self
+            .sessions
+            .sinks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // A newer session on the same Chat may have registered after this
+        // one's socket ended; only this registration's own sink leaves.
+        if sinks
+            .get(&self.chat)
+            .is_some_and(|registered| Arc::ptr_eq(registered, &self.sink))
+        {
+            sinks.remove(&self.chat);
+        }
+    }
+}
+
+impl VoiceSessions {
+    /// Registers the sink of one Chat's open voice session.
+    pub(crate) fn register(self: &Arc<Self>, chat: Id, sink: VoiceSink) -> VoiceRegistration {
+        let sink = Arc::new(sink);
+        self.sinks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(chat, Arc::clone(&sink));
+        VoiceRegistration {
+            chat,
+            sink,
+            sessions: Arc::clone(self),
+        }
+    }
+
+    /// Returns the sink of one Chat's open voice session, when one listens.
+    pub(crate) fn sink(&self, chat: Id) -> Option<Arc<VoiceSink>> {
+        self.sinks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&chat)
+            .cloned()
+    }
+}
+
 /// Every shared handle a command handler can use.
 ///
 /// The HTTP server and each Run pump hold this same plane. A Bot management
@@ -140,6 +218,9 @@ pub struct CommandPlane {
     pub(crate) deployment_flags: Option<Arc<dyn crate::seam::DeploymentFlags>>,
     /// Per-Space in-memory tracker for active in-flight Model call reservations.
     pub(crate) quota_reservations: Arc<neha_record::billing::QuotaReservations>,
+    /// The open voice conversations, one per Chat at most, whose Runs stream
+    /// their reply text to the listener.
+    pub(crate) voice: Arc<VoiceSessions>,
     pub(crate) browser_host: String,
     pub(crate) public_url: Option<String>,
     /// The external HTTPS origin a Local Space also serves, when its operator
