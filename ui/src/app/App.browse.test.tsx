@@ -1043,7 +1043,7 @@ describe("Plugins Discover", () => {
       const card = row(view, "coding");
       expect(card.getAttribute("data-browse-category")).toBe("development");
       expect(card.querySelector(".browse__name")?.textContent).toBe("编程");
-      expect(card.textContent).toContain("安装、配置并运行 dsh、pi 等本机编程 CLI");
+      expect(card.textContent).toContain("通过本机编程工具阅读、修改并验证代码");
       expect(rowButton(card, "安装").getAttribute("aria-label")).toBe("安装 编程");
 
       await chooseFilter(view, "开发");
@@ -1052,7 +1052,17 @@ describe("Plugins Discover", () => {
       await chooseFilter(view, "全部分类");
 
       const search = element<HTMLInputElement>(view, 'input[name="browse_search"]');
-      for (const query of ["coding", "编程", "dsh", "pi", "codex", "claude"]) {
+      for (const query of [
+        "coding",
+        "编程",
+        "dsh",
+        "pi",
+        "codex",
+        "claude",
+        "agy",
+        "antigravity",
+        "opencode",
+      ]) {
         type(search, query);
         expect(row(view, "coding")).toBeTruthy();
         expect(view.baseElement.querySelector('[data-browse-name="context7"]')).toBeNull();
@@ -1297,7 +1307,7 @@ describe("Plugins Discover", () => {
       );
       const preview = element(view, "[data-package-detail]");
       expect(preview.querySelector('[data-group="features"]')?.textContent).toContain(
-        "Set up coding tools",
+        "Set up coding agents",
       );
       expect(preview.querySelector("[data-technical-details]")?.textContent).toContain("coding");
       expect(preview.querySelector('[data-group="connections"]')).toBeNull();
@@ -1323,7 +1333,10 @@ describe("Plugins Discover", () => {
         references: [
           { name: "dsh.md", sha256: `sha256:${"d".repeat(64)}` },
           { name: "pi.md", sha256: `sha256:${"p".repeat(64)}` },
-          { name: "other-agents.md", sha256: `sha256:${"o".repeat(64)}` },
+          { name: "claude.md", sha256: `sha256:${"c".repeat(64)}` },
+          { name: "codex.md", sha256: `sha256:${"x".repeat(64)}` },
+          { name: "agy.md", sha256: `sha256:${"a".repeat(64)}` },
+          { name: "opencode.md", sha256: `sha256:${"o".repeat(64)}` },
         ],
         assets: [],
         by: space.account.id,
@@ -1351,7 +1364,10 @@ describe("Plugins Discover", () => {
       expect(folded.textContent).toContain("References");
       expect(folded.textContent).toContain("dsh.md");
       expect(folded.textContent).toContain("pi.md");
-      expect(folded.textContent).toContain("other-agents.md");
+      expect(folded.textContent).toContain("claude.md");
+      expect(folded.textContent).toContain("codex.md");
+      expect(folded.textContent).toContain("agy.md");
+      expect(folded.textContent).toContain("opencode.md");
 
       // Removing a package with no servers says nothing about credentials and
       // names the package as the reader sees it.

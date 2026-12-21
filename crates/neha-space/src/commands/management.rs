@@ -2056,12 +2056,31 @@ async fn read(
         }
         SpaceManagementCall::ReadContext(arguments) => read_context(plane, log, arguments).await,
         SpaceManagementCall::ListCapabilities => {
+            {
+                let state = plane
+                    .state
+                    .read()
+                    .map_err(|_| ApiError::internal("state lock"))?;
+                check_authority_state(&state, log)?;
+            }
+            let plugins = match plane.deployment_plugins().await {
+                Ok(deployment) => Some(deployment.plugins),
+                Err(error) => {
+                    tracing::warn!(
+                        target: "neha::space",
+                        event = "capabilities.available_plugins_dropped",
+                        error = %neha::diagnostics::scrub_error(&error.to_string()),
+                        "omitting available_plugins because deployment plugin settings cannot be read"
+                    );
+                    None
+                }
+            };
             let state = plane
                 .state
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             check_authority_state(&state, log)?;
-            Ok(list_capabilities(&state, log))
+            Ok(list_capabilities(&state, log.acting, plugins.as_ref()))
         }
         SpaceManagementCall::ListMembers => {
             let state = plane
@@ -2768,7 +2787,11 @@ fn list_computers(state: &State, plane: &CommandPlane, acting: Id) -> Vec<Value>
         .collect()
 }
 
-fn list_capabilities(state: &State, log: &RunLog<'_>) -> Value {
+fn list_capabilities(
+    state: &State,
+    acting: Id,
+    plugins: Option<&crate::config::PluginsConfig>,
+) -> Value {
     let mut models = state.models.values().collect::<Vec<_>>();
     models.sort_by(|left, right| {
         left.name
@@ -2799,7 +2822,7 @@ fn list_capabilities(state: &State, log: &RunLog<'_>) -> Value {
                     state
                         .bots
                         .get(&bot)
-                        .is_some_and(|owner| owner.owner == log.acting)
+                        .is_some_and(|owner| owner.owner == acting)
                 })
         })
         .filter(|skill| state.plugin_offers(skill.plugin))
@@ -2810,12 +2833,36 @@ fn list_capabilities(state: &State, log: &RunLog<'_>) -> Value {
         .iter()
         .filter(|server| {
             server.scope == McpScope::Space
-                || (server.scope == McpScope::User && server.user == Some(log.acting))
+                || (server.scope == McpScope::User && server.user == Some(acting))
         })
         .filter(|server| state.plugin_offers(server.plugin))
         .map(|server| json!({"id": server.server, "name": server.name, "scope": server.scope}))
         .collect::<Vec<_>>();
-    json!({"models": models, "skills": skills, "mcp_servers": mcps})
+    let available_plugins = match plugins {
+        Some(plugins) if plugins.builtin_index => crate::builtin_plugins::entries()
+            .iter()
+            .filter(|package| {
+                !plugins
+                    .hidden_builtins
+                    .iter()
+                    .any(|hidden| hidden == package.name)
+            })
+            .filter(|package| !state.plugins.iter().any(|view| view.name == package.name))
+            .map(|package| {
+                json!({
+                    "name": package.name,
+                    "description": package.description,
+                })
+            })
+            .collect::<Vec<_>>(),
+        _ => Vec::new(),
+    };
+    json!({
+        "models": models,
+        "skills": skills,
+        "mcp_servers": mcps,
+        "available_plugins": available_plugins,
+    })
 }
 
 #[cfg(test)]
@@ -3005,5 +3052,86 @@ mod tests {
         assert_eq!(oversized["file"], json!(first));
         assert_eq!(oversized["files"][0]["file"], json!(first));
         assert_eq!(oversized["files"][1]["file"], json!(second));
+    }
+
+    #[test]
+    fn list_capabilities_reports_uninstalled_visible_official_plugins() {
+        let mut state = State::default();
+        let acting = Id::new();
+        let config = crate::config::PluginsConfig {
+            builtin_index: true,
+            hidden_builtins: vec!["linear".to_owned()],
+            ..Default::default()
+        };
+
+        let listed = list_capabilities(&state, acting, Some(&config));
+        let names: Vec<&str> = listed["available_plugins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["name"].as_str().unwrap())
+            .collect();
+        assert!(
+            names.contains(&"coding"),
+            "coding is discoverable before install: {names:?}"
+        );
+        assert!(
+            !names.contains(&"linear"),
+            "hidden built-in packages stay out of available_plugins: {names:?}"
+        );
+        let coding = listed["available_plugins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["name"] == "coding")
+            .unwrap();
+        assert!(
+            coding["description"]
+                .as_str()
+                .is_some_and(|text| !text.is_empty()),
+            "each available plugin carries its description: {coding}"
+        );
+
+        // Once installed in the Space, the package leaves available_plugins.
+        state.plugins.push(neha_record::state::PluginView {
+            plugin: Id::new(),
+            name: "coding".to_owned(),
+            version: Some("1.1.0".to_owned()),
+            digest: "sha256:test".to_owned(),
+            commit: None,
+            source: crate::builtin_plugins::OFFICIAL.to_owned(),
+            source_identity: None,
+            enabled: true,
+            servers: Vec::new(),
+            skills: Vec::new(),
+            mcp_outgoing_drafts: std::collections::BTreeMap::new(),
+            mcp_outgoing_drafts_forced: false,
+            skipped: Vec::new(),
+            seq: neha::seq::Seq::from_i64(1).unwrap(),
+        });
+        let after_install = list_capabilities(&state, acting, Some(&config));
+        assert!(
+            !after_install["available_plugins"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["name"] == "coding"),
+            "installed official plugins leave available_plugins: {after_install}"
+        );
+
+        // Disabling the built-in index or failing to read Deployment settings
+        // fails closed to an empty list.
+        let disabled = crate::config::PluginsConfig {
+            builtin_index: false,
+            ..Default::default()
+        };
+        assert_eq!(
+            list_capabilities(&State::default(), acting, Some(&disabled))["available_plugins"],
+            json!([])
+        );
+        assert_eq!(
+            list_capabilities(&State::default(), acting, None)["available_plugins"],
+            json!([])
+        );
     }
 }

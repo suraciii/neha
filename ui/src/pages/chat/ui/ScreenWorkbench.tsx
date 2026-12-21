@@ -72,7 +72,6 @@ export default function ScreenWorkbench(props: {
               items={props.processItems}
               commands={commands()}
               onChanged={props.onRefreshProcesses}
-              resetKey={props.computer}
             />
           )}
         </Show>

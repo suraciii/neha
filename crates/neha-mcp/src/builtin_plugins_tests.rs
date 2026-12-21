@@ -35,7 +35,14 @@ fn every_official_package_is_valid_embeddable_package_data() {
             BTreeSet::from(["plugin.json".to_owned(), "assets/icon.svg".to_owned()]);
         if coding {
             expected_files.insert("skills/coding/SKILL.md".to_owned());
-            for reference in ["dsh.md", "pi.md", "other-agents.md"] {
+            for reference in [
+                "dsh.md",
+                "pi.md",
+                "claude.md",
+                "codex.md",
+                "agy.md",
+                "opencode.md",
+            ] {
                 expected_files.insert(format!("skills/coding/references/{reference}"));
             }
         } else if email {
@@ -174,8 +181,10 @@ fn every_official_package_is_valid_embeddable_package_data() {
             assert_eq!(skill.name, "coding");
             assert_eq!(
                 skill.description,
-                "Build, debug, or modify software with a local coding agent (dsh, pi, \
-                 Codex, Claude Code), or install and configure one on the Computer."
+                "Use whenever the task involves software, a codebase, or a coding agent (dsh, pi, \
+                 Claude Code, Codex, Antigravity, OpenCode)—building, reading, reviewing, \
+                 debugging, editing, or setup. Load before touching code: work through a coding \
+                 agent rather than directly."
             );
             assert!(skill.scripts.is_empty());
             assert!(skill.assets.is_empty());
@@ -185,7 +194,14 @@ fn every_official_package_is_valid_embeddable_package_data() {
                     .iter()
                     .map(|file| file.name.as_str())
                     .collect::<BTreeSet<_>>(),
-                BTreeSet::from(["dsh.md", "other-agents.md", "pi.md"])
+                BTreeSet::from([
+                    "agy.md",
+                    "claude.md",
+                    "codex.md",
+                    "dsh.md",
+                    "opencode.md",
+                    "pi.md",
+                ])
             );
             let reference = |name: &str| {
                 std::str::from_utf8(
@@ -203,8 +219,20 @@ fn every_official_package_is_valid_embeddable_package_data() {
                 ("dsh.md", "--approval-policy never"),
                 ("pi.md", "--session-id <id> -p --mode json"),
                 ("pi.md", "pi auth check"),
-                ("other-agents.md", "codex exec resume <thread_id>"),
-                ("other-agents.md", "claude --resume <session_id>"),
+                ("claude.md", "claude auth status"),
+                ("claude.md", "claude --resume <session_id>"),
+                ("codex.md", "codex login --with-api-key"),
+                ("codex.md", "codex exec resume <thread_id>"),
+                ("agy.md", "agy login --status"),
+                ("agy.md", "agy --resume <conversation_id>"),
+                (
+                    "opencode.md",
+                    "opencode auth list --standalone --format json",
+                ),
+                (
+                    "opencode.md",
+                    "opencode run --standalone --format json --auto",
+                ),
             ] {
                 assert!(
                     reference(name).contains(needle),
@@ -212,9 +240,10 @@ fn every_official_package_is_valid_embeddable_package_data() {
                 );
             }
             for section in [
-                "Choose or set up an agent",
-                "Run in the background",
-                "Verify before reporting",
+                "How you work",
+                "1. Ensure a ready agent",
+                "2. Run the coding agent",
+                "3. Verify and deliver",
                 "References",
             ] {
                 assert!(
@@ -222,7 +251,14 @@ fn every_official_package_is_valid_embeddable_package_data() {
                     "the coding Skill covers {section}"
                 );
             }
-            for reference in ["dsh.md", "pi.md", "other-agents.md"] {
+            for reference in [
+                "dsh.md",
+                "pi.md",
+                "claude.md",
+                "codex.md",
+                "agy.md",
+                "opencode.md",
+            ] {
                 assert!(
                     skill.body.contains(&format!("`{reference}`")[..]),
                     "the coding Skill names `{reference}` in inline code"

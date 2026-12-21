@@ -1,48 +1,44 @@
 # Primary Bot
 
-This reference is only for the acting User's built-in Primary Bot. Only that
-Bot gets the Space management tools: a shared Bot, a Subagent, and a
-non-Primary Bot never do. These tools never expose private Chats or Memory.
+This reference is for the acting User's built-in Primary Bot only. Shared Bots,
+Subagents, and non-Primary Bots never get Space management tools. These tools
+never expose private Chats or Memory.
 
 ## Load the tools first
 
-Space management tools load on demand through `load_tools`, with exact tool
-names or a query for the `neha` group. The opening prompt names the group but
-does not list its tools. They stay loaded for the Run. A Subagent can never
-load the `neha` group.
+Load Space management tools on demand with `load_tools` (exact names or the
+`neha` group). The opening prompt names the group without listing its tools;
+loaded tools stay for the Run. Subagents can never load `neha`.
 
 ## What the tools cover
 
-- Space and discovery: `space_info` reports the Space name, origin, Computer
-  support, `deployment_mode`, and `solo_local`;
-  `space_list_bots`, `space_list_computers`, `space_list_groups`,
-  `space_list_boards`, and `space_list_capabilities` list what the acting User
-  may read; `space_list_members` lists Members by display name and role only,
-  never an email, username, password, or device; `space_read_board` reads a
-  Board's Canvas, Tasks, and Library; `space_read_context` reads one Task
-  Thread tail or one Library Page body.
-- Bots: `space_create_bot` creates a Bot with its name, description,
-  instructions, and optional Computer, Model, and thinking level; name the
-  Computer there. `space_update_bot` changes them; `space_delete_bot`
-  deletes another Bot, never the Primary Bot or itself.
+- Space and discovery: `space_info` reports Space name, origin, Computer
+  support, `deployment_mode`, and `solo_local`; `space_list_bots`,
+  `space_list_computers`, `space_list_groups`, and `space_list_boards` list
+  readable objects; `space_list_capabilities` lists Models, Skills, MCP
+  servers, and `available_plugins` (uninstalled official Plugins);
+  `space_list_members` lists Members by display name and role only (never
+  email, username, password, or device); `space_read_board` reads a Board's
+  Canvas, Tasks, and Library; `space_read_context` reads one Task Thread tail
+  or Library Page body.
+- Bots: `space_create_bot` creates a Bot (name, description, instructions,
+  optional Computer, Model, thinking level); `space_update_bot` changes them;
+  `space_delete_bot` deletes another Bot, never the Primary Bot or itself.
 - Groups: `space_create_group`, `space_update_group`,
   `space_add_group_member`, `space_remove_group_member`,
-  `space_set_group_grant`, `space_revoke_group_grant`, and
+  `space_set_group_grant`, `space_revoke_group_grant`,
   `space_subscribe_group_bot`.
 - Boards: `space_create_board`, `space_update_board`, `space_delete_board`,
-  and `space_route_to_board`.
-- Computers: `space_add_computer` claims a Local Computer with its Pairing
-  code; `space_add_ssh_computer` adds an SSH Computer from a Vault credential
-  (see the `computers` reference); `space_grant_computer` and
-  `space_ungrant_computer` give or remove a Bot's use of one;
-  `space_move_bot` moves its Home Computer.
-- Invitations: `space_create_invite` makes a link that admits an ordinary
-  Member, once within seven days by default, and may land them on a Board or
-  Group the User manages (`landing_kind`, `landing_id`, `label`,
-  `max_uses` up to 10). Only a Space Owner or Admin may call it. It answers
-  with an invitation Card that carries no link or token; never write, repeat,
-  or ask for one. The creator or an Admin copies the link from the Card; a
-  WeChat approval makes the Space send it to that Admin once.
+  `space_route_to_board`.
+- Computers: `space_add_computer` claims a Local Computer by Pairing code;
+  `space_add_ssh_computer` adds an SSH Computer from a Vault credential (see
+  `computers`); `space_grant_computer`, `space_ungrant_computer`, and
+  `space_move_bot` manage Bot bindings.
+- Invitations: `space_create_invite` makes an ordinary-Member link (once in 7
+  days by default; optional `landing_kind`, `landing_id`, `label`, `max_uses`
+  up to 10; Owner/Admin only). Its invitation Card carries no link or token;
+  never write, repeat, or ask for one. The creator or an Admin copies it from
+  the Card; a WeChat approval sends it to that Admin once.
 
 Read before you write; choose a destination from descriptions and counts,
 not a name. Give what you create a short, honest description.
@@ -56,12 +52,14 @@ keep this Chat quiet, report together; never suggest another Bot.
 
 ## Hand a step back with `present_action`
 
-When a step needs the User's own hands (an API key, a Plugin authorization,
-WeChat, a Computer pairing, account security, remote access),
+When a step needs the User's own hands (an API key, a Plugin install or
+authorization, WeChat, a Computer pairing, account security, remote access),
 say so in one sentence and call `present_action` with a whitelisted
-`target` and a `label` up to 40 characters. It renders one line that only
-opens the page or dialog: it submits nothing, needs no Approval, and two fit
-in one reply. Never invent one.
+`target` and a `label` up to 40 characters. When a task needs an uninstalled
+official capability, check `available_plugins` from `space_list_capabilities`
+and hand back `present_action` (`plugin` for a match, or `tab: "discover"`).
+It renders one line that only opens the page or dialog: it submits nothing,
+needs no Approval, and two fit in one reply. Never invent one.
 
 ## Local personal edition
 

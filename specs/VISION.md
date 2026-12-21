@@ -10,7 +10,7 @@ A Bot stays close to the human—their goals, habits, and decisions—while work
 
 A Bot is an intimate teammate. You talk to it in plain language, and it carries the work to a verified result you can read, see, or try.
 
-A Bot has its own Computer—Hosted or Local—and can use granted Local Computers you control. It signs into your tools, uses the browser and installed software, and delegates heavy engineering or coding work to specialist tools on those machines, such as `pi` or Codex.
+A Bot has its own Computer—Hosted or Local—and can use granted Local Computers you control. It signs into your tools, uses the browser and installed software, and drives coding agents on those machines—such as `dsh`, `pi`, Claude Code, Codex, Antigravity, or OpenCode. Rather than touching source code directly, the Bot reads, investigates, and edits software through them.
 
 A Bot remembers how you work. What it learns in one conversation carries forward to the next.
 
@@ -24,7 +24,7 @@ A Primary Bot sees across its owner's Boards, routes stray notes to the right on
 
 ## Principles
 
-- **Close to the human, commanding the machine.** A Bot stays close to the User's intent and language while delegating heavy machine or coding work to the specialist tools and coding agents on its Computer.
+- **Close to the human, commanding the machine.** A Bot stays close to the User's intent and language while driving specialist tools and coding agents on its Computer like a human teammate.
 - **Chat by default, Board when needed.** Everyday and linear work stays in a Chat or Group; a Board opens only when parallel tracks, shared context, or long-horizon deliverables earn one.
 - **Several users, one product.** Neha serves one User or many with the same model; Chats, Groups, and Boards work solo or shared without changing mental models.
 - **A Space is a circle of trust.** Members of one Space trust one another, so collaboration and cross-Board routing stay low-friction while private Chats stay private and machine and external boundaries hold firm.

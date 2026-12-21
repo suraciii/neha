@@ -81,7 +81,7 @@ A User starts in Chat and opens a Board only when conversation alone stops scali
 
 As someone building a product without managing terminals or raw code, I want my Bot to align the plan, drive coding agents on a Computer, and verify the running app before showing me the result.
 
-The Bot stays close to the human, handles non-code work and routing across Boards, and invokes installed coding agents such as `pi` or Codex.
+The Bot stays close to the human and handles non-code work and routing across Boards. For code reading, investigation, and editing, it drives installed coding agents (such as `dsh`, `pi`, Claude Code, Codex, Antigravity, or OpenCode) rather than touching source code directly.
 
 - Exercises:
   - Primary Bot

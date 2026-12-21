@@ -88,25 +88,6 @@ function commandsFor(sessions: () => Session[], onList?: (args: unknown) => void
         onList?.(args);
         // A fresh wire object per answer, as the Space sends one.
         return { sessions: sessions().map((entry) => ({ ...entry })) };
-      case "process_session_inspect":
-        return {
-          session_id: args?.session_id,
-          computer: "p1",
-          bot: "b1",
-          status: "running",
-          pty: true,
-          can_stop: true,
-          label: "Test suite",
-          command: "bun test",
-          started_at: new Date().toISOString(),
-          screen: {
-            columns: 80,
-            rows: 24,
-            cursor_row: 1,
-            cursor_col: 0,
-            content: "$ bun test\nboard green",
-          },
-        };
       case "process_session_stop":
         return { session_id: args?.session_id, stopped: true };
       default:
@@ -114,6 +95,12 @@ function commandsFor(sessions: () => Session[], onList?: (args: unknown) => void
     }
   });
   return { command } as unknown as Commands & { command: ReturnType<typeof vi.fn> };
+}
+
+function element<T extends Element>(root: ParentNode, selector: string): T {
+  const found = root.querySelector<T>(selector);
+  if (!found) throw new Error(`no ${selector} in the view`);
+  return found;
 }
 
 function view(commands: Commands) {
@@ -194,14 +181,10 @@ describe("Board background processes", () => {
     // The Board bar names the Board container and no Thread.
     expect(listed).toContainEqual({ chat: "board1" });
 
-    fireEvent.click(screen.container.querySelector<HTMLButtonElement>(".chat__processes")!);
-    const panel = await waitFor(() => {
-      const found = document.querySelector<HTMLElement>(".chat__processes-panel");
-      if (!found) throw new Error("the process panel did not open");
-      return found;
-    });
+    fireEvent.click(element<HTMLButtonElement>(screen.container, ".chat__processes"));
+    const panel = await waitFor(() => element<HTMLElement>(document, ".chat__processes-panel"));
     expect(panel.querySelectorAll(".process-row")).toHaveLength(1);
-    fireEvent.click(panel.querySelector<HTMLButtonElement>(".process-stop")!);
+    fireEvent.click(element<HTMLButtonElement>(panel, ".process-stop"));
     expect(commands.command).not.toHaveBeenCalledWith("process_session_stop", expect.anything());
     const confirm = await waitFor(() => {
       const found = panel.querySelector<HTMLButtonElement>(".process-confirm-stop");
@@ -241,23 +224,19 @@ describe("Board background processes", () => {
     expect(document.querySelector(".task-dialog .chat__processes-count")?.textContent).toBe("1");
   });
 
-  it("keeps a Board process's open output in the pill across a live wake", async () => {
+  it("keeps a Board process's armed Stop in the pill across a live wake", async () => {
     const commands = commandsFor(() => [session()]);
     const screen = view(commands);
     await waitFor(() => expect(screen.container.querySelector(".chat__processes")).not.toBeNull());
-    fireEvent.click(screen.container.querySelector<HTMLButtonElement>(".chat__processes")!);
-    const panel = await waitFor(() => {
-      const found = document.querySelector<HTMLElement>(".chat__processes-panel");
-      if (!found) throw new Error("the process panel did not open");
-      return found;
-    });
-    fireEvent.click(panel.querySelector<HTMLButtonElement>(".process-expand")!);
-    await waitFor(() =>
-      expect(panel.querySelector(".process-screen")?.textContent).toContain("board green"),
-    );
+    fireEvent.click(element<HTMLButtonElement>(screen.container, ".chat__processes"));
+    const panel = await waitFor(() => element<HTMLElement>(document, ".chat__processes-panel"));
+    expect(panel.querySelector(".process-expand")).toBeNull();
+    expect(panel.querySelector(".process-dialog-open")).toBeNull();
+    fireEvent.click(element<HTMLButtonElement>(panel, ".process-stop"));
+    await waitFor(() => expect(panel.querySelector(".process-confirm-stop")).not.toBeNull());
 
     // The Board gets a live wake; the refreshed list answers new objects for
-    // the same session, and the popover must keep the terminal open.
+    // the same session, and the popover keeps the armed Stop in place.
     commands.onBackgroundProcessesChanged?.("p1");
     await waitFor(
       () =>
@@ -266,34 +245,23 @@ describe("Board background processes", () => {
         ).toBeGreaterThanOrEqual(2),
       { timeout: 2000 },
     );
-    await waitFor(() =>
-      expect(panel.querySelector(".process-screen")?.textContent).toContain("board green"),
-    );
-    expect(panel.querySelector(".process-expand")?.getAttribute("aria-expanded")).toBe("true");
+    expect(panel.querySelector(".process-confirm-stop")).not.toBeNull();
+    expect(commands.command).not.toHaveBeenCalledWith("process_session_inspect", expect.anything());
   });
 
-  it("lets a Board Thread reader inspect a process in place", async () => {
+  it("shows process metadata and Stop in a Board Thread pill without terminal inspect", async () => {
     const commands = commandsFor(() => [session()]);
     thread(commands);
     await waitFor(() =>
       expect(document.querySelector(".task-dialog .chat__processes")).not.toBeNull(),
     );
-    fireEvent.click(document.querySelector<HTMLButtonElement>(".task-dialog .chat__processes")!);
-    const panel = await waitFor(() => {
-      const found = document.querySelector<HTMLElement>(".chat__processes-panel");
-      if (!found) throw new Error("the process panel did not open");
-      return found;
-    });
-    fireEvent.click(panel.querySelector<HTMLButtonElement>(".process-expand")!);
-    await waitFor(() =>
-      expect(commands.command).toHaveBeenCalledWith("process_session_inspect", {
-        computer: "p1",
-        session_id: "s1",
-        view: "screen",
-      }),
-    );
-    await waitFor(() =>
-      expect(panel.querySelector(".process-screen")?.textContent).toContain("board green"),
-    );
+    fireEvent.click(element<HTMLButtonElement>(document, ".task-dialog .chat__processes"));
+    const panel = await waitFor(() => element<HTMLElement>(document, ".chat__processes-panel"));
+    expect(panel.querySelector(".process-name")?.textContent).toBe("Test suite");
+    expect(panel.querySelector(".process-cwd")?.textContent).toBe("…/neha/ui");
+    expect(panel.querySelector(".process-stop")).not.toBeNull();
+    expect(panel.querySelector(".process-expand")).toBeNull();
+    expect(panel.querySelector(".process-dialog-open")).toBeNull();
+    expect(commands.command).not.toHaveBeenCalledWith("process_session_inspect", expect.anything());
   });
 });

@@ -23,7 +23,7 @@ pub const SPACE_LIST_GROUPS: &str = "space_list_groups";
 pub const SPACE_LIST_BOARDS: &str = "space_list_boards";
 /// Reads one readable Board's Canvas, Tasks, and recent Library items.
 pub const SPACE_READ_BOARD: &str = "space_read_board";
-/// Lists the Models, Skills, and MCP servers available to this Run.
+/// Lists the Models, Skills, MCP servers, and uninstalled official Plugins available to this Run.
 pub const SPACE_LIST_CAPABILITIES: &str = "space_list_capabilities";
 /// Creates a Bot on the owner's Space Computer.
 pub const SPACE_CREATE_BOT: &str = "space_create_bot";
@@ -604,7 +604,7 @@ pub enum SpaceManagementCall {
     ReadBoard(ReadBoardArguments),
     /// Reads one Task Thread tail or one Library Page body.
     ReadContext(ReadContextArguments),
-    /// Lists the Models, Skills, and MCP servers available to this Run.
+    /// Lists the Models, Skills, MCP servers, and uninstalled official Plugins available to this Run.
     ListCapabilities,
     /// Reports this Space's name, external origin, and supported Computers.
     Info,
@@ -1102,7 +1102,7 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
 
         ToolSpec {
             name: SPACE_LIST_CAPABILITIES.to_owned(),
-            description: "List the Models, Skills, and MCP servers available to this Run."
+            description: "List the Models, Skills, and MCP servers available to this Run, plus uninstalled official Plugins the User can install."
                 .to_owned(),
             parameters: json!({"type": "object", "properties": {}, "additionalProperties": false}),
         },

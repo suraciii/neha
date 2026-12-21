@@ -180,14 +180,13 @@ function OngoingRow(props: {
 
 // One granted Computer's process list under its own row, so a Run that moves
 // between machines never swaps another machine's processes into view.
-function MachineProcesses(props: { commands: Commands; computer: string; resetKey: string }) {
+function MachineProcesses(props: { commands: Commands; computer: string }) {
   const list = createProcessList(props.commands, () => ({ computer: props.computer }));
   return (
     <BackgroundProcessSection
       items={list.items()}
       commands={props.commands}
       onChanged={list.refresh}
-      resetKey={props.resetKey}
     />
   );
 }
@@ -339,13 +338,10 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   const online = (target: PanelTarget): boolean =>
     target.home ? computerOnline() : target.computer.online === true;
   // The Home Computer's processes keep their own list under its row; a granted
-  // Computer reads its own below. A process terminal belongs to the Computer
-  // and Conversation on screen, so switching either resets its expansion.
+  // Computer reads its own below.
   const processList = createProcessList(props.commands, () =>
     props.computer === null ? null : { computer: props.computer.id },
   );
-  const processResetKey = () =>
-    `${props.conversationId ?? ""}\u0000${props.bot?.id ?? ""}\u0000${props.computer?.id ?? ""}`;
   const screenOffered = () => computerOffersScreen(props.computer);
   // A Computer with a screen opens it from the preview frame; while the Screen
   // is open the frame is gone rather than duplicated beside the conversation.
@@ -1011,15 +1007,10 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                         items={processList.items()}
                         commands={props.commands}
                         onChanged={processList.refresh}
-                        resetKey={processResetKey()}
                       />
                     </Show>
                     <Show when={!target.home}>
-                      <MachineProcesses
-                        commands={props.commands}
-                        computer={target.id}
-                        resetKey={`${props.conversationId ?? ""}\u0000${props.bot?.id ?? ""}\u0000${target.id}`}
-                      />
+                      <MachineProcesses commands={props.commands} computer={target.id} />
                     </Show>
                   </li>
                 );

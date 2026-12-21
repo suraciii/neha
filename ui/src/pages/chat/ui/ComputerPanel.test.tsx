@@ -1699,7 +1699,7 @@ describe("ComputerPanel background processes", () => {
     expect(panel.container.querySelector(".computer__processes")).toBeNull();
   });
 
-  it("renders running, ended, and redacted rows and reads a terminal on demand", async () => {
+  it("renders running, ended, and redacted rows and stops a process after confirmation", async () => {
     const command = vi.fn(async (name: string, args?: { session_id?: string }) => {
       if (name === "subagent_list") return { subagents: [] };
       if (name === "process_session_list") {
@@ -1728,23 +1728,6 @@ describe("ComputerPanel background processes", () => {
           ],
         };
       }
-      if (name === "process_session_inspect") {
-        return {
-          session_id: args?.session_id,
-          computer: "p1",
-          bot: "b1",
-          status: "running",
-          pty: true,
-          can_stop: true,
-          screen: {
-            columns: 80,
-            rows: 24,
-            cursor_row: 1,
-            cursor_col: 0,
-            content: "$ bun dev\nready on :4000",
-          },
-        };
-      }
       if (name === "process_session_stop") {
         return { session_id: args?.session_id, stopped: true };
       }
@@ -1763,28 +1746,13 @@ describe("ComputerPanel background processes", () => {
     expect(element(section, "[data-session='session-2'] .process-meta").textContent).toContain(
       "Exit code 3",
     );
+    expect(section.querySelector(".process-expand")).toBeNull();
+    expect(section.querySelector(".process-dialog-open")).toBeNull();
 
     const redacted = element<HTMLElement>(section, "[data-session='session-3']");
     expect(redacted.querySelector(".process-name")?.textContent).toBe("Another user's process");
     expect(redacted.querySelector(".process-cwd")).toBeNull();
-    expect(redacted.querySelector(".process-expand")).toBeNull();
     expect(redacted.querySelector(".process-icon")).toBeNull();
-
-    fireEvent.click(
-      element<HTMLButtonElement>(section, "[data-session='session-1'] .process-expand"),
-    );
-    await waitFor(() =>
-      expect(command).toHaveBeenCalledWith("process_session_inspect", {
-        computer: "p1",
-        session_id: "session-1",
-        view: "screen",
-      }),
-    );
-    await waitFor(() =>
-      expect(
-        panel.container.querySelector("[data-session='session-1'] .process-screen")?.textContent,
-      ).toContain("ready on :4000"),
-    );
 
     fireEvent.click(
       element<HTMLButtonElement>(section, "[data-session='session-1'] .process-stop"),
@@ -1803,6 +1771,7 @@ describe("ComputerPanel background processes", () => {
         session_id: "session-1",
       }),
     );
+    expect(command).not.toHaveBeenCalledWith("process_session_inspect", expect.anything());
   });
 
   it("names the background processes a Computer stop ends", async () => {
@@ -1986,27 +1955,10 @@ describe("ComputerPanel background processes", () => {
     expect(machineRow(panel.container, "p3").textContent).not.toContain("Dev server");
   });
 
-  it("keeps an open process terminal when an activity update stays on the same Computer", async () => {
+  it("keeps an armed process Stop when an activity update stays on the same Computer", async () => {
     const command = vi.fn(async (name: string) => {
       if (name === "subagent_list") return { subagents: [] };
       if (name === "process_session_list") return { sessions: [session()] };
-      if (name === "process_session_inspect") {
-        return {
-          session_id: "session-1",
-          computer: "p1",
-          bot: "b1",
-          status: "running",
-          pty: true,
-          can_stop: true,
-          screen: {
-            columns: 80,
-            rows: 24,
-            cursor_row: 0,
-            cursor_col: 0,
-            content: "ready on :4000",
-          },
-        };
-      }
       throw new Error(`unexpected command ${name}`);
     });
     const [activity, setActivity] = createSignal<RunActivity | null>(activityAt("p1"));
@@ -2024,14 +1976,16 @@ describe("ComputerPanel background processes", () => {
       />
     ));
     fireEvent.click(
-      await waitFor(() => element<HTMLButtonElement>(panel.container, ".process-dialog-open")),
+      await waitFor(() => element<HTMLButtonElement>(panel.container, ".process-stop")),
     );
-    await waitFor(() => expect(document.querySelector(".process-dialog__screen")).not.toBeNull());
+    await waitFor(() =>
+      expect(panel.container.querySelector(".process-confirm-stop")).not.toBeNull(),
+    );
 
-    // A new activity for the same Computer recomputes the derived reset key to
-    // the same value; the open terminal must not be reset by that update.
+    // A new activity for the same Computer stays on the same row without
+    // unmounting or disarming its confirmation.
     flush(() => setActivity(activityAt("p1")));
-    await waitFor(() => expect(document.querySelector(".process-dialog__screen")).not.toBeNull());
-    expect(document.querySelector(".dialog")).not.toBeNull();
+    expect(panel.container.querySelector(".process-confirm-stop")).not.toBeNull();
+    expect(command).not.toHaveBeenCalledWith("process_session_inspect", expect.anything());
   });
 });

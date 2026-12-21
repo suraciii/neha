@@ -946,9 +946,8 @@ const S2_SPACING_TARGETS: {
 }[] = [
   // S2 migrates the linear menu, standard fields/forms, and the dialog gaps.
   // Special shells (auth's compact form, settings' own dialog chrome) stay
-  // outside this list. DialogShell body overrides
-  // `.process-dialog__body` (dense terminal chrome) and
-  // `.credential-dialog__body` (a secure credential form with its own 14px
+  // outside this list. Custom DialogShell body overrides (such as
+  // `.credential-dialog__body`, a secure credential form with its own 14px
   // rhythm) are explicit opt-outs, not accidental gaps; `.dialog__stack` is a
   // standard stacked body and stays in scope.
   {

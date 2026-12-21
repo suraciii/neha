@@ -1,7 +1,6 @@
 /* The background-process rows shared by the Activity panel and the Chat
-   header, the wide read-only terminal, and the header's quiet pill. One row is
-   a name, its directory, its state, and its quiet actions: no card around a
-   card. */
+   header, plus the header's quiet pill. One row is a name, its directory, its
+   state, and its quiet actions: no card around a card. */
 
 @layer pages {
   .process-list {
@@ -106,8 +105,6 @@
   }
 
   .process-stop,
-  .process-expand,
-  .process-dialog-open,
   .process-cancel,
   .process-confirm-stop {
     padding: 0;
@@ -121,8 +118,6 @@
   }
 
   .process-stop:hover:not(:disabled),
-  .process-expand:hover:not(:disabled),
-  .process-dialog-open:hover:not(:disabled),
   .process-cancel:hover:not(:disabled),
   .process-confirm-stop:hover:not(:disabled) {
     color: var(--ink);
@@ -131,10 +126,6 @@
   .process-copy {
     flex: none;
     justify-content: center;
-    padding: 2px 4px;
-  }
-
-  .process-copy--icon {
     width: var(--h-ctl-sm);
     padding: 0;
   }
@@ -149,126 +140,12 @@
     color: var(--danger);
   }
 
-  .process-toolbar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: flex-end;
-    gap: 8px;
-    min-width: 0;
-  }
-
   .process-error {
     flex: 1 1 100%;
     margin: 0;
     color: var(--danger);
     font-size: var(--text-sm);
     line-height: 1.4;
-  }
-
-  .process-terminal .process-error,
-  .process-dialog__body .process-error {
-    flex: none;
-  }
-
-  .process-note {
-    margin: 0;
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    line-height: 1.45;
-  }
-
-  .process-terminal {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    min-width: 0;
-    margin-top: 2px;
-  }
-
-  /* The terminal is a viewport, not a second card: one sunken sheet, no
-     border and no heading of its own. It reads as read-only paper. */
-  .process-screen {
-    max-height: 240px;
-    margin: 0;
-    padding: 8px 10px;
-    overflow: auto;
-    overscroll-behavior: contain;
-    border-radius: var(--r-sm);
-    background: var(--sunken);
-    color: var(--ink);
-    font-size: var(--text-sm);
-    line-height: 1.45;
-    tab-size: 4;
-    white-space: pre;
-  }
-
-  /* The header's popover is narrow, so its preview keeps a shorter viewport:
-     the rows beside it stay reachable without a nested scroll fight. */
-  .process-terminal--preview .process-screen {
-    max-height: 160px;
-  }
-
-  /* The wide terminal: the dialog body is one column whose screen is the
-     viewport that takes the remaining height without wrapping 120 columns. */
-
-  .process-dialog__body {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    min-height: 0;
-    overflow: hidden;
-    padding: 12px 16px 16px;
-  }
-
-  .process-dialog__bar {
-    display: flex;
-    flex: none;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px 12px;
-    min-width: 0;
-  }
-
-  .process-dialog__summary {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px 10px;
-    min-width: 0;
-  }
-
-  .process-dialog__field {
-    display: flex;
-    flex: 1 1 220px;
-    align-items: center;
-    gap: 4px;
-    min-width: 0;
-  }
-
-  .process-dialog__path {
-    flex: 1;
-    min-width: 0;
-    overflow-wrap: anywhere;
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    line-height: 1.4;
-  }
-
-  .process-dialog__screen {
-    flex: 1;
-    min-height: 0;
-    margin: 0;
-    padding: 8px 10px;
-    overflow: auto;
-    overscroll-behavior: contain;
-    border-radius: var(--r-sm);
-    background: var(--sunken);
-    color: var(--ink);
-    font-size: var(--text-sm);
-    line-height: 1.45;
-    tab-size: 4;
-    white-space: pre;
   }
 
   /* The Chat header's pill: the terminal glyph and the count of the
@@ -329,32 +206,22 @@
     }
 
     .process-stop,
-    .process-expand,
-    .process-dialog-open,
     .process-cancel,
     .process-confirm-stop {
       min-height: var(--h-ctl-md);
     }
 
     .process-copy {
-      min-height: var(--h-ctl-md);
-    }
-
-    .process-copy--icon {
       width: var(--h-ctl-md);
       min-width: var(--h-ctl-md);
       min-height: var(--h-ctl-md);
     }
   }
 
-  /* A narrow dialog trims its padding. A phone header has room for one glyph
-     and the count, as the Subagent control beside it does: the two circles
-     line up on the control step token and keep the touch floor. */
+  /* A phone header has room for one glyph and the count, as the Subagent
+     control beside it does: the two circles line up on the control step token
+     and keep the touch floor. */
   @media (max-width: 560px) {
-    .process-dialog__body {
-      padding: 8px 12px 12px;
-    }
-
     .chat__processes {
       position: relative;
       width: var(--h-ctl-md);

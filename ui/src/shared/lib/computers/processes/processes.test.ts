@@ -91,7 +91,7 @@ describe("process wording", () => {
 });
 
 describe("coding agent detection", () => {
-  it("recognizes the four tools behind common command wrappers", () => {
+  it("recognizes the six tools behind common command wrappers", () => {
     expect(
       detectCodingAgent(
         item({
@@ -155,6 +155,61 @@ describe("coding agent detection", () => {
       copyValue: "claude --resume claude-two",
       copyKind: "resume",
     });
+    expect(detectCodingAgent(item({ command: 'claude -r claude-short -p "continue"' }))).toEqual({
+      tool: "Claude",
+      sessionId: "claude-short",
+      copyValue: "claude --resume claude-short",
+      copyKind: "resume",
+    });
+    expect(
+      detectCodingAgent(
+        item({ command: 'env FOO=bar agy --resume conv-123 -p "continue auth fix"' }),
+      ),
+    ).toEqual({
+      tool: "Antigravity",
+      sessionId: "conv-123",
+      copyValue: "agy --resume conv-123",
+      copyKind: "resume",
+    });
+    expect(
+      detectCodingAgent(item({ command: 'agy --conversation conv-456 -p "inspect tests"' })),
+    ).toEqual({
+      tool: "Antigravity",
+      sessionId: "conv-456",
+      copyValue: "agy --resume conv-456",
+      copyKind: "resume",
+    });
+    expect(detectCodingAgent(item({ command: 'agy -r conv-789 -p "follow up"' }))).toEqual({
+      tool: "Antigravity",
+      sessionId: "conv-789",
+      copyValue: "agy --resume conv-789",
+      copyKind: "resume",
+    });
+    expect(
+      detectCodingAgent(
+        item({
+          command:
+            'cd /repo && opencode run --standalone --format json --auto -s ses_fix_auth "task"',
+        }),
+      ),
+    ).toEqual({
+      tool: "OpenCode",
+      sessionId: "ses_fix_auth",
+      copyValue: "opencode -s ses_fix_auth",
+      copyKind: "resume",
+    });
+    expect(detectCodingAgent(item({ command: "opencode --session ses_123" }))).toEqual({
+      tool: "OpenCode",
+      sessionId: "ses_123",
+      copyValue: "opencode -s ses_123",
+      copyKind: "resume",
+    });
+    expect(detectCodingAgent(item({ command: "opencode -s ses_456" }))).toEqual({
+      tool: "OpenCode",
+      sessionId: "ses_456",
+      copyValue: "opencode -s ses_456",
+      copyKind: "resume",
+    });
   });
 
   it("reads the recommended command line for each tool", () => {
@@ -198,6 +253,24 @@ describe("coding agent detection", () => {
       tool: "Claude",
       sessionId: "claude-123",
       copyValue: "claude --resume claude-123",
+      copyKind: "resume",
+    });
+    expect(detectCodingAgent(item({ command: 'agy --resume conv_abc -p "continue"' }))).toEqual({
+      tool: "Antigravity",
+      sessionId: "conv_abc",
+      copyValue: "agy --resume conv_abc",
+      copyKind: "resume",
+    });
+    expect(
+      detectCodingAgent(
+        item({
+          command: 'opencode run --standalone --format json --auto -s ses_fix_auth "task"',
+        }),
+      ),
+    ).toEqual({
+      tool: "OpenCode",
+      sessionId: "ses_fix_auth",
+      copyValue: "opencode -s ses_fix_auth",
       copyKind: "resume",
     });
   });
@@ -274,6 +347,24 @@ describe("coding agent detection", () => {
     });
     expect(detectCodingAgent(item({ command: "claude -p --resume=example" }))).toEqual({
       tool: "Claude",
+      sessionId: null,
+      copyValue: null,
+      copyKind: null,
+    });
+    expect(detectCodingAgent(item({ command: 'agy -p "--resume fake"' }))).toEqual({
+      tool: "Antigravity",
+      sessionId: null,
+      copyValue: null,
+      copyKind: null,
+    });
+    expect(detectCodingAgent(item({ command: "agy -p --resume fake" }))).toEqual({
+      tool: "Antigravity",
+      sessionId: null,
+      copyValue: null,
+      copyKind: null,
+    });
+    expect(detectCodingAgent(item({ command: 'opencode run --prompt "--session fake"' }))).toEqual({
+      tool: "OpenCode",
       sessionId: null,
       copyValue: null,
       copyKind: null,
@@ -361,6 +452,22 @@ describe("coding agent detection", () => {
       copyValue: "codex resume codex-win",
       copyKind: "resume",
     });
+    expect(
+      detectCodingAgent(item({ command: 'C:\\Users\\ada\\bin\\agy.exe --resume agy-win -p "go"' })),
+    ).toEqual({
+      tool: "Antigravity",
+      sessionId: "agy-win",
+      copyValue: "agy --resume agy-win",
+      copyKind: "resume",
+    });
+    expect(
+      detectCodingAgent(item({ command: 'C:\\tools\\opencode.exe run -s ses_win "task"' })),
+    ).toEqual({
+      tool: "OpenCode",
+      sessionId: "ses_win",
+      copyValue: "opencode -s ses_win",
+      copyKind: "resume",
+    });
   });
 
   it("rejects identifiers that could inject a command or a flag", () => {
@@ -373,6 +480,13 @@ describe("coding agent detection", () => {
       "claude --resume=abc&calc",
       "claude --resume abc;rm",
       "claude --resume --dangerously-skip-permissions",
+      "claude -r 'bad;id'",
+      'agy --resume "$(rm -rf /)"',
+      "agy --conversation 'conv;ls'",
+      "agy -r -flag",
+      'opencode run -s "$(whoami)" "task"',
+      "opencode --session 'ses;rm -rf /'",
+      "opencode -s ../../etc/passwd",
       "dsh --session-id -abc",
       `dsh --session-id ${"a".repeat(129)}`,
     ];
