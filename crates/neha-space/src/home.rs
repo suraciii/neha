@@ -481,7 +481,7 @@ mod tests {
         assert!(dir.path().join("plugin-data").is_dir());
         assert!(
             !dir.path().join("workspaces").exists(),
-            "a Worker-backed Space keeps no local Workspace root"
+            "a Worker-backed Space keeps no local working directory root"
         );
     }
 

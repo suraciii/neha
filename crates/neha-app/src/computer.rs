@@ -140,7 +140,7 @@ pub async fn run(space: Option<String>, workspace: Option<PathBuf>) -> Result<()
             "Computer {} is running for {}.",
             config.computer, config.space_url
         );
-        println!("Workspace root: {}", config.workspace.display());
+        println!("Working directory: {}", config.workspace.display());
     }
     println!("Press Ctrl-C to stop.");
 
@@ -1357,7 +1357,10 @@ mod tests {
         // daemon creates anything.
         let nested = second.join("nested");
         let error = store.check(&nested).unwrap_err();
-        assert!(error.contains("another Space's workspace"), "{error}");
+        assert!(
+            error.contains("another Space's working directory"),
+            "{error}"
+        );
         assert!(!nested.exists(), "the check creates no directory");
 
         // A candidate clear of every paired Workspace passes.

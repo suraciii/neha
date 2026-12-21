@@ -78,7 +78,7 @@ pub(super) enum ComputerCommand {
         /// configuration directory.
         #[arg(long)]
         ticket_file: Option<std::path::PathBuf>,
-        /// The Workspace root that holds one folder per Bot.
+        /// The working directory that holds one folder per Bot.
         #[arg(long)]
         workspace: Option<std::path::PathBuf>,
         /// Pair without asking for confirmation.
@@ -103,7 +103,7 @@ pub(super) enum ComputerCommand {
         /// desktop passes the Space it shows.
         #[arg(long)]
         space: Option<String>,
-        /// The Workspace root that holds one folder per Bot; with several
+        /// The working directory that holds one folder per Bot; with several
         /// Spaces, pass --space to choose which one gets it.
         #[arg(long)]
         workspace: Option<std::path::PathBuf>,
@@ -175,7 +175,7 @@ pub(super) enum ComputerCommand {
         #[command(subcommand)]
         command: service::ServiceCommand,
     },
-    /// Clear a Hosted Computer's Workspace.
+    /// Clear a Hosted Computer's working directory.
     Reset {
         /// The Hosted Computer identifier.
         computer: Id,
@@ -264,7 +264,7 @@ pub(super) enum PairingsCommand {
         /// The Computer id an upsert records, or the one a remove-if must find.
         #[arg(long)]
         computer: Option<Id>,
-        /// The Workspace an upsert records, or the old one a migrate moves.
+        /// The working directory an upsert records, or the old one a migrate moves.
         #[arg(long)]
         workspace: Option<std::path::PathBuf>,
         /// The old loopback key a migrate moves.
@@ -391,7 +391,7 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
                 client::command_typed(&credential, CommandCall::ComputerAdd { code }).await?;
             let id = computer.id;
             println!("Added Computer {id} ({}).", computer.kind);
-            println!("  Workspace: {}", computer.workspace);
+            println!("  Working directory: {}", computer.workspace);
             println!("Create a Bot on it with: neha bot create <name> --computer {id}");
         }
         ComputerCommand::Create {
@@ -419,7 +419,7 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
                 result.name,
                 result.sharing.as_str()
             );
-            println!("  Workspace: {}", result.workspace);
+            println!("  Working directory: {}", result.workspace);
         }
         ComputerCommand::Update {
             computer,
@@ -465,9 +465,9 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
             );
             if workspace_requested {
                 if result.workspace.is_empty() {
-                    println!("  Workspace: none");
+                    println!("  Working directory: none");
                 } else {
-                    println!("  Workspace: {}", escape_text(&result.workspace));
+                    println!("  Working directory: {}", escape_text(&result.workspace));
                 }
             }
             if requested_geometry && let Some(geometry) = result.screen_geometry {

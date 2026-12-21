@@ -117,8 +117,8 @@ pub(super) enum BotCommand {
     ///
     /// Current native Local Computers run as your machine user and have no
     /// folder fence, so they ignore grants; the Bot works in its own folder
-    /// inside the Computer's Workspace, governed by the Computer's execution
-    /// policy.
+    /// inside the Computer's working directory, governed by the Computer's
+    /// execution policy.
     Grant {
         /// The Bot identifier.
         bot: Id,
@@ -319,7 +319,7 @@ pub(super) fn confirm_full_access(
         output,
         "everything this machine's user can, inside and outside its"
     )?;
-    writeln!(output, "Workspace and granted folders.")?;
+    writeln!(output, "working directory and granted folders.")?;
     writeln!(
         output,
         "It can also read Neha's configuration directory, ~/.config/neha by"
@@ -510,7 +510,7 @@ async fn create(
         &result.computer.workspace,
         result.computer.path_style,
     ) {
-        println!("  Workspace: {}", visible_text(&workspace));
+        println!("  Working directory: {}", visible_text(&workspace));
     }
     println!(
         "Say hello with: neha chat send --bot {} \"hello\"",
@@ -870,7 +870,7 @@ async fn show(credential: &Credential, bot: Id) -> Result<()> {
         &result.computer.workspace,
         result.computer.path_style,
     ) {
-        println!("  Workspace: {}", visible_text(&workspace));
+        println!("  Working directory: {}", visible_text(&workspace));
     }
     // `bot access` prints the same lines. The Space hides another
     // User's file access, so the panel says whose it is instead.

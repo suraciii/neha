@@ -287,8 +287,9 @@ async fn approve_pairing(
 pub(crate) fn normalize_pairing_workspace(workspace: &str) -> Result<String, ApiError> {
     let workspace = workspace.strip_prefix(r"\\?\").unwrap_or(workspace);
     let style = neha::folder::workspace_path_style(workspace);
-    neha::folder::normalize_recorded_workspace_for(workspace, style)
-        .map_err(|error| ApiError::invalid_argument(format!("the workspace {}", error.reason())))
+    neha::folder::normalize_recorded_workspace_for(workspace, style).map_err(|error| {
+        ApiError::invalid_argument(format!("the working directory {}", error.reason()))
+    })
 }
 
 /// Returns the Computers a User owns, in creation order.

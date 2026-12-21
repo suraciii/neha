@@ -65,7 +65,7 @@ fn validate(config: &Config) -> Result<()> {
         bail!("the saved computer configuration has an unusable token");
     }
     if let Err(error) = recorded_workspace_path(&config.workspace) {
-        bail!("the saved computer configuration has an unusable Workspace: {error}");
+        bail!("the saved computer configuration has an unusable working directory: {error}");
     }
 
     Ok(())
@@ -515,7 +515,7 @@ pub async fn pair(
 
     let workspace_text = workspace
         .to_str()
-        .context("the Workspace path is not valid UTF-8; pairing needs a text path")?;
+        .context("the working directory path is not valid UTF-8; pairing needs a text path")?;
     // Windows `canonicalize` returns a verbatim `\\?\C:\...` path, which the
     // Space refuses; its drive-letter spelling names the same directory.
     #[cfg(windows)]
@@ -632,7 +632,7 @@ async fn pair_with_code(
     )?;
     let workspace_text = workspace
         .to_str()
-        .context("the Workspace path is not valid UTF-8; pairing needs a text path")?;
+        .context("the working directory path is not valid UTF-8; pairing needs a text path")?;
 
     let machine = machine_name();
     let token = client::random_secret();
@@ -800,7 +800,7 @@ fn apply_pairing_update_at(
                 bail!("the pairing token is empty or carries surrounding whitespace");
             }
             if let Err(error) = recorded_workspace_path(&workspace) {
-                bail!("the pairing Workspace is not usable: {error}");
+                bail!("the pairing working directory is not usable: {error}");
             }
             let expected_key = space_key.clone();
             let config = normalized(Config {
@@ -1807,7 +1807,10 @@ fn space_workspace_among(
     others: &[PathBuf],
 ) -> Result<PathBuf> {
     let Some(user_home) = user_home else {
-        bail!("the user home is not set; pass --workspace to choose where the Bot Workspaces live");
+        bail!(
+            "the user home is not set; pass --workspace to choose where the Bot working \
+             directories live"
+        );
     };
     let root = user_home.join(".neha");
     if is_loopback_space_url(space_key) {
@@ -1918,12 +1921,12 @@ fn workspace_spelling(path: &Path) -> PathBuf {
 /// sentence naming the Workspace.
 pub(super) fn normalized_workspace_path(workspace: &Path) -> Result<PathBuf> {
     let spelling = workspace_spelling(workspace);
-    let text = spelling
-        .to_str()
-        .context("the Workspace path is not valid UTF-8; choose a path this machine can name")?;
+    let text = spelling.to_str().context(
+        "the working directory path is not valid UTF-8; choose a path this machine can name",
+    )?;
     let style = neha::folder::workspace_path_style(text);
     let normalized = neha::folder::normalize_workspace_for(text, style)
-        .map_err(|error| anyhow::anyhow!("the workspace {text} {}", error.reason()))?;
+        .map_err(|error| anyhow::anyhow!("the working directory {text} {}", error.reason()))?;
 
     Ok(PathBuf::from(normalized))
 }
@@ -1937,12 +1940,12 @@ pub(super) fn normalized_workspace_path(workspace: &Path) -> Result<PathBuf> {
 /// `..`, control characters, and unsafe Windows components are refused.
 pub(super) fn recorded_workspace_path(workspace: &Path) -> Result<PathBuf> {
     let spelling = workspace_spelling(workspace);
-    let text = spelling
-        .to_str()
-        .context("the Workspace path is not valid UTF-8; choose a path this machine can name")?;
+    let text = spelling.to_str().context(
+        "the working directory path is not valid UTF-8; choose a path this machine can name",
+    )?;
     let style = neha::folder::workspace_path_style(text);
     neha::folder::normalize_recorded_workspace_for(text, style)
-        .map_err(|error| anyhow::anyhow!("the workspace {text} {}", error.reason()))?;
+        .map_err(|error| anyhow::anyhow!("the working directory {text} {}", error.reason()))?;
 
     Ok(spelling)
 }
@@ -2373,14 +2376,16 @@ fn refuse_containment(
     };
     if inside {
         bail!(
-            "the workspace {} is inside {label} {}; choose a workspace outside it",
+            "the working directory {} is inside {label} {}; choose a working directory \
+             outside it",
             workspace.display(),
             protected.display()
         );
     }
     if contains {
         bail!(
-            "{label} {} is inside the workspace {}; choose a workspace that does not contain it",
+            "{label} {} is inside the working directory {}; choose a working directory \
+             that does not contain it",
             protected.display(),
             workspace.display()
         );
@@ -2556,20 +2561,23 @@ fn refuse_workspace_pair(left: &Path, right: &Path) -> Result<()> {
     };
     if same {
         bail!(
-            "the workspace {} is used by more than one Space; give each Space its own --workspace",
+            "the working directory {} is used by more than one Space; give each Space its \
+             own --workspace",
             left.display()
         );
     }
     if left_inside {
         bail!(
-            "the workspace {} is inside another Space's workspace {}; give each Space its own --workspace",
+            "the working directory {} is inside another Space's working directory {}; give \
+             each Space its own --workspace",
             left.display(),
             right.display()
         );
     }
     if right_inside {
         bail!(
-            "the workspace {} contains another Space's workspace {}; give each Space its own --workspace",
+            "the working directory {} contains another Space's working directory {}; give \
+             each Space its own --workspace",
             left.display(),
             right.display()
         );
@@ -3448,7 +3456,7 @@ mod pairings_tests {
             .unwrap_err()
             .to_string();
             assert!(
-                error.contains("another Space's workspace"),
+                error.contains("another Space's working directory"),
                 "{}: {error}",
                 candidate.display()
             );
@@ -3567,8 +3575,14 @@ mod pairings_tests {
         // Another Space's Workspace still refuses nesting beside protection.
         let other = root.join("spaces/one");
         for (workspace, words) in [
-            (other.join("nested"), "inside another Space's workspace"),
-            (root.join("spaces"), "contains another Space's workspace"),
+            (
+                other.join("nested"),
+                "inside another Space's working directory",
+            ),
+            (
+                root.join("spaces"),
+                "contains another Space's working directory",
+            ),
         ] {
             let error = refuse_protected_workspace_against(
                 &protected,
@@ -3677,7 +3691,7 @@ mod pairings_tests {
             std::fs::write(&path, document(bad).to_string()).unwrap();
             let error = format!("{:#}", Pairings::load_from(&path).unwrap_err());
             assert!(
-                error.contains("unusable Workspace") && error.contains(bad),
+                error.contains("unusable working directory") && error.contains(bad),
                 "{bad}: {error}"
             );
         }
@@ -3723,8 +3737,10 @@ mod pairings_tests {
             )
             .unwrap_err()
             .to_string();
+            let shown = bad.display().to_string();
             assert!(
-                error.contains("Workspace") || error.contains("workspace"),
+                error.contains("the pairing working directory is not usable")
+                    && error.contains(&shown),
                 "{bad:?}: {error}"
             );
         }

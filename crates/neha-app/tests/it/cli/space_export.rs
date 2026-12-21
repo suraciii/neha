@@ -192,7 +192,7 @@ async fn a_local_space_exports_a_verified_redacted_archive_and_selects_its_space
     let old = run(&home, &credential, &["bot", "create", "OldBot"]);
     let old_bot = first_word(&field(&old, "Created Bot "));
     let old_shown = run(&home, &credential, &["bot", "show", &old_bot]);
-    let old_workspace = field(&old_shown, "Workspace: ");
+    let old_workspace = field(&old_shown, "Working directory: ");
     let old_folder = Path::new(&old_workspace)
         .file_name()
         .expect("the Bot folder name")

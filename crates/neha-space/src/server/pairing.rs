@@ -76,7 +76,7 @@ pub(super) async fn computer_pair_start(
     let workspace = workspace.strip_prefix(r"\\?\").unwrap_or(workspace);
     if !is_pairing_text(workspace) {
         return Err(ApiError::invalid_argument(
-            "the workspace is not usable: it must be an absolute path of at most 256 bytes with no control characters",
+            "the working directory is not usable: it must be an absolute path of at most 256 bytes with no control characters",
         ));
     }
     let workspace = crate::commands::computers::normalize_pairing_workspace(workspace)?;
