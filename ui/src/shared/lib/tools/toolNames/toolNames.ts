@@ -90,6 +90,7 @@ const BUILT_IN_TOOLS: Record<string, MessageKey> = {
   remember: "tool.remember",
   forget: "tool.forget",
   task_create: "tool.taskCreate",
+  task_plan: "tool.taskPlan",
   task_list: "tool.taskList",
   task_release: "tool.taskRelease",
   task_fail: "tool.taskFail",

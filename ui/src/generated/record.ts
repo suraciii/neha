@@ -1047,11 +1047,7 @@ permissions?: Array<string> | null,
 /**
  * The Question a `question` Card asks.
  */
-question?: string | null,
-/**
- * The Task a `task` Card shows.
- */
-task?: string | null, };
+question?: string | null, };
 
 /**
  * A caution the User reads before allowing an action.

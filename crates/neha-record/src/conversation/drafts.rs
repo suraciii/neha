@@ -611,7 +611,6 @@ mod tests {
             server: None,
             permissions: None,
             question: None,
-            task: None,
         };
         let draft = MessageDraft::bot_card(
             bot,
@@ -660,7 +659,6 @@ mod tests {
             server: None,
             permissions: None,
             question: None,
-            task: None,
         };
         let draft =
             MessageDraft::bot_action_card(bot, acting, chat, message, String::new(), card.clone())

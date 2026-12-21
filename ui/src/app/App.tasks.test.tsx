@@ -492,15 +492,9 @@ describe("App Tasks and Boards", () => {
 
     flush(() => fireEvent.click(button(view, "Edit Task")));
     form = taskForm();
-    flush(() =>
-      fireEvent.change(form.querySelector<HTMLSelectElement>('select[name="task_assignee"]')!, {
-        target: { value: "" },
-      }),
-    );
-    fireEvent.submit(form.querySelector("form")!);
-    await waitFor(() =>
-      expect(space.taskUpdates).toContainEqual({ task: "t1", clear_assignee: true }),
-    );
+    const assigneeSelect = form.querySelector<HTMLSelectElement>('select[name="task_assignee"]')!;
+    // A plain Group Task has no Board claimants, so editing it offers no Unassigned choice.
+    expect([...assigneeSelect.options].map((option) => option.value)).not.toContain("");
   });
 
   it("keeps a same-named assignee apart on the Task card", async () => {

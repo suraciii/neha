@@ -2943,6 +2943,7 @@ const app: Record<AppKey, string> = {
   "tool.taskCreate": "创建任务",
   "tool.taskFail": "标记任务失败",
   "tool.taskList": "列出任务",
+  "tool.taskPlan": "规划任务",
   "tool.taskRelease": "交回任务",
   "tool.transferFile": "传输文件",
   "tool.tripleClick": "三击",

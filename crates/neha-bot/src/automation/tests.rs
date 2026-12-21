@@ -555,6 +555,10 @@ impl BotHost for HostReset {
         Box::pin(async { Ok(Vec::new()) })
     }
 
+    fn schedule_for_bot<'a>(&'a self, _bot: Id) -> BoxFuture<'a, Result<Vec<Id>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
     fn computer_resetting(&self, _computer: Id) -> bool {
         self.0
     }

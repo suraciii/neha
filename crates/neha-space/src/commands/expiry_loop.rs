@@ -347,7 +347,7 @@ async fn fail_stale_runs(server: &CommandPlane, deps: &RunDeps, halt: Option<&St
             .collect()
     };
     for run in candidates {
-        let _gate = server.runs.gate(run.bot).await;
+        let gate = server.runs.gate(run.bot).await;
         if startup_stopped(server, halt) {
             return;
         }
@@ -398,6 +398,31 @@ async fn fail_stale_runs(server: &CommandPlane, deps: &RunDeps, halt: Option<&St
                     .runs
                     .clear_active_run(current.bot, current.id, current.subagent);
                 server.runs.enqueue_deps(deps, current.bot);
+                drop(gate);
+                if current.subagent.is_none() {
+                    match crate::commands::schedule_for_bot(
+                        &server.store,
+                        &server.state,
+                        server.locks.groups(),
+                        &server.runs,
+                        current.bot,
+                    )
+                    .await
+                    {
+                        Ok(queued) => {
+                            for bot in queued {
+                                server.runs.enqueue_deps(deps, bot);
+                            }
+                        }
+                        Err(error) => tracing::warn!(
+                            target: "neha::runs",
+                            event = "board.schedule.fail",
+                            bot_id = %current.bot,
+                            error = %error,
+                            "the Board scheduler could not offer a recovered Bot its ready Tasks"
+                        ),
+                    }
+                }
             }
             Err(error) => tracing::warn!(
                 target: "neha::runs",

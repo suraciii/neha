@@ -806,7 +806,6 @@ mod tests {
                 server: None,
                 permissions: None,
                 question: None,
-                task: None,
             }),
             app_context: Vec::new(),
             at: neha::time::Timestamp::UNIX_EPOCH,

@@ -1459,6 +1459,34 @@ impl SpaceServer {
         true
     }
 
+    /// Schedules the Ready Tasks start-up left waiting, once the Run queue
+    /// runs.
+    ///
+    /// Start-up reconciliation settles bound Tasks but schedules nothing, and
+    /// the passes that were due when the Space stopped are gone.
+    pub(crate) async fn schedule_ready_tasks(&self) {
+        match crate::commands::schedule_ready_containers(
+            &self.store,
+            &self.state,
+            self.locks.groups(),
+            &self.runs,
+        )
+        .await
+        {
+            Ok(queued) => {
+                for bot in queued {
+                    self.runs.enqueue_deps(&self.run_deps(), bot);
+                }
+            }
+            Err(error) => tracing::warn!(
+                target: "neha::runs",
+                event = "board.schedule.fail",
+                error = %error,
+                "the Board scheduler could not claim the Tasks start-up left ready"
+            ),
+        }
+    }
+
     /// Starts due background work after a cold Space is activated.
     pub(crate) fn wake(&self) {
         self.runs.wake_all_deps(&self.run_deps());

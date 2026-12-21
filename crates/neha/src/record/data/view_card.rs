@@ -1378,7 +1378,6 @@ mod tests {
             server: None,
             permissions: None,
             question: None,
-            task: None,
         };
         card.validate().expect("CardData accepts view Card");
 

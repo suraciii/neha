@@ -246,32 +246,46 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                                 Err(error) => Ok(ActionResult::failed(error.to_string())),
                             }
                         }
-                        neha_loop::tools::TaskCall::Create { text, tags, needs } => {
+                        neha_loop::tools::TaskCall::Create { .. }
+                        | neha_loop::tools::TaskCall::Plan { .. } => {
                             let Some(plane) = self.plane else {
                                 return Ok(ActionResult::failed(
                                     "the Space has no command plane".to_owned(),
                                 ));
                             };
-                            match crate::commands::create_from_bot(
-                                crate::commands::BoardWrite {
-                                    store: log.store(),
-                                    state: log.state(),
-                                    groups: self.groups,
-                                    runs: log.runs(),
-                                    plane,
-                                },
-                                crate::commands::BoardRun {
-                                    bot: log.bot,
-                                    run: log.run,
-                                    acting: log.acting,
-                                },
-                                log.chat,
-                                text,
-                                tags,
-                                needs,
-                            )
-                            .await
-                            {
+                            let write = crate::commands::BoardWrite {
+                                store: log.store(),
+                                state: log.state(),
+                                groups: self.groups,
+                                runs: log.runs(),
+                                plane,
+                            };
+                            let run = crate::commands::BoardRun {
+                                bot: log.bot,
+                                run: log.run,
+                                acting: log.acting,
+                            };
+                            let created = match call {
+                                neha_loop::tools::TaskCall::Create {
+                                    text,
+                                    tags,
+                                    needs,
+                                    assignee,
+                                } => {
+                                    crate::commands::create_from_bot(
+                                        write, run, log.chat, text, tags, needs, assignee,
+                                    )
+                                    .await
+                                }
+                                neha_loop::tools::TaskCall::Plan { call, tasks } => {
+                                    crate::commands::plan_from_bot(
+                                        write, run, log.chat, &call, tasks,
+                                    )
+                                    .await
+                                }
+                                _ => unreachable!("only the create calls reach this arm"),
+                            };
+                            match created {
                                 Ok((value, queued)) => {
                                     if let Some(deps) = self.deps {
                                         for bot in queued {
@@ -321,10 +335,17 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                             )
                             .await
                             {
-                                Ok(value) => Ok(ActionResult::succeeded(ToolOutput::full(
-                                    serde_json::to_string(&value)
-                                        .unwrap_or_else(|_| "{}".to_owned()),
-                                ))),
+                                Ok((value, queued)) => {
+                                    if let Some(deps) = self.deps {
+                                        for bot in queued {
+                                            deps.plane.runs.enqueue_deps(deps, bot);
+                                        }
+                                    }
+                                    Ok(ActionResult::succeeded(ToolOutput::full(
+                                        serde_json::to_string(&value)
+                                            .unwrap_or_else(|_| "{}".to_owned()),
+                                    )))
+                                }
                                 Err(error) => Ok(ActionResult::failed(error.to_string())),
                             }
                         }
@@ -690,7 +711,6 @@ impl RedactingRuntime<'_> {
             server: None,
             permissions: None,
             question: None,
-            task: None,
         };
         if let Err(error) = card.validate() {
             return ActionResult::failed(error.to_string());

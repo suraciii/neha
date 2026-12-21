@@ -408,6 +408,9 @@ impl OpeningSpace {
     pub fn finish(mut self) -> HostedSpace {
         self.armed = false;
         self.server.runs.wake_all_deps(&self.server.run_deps());
+        let server = Arc::clone(&self.server);
+        self.tasks
+            .spawn(async move { server.schedule_ready_tasks().await });
         let router = self.server.router();
         HostedSpace {
             server: Arc::clone(&self.server),
@@ -932,6 +935,8 @@ impl Running {
             }
         });
         server.runs.wake_all_deps(&server.run_deps());
+        let scheduling_server = Arc::clone(&server);
+        tasks.spawn(async move { scheduling_server.schedule_ready_tasks().await });
         tasks.spawn(async move {
             let _ = axum::serve(
                 listener,

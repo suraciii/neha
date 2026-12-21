@@ -1891,7 +1891,6 @@ impl Recorder for RunRecorder<'_> {
             server: None,
             permissions: None,
             question: Some(question),
-            task: None,
         };
         let drafts = vec![
             MessageDraft::bot_card(

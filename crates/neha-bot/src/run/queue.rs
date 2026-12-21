@@ -2539,6 +2539,9 @@ impl PumpTurn<'_> {
         }
         if sweep.failed {
             self.retry_backoff.reset();
+            if !pumping_stopped(deps, self.stop) {
+                schedule_for_idle_bot(deps, bot).await;
+            }
             return PumpFlow::Continue;
         }
         if sweep.unresolved {
@@ -2627,16 +2630,18 @@ impl PumpTurn<'_> {
             }
         }
         self.retry_backoff.reset();
-        if lane != Lane::Main
-            && let Err(error) = enqueue_delivery(deps, bot, &run).await
-        {
-            tracing::warn!(
-                target: "neha::runs",
-                event = "subagent.delivery.fail",
-                run_id = %run.id,
-                error = %error,
-                "a finished Subagent could not wake its parent"
-            );
+        if lane != Lane::Main {
+            if let Err(error) = enqueue_delivery(deps, bot, &run).await {
+                tracing::warn!(
+                    target: "neha::runs",
+                    event = "subagent.delivery.fail",
+                    run_id = %run.id,
+                    error = %error,
+                    "a finished Subagent could not wake its parent"
+                );
+            }
+        } else {
+            schedule_after_settlement(deps, bot, run.chat).await;
         }
         PumpFlow::Continue
     }
@@ -2813,6 +2818,9 @@ impl PumpTurn<'_> {
                 return PumpFlow::Return;
             }
             self.retry_backoff.reset();
+            if lane == Lane::Main {
+                schedule_after_settlement(deps, bot, run.chat).await;
+            }
             return PumpFlow::Continue;
         }
         let owner = deps
@@ -2857,6 +2865,9 @@ impl PumpTurn<'_> {
                 }
                 self.retry_backoff.reset();
                 wake_child_slot(deps, bot, lane);
+                if lane == Lane::Main {
+                    schedule_after_settlement(deps, bot, run.chat).await;
+                }
                 return PumpFlow::Continue;
             }
         }
@@ -2950,6 +2961,9 @@ impl PumpTurn<'_> {
                 }
                 self.retry_backoff.reset();
                 wake_child_slot(deps, bot, lane);
+                if lane == Lane::Main {
+                    schedule_after_settlement(deps, bot, run.chat).await;
+                }
                 return PumpFlow::Continue;
             }
         };
@@ -3011,6 +3025,9 @@ impl PumpTurn<'_> {
             }
             self.retry_backoff.reset();
             wake_child_slot(deps, bot, lane);
+            if lane == Lane::Main {
+                schedule_after_settlement(deps, bot, run.chat).await;
+            }
             return PumpFlow::Continue;
         }
         // A historical record pinned a configured folder when its owner set it,
@@ -3035,6 +3052,9 @@ impl PumpTurn<'_> {
             }
             self.retry_backoff.reset();
             wake_child_slot(deps, bot, lane);
+            if lane == Lane::Main {
+                schedule_after_settlement(deps, bot, run.chat).await;
+            }
             return PumpFlow::Continue;
         }
         // The drain gate makes this check and the execution count atomic with
@@ -3066,6 +3086,9 @@ impl PumpTurn<'_> {
                 drop(commit);
                 drop(revoking);
                 drop(admit);
+                if lane == Lane::Main {
+                    schedule_after_settlement(deps, bot, run.chat).await;
+                }
                 return PumpFlow::Continue;
             }
             Ok(Some(active_run)) => active_run,
@@ -3269,9 +3292,9 @@ impl PumpTurn<'_> {
                     return PumpFlow::Return;
                 }
                 if lane == Lane::Main {
-                    // The settled Run released the container's scheduling
-                    // slot, as any other settled Run does.
-                    schedule_after_settlement(deps, run.chat).await;
+                    // The settled Run released the Bot and its container's
+                    // scheduling slot, as any other settled Run does.
+                    schedule_after_settlement(deps, bot, run.chat).await;
                 }
                 self.retry_backoff.reset();
                 return PumpFlow::Continue;
@@ -3290,9 +3313,9 @@ impl PumpTurn<'_> {
                 "a finished Subagent could not wake its parent"
             );
         }
-        // A settled Run releases the same container's scheduling slot.
+        // A settled Run releases the Bot and its container's scheduling slot.
         if lane == Lane::Main {
-            schedule_after_settlement(deps, run.chat).await;
+            schedule_after_settlement(deps, bot, run.chat).await;
         }
         self.retry_backoff.reset();
         PumpFlow::Continue
@@ -3959,7 +3982,7 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
         BotDeliveryDecision::Settled { chat } => {
             drop(_gate);
             drop(_admit);
-            schedule_after_settlement(deps, chat).await;
+            schedule_after_settlement(deps, bot, chat).await;
             return Ok(());
         }
         BotDeliveryDecision::Continue { parent } => Some(parent),
@@ -4156,16 +4179,44 @@ fn delivery_budget_exhausted(context: &DeliveryContext, deps: &RunDeps) -> bool 
 }
 
 /// Claims the ready Tasks one settlement unlocks, once its gate is released.
-async fn schedule_after_settlement(deps: &RunDeps, chat: Id) {
+///
+/// A threaded container may have Tasks whose dependency just completed and can
+/// now be claimed by any idle Bot. The settling Bot itself may also be needed
+/// in another container (or may have just finished a Chat Run), so we always
+/// offer it the Ready Tasks it may claim if this container did not already
+/// claim it.
+async fn schedule_after_settlement(deps: &RunDeps, bot: Id, chat: Id) {
+    let mut bot_claimed = false;
     // Tasks share the Thread index across Groups and standalone Boards.
     let threaded =
         deps.plane.state.read().is_ok_and(|state| {
             neha_record::state::StateAccess::is_threaded_container(&*state, chat)
         });
-    if !threaded {
-        return;
+    if threaded {
+        match deps.plane.host.schedule_container(chat).await {
+            Ok(queued) => {
+                bot_claimed = queued.contains(&bot);
+                for queued_bot in queued {
+                    deps.plane.runs.enqueue_deps(deps, queued_bot);
+                }
+            }
+            Err(error) => tracing::warn!(
+                target: "neha::runs",
+                event = "board.schedule.fail",
+                chat_id = %chat,
+                error = %error,
+                "the Board scheduler could not claim a ready Task"
+            ),
+        }
     }
-    match deps.plane.host.schedule_container(chat).await {
+    if !bot_claimed {
+        schedule_for_idle_bot(deps, bot).await;
+    }
+}
+
+/// Offers one Bot whose Main lane went idle the Ready Tasks it may claim.
+async fn schedule_for_idle_bot(deps: &RunDeps, bot: Id) {
+    match deps.plane.host.schedule_for_bot(bot).await {
         Ok(queued) => {
             for bot in queued {
                 deps.plane.runs.enqueue_deps(deps, bot);
@@ -4174,9 +4225,9 @@ async fn schedule_after_settlement(deps: &RunDeps, chat: Id) {
         Err(error) => tracing::warn!(
             target: "neha::runs",
             event = "board.schedule.fail",
-            chat_id = %chat,
+            bot_id = %bot,
             error = %error,
-            "the Board scheduler could not claim a ready Task"
+            "the Board scheduler could not offer an idle Bot its ready Tasks"
         ),
     }
 }

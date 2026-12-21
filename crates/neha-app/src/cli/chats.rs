@@ -2364,7 +2364,6 @@ mod tests {
                 server: None,
                 permissions: None,
                 question: None,
-                task: None,
             }),
             app_context: Vec::new(),
             at: Timestamp::from_microseconds(1).unwrap(),

@@ -3077,6 +3077,7 @@ const app = {
   "tool.taskCreate": "Create task",
   "tool.taskFail": "Fail task",
   "tool.taskList": "List tasks",
+  "tool.taskPlan": "Plan tasks",
   "tool.taskRelease": "Release task",
   "tool.transferFile": "Transfer file",
   "tool.tripleClick": "Triple click",

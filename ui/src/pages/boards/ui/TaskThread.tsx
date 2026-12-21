@@ -1300,7 +1300,6 @@ export default function TaskThread(props: TaskThreadProps) {
                         <Show when={message.card}>
                           {(card) => (
                             <Switch fallback={<CardPlaceholder kind={card().kind} />}>
-                              <Match when={card().kind === "task"}>{null}</Match>
                               <Match when={card().kind === INVITATION_CARD_KIND}>
                                 <InvitationCard
                                   card={card()}
