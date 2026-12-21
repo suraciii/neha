@@ -36,6 +36,7 @@ import type {
   User,
 } from "@/shared/api";
 import { api } from "@/shared/api";
+import { botVoiceChoice, SPEECH_VOICES, setBotVoiceChoice } from "@/shared/audio";
 import { type MessageKey, t } from "@/shared/i18n";
 import { openShortcutLayer } from "@/shared/lib/interaction";
 import { modelSourceLabel } from "@/shared/lib/models";
@@ -45,6 +46,7 @@ import BotAvatar, { BotPictureDialog, describePicture } from "@/shared/ui/BotAva
 import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
 import Row from "@/shared/ui/DetailRow";
+import { Select } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import PageHeader from "@/shared/ui/PageHeader";
 import Radio from "@/shared/ui/Radio";
@@ -53,6 +55,7 @@ import SwitchControl from "@/shared/ui/Switch";
 import type { MemorySave } from "../model/botPage";
 import {
   accepted,
+  botVoiceValue,
   type Draft,
   draftOf,
   homeComputerUnpaired,
@@ -319,6 +322,24 @@ export default function BotPanel(props: BotPanelProps) {
     },
   );
   const [thinkingPreference, setThinkingPreference] = createSignal<ThinkingLevel | null>(null);
+  // The reading voice is a device preference, not a Bot field: the owner's
+  // choice stays in this browser and never travels through bot_update.
+  const [voice, setVoice] = createSignal(
+    untrack(() => (props.bot === null ? "" : botVoiceValue(botVoiceChoice(props.bot.id)))),
+  );
+  createEffect(
+    () => props.bot?.id ?? "",
+    (botId) => {
+      setVoice(botId === "" ? "" : botVoiceValue(botVoiceChoice(botId)));
+    },
+  );
+  function chooseVoice(value: string) {
+    const botId = props.bot?.id;
+    if (botId === undefined) return;
+    const next = botVoiceValue(value === "" ? null : value);
+    setBotVoiceChoice(botId, next === "" ? null : next);
+    setVoice(next);
+  }
   const botNotifications = createNotificationMuteToggle({
     muted: () => props.bot !== null && props.notificationMuted({ kind: "bot", bot: props.bot.id }),
     busy: () => props.bot !== null && props.notificationBusy({ kind: "bot", bot: props.bot.id }),
@@ -1341,6 +1362,44 @@ export default function BotPanel(props: BotPanelProps) {
                         </Show>
                       </div>
                     </div>
+                    <div class="bot-settings__row" data-bot-row="voice">
+                      <Icon name="play" size="sm" />
+                      <Show
+                        when={isOwner()}
+                        fallback={
+                          <span class="bot-settings__row-label">{t("bot.settings.voice")}</span>
+                        }
+                      >
+                        <label class="bot-settings__row-label" for="bot-voice">
+                          {t("bot.settings.voice")}
+                        </label>
+                      </Show>
+                      <div class="bot-settings__row-value bot-settings__voice">
+                        <Show
+                          when={isOwner()}
+                          fallback={
+                            <span>
+                              {voice() === "" ? t("bot.settings.voice.default") : voice()}
+                            </span>
+                          }
+                        >
+                          <Select
+                            id="bot-voice"
+                            name="bot_voice"
+                            size="sm"
+                            inline
+                            ariaLabel={t("bot.settings.voice")}
+                            value={voice()}
+                            onChange={(event) => chooseVoice(event.currentTarget.value)}
+                          >
+                            <option value="">{t("bot.settings.voice.default")}</option>
+                            <For each={SPEECH_VOICES}>
+                              {(option) => <option value={option}>{option}</option>}
+                            </For>
+                          </Select>
+                        </Show>
+                      </div>
+                    </div>
                     <Show when={props.standing.supported}>
                       <button
                         class="bot-settings__row"
@@ -1359,6 +1418,9 @@ export default function BotPanel(props: BotPanelProps) {
                       {t("bot.model.empty")}
                     </p>
                   </Show>
+                  <p class="field__hint bot-settings__hint" data-bot-voice-note>
+                    {t("bot.settings.voice.note")}
+                  </p>
                   <Show when={isOwner() && modelGone()}>
                     <p class="field__hint field__hint--warn bot-settings__hint">
                       {t("bot.model.unavailable.hint")}

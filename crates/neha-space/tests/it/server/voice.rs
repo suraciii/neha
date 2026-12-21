@@ -1,5 +1,7 @@
-//! Voice dictation endpoints through the real HTTP server and a scripted STT
-//! and chat Provider.
+//! Voice dictation and read-aloud endpoints through the real HTTP server and
+//! scripted STT, TTS, and chat Providers.
+
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::Router;
 use axum::body::{Body, Bytes};
@@ -1069,9 +1071,15 @@ async fn validation_rejects_empty_bad_types_and_missing_models() {
     assert!(added["provider"].is_string());
 
     let config = voice_config(&running, &token).await;
+    // The additive `tts` half is empty here; the transcription half is as before.
     assert_eq!(
         config,
-        json!({"available": false, "auto": null, "models": []})
+        json!({
+            "available": false,
+            "auto": null,
+            "models": [],
+            "tts": {"available": false, "auto": null, "models": []},
+        })
     );
     let response = post_voice(
         &running,
@@ -1716,4 +1724,1450 @@ async fn deployment_model_transcribes_calls_its_runtime_and_enforces_credit() {
 
     socket.close(None).await.unwrap();
     running.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------
+// Read-aloud: scripted text-to-speech Provider
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+struct RecordedTts {
+    authorization: Option<String>,
+    /// The JSON body the Provider received.
+    body: Value,
+}
+
+/// The audio a scripted Provider streams.
+#[derive(Clone, Default)]
+struct TtsChunks {
+    /// The audio bytes, in order.
+    chunks: Vec<Vec<u8>>,
+    /// The `response_format` this Provider refuses with 400 before any audio.
+    refuse_format: Option<&'static str>,
+    /// How long the Provider waits before every chunk after the first.
+    chunk_delay: Option<Duration>,
+    /// The chunk a held request waits before: 0 holds before the response
+    /// headers, 1 holds after the first chunk.
+    hold_at: usize,
+}
+
+#[derive(Clone)]
+enum TtsReply {
+    Chunks(TtsChunks),
+    Status(u16, String),
+}
+
+#[derive(Clone)]
+struct TtsState {
+    requests: Arc<std::sync::Mutex<Vec<RecordedTts>>>,
+    reply: Arc<std::sync::Mutex<TtsReply>>,
+    hold: Arc<std::sync::Mutex<Option<Arc<Hold>>>>,
+    /// Set once a client dropped its stream before the last chunk.
+    cancelled: Arc<AtomicBool>,
+    cancelled_notify: Arc<Notify>,
+}
+
+struct FakeTts {
+    base_url: String,
+    requests: Arc<std::sync::Mutex<Vec<RecordedTts>>>,
+    reply: Arc<std::sync::Mutex<TtsReply>>,
+    hold: Arc<std::sync::Mutex<Option<Arc<Hold>>>>,
+    cancelled: Arc<AtomicBool>,
+    cancelled_notify: Arc<Notify>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for FakeTts {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl FakeTts {
+    async fn start(reply: TtsReply) -> Self {
+        let state = TtsState {
+            requests: Arc::new(std::sync::Mutex::new(Vec::new())),
+            reply: Arc::new(std::sync::Mutex::new(reply)),
+            hold: Arc::new(std::sync::Mutex::new(None)),
+            cancelled: Arc::new(AtomicBool::new(false)),
+            cancelled_notify: Arc::new(Notify::new()),
+        };
+        let app = Router::new()
+            .route("/v1/audio/speech", post(tts_handler))
+            .with_state(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        Self {
+            base_url: format!("http://{addr}/v1"),
+            requests: state.requests,
+            reply: state.reply,
+            hold: state.hold,
+            cancelled: state.cancelled,
+            cancelled_notify: state.cancelled_notify,
+            task,
+        }
+    }
+
+    fn set_reply(&self, reply: TtsReply) {
+        *self.reply.lock().unwrap() = reply;
+    }
+
+    fn hold_next(&self) -> (Arc<Notify>, Arc<Notify>) {
+        let arrived = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        *self.hold.lock().unwrap() = Some(Arc::new(Hold {
+            arrived: Arc::clone(&arrived),
+            release: Arc::clone(&release),
+        }));
+        (arrived, release)
+    }
+
+    fn requests(&self) -> Vec<RecordedTts> {
+        self.requests.lock().unwrap().clone()
+    }
+
+    fn request_count(&self) -> usize {
+        self.requests.lock().unwrap().len()
+    }
+}
+
+/// Marks a Provider stream as cancelled when it is dropped before its end.
+struct CancelOnDrop(TtsState, bool);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        if !self.1 {
+            self.0.cancelled.store(true, Ordering::SeqCst);
+            self.0.cancelled_notify.notify_one();
+        }
+    }
+}
+
+async fn tts_handler(
+    AxumState(state): AxumState<TtsState>,
+    headers: HeaderMap,
+    axum::Json(body): axum::Json<Value>,
+) -> Response {
+    let requested = body["response_format"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    state.requests.lock().unwrap().push(RecordedTts {
+        authorization: headers
+            .get(AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned),
+        body,
+    });
+    let reply = state.reply.lock().unwrap().clone();
+    let audio = match reply {
+        TtsReply::Chunks(audio) => audio,
+        TtsReply::Status(status, body) => {
+            return (StatusCode::from_u16(status).unwrap(), body).into_response();
+        }
+    };
+    if audio
+        .refuse_format
+        .is_some_and(|format| format == requested)
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({"error": {"message": format!("{requested} is not supported")}})),
+        )
+            .into_response();
+    }
+    let hold = state.hold.lock().unwrap().take();
+    let hold = match hold {
+        Some(hold) if audio.hold_at == 0 => {
+            hold.arrived.notify_one();
+            hold.release.notified().await;
+            None
+        }
+        other => other,
+    };
+    let total = audio.chunks.len();
+    let stream = futures_util::stream::unfold(
+        (
+            audio.chunks.into_iter(),
+            audio.chunk_delay,
+            audio.hold_at,
+            hold,
+            CancelOnDrop(state.clone(), total == 0),
+        ),
+        move |(mut chunks, delay, hold_at, mut hold, mut guard)| async move {
+            let chunk = chunks.next()?;
+            let emitted = total - chunks.len() - 1;
+            if emitted >= hold_at
+                && let Some(hold) = hold.take()
+            {
+                hold.arrived.notify_one();
+                hold.release.notified().await;
+            }
+            if emitted > 0
+                && let Some(delay) = delay
+            {
+                tokio::time::sleep(delay).await;
+            }
+            if chunks.len() == 0 {
+                guard.1 = true;
+            }
+            Some((
+                Ok::<Vec<u8>, std::io::Error>(chunk),
+                (chunks, delay, hold_at, hold, guard),
+            ))
+        },
+    );
+    Response::builder()
+        .header(CONTENT_TYPE, "application/octet-stream")
+        .body(Body::from_stream(stream))
+        .unwrap()
+}
+
+fn tts_pricing(per_million_chars: u64) -> ModelPricing {
+    ModelPricing {
+        tts_per_million_chars: Some(per_million_chars),
+        ..ModelPricing::free()
+    }
+}
+
+async fn add_tts_space(
+    socket: &mut Socket,
+    name: &str,
+    base_url: &str,
+    model: &str,
+    pricing: Option<ModelPricing>,
+) -> (Id, Id) {
+    add_stt_space(socket, name, base_url, model, pricing).await
+}
+
+async fn add_tts_personal(
+    socket: &mut Socket,
+    name: &str,
+    base_url: &str,
+    model: &str,
+    pricing: Option<ModelPricing>,
+) -> (Id, Id) {
+    add_stt_personal(socket, name, base_url, model, pricing).await
+}
+
+async fn create_bot(socket: &mut Socket, name: &str) -> Id {
+    let bot = command(
+        socket,
+        Id::new(),
+        CommandCall::BotCreate(BotCreate {
+            name: name.to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+            picture: None,
+            instructions: None,
+            description: None,
+        }),
+    )
+    .await;
+    serde_json::from_value(bot["bot"]["id"].clone()).unwrap()
+}
+
+/// Posts one read-aloud request and returns the whole response.
+async fn speech(
+    running: &Running,
+    token: &str,
+    body: Value,
+) -> (reqwest::StatusCode, reqwest::header::HeaderMap, Bytes) {
+    let response = http_client()
+        .post(format!("{}/api/voice/speech", running.url()))
+        .bearer_auth(token)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = response.bytes().await.unwrap();
+    (status, headers, bytes)
+}
+
+/// Posts one read-aloud request expected to fail, and returns its status,
+/// code, and message.
+async fn speech_refusal(
+    running: &Running,
+    token: &str,
+    body: Value,
+) -> (reqwest::StatusCode, String, String) {
+    let (status, _, bytes) = speech(running, token, body).await;
+    let error: Value = serde_json::from_slice(&bytes).unwrap();
+    (
+        status,
+        error["code"].as_str().unwrap().to_owned(),
+        error["message"].as_str().unwrap().to_owned(),
+    )
+}
+
+fn speech_rows(rows: &[UsageRecordRow]) -> Vec<&UsageRecordRow> {
+    rows.iter()
+        .filter(|row| row.call_kind == UsageCallKind::Speech)
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn speech_endpoint_requires_authentication() {
+    let (_directory, running, _invite) = running().await;
+    let response = http_client()
+        .post(format!("{}/api/voice/speech", running.url()))
+        .json(&json!({"text": "hello"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::UNAUTHORIZED);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["code"], json!("unauthorized"));
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn speech_streams_pcm_chunks_and_attributes_the_bot() {
+    let (_directory, running, mut socket, token, owner) = owner_setup().await;
+    let chunks: Vec<Vec<u8>> = vec![
+        b"\x01\x00".to_vec(),
+        b"\x02\x00\xff\x7f".to_vec(),
+        b"\x00\x00".to_vec(),
+    ];
+    let tts = FakeTts::start(TtsReply::Chunks(TtsChunks {
+        chunks: chunks.clone(),
+        hold_at: 1,
+        ..TtsChunks::default()
+    }))
+    .await;
+    add_chat_default(&mut socket, "http://127.0.0.1:9/v1").await;
+    let (provider_id, _) = add_tts_space(
+        &mut socket,
+        "Space TTS",
+        &tts.base_url,
+        "tts-1",
+        Some(tts_pricing(15_000_000)),
+    )
+    .await;
+    let bot = create_bot(&mut socket, "Research Bot").await;
+    let message_id = Id::new();
+
+    let (arrived, release) = tts.hold_next();
+    let mut response = http_client()
+        .post(format!("{}/api/voice/speech", running.url()))
+        .bearer_auth(&token)
+        .json(&json!({
+            "text": "Hello there.",
+            "bot_id": bot,
+            "message_id": message_id,
+            "voice": "alloy",
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let headers = response.headers().clone();
+    assert_eq!(
+        headers
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
+        Some("application/octet-stream")
+    );
+    assert_eq!(
+        headers
+            .get("x-voice-audio-format")
+            .and_then(|value| value.to_str().ok()),
+        Some("pcm")
+    );
+    assert_eq!(
+        headers
+            .get(reqwest::header::CACHE_CONTROL)
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
+
+    // The Provider sent its first chunk and holds the rest; the client
+    // already has that chunk, so the audio is streamed, not buffered.
+    tokio::time::timeout(Duration::from_secs(5), arrived.notified())
+        .await
+        .expect("the Provider streams before it finishes");
+    let first = tokio::time::timeout(Duration::from_secs(5), response.chunk())
+        .await
+        .expect("the first chunk reaches the client while the Provider holds the rest")
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.as_ref(), chunks[0].as_slice());
+    release.notify_one();
+    let mut rest = Vec::new();
+    while let Some(chunk) = response.chunk().await.unwrap() {
+        rest.extend_from_slice(&chunk);
+    }
+    let expected_rest: Vec<u8> = chunks[1..].concat();
+    assert_eq!(rest, expected_rest, "every later byte arrives in order");
+
+    let requests = tts.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].authorization.as_deref(),
+        Some("Bearer sk-voice-test")
+    );
+    assert_eq!(
+        requests[0].body,
+        json!({
+            "model": "tts-1",
+            "input": "Hello there.",
+            "response_format": "pcm",
+            "voice": "alloy",
+        }),
+        "a short reply is read as written, in the requested voice"
+    );
+
+    let rows = ledger_rows(&running, owner).await;
+    let spoken_rows = speech_rows(&rows);
+    assert_eq!(spoken_rows.len(), 1, "{rows:?}");
+    let row = spoken_rows[0];
+    assert_eq!(row.acting_user_id, owner);
+    assert_eq!(row.provider_scope, ProviderScope::Space);
+    assert_eq!(row.provider_id, provider_id);
+    assert_eq!(row.model_name, "tts-1");
+    assert_eq!(
+        row.usage.uncached_input, 0,
+        "a streamed reply reports no tokens"
+    );
+    assert_eq!(row.usage.output, 0);
+    // 12 characters at $15 per million: 12 * 15 = 180 micro-USD.
+    assert_eq!(row.cost_micro_usd, 180);
+    assert_eq!(row.pricing_status, PricingStatus::Priced);
+    assert_eq!(row.bot_id, Some(bot));
+    assert_eq!(row.bot_name.as_deref(), Some("Research Bot"));
+    assert_eq!(row.run_id, None);
+    assert!(row.idempotency_key.starts_with("assist:speech:"));
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn speech_requests_mp3_and_falls_back_from_pcm_once() {
+    let (_directory, running, mut socket, token, owner) = owner_setup().await;
+    let mp3 = b"ID3\x00\x00\x00\x00fake-mp3-frame".to_vec();
+    let tts = FakeTts::start(TtsReply::Chunks(TtsChunks {
+        chunks: vec![mp3.clone()],
+        refuse_format: Some("pcm"),
+        ..TtsChunks::default()
+    }))
+    .await;
+    add_chat_default(&mut socket, "http://127.0.0.1:9/v1").await;
+    add_tts_space(
+        &mut socket,
+        "Space TTS",
+        &tts.base_url,
+        "tts-1",
+        Some(tts_pricing(15_000_000)),
+    )
+    .await;
+
+    // A client that asks for mp3 gets it without a pcm attempt.
+    let (status, headers, bytes) = speech(
+        &running,
+        &token,
+        json!({"text": "Hello there.", "format": "mp3"}),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    assert_eq!(
+        headers
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
+        Some("audio/mpeg")
+    );
+    assert_eq!(
+        headers
+            .get("x-voice-audio-format")
+            .and_then(|value| value.to_str().ok()),
+        Some("mp3")
+    );
+    assert_eq!(bytes.as_ref(), mp3.as_slice());
+    let requests = tts.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].body["response_format"], json!("mp3"));
+    assert!(
+        requests[0].body.get("voice").is_none(),
+        "no voice asked, none sent"
+    );
+
+    // The default pcm refused with 400: one mp3 retry serves the reply and
+    // the header names the format actually served.
+    let (status, headers, bytes) = speech(&running, &token, json!({"text": "Hello there."})).await;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    assert_eq!(
+        headers
+            .get("x-voice-audio-format")
+            .and_then(|value| value.to_str().ok()),
+        Some("mp3")
+    );
+    assert_eq!(bytes.as_ref(), mp3.as_slice());
+    let requests = tts.requests();
+    assert_eq!(requests.len(), 3, "pcm, then mp3");
+    assert_eq!(requests[1].body["response_format"], json!("pcm"));
+    assert_eq!(requests[2].body["response_format"], json!("mp3"));
+    assert_eq!(
+        speech_rows(&ledger_rows(&running, owner).await).len(),
+        2,
+        "the refused pcm attempt writes no row; the mp3 retry writes one"
+    );
+
+    // An explicit pcm request falls back the same way.
+    let (status, headers, _) = speech(
+        &running,
+        &token,
+        json!({"text": "Hello there.", "format": "pcm"}),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    assert_eq!(
+        headers
+            .get("x-voice-audio-format")
+            .and_then(|value| value.to_str().ok()),
+        Some("mp3")
+    );
+    assert_eq!(tts.request_count(), 5);
+    assert_eq!(speech_rows(&ledger_rows(&running, owner).await).len(), 3);
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn speech_summarizes_long_or_code_replies_and_falls_back_to_stripped_text() {
+    let (_directory, running, mut socket, token, owner) = owner_setup().await;
+    let tts = FakeTts::start(TtsReply::Chunks(TtsChunks {
+        chunks: vec![b"pcm".to_vec()],
+        ..TtsChunks::default()
+    }))
+    .await;
+    let chat = FakeChat::start(ChatReply::Sse("Spoken summary.".to_owned())).await;
+    add_chat_default(&mut socket, &chat.base_url).await;
+    add_tts_space(
+        &mut socket,
+        "Space TTS",
+        &tts.base_url,
+        "tts-1",
+        Some(tts_pricing(15_000_000)),
+    )
+    .await;
+    let bot = create_bot(&mut socket, "Research Bot").await;
+
+    // Short prose is read as written, without asking the chat Model.
+    let (status, _, _) = speech(&running, &token, json!({"text": "Short reply."})).await;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    assert_eq!(tts.request_count(), 1);
+    assert_eq!(tts.requests()[0].body["input"], json!("Short reply."));
+    assert!(
+        chat.requests().is_empty(),
+        "a short reply needs no spoken script"
+    );
+
+    // A long reply becomes a spoken script first: the chat Model sees the
+    // names and the reply, and the Provider reads only the script.
+    let long = "Finding one. ".repeat(60).trim_end().to_owned();
+    let (status, _, _) = speech(&running, &token, json!({"text": long, "bot_id": bot})).await;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    let requests = chat.requests();
+    assert_eq!(requests.len(), 1, "one summary per read-aloud call");
+    assert_eq!(requests[0]["messages"][0]["role"], json!("system"));
+    assert!(
+        requests[0]["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("read aloud"),
+        "{}",
+        requests[0]["messages"][0]["content"]
+    );
+    let user = requests[0]["messages"][1]["content"].as_str().unwrap();
+    let names = user.lines().next().unwrap_or_default();
+    assert!(
+        names.starts_with("Names: ") && names.contains("Research Bot"),
+        "the readable Bot names are listed: {names}"
+    );
+    assert!(user.contains(&format!("Reply: {long}")), "{user}");
+    assert_eq!(requests[0]["max_tokens"].as_u64(), Some(779));
+    assert_eq!(tts.requests()[1].body["input"], json!("Spoken summary."));
+    let rows = ledger_rows(&running, owner).await;
+    let spoken_rows = speech_rows(&rows);
+    assert_eq!(spoken_rows.len(), 2);
+    // "Spoken summary." is 15 characters: 15 * 15 = 225 micro-USD.
+    assert_eq!(spoken_rows[1].cost_micro_usd, 225);
+    assert_eq!(spoken_rows[1].bot_id, Some(bot));
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.call_kind == UsageCallKind::Review)
+            .count(),
+        1,
+        "the summary call is metered as an assist call"
+    );
+
+    // A code fence or a table asks for a script even in a short reply.
+    for text in [
+        "Run this:\n```sh\ncargo test\n```\nthen report.",
+        "| Step | Status |\n| --- | --- |\n| build | ok |",
+    ] {
+        let (status, _, _) = speech(&running, &token, json!({"text": text})).await;
+        assert_eq!(status, reqwest::StatusCode::OK);
+    }
+    assert_eq!(chat.requests().len(), 3);
+    assert!(
+        tts.requests()[2..]
+            .iter()
+            .all(|request| request.body["input"] == json!("Spoken summary."))
+    );
+
+    // A failed, blank, or runaway script reads the Markdown-stripped reply.
+    let prose = format!(
+        "{}\n```js\nlet x = 1;\n```\n{}",
+        "a".repeat(300),
+        "b".repeat(300)
+    );
+    let stripped = format!("{}\n{}", "a".repeat(300), "b".repeat(300));
+    chat.set_reply(ChatReply::Status(500));
+    let (status, _, _) = speech(&running, &token, json!({"text": prose})).await;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    assert!(
+        chat.requests().len() >= 4,
+        "the failed summary was attempted (the Model client may retry a 5xx)"
+    );
+    assert_eq!(tts.requests()[4].body["input"], json!(stripped));
+
+    chat.set_reply(ChatReply::Sse("  \n".to_owned()));
+    let (status, _, _) = speech(&running, &token, json!({"text": prose})).await;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    assert_eq!(tts.requests()[5].body["input"], json!(stripped));
+
+    chat.set_reply(ChatReply::Sse("s".repeat(2000)));
+    let (status, _, _) = speech(&running, &token, json!({"text": prose})).await;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    assert_eq!(
+        tts.requests()[6].body["input"],
+        json!(stripped),
+        "a script longer than the reply is not trusted"
+    );
+    assert_eq!(
+        speech_rows(&ledger_rows(&running, owner).await).len(),
+        7,
+        "every Provider attempt writes its own row"
+    );
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn speech_validation_rejects_bad_requests_before_the_provider() {
+    let (_directory, running, mut socket, token, owner) = owner_setup().await;
+    let tts = FakeTts::start(TtsReply::Chunks(TtsChunks {
+        chunks: vec![b"pcm".to_vec()],
+        ..TtsChunks::default()
+    }))
+    .await;
+    add_chat_default(&mut socket, "http://127.0.0.1:9/v1").await;
+
+    // No synthesis Model: a clear refusal the client recognizes.
+    let (status, _, message) = speech_refusal(&running, &token, json!({"text": "hello"})).await;
+    assert_eq!(status, reqwest::StatusCode::BAD_REQUEST);
+    assert_eq!(
+        message,
+        "no speech synthesis Model is connected; add one in Models settings"
+    );
+
+    let (provider, model) = add_tts_space(
+        &mut socket,
+        "Space TTS",
+        &tts.base_url,
+        "tts-1",
+        Some(tts_pricing(15_000_000)),
+    )
+    .await;
+    let (member, member_token) = add_joined_member(&running, "Member").await;
+    let mut member_socket = open_socket(&running, &member_token).await;
+    let member_bot = create_bot(&mut member_socket, "Member Bot").await;
+
+    let too_long = "x".repeat(4097);
+    for (body, expected) in [
+        (json!({}), "not a valid speech request"),
+        (json!({"text": "   "}), "the text to read is empty"),
+        (json!({"text": too_long}), "longer than 4096"),
+        (json!({"text": "bad\0text"}), "NUL"),
+        (json!({"text": "hi", "format": "wav"}), "pcm or mp3"),
+        (json!({"text": "hi", "format": ""}), "pcm or mp3"),
+        (
+            json!({"text": "hi", "voice": "bad voice!"}),
+            "the voice must be",
+        ),
+        (
+            json!({"text": "hi", "voice": "x".repeat(65)}),
+            "the voice must be",
+        ),
+        (
+            json!({"text": "hi", "provider": provider}),
+            "both provider and model",
+        ),
+        (
+            json!({"text": "hi", "model": model}),
+            "both provider and model",
+        ),
+        (
+            json!({"text": "hi", "provider": Id::new(), "model": model}),
+            "not available",
+        ),
+        (
+            json!({"text": "hi", "bot_id": Id::new()}),
+            "bot_id is not available",
+        ),
+        (
+            json!({"text": "hi", "bot_id": member_bot}),
+            "bot_id is not available",
+        ),
+    ] {
+        let (status, code, message) = speech_refusal(&running, &token, body.clone()).await;
+        assert_eq!(status, reqwest::StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(code, "invalid_argument", "{body}");
+        assert!(message.contains(expected), "{body}: {message}");
+    }
+    let (status, _, _) = speech(
+        &running,
+        &token,
+        json!({"text": "hi", "provider": "not-an-id", "model": model}),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::BAD_REQUEST);
+    let (status, _, _) = speech(&running, &token, json!({"text": "hi", "language": "en"})).await;
+    assert_eq!(
+        status,
+        reqwest::StatusCode::BAD_REQUEST,
+        "unknown fields are refused"
+    );
+    let response = http_client()
+        .post(format!("{}/api/voice/speech", running.url()))
+        .bearer_auth(&token)
+        .header(CONTENT_TYPE, "application/json")
+        .body(b"{not json".to_vec())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
+    let (status, _, _) = speech(
+        &running,
+        &member_token,
+        json!({"text": "hi", "bot_id": member_bot}),
+    )
+    .await;
+    assert_eq!(
+        status,
+        reqwest::StatusCode::OK,
+        "the Member may read their own Bot"
+    );
+
+    // More than the route's 1 MiB allowance is refused before parsing.
+    let response = http_client()
+        .post(format!("{}/api/voice/speech", running.url()))
+        .bearer_auth(&token)
+        .header(CONTENT_TYPE, "application/json")
+        .body(vec![b'x'; 1024 * 1024 + 1])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::PAYLOAD_TOO_LARGE);
+    let error: Value = response.json().await.unwrap();
+    assert_eq!(error["code"], json!("invalid_argument"));
+    assert!(
+        error["message"].as_str().unwrap().contains("1 MiB"),
+        "{error}"
+    );
+    assert_eq!(
+        tts.request_count(),
+        1,
+        "only the valid request above reached the Provider"
+    );
+    assert_eq!(ledger_rows(&running, owner).await.len(), 0);
+    assert_eq!(ledger_rows(&running, member).await.len(), 1);
+
+    // The character bound is inclusive.
+    let (status, _, _) = speech(&running, &token, json!({"text": "x".repeat(4096)})).await;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    let requests = tts.requests();
+    assert_eq!(
+        requests[requests.len() - 1].body["input"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .count(),
+        4096
+    );
+
+    member_socket.close(None).await.unwrap();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn speech_quota_refusal_writes_no_row_and_calls_no_provider() {
+    let (_directory, running, mut owner_socket, _owner_token, _owner) = owner_setup().await;
+    let tts = FakeTts::start(TtsReply::Chunks(TtsChunks {
+        chunks: vec![b"pcm".to_vec()],
+        ..TtsChunks::default()
+    }))
+    .await;
+    let chat = FakeChat::start(ChatReply::Sse("Spoken summary.".to_owned())).await;
+    add_chat_default(&mut owner_socket, &chat.base_url).await;
+    add_tts_space(
+        &mut owner_socket,
+        "Space TTS",
+        &tts.base_url,
+        "tts-1",
+        Some(tts_pricing(15_000_000)),
+    )
+    .await;
+    let (member, member_token) = add_joined_member(&running, "Member").await;
+    command(
+        &mut owner_socket,
+        Id::new(),
+        CommandCall::SpaceQuotaDefaultSet(SpaceQuotaDefaultSet {
+            monthly_limit_micro_usd: Some(0),
+        }),
+    )
+    .await;
+
+    // A long reply would ask the chat Model first; quota refuses the whole
+    // call before any Provider sees a request.
+    let long = "Finding one. ".repeat(60);
+    let (status, code, _) = speech_refusal(&running, &member_token, json!({"text": long})).await;
+    assert_eq!(status, reqwest::StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(code, "quota");
+    assert_eq!(tts.request_count(), 0);
+    assert!(
+        chat.requests().is_empty(),
+        "a refused call summarizes nothing"
+    );
+    assert!(ledger_rows(&running, member).await.is_empty());
+
+    // The Member's own Personal Model is not subject to the Space quota.
+    let mut member_socket = open_socket(&running, &member_token).await;
+    let (personal_provider, personal_model) = add_tts_personal(
+        &mut member_socket,
+        "Member TTS",
+        &tts.base_url,
+        "kokoro",
+        Some(tts_pricing(15_000_000)),
+    )
+    .await;
+    let (status, _, _) = speech(
+        &running,
+        &member_token,
+        json!({
+            "text": "Personal words.",
+            "provider": personal_provider,
+            "model": personal_model,
+        }),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    let rows = ledger_rows(&running, member).await;
+    assert_eq!(speech_rows(&rows).len(), 1);
+    assert_eq!(rows[0].provider_scope, ProviderScope::Personal);
+    assert_eq!(rows[0].model_name, "kokoro");
+    assert_eq!(rows[0].bot_id, None, "no Bot named, none attributed");
+    // "Personal words." is 15 characters: 15 * 15 = 225 micro-USD.
+    assert_eq!(rows[0].cost_micro_usd, 225);
+
+    member_socket.close(None).await.unwrap();
+    owner_socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn speech_upstream_failures_map_to_stable_refusals_without_ledger_rows() {
+    let (_directory, running, mut socket, token, owner) = owner_setup().await;
+    let tts = FakeTts::start(TtsReply::Status(
+        401,
+        r#"{"error":{"message":"bad key"}}"#.to_owned(),
+    ))
+    .await;
+    add_chat_default(&mut socket, "http://127.0.0.1:9/v1").await;
+    add_tts_space(
+        &mut socket,
+        "Space TTS",
+        &tts.base_url,
+        "tts-1",
+        Some(tts_pricing(15_000_000)),
+    )
+    .await;
+
+    for (status, body, expected_status, expected_code, expected_message) in [
+        (
+            401,
+            r#"{"error":{"message":"bad key"}}"#.to_owned(),
+            reqwest::StatusCode::BAD_GATEWAY,
+            "unavailable",
+            "rejected its credential",
+        ),
+        (
+            500,
+            "upstream failed".to_owned(),
+            reqwest::StatusCode::BAD_GATEWAY,
+            "unavailable",
+            "did not answer",
+        ),
+        (
+            429,
+            "slow down".to_owned(),
+            reqwest::StatusCode::TOO_MANY_REQUESTS,
+            "rate_limited",
+            "busy",
+        ),
+        (
+            400,
+            r#"{"error":{"message":"unsupported voice"}}"#.to_owned(),
+            reqwest::StatusCode::BAD_GATEWAY,
+            "unavailable",
+            "refused the request",
+        ),
+    ] {
+        tts.set_reply(TtsReply::Status(status, body));
+        let (got_status, code, message) =
+            speech_refusal(&running, &token, json!({"text": "Hello there."})).await;
+        assert_eq!(got_status, expected_status, "{message}");
+        assert_eq!(code, expected_code, "{message}");
+        assert!(message.contains(expected_message), "{message}");
+        assert!(
+            !message.contains("bad key"),
+            "no Provider text leaks: {message}"
+        );
+    }
+    assert_eq!(
+        tts.request_count(),
+        5,
+        "the 400 pcm attempt was retried once as mp3; the rest were not"
+    );
+    assert!(ledger_rows(&running, owner).await.is_empty());
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_speech_for_one_account_is_rate_limited_apart_from_dictation() {
+    let (_directory, running, mut socket, token, _owner) = owner_setup().await;
+    let stt = FakeStt::start(SttReply::Json(json!({"text": "dictated"}))).await;
+    let tts = FakeTts::start(TtsReply::Chunks(TtsChunks {
+        chunks: vec![b"pcm".to_vec()],
+        hold_at: 0,
+        ..TtsChunks::default()
+    }))
+    .await;
+    add_chat_default(&mut socket, "http://127.0.0.1:9/v1").await;
+    add_stt_space(
+        &mut socket,
+        "Space Voice",
+        &stt.base_url,
+        "whisper-1",
+        Some(priced(1_000_000, 1_000_000, None)),
+    )
+    .await;
+    add_tts_space(
+        &mut socket,
+        "Space TTS",
+        &tts.base_url,
+        "tts-1",
+        Some(tts_pricing(15_000_000)),
+    )
+    .await;
+
+    let (arrived, release) = tts.hold_next();
+    let endpoint = format!("{}/api/voice/speech", running.url());
+    let first_token = token.clone();
+    let first = tokio::spawn(async move {
+        let response = http_client()
+            .post(&endpoint)
+            .bearer_auth(&first_token)
+            .json(&json!({"text": "first"}))
+            .send()
+            .await
+            .unwrap();
+        response.bytes().await.unwrap()
+    });
+    tokio::time::timeout(Duration::from_secs(5), arrived.notified())
+        .await
+        .expect("the first request reaches the Provider");
+
+    let (status, code, message) = speech_refusal(&running, &token, json!({"text": "second"})).await;
+    assert_eq!(status, reqwest::StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(code, "rate_limited");
+    assert!(message.contains("already in progress"), "{message}");
+    assert_eq!(
+        tts.request_count(),
+        1,
+        "the second call is refused before the Provider"
+    );
+
+    // Dictation has its own lock: a transcription in the meantime succeeds.
+    let response = post_voice(
+        &running,
+        Some(&token),
+        "",
+        Some("audio/webm"),
+        b"during-speech".to_vec(),
+    )
+    .await;
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    assert_eq!(stt.request_count(), 1);
+
+    release.notify_one();
+    assert_eq!(first.await.unwrap(), Bytes::from_static(b"pcm"));
+
+    // Once the first call has started streaming, the Account may speak again.
+    let (status, _, _) = speech(&running, &token, json!({"text": "third"})).await;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    assert_eq!(tts.request_count(), 2);
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn config_lists_synthesis_candidates_apart_from_transcription() {
+    let (_directory, running, mut socket, token, _owner) = owner_setup().await;
+    add_chat_default(&mut socket, "http://127.0.0.1:9/v1").await;
+    add_provider(
+        &mut socket,
+        provider_add(
+            "Space Voice",
+            "http://127.0.0.1:9/v1",
+            vec![
+                declaration("whisper-1", true, None, None),
+                declaration("gpt-4o-transcribe", true, None, None),
+                declaration("tts-1", true, None, None),
+                declaration("tts-1-hd", true, None, Some(false)),
+                declaration("gpt-4o-mini-tts", true, None, None),
+                declaration("custom-tts", true, None, None),
+                declaration("chat-model", true, None, None),
+            ],
+            None,
+            false,
+        ),
+    )
+    .await;
+    // Neither an Anthropic Provider nor a disabled one serves speech.
+    for (name, protocol, enabled, model) in [
+        (
+            "Anthropic",
+            ProviderProtocol::AnthropicMessages,
+            None,
+            "tts-1",
+        ),
+        (
+            "Disabled TTS",
+            ProviderProtocol::ChatCompletions,
+            Some(false),
+            "kokoro",
+        ),
+    ] {
+        let (provider, _) = add_provider(
+            &mut socket,
+            provider_add(
+                name,
+                "http://127.0.0.1:9/v1",
+                vec![declaration(model, true, None, None)],
+                None,
+                false,
+            ),
+        )
+        .await;
+        let _ = command(
+            &mut socket,
+            Id::new(),
+            CommandCall::ProviderEdit(ProviderEdit {
+                provider,
+                name: None,
+                enabled,
+                base_url: None,
+                protocol: Some(protocol),
+                metadata_vendor: None,
+                api_key: None,
+                add_models: Vec::new(),
+                remove_models: Vec::new(),
+            }),
+        )
+        .await;
+    }
+
+    let config = voice_config(&running, &token).await;
+    let names = |options: &Value| -> Vec<String> {
+        options["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|model| model["model"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    // The transcription half is unchanged and never lists a synthesis Model.
+    assert_eq!(config["available"], json!(true));
+    assert_eq!(
+        names(&config),
+        ["gpt-4o-transcribe", "whisper-1"],
+        "{config}"
+    );
+    assert_eq!(config["auto"], config["models"][0]);
+    // The synthesis half lists only synthesis Models, best first, with the
+    // disabled one left out.
+    assert_eq!(config["tts"]["available"], json!(true), "{config}");
+    assert_eq!(
+        names(&config["tts"]),
+        ["gpt-4o-mini-tts", "tts-1", "custom-tts"],
+        "{config}"
+    );
+    assert_eq!(config["tts"]["auto"], config["tts"]["models"][0]);
+    assert_eq!(config["tts"]["models"][0]["provider_scope"], json!("space"));
+    assert_eq!(
+        config["tts"]["models"][0]["provider_name"],
+        json!("Space Voice")
+    );
+    assert_eq!(
+        config["tts"]["models"][2]["display_name"],
+        json!("custom-tts")
+    );
+
+    // A Personal synthesis Model outranks the Space ones and stays private.
+    let (owner_personal_provider, owner_personal_model) = add_tts_personal(
+        &mut socket,
+        "Owner TTS",
+        "http://127.0.0.1:9/v1",
+        "kokoro",
+        None,
+    )
+    .await;
+    let (_member, member_token) = add_joined_member(&running, "Member").await;
+    let mut member_socket = open_socket(&running, &member_token).await;
+    let (member_personal_provider, _member_personal_model) = add_tts_personal(
+        &mut member_socket,
+        "Member TTS",
+        "http://127.0.0.1:9/v1",
+        "speech-02-hd",
+        None,
+    )
+    .await;
+
+    let owner_config = voice_config(&running, &token).await;
+    assert_eq!(
+        names(&owner_config["tts"]),
+        ["kokoro", "gpt-4o-mini-tts", "tts-1", "custom-tts"],
+        "{owner_config}"
+    );
+    assert_eq!(
+        owner_config["tts"]["models"][0]["provider_scope"],
+        json!("personal")
+    );
+    assert_eq!(
+        owner_config["tts"]["auto"],
+        owner_config["tts"]["models"][0]
+    );
+    assert!(
+        !owner_config
+            .to_string()
+            .contains(&member_personal_provider.to_string())
+    );
+    assert_eq!(names(&owner_config), ["gpt-4o-transcribe", "whisper-1"]);
+
+    let member_config = voice_config(&running, &member_token).await;
+    assert_eq!(
+        names(&member_config["tts"]),
+        ["speech-02-hd", "gpt-4o-mini-tts", "tts-1", "custom-tts"],
+        "{member_config}"
+    );
+    assert!(
+        !member_config
+            .to_string()
+            .contains(&owner_personal_provider.to_string())
+    );
+    assert!(
+        !member_config
+            .to_string()
+            .contains(&owner_personal_model.to_string())
+    );
+
+    // Another User's Personal Model cannot be selected for read-aloud either.
+    let (status, _, message) = speech_refusal(
+        &running,
+        &member_token,
+        json!({
+            "text": "hello",
+            "provider": owner_personal_provider,
+            "model": owner_personal_model,
+        }),
+    )
+    .await;
+    assert_eq!(status, reqwest::StatusCode::BAD_REQUEST);
+    assert!(message.contains("not available"), "{message}");
+
+    member_socket.close(None).await.unwrap();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------
+// Read-aloud through Deployment-hosted Models
+// ---------------------------------------------------------------------------
+
+fn deployment_provider(id: Id, base_url: &str) -> ProviderView {
+    serde_json::from_value(json!({
+        "id": id,
+        "protocol": "chat_completions",
+        "base_url": base_url,
+        "name": "Hosted Voice",
+        "enabled": true,
+        "scope": "deployment",
+    }))
+    .unwrap()
+}
+
+fn deployment_tts_model(provider: Id, id: Id) -> ModelView {
+    serde_json::from_value(json!({
+        "id": id,
+        "provider": provider,
+        "name": "tts-1",
+        "context_limit": 16000,
+        "max_output": 4096,
+        "reads_images": false,
+        "thinks": false,
+        "tools": false,
+        "scope": "deployment",
+        "pricing": {"input": 0, "output": 0, "tts_per_million_chars": 15000000},
+        "is_default": false,
+        "display_name": "TTS 1"
+    }))
+    .unwrap()
+}
+
+/// Starts a delegated Space whose only speech Model is the Deployment's
+/// `tts-1`, served from `tts` under a fixed `credit`.
+async fn delegated_tts_space(
+    tts_base_url: &str,
+    credit: SpaceCreditSummary,
+) -> (
+    tempfile::TempDir,
+    Running,
+    Socket,
+    String,
+    Id,
+    Arc<FakeDelegated>,
+) {
+    let catalog_provider_id = Id::new();
+    let catalog_model_id = Id::new();
+    let stub = Arc::new(FakeDelegated {
+        catalog: DeploymentModelCatalog {
+            providers: vec![deployment_provider(
+                catalog_provider_id,
+                "https://hosted.invalid/v1",
+            )],
+            models: vec![deployment_tts_model(catalog_provider_id, catalog_model_id)],
+            default_model_id: None,
+            funded: true,
+            ever_funded: true,
+        },
+        runtime: DeploymentModelRuntime {
+            provider: deployment_provider(catalog_provider_id, tts_base_url),
+            model: deployment_tts_model(catalog_provider_id, catalog_model_id),
+            api_key: "sk-hosted-voice".to_owned(),
+        },
+        credit: std::sync::Mutex::new(Some(credit)),
+        debits: std::sync::Mutex::new(Vec::new()),
+    });
+
+    let directory = tempfile::tempdir().unwrap();
+    let space_id = Id::new();
+    let policy =
+        DeploymentPolicy::resolve(DeploymentMode::Local, false, None, false, false, Some(1))
+            .unwrap();
+    let mut options = SpaceOptions::from_env_for_test(test_home(directory.path())).unwrap();
+    options.public_url = None;
+    options.workers = WorkerPlan::LocalOnly;
+    options.proxy = ProxyConfig::local_for_test();
+    options.database_plan = Some(DatabasePlan::Sqlite);
+    let delegated: Arc<dyn DelegatedModels> = stub.clone();
+    options.delegated = Some(DelegatedSpaceOptions {
+        authority: Arc::new(TestSessionAuthority),
+        directory: Arc::new(TestSpaceDirectory),
+        space_id: Some(space_id.to_string()),
+        policy,
+        cluster_node: None,
+        database: None,
+        space_id_override: None,
+        storage: None,
+        shared: None,
+        models: Some(delegated),
+        deployment_plugins: None,
+        deployment_flags: None,
+        hosted_compute: None,
+    });
+    let running = neha_space::server::start_with_options_for_test(options, 0)
+        .await
+        .unwrap();
+    let (socket, token) = admin(&running, "").await;
+    let owner = neha_space::test_support::server::authenticated(&running, &token)
+        .await
+        .account
+        .id;
+    (directory, running, socket, token, owner, stub)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deployment_model_synthesizes_through_its_runtime_and_enforces_credit() {
+    let tts = FakeTts::start(TtsReply::Chunks(TtsChunks {
+        chunks: vec![b"hosted".to_vec()],
+        ..TtsChunks::default()
+    }))
+    .await;
+    let (directory, running, mut socket, token, owner, stub) =
+        delegated_tts_space(&tts.base_url, credit_summary(10_000_000, 0, false, false)).await;
+    let catalog_model_id = stub.catalog.models[0].id;
+    let catalog_provider_id = stub.catalog.providers[0].id;
+
+    let config = voice_config(&running, &token).await;
+    assert_eq!(
+        config["available"],
+        json!(false),
+        "no transcription Model is hosted"
+    );
+    assert_eq!(config["tts"]["available"], json!(true), "{config}");
+    assert_eq!(config["tts"]["auto"]["model_id"], json!(catalog_model_id));
+    assert_eq!(config["tts"]["auto"]["provider_scope"], json!("deployment"));
+    assert_eq!(config["tts"]["models"].as_array().unwrap().len(), 1);
+
+    let (status, headers, bytes) = speech(&running, &token, json!({"text": "Hosted words."})).await;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    assert_eq!(bytes.as_ref(), b"hosted".as_slice());
+    assert_eq!(
+        headers
+            .get("x-voice-audio-format")
+            .and_then(|value| value.to_str().ok()),
+        Some("pcm")
+    );
+    let requests = tts.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].authorization.as_deref(),
+        Some("Bearer sk-hosted-voice")
+    );
+    assert_eq!(requests[0].body["model"], json!("tts-1"));
+    let rows = ledger_rows(&running, owner).await;
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(row.call_kind, UsageCallKind::Speech);
+    assert_eq!(row.provider_scope, ProviderScope::Deployment);
+    assert_eq!(row.provider_id, catalog_provider_id);
+    assert_eq!(row.model_name, "tts-1");
+    // "Hosted words." is 13 characters at $15 per million: 13 * 15 = 195.
+    assert_eq!(row.cost_micro_usd, 195);
+    assert_eq!(row.pricing_status, PricingStatus::Priced);
+    assert!(row.deployment_synced);
+    {
+        let debits = stub.debits.lock().unwrap();
+        assert_eq!(debits.len(), 1);
+        assert_eq!(debits[0].cost_micro_usd, 195);
+        assert_eq!(debits[0].model_id, Some(catalog_model_id));
+    }
+
+    // Exhausted credit refuses before any Provider request and writes no row.
+    *stub.credit.lock().unwrap() = Some(credit_summary(10_000_000, 10_000_000, false, false));
+    let (status, code, _) =
+        speech_refusal(&running, &token, json!({"text": "Hosted words."})).await;
+    assert_eq!(status, reqwest::StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(code, "quota");
+    assert_eq!(tts.request_count(), 1);
+    assert_eq!(ledger_rows(&running, owner).await.len(), 1);
+    assert_eq!(stub.debits.lock().unwrap().len(), 1);
+
+    // Credit for exactly one call: the in-flight reservation covers it, so a
+    // Member's call while the Provider has not answered is refused...
+    *stub.credit.lock().unwrap() = Some(credit_summary(195, 0, false, false));
+    let (_member, member_token) = add_joined_member(&running, "Member").await;
+    tts.set_reply(TtsReply::Chunks(TtsChunks {
+        chunks: vec![b"hosted".to_vec()],
+        hold_at: 0,
+        ..TtsChunks::default()
+    }));
+    let (arrived, release) = tts.hold_next();
+    let endpoint = format!("{}/api/voice/speech", running.url());
+    let first_token = token.clone();
+    let first = tokio::spawn(async move {
+        let response = http_client()
+            .post(&endpoint)
+            .bearer_auth(&first_token)
+            .json(&json!({"text": "Hosted words."}))
+            .send()
+            .await
+            .unwrap();
+        response.bytes().await.unwrap()
+    });
+    tokio::time::timeout(Duration::from_secs(5), arrived.notified())
+        .await
+        .expect("the first request reaches the Provider");
+    let (status, code, _) =
+        speech_refusal(&running, &member_token, json!({"text": "Hosted words."})).await;
+    assert_eq!(status, reqwest::StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        code, "quota",
+        "the reservation is held until the Provider answers"
+    );
+    assert_eq!(tts.request_count(), 2);
+    release.notify_one();
+    assert_eq!(first.await.unwrap(), Bytes::from_static(b"hosted"));
+
+    // ...and once the call finished the same credit admits the next one,
+    // which proves the reservation was released.
+    tts.set_reply(TtsReply::Chunks(TtsChunks {
+        chunks: vec![b"hosted".to_vec(), b"-rest".to_vec()],
+        hold_at: 1,
+        ..TtsChunks::default()
+    }));
+    let (arrived, _release) = tts.hold_next();
+    let mut response = http_client()
+        .post(format!("{}/api/voice/speech", running.url()))
+        .bearer_auth(&token)
+        .json(&json!({"text": "Hosted words."}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    tokio::time::timeout(Duration::from_secs(5), arrived.notified())
+        .await
+        .expect("the Provider sends its first chunk and holds the rest");
+    let first_chunk = response.chunk().await.unwrap().unwrap();
+    assert_eq!(first_chunk.as_ref(), b"hosted".as_slice());
+    assert_eq!(
+        ledger_rows(&running, owner).await.len(),
+        3,
+        "the row is written before any audio"
+    );
+    // The listener disconnects mid-stream: the upstream stream is cancelled,
+    // the ledger row stays, and the lock and reservation are already free.
+    drop(response);
+    tokio::time::timeout(Duration::from_secs(5), tts.cancelled_notify.notified())
+        .await
+        .expect("dropping the client response cancels the upstream read");
+    assert!(tts.cancelled.load(Ordering::SeqCst));
+    tts.set_reply(TtsReply::Chunks(TtsChunks {
+        chunks: vec![b"after".to_vec()],
+        ..TtsChunks::default()
+    }));
+    let (status, _, bytes) = speech(&running, &token, json!({"text": "Hosted words."})).await;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    assert_eq!(bytes.as_ref(), b"after".as_slice());
+    let rows = ledger_rows(&running, owner).await;
+    assert_eq!(rows.len(), 4, "the disconnected call kept its row");
+    assert_eq!(stub.debits.lock().unwrap().len(), 4);
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+    drop(directory);
 }

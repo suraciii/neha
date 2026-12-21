@@ -1441,13 +1441,29 @@
   .chat__bot-actions[data-compact],
   .chat__bubble-row:hover .chat__bot-actions,
   .chat__bot-actions:has(:focus-visible),
-  .chat__body:hover .chat__bubble-row--card-only .chat__bot-actions {
+  .chat__body:hover .chat__bubble-row--card-only .chat__bot-actions,
+  .chat__bot-actions:has(.chat__speak-status),
+  .chat__bot-actions:has(.chat__speak[data-state="loading"]),
+  .chat__bot-actions:has(.chat__speak[data-state="playing"]) {
     opacity: 1;
     pointer-events: auto;
   }
 
+  /* A read-aloud failure needs room to explain itself: its action bar moves to
+     its own line under the bubble so the sentence never squeezes the Message. */
+
+  .chat__bubble-row:has(.chat__speak-status) {
+    flex-wrap: wrap;
+  }
+
+  .chat__bubble-row:has(.chat__speak-status) .chat__bot-actions {
+    flex: 1 1 100%;
+    justify-content: flex-end;
+  }
+
   .chat__message-menu,
   .chat__copy,
+  .chat__speak,
   .chat__run-action {
     display: grid;
     flex: none;
@@ -1487,7 +1503,8 @@
   @media (max-width: 900px) {
     /* The compact phone action menu replaces the copy and Run buttons; if a
        phone ever draws them directly, they keep the 40px touch floor too. */
-    .chat__copy {
+    .chat__copy,
+    .chat__speak {
       width: var(--h-ctl-md);
       height: var(--h-ctl-md);
     }
@@ -1501,14 +1518,20 @@
   .chat__message-menu[aria-expanded="true"],
   .chat__message-menu:hover,
   .chat__copy:hover:not(:disabled),
+  .chat__speak:hover:not(:disabled),
   .chat__run-action:hover {
     background: var(--ink-hover-soft);
     color: var(--ink);
   }
 
   .chat__copy:active:not(:disabled),
+  .chat__speak:active:not(:disabled),
   .chat__run-action:active {
     transform: translateY(1px);
+  }
+
+  .chat__speak:disabled {
+    color: var(--ink-4);
   }
 
   .chat__bot-actions[data-state="copied"] :is(.chat__copy, .chat__message-menu) .icon {
@@ -1517,6 +1540,25 @@
 
   .chat__bot-actions[data-state="failed"] :is(.chat__copy, .chat__message-menu) .icon {
     color: var(--danger);
+  }
+
+  /* A read-aloud failure explains itself in one calm line beside the controls,
+     with the way to Models when no speech Model is connected. */
+
+  .chat__speak-status {
+    display: inline-flex;
+    align-items: center;
+    flex: 0 1 auto;
+    gap: var(--sp-1);
+    max-width: 260px;
+    min-width: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+  }
+
+  .chat__speak-status > span {
+    min-width: 0;
   }
 
   /* The Automation a Bot Message came from: one quiet attribution above the

@@ -279,6 +279,7 @@ async fn deployment_providers_space_credits_metering_and_initial_credit_anti_abu
             reasoning: None,
             context_over_200k: None,
             audio_input_per_minute: None,
+            tts_per_million_chars: None,
         })
     );
 

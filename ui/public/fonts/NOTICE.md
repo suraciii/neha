@@ -16,22 +16,22 @@ Font License, Version 1.1. The full license text is in `OFL.txt`.
   that covers the client's Chinese catalog and date labels. It was rebuilt with
   fontTools 4.61.1 from the 842 code points of the upstream bundled subset
   (`origin/main@169744494:ui/public/fonts/NotoSansSC-subset.woff2`) plus the
-  current Chinese catalog: 854 code points, no previous code point dropped. It
-  holds 1,544 glyphs (the upstream 1,517 plus 27 for the 12 added characters;
+  current Chinese catalog: 857 code points, no previous code point dropped. It
+  holds 1,555 glyphs (the upstream 1,517 plus 38 for the 15 added characters;
   none removed) and keeps every GSUB feature (`aalt`, `ccmp`, `dlig`, `fwid`,
   `hwid`, `locl`, `pwid`, `vert`, `vrt2`) and GPOS feature (`halt`, `kern`,
   `palt`, `vhal`, `vpal`) the upstream subset carried. All its tables (CFF,
   OS/2, name, vertical metrics) stay as the upstream subset had them; its name
   table matches the upstream subset's `Noto Sans CJK SC` names. The WOFF2 is
-  259,816 bytes with CFF outlines from the installed TTC face above. The face
+  262,624 bytes with CFF outlines from the installed TTC face above. The face
   remains under the SIL Open Font License 1.1 in `OFL.txt`.
 
   It is reproducible with fontTools 4.61.1 from the upstream 842-code-point
   subset plus every non-ASCII character in `ui/src/shared/i18n/messages/zh`:
   take `origin/main@169744494:ui/public/fonts/NotoSansSC-subset.woff2`, add
   U+514B `克`、U+56CA `囊`、U+64CE `擎`、U+6697 `暗`、U+6846 `框`、U+6DF7 `混`、
-  U+6E29 `温`、U+6ED1 `滑`、U+80F6 `胶`、U+87BA `螺`、U+9760 `靠`、U+9EA6 `麦` and
-  the rest of the current Chinese catalog, and subset the SC face at index 2
+  U+6E29 `温`、U+6ED1 `滑`、U+80F6 `胶`、U+87BA `螺`、U+9760 `靠`、U+9EA6 `麦`、
+  U+6717 `朗`、U+7E41 `繁`、U+81F4 `致` and the rest of the current Chinese catalog, and subset the SC face at index 2
   with `--layout-features='*' --name-IDs='*' --flavor=woff2`.
 
 The Space serves these files from its own origin. The client does not request

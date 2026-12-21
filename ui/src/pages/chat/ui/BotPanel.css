@@ -462,6 +462,17 @@
     flex: 0 1 auto;
   }
 
+  /* The reading voice is a compact select inside the preference row, so it
+     never widens the row past the phone measure. */
+
+  .bot-settings__voice {
+    flex: 0 1 auto;
+  }
+
+  .bot-settings__voice .select {
+    max-width: 100%;
+  }
+
   .bot-settings__model .bot-model {
     display: flex;
     justify-content: flex-end;

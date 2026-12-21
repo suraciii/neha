@@ -4,12 +4,66 @@
 
 const POLISH_KEY = "neha.voice.dictation.polish";
 const VOICE_CHOICE_KEY = "neha.voice.dictation.stt";
+const SPEECH_VOICE_CHOICE_KEY = "neha.voice.speech.tts";
+const BOT_VOICE_CHOICE_KEY = "neha.voice.speech.botVoice";
 
 // One explicit Model override for dictation, addressed by the Provider and
 // Model identifiers the voice config answer names.
 export interface VoiceModelChoice {
   providerId: string;
   modelId: string;
+}
+
+// The named voices the reading-aloud Models accept. The Bot panel offers them
+// as one dropdown; the Space passes the chosen name through to its upstream.
+export const SPEECH_VOICES: readonly string[] = [
+  "alloy",
+  "ash",
+  "ballad",
+  "coral",
+  "echo",
+  "fable",
+  "onyx",
+  "nova",
+  "sage",
+  "shimmer",
+  "verse",
+];
+
+function readVoiceChoice(key: string): VoiceModelChoice | null {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw === null) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null) return null;
+    const candidate = parsed as { providerId?: unknown; modelId?: unknown };
+    if (
+      typeof candidate.providerId !== "string" ||
+      typeof candidate.modelId !== "string" ||
+      candidate.providerId === "" ||
+      candidate.modelId === ""
+    ) {
+      return null;
+    }
+    return { providerId: candidate.providerId, modelId: candidate.modelId };
+  } catch {
+    return null;
+  }
+}
+
+function writeVoiceChoice(key: string, choice: VoiceModelChoice | null): void {
+  try {
+    if (choice === null) {
+      localStorage.removeItem(key);
+      return;
+    }
+    localStorage.setItem(
+      key,
+      JSON.stringify({ providerId: choice.providerId, modelId: choice.modelId }),
+    );
+  } catch {
+    // Storage is best effort; the automatic choice stays usable.
+  }
 }
 
 // Dictation tidies spoken transcripts unless the reader turned that off.
@@ -31,37 +85,74 @@ export function setDictationPolishEnabled(enabled: boolean): void {
 
 // The saved Model override, or null for automatic selection.
 export function dictationVoiceChoice(): VoiceModelChoice | null {
-  try {
-    const raw = localStorage.getItem(VOICE_CHOICE_KEY);
-    if (raw === null) return null;
-    const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== "object" || parsed === null) return null;
-    const candidate = parsed as { providerId?: unknown; modelId?: unknown };
-    if (
-      typeof candidate.providerId !== "string" ||
-      typeof candidate.modelId !== "string" ||
-      candidate.providerId === "" ||
-      candidate.modelId === ""
-    ) {
-      return null;
-    }
-    return { providerId: candidate.providerId, modelId: candidate.modelId };
-  } catch {
-    return null;
-  }
+  return readVoiceChoice(VOICE_CHOICE_KEY);
 }
 
 export function setDictationVoiceChoice(choice: VoiceModelChoice | null): void {
+  writeVoiceChoice(VOICE_CHOICE_KEY, choice);
+}
+
+// The saved speech synthesis Model override, or null for automatic selection.
+export function speechVoiceChoice(): VoiceModelChoice | null {
+  return readVoiceChoice(SPEECH_VOICE_CHOICE_KEY);
+}
+
+export function setSpeechVoiceChoice(choice: VoiceModelChoice | null): void {
+  writeVoiceChoice(SPEECH_VOICE_CHOICE_KEY, choice);
+}
+
+// One JSON map of the Bot id to the voice this device reads its replies with.
+// A corrupt or partial value is ignored entry by entry so one bad voice never
+// takes the other Bots' choices down with it.
+function readBotVoiceMap(): Record<string, string> {
   try {
-    if (choice === null) {
-      localStorage.removeItem(VOICE_CHOICE_KEY);
+    const raw = localStorage.getItem(BOT_VOICE_CHOICE_KEY);
+    if (raw === null) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
+    const voices: Record<string, string> = {};
+    for (const [botId, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (botId !== "" && typeof value === "string" && value.trim() !== "") {
+        voices[botId] = value.trim();
+      }
+    }
+    return voices;
+  } catch {
+    return {};
+  }
+}
+
+function writeBotVoiceMap(voices: Record<string, string>): void {
+  try {
+    if (Object.keys(voices).length === 0) {
+      localStorage.removeItem(BOT_VOICE_CHOICE_KEY);
       return;
     }
-    localStorage.setItem(
-      VOICE_CHOICE_KEY,
-      JSON.stringify({ providerId: choice.providerId, modelId: choice.modelId }),
-    );
+    localStorage.setItem(BOT_VOICE_CHOICE_KEY, JSON.stringify(voices));
   } catch {
-    // Storage is best effort; the automatic choice stays usable.
+    // Storage is best effort; the default voice stays usable.
   }
+}
+
+// The Bot's chosen reading voice on this device, or null for the default.
+export function botVoiceChoice(botId: string): string | null {
+  if (botId === "") return null;
+  const voices = readBotVoiceMap();
+  const voice = voices[botId];
+  return voice === undefined ? null : voice;
+}
+
+// Saves one Bot's reading voice on this device; null or blank restores the
+// default voice, and the key disappears once no Bot has a choice.
+export function setBotVoiceChoice(botId: string, voice: string | null): void {
+  if (botId === "") return;
+  const voices = readBotVoiceMap();
+  const next = (voice ?? "").trim();
+  if (next === "") {
+    if (!(botId in voices)) return;
+    delete voices[botId];
+  } else {
+    voices[botId] = next;
+  }
+  writeBotVoiceMap(voices);
 }

@@ -238,7 +238,9 @@ effective_limit_micro_usd?: number,
 exhausted: boolean, };
 
 /**
- * Per-million-token Model pricing in integer micro-USD (`$1.00/1M = 1_000_000`).
+ * Model pricing in integer micro-USD (`$1.00/1M = 1_000_000`): rates per
+ * million tokens, plus the per-minute transcription and per-character
+ * synthesis rates of speech Models that do not bill by token.
  *
  * An explicit `$0` free Model has `Some(ModelPricing::free())`, distinct from
  * an unpriced Model whose pricing is `None`.
@@ -273,7 +275,12 @@ context_over_200k?: TierPricing,
  * Audio input rate in micro-USD per minute of audio, when the Model bills
  * transcription by audio duration instead of tokens.
  */
-audio_input_per_minute?: number, };
+audio_input_per_minute?: number,
+/**
+ * Speech synthesis rate in micro-USD per 1,000,000 input characters, when
+ * the Model bills text-to-speech by text length instead of tokens.
+ */
+tts_per_million_chars?: number, };
 
 /**
  * Usage aggregated by Provider scope and Model.
@@ -541,7 +548,7 @@ reasoning: number, };
 /**
  * What kind of Model call produced a usage ledger entry.
  */
-export type UsageCallKind = "chat" | "group" | "automation" | "board_task" | "subagent" | "compaction" | "review" | "transcribe";
+export type UsageCallKind = "chat" | "group" | "automation" | "board_task" | "subagent" | "compaction" | "review" | "transcribe" | "speech";
 
 /**
  * Which usage families a summary or trend includes.

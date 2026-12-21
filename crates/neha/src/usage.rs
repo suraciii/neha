@@ -120,6 +120,8 @@ pub enum UsageCallKind {
     Review,
     /// A speech-to-text transcription call.
     Transcribe,
+    /// A text-to-speech synthesis call that reads a reply aloud.
+    Speech,
 }
 
 /// Which usage families a summary or trend includes.
@@ -255,6 +257,7 @@ impl UsageCallKind {
             Self::Compaction => "compaction",
             Self::Review => "review",
             Self::Transcribe => "transcribe",
+            Self::Speech => "speech",
         }
     }
 
@@ -270,6 +273,7 @@ impl UsageCallKind {
             "compaction" => Some(Self::Compaction),
             "review" => Some(Self::Review),
             "transcribe" => Some(Self::Transcribe),
+            "speech" => Some(Self::Speech),
             _ => None,
         }
     }
@@ -293,7 +297,9 @@ pub struct TierPricing {
     pub cache_write: Option<u64>,
 }
 
-/// Per-million-token Model pricing in integer micro-USD (`$1.00/1M = 1_000_000`).
+/// Model pricing in integer micro-USD (`$1.00/1M = 1_000_000`): rates per
+/// million tokens, plus the per-minute transcription and per-character
+/// synthesis rates of speech Models that do not bill by token.
 ///
 /// An explicit `$0` free Model has `Some(ModelPricing::free())`, distinct from
 /// an unpriced Model whose pricing is `None`.
@@ -326,6 +332,11 @@ pub struct ModelPricing {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub audio_input_per_minute: Option<u64>,
+    /// Speech synthesis rate in micro-USD per 1,000,000 input characters, when
+    /// the Model bills text-to-speech by text length instead of tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub tts_per_million_chars: Option<u64>,
 }
 
 /// The calculated cost and cache savings of one Model call in micro-USD.
@@ -350,6 +361,7 @@ impl ModelPricing {
             reasoning: None,
             context_over_200k: None,
             audio_input_per_minute: None,
+            tts_per_million_chars: None,
         }
     }
 
@@ -362,6 +374,7 @@ impl ModelPricing {
             && self.cache_write.unwrap_or(0) == 0
             && self.reasoning.unwrap_or(0) == 0
             && self.audio_input_per_minute.unwrap_or(0) == 0
+            && self.tts_per_million_chars.unwrap_or(0) == 0
             && self.context_over_200k.as_ref().is_none_or(|tier| {
                 tier.input == 0
                     && tier.output == 0
@@ -448,6 +461,23 @@ impl ModelPricing {
             .saturating_mul(u128::from(rate))
             .saturating_add(30_000);
         u64::try_from(numerator / 60_000).unwrap_or(u64::MAX)
+    }
+
+    /// Calculates the text-to-speech cost of one synthesis call in integer
+    /// micro-USD with half-up rounding.
+    ///
+    /// [`Self::tts_per_million_chars`] is the rate per million input
+    /// characters; an unset or zero rate costs nothing. The result saturates
+    /// at `u64::MAX`.
+    #[must_use]
+    pub fn calculate_tts_characters(&self, chars: u64) -> u64 {
+        let Some(rate) = self.tts_per_million_chars else {
+            return 0;
+        };
+        if rate == 0 || chars == 0 {
+            return 0;
+        }
+        round_div_million(u128::from(chars).saturating_mul(u128::from(rate)))
     }
 }
 
@@ -632,6 +662,7 @@ mod tests {
             reasoning: None,
             context_over_200k: None,
             audio_input_per_minute: None,
+            tts_per_million_chars: None,
         };
         let usage = Usage {
             uncached_input: 100_000, // $0.30
@@ -655,6 +686,7 @@ mod tests {
             reasoning: Some(6_000_000),
             context_over_200k: None,
             audio_input_per_minute: None,
+            tts_per_million_chars: None,
         };
         let usage = Usage {
             uncached_input: 1_000_000, // $1.00
@@ -683,6 +715,7 @@ mod tests {
                 cache_write: None,
             })),
             audio_input_per_minute: None,
+            tts_per_million_chars: None,
         };
         let usage = Usage {
             uncached_input: 250_000, // >200k -> $6/1M = $1.50
@@ -800,6 +833,87 @@ mod tests {
     }
 
     #[test]
+    fn speech_call_kind_round_trips() {
+        assert_eq!(UsageCallKind::Speech.as_str(), "speech");
+        assert_eq!(UsageCallKind::parse("speech"), Some(UsageCallKind::Speech));
+        assert_eq!(
+            serde_json::to_value(UsageCallKind::Speech).unwrap(),
+            serde_json::json!("speech")
+        );
+        assert_eq!(
+            UsageCallKind::parse("synthesize"),
+            None,
+            "the ledger vocabulary keeps one name for the call kind"
+        );
+    }
+
+    #[test]
+    fn tts_character_cost_rounds_half_up_and_saturates() {
+        let pricing = ModelPricing {
+            tts_per_million_chars: Some(15_000_000), // $15 per 1M characters
+            ..ModelPricing::free()
+        };
+        assert_eq!(pricing.calculate_tts_characters(0), 0);
+        assert_eq!(pricing.calculate_tts_characters(1_000_000), 15_000_000);
+        // 4,096 characters (the speech route's input cap) cost $0.06144.
+        assert_eq!(pricing.calculate_tts_characters(4_096), 61_440);
+        assert_eq!(ModelPricing::free().calculate_tts_characters(1_000_000), 0);
+        let explicitly_free = ModelPricing {
+            tts_per_million_chars: Some(0),
+            ..ModelPricing::free()
+        };
+        assert_eq!(explicitly_free.calculate_tts_characters(1_000_000), 0);
+
+        // At 2 micro-USD per 1M characters, half a micro-USD is exactly
+        // 250,000 characters: half-up rounds the tie up and everything below
+        // it down, and the tie repeats at every half step.
+        let two_micro = ModelPricing {
+            tts_per_million_chars: Some(2),
+            ..ModelPricing::free()
+        };
+        assert_eq!(two_micro.calculate_tts_characters(249_999), 0);
+        assert_eq!(two_micro.calculate_tts_characters(250_000), 1);
+        assert_eq!(two_micro.calculate_tts_characters(749_999), 1);
+        assert_eq!(two_micro.calculate_tts_characters(750_000), 2);
+
+        let huge = ModelPricing {
+            tts_per_million_chars: Some(u64::MAX),
+            ..ModelPricing::free()
+        };
+        assert_eq!(huge.calculate_tts_characters(u64::MAX), u64::MAX);
+        assert_eq!(huge.calculate_tts_characters(u64::MAX - 1), u64::MAX);
+    }
+
+    #[test]
+    fn tts_rate_serializes_additively_and_counts_toward_free() {
+        let pricing = ModelPricing {
+            tts_per_million_chars: Some(15_000_000),
+            ..ModelPricing::free()
+        };
+        assert_eq!(
+            serde_json::to_value(&pricing).unwrap()["tts_per_million_chars"],
+            15_000_000
+        );
+        let wire: ModelPricing =
+            serde_json::from_value(serde_json::json!({"input": 1, "output": 2})).unwrap();
+        assert_eq!(wire.tts_per_million_chars, None);
+        assert!(
+            !serde_json::to_string(&ModelPricing::free())
+                .unwrap()
+                .contains("tts_per_million_chars"),
+            "an unset rate stays off the wire"
+        );
+        assert!(!pricing.is_free());
+        assert!(
+            ModelPricing {
+                tts_per_million_chars: Some(0),
+                ..ModelPricing::free()
+            }
+            .is_free()
+        );
+    }
+
+    #[test]
     fn payloads_ignore_fields_a_later_release_adds() {
         // A Space one release ahead may widen a server-to-client payload; an
         // older reader keeps every field it knows and ignores the rest.
@@ -832,6 +946,7 @@ mod tests {
         assert_eq!(pricing.input, 3_000_000);
         assert_eq!(pricing.output, 15_000_000);
         assert_eq!(pricing.audio_input_per_minute, None);
+        assert_eq!(pricing.tts_per_million_chars, None);
 
         let tier: TierPricing = serde_json::from_value(serde_json::json!({
             "input": 6_000_000,
@@ -946,6 +1061,7 @@ mod proptests {
                 reasoning: reasoning_rate,
                 context_over_200k: None,
                 audio_input_per_minute: None,
+                tts_per_million_chars: None,
             };
             let usage = Usage {
                 uncached_input,
@@ -1027,6 +1143,7 @@ mod proptests {
                     cache_write: Some(tier_in),
                 })),
                 audio_input_per_minute: None,
+                tts_per_million_chars: None,
             };
             // Partition exactly 200k across uncached_input + cache_read + cache_write
             // so cached input tokens are proven to count toward the 200k threshold.

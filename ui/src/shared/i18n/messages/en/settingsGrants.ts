@@ -39,6 +39,16 @@ const settingsGrants = {
   "settings.voice.polish": "Tidy spoken dictation automatically",
   "settings.voice.polishHint":
     "Removes filler words and small slips from what you say; you can restore the original words in one step.",
+  // Speech synthesis: an optional read-aloud Model kept on this device, and
+  // the short sample that lets the reader hear the chosen voice.
+  "settings.voice.ttsLabel": "Speech synthesis Model",
+  "settings.voice.guideTts":
+    "No speech synthesis Model is connected yet. Add one in Settings → Models.",
+  "settings.voice.preview": "Preview",
+  "settings.voice.previewLoading": "Preparing…",
+  "settings.voice.previewStop": "Stop",
+  "settings.voice.previewFailed": "Could not play the sample. Try again.",
+  "settings.voice.previewText": "This is how I will sound when reading replies.",
 } as const;
 
 export default settingsGrants;

@@ -51,6 +51,17 @@ const chatActions: Record<ChatActionsKey, string> = {
   "chatActions.dictation.failed.rejected": "这次转写没有被接受，录音已保留，可以重试。",
   "chatActions.dictation.failed.rejectedFinal": "这次转写没有被接受，请重新录音。",
   "chatActions.dictation.failed.empty": "没有听清内容，录音已保留，可以重试或重新录音。",
+
+  // 按需朗读 Bot 回复：同一个播放器一次只读一条，停止与失败提示在各处保持一致。
+  "chatActions.speech.play": "朗读",
+  "chatActions.speech.stop": "停止朗读",
+  "chatActions.speech.loading": "正在生成语音…",
+  "chatActions.speech.failed": "朗读没有成功，请再试一次。",
+  "chatActions.speech.rateLimited": "语音合成服务繁忙，请稍后再试。",
+  "chatActions.speech.upstream": "语音合成服务暂时不可用，请再试一次。",
+  "chatActions.speech.noModel": "还没有可用的语音合成模型，请到设置 → 模型里添加。",
+  "chatActions.speech.unsupported": "当前浏览器无法播放流式语音。",
+  "chatActions.speech.openModels": "打开模型设置",
 };
 
 export default chatActions;

@@ -729,9 +729,9 @@ async fn handle_socket(
                         // the ordinary unattended Run its vocabulary knows.
                         let process_events_projection =
                             projects_process_event_origins(&capabilities, &command);
-                        // A client that predates voice input reads the new
-                        // transcription call kind as the Auto review kind its
-                        // closed vocabulary knows.
+                        // A client that predates voice input or read-aloud
+                        // reads the newer call kinds as the Auto review kind
+                        // its closed vocabulary knows.
                         let voice_usage_projection = projects_voice_usage(&capabilities, &command);
                         // A client that predates gummy Bot pictures reads them
                         // as compatible dice pictures on wire answers.
@@ -812,8 +812,8 @@ async fn handle_socket(
                         if process_events_projection {
                             degrade_process_event_origins(&mut result);
                         }
-                        if voice_usage_projection {
-                            project_voice_usage_response(&mut result);
+                        if let Some(kinds) = &voice_usage_projection {
+                            project_voice_usage_response(&mut result, kinds);
                         }
                         if gummy_bot_picture_projection {
                             neha_record::audience::degrade_gummy_bot_pictures(&mut result);
@@ -895,6 +895,7 @@ fn negotiate_hello(
             neha::surface::FEATURE_FLAGS_CAPABILITY.to_owned(),
             neha::surface::LABS_CAPABILITY.to_owned(),
             neha::surface::VOICE_INPUT_CAPABILITY.to_owned(),
+            neha::surface::VOICE_SPEECH_CAPABILITY.to_owned(),
         ],
         release,
     })
@@ -1172,19 +1173,38 @@ fn projects_process_event_origins(capabilities: &HashSet<String>, command: &Comm
         )
 }
 
-/// Whether this command's answer carries a transcription usage origin an
-/// older client cannot decode.
+/// The usage call kinds a client reads as the Auto review origin until it
+/// names the capability that introduced the kind.
+const VOICE_USAGE_KINDS: [(&str, &str); 2] = [
+    (neha::surface::VOICE_INPUT_CAPABILITY, "transcribe"),
+    (neha::surface::VOICE_SPEECH_CAPABILITY, "speech"),
+];
+
+/// The usage call kinds in this command's answer that an older client cannot
+/// decode, when it carries any.
 ///
 /// A client that predates voice input reads `transcribe` as the Auto review
-/// origin its closed vocabulary knows; the ledger row keeps the real kind.
-fn projects_voice_usage(capabilities: &HashSet<String>, command: &CommandCall) -> bool {
-    !capabilities.contains(neha::surface::VOICE_INPUT_CAPABILITY)
-        && matches!(command, CommandCall::UsageSummary(_))
+/// origin its closed vocabulary knows, and one that predates read-aloud reads
+/// `speech` the same way; a client that names the capability keeps the real
+/// kind, and the ledger row always does.
+fn projects_voice_usage(
+    capabilities: &HashSet<String>,
+    command: &CommandCall,
+) -> Option<Vec<&'static str>> {
+    if !matches!(command, CommandCall::UsageSummary(_)) {
+        return None;
+    }
+    let kinds: Vec<&'static str> = VOICE_USAGE_KINDS
+        .iter()
+        .filter(|(capability, _)| !capabilities.contains(*capability))
+        .map(|(_, kind)| *kind)
+        .collect();
+    (!kinds.is_empty()).then_some(kinds)
 }
 
 /// Rewrites transcription usage origins in one `usage_summary` answer to the
 /// Auto review origin an older client decodes.
-fn project_voice_usage_response(result: &mut serde_json::Value) {
+fn project_voice_usage_response(result: &mut serde_json::Value, kinds: &[&str]) {
     let Some(rows) = result
         .get_mut("by_origin")
         .and_then(serde_json::Value::as_array_mut)
@@ -1192,7 +1212,11 @@ fn project_voice_usage_response(result: &mut serde_json::Value) {
         return;
     };
     for row in rows {
-        if row.get("kind").and_then(serde_json::Value::as_str) == Some("transcribe") {
+        if row
+            .get("kind")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|kind| kinds.contains(&kind))
+        {
             row["kind"] = serde_json::Value::String("review".to_owned());
         }
     }
@@ -1261,25 +1285,52 @@ mod tests {
     }
 
     #[test]
-    fn an_older_client_reads_transcribe_origins_as_review() {
+    fn an_older_client_reads_voice_origins_as_review() {
         // `usage_summary.by_origin` carries the closed call-kind vocabulary;
-        // a client that predates voice input cannot decode `transcribe`.
+        // a client that predates voice input cannot decode `transcribe`, and
+        // one that predates read-aloud cannot decode `speech`. Each kind sits
+        // behind its own capability, so a dictation-era client keeps its real
+        // transcription rows while speech rows are folded.
         let summary = CommandCall::UsageSummary(neha::surface::UsageSummaryRequest::default());
         let legacy = HashSet::new();
-        let capable = HashSet::from(["voice_input".to_owned()]);
-        assert!(projects_voice_usage(&legacy, &summary));
-        assert!(!projects_voice_usage(&capable, &summary));
-        assert!(!projects_voice_usage(&legacy, &CommandCall::PreferenceList));
+        let dictation = HashSet::from([neha::surface::VOICE_INPUT_CAPABILITY.to_owned()]);
+        let read_aloud = HashSet::from([neha::surface::VOICE_SPEECH_CAPABILITY.to_owned()]);
+        let current = HashSet::from([
+            neha::surface::VOICE_INPUT_CAPABILITY.to_owned(),
+            neha::surface::VOICE_SPEECH_CAPABILITY.to_owned(),
+        ]);
+        assert_eq!(
+            projects_voice_usage(&legacy, &summary).as_deref(),
+            Some(&["transcribe", "speech"][..])
+        );
+        assert_eq!(
+            projects_voice_usage(&dictation, &summary).as_deref(),
+            Some(&["speech"][..])
+        );
+        assert_eq!(
+            projects_voice_usage(&read_aloud, &summary).as_deref(),
+            Some(&["transcribe"][..])
+        );
+        assert_eq!(projects_voice_usage(&current, &summary), None);
+        assert_eq!(
+            projects_voice_usage(&legacy, &CommandCall::PreferenceList),
+            None
+        );
 
         let mut result = json!({
             "by_origin": [
                 {"kind": "transcribe", "calls": 2},
+                {"kind": "speech", "calls": 5},
                 {"kind": "chat", "calls": 3},
+                {"kind": "review", "calls": 1},
             ],
         });
-        project_voice_usage_response(&mut result);
-        assert_eq!(result["by_origin"][0]["kind"], json!("review"));
-        assert_eq!(result["by_origin"][1]["kind"], json!("chat"));
+        let kinds = projects_voice_usage(&dictation, &summary).expect("speech is folded");
+        project_voice_usage_response(&mut result, &kinds);
+        assert_eq!(result["by_origin"][0]["kind"], json!("transcribe"));
+        assert_eq!(result["by_origin"][1]["kind"], json!("review"));
+        assert_eq!(result["by_origin"][2]["kind"], json!("chat"));
+        assert_eq!(result["by_origin"][3]["kind"], json!("review"));
     }
 
     #[test]
@@ -1600,8 +1651,9 @@ mod tests {
                 neha::surface::FEATURE_FLAGS_CAPABILITY.to_owned(),
                 neha::surface::LABS_CAPABILITY.to_owned(),
                 neha::surface::VOICE_INPUT_CAPABILITY.to_owned(),
+                neha::surface::VOICE_SPEECH_CAPABILITY.to_owned(),
             ],
-            "the hello keeps the protocol-44 capabilities, adds workdays, feature_flags, labs, and voice input, and advertises no direct staging"
+            "the hello keeps the protocol-44 capabilities, adds workdays, feature_flags, labs, voice input, and read-aloud, and advertises no direct staging"
         );
         assert!(
             capabilities.contains(&STANDING_WORK_WORKDAYS_CAPABILITY.to_owned()),

@@ -69,6 +69,10 @@ const FETCH_TIMEOUT: Duration = Duration::from_secs(15);
 /// The context window a Model gets when the catalog does not name one.
 const DEFAULT_CONTEXT_LIMIT: u32 = 128_000;
 
+/// The most input characters OpenAI's speech endpoint accepts, the nominal
+/// limit the built-in text-to-speech entries carry.
+const SPEECH_INPUT_CHARACTERS: u32 = 4_096;
+
 /// The output limit a Model gets when the catalog does not name one.
 const DEFAULT_MAX_OUTPUT: u32 = 8_192;
 
@@ -614,7 +618,9 @@ impl Catalog {
     /// DashScope's Qwen3-ASR) but omits OpenAI's and SiliconFlow's. The
     /// built-in defaults make those Providers offer dictation as soon as they
     /// are connected. An existing entry with the same id always wins, and a
-    /// Provider the catalog does not know is never invented.
+    /// Provider the catalog does not know is never invented. OpenAI's
+    /// text-to-speech Models are missing the same way, so read-aloud gets its
+    /// entries here too.
     fn apply_speech_defaults(&mut self) {
         if let Some(openai) = self.providers.get_mut("openai") {
             openai
@@ -624,6 +630,7 @@ impl Catalog {
                     CatalogModel::speech_entry(
                         "gpt-4o-transcribe",
                         "GPT-4o Transcribe",
+                        SpeechRole::Transcribe,
                         16_000,
                         2_000,
                         Some(token_pricing(2_500_000, 10_000_000)),
@@ -637,6 +644,7 @@ impl Catalog {
                     CatalogModel::speech_entry(
                         "gpt-4o-mini-transcribe",
                         "GPT-4o mini Transcribe",
+                        SpeechRole::Transcribe,
                         16_000,
                         2_000,
                         Some(token_pricing(1_250_000, 5_000_000)),
@@ -650,6 +658,7 @@ impl Catalog {
                     CatalogModel::speech_entry(
                         "whisper-1",
                         "Whisper",
+                        SpeechRole::Transcribe,
                         16_000,
                         2_000,
                         Some(ModelPricing {
@@ -660,10 +669,40 @@ impl Catalog {
                             reasoning: None,
                             context_over_200k: None,
                             audio_input_per_minute: Some(6_000),
+                            tts_per_million_chars: None,
                         }),
                         None,
                     )
                 });
+            // OpenAI's text-to-speech Models bill by input character at the
+            // published list prices. `gpt-4o-mini-tts` is priced in tokens
+            // instead ($0.60 per 1M text tokens in, $12 per 1M audio tokens
+            // out, about $0.015 a minute); at roughly 940 characters a minute
+            // of English speech that works out to about $16 per 1M characters.
+            // The endpoint accepts at most 4,096 input characters, so the
+            // nominal token limits keep every speech entry shaped alike.
+            for (id, name, rate, release) in [
+                (
+                    "gpt-4o-mini-tts",
+                    "GPT-4o mini TTS",
+                    16_000_000u64,
+                    "2025-03-20",
+                ),
+                ("tts-1", "TTS-1", 15_000_000, "2023-11-06"),
+                ("tts-1-hd", "TTS-1 HD", 30_000_000, "2023-11-06"),
+            ] {
+                openai.models.entry(id.to_owned()).or_insert_with(|| {
+                    CatalogModel::speech_entry(
+                        id,
+                        name,
+                        SpeechRole::Synthesize,
+                        SPEECH_INPUT_CHARACTERS,
+                        SPEECH_INPUT_CHARACTERS,
+                        Some(character_pricing(rate)),
+                        Some(release),
+                    )
+                });
+            }
         }
         if let Some(siliconflow) = self.providers.get_mut("siliconflow") {
             siliconflow
@@ -676,6 +715,7 @@ impl Catalog {
                     CatalogModel::speech_entry(
                         "FunAudioLLM/SenseVoiceSmall",
                         "SenseVoice Small",
+                        SpeechRole::Transcribe,
                         16_384,
                         4_096,
                         Some(ModelPricing::free()),
@@ -696,6 +736,21 @@ fn token_pricing(input: u64, output: u64) -> ModelPricing {
         reasoning: None,
         context_over_200k: None,
         audio_input_per_minute: None,
+        tts_per_million_chars: None,
+    }
+}
+
+/// Pricing of a text-to-speech Model that bills by input character, not token.
+fn character_pricing(tts_per_million_chars: u64) -> ModelPricing {
+    ModelPricing {
+        input: 0,
+        output: 0,
+        cache_read: None,
+        cache_write: None,
+        reasoning: None,
+        context_over_200k: None,
+        audio_input_per_minute: None,
+        tts_per_million_chars: Some(tts_per_million_chars),
     }
 }
 
@@ -1202,6 +1257,7 @@ impl CatalogModel {
     fn speech_entry(
         id: &str,
         name: &str,
+        role: SpeechRole,
         context_limit: u32,
         max_output: u32,
         pricing: Option<ModelPricing>,
@@ -1221,7 +1277,7 @@ impl CatalogModel {
             release_date: release_date.map(str::to_owned),
             status: None,
             pricing,
-            speech: Some(SpeechRole::Transcribe),
+            speech: Some(role),
         }
     }
 }
@@ -1624,6 +1680,7 @@ impl WireCost {
             reasoning,
             context_over_200k,
             audio_input_per_minute: None,
+            tts_per_million_chars: None,
         })
     }
 }

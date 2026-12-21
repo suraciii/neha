@@ -38,6 +38,15 @@ const settingsGrants: Record<SettingsGrantsKey, string> = {
   "settings.voice.refresh": "刷新",
   "settings.voice.polish": "听写自动整理口语",
   "settings.voice.polishHint": "会去掉多余的口头语并修正一些小的口误；整理后可以一键还原原文。",
+  // 语音合成：仅在这台设备上生效的可选朗读模型，以及用来试听当前音色的短句。
+  "settings.voice.ttsLabel": "语音合成模型",
+  "settings.voice.guideTts":
+    "还没有可用的语音合成模型。请在“模型”设置中连接一个支持语音合成的模型提供商。",
+  "settings.voice.preview": "试听",
+  "settings.voice.previewLoading": "正在准备…",
+  "settings.voice.previewStop": "停止",
+  "settings.voice.previewFailed": "试听没有成功，请再试一次。",
+  "settings.voice.previewText": "这就是朗读回复时的声音。",
 };
 
 export default settingsGrants;

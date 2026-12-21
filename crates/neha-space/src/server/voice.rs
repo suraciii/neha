@@ -1,40 +1,64 @@
-//! Voice input: speech-to-text Model discovery and transcription endpoints.
+//! Voice input and read-aloud: speech Model discovery, transcription, and
+//! speech synthesis endpoints.
 //!
-//! `GET /api/voice/config` lists the speech-to-text Models the signed-in
-//! Account may use, in the order the automatic choice follows, and names the
-//! automatic pick. `POST /api/voice/transcribe` sends one recording's original
-//! bytes to the chosen OpenAI-compatible Provider, bills the call through the
-//! shared usage ledger, and optionally tidies the transcript through the
-//! existing lightweight assist path. Nothing here transcodes audio or keeps a
-//! transcript in the record.
+//! `GET /api/voice/config` lists the speech Models the signed-in Account may
+//! use — transcription and synthesis separately — in the order the automatic
+//! choice follows, and names each automatic pick. `POST /api/voice/transcribe`
+//! sends one recording's original bytes to the chosen OpenAI-compatible
+//! Provider, bills the call through the shared usage ledger, and optionally
+//! tidies the transcript through the existing lightweight assist path. `POST
+//! /api/voice/speech` reads one reply aloud: a long or code-bearing reply is
+//! first rewritten into a spoken script, the text goes to the chosen Provider's
+//! speech endpoint, and the audio streams back to the client byte for byte
+//! once its ledger row is written. Nothing here transcodes audio, keeps a
+//! transcript, or changes a Message.
 
 use std::sync::Arc;
 
 use axum::Json;
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::rejection::{BytesRejection, FailedToBufferBody, QueryRejection};
 use axum::extract::{Query, State};
-use axum::http::header::CONTENT_TYPE;
+use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
 use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
 use neha::billing::{CallEstimate, UsageMeter as _};
 use neha::error::ErrorCode;
 use neha::id::Id;
 use neha::model::{SpeechRole, speech_role_for_name};
 use neha::surface::ProviderProtocol;
-use neha::usage::{ModelPricing, ProviderScope};
-use neha_model_client::{ModelError, TranscribeReply, TranscribeRequest};
+use neha::usage::{ModelPricing, ProviderScope, Usage};
+use neha_model_client::{
+    ModelError, SpeechAudioFormat, SynthesizeRequest, SynthesizeStream, TranscribeReply,
+    TranscribeRequest,
+};
 use neha_record::billing::{DeploymentModelCatalog, RunUsageMeter, provider_label};
 use neha_record::state::{ModelView, ProviderView, State as RecordState, StateAccess as _};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::assist_llm::{AssistKind, AssistPrompt, VOICE_POLISH_MAX_OUTPUT};
+use crate::assist_llm::{
+    AssistKind, AssistPrompt, VOICE_POLISH_MAX_OUTPUT, VOICE_SPEECH_MAX_OUTPUT,
+};
 use crate::error::ApiError;
 
 use super::{Authed, SpaceServer};
 
 /// The largest recording one transcription request may carry.
 pub(crate) const MAX_VOICE_AUDIO_BYTES: usize = 25 * 1024 * 1024;
+
+/// The largest JSON body one read-aloud request may carry.
+pub(crate) const MAX_VOICE_SPEECH_BYTES: usize = 1024 * 1024;
+
+/// The most characters of text one read-aloud request may carry.
+pub(crate) const MAX_SPEECH_CHARS: usize = 4096;
+
+/// The longest reply read aloud as written; a longer one is first rewritten
+/// into a spoken script.
+pub(crate) const SPEECH_SUMMARY_THRESHOLD: usize = 600;
+
+/// The longest voice name one read-aloud request may select.
+const MAX_SPEECH_VOICE_CHARS: usize = 64;
 
 /// The longest recording duration one request may report, in milliseconds.
 const MAX_DURATION_MILLISECONDS: u64 = 3_600_000;
@@ -63,7 +87,13 @@ speaker's language and meaning. Remove filler words and false starts, apply self
 fix obvious punctuation, and correct clearly intended names from the Names list. Reply with \
 only the tidied text.";
 
-/// One speech-to-text Model a client may select.
+/// The static instruction for turning a reply into a spoken script.
+const SPEECH_SUMMARY_SYSTEM: &str = "You rewrite a chat reply as a script to be read aloud by \
+text-to-speech. Keep the reply's language. Keep every conclusion and key point in order, but \
+drop code blocks, tables, links, and addresses. Use natural short sentences a listener can \
+follow, with no Markdown. Reply with only the spoken script.";
+
+/// One speech Model a client may select, for transcription or synthesis.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(super) struct VoiceModelOption {
     provider_id: Id,
@@ -74,15 +104,39 @@ pub(super) struct VoiceModelOption {
     display_name: String,
 }
 
-/// The answer to `GET /api/voice/config`.
+/// The Models of one speech role, in the order the automatic choice follows.
 #[derive(Debug, Serialize)]
-pub(super) struct VoiceConfigResponse {
+pub(super) struct VoiceRoleConfig {
     available: bool,
     auto: Option<VoiceModelOption>,
     models: Vec<VoiceModelOption>,
 }
 
-/// One speech-to-text Model the acting Account may call.
+impl VoiceRoleConfig {
+    /// Projects ordered candidates into the wire shape.
+    fn new(candidates: Vec<Candidate>) -> Self {
+        let models: Vec<VoiceModelOption> = candidates.iter().map(Candidate::option).collect();
+        let auto = models.first().cloned();
+        Self {
+            available: auto.is_some(),
+            auto,
+            models,
+        }
+    }
+}
+
+/// The answer to `GET /api/voice/config`.
+///
+/// The transcription fields stay at the top level as before; `tts` is the
+/// additive text-to-speech half.
+#[derive(Debug, Serialize)]
+pub(super) struct VoiceConfigResponse {
+    #[serde(flatten)]
+    transcribe: VoiceRoleConfig,
+    tts: VoiceRoleConfig,
+}
+
+/// One speech Model of one role the acting Account may call.
 #[derive(Clone)]
 struct Candidate {
     model: ModelView,
@@ -111,7 +165,7 @@ impl Candidate {
     }
 }
 
-/// One resolved transcription target and its billing identity.
+/// One resolved voice target and its billing identity.
 struct Target {
     base_url: String,
     api_key: String,
@@ -134,18 +188,131 @@ pub(super) struct TranscribeQuery {
     chat: Option<Id>,
 }
 
-/// Lists the speech-to-text Models the Account may use, in automatic order.
+/// The JSON body of one read-aloud request.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SpeechBody {
+    /// The reply text to read.
+    text: String,
+    /// The Bot whose reply is read, for visibility and ledger attribution.
+    bot_id: Option<Id>,
+    /// The Message being read; a log correlation only.
+    message_id: Option<Id>,
+    /// The Provider of an explicit Model override.
+    provider: Option<Id>,
+    /// The Model of an explicit Model override.
+    model: Option<Id>,
+    /// The voice to speak in; absent uses the Provider's default.
+    voice: Option<String>,
+    /// The audio format, `pcm` (the default) or `mp3`.
+    format: Option<String>,
+}
+
+/// One read-aloud request, validated.
+struct SpeechRequest {
+    text: String,
+    bot_id: Option<Id>,
+    message_id: Option<Id>,
+    provider: Option<Id>,
+    model: Option<Id>,
+    voice: Option<String>,
+    format: SpeechAudioFormat,
+}
+
+impl SpeechRequest {
+    /// Parses and validates the request body.
+    fn parse(body: Result<Bytes, BytesRejection>) -> Result<Self, ApiError> {
+        let bytes = match body {
+            Ok(bytes) => bytes,
+            Err(BytesRejection::FailedToBufferBody(FailedToBufferBody::LengthLimitError(_))) => {
+                return Err(ApiError::new(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    ErrorCode::InvalidArgument,
+                    "the speech request is larger than 1 MiB",
+                ));
+            }
+            Err(_) => {
+                return Err(ApiError::invalid_argument(
+                    "the speech request body could not be read",
+                ));
+            }
+        };
+        let body: SpeechBody = serde_json::from_slice(&bytes).map_err(|_| {
+            ApiError::invalid_argument("the speech request body is not a valid speech request")
+        })?;
+        body.validate()
+    }
+}
+
+impl SpeechBody {
+    /// Validates every field and normalizes the text and voice.
+    fn validate(self) -> Result<SpeechRequest, ApiError> {
+        let text = self.text.trim();
+        if text.is_empty() {
+            return Err(ApiError::invalid_argument("the text to read is empty"));
+        }
+        if text.chars().count() > MAX_SPEECH_CHARS {
+            return Err(ApiError::invalid_argument(
+                "the text to read is longer than 4096 characters",
+            ));
+        }
+        if text.contains('\0') {
+            return Err(ApiError::invalid_argument(
+                "the text to read contains a NUL character",
+            ));
+        }
+        let format = match self.format.as_deref() {
+            None => SpeechAudioFormat::Pcm,
+            Some(format) => SpeechAudioFormat::from_request(format).ok_or_else(|| {
+                ApiError::invalid_argument("the audio format must be either pcm or mp3")
+            })?,
+        };
+        let voice = match self.voice.as_deref().map(str::trim) {
+            None | Some("") => None,
+            Some(voice) if acceptable_voice(voice) => Some(voice.to_owned()),
+            Some(_) => {
+                return Err(ApiError::invalid_argument(
+                    "the voice must be 1 to 64 characters of letters, digits, '_', '.', or '-'",
+                ));
+            }
+        };
+        let (provider, model) = match (self.provider, self.model) {
+            (Some(provider), Some(model)) => (Some(provider), Some(model)),
+            (None, None) => (None, None),
+            _ => {
+                return Err(ApiError::invalid_argument(
+                    "a voice Model override needs both provider and model",
+                ));
+            }
+        };
+        Ok(SpeechRequest {
+            text: text.to_owned(),
+            bot_id: self.bot_id,
+            message_id: self.message_id,
+            provider,
+            model,
+            voice,
+            format,
+        })
+    }
+}
+
+/// The text one read-aloud call speaks.
+struct Spoken {
+    text: String,
+    /// Whether a Model rewrote the reply into a spoken script.
+    summarized: bool,
+}
+
+/// Lists the speech Models the Account may use, in automatic order.
 pub(super) async fn config(
     State(server): State<Arc<SpaceServer>>,
     Authed { account, .. }: Authed,
 ) -> Result<Json<VoiceConfigResponse>, ApiError> {
-    let candidates = candidates_for(&server, account.id).await?;
-    let models: Vec<VoiceModelOption> = candidates.iter().map(Candidate::option).collect();
-    let auto = models.first().cloned();
+    let (transcribe, synthesize) = all_candidates(&server, account.id).await?;
     Ok(Json(VoiceConfigResponse {
-        available: auto.is_some(),
-        auto,
-        models,
+        transcribe: VoiceRoleConfig::new(transcribe),
+        tts: VoiceRoleConfig::new(synthesize),
     }))
 }
 
@@ -188,36 +355,11 @@ pub(super) async fn transcribe(
         .min(MAX_DURATION_MILLISECONDS);
     let polish = query.polish.as_deref().is_some_and(flag_enabled);
 
-    let candidates = candidates_for(&server, account.id).await?;
-    let candidate = choose_candidate(candidates, selection)?;
-    let target = resolve_target(&server, &candidate).await?;
+    let candidates = candidates_for(&server, account.id, SpeechRole::Transcribe).await?;
+    let candidate = choose_candidate(candidates, selection, NO_TRANSCRIPTION_MODEL)?;
+    let target = resolve_target(&server, &candidate, SpeechRole::Transcribe).await?;
+    let meter = usage_meter(&server, account.id, &target, SpeechRole::Transcribe);
 
-    let delegated = server
-        .plane
-        .delegated_models()
-        .map(|(space_id, delegated)| (space_id, Arc::clone(delegated)));
-    let space_id = delegated
-        .as_ref()
-        .map(|(space_id, _)| *space_id)
-        .or_else(|| server.plane.space_id.parse::<Id>().ok());
-    let delegated_models = delegated.map(|(_, delegated)| delegated);
-    let mut meter = RunUsageMeter::transcribe(
-        server.store.record(),
-        server.expiry.clock(),
-        delegated_models,
-        space_id,
-        account.id,
-        target.scope,
-        target.provider_id,
-        target.provider_label.clone(),
-        target.model_id,
-        target.model_name.clone(),
-        target.pricing.clone(),
-    )
-    .with_reservations(Arc::clone(&server.plane.quota_reservations));
-    if let Some(worker) = server.plane.worker_runtime.as_ref() {
-        meter = meter.with_billing_notifier(crate::workers::billing_notifier_weak(worker));
-    }
     let reservation = meter
         .begin_attempt(CallEstimate {
             // An audio-priced reservation never trusts the client's hint: the
@@ -257,7 +399,7 @@ pub(super) async fn transcribe(
     {
         Ok(reply) => reply,
         Err(error) => {
-            let (api_error, kind, status) = transcribe_error(error);
+            let (api_error, kind, status) = voice_error(error, TRANSCRIPTION);
             tracing::warn!(
                 target: "neha::voice",
                 event = "voice.transcribe",
@@ -311,8 +453,120 @@ pub(super) async fn transcribe(
     })))
 }
 
-/// Builds the ordered speech-to-text candidates available to one Account.
-async fn candidates_for(server: &SpaceServer, account: Id) -> Result<Vec<Candidate>, ApiError> {
+/// Reads one reply aloud and streams the audio back.
+///
+/// The Account lock, validation, the spoken script, and the Provider request
+/// all run before the handler returns; from then on only the audio streams,
+/// so a listener who disconnects mid-way cancels the upstream read while the
+/// ledger row written at the first byte stays.
+pub(super) async fn speech(
+    State(server): State<Arc<SpaceServer>>,
+    Authed { account, .. }: Authed,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Response, ApiError> {
+    {
+        let context = server.command_context();
+        crate::commands::admit_write_gate(&context, account.id, false, true).await?;
+    }
+    let speech_lock = server.speech_lock(account.id);
+    let Ok(_in_flight) = speech_lock.try_lock() else {
+        return Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            ErrorCode::RateLimited,
+            "a speech request is already in progress; wait for it to finish",
+        ));
+    };
+    let request = SpeechRequest::parse(body)?;
+    let bot = match request.bot_id {
+        Some(bot) => Some(speakable_bot(&server, account.id, bot)?),
+        None => None,
+    };
+    let bot_id = bot.as_ref().map(|(id, _)| *id);
+
+    let candidates = candidates_for(&server, account.id, SpeechRole::Synthesize).await?;
+    let candidate = choose_candidate(
+        candidates,
+        request.provider.zip(request.model),
+        NO_SYNTHESIS_MODEL,
+    )?;
+    let target = resolve_target(&server, &candidate, SpeechRole::Synthesize).await?;
+
+    // A long or code-bearing reply becomes a spoken script first. This only
+    // changes the text sent to the Provider; the Message and the record stay.
+    let spoken = speech_text(&server, account.id, &request.text).await;
+    let chars = u64::try_from(spoken.text.chars().count()).unwrap_or(u64::MAX);
+
+    let meter = usage_meter(&server, account.id, &target, SpeechRole::Synthesize);
+    let meter = match bot {
+        Some((bot, name)) => meter.with_bot(bot, name),
+        None => meter,
+    };
+    let reservation = meter
+        .begin_attempt(CallEstimate {
+            tts_characters: chars,
+            ..CallEstimate::default()
+        })
+        .await
+        .map_err(|detail| {
+            tracing::warn!(
+                target: "neha::voice",
+                event = "voice.speech",
+                ok = false,
+                error_kind = "quota",
+                provider_scope = target.scope.as_str(),
+                model = %target.model_name,
+                "voice speech refused by quota"
+            );
+            ApiError::quota(detail)
+        })?;
+
+    let provider = target.provider_id.to_string();
+    let (stream, format) =
+        match synthesize(&server, &target, &provider, &request, &spoken.text).await {
+            Ok(synthesized) => synthesized,
+            Err((api_error, kind, status)) => {
+                tracing::warn!(
+                    target: "neha::voice",
+                    event = "voice.speech",
+                    ok = false,
+                    error_kind = kind,
+                    status = status,
+                    provider_scope = target.scope.as_str(),
+                    model = %target.model_name,
+                    "voice speech failed"
+                );
+                return Err(api_error);
+            }
+        };
+    // The Provider accepted the text: the attempt is billed now, before the
+    // first byte reaches the client, so a disconnect mid-stream cannot lose
+    // the row. Dropping the reservation here releases the in-flight quota;
+    // the stream itself holds no reservation.
+    meter
+        .record_speech_attempt(0, chars, Usage::default(), None)
+        .await;
+    drop(reservation);
+    tracing::info!(
+        target: "neha::voice",
+        event = "voice.speech",
+        ok = true,
+        provider_scope = target.scope.as_str(),
+        model = %target.model_name,
+        format = format.as_str(),
+        chars,
+        summarized = spoken.summarized,
+        bot_id = ?bot_id,
+        message_id = ?request.message_id,
+        "voice speech started"
+    );
+    Ok(audio_response(stream, format))
+}
+
+/// Builds the ordered transcription and synthesis candidates from one read.
+async fn all_candidates(
+    server: &SpaceServer,
+    account: Id,
+) -> Result<(Vec<Candidate>, Vec<Candidate>), ApiError> {
     let catalog =
         crate::model::deployment::load_deployment_catalog(server.plane.delegated_models()).await;
     let state = server
@@ -320,23 +574,50 @@ async fn candidates_for(server: &SpaceServer, account: Id) -> Result<Vec<Candida
         .state
         .read()
         .map_err(|_| ApiError::internal("state lock"))?;
-    let mut candidates = state_candidates(&state, account);
-    drop(state);
-    if let Some(catalog) = catalog.as_ref() {
-        candidates.extend(deployment_candidates(catalog));
-    }
-    sort_candidates(&mut candidates);
-    Ok(candidates)
+    Ok((
+        role_candidates(&state, catalog.as_ref(), account, SpeechRole::Transcribe),
+        role_candidates(&state, catalog.as_ref(), account, SpeechRole::Synthesize),
+    ))
 }
 
-/// Lists the Space and own Personal speech-to-text Models a candidate view may use.
-fn state_candidates(state: &RecordState, account: Id) -> Vec<Candidate> {
+/// Builds the ordered candidates of one speech role available to one Account.
+async fn candidates_for(
+    server: &SpaceServer,
+    account: Id,
+    role: SpeechRole,
+) -> Result<Vec<Candidate>, ApiError> {
+    let (transcribe, synthesize) = all_candidates(server, account).await?;
+    Ok(match role {
+        SpeechRole::Transcribe => transcribe,
+        SpeechRole::Synthesize => synthesize,
+    })
+}
+
+/// Lists, filters, and orders one role's Space, own Personal, and Deployment
+/// Models.
+fn role_candidates(
+    state: &RecordState,
+    catalog: Option<&DeploymentModelCatalog>,
+    account: Id,
+    role: SpeechRole,
+) -> Vec<Candidate> {
+    let mut candidates = state_candidates(state, account, role);
+    if let Some(catalog) = catalog {
+        candidates.extend(deployment_candidates(catalog, role));
+    }
+    sort_candidates(&mut candidates, role);
+    candidates
+}
+
+/// Lists the Space and own Personal speech Models of one role a candidate
+/// view may use.
+fn state_candidates(state: &RecordState, account: Id, role: SpeechRole) -> Vec<Candidate> {
     let allow_personal = state.allow_personal_providers();
     state
         .models
         .values()
         .filter_map(|model| {
-            if speech_role_for_name(&model.name) != Some(SpeechRole::Transcribe) {
+            if speech_role_for_name(&model.name) != Some(role) {
                 return None;
             }
             if model
@@ -382,13 +663,13 @@ fn state_candidates(state: &RecordState, account: Id) -> Vec<Candidate> {
         .collect()
 }
 
-/// Lists the Deployment speech-to-text Models an Account may use.
-fn deployment_candidates(catalog: &DeploymentModelCatalog) -> Vec<Candidate> {
+/// Lists the Deployment speech Models of one role an Account may use.
+fn deployment_candidates(catalog: &DeploymentModelCatalog, role: SpeechRole) -> Vec<Candidate> {
     catalog
         .models
         .iter()
         .filter_map(|model| {
-            if speech_role_for_name(&model.name) != Some(SpeechRole::Transcribe) {
+            if speech_role_for_name(&model.name) != Some(role) {
                 return None;
             }
             if model
@@ -429,7 +710,7 @@ fn parse_protocol(provider: &ProviderView) -> Option<ProviderProtocol> {
     serde_json::from_value(Value::String(provider.protocol.clone())).ok()
 }
 
-/// Returns whether a protocol can serve the OpenAI-compatible transcription endpoint.
+/// Returns whether a protocol can serve the OpenAI-compatible speech endpoints.
 fn openai_compatible(protocol: ProviderProtocol) -> bool {
     matches!(
         protocol,
@@ -437,13 +718,15 @@ fn openai_compatible(protocol: ProviderProtocol) -> bool {
     )
 }
 
-/// Orders candidates by scope, preferred Model names, and stable tie-breakers.
-fn sort_candidates(candidates: &mut [Candidate]) {
+/// Orders candidates by scope, the role's preferred Model names, and stable
+/// tie-breakers.
+fn sort_candidates(candidates: &mut [Candidate], role: SpeechRole) {
     candidates.sort_by(|left, right| {
         scope_rank(left.scope)
             .cmp(&scope_rank(right.scope))
             .then_with(|| {
-                preference_rank(&left.model.name).cmp(&preference_rank(&right.model.name))
+                preference_rank(&left.model.name, role)
+                    .cmp(&preference_rank(&right.model.name, role))
             })
             .then_with(|| {
                 left.model
@@ -482,12 +765,31 @@ const VOICE_MODEL_PREFERENCE: &[&str] = &[
     "whisper-1",
 ];
 
-/// Ranks one Model name against the preferred speech-to-text families.
-fn preference_rank(name: &str) -> usize {
+/// Preferred text-to-speech Model names, in order, for the automatic choice.
+///
+/// `tts-1` also matches `tts-1-hd`; the name tie-break then puts the plain
+/// Model first, so the list names both for clarity.
+const TTS_MODEL_PREFERENCE: &[&str] = &[
+    "gpt-4o-mini-tts",
+    "tts-1",
+    "tts-1-hd",
+    "cosyvoice-v2",
+    "cosyvoice-v1",
+    "kokoro",
+    "fish-speech-1.5",
+    "speech-02-hd",
+];
+
+/// Ranks one Model name against the preferred families of its speech role.
+fn preference_rank(name: &str, role: SpeechRole) -> usize {
+    let preferred = match role {
+        SpeechRole::Transcribe => VOICE_MODEL_PREFERENCE,
+        SpeechRole::Synthesize => TTS_MODEL_PREFERENCE,
+    };
     let lower = name.trim().to_ascii_lowercase();
-    VOICE_MODEL_PREFERENCE
+    preferred
         .iter()
-        .position(|preferred| lower.contains(preferred))
+        .position(|wanted| lower.contains(wanted))
         .unwrap_or(usize::MAX)
 }
 
@@ -499,26 +801,39 @@ fn provider_display_name(provider: &ProviderView) -> String {
     provider_label(provider)
 }
 
+/// The refusal of a transcription call without any usable Model.
+const NO_TRANSCRIPTION_MODEL: &str =
+    "no speech-to-text Model is connected; add one in Models settings";
+
+/// The refusal of a read-aloud call without any usable Model.
+const NO_SYNTHESIS_MODEL: &str =
+    "no speech synthesis Model is connected; add one in Models settings";
+
 /// Selects the requested or automatic candidate.
 fn choose_candidate(
     candidates: Vec<Candidate>,
     selection: Option<(Id, Id)>,
+    missing_model: &'static str,
 ) -> Result<Candidate, ApiError> {
     match selection {
         Some((provider, model)) => candidates
             .into_iter()
             .find(|candidate| candidate.provider.id == provider && candidate.model.id == model)
             .ok_or_else(|| ApiError::invalid_argument("the selected voice Model is not available")),
-        None => candidates.into_iter().next().ok_or_else(|| {
-            ApiError::invalid_argument(
-                "no speech-to-text Model is connected; add one in Models settings",
-            )
-        }),
+        None => candidates
+            .into_iter()
+            .next()
+            .ok_or_else(|| ApiError::invalid_argument(missing_model)),
     }
 }
 
 /// Resolves the Provider key or Deployment runtime for one candidate.
-async fn resolve_target(server: &SpaceServer, candidate: &Candidate) -> Result<Target, ApiError> {
+async fn resolve_target(
+    server: &SpaceServer,
+    candidate: &Candidate,
+    role: SpeechRole,
+) -> Result<Target, ApiError> {
+    let service = service_for(role);
     if candidate.deployment {
         let (space_id, delegated) = server.plane.delegated_models().ok_or_else(|| {
             ApiError::unavailable("the Deployment hosted Model is unavailable; try again")
@@ -536,9 +851,10 @@ async fn resolve_target(server: &SpaceServer, candidate: &Candidate) -> Result<T
             ApiError::unavailable("the Deployment hosted Model is unavailable; try again")
         })?;
         if !openai_compatible(protocol) {
-            return Err(ApiError::invalid_argument(
-                "the Deployment hosted Model does not support transcription",
-            ));
+            return Err(ApiError::invalid_argument(format!(
+                "the Deployment hosted Model does not support {}",
+                service.capability
+            )));
         }
         let provider_label = provider_label(&runtime.provider);
         return Ok(Target {
@@ -558,7 +874,7 @@ async fn resolve_target(server: &SpaceServer, candidate: &Candidate) -> Result<T
         Err(_) => {
             tracing::warn!(
                 target: "neha::voice",
-                event = "voice.transcribe",
+                event = service.event,
                 ok = false,
                 error_kind = "provider_key",
                 provider_scope = candidate.scope.as_str(),
@@ -583,14 +899,97 @@ async fn resolve_target(server: &SpaceServer, candidate: &Candidate) -> Result<T
     })
 }
 
+/// How one voice service names itself in refusals and logs.
+struct Service {
+    event: &'static str,
+    noun: &'static str,
+    capability: &'static str,
+}
+
+/// The transcription service in refusals and logs.
+const TRANSCRIPTION: &Service = &Service {
+    event: "voice.transcribe",
+    noun: "speech-to-text",
+    capability: "transcription",
+};
+
+/// The speech synthesis service in refusals and logs.
+const SYNTHESIS: &Service = &Service {
+    event: "voice.speech",
+    noun: "speech synthesis",
+    capability: "speech synthesis",
+};
+
+/// Returns how the speech service of one role names itself.
+fn service_for(role: SpeechRole) -> &'static Service {
+    match role {
+        SpeechRole::Transcribe => TRANSCRIPTION,
+        SpeechRole::Synthesize => SYNTHESIS,
+    }
+}
+
+/// Builds the usage meter of one voice call from its resolved target.
+fn usage_meter(
+    server: &SpaceServer,
+    acting: Id,
+    target: &Target,
+    role: SpeechRole,
+) -> RunUsageMeter {
+    let delegated = server
+        .plane
+        .delegated_models()
+        .map(|(space_id, delegated)| (space_id, Arc::clone(delegated)));
+    let space_id = delegated
+        .as_ref()
+        .map(|(space_id, _)| *space_id)
+        .or_else(|| server.plane.space_id.parse::<Id>().ok());
+    let delegated_models = delegated.map(|(_, delegated)| delegated);
+    let mut meter = match role {
+        SpeechRole::Transcribe => RunUsageMeter::transcribe(
+            server.store.record(),
+            server.expiry.clock(),
+            delegated_models,
+            space_id,
+            acting,
+            target.scope,
+            target.provider_id,
+            target.provider_label.clone(),
+            target.model_id,
+            target.model_name.clone(),
+            target.pricing.clone(),
+        ),
+        SpeechRole::Synthesize => RunUsageMeter::speech(
+            server.store.record(),
+            server.expiry.clock(),
+            delegated_models,
+            space_id,
+            acting,
+            target.scope,
+            target.provider_id,
+            target.provider_label.clone(),
+            target.model_id,
+            target.model_name.clone(),
+            target.pricing.clone(),
+        ),
+    };
+    meter = meter.with_reservations(Arc::clone(&server.plane.quota_reservations));
+    if let Some(worker) = server.plane.worker_runtime.as_ref() {
+        meter = meter.with_billing_notifier(crate::workers::billing_notifier_weak(worker));
+    }
+    meter
+}
+
 /// Maps one Model client failure to the stable HTTP refusal vocabulary.
-fn transcribe_error(error: ModelError) -> (ApiError, &'static str, Option<u16>) {
+fn voice_error(
+    error: ModelError,
+    service: &'static Service,
+) -> (ApiError, &'static str, Option<u16>) {
     match error {
         ModelError::RateLimited { status, .. } => (
             ApiError::new(
                 StatusCode::TOO_MANY_REQUESTS,
                 ErrorCode::RateLimited,
-                "the speech-to-text Provider is busy; try again shortly",
+                format!("the {} Provider is busy; try again shortly", service.noun),
             ),
             "rate_limited",
             Some(status),
@@ -599,7 +998,10 @@ fn transcribe_error(error: ModelError) -> (ApiError, &'static str, Option<u16>) 
             ApiError::new(
                 StatusCode::BAD_GATEWAY,
                 ErrorCode::Unavailable,
-                "the speech-to-text Provider rejected its credential; check the Provider in Models settings",
+                format!(
+                    "the {} Provider rejected its credential; check the Provider in Models settings",
+                    service.noun
+                ),
             ),
             "unauthorized",
             Some(status),
@@ -608,7 +1010,7 @@ fn transcribe_error(error: ModelError) -> (ApiError, &'static str, Option<u16>) 
             ApiError::new(
                 StatusCode::BAD_GATEWAY,
                 ErrorCode::Unavailable,
-                "the speech-to-text Provider refused the request",
+                format!("the {} Provider refused the request", service.noun),
             ),
             "request",
             Some(status),
@@ -617,7 +1019,7 @@ fn transcribe_error(error: ModelError) -> (ApiError, &'static str, Option<u16>) 
             ApiError::new(
                 StatusCode::BAD_GATEWAY,
                 ErrorCode::Unavailable,
-                "the speech-to-text Provider did not answer; try again",
+                format!("the {} Provider did not answer; try again", service.noun),
             ),
             "server",
             Some(status),
@@ -626,7 +1028,7 @@ fn transcribe_error(error: ModelError) -> (ApiError, &'static str, Option<u16>) 
             ApiError::new(
                 StatusCode::BAD_GATEWAY,
                 ErrorCode::Unavailable,
-                "the speech-to-text Provider did not answer; try again",
+                format!("the {} Provider did not answer; try again", service.noun),
             ),
             "transport",
             None,
@@ -635,7 +1037,7 @@ fn transcribe_error(error: ModelError) -> (ApiError, &'static str, Option<u16>) 
             ApiError::new(
                 StatusCode::BAD_GATEWAY,
                 ErrorCode::Unavailable,
-                "the speech-to-text Provider did not answer; try again",
+                format!("the {} Provider did not answer; try again", service.noun),
             ),
             "protocol",
             None,
@@ -646,13 +1048,495 @@ fn transcribe_error(error: ModelError) -> (ApiError, &'static str, Option<u16>) 
                 ApiError::new(
                     StatusCode::BAD_GATEWAY,
                     ErrorCode::Unavailable,
-                    "the speech-to-text Provider did not answer; try again",
+                    format!("the {} Provider did not answer; try again", service.noun),
                 ),
                 "other",
                 status,
             )
         }
     }
+}
+
+/// Synthesizes one spoken script, falling back from pcm to mp3 once.
+///
+/// The first request asks for the client's format. Some OpenAI-compatible
+/// Providers cannot answer `pcm`; when such a Provider refuses it with a 4xx
+/// that is neither an authorization nor a rate-limit refusal, the text is
+/// asked for once more as `mp3` and the response names the format that was
+/// served. A client that asked for `mp3` is never retried.
+async fn synthesize(
+    server: &SpaceServer,
+    target: &Target,
+    provider: &str,
+    request: &SpeechRequest,
+    input: &str,
+) -> Result<(SynthesizeStream, SpeechAudioFormat), (ApiError, &'static str, Option<u16>)> {
+    let build = |format| synthesize_request(target, provider, request, input, format);
+    match server.model.synthesize_stream(build(request.format)).await {
+        // Only a refusal of the format itself is worth a second attempt; an
+        // authorization or rate-limit refusal, or a server failure, answers
+        // the same way in every format.
+        Ok(stream) => return Ok((stream, request.format)),
+        Err(ModelError::Request {
+            status: 400..=499, ..
+        }) if request.format == SpeechAudioFormat::Pcm => {}
+        Err(error) => return Err(voice_error(error, SYNTHESIS)),
+    }
+    tracing::info!(
+        target: "neha::voice",
+        event = "voice.speech",
+        provider_scope = target.scope.as_str(),
+        model = %target.model_name,
+        "the Provider refused pcm; asking for mp3 once"
+    );
+    match server
+        .model
+        .synthesize_stream(build(SpeechAudioFormat::Mpeg))
+        .await
+    {
+        Ok(stream) => Ok((stream, SpeechAudioFormat::Mpeg)),
+        Err(error) => Err(voice_error(error, SYNTHESIS)),
+    }
+}
+
+/// Builds one synthesis request for `format`.
+fn synthesize_request<'a>(
+    target: &'a Target,
+    provider: &'a str,
+    request: &'a SpeechRequest,
+    input: &'a str,
+    format: SpeechAudioFormat,
+) -> SynthesizeRequest<'a> {
+    SynthesizeRequest {
+        base_url: &target.base_url,
+        api_key: &target.api_key,
+        model: &target.model_name,
+        provider,
+        provider_scope: target.scope,
+        protocol: target.protocol,
+        input,
+        voice: request.voice.as_deref(),
+        format,
+    }
+}
+
+/// Wraps one synthesis stream in the audio response.
+///
+/// The format header lets a client decode the bytes without sniffing them,
+/// and `no-store` keeps a billable audio reply out of every cache.
+fn audio_response(stream: SynthesizeStream, format: SpeechAudioFormat) -> Response {
+    let content_type = match format {
+        SpeechAudioFormat::Pcm => "application/octet-stream",
+        SpeechAudioFormat::Mpeg => "audio/mpeg",
+    };
+    Response::builder()
+        .header(CONTENT_TYPE, content_type)
+        .header("x-voice-audio-format", format.as_str())
+        .header(CACHE_CONTROL, "no-store")
+        .body(Body::from_stream(stream.into_byte_stream()))
+        .expect("the audio response headers are static")
+}
+
+/// Returns the Bot a read-aloud request names, once the Account may use it.
+fn speakable_bot(server: &SpaceServer, account: Id, bot: Id) -> Result<(Id, String), ApiError> {
+    let state = server
+        .plane
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?;
+    state
+        .can_use_bot(bot, account)
+        .map(|bot| (bot.id, bot.name.clone()))
+        .ok_or_else(|| ApiError::invalid_argument("the Bot named by bot_id is not available"))
+}
+
+/// Returns whether a voice name is a plain Provider voice identifier.
+fn acceptable_voice(voice: &str) -> bool {
+    !voice.is_empty()
+        && voice.chars().count() <= MAX_SPEECH_VOICE_CHARS
+        && voice.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '_' | '.' | '-')
+        })
+}
+
+/// Returns the text one read-aloud call speaks.
+///
+/// A reply longer than [`SPEECH_SUMMARY_THRESHOLD`], or one carrying a code
+/// fence or a table, is first rewritten into a spoken script. Any failure —
+/// no Model, a timeout, a quota refusal, or an unusable script — reads the
+/// reply with its Markdown stripped instead.
+async fn speech_text(server: &SpaceServer, account: Id, text: &str) -> Spoken {
+    if !needs_summary(text) {
+        return Spoken {
+            text: speech_markdown(text),
+            summarized: false,
+        };
+    }
+    match summarize_for_speech(server, account, text).await {
+        Some(script) => Spoken {
+            text: script,
+            summarized: true,
+        },
+        None => Spoken {
+            text: speech_markdown(text),
+            summarized: false,
+        },
+    }
+}
+
+/// Returns whether a reply needs a Model to turn it into a spoken script.
+fn needs_summary(text: &str) -> bool {
+    text.chars().count() > SPEECH_SUMMARY_THRESHOLD
+        || text.contains("```")
+        || text.lines().any(is_table_separator)
+}
+
+/// Rewrites one reply into a spoken script, or returns `None`.
+async fn summarize_for_speech(server: &SpaceServer, account: Id, text: &str) -> Option<String> {
+    let names = match server.plane.state.read() {
+        Ok(state) => polish_names(&state, account, None),
+        Err(_) => Vec::new(),
+    };
+    let names_text = if names.is_empty() {
+        "(none)".to_owned()
+    } else {
+        names.join(", ")
+    };
+    let input = format!("Names: {names_text}\nReply: {text}");
+    let raw_chars = text.chars().count();
+    // The script keeps the reply's points and drops its code, so it is
+    // shorter than the reply; one token per character is a generous ceiling.
+    let mut prompt = AssistPrompt::new(AssistKind::VoiceSpeech, SPEECH_SUMMARY_SYSTEM, input);
+    prompt.max_output = u32::try_from(raw_chars)
+        .unwrap_or(u32::MAX)
+        .clamp(128, VOICE_SPEECH_MAX_OUTPUT);
+    let output = server
+        .plane
+        .assist
+        .complete_uncached(server.plane.as_ref(), account, prompt)
+        .await?;
+    // The script is spoken as-is, so it gets the same Markdown stripping as
+    // a fallback and must stay a rewrite of the reply rather than grow.
+    let script = speech_markdown(&output);
+    acceptable_script(raw_chars, &script).then_some(script)
+}
+
+/// Returns whether one spoken script is a usable rewrite of the reply rather
+/// than an empty, NUL-bearing, or runaway answer.
+fn acceptable_script(raw_chars: usize, script: &str) -> bool {
+    if script.is_empty() || script.contains('\0') {
+        return false;
+    }
+    script.chars().count() <= raw_chars.saturating_mul(2).saturating_add(200)
+}
+
+/// Strips the Markdown a listener cannot hear.
+///
+/// Code fences and their contents, table separator rows, horizontal rules,
+/// link targets, and addresses go; headings, quotes, list bullets, emphasis
+/// markers, inline code marks, and table pipes collapse into plain text.
+fn speech_markdown(text: &str) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    let mut fence: Option<char> = None;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        match (fence, fence_marker(trimmed)) {
+            (None, Some(marker)) => {
+                fence = Some(marker);
+                continue;
+            }
+            (Some(open), Some(marker)) if open == marker => {
+                fence = None;
+                continue;
+            }
+            (Some(_), _) => continue,
+            (None, None) => {}
+        }
+        if is_table_separator(trimmed) || is_horizontal_rule(trimmed) {
+            continue;
+        }
+        lines.push(if trimmed.starts_with('|') {
+            table_row(trimmed)
+        } else {
+            strip_inline(trimmed)
+        });
+    }
+    clean_speech(&lines.join("\n"))
+}
+
+/// Returns the fence marker a line opens or closes with, when it is one.
+fn fence_marker(line: &str) -> Option<char> {
+    let marker = line.chars().next()?;
+    if !matches!(marker, '`' | '~') {
+        return None;
+    }
+    (line
+        .chars()
+        .take_while(|character| *character == marker)
+        .count()
+        >= 3)
+        .then_some(marker)
+}
+
+/// Returns whether a line is a Markdown table's separator row.
+fn is_table_separator(line: &str) -> bool {
+    let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+    cells.len() > 1
+        && cells
+            .iter()
+            .all(|cell| cell.is_empty() || is_separator_cell(cell))
+        && cells.iter().any(|cell| is_separator_cell(cell))
+}
+
+/// Returns whether one table cell is a separator such as `---` or `:--:`.
+fn is_separator_cell(cell: &str) -> bool {
+    let dashes = cell.trim_matches(':');
+    !dashes.is_empty() && dashes.chars().all(|character| character == '-')
+}
+
+/// Returns whether a line is a Markdown horizontal rule.
+fn is_horizontal_rule(line: &str) -> bool {
+    let Some(rule) = line.chars().next() else {
+        return false;
+    };
+    matches!(rule, '-' | '*' | '_')
+        && line.chars().filter(|character| *character == rule).count() >= 3
+        && line
+            .chars()
+            .all(|character| character == rule || character == ' ')
+}
+
+/// Turns one table row into the comma-separated text of its cells.
+fn table_row(line: &str) -> String {
+    line.split('|')
+        .map(str::trim)
+        .filter(|cell| !cell.is_empty())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Strips the inline Markdown of one prose line.
+fn strip_inline(line: &str) -> String {
+    let line = strip_list_prefixes(line);
+    let line = strip_links(line);
+    let line = strip_autolinks(&line);
+    let line = strip_bare_urls(&line);
+    let line = strip_marks(&line);
+    strip_emphasis(&line).trim_end().to_owned()
+}
+
+/// Strips heading, quote, task, and list markers from the start of a line.
+fn strip_list_prefixes(line: &str) -> &str {
+    let mut rest = line;
+    loop {
+        let before = rest;
+        let hashes = rest
+            .chars()
+            .take_while(|character| *character == '#')
+            .count();
+        if (1..=6).contains(&hashes) && rest[hashes..].starts_with(' ') {
+            rest = &rest[hashes + 1..];
+        }
+        if let Some(after) = rest.strip_prefix('>') {
+            rest = after.strip_prefix(' ').unwrap_or(after);
+        }
+        rest = rest.trim_start();
+        let bytes = rest.as_bytes();
+        let marker = match bytes.first() {
+            Some(b'-' | b'*' | b'+') if bytes.get(1) == Some(&b' ') => 2,
+            Some(b'0'..=b'9') => {
+                let digits = bytes
+                    .iter()
+                    .take_while(|byte| byte.is_ascii_digit())
+                    .count();
+                match bytes.get(digits) {
+                    Some(b'.' | b')') if digits <= 3 && bytes.get(digits + 1) == Some(&b' ') => {
+                        digits + 2
+                    }
+                    _ => 0,
+                }
+            }
+            _ => 0,
+        };
+        if marker > 0 {
+            rest = &rest[marker..];
+        }
+        for task in ["[ ] ", "[x] ", "[X] "] {
+            if let Some(after) = rest.strip_prefix(task) {
+                rest = after;
+            }
+        }
+        rest = rest.trim_start();
+        if rest == before {
+            return rest;
+        }
+    }
+}
+
+/// Returns the index of the bracket or parenthesis closing the one at the
+/// start of `text`, when it is closed.
+fn matching_delimiter(text: &str, open: char, close: char) -> Option<usize> {
+    if !text.starts_with(open) {
+        return None;
+    }
+    let mut depth = 0_usize;
+    for (index, character) in text.char_indices() {
+        match character {
+            '\\' => return None,
+            character if character == open => depth += 1,
+            character if character == close => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(index);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Replaces links and images with their text and drops footnote markers.
+fn strip_links(line: &str) -> String {
+    let line = line.replace("![", "[");
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line.as_str();
+    while let Some(open) = rest.find('[') {
+        let Some(close) = matching_delimiter(&rest[open..], '[', ']') else {
+            break;
+        };
+        out.push_str(&rest[..open]);
+        let inner = &rest[open + 1..open + close];
+        let after = &rest[open + close + 1..];
+        if !inner.starts_with('^') {
+            out.push_str(inner);
+        }
+        let skipped = after
+            .strip_prefix('(')
+            .and_then(|_| matching_delimiter(after, '(', ')'))
+            .map(|end| end + 1)
+            .or_else(|| {
+                after
+                    .strip_prefix('[')
+                    .and_then(|_| matching_delimiter(after, '[', ']'))
+                    .map(|end| end + 1)
+            })
+            .unwrap_or(0);
+        rest = &after[skipped..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Drops angle-bracketed addresses such as `<https://example.com>`.
+fn strip_autolinks(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(open) = rest.find('<') {
+        out.push_str(&rest[..open]);
+        let Some(close) = rest[open..].find('>') else {
+            break;
+        };
+        let address = &rest[open + 1..open + close];
+        if ["http://", "https://", "mailto:"]
+            .iter()
+            .any(|scheme| address.starts_with(scheme))
+        {
+            rest = &rest[open + close + 1..];
+        } else {
+            out.push('<');
+            rest = &rest[open + 1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Drops bare web addresses a listener cannot use.
+fn strip_bare_urls(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(start) = [rest.find("http://"), rest.find("https://")]
+        .into_iter()
+        .flatten()
+        .min()
+    {
+        let end = rest[start..]
+            .find(char::is_whitespace)
+            .map_or(rest.len(), |offset| start + offset);
+        out.push_str(&rest[..start]);
+        if rest[end..].starts_with(char::is_whitespace) {
+            out.truncate(out.trim_end().len());
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Removes inline code marks and strikethrough.
+fn strip_marks(line: &str) -> String {
+    line.replace(['`', '~'], "")
+}
+
+/// Removes emphasis markers, keeping underscores and asterisks between
+/// word characters such as `snake_case` and `2*3` as they are.
+fn strip_emphasis(line: &str) -> String {
+    let mut doubled = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(at) = rest.find("**").or_else(|| rest.find("__")) {
+        doubled.push_str(&rest[..at]);
+        rest = &rest[at + 2..];
+    }
+    doubled.push_str(rest);
+
+    let characters: Vec<char> = doubled.chars().collect();
+    let mut out = String::with_capacity(doubled.len());
+    for (index, character) in characters.iter().copied().enumerate() {
+        if matches!(character, '*' | '_') {
+            let before = characters[..index].last().copied();
+            let after = characters.get(index + 1).copied();
+            let before_edge = before.is_none_or(|c| c.is_whitespace() || is_punctuation(c));
+            let after_edge = after.is_none_or(|c| c.is_whitespace() || is_punctuation(c));
+            let opens = before_edge && after.is_some_and(|c| !c.is_whitespace());
+            let closes = before.is_some_and(|c| !c.is_whitespace()) && after_edge;
+            if opens || closes {
+                continue;
+            }
+        }
+        out.push(character);
+    }
+    out
+}
+
+/// Returns whether a character is ASCII punctuation.
+fn is_punctuation(character: char) -> bool {
+    character.is_ascii_punctuation()
+}
+
+/// Drops control characters a speaker cannot voice and collapses blank runs.
+fn clean_speech(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut newlines = 0_usize;
+    let mut characters = text.chars().peekable();
+    while let Some(mut character) = characters.next() {
+        if character == '\r' {
+            if characters.peek() == Some(&'\n') {
+                characters.next();
+            }
+            character = '\n';
+        }
+        if character == '\n' {
+            newlines += 1;
+            if newlines <= 2 {
+                out.push(character);
+            }
+        } else if character == '\t' || !character.is_control() {
+            newlines = 0;
+            out.push(character);
+        }
+    }
+    out.trim().to_owned()
 }
 
 /// Normalizes a browser recording's Content-Type into the upstream media type.
@@ -840,11 +1724,14 @@ fn clean_polish_name(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_POLISH_NAME_CHARS, MAX_POLISH_NAMES, acceptable_polish, clean_polish_name,
-        flag_enabled, normalize_content_type, preference_rank,
+        MAX_POLISH_NAME_CHARS, MAX_POLISH_NAMES, MAX_SPEECH_CHARS, SPEECH_SUMMARY_THRESHOLD,
+        acceptable_polish, acceptable_script, acceptable_voice, clean_polish_name, flag_enabled,
+        is_table_separator, needs_summary, normalize_content_type, preference_rank,
+        speech_markdown, strip_inline,
     };
     use axum::http::HeaderMap;
     use axum::http::header::CONTENT_TYPE;
+    use neha::model::SpeechRole;
 
     #[test]
     fn content_types_normalize_to_the_upstream_audio_types() {
@@ -889,10 +1776,44 @@ mod tests {
 
     #[test]
     fn preferred_model_names_rank_before_unknown_ones() {
-        assert_eq!(preference_rank("GPT-4o-Transcribe"), 0);
-        assert_eq!(preference_rank("whisper-large-v3-turbo"), 2);
-        assert_eq!(preference_rank("FunAudioLLM/SenseVoiceSmall"), 5);
-        assert_eq!(preference_rank("custom-stt"), usize::MAX);
+        assert_eq!(
+            preference_rank("GPT-4o-Transcribe", SpeechRole::Transcribe),
+            0
+        );
+        assert_eq!(
+            preference_rank("whisper-large-v3-turbo", SpeechRole::Transcribe),
+            2
+        );
+        assert_eq!(
+            preference_rank("FunAudioLLM/SenseVoiceSmall", SpeechRole::Transcribe),
+            5
+        );
+        assert_eq!(
+            preference_rank("custom-stt", SpeechRole::Transcribe),
+            usize::MAX
+        );
+
+        assert_eq!(
+            preference_rank("GPT-4o-Mini-TTS", SpeechRole::Synthesize),
+            0
+        );
+        assert_eq!(preference_rank("tts-1", SpeechRole::Synthesize), 1);
+        // The plain Model outranks its hd sibling through the name tie-break.
+        assert_eq!(preference_rank("tts-1-hd", SpeechRole::Synthesize), 1);
+        assert_eq!(preference_rank("cosyvoice-v2", SpeechRole::Synthesize), 3);
+        assert_eq!(
+            preference_rank("Fish-Speech-1.5", SpeechRole::Synthesize),
+            6
+        );
+        assert_eq!(
+            preference_rank("whisper-1", SpeechRole::Synthesize),
+            usize::MAX
+        );
+        assert_eq!(
+            preference_rank("gpt-4o-mini-tts", SpeechRole::Transcribe),
+            usize::MAX,
+            "each role keeps its own preference list"
+        );
     }
 
     #[test]
@@ -918,5 +1839,117 @@ mod tests {
         let long = "x".repeat(800);
         assert!(!acceptable_polish(&long, &"y".repeat(24)));
         assert!(acceptable_polish(&long, &"y".repeat(300)));
+    }
+
+    #[test]
+    fn voice_names_accept_plain_identifiers_only() {
+        for voice in ["alloy", "Nova", "echo_2", "v1.5", "long-xu", "a"] {
+            assert!(acceptable_voice(voice), "{voice}");
+        }
+        for voice in ["", "  ", "bad voice", "a/b", &"x".repeat(65), "音色"] {
+            assert!(!acceptable_voice(voice), "{voice:?}");
+        }
+        assert!(acceptable_voice(&"v".repeat(64)));
+    }
+
+    #[test]
+    fn long_code_or_table_replies_need_a_spoken_script() {
+        let short = "The build passed and the fix is ready for review.";
+        assert!(!needs_summary(short));
+        assert_eq!(SPEECH_SUMMARY_THRESHOLD, 600);
+        assert!(!needs_summary(&"a".repeat(SPEECH_SUMMARY_THRESHOLD)));
+        assert!(needs_summary(&"a".repeat(SPEECH_SUMMARY_THRESHOLD + 1)));
+        assert!(
+            !needs_summary(&"中文".repeat(300)),
+            "the threshold counts characters"
+        );
+        assert!(needs_summary(&"中文".repeat(301)));
+        assert!(needs_summary(
+            "Run this:\n```sh\ncargo test\n```\nthen report."
+        ));
+        assert!(needs_summary("| Name | Value |\n| --- | --- |\n| a | 1 |"));
+        assert!(
+            !needs_summary("a | b\n1 | 2"),
+            "prose with pipes is not a table"
+        );
+    }
+
+    #[test]
+    fn table_separators_and_rules_are_recognized() {
+        for separator in [
+            "| --- | --- |",
+            "|:---|---:|",
+            "|-|-|",
+            "  | --- | --- |  ",
+            "--- | ---",
+            "| :---: | ---: |",
+        ] {
+            assert!(is_table_separator(separator), "{separator:?}");
+        }
+        for prose in [
+            "| Name | Value |",
+            "a | b",
+            "|",
+            "",
+            "1 | 2 - 3",
+            "| a | - |",
+        ] {
+            assert!(!is_table_separator(prose), "{prose:?}");
+        }
+    }
+
+    #[test]
+    fn spoken_scripts_strip_code_tables_links_and_markup() {
+        let reply = "## Result\n\nThe **build** passed; see [the log](https://ci.example/1) \
+for _details_.\n\n```sh\ncargo test\n```\n\n| Step | Status |\n| --- | --- |\n| build | ok |\n\
+\n- first\n* second\n1. third\n> quoted\n\nVisit https://example.com/a or <https://example.com/b>.\n\
+\nEdit `Cargo.toml` in snake_case_path, 2*3*4, a * b.";
+        assert_eq!(
+            speech_markdown(reply),
+            "Result\n\nThe build passed; see the log for details.\n\nStep, Status\nbuild, ok\n\n\
+first\nsecond\nthird\nquoted\n\nVisit or .\n\nEdit Cargo.toml in snake_case_path, 2*3*4, a * b.",
+            "fences and rules go, table rows become lists, markup collapses"
+        );
+        assert_eq!(
+            speech_markdown("~~~\nhidden\n~~~\nvisible"),
+            "visible",
+            "a tilde fence also hides its content"
+        );
+        assert_eq!(
+            speech_markdown("  \r\n\r\n\r\nx\u{7}\u{0}y  \n\r\n"),
+            "xy",
+            "control characters are dropped; blank runs collapse"
+        );
+        assert_eq!(
+            speech_markdown("no [link] target ![alt text](a_b.png)"),
+            "no link target alt text"
+        );
+        assert_eq!(strip_inline("### Title ###"), "Title ###");
+        assert_eq!(strip_inline("- [x] done"), "done");
+        assert_eq!(
+            strip_inline("__init__ and ~~gone~~ and *that*"),
+            "init and gone and that"
+        );
+        assert_eq!(
+            strip_inline("not_a_link [bracket"),
+            "not_a_link [bracket",
+            "an unclosed bracket stays"
+        );
+        assert_eq!(
+            strip_inline("a.b < c > d"),
+            "a.b < c > d",
+            "comparison operators are not addresses"
+        );
+        assert_eq!(speech_markdown(""), "");
+    }
+
+    #[test]
+    fn spoken_scripts_are_bounded_rewrites_of_the_reply() {
+        assert!(acceptable_script(700, "Short script."));
+        assert!(!acceptable_script(700, ""));
+        assert!(!acceptable_script(700, "bad\0script"));
+        assert!(!acceptable_script(100, &"s".repeat(401)));
+        assert!(acceptable_script(100, &"s".repeat(400)));
+        assert!(acceptable_script(4096, &"s".repeat(MAX_SPEECH_CHARS)));
     }
 }

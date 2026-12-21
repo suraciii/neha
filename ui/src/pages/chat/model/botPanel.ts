@@ -10,6 +10,7 @@ import type {
   Rule,
   ThinkingLevel,
 } from "@/shared/api";
+import { SPEECH_VOICES } from "@/shared/audio";
 import { isCurrentComputer } from "@/shared/lib/computers";
 import { ruleTargets } from "@/shared/lib/tools";
 
@@ -69,6 +70,13 @@ export interface Draft {
 // The Model the Space uses by default, when the catalog names one.
 function defaultModel(models: Model[]): Model | undefined {
   return models.find((model) => model.is_default);
+}
+
+// The reading voice a Bot's replies use on this device, as its settings select
+// shows it: empty means the Default voice, and a saved voice the shared
+// catalogue no longer offers falls back to Default instead of a blank value.
+export function botVoiceValue(voice: string | null): string {
+  return voice !== null && SPEECH_VOICES.includes(voice) ? voice : "";
 }
 
 // The thinking levels a Model accepts, cheapest first.

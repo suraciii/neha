@@ -954,6 +954,7 @@ pub(super) async fn model(command: ModelCommand) -> Result<()> {
                     audio_input_per_minute: existing
                         .as_ref()
                         .and_then(|p| p.audio_input_per_minute),
+                    tts_per_million_chars: existing.as_ref().and_then(|p| p.tts_per_million_chars),
                 })
             } else {
                 None
