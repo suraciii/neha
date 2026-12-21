@@ -1429,7 +1429,7 @@ const app = {
     "Notifications need the Space's public HTTPS address. Open the Space at that address to enable them.",
   "notify.ios": "Add Neha to your Home Screen to get notifications.",
   "notify.androidWebview":
-    "The Android app cannot receive notifications. Add this Space to your browser's Home Screen to get them.",
+    "Enable notifications for this Space from the Android app's Space chooser using UnifiedPush, or add this Space to your browser's Home Screen. Mute settings below still apply.",
   "notify.loading": "Checking notifications…",
   "notify.native.failed": "{name} could not finish.",
   "notify.native.finished": "{name} finished.",
