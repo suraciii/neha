@@ -220,6 +220,14 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
             domains["platform"] = True
             continue
 
+        if path.startswith("crates/neha/fixtures/"):
+            domains["rust"] = True
+            domains["ui"] = True
+            domains["desktop"] = True
+            domains["android"] = True
+            domains["platform"] = True
+            continue
+
         if path.startswith("crates/"):
             domains["rust"] = True
             domains["platform"] = True

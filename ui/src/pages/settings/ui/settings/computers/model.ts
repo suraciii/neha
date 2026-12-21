@@ -50,8 +50,11 @@ export function createComputersModel(inputs: ComputersModelInputs) {
       (computer) =>
         isCurrentComputer(computer) ||
         // The Local Space records this machine before its daemon pairs. It is
-        // this machine, not a withdrawn record, and belongs in the list.
-        (localSpacePage() && computer.kind === "local" && computer.space === true),
+        // this machine, not a withdrawn record, and belongs in the list in both
+        // the Desktop Local Space view and a standalone browser tab.
+        ((localSpacePage() || props.isLocalDeployment === true) &&
+          computer.kind === "local" &&
+          computer.space === true),
     );
     // The Space Computer is the worker-backed Hosted one; a Local default
     // Computer belongs to this machine and is listed like any other Computer,

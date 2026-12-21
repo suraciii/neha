@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_SPACE_EXPORT_FILE_NAME,
+  localSpacePage,
   openLocalWorkspaceOnThisComputer,
   openSpaceFileInDesktop,
   resolveDroppedFolderPath,
@@ -185,5 +186,26 @@ describe("desktop space bridge workspace and file actions", () => {
       error: "The Space data could not be exported.",
     });
     await expect(saveSpaceExportAsInDesktop()).resolves.toEqual({ ok: false });
+  });
+
+  it("reports localSpacePage only from the explicit Space bridge flag", () => {
+    expect(localSpacePage()).toBe(false);
+
+    installBridge(oldSpaceBridge());
+    expect(localSpacePage()).toBe(false);
+
+    installBridge(oldSpaceBridge({ isLocalSpace: false }));
+    expect(localSpacePage()).toBe(false);
+
+    installBridge(oldSpaceBridge({ isLocalSpace: true }));
+    expect(localSpacePage()).toBe(true);
+
+    installBridge({
+      chooseLocal: async () => ({ ok: true }),
+      connectRemote: async () => ({ ok: true }),
+      platform: "darwin",
+      isLocalSpace: true,
+    });
+    expect(localSpacePage()).toBe(false);
   });
 });

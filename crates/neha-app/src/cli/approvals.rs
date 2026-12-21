@@ -8,10 +8,13 @@ use neha::id::Id;
 use neha::record::{QuestionDecision, RuleEffect};
 use neha::surface::CommandCall;
 use neha::time::Timestamp;
-use neha_record::state::{ApprovalAudienceView, ConversationView, QuestionView};
+use neha_record::state::{
+    ApprovalAudienceView, ApprovalExceptionView, ConversationView, QuestionView,
+};
 use neha_space::commands::responses::{
-    ApprovalCard as CommandApprovalCard, ApprovalCardFull, ApprovalDecisionResult, BotListEntry,
-    QuestionDecideResult, Rule, RuleAddResult, RuleRemoveResult,
+    ApprovalCard as CommandApprovalCard, ApprovalCardFull, ApprovalDecisionResult,
+    ApprovalExceptionsResult, BotListEntry, PreferenceListResult, QuestionDecideResult, Rule,
+    RuleAddResult, RuleRemoveResult,
 };
 
 use super::escape_text;
@@ -38,6 +41,56 @@ pub(super) enum ApprovalCommand {
     Deny {
         /// The approval identifier.
         approval: Id,
+    },
+    /// List, add, remove, enable, or disable plain-language approval exceptions.
+    Exception {
+        #[command(subcommand)]
+        command: ApprovalExceptionCommand,
+    },
+}
+
+#[derive(Subcommand)]
+pub(super) enum ApprovalExceptionCommand {
+    /// List your effective approval exceptions.
+    List {
+        /// Print the answer as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add a plain-language approval exception for every Bot you own.
+    Add {
+        /// Whether matching actions ask first or need not ask in Auto review.
+        #[arg(long, value_enum)]
+        effect: RuleEffectChoice,
+        /// The plain-language rule.
+        text: String,
+        /// Print the answer as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove one stored approval exception.
+    Remove {
+        /// The stored custom exception identifier.
+        id: String,
+        /// Print the answer as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Enable one approval exception.
+    Enable {
+        /// The stored exception identifier (for example `builtin:payments` or an exception id).
+        id: String,
+        /// Print the answer as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Disable one approval exception.
+    Disable {
+        /// The stored exception identifier (for example `builtin:payments` or an exception id).
+        id: String,
+        /// Print the answer as JSON.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -256,9 +309,120 @@ pub(super) async fn approval(command: ApprovalCommand) -> Result<()> {
         ApprovalCommand::Deny { approval } => {
             decide(&credential, approval, false, false).await?;
         }
+        ApprovalCommand::Exception { command } => {
+            approval_exception(&credential, command).await?;
+        }
     }
 
     Ok(())
+}
+
+/// Runs one `neha approval exception` subcommand.
+async fn approval_exception(
+    credential: &Credential,
+    command: ApprovalExceptionCommand,
+) -> Result<()> {
+    match command {
+        ApprovalExceptionCommand::List { json } => {
+            let result: PreferenceListResult =
+                client::command_typed(credential, CommandCall::PreferenceList).await?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&result.approval_exceptions)?
+                );
+            } else {
+                for row in approval_exception_rows(&result.approval_exceptions) {
+                    println!("{row}");
+                }
+            }
+        }
+        ApprovalExceptionCommand::Add { effect, text, json } => {
+            let result: ApprovalExceptionsResult = client::command_typed(
+                credential,
+                CommandCall::ApprovalExceptionAdd {
+                    effect: effect.into(),
+                    text,
+                },
+            )
+            .await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            } else {
+                println!(
+                    "Added approval exception ({} total).",
+                    result.approval_exceptions.len()
+                );
+                for row in approval_exception_rows(&result.approval_exceptions) {
+                    println!("{row}");
+                }
+            }
+        }
+        ApprovalExceptionCommand::Remove { id, json } => {
+            let result: ApprovalExceptionsResult = client::command_typed(
+                credential,
+                CommandCall::ApprovalExceptionRemove { id: id.clone() },
+            )
+            .await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            } else {
+                println!("Removed approval exception {}.", escape_text(&id));
+            }
+        }
+        ApprovalExceptionCommand::Enable { id, json } => {
+            let result: ApprovalExceptionsResult = client::command_typed(
+                credential,
+                CommandCall::ApprovalExceptionToggle {
+                    id: id.clone(),
+                    enabled: true,
+                },
+            )
+            .await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            } else {
+                println!("Enabled approval exception {}.", escape_text(&id));
+            }
+        }
+        ApprovalExceptionCommand::Disable { id, json } => {
+            let result: ApprovalExceptionsResult = client::command_typed(
+                credential,
+                CommandCall::ApprovalExceptionToggle {
+                    id: id.clone(),
+                    enabled: false,
+                },
+            )
+            .await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            } else {
+                println!("Disabled approval exception {}.", escape_text(&id));
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Formats effective approval exceptions one per line.
+pub(super) fn approval_exception_rows(exceptions: &[ApprovalExceptionView]) -> Vec<String> {
+    exceptions
+        .iter()
+        .map(|entry| {
+            let effect = match entry.effect {
+                RuleEffect::Ask => "ask",
+                RuleEffect::Allow => "allow",
+            };
+            let state = if entry.enabled { "enabled" } else { "disabled" };
+            let text = if entry.text.is_empty() {
+                "(built-in)".to_owned()
+            } else {
+                escape_text(&entry.text)
+            };
+            format!("{}  {effect}  {state}  {text}", escape_text(&entry.id))
+        })
+        .collect()
 }
 
 /// Returns one pending Approval, when the answer carries it.

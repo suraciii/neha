@@ -12,8 +12,8 @@ use neha::surface::{
 use neha::time::Timestamp;
 use neha_record::state::{ComputerView, SshStatus};
 use neha_space::commands::responses::{
-    ComputerCapability, ComputerDeleteResult, ComputerGrantResult, ComputerMachineResult,
-    ComputerResetResult, ControlReleaseResult,
+    ComputerAdminInventory, ComputerAdminRow, ComputerCapability, ComputerDeleteResult,
+    ComputerGrantResult, ComputerMachineResult, ComputerResetResult, ControlReleaseResult,
 };
 
 use super::{escape_text, format_compute_price, format_duration};
@@ -218,6 +218,21 @@ pub(super) enum ComputerCommand {
         /// The Hosted Computer identifier.
         computer: Id,
     },
+    /// Rename a Computer you own.
+    Rename {
+        /// The Computer identifier.
+        computer: Id,
+        /// Its new name.
+        name: String,
+        /// Print the answer as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect and stop Hosted Computers across the Space (Owner or Admin).
+    Admin {
+        #[command(subcommand)]
+        command: ComputerAdminCommand,
+    },
     /// Give a screen back from a terminal.
     Control {
         #[command(subcommand)]
@@ -287,6 +302,25 @@ pub(super) enum ControlCommand {
     Release {
         /// The Bot whose screen you control.
         bot: Id,
+    },
+}
+
+/// Space-wide Hosted Computer operations for the Space Owner or an Admin.
+#[derive(Subcommand)]
+pub(super) enum ComputerAdminCommand {
+    /// List every Hosted Computer in the Space.
+    List {
+        /// Print the answer as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Stop any Hosted Computer's worker in the Space.
+    Stop {
+        /// The Hosted Computer identifier.
+        computer: Id,
+        /// Print the answer as JSON.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -568,6 +602,59 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
                 escape_text(&view.name),
                 computer_phase(view)
             );
+        }
+        ComputerCommand::Rename {
+            computer,
+            name,
+            json,
+        } => {
+            let credential = Credential::load()?;
+            let result: ComputerView =
+                client::command_typed(&credential, CommandCall::ComputerRename { computer, name })
+                    .await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            } else {
+                println!(
+                    "Renamed Computer {} to {}.",
+                    result.id,
+                    escape_text(&result.name)
+                );
+            }
+        }
+        ComputerCommand::Admin { command } => {
+            let credential = Credential::load()?;
+            match command {
+                ComputerAdminCommand::List { json } => {
+                    let result: ComputerAdminInventory =
+                        client::command_typed(&credential, CommandCall::ComputerAdminInventory)
+                            .await?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&result)?);
+                    } else {
+                        for row in computer_admin_rows(&result.computers) {
+                            println!("{row}");
+                        }
+                    }
+                }
+                ComputerAdminCommand::Stop { computer, json } => {
+                    let result: ComputerMachineResult = client::command_typed(
+                        &credential,
+                        CommandCall::ComputerAdminStop { computer },
+                    )
+                    .await?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&result)?);
+                    } else {
+                        let view = &result.computer;
+                        println!(
+                            "Stopped Computer {computer} ({}): {}.",
+                            escape_text(&view.name),
+                            computer_phase(view)
+                        );
+                    }
+                }
+            }
         }
         ComputerCommand::Control {
             command: ControlCommand::Release { bot },
@@ -1020,6 +1107,34 @@ fn computer_phase(view: &ComputerView) -> String {
     } else {
         "awake".to_owned()
     }
+}
+
+/// Formats one line per Hosted Computer in `neha computer admin list`.
+fn computer_admin_rows(rows: &[ComputerAdminRow]) -> Vec<String> {
+    rows.iter()
+        .map(|row| {
+            let state = if row.starting {
+                "starting"
+            } else if row.start_failed == Some(true) && !row.online {
+                "start failed"
+            } else if row.asleep {
+                "asleep"
+            } else if row.online {
+                "awake"
+            } else {
+                "offline"
+            };
+            let space_tag = if row.space { "  space" } else { "" };
+            format!(
+                "{}  {}  owner {} ({})  {state}{space_tag}  {} bot(s)",
+                row.id,
+                escape_text(&row.name),
+                escape_text(&row.owner_name),
+                row.owner,
+                row.bots.len()
+            )
+        })
+        .collect()
 }
 
 /// Returns the connection state an SSH Computer's row shows.

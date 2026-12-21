@@ -14,11 +14,11 @@ use neha::id::Id;
 use neha::record::RunStatus;
 use neha::surface::MessageSendResult;
 use neha::surface::{
-    BOT_PICTURE_GUMMY_CAPABILITY, ClientFrame, CommandCall, ENTITY_DESCRIPTION_CAPABILITY,
-    FileSummary, MCP_OAUTH_CLIENT_CAPABILITY, MCP_SERVER_AUTH_REQUIRED_CAPABILITY,
-    MESSAGE_FILES_CAPABILITY, MESSAGE_PAGINATION_CAPABILITY, MODEL_PRICING_CAPABILITY,
-    PROCESS_EVENTS_CAPABILITY, PROTOCOL_VERSION, STANDING_WORK_CAPABILITY, ServerFrame,
-    VAULT_SECURE_FORMS_CAPABILITY,
+    APPROVAL_EXCEPTIONS_CAPABILITY, BOT_PICTURE_GUMMY_CAPABILITY, ClientFrame, CommandCall,
+    ENTITY_DESCRIPTION_CAPABILITY, FileSummary, MCP_OAUTH_CLIENT_CAPABILITY,
+    MCP_SERVER_AUTH_REQUIRED_CAPABILITY, MESSAGE_FILES_CAPABILITY, MESSAGE_PAGINATION_CAPABILITY,
+    MODEL_PRICING_CAPABILITY, NOTIFICATION_MUTE_CAPABILITY, PROCESS_EVENTS_CAPABILITY,
+    PROTOCOL_VERSION, STANDING_WORK_CAPABILITY, ServerFrame, VAULT_SECURE_FORMS_CAPABILITY,
 };
 use neha_space::channel::api::{
     ChannelAuthPoll, ChannelAuthStarted, ChannelSummary, ChannelsResponse, TelegramAuthStarted,
@@ -1841,6 +1841,8 @@ fn hello_capabilities() -> Vec<String> {
         MESSAGE_FILES_CAPABILITY.to_owned(),
         neha::surface::OUTGOING_DRAFT_CAPABILITY.to_owned(),
         neha::surface::STANDING_WORK_WORKDAYS_CAPABILITY.to_owned(),
+        NOTIFICATION_MUTE_CAPABILITY.to_owned(),
+        APPROVAL_EXCEPTIONS_CAPABILITY.to_owned(),
     ]
 }
 
@@ -1878,6 +1880,18 @@ mod tests {
                 .iter()
                 .any(|capability| capability == neha::surface::ENTITY_DESCRIPTION_CAPABILITY),
             "the Hello carries the description capability: {capabilities:?}"
+        );
+        assert!(
+            capabilities
+                .iter()
+                .any(|capability| capability == neha::surface::NOTIFICATION_MUTE_CAPABILITY),
+            "the Hello carries the notification mute capability: {capabilities:?}"
+        );
+        assert!(
+            capabilities
+                .iter()
+                .any(|capability| capability == neha::surface::APPROVAL_EXCEPTIONS_CAPABILITY),
+            "the Hello carries the approval exceptions capability: {capabilities:?}"
         );
         assert!(
             capabilities

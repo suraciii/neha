@@ -1,0 +1,604 @@
+{
+  "console_paths": [
+    { "path": "/console", "is_console": true },
+    { "path": "/console/", "is_console": true },
+    { "path": "/console//", "is_console": true },
+    { "path": "/console/spaces", "is_console": true },
+    { "path": "/console/spaces/", "is_console": true },
+    { "path": "/console/admin/accounts", "is_console": true },
+    { "path": "/console.html", "is_console": true },
+    { "path": "/console.html/", "is_console": true },
+    { "path": "/host.html", "is_console": true },
+    { "path": "/host.html/", "is_console": true },
+    { "path": "/admin", "is_console": true },
+    { "path": "/admin/", "is_console": true },
+    { "path": "/admin/accounts", "is_console": true },
+    { "path": "/account", "is_console": true },
+    { "path": "/account/", "is_console": true },
+    { "path": "/your-spaces", "is_console": true },
+    { "path": "/your-spaces/", "is_console": true },
+    { "path": "", "is_console": false },
+    { "path": "/", "is_console": false },
+    { "path": "/chat", "is_console": false },
+    { "path": "/settings", "is_console": false },
+    { "path": "/settings/general", "is_console": false },
+    { "path": "/console-other", "is_console": false },
+    { "path": "/administrator", "is_console": false },
+    { "path": "/account-extra", "is_console": false },
+    { "path": "/your-spaces-extra", "is_console": false },
+    { "path": "/your-spaces/one", "is_console": false },
+    { "path": "/console.html/extra", "is_console": false },
+    { "path": "/space-invite", "is_console": false },
+    { "path": "/invite", "is_console": false },
+    { "path": "/device", "is_console": false },
+    { "path": "/login", "is_console": false },
+    { "path": "console", "is_console": false }
+  ],
+  "subdomain_labels": [
+    { "label": "a", "valid": true },
+    { "label": "0", "valid": true },
+    { "label": "ab", "valid": true },
+    { "label": "team-1", "valid": true },
+    { "label": "a--b", "valid": true },
+    { "label": "Alpha9", "valid": true },
+    {
+      "label": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "valid": true
+    },
+    { "label": "", "valid": false },
+    { "label": "-", "valid": false },
+    { "label": "-a", "valid": false },
+    { "label": "a-", "valid": false },
+    { "label": "team-", "valid": false },
+    { "label": "a.b", "valid": false },
+    { "label": "a_b", "valid": false },
+    { "label": "a b", "valid": false },
+    {
+      "label": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "valid": false
+    }
+  ],
+  "direct_subdomains": [
+    {
+      "root": "https://example.com",
+      "candidate": "https://acme.example.com",
+      "allowed": true
+    },
+    {
+      "root": "https://example.com",
+      "candidate": "https://ACME.Example.COM:443/chat",
+      "allowed": true
+    },
+    {
+      "root": "https://app.example.com:8443",
+      "candidate": "https://acme.app.example.com:8443",
+      "allowed": true
+    },
+    {
+      "root": "http://localhost:7612",
+      "candidate": "http://acme.localhost:7612",
+      "allowed": true
+    },
+    {
+      "root": "https://example.com",
+      "candidate": "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.com",
+      "allowed": true
+    },
+    {
+      "root": "https://example.com",
+      "candidate": "https://example.com",
+      "allowed": false
+    },
+    {
+      "root": "https://example.com",
+      "candidate": "https://a.b.example.com",
+      "allowed": false
+    },
+    {
+      "root": "https://example.com",
+      "candidate": "https://evil-example.com",
+      "allowed": false
+    },
+    {
+      "root": "https://evil.com",
+      "candidate": "https://acme.example.com",
+      "allowed": false
+    },
+    {
+      "root": "https://example.com",
+      "candidate": "https://acme.example.com:8443",
+      "allowed": false
+    },
+    {
+      "root": "https://localhost:7612",
+      "candidate": "http://acme.localhost:7612",
+      "allowed": false
+    },
+    {
+      "root": "https://example.com/login",
+      "candidate": "https://acme.example.com",
+      "allowed": false
+    },
+    {
+      "root": "https://user:pass@example.com",
+      "candidate": "https://acme.example.com",
+      "allowed": false
+    },
+    {
+      "root": "https://example.com",
+      "candidate": "https://user:pass@acme.example.com",
+      "allowed": false
+    },
+    {
+      "root": "https://com",
+      "candidate": "https://acme.com",
+      "allowed": false
+    },
+    {
+      "root": "https://127.0.0.1",
+      "candidate": "https://acme.127.0.0.1",
+      "allowed": false
+    },
+    {
+      "root": "https://example.com",
+      "candidate": "https://acme-.example.com",
+      "allowed": false
+    },
+    {
+      "root": "https://example.com",
+      "candidate": "https://-acme.example.com",
+      "allowed": false
+    },
+    {
+      "root": "https://example.com",
+      "candidate": "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.com",
+      "allowed": false
+    }
+  ],
+  "root_handoffs": [
+    {
+      "root": "https://example.com",
+      "url": "https://ACME.Example.COM:443/__auth?code=one-time-secret",
+      "expected_origin": "https://acme.example.com",
+      "expected_url": "https://acme.example.com/__auth?code=one-time-secret"
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://acme.example.com/__auth?code=one-time-secret&to=settings",
+      "expected_origin": "https://acme.example.com",
+      "expected_url": "https://acme.example.com/__auth?code=one-time-secret&to=settings"
+    },
+    {
+      "root": "http://localhost:7612",
+      "url": "http://acme.localhost:7612/__auth?code=local-code",
+      "expected_origin": "http://acme.localhost:7612",
+      "expected_url": "http://acme.localhost:7612/__auth?code=local-code"
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://example.com/__auth?code=abc",
+      "expected_origin": null,
+      "expected_url": null
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://a.b.example.com/__auth?code=abc",
+      "expected_origin": null,
+      "expected_url": null
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://acme.evil.com/__auth?code=abc",
+      "expected_origin": null,
+      "expected_url": null
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://acme.example.com:8443/__auth?code=abc",
+      "expected_origin": null,
+      "expected_url": null
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://acme.example.com/login?code=abc",
+      "expected_origin": null,
+      "expected_url": null
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://acme.example.com/__auth",
+      "expected_origin": null,
+      "expected_url": null
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://acme.example.com/__auth?to=settings",
+      "expected_origin": null,
+      "expected_url": null
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://acme.example.com/__auth?code=",
+      "expected_origin": null,
+      "expected_url": null
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://acme.example.com/__auth?code=%20",
+      "expected_origin": null,
+      "expected_url": null
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://acme.example.com/__auth?code=a&code=b",
+      "expected_origin": null,
+      "expected_url": null
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://acme.example.com/__auth?code=abc&to=other",
+      "expected_origin": null,
+      "expected_url": null
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://acme.example.com/__auth?code=abc&to=SETTINGS",
+      "expected_origin": null,
+      "expected_url": null
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://acme.example.com/__auth?code=abc&to=settings&to=settings",
+      "expected_origin": null,
+      "expected_url": null
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://acme.example.com/__auth?code=abc&state=x",
+      "expected_origin": null,
+      "expected_url": null
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://acme.example.com/__auth?code=abc&&to=settings",
+      "expected_origin": null,
+      "expected_url": null
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://acme.example.com/__auth?code=abc#frag",
+      "expected_origin": null,
+      "expected_url": null
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://acme.example.com/__auth?code=abc#",
+      "expected_origin": null,
+      "expected_url": null
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://user:pass@acme.example.com/__auth?code=abc",
+      "expected_origin": null,
+      "expected_url": null
+    }
+  ],
+  "canonical_root_logins": [
+    {
+      "root": "https://example.com",
+      "url": "https://example.com/login?space=acme",
+      "allowed": true
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://EXAMPLE.COM:443/login?space=acme&failed=1",
+      "allowed": true
+    },
+    {
+      "root": "http://localhost:7612",
+      "url": "http://localhost:7612/login?space=acme",
+      "allowed": true
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://example.com/login",
+      "allowed": false
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://example.com/login?space=",
+      "allowed": false
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://example.com/login?space=%20",
+      "allowed": false
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://example.com/login?space=a&space=b",
+      "allowed": false
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://example.com/login?space=acme#frag",
+      "allowed": false
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://example.com/login?space=acme#",
+      "allowed": false
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://user:pass@example.com/login?space=acme",
+      "allowed": false
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://acme.example.com/login?space=acme",
+      "allowed": false
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://evil.com/login?space=acme",
+      "allowed": false
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://example.com/your-spaces?space=acme",
+      "allowed": false
+    }
+  ],
+  "space_to_root_targets": [
+    {
+      "root": "https://example.com",
+      "url": "https://example.com/login?space=acme",
+      "allowed": true
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://example.com/console",
+      "allowed": true
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://example.com/console/",
+      "allowed": true
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://example.com/console.html",
+      "allowed": true
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://example.com/host.html",
+      "allowed": true
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://example.com/console/spaces",
+      "allowed": true
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://example.com/console/admin/accounts",
+      "allowed": true
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://example.com/admin",
+      "allowed": true
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://example.com/admin/accounts",
+      "allowed": true
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://example.com/your-spaces",
+      "allowed": true
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://example.com/account",
+      "allowed": true
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://example.com/space-invite#secret",
+      "allowed": true
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://example.com/invite/#secret",
+      "allowed": true
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://example.com/device",
+      "allowed": true
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://example.com/console-other",
+      "allowed": false
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://example.com/administrator",
+      "allowed": false
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://example.com/account-extra",
+      "allowed": false
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://example.com/login",
+      "allowed": false
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://example.com/other",
+      "allowed": false
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://evil.com/account",
+      "allowed": false
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://acme.example.com/console",
+      "allowed": false
+    },
+    {
+      "root": "https://example.com",
+      "url": "https://user:pass@example.com/console",
+      "allowed": false
+    }
+  ],
+  "cookies": [
+    { "name": "neha_host", "is_host": true, "is_space": false },
+    { "name": "__Host-neha_host", "is_host": true, "is_space": false },
+    { "name": "neha_host_extra", "is_host": false, "is_space": false },
+    { "name": "neha_session_1", "is_host": false, "is_space": true },
+    { "name": "neha_space_1", "is_host": false, "is_space": true },
+    { "name": "__Host-neha_space_s1", "is_host": false, "is_space": true },
+    { "name": "theme", "is_host": false, "is_space": false },
+    { "name": "", "is_host": false, "is_space": false }
+  ],
+  "canonical_local_redirects": [
+    {
+      "from": "http://127.0.0.1:7612",
+      "next": "http://neha-0a1b2c.localhost:7612/",
+      "allowed": true
+    },
+    {
+      "from": "http://localhost:7612",
+      "next": "http://neha-deadbeef.localhost:7612/chat",
+      "allowed": true
+    },
+    {
+      "from": "http://[::1]:7612",
+      "next": "http://neha-0123456789abcdef.localhost:7612/",
+      "allowed": true
+    },
+    {
+      "from": "http://127.0.0.1",
+      "next": "http://neha-0a1b2c.localhost:80/",
+      "allowed": true
+    },
+    {
+      "from": "http://127.0.0.1:7612",
+      "next": "http://neha-0a1b2c.localhost:7613/",
+      "allowed": false
+    },
+    {
+      "from": "http://127.0.0.1:7612",
+      "next": "https://neha-0a1b2c.localhost:7612/",
+      "allowed": false
+    },
+    {
+      "from": "https://127.0.0.1:7612",
+      "next": "http://neha-0a1b2c.localhost:7612/",
+      "allowed": false
+    },
+    {
+      "from": "http://user:pass@127.0.0.1:7612",
+      "next": "http://neha-0a1b2c.localhost:7612/",
+      "allowed": false
+    },
+    {
+      "from": "http://127.0.0.1:7612",
+      "next": "http://user:pass@neha-0a1b2c.localhost:7612/",
+      "allowed": false
+    },
+    {
+      "from": "https://space.example.com",
+      "next": "http://neha-0a1b2c.localhost:7612/",
+      "allowed": false
+    },
+    {
+      "from": "http://127.0.0.1:7612",
+      "next": "http://other.localhost:7612/",
+      "allowed": false
+    },
+    {
+      "from": "http://127.0.0.1:7612",
+      "next": "http://neha-ghij.localhost:7612/",
+      "allowed": false
+    },
+    {
+      "from": "http://127.0.0.1:7612",
+      "next": "http://neha-.localhost:7612/",
+      "allowed": false
+    },
+    {
+      "from": "http://127.0.0.1:7612",
+      "next": "http://neha-0a1b2c.localhost:65536/",
+      "allowed": false
+    }
+  ],
+  "bot_folder_names": [
+    { "name": "Neha", "safe": true },
+    { "name": "Scout-2", "safe": true },
+    { "name": "Bot 1", "safe": true },
+    { "name": "研发助手", "safe": true },
+    { "name": "my_bot.v2", "safe": true },
+    { "name": "shared-bot", "safe": true },
+    { "name": "con1", "safe": true },
+    {
+      "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "safe": true
+    },
+    {
+      "name": "研研研研研研研研研研研研研研研研研研研研研研研研研研研研研研研研研研研研研研研研研研",
+      "safe": true
+    },
+    { "name": "", "safe": false },
+    { "name": ".", "safe": false },
+    { "name": "..", "safe": false },
+    { "name": ".hidden", "safe": false },
+    { "name": "bot.", "safe": false },
+    { "name": "bot ", "safe": false },
+    { "name": "a/b", "safe": false },
+    { "name": "a\\b", "safe": false },
+    { "name": "a:b", "safe": false },
+    { "name": "a*b", "safe": false },
+    { "name": "a?b", "safe": false },
+    { "name": "a<b", "safe": false },
+    { "name": "a>b", "safe": false },
+    { "name": "a|b", "safe": false },
+    { "name": "a\"b", "safe": false },
+    { "name": "a\u0000b", "safe": false },
+    { "name": "a\nb", "safe": false },
+    { "name": "a\tb", "safe": false },
+    { "name": "shared", "safe": false },
+    { "name": "SHARED", "safe": false },
+    { "name": "Shared", "safe": false },
+    { "name": "con", "safe": false },
+    { "name": "CON", "safe": false },
+    { "name": "CON.txt", "safe": false },
+    { "name": "CON .txt", "safe": false },
+    { "name": "NUL   .foo", "safe": false },
+    { "name": "prn", "safe": false },
+    { "name": "aux", "safe": false },
+    { "name": "com1", "safe": false },
+    { "name": "COM9.log", "safe": false },
+    { "name": "lpt1", "safe": false },
+    { "name": "LPT9", "safe": false },
+    {
+      "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "safe": false
+    },
+    {
+      "name": "研研研研研研研研研研研研研研研研研研研研研研研研研研研研研研研研研研研研研研研研研研研",
+      "safe": false
+    }
+  ]
+}

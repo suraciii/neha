@@ -57,6 +57,17 @@ def test_generated_wire_types_runs_ui_and_rust() -> None:
     }
 
 
+def test_shared_cross_runtime_fixtures_enable_all_consumers() -> None:
+    assert active(classify_paths(["crates/neha/fixtures/cross-runtime-parity.json"])) == {
+        "docs",
+        "rust",
+        "ui",
+        "desktop",
+        "android",
+        "platform",
+    }
+
+
 def test_non_cluster_rust_skips_chaos_and_ui() -> None:
     for path in (
         "crates/neha-space/src/commands/bots.rs",
@@ -435,6 +446,7 @@ def main() -> int:
         test_pure_docs_skips_code_builds,
         test_ui_only_skips_rust_and_shells,
         test_generated_wire_types_runs_ui_and_rust,
+        test_shared_cross_runtime_fixtures_enable_all_consumers,
         test_non_cluster_rust_skips_chaos_and_ui,
         test_cluster_rust_enables_chaos,
         test_former_chaos_paths_no_longer_enable_chaos,

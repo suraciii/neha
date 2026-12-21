@@ -82,6 +82,7 @@ const CHANNELS = __CHANNELS__;
  *
  * A Space page's narrow bridge.
  * @typedef {{
+ *   isLocalSpace: boolean,
  *   openSpaces: (rect: unknown, locale: unknown) => Promise<unknown>,
  *   getSpaceLabel: () => Promise<unknown>,
  *   localComputerId: (candidateId: unknown) => Promise<unknown>,
@@ -260,6 +261,7 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
   contextBridge.exposeInMainWorld(
     "nehaDesktop",
     /** @type {SpaceDesktopBridge} */ ({
+    isLocalSpace: process.argv.includes("--neha-local-space"),
     openSpaces: (rect, locale) =>
       ipcRenderer.invoke(
         CHANNELS.spaceOpenPicker,

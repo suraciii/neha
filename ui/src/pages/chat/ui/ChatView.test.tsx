@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { type Accessor, createSignal, flush } from "solid-js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   Account,
   Approval,
@@ -31,7 +31,7 @@ import type { ChatLocateRequest } from "../model/libraryOrigin";
 import { clearPageOpenRequest, pageOpenRequest, requestPageOpen } from "../model/pageOpen";
 import ChatView from "./ChatView";
 
-const desktopBridge = vi.hoisted(() => ({
+const desktopBridge = {
   retryLocalComputer: vi.fn(async () => ({ ok: true })),
   localComputerStatus: undefined as
     | undefined
@@ -52,25 +52,24 @@ const desktopBridge = vi.hoisted(() => ({
   emitLocalComputerState: (state: { phase: string; message?: string | null }) => {
     for (const listener of [...desktopBridge.listeners]) listener(state);
   },
-}));
+};
 
-vi.mock("@/shared/desktop", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/shared/desktop")>();
-  return {
-    ...actual,
-    localSpacePage: () => true,
-    spacePageBridge: () =>
-      ({
-        retryLocalComputer: desktopBridge.retryLocalComputer,
-        ...(desktopBridge.localComputerStatus
-          ? { localComputerStatus: desktopBridge.localComputerStatus }
-          : {}),
-        ...(desktopBridge.exposeLocalState
-          ? { onLocalComputerState: desktopBridge.subscribeLocalComputerState }
-          : {}),
-      }) as never,
-  };
-});
+function installLocalSpaceBridge() {
+  Object.defineProperty(window, "nehaDesktop", {
+    configurable: true,
+    get: () => ({
+      openSpaces: () => {},
+      isLocalSpace: true,
+      retryLocalComputer: desktopBridge.retryLocalComputer,
+      ...(desktopBridge.localComputerStatus
+        ? { localComputerStatus: desktopBridge.localComputerStatus }
+        : {}),
+      ...(desktopBridge.exposeLocalState
+        ? { onLocalComputerState: desktopBridge.subscribeLocalComputerState }
+        : {}),
+    }),
+  });
+}
 
 const account: Account = {
   id: "u1",
@@ -483,8 +482,13 @@ function texts(container: HTMLElement, selector: string): string[] {
   return [...container.querySelectorAll(selector)].map((node) => node.textContent ?? "");
 }
 
+beforeEach(() => {
+  installLocalSpaceBridge();
+});
+
 afterEach(() => {
   cleanup();
+  Reflect.deleteProperty(window, "nehaDesktop");
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   desktopBridge.retryLocalComputer.mockClear();

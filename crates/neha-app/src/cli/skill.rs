@@ -4,9 +4,12 @@ use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
 use neha::id::Id;
 use neha::record::SkillLibrary;
-use neha::surface::{CommandCall, SkillAdd, SkillAddScript};
-use neha_space::commands::responses::{Skill, SkillAddResult, SkillRemoveResult};
+use neha::surface::{CommandCall, SkillAdd, SkillAddScript, SkillUpdate};
+use neha_space::commands::responses::{
+    Skill, SkillAddResult, SkillDetail, SkillRemoveResult, SkillUpdateSummary,
+};
 
+use super::escape_text;
 use crate::client::{self, Credential};
 
 #[derive(Subcommand)]
@@ -25,6 +28,43 @@ pub(super) enum SkillCommand {
         /// Only the skills this Bot may use.
         #[arg(long)]
         bot: Option<Id>,
+    },
+    /// Show one skill's document and scripts, or read one script by name.
+    Show {
+        /// The skill identifier.
+        skill: Id,
+        /// Read one exact script by file name instead of the skill summary.
+        #[arg(long)]
+        script: Option<String>,
+        /// Print the answer as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Update a custom skill's description, body, or scripts.
+    #[command(group(
+        clap::ArgGroup::new("skill_update_fields")
+            .args(["description", "body", "scripts_dir", "clear_scripts"])
+            .required(true)
+            .multiple(true)
+    ))]
+    Update {
+        /// The custom skill identifier.
+        skill: Id,
+        /// Replace the skill's description.
+        #[arg(long)]
+        description: Option<String>,
+        /// Replace the skill's body (without frontmatter).
+        #[arg(long)]
+        body: Option<String>,
+        /// Replace the skill's scripts with the regular files directly in DIR.
+        #[arg(long, value_name = "DIR", conflicts_with = "clear_scripts")]
+        scripts_dir: Option<std::path::PathBuf>,
+        /// Remove every script from the skill.
+        #[arg(long, conflicts_with = "scripts_dir")]
+        clear_scripts: bool,
+        /// Print the answer as JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Remove a skill from its library.
     Remove {
@@ -72,6 +112,80 @@ pub(super) async fn run(command: SkillCommand) -> Result<()> {
                 client::command_typed(&credential, CommandCall::SkillList { bot }).await?;
             for row in skill_rows(&list) {
                 println!("{row}");
+            }
+        }
+        SkillCommand::Show {
+            skill,
+            script,
+            json,
+        } => {
+            let detail: SkillDetail = client::command_typed(
+                &credential,
+                CommandCall::SkillDetail {
+                    skill,
+                    script: script.clone(),
+                },
+            )
+            .await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&detail)?);
+            } else {
+                for line in skill_detail_lines(&detail, script.as_deref()) {
+                    println!("{line}");
+                }
+            }
+        }
+        SkillCommand::Update {
+            skill,
+            description,
+            body,
+            scripts_dir,
+            clear_scripts,
+            json,
+        } => {
+            let scripts = if clear_scripts {
+                Some(Vec::new())
+            } else if let Some(dir) = scripts_dir.as_deref() {
+                Some(read_standalone_scripts_directory(dir)?)
+            } else {
+                None
+            };
+            let (description, body) = match (description, body) {
+                (Some(description), Some(body)) => (description, body),
+                (description, body) => {
+                    let current: SkillDetail = client::command_typed(
+                        &credential,
+                        CommandCall::SkillDetail {
+                            skill,
+                            script: None,
+                        },
+                    )
+                    .await?;
+                    (
+                        description.unwrap_or(current.description),
+                        body.unwrap_or(current.body),
+                    )
+                }
+            };
+            let result: SkillUpdateSummary = client::command_typed(
+                &credential,
+                CommandCall::SkillUpdate(SkillUpdate {
+                    skill,
+                    description,
+                    body,
+                    scripts,
+                }),
+            )
+            .await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            } else {
+                println!(
+                    "Updated skill {} ({}) with {} script(s).",
+                    result.skill,
+                    escape_text(&result.name),
+                    result.scripts.len()
+                );
             }
         }
         SkillCommand::Remove { skill } => {
@@ -130,6 +244,18 @@ fn read_skill_directory(path: &std::path::Path) -> Result<(String, Vec<SkillAddS
 #[cfg(not(unix))]
 fn read_skill_directory(_path: &std::path::Path) -> Result<(String, Vec<SkillAddScript>)> {
     bail!("adding a skill from a directory needs a Unix platform yet")
+}
+
+/// Reads every script file directly in `path` for `neha skill update --scripts-dir`.
+#[cfg(unix)]
+fn read_standalone_scripts_directory(path: &std::path::Path) -> Result<Vec<SkillAddScript>> {
+    let scripts = open_skill_directory(path)?;
+    read_scripts_from_handle(&scripts, path)
+}
+
+#[cfg(not(unix))]
+fn read_standalone_scripts_directory(_path: &std::path::Path) -> Result<Vec<SkillAddScript>> {
+    bail!("updating skill scripts from a directory needs a Unix platform yet")
 }
 
 /// The path of an opened descriptor. It names the object the descriptor holds,
@@ -267,8 +393,17 @@ fn read_skill_scripts(
     let Some(scripts) = open_scripts_directory(directory, &scripts_dir)? else {
         return Ok(Vec::new());
     };
+    read_scripts_from_handle(&scripts, &scripts_dir)
+}
+
+/// Reads regular script files directly under an already-opened directory handle.
+#[cfg(unix)]
+fn read_scripts_from_handle(
+    scripts: &std::fs::File,
+    scripts_dir: &std::path::Path,
+) -> Result<Vec<SkillAddScript>> {
     let mut names = Vec::new();
-    for entry in std::fs::read_dir(descriptor_path(&scripts))
+    for entry in std::fs::read_dir(descriptor_path(scripts))
         .with_context(|| format!("{} cannot be read", scripts_dir.display()))?
     {
         let entry = entry.with_context(|| format!("{} cannot be read", scripts_dir.display()))?;
@@ -282,7 +417,7 @@ fn read_skill_scripts(
     for name in names {
         let shown = scripts_dir.join(&name);
         let file = match open_directory_member(
-            &scripts,
+            scripts,
             &name,
             libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
         ) {
@@ -412,6 +547,74 @@ fn skill_row(skill: &Skill) -> String {
         skill.scripts.len(),
         skill.description
     )
+}
+
+/// Formats `neha skill show` output for either the skill summary or one script.
+fn skill_detail_lines(detail: &SkillDetail, requested_script: Option<&str>) -> Vec<String> {
+    if let Some(script_name) = requested_script {
+        if let Some(found) = detail
+            .scripts
+            .iter()
+            .find(|script| script.name == script_name)
+        {
+            if let Some(content) = found.content.as_deref() {
+                return vec![content.to_owned()];
+            }
+            return vec![format!(
+                "{}  sha256 {}  (content omitted)",
+                escape_text(&found.name),
+                escape_text(&found.sha256)
+            )];
+        }
+        return vec![format!("No script named {}.", escape_text(script_name))];
+    }
+
+    let library = match detail.library {
+        SkillLibrary::Bot => detail
+            .bot
+            .map_or_else(|| "bot".to_owned(), |bot| format!("bot {bot}")),
+        SkillLibrary::Space => "space".to_owned(),
+    };
+    let mut lines = vec![
+        format!(
+            "{}  {}  ({library})",
+            detail.skill,
+            escape_text(&detail.name)
+        ),
+        format!("description: {}", escape_text(&detail.description)),
+    ];
+    if !detail.scripts.is_empty() {
+        let names: Vec<String> = detail
+            .scripts
+            .iter()
+            .map(|script| escape_text(&script.name))
+            .collect();
+        lines.push(format!("scripts: {}", names.join(", ")));
+    }
+    if !detail.references.is_empty() {
+        let names: Vec<String> = detail
+            .references
+            .iter()
+            .map(|file| escape_text(&file.name))
+            .collect();
+        lines.push(format!("references: {}", names.join(", ")));
+    }
+    if !detail.assets.is_empty() {
+        let names: Vec<String> = detail
+            .assets
+            .iter()
+            .map(|file| escape_text(&file.name))
+            .collect();
+        lines.push(format!("assets: {}", names.join(", ")));
+    }
+    if detail.truncated == Some(true) {
+        lines.push("note: script contents truncated; pass --script <name> to read one.".to_owned());
+    }
+    if !detail.body.is_empty() {
+        lines.push(String::new());
+        lines.push(detail.body.clone());
+    }
+    lines
 }
 
 #[cfg(test)]

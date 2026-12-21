@@ -230,4 +230,60 @@ describe("createAppReads shared settings reads", () => {
     expect(settingsState.computersCapability.desktops).toBe(false);
     expect(settingsState.computersCapability.limit).toBe(0);
   });
+
+  it("prefers server solo_local from space_settings over local inference and falls back when omitted", async () => {
+    const { reads, command, spaceInvitations } = setup();
+    reads.setDeployment({
+      initialized: true,
+      ux_mode: "single",
+      address_mode: "single_origin",
+      deployment_mode: "local",
+      require_email: false,
+      email_delivery: false,
+      email_otp_enabled: false,
+      registration_mode: "invite_only",
+      default_space_quota: 0,
+      passkey_enabled: false,
+      default_space_id: "s1",
+      root_origin: "http://127.0.0.1:7337",
+      domain: "localhost",
+      password_login: true,
+      external_providers: [],
+      account: null,
+    });
+    // Two users in chatState -> client fallback says false until server says otherwise.
+    flush();
+    expect(reads.soloLocal()).toBe(false);
+
+    // Authoritative server verdict overrides local fallback.
+    flush(() => reads.acceptSpaceSettings({ solo_local: true }));
+    expect(reads.soloLocal()).toBe(true);
+
+    // N-1 omitted solo_local leaves existing signal intact, and sign-out resets to fallback.
+    flush(() => reads.acceptSpaceSettings({}));
+    expect(reads.soloLocal()).toBe(true);
+    flush(() => reads.clearForSignedOut());
+    expect(reads.soloLocal()).toBe(false);
+
+    // In syncPeople(), syncSpacePolicies() finishes before syncInvitations(), so
+    // a server transition to solo_local: true suppresses the invitations read.
+    command.mockImplementation(async (name: string) => {
+      if (name === "space_settings") {
+        return {
+          your_spaces_url: null,
+          welcome_bot: true,
+          standing_work_paused: false,
+          allow_personal_providers: true,
+          default_thinking: "medium",
+          hosted: false,
+          solo_local: true,
+        };
+      }
+      if (name === "computer_capabilities") return sampleCapability;
+      return [];
+    });
+    await reads.sharedSettingsReads.refreshPeople();
+    expect(reads.soloLocal()).toBe(true);
+    expect(spaceInvitations).not.toHaveBeenCalled();
+  });
 });

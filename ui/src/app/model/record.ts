@@ -16,6 +16,7 @@ import type {
   Model,
   Provider,
   RecordEvent,
+  SpaceSettings,
 } from "@/shared/api";
 import { clearCursor, readCursor, saveCursor } from "@/shared/lib/browser";
 import type { Screen as ChatRouteScreen } from "./route";
@@ -95,6 +96,8 @@ export interface RecordFeedDeps {
   ): Promise<void>;
   /** Opens a standalone Board from a notification or push deep link. */
   openBoard?: (board: string, thread?: string | null, message?: string | null) => void;
+  /** Receives the Space settings read alongside the workspace lists. */
+  onSpaceSettings?: (settings: SpaceSettings) => void;
 }
 
 export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
@@ -120,6 +123,7 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
     remember,
     selectConversation,
     openBoard,
+    onSpaceSettings,
   } = deps;
 
   let following = false;
@@ -276,7 +280,7 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
     const generation = ++workspaceLoad;
     updateShell({ busy: true, error: null, readFailed: false });
     try {
-      const [providers, models, bots, chats, groups, users] = await Promise.all([
+      const [providers, models, bots, chats, groups, users, spaceSettings] = await Promise.all([
         commands.command("provider_list"),
         commands.command("model_list"),
         commands.command("bot_list"),
@@ -285,8 +289,13 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
         // The Space's Users name the owner of a Bot this User does not own, so
         // the roster reads them with the Bots it lists.
         commands.command("user_list"),
+        // Read Space settings with the workspace snapshot so the shell adopts
+        // the server's authoritative `solo_local` flag on boot. A refused read
+        // must not block booting the workspace.
+        commands.command("space_settings").catch(() => null),
       ]);
       if (generation !== workspaceLoad) return;
+      if (spaceSettings !== null) onSpaceSettings?.(spaceSettings);
       updateShell({ providers, models });
       void loadFeatureFlags();
       const orderedBots = orderBots(bots);
