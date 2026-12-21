@@ -424,8 +424,8 @@ impl Task {
     ///
     /// A job runs for minutes, so the membership and write gate that let it
     /// start are checked again before every step that writes or reaches the
-    /// host. A removed Member or a Space with a pending legacy import cannot
-    /// keep installing software because the job started earlier.
+    /// host. A removed Member cannot keep installing software because the job
+    /// started earlier.
     async fn check_admitted(&self, step: Step) -> Result<(), Failure> {
         let context = self.server.command_context();
         crate::commands::admit_write_gate(&context, self.plan.owner, true, true)
@@ -1014,8 +1014,8 @@ pub(super) async fn computer_ssh_upgrade(
             "upgrading an SSH Computer needs explicit confirmation: send \"confirm\": true",
         ));
     }
-    // The job changes a host for minutes; a Member who already left or a
-    // Space with a pending legacy import must not start it.
+    // The job changes a host for minutes; a Member who already left must not
+    // start it.
     let context = server.command_context();
     crate::commands::admit_write_gate(&context, account.id, true, true).await?;
     let computer: Id = computer

@@ -10,8 +10,8 @@ use neha::id::Id;
 use neha::record::GroupMemberRef;
 use neha::record::{BotAccess, EventKind};
 use neha::surface::{
-    BotCreate, BotSharing, ClientFrame, CommandCall, MessageSend, ModelSpec, PROTOCOL_VERSION,
-    ProviderAdd, ProviderProtocol, ServerFrame,
+    BotCreate, BotSharing, ClientFrame, CommandCall, MessageSend, ModelDeclaration, ModelOverrides,
+    PROTOCOL_VERSION, ProviderAdd, ProviderProtocol, ServerFrame,
 };
 use neha_space::test_support::server::open_home_with_ticket_directory;
 use neha_space::{Home, Running};
@@ -464,20 +464,13 @@ fn group_provider_add(base_url: String) -> CommandCall {
         name: None,
         selected_models: Vec::new(),
         enabled_models: Vec::new(),
-        declarations: Vec::new(),
         metadata_vendor: None,
         protocol: ProviderProtocol::ChatCompletions,
         base_url,
         api_key: "sk-test".to_owned(),
-        models: vec![ModelSpec {
+        declarations: vec![ModelDeclaration {
             name: "test-model".to_owned(),
-            context_limit: 128_000,
-            max_output: 8_192,
-            reads_images: false,
-            thinks: false,
-            tools: true,
-            thinking: None,
-            thinking_levels: Vec::new(),
+            overrides: ModelOverrides::default(),
         }],
         default_model: Some("test-model".to_owned()),
         thinking: None,

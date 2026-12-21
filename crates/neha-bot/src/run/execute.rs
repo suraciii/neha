@@ -384,20 +384,7 @@ pub async fn finish_recovered_final(
         Some(taint.external),
         subagents_pending,
     ));
-    let confirmation = serde_json::json!({
-        "run": run.id,
-        "message": run.message,
-        "status": if succeeded { "succeeded" } else { "failed" },
-        "reply": message,
-        "text": text,
-        "usage": usage,
-    });
-    let mut request = AppendRequest::new(Id::new(), format!("recover-final:{}", run.id), drafts);
-    if let Some((command, confirmation)) =
-        maybe_settle_legacy_command(run.settles_command, run.command, confirmation)
-    {
-        request = request.with_confirmation(command, confirmation);
-    }
+    let request = AppendRequest::new(Id::new(), format!("recover-final:{}", run.id), drafts);
     store
         .append(request)
         .await
@@ -577,8 +564,7 @@ pub async fn finish_completion(
         Id::new(),
         format!("run.finish:{}", pending.run),
         drafts,
-        None,
-        maybe_settle_legacy_command(pending.settles_command, pending.command, result),
+        Some(result),
     )
     .await?;
     runs.clear_active_run(
@@ -1309,20 +1295,6 @@ pub fn restore_loaded_tools(
             tools.push(spec);
         }
     }
-}
-
-/// Returns the confirmation a historical Run still writes for its command.
-///
-/// A record written before the Chat sends stopped settling their commands has
-/// `settles_command: true`; a new send writes `false` and settles at append.
-/// Keeping the old path here lets an in-flight old command drain without
-/// blocking a retry.
-pub fn maybe_settle_legacy_command(
-    settles_command: bool,
-    command: Id,
-    confirmation: Value,
-) -> Option<(Id, Value)> {
-    settles_command.then_some((command, confirmation))
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -2371,13 +2343,7 @@ mod tests {
         state.replies.insert(
             child,
             vec![
-                // A recorded legacy loader call restores the same schemas.
-                reply(
-                    child,
-                    1,
-                    "load-child",
-                    neha_loop::tools::LEGACY_LOAD_MCP_TOOLS,
-                ),
+                reply(child, 1, "load-child", neha_loop::tools::LOAD_TOOLS),
                 // A Memory call answers with text of its own, not a load.
                 reply(child, 2, "remember-child", neha_loop::tools::REMEMBER),
             ],
@@ -2433,7 +2399,7 @@ mod tests {
                 .map(|tool| tool.name.as_str())
                 .collect::<Vec<_>>(),
             ["mcp__docs__child"],
-            "a legacy loader answer rebuilds its child schemas and not a Memory answer"
+            "a load_tools answer rebuilds its child schemas and not a Memory answer"
         );
     }
 

@@ -454,21 +454,12 @@ pub async fn fail_queued_run(
     }
     // The Run that cannot start is still the Task's binding, so its failure
     drafts.push(finished);
-    let result = json!({
-        "run": run.id,
-        "message": run.message,
-        "status": RunStatus::Failed,
-        "reply": reply,
-        "text": text,
-        "usage": usage,
-    });
     BotError::append(
         store,
         Id::new(),
         format!("run.fail:{}", run.id),
         drafts,
         None,
-        crate::run::maybe_settle_legacy_command(run.settles_command, run.command, result),
     )
     .await?;
     Ok(())
@@ -515,7 +506,6 @@ pub async fn fail_denied_run(
             Id::new(),
             format!("quiet.denied:{}", run.id),
             drafts,
-            None,
             None,
         )
         .await?;
@@ -615,15 +605,6 @@ pub async fn fail_run_locked(
     };
     let usage = known_usage(state, run.id);
     let automation = state.read().ok().and_then(|state| state.automation_of(run));
-    let result = json!({
-        "run": run.id,
-        "message": run.message,
-        "status": RunStatus::Failed,
-        "reply": reply,
-        "text": text,
-        "usage": usage,
-        "error": error,
-    });
     let pending_approval =
         crate::run::drafts::load_pending_approvals_for_runs(&store.reader(), state, &[run.id])
             .await
@@ -698,7 +679,6 @@ pub async fn fail_run_locked(
         format!("run.fail:{}", run.id),
         drafts,
         None,
-        crate::run::maybe_settle_legacy_command(run.settles_command, run.command, result),
     )
     .await?;
     Ok(appended.events)

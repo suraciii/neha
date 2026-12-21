@@ -147,9 +147,6 @@ impl TestSpace {
         let store = ProjectedStore::open(Arc::new(Store::open(&home).await.unwrap()))
             .await
             .unwrap();
-        crate::commands::approvals::repair_legacy_serverless_rules(&store)
-            .await
-            .unwrap();
         let state = store.shared_state();
         let runtime = SharedRuntime::default();
         let bot_runtime = neha_bot::runtime::SharedRuntime::default();

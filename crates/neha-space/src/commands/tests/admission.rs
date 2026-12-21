@@ -39,8 +39,7 @@ fn chat_suggestions_is_a_read_gated_by_the_protocol_handshake() {
 
 #[test]
 fn showing_a_skill_and_listing_mcp_tools_are_reads() {
-    // Both handlers only read state; a pending legacy import must not refuse
-    // them. They were missing from the old hand-written read-only table.
+    // Both handlers only read state, so they are classified as reads.
     assert_eq!(
         spec(&CommandCall::SkillDetail {
             skill: Id::new(),
@@ -62,8 +61,7 @@ fn showing_a_skill_and_listing_mcp_tools_are_reads() {
 
 #[test]
 fn an_app_resource_read_is_a_read_but_an_app_call_is_a_write() {
-    // A resource read relays one `ui://` document and writes nothing, so a
-    // pending legacy secret import does not block it.
+    // A resource read relays one `ui://` document and writes nothing.
     let read = CommandCall::McpAppResource(neha::surface::McpAppResource {
         message: Id::new(),
         uri: "ui://docs/app".to_owned(),
@@ -99,31 +97,6 @@ fn approval_exceptions_are_plain_writes_of_the_caller() {
         let classified = spec(&command);
         assert_eq!(classified.access, Access::Write, "{command:?}");
     }
-}
-
-#[tokio::test]
-async fn a_pending_legacy_import_refuses_a_write_but_keeps_reads() {
-    let space = TestSpace::open().await;
-    let acting = Id::new();
-    let context = space.context();
-    space.plane.secrets.mark_legacy_import_pending();
-
-    let refused = admit_write_gate(&context, acting, true, false)
-        .await
-        .expect_err("a write is frozen");
-    assert_eq!(refused.code(), ErrorCode::Unavailable);
-    assert!(
-        refused
-            .to_string()
-            .contains("legacy secret import is pending"),
-        "{refused}"
-    );
-    assert!(
-        admit_write_gate(&context, acting, false, false)
-            .await
-            .is_ok(),
-        "a read stays available while the import is pending"
-    );
 }
 
 #[tokio::test]

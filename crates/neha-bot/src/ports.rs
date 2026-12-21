@@ -54,8 +54,6 @@ pub trait BotBlobPort: Send + Sync {
 
 /// The Space's sealed credentials, as the Bot runtime needs them.
 pub trait BotSecrets: neha_vault::VaultSealer + Send + Sync {
-    /// Returns whether a one-time legacy secret import is still pending.
-    fn legacy_import_pending(&self) -> bool;
     /// Seals and stores one named auxiliary secret.
     fn put_named_secret<'a>(
         &'a self,

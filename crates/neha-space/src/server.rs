@@ -116,10 +116,10 @@ use socket::socket;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use socket::{StreamError, Visibility, catch_up};
 use ssh_upgrade::{SshUpgrades, computer_ssh_upgrade, computer_ssh_upgrade_status};
+#[cfg(feature = "test-support")]
+use startup::start_with_options;
 #[doc(hidden)]
 pub use startup::{DelegatedSpaceOptions, SpaceOptions};
-#[cfg(feature = "test-support")]
-use startup::{migrate_legacy_hosted_workspaces, start_with_options};
 pub use startup::{
     prepare_start, start, start_with_tool_timeout, start_with_ui, start_with_ui_prepared,
     start_with_ui_public,
@@ -810,7 +810,6 @@ pub mod test_support {
     use crate::identity::Identity;
     use crate::secrets::Secrets;
     use neha_bot::run::RunQueue;
-    use neha_record::state::State;
     use neha_record_sql::store::{Store, StoreError, StoreReader};
 
     pub use super::{start_with_clock, start_with_external_origin, start_with_presence_clock};
@@ -2300,16 +2299,6 @@ pub mod test_support {
                 StreamError::Oversized(cursor) => CatchUpError::Oversized(cursor),
                 StreamError::Closed | StreamError::SessionGone => CatchUpError::Closed,
             })
-    }
-
-    /// Migrates the old one-workspace-per-Hosted-Computer layout, as startup
-    /// does, so a test can inspect the result.
-    pub fn migrate_legacy_hosted_workspaces(
-        home: &Home,
-        state: &State,
-        worker_backed: bool,
-    ) -> Result<std::collections::HashMap<neha::id::Id, PathBuf>, ServerError> {
-        super::migrate_legacy_hosted_workspaces(home, state, worker_backed, None)
     }
 
     /// Stores or updates one browser push subscription.

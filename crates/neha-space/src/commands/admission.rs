@@ -1,9 +1,9 @@
 //! What every command must settle before its handler runs.
 //!
 //! The first layer admits a write wherever it enters the Space: the caller is
-//! still a Member, the Space is not write-frozen, the command's fingerprint is
-//! stable, and the Record decides the role because a role change writes the
-//! Record and Membership row separately. The second layer classifies the
+//! still a Member, the command's fingerprint is stable, and the Record decides
+//! the role because a role change writes the Record and Membership row
+//! separately. The second layer classifies the
 //! WebSocket command surface with [`spec`], so a write's admission lives in
 //! one exhaustive table.
 
@@ -29,7 +29,7 @@ use super::CommandContext;
 pub(crate) async fn admit_write_gate(
     context: &CommandContext<'_>,
     acting: Id,
-    write: bool,
+    _write: bool,
     check_member: bool,
 ) -> Result<(), ApiError> {
     let member_active = if check_member {
@@ -37,8 +37,7 @@ pub(crate) async fn admit_write_gate(
     } else {
         true
     };
-    neha_bot::run::admission::write_gate(member_active, write, context.secrets)
-        .map_err(ApiError::from)
+    neha_bot::run::admission::write_gate(member_active).map_err(ApiError::from)
 }
 
 /// Admits one command and returns the caller's recorded role with its

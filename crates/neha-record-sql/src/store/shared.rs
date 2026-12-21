@@ -549,15 +549,6 @@ macro_rules! common_record_backend_methods {
         })
     }
 
-    fn import_legacy_state( &self, secrets: Vec<StoredSecret>, subscriptions: Vec<StoredPushSubscription>, ) -> BoxFuture<'_, Result<(), StoreError>> {
-        Box::pin(async move {
-            self.serialized_fenced_write_op(move |mut exec| Box::pin(async move { auxiliary::import_legacy_state(&mut exec, &secrets, &subscriptions)
-                                .await }))
-                .await
-                .map_err(StoreError::from)
-        })
-    }
-
     fn insert_background_process( &self, row: background::BackgroundProcessRow, ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
             self.fenced_aux_write_op(move |mut exec| Box::pin(async move { background::insert_background_process(&mut exec, &row).await }))
@@ -807,17 +798,6 @@ macro_rules! common_record_backend_methods {
         let name = name.to_owned();
         Box::pin(async move {
             self.read_op(move |mut exec| Box::pin(async move { auxiliary::secret(&mut exec, &name).await }))
-                .await
-                .map_err(StoreError::from)
-        })
-    }
-
-    fn set_legacy_computer_mcp_rules_repaired_seq( &self, seq: Seq, ) -> BoxFuture<'_, Result<(), StoreError>> {
-        Box::pin(async move {
-            self.fenced_aux_write_op(move |mut exec| Box::pin(async move { crate::projection::writer::write_legacy_computer_mcp_rules_repaired_seq(
-                                &mut exec, seq,
-                            )
-                            .await }))
                 .await
                 .map_err(StoreError::from)
         })

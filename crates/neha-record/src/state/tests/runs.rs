@@ -4247,13 +4247,11 @@ fn a_resumed_run_does_not_rebuild_canvas_taint() {
 }
 
 #[test]
-fn both_loader_names_have_no_visible_effect() {
-    for name in [neha::tool::LOAD_TOOLS, neha::tool::LEGACY_LOAD_MCP_TOOLS] {
-        assert!(
-            State::action_has_no_visible_effect(name),
-            "{name} only loads tool schemas"
-        );
-    }
+fn loading_tool_schemas_has_no_visible_effect() {
+    assert!(
+        State::action_has_no_visible_effect(neha::tool::LOAD_TOOLS),
+        "the loader only loads tool schemas"
+    );
 }
 
 #[test]

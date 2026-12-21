@@ -123,10 +123,6 @@ impl BotBlobPort for CommandPlane {
 }
 
 impl BotSecrets for Secrets {
-    fn legacy_import_pending(&self) -> bool {
-        Secrets::legacy_import_pending(self)
-    }
-
     fn put_named_secret<'a>(
         &'a self,
         name: &'a str,

@@ -107,7 +107,6 @@ use std::collections::HashSet;
 
 use crate::error::ApiError;
 use crate::identity::Account;
-use neha_bot::run::known_usage;
 use neha_record::state::{RunStatus, RunView};
 
 use crate::commands::{
@@ -296,7 +295,7 @@ pub(crate) async fn run_stop(
             )
             .await
             .map_err(store_error)?;
-            let (mut drafts, confirmation) = stop_end_events(context, active).await?;
+            let mut drafts = stop_end_events(context, active).await?;
             {
                 let state = context
                     .state
@@ -320,11 +319,7 @@ pub(crate) async fn run_stop(
                 fingerprint,
                 drafts,
                 Some(result.clone()),
-                crate::commands::maybe_settle_legacy_command(
-                    active.settles_command,
-                    active.command,
-                    confirmation,
-                ),
+                None,
             )
             .await?;
             if appended.existing {
@@ -627,8 +622,7 @@ async fn stop_target(
     Err(ApiError::not_found("no such run"))
 }
 
-/// The events that end a Run the acting User stops, and the result confirming
-/// the command that started it.
+/// The events that end a Run the acting User stops.
 ///
 /// Every action the Run started and never finished gets an `ActionFinished`
 /// first, with status `unknown`: a stop can land while an action runs, and
@@ -640,8 +634,7 @@ async fn stop_target(
 pub(crate) async fn stop_end_events(
     context: &CommandContext<'_>,
     run: &neha_record::state::RunView,
-) -> Result<(Vec<EventDraft>, Value), ApiError> {
-    let usage = known_usage(context.state, run.id);
+) -> Result<Vec<EventDraft>, ApiError> {
     let pending_approval = neha_bot::run::drafts::load_pending_approvals_for_runs(
         &context.store.reader(),
         context.state,
@@ -657,18 +650,8 @@ pub(crate) async fn stop_end_events(
             .map_err(|_| ApiError::internal("state lock"))?;
         neha_bot::run::drafts::stop_run_drafts_with(&state, run, pending_approval.as_ref())
     };
-    // A historical command that still settles with its run settles with the
-    // stopped outcome, so a client that waits for it reads how the run ended.
-    let confirmation = json!({
-        "run": run.id,
-        "message": run.message,
-        "status": RunStatus::Cancelled,
-        "reply": null,
-        "text": null,
-        "usage": usage,
-    });
 
-    Ok((drafts, confirmation))
+    Ok(drafts)
 }
 
 /// The live Subagent Runs one stopped Run owns, oldest first.

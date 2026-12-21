@@ -1066,8 +1066,7 @@ impl Recorder for RunRecorder<'_> {
             || self
                 .mcp
                 .mcp_tool(&call.tool)
-                .is_some_and(|tool| tool.computer.is_some())
-            || neha_record::state::approvals::is_legacy_computer_mcp_card(&approval);
+                .is_some_and(|tool| tool.computer.is_some());
         if computer_mcp {
             let Some(tool) = self
                 .mcp
@@ -1940,7 +1939,7 @@ impl Recorder for RunRecorder<'_> {
         // never writes a second event. The Space rebuilds the schemas from the
         // catalog, so a resumed Run reads the tools it had before the wait.
         // The catalog resolves both MCP model names and built-in canonical
-        // names, so an old `load_mcp_tools` answer restores the same way.
+        // names.
         if let Some(answer) = self.recorded_answer(step, call)? {
             // A replayed on-demand Computer MCP load must start the server
             // again so its schemas rebuild; a missing name only costs the

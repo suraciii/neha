@@ -38,8 +38,6 @@ pub const SKILL: &str = "skill";
 pub const RUN_SKILL_SCRIPT: &str = "run_skill_script";
 /// The tool that loads the schemas of MCP and built-in `neha` tools on demand.
 pub const LOAD_TOOLS: &str = "load_tools";
-/// The former name of [`LOAD_TOOLS`], kept so a recorded call still resumes.
-pub const LEGACY_LOAD_MCP_TOOLS: &str = "load_mcp_tools";
 /// The tool that spawns a background Subagent.
 pub const SUBAGENT_SPAWN: &str = "subagent_spawn";
 /// The tool that lists the Conversation's Subagents.

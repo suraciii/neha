@@ -1879,14 +1879,8 @@ pub struct ProviderAdd {
     pub base_url: String,
     /// The API key, which the Space stores encrypted.
     pub api_key: String,
-    /// The Models this Provider offers, empty only when discovery is asked.
-    ///
-    /// A client written before sparse declarations existed sends this list and
-    /// every value in it is read as the Admin's explicit choice.
-    #[serde(default)]
-    pub models: Vec<ModelSpec>,
-    /// The Models a current client declares, with only the fields the Admin
-    /// states. It is mutually exclusive with `models` and `discover`.
+    /// The Models the client declares, with only the fields the Admin states.
+    /// It is mutually exclusive with `discover`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub declarations: Vec<ModelDeclaration>,
     /// The Model the Space uses by default.
@@ -2354,37 +2348,6 @@ impl Thinking {
     }
 }
 
-/// A Model as the Admin declares it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
-#[ts(export_to = "surface.ts")]
-pub struct ModelSpec {
-    /// The model name the provider expects.
-    pub name: String,
-    /// The context window in tokens.
-    pub context_limit: u32,
-    /// The largest output in tokens.
-    pub max_output: u32,
-    /// Whether the Model reads images.
-    pub reads_images: bool,
-    /// Whether the Model can think before it answers.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub thinks: bool,
-    /// Whether the Model can call tools.
-    #[serde(default = "default_true", skip_serializing_if = "is_true")]
-    pub tools: bool,
-    /// The value each thinking level sends to the Provider API.
-    ///
-    /// An absent mapping keeps the legacy `thinking_levels` reading below.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub thinking: Option<Thinking>,
-    /// The thinking levels the Model supports; empty means every level.
-    ///
-    /// This is the field a client written before `thinking` sends; the Space
-    /// materializes it against its protocol's default values.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub thinking_levels: Vec<ThinkingLevel>,
-}
-
 /// One Model's sparse override of the values it otherwise inherits.
 ///
 /// An absent field inherits the catalog, the endpoint's discovery answer, or
@@ -2563,16 +2526,6 @@ pub struct ModelDeclaration {
     /// The fields the Admin states; the rest inherit.
     #[serde(default, skip_serializing_if = "ModelOverrides::is_empty")]
     pub overrides: ModelOverrides,
-}
-
-/// The default for capabilities every Model had before they were recorded.
-fn default_true() -> bool {
-    true
-}
-
-/// Whether a capability keeps its broad default on the wire.
-fn is_true(value: &bool) -> bool {
-    *value
 }
 
 /// One thinking level an Admin sets for a manual Model.

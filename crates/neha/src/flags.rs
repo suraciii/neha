@@ -77,8 +77,6 @@ pub struct FlagMeta {
     pub introduced_in: &'static str,
     /// Target review/cleanup year-month (`YYYY.MM`, required for `Wip`).
     pub review_by: Option<&'static str>,
-    /// Legacy environment variable alias kept for backward compatibility.
-    pub legacy_env: Option<&'static str>,
 }
 
 /// Authoritative compile-time registry of feature flags.
@@ -88,7 +86,7 @@ pub struct FlagMeta {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum FeatureFlag {
-    /// Enables the WeChat external chat channel (legacy env: `NEHA_CHANNEL_WEIXIN_ENABLED`).
+    /// Enables the WeChat external chat channel.
     ChannelWeixin,
     /// Test-only unfinished WIP flag used to prove hiding and activation behavior.
     #[cfg(any(test, feature = "test-support"))]
@@ -127,7 +125,6 @@ impl FeatureFlag {
                 owner: "channels",
                 introduced_in: "2026.12",
                 review_by: None,
-                legacy_env: Some("NEHA_CHANNEL_WEIXIN_ENABLED"),
             },
             #[cfg(any(test, feature = "test-support"))]
             Self::TestWip => FlagMeta {
@@ -137,7 +134,6 @@ impl FeatureFlag {
                 owner: "test",
                 introduced_in: "2026.12",
                 review_by: Some("2027.06"),
-                legacy_env: None,
             },
             #[cfg(any(test, feature = "test-support"))]
             Self::TestUserLab => FlagMeta {
@@ -149,7 +145,6 @@ impl FeatureFlag {
                 owner: "test",
                 introduced_in: "2026.12",
                 review_by: Some("2027.06"),
-                legacy_env: None,
             },
             #[cfg(any(test, feature = "test-support"))]
             Self::TestSpaceLab => FlagMeta {
@@ -161,7 +156,6 @@ impl FeatureFlag {
                 owner: "test",
                 introduced_in: "2026.12",
                 review_by: Some("2027.06"),
-                legacy_env: None,
             },
         }
     }

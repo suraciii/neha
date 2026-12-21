@@ -16,7 +16,7 @@ use crate::server::SpaceServer;
 use neha_record::state::HasGrants;
 
 use super::{
-    CommandContext, append, append_confirming, append_with_secrets,
+    CommandContext, append, append_with_secrets,
     computers::{computer_delete_for_member_leave, computer_revoke},
     mcp::mcp_remove,
     page::page_delete,
@@ -1265,15 +1265,8 @@ async fn stop_runs(
             ));
         }
     }
-    let mut confirmations = Vec::new();
     for run in &runs {
-        let (mut ended, confirmation) = stop_end_events(context, run).await?;
-        confirmations.extend(super::maybe_settle_legacy_command(
-            run.settles_command,
-            run.command,
-            confirmation,
-        ));
-        drafts.append(&mut ended);
+        drafts.extend(stop_end_events(context, run).await?);
     }
     let mut identity = Vec::new();
     for run in &runs {
@@ -1298,13 +1291,13 @@ async fn stop_runs(
             &generation.to_be_bytes(),
         ],
     );
-    let appended = append_confirming(
+    let appended = append(
         context.store,
         command,
         format!("{fingerprint_prefix}:{account}:{generation}"),
         drafts,
         Some(json!({"user": account, "stopped": true})),
-        confirmations,
+        None,
     )
     .await?;
     if !appended.existing {

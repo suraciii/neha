@@ -31,9 +31,8 @@ use neha_record::state::{
 use neha_record_sql::store::ProjectedStore;
 
 use super::{
-    CommandContext, FileUpload, Outcome, append, append_confirming, can_use_bot_or_not_found,
-    fill_run_summaries, json_error, read, recorded_outcome, replay_owned, stop_end_events,
-    store_error,
+    CommandContext, FileUpload, Outcome, append, can_use_bot_or_not_found, fill_run_summaries,
+    json_error, read, recorded_outcome, replay_owned, stop_end_events, store_error,
 };
 
 /// Creates a Group and its initial membership in one transaction.
@@ -399,14 +398,7 @@ async fn end_group_runs(
     context: &CommandContext<'_>,
     group: Id,
     select: impl Fn(&neha_record::state::RunView) -> bool,
-) -> Result<
-    (
-        Vec<EventDraft>,
-        Vec<(Id, serde_json::Value)>,
-        Vec<crate::commands::OwnedLockGuard<()>>,
-    ),
-    ApiError,
-> {
+) -> Result<(Vec<EventDraft>, Vec<crate::commands::OwnedLockGuard<()>>), ApiError> {
     let bots = {
         let state = context
             .state
@@ -448,17 +440,10 @@ async fn end_group_runs(
             .collect::<Vec<_>>()
     };
     let mut drafts = Vec::new();
-    let mut confirmations = Vec::new();
     for run in runs {
-        let (mut ended, confirmation) = stop_end_events(context, &run).await?;
-        confirmations.extend(crate::commands::maybe_settle_legacy_command(
-            run.settles_command,
-            run.command,
-            confirmation,
-        ));
-        drafts.append(&mut ended);
+        drafts.extend(stop_end_events(context, &run).await?);
     }
-    Ok((drafts, confirmations, guards))
+    Ok((drafts, guards))
 }
 
 async fn remove_group_member(
@@ -568,7 +553,6 @@ async fn remove_group_member(
         return Ok(outcome);
     }
     let mut drafts = Vec::new();
-    let mut confirmations = Vec::new();
     let runs = {
         let state = context
             .state
@@ -585,13 +569,7 @@ async fn remove_group_member(
             .collect::<Vec<_>>()
     };
     for run in runs {
-        let (mut ended, confirmation) = stop_end_events(context, &run).await?;
-        confirmations.extend(crate::commands::maybe_settle_legacy_command(
-            run.settles_command,
-            run.command,
-            confirmation,
-        ));
-        drafts.append(&mut ended);
+        drafts.extend(stop_end_events(context, &run).await?);
     }
     let principal = match member {
         GroupMemberRef::User { id } => GroupPrincipal::User { id },
@@ -603,13 +581,13 @@ async fn remove_group_member(
         serde_json::to_value(GroupGrantRevoked { group, principal }).map_err(json_error)?,
     ));
     let result = json!({"group": group, "user": account.id});
-    let appended = append_confirming(
+    let appended = append(
         context.store,
         command_id,
         fingerprint,
         drafts,
         Some(result.clone()),
-        confirmations,
+        None,
     )
     .await?;
     if appended.existing {
@@ -705,15 +683,8 @@ pub(crate) async fn group_delete(
             .collect::<Vec<_>>()
     };
     let mut drafts = Vec::new();
-    let mut confirmations = Vec::new();
     for run in runs {
-        let (mut ended, confirmation) = stop_end_events(context, &run).await?;
-        confirmations.extend(crate::commands::maybe_settle_legacy_command(
-            run.settles_command,
-            run.command,
-            confirmation,
-        ));
-        drafts.append(&mut ended);
+        drafts.extend(stop_end_events(context, &run).await?);
     }
     drafts.push(EventDraft::new(
         EventKind::GroupDeleted,
@@ -726,13 +697,13 @@ pub(crate) async fn group_delete(
         }),
     ));
     let result = json!({"group": group, "deleted": true, "user": account.id});
-    let appended = append_confirming(
+    let appended = append(
         context.store,
         command_id,
         fingerprint,
         drafts,
         Some(result.clone()),
-        confirmations,
+        None,
     )
     .await?;
     if appended.existing {
@@ -1492,7 +1463,7 @@ pub(crate) async fn group_grant_set(
         }
         (affected, state.is_shared_container(group))
     };
-    let (mut drafts, confirmations, _guards) = match &affected {
+    let (mut drafts, _guards) = match &affected {
         Some(StopGroup::User(id)) => {
             end_group_runs(context, group, |run| run.acting == *id).await?
         }
@@ -1505,7 +1476,7 @@ pub(crate) async fn group_grant_set(
             })
             .await?
         }
-        None => (Vec::new(), Vec::new(), Vec::new()),
+        None => (Vec::new(), Vec::new()),
     };
     let draft = EventDraft::new(
         EventKind::GroupGrantSet,
@@ -1524,13 +1495,13 @@ pub(crate) async fn group_grant_set(
         "user": account.id,
     });
     drafts.push(draft);
-    let appended = append_confirming(
+    let appended = append(
         context.store,
         command_id,
         fingerprint,
         drafts,
         Some(result.clone()),
-        confirmations,
+        None,
     )
     .await?;
     if appended.existing {
@@ -1673,7 +1644,7 @@ async fn revoke_everyone(
         }
         affected
     };
-    let (mut drafts, confirmations, _guards) = match &affected {
+    let (mut drafts, _guards) = match &affected {
         Some(StopGroup::Everyone {
             owner,
             explicit_post,
@@ -1686,7 +1657,7 @@ async fn revoke_everyone(
         Some(StopGroup::User(id)) => {
             end_group_runs(context, group, |run| run.acting == *id).await?
         }
-        None => (Vec::new(), Vec::new(), Vec::new()),
+        None => (Vec::new(), Vec::new()),
     };
     let draft = EventDraft::new(
         EventKind::GroupGrantRevoked,
@@ -1703,13 +1674,13 @@ async fn revoke_everyone(
         "user": account.id,
     });
     drafts.push(draft);
-    let appended = append_confirming(
+    let appended = append(
         context.store,
         command_id,
         fingerprint,
         drafts,
         Some(result.clone()),
-        confirmations,
+        None,
     )
     .await?;
     if appended.existing {

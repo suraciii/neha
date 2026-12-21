@@ -432,21 +432,11 @@ export function providerCommand(
     }
     case "provider_add": {
       // A current client sends sparse declarations or a selected discovery
-      // list. The older full `models` shape stays accepted for compatibility.
+      // list.
       const asked = args as {
         protocol: Provider["protocol"];
         base_url: string;
         api_key: string;
-        models?: {
-          name: string;
-          context_limit: number;
-          max_output: number;
-          reads_images?: boolean;
-          thinking?: Thinking | null;
-          thinks?: boolean;
-          tools?: boolean;
-          thinking_levels?: ThinkingLevel[];
-        }[];
         declarations?: ModelDeclaration[];
         metadata_vendor?: string | null;
         discover?: boolean;
@@ -461,7 +451,7 @@ export function providerCommand(
         base_url: asked.base_url,
         vendor: null,
         metadata_vendor: asked.metadata_vendor ?? null,
-        discovery_mode: asked.discover ? "discover" : asked.declarations ? "named" : "discover",
+        discovery_mode: asked.discover ? "discover" : "named",
       };
       const previews: PreviewModel[] = asked.discover
         ? state.discoveredModels
@@ -489,23 +479,7 @@ export function providerCommand(
                 ),
               );
             })
-          : (asked.models ?? []).map((spec) => ({
-              ...fallbackModel(spec.name),
-              context_limit: spec.context_limit,
-              max_output: spec.max_output,
-              reads_images: spec.reads_images ?? false,
-              tools: spec.tools ?? true,
-              thinking: spec.thinking ?? null,
-              thinks: spec.thinks ?? false,
-              thinking_levels: spec.thinking_levels ?? [],
-              source: { kind: "fallback" },
-              overrides: {
-                context_limit: spec.context_limit,
-                max_output: spec.max_output,
-                reads_images: spec.reads_images ?? false,
-                tools: spec.tools ?? true,
-              },
-            }));
+          : [];
       const added: Model[] = previews.map((preview, index) => {
         const stored = storedModel(
           preview,

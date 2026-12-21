@@ -141,9 +141,9 @@ use neha::record::{Author, ComputerSharing, EventDraft, EventKind, InFlightMode}
 use neha::seq::Seq;
 use neha::surface::{
     BotComputer, BotCreate, BotUpdate, CommandCall, ComputerCreate, ComputerUpdate, MessageSend,
-    ModelDeclaration, ModelOverrideField, ModelOverrides, ModelSet, ModelSpec, ProviderAdd,
-    ProviderConnect, ProviderEdit, ProviderPreview, ProviderProtocol, ProviderTest, Thinking,
-    ThinkingApi, ThinkingLevel, ThinkingOption, ThinkingOverride, VaultSet, VaultUpdate,
+    ModelDeclaration, ModelOverrideField, ModelOverrides, ModelSet, ProviderAdd, ProviderConnect,
+    ProviderEdit, ProviderPreview, ProviderProtocol, ProviderTest, Thinking, ThinkingApi,
+    ThinkingLevel, ThinkingOption, ThinkingOverride, VaultSet, VaultUpdate,
 };
 use neha::vault::{VaultBots, VaultKind};
 use serde_json::Value;
@@ -1156,30 +1156,68 @@ async fn command_with_events(
     }
 }
 
+/// A sparse declaration carrying the explicit values a full Model list named.
+fn declared_model(
+    name: &str,
+    context_limit: u32,
+    max_output: u32,
+    reads_images: bool,
+    tools: bool,
+    thinking: ThinkingOverride,
+) -> ModelDeclaration {
+    ModelDeclaration {
+        name: name.to_owned(),
+        overrides: ModelOverrides {
+            context_limit: Some(context_limit),
+            max_output: Some(max_output),
+            reads_images: Some(reads_images),
+            tools: Some(tools),
+            thinking: Some(thinking),
+            ..ModelOverrides::default()
+        },
+    }
+}
+
+/// The thinking override a Model writes: its default mapping restricted to the
+/// named levels, or thinking disabled.
+fn default_thinking_override(
+    thinks: bool,
+    levels: &[ThinkingLevel],
+    protocol: ProviderProtocol,
+) -> ThinkingOverride {
+    if thinks {
+        let defaults = Thinking::defaults(protocol);
+        let mapping = if levels.is_empty() {
+            defaults
+        } else {
+            defaults.restrict(levels)
+        };
+        ThinkingOverride::Mapping(mapping)
+    } else {
+        ThinkingOverride::Disabled
+    }
+}
+
+/// The `ProviderAdd` that connects one Model with the test's default capabilities.
 fn provider_add(base_url: String) -> CommandCall {
     CommandCall::ProviderAdd(ProviderAdd {
         name: None,
         selected_models: Vec::new(),
         enabled_models: Vec::new(),
-        declarations: Vec::new(),
+        declarations: vec![declared_model(
+            "test-model",
+            128_000,
+            8_192,
+            false,
+            true,
+            ThinkingOverride::Disabled,
+        )],
         metadata_vendor: None,
         protocol: ProviderProtocol::ChatCompletions,
         base_url,
         api_key: "sk-test".to_owned(),
-        models: vec![ModelSpec {
-            name: "test-model".to_owned(),
-            context_limit: 128_000,
-            max_output: 8_192,
-            reads_images: false,
-            thinks: false,
-
-            tools: true,
-            thinking: None,
-            thinking_levels: Vec::new(),
-        }],
         default_model: Some("test-model".to_owned()),
         thinking: None,
-
         vendor: None,
         discover: false,
         personal: false,
@@ -1192,21 +1230,18 @@ fn provider_add_images(base_url: String) -> CommandCall {
         name: None,
         selected_models: Vec::new(),
         enabled_models: Vec::new(),
-        declarations: Vec::new(),
+        declarations: vec![declared_model(
+            "test-model",
+            128_000,
+            8_192,
+            true,
+            true,
+            ThinkingOverride::Disabled,
+        )],
         metadata_vendor: None,
         protocol: ProviderProtocol::ChatCompletions,
         base_url,
         api_key: "sk-test".to_owned(),
-        models: vec![ModelSpec {
-            name: "test-model".to_owned(),
-            context_limit: 128_000,
-            max_output: 8_192,
-            reads_images: true,
-            thinks: false,
-            tools: true,
-            thinking_levels: Vec::new(),
-            thinking: None,
-        }],
         default_model: Some("test-model".to_owned()),
         thinking: None,
         vendor: None,
@@ -1218,26 +1253,25 @@ fn provider_add_images(base_url: String) -> CommandCall {
 /// The `ProviderAdd` that connects a Model that reads images and one that
 /// does not, defaulting to the reading one.
 fn provider_add_reading_and_text(base_url: String) -> CommandCall {
-    let model = |name: &str, reads_images: bool| ModelSpec {
-        name: name.to_owned(),
-        context_limit: 128_000,
-        max_output: 8_192,
-        reads_images,
-        thinks: false,
-        tools: true,
-        thinking_levels: Vec::new(),
-        thinking: None,
+    let model = |name: &str, reads_images: bool| {
+        declared_model(
+            name,
+            128_000,
+            8_192,
+            reads_images,
+            true,
+            ThinkingOverride::Disabled,
+        )
     };
     CommandCall::ProviderAdd(ProviderAdd {
         name: None,
         selected_models: Vec::new(),
         enabled_models: Vec::new(),
-        declarations: Vec::new(),
+        declarations: vec![model("reading", true), model("text-only", false)],
         metadata_vendor: None,
         protocol: ProviderProtocol::ChatCompletions,
         base_url,
         api_key: "sk-test".to_owned(),
-        models: vec![model("reading", true), model("text-only", false)],
         default_model: Some("reading".to_owned()),
         thinking: None,
         vendor: None,
@@ -1248,26 +1282,25 @@ fn provider_add_reading_and_text(base_url: String) -> CommandCall {
 
 /// The `ProviderAdd` that connects two Models, defaulting to the first.
 fn provider_add_two(base_url: String) -> CommandCall {
-    let model = |name: &str| ModelSpec {
-        name: name.to_owned(),
-        context_limit: 128_000,
-        max_output: 8_192,
-        reads_images: false,
-        thinks: false,
-        tools: true,
-        thinking: None,
-        thinking_levels: Vec::new(),
+    let model = |name: &str| {
+        declared_model(
+            name,
+            128_000,
+            8_192,
+            false,
+            true,
+            ThinkingOverride::Disabled,
+        )
     };
     CommandCall::ProviderAdd(ProviderAdd {
         name: None,
         selected_models: Vec::new(),
         enabled_models: Vec::new(),
-        declarations: Vec::new(),
+        declarations: vec![model("alpha"), model("beta")],
         metadata_vendor: None,
         protocol: ProviderProtocol::ChatCompletions,
         base_url,
         api_key: "sk-test".to_owned(),
-        models: vec![model("alpha"), model("beta")],
         default_model: Some("alpha".to_owned()),
         thinking: None,
         vendor: None,
@@ -1287,25 +1320,20 @@ fn provider_add_on(
         name: None,
         selected_models: Vec::new(),
         enabled_models: Vec::new(),
-        declarations: Vec::new(),
+        declarations: vec![declared_model(
+            "test-model",
+            128_000,
+            8_192,
+            false,
+            true,
+            default_thinking_override(thinks, &[], protocol),
+        )],
         metadata_vendor: None,
         protocol,
         base_url,
         api_key: "sk-test".to_owned(),
-        models: vec![ModelSpec {
-            name: "test-model".to_owned(),
-            context_limit: 128_000,
-            max_output: 8_192,
-            reads_images: false,
-            thinks,
-
-            tools: true,
-            thinking: None,
-            thinking_levels: Vec::new(),
-        }],
         default_model: Some("test-model".to_owned()),
         thinking,
-
         vendor: None,
         discover: false,
         personal: false,
@@ -2275,28 +2303,24 @@ fn chat_text_reply(text: &str) -> String {
     format!("data: {{\"choices\":[{{\"delta\":{{\"content\":\"{text}\"}}}}]}}\n\ndata: [DONE]\n\n")
 }
 
-/// A provider with two Models: one plain and one that thinks.
 /// The `ProviderAdd` that connects one Model with the given limits.
 fn provider_add_limits(base_url: String, context_limit: u32, max_output: u32) -> CommandCall {
     CommandCall::ProviderAdd(ProviderAdd {
         name: None,
         selected_models: Vec::new(),
         enabled_models: Vec::new(),
-        declarations: Vec::new(),
+        declarations: vec![declared_model(
+            "test-model",
+            context_limit,
+            max_output,
+            false,
+            true,
+            ThinkingOverride::Disabled,
+        )],
         metadata_vendor: None,
         protocol: ProviderProtocol::ChatCompletions,
         base_url,
         api_key: "sk-test".to_owned(),
-        models: vec![ModelSpec {
-            name: "test-model".to_owned(),
-            context_limit,
-            max_output,
-            reads_images: false,
-            thinks: false,
-            tools: true,
-            thinking: None,
-            thinking_levels: Vec::new(),
-        }],
         default_model: Some("test-model".to_owned()),
         thinking: None,
         vendor: None,
@@ -2335,37 +2359,45 @@ fn provider_key_edit(provider: Id, api_key: &str) -> CommandCall {
         remove_models: Vec::new(),
     })
 }
-
-fn provider_add_models(base_url: String, models: Vec<ModelSpec>) -> CommandCall {
+/// A Provider add that declares the named Models, defaulting to `fast` when
+/// declared and otherwise to the first Model.
+fn provider_add_models(base_url: String, declarations: Vec<ModelDeclaration>) -> CommandCall {
+    let default_model = declarations
+        .iter()
+        .find(|model| model.name == "fast")
+        .or_else(|| declarations.first())
+        .map(|model| model.name.clone());
     CommandCall::ProviderAdd(ProviderAdd {
         name: None,
         selected_models: Vec::new(),
         enabled_models: Vec::new(),
-        declarations: Vec::new(),
+        declarations,
         metadata_vendor: None,
         protocol: ProviderProtocol::ChatCompletions,
         base_url,
         api_key: "sk-test".to_owned(),
-        models,
-        default_model: Some("fast".to_owned()),
+        default_model,
         thinking: None,
         vendor: None,
         discover: false,
         personal: false,
     })
 }
-
-fn model_spec(name: &str, thinks: bool, tools: bool, levels: Vec<ThinkingLevel>) -> ModelSpec {
-    ModelSpec {
-        name: name.to_owned(),
-        context_limit: 128_000,
-        max_output: 8_192,
-        reads_images: false,
-        thinks,
+/// A declared Model with the given thinking levels and capabilities.
+fn model_spec(
+    name: &str,
+    thinks: bool,
+    tools: bool,
+    levels: Vec<ThinkingLevel>,
+) -> ModelDeclaration {
+    declared_model(
+        name,
+        128_000,
+        8_192,
+        false,
         tools,
-        thinking: None,
-        thinking_levels: levels,
-    }
+        default_thinking_override(thinks, &levels, ProviderProtocol::ChatCompletions),
+    )
 }
 
 /// Serves one small models.dev catalog with an ETag.
@@ -2544,21 +2576,22 @@ fn model_ids(result: &Value) -> Vec<Id> {
 }
 
 /// A declared Model that names its thinking mapping instead of legacy levels.
-fn mapped_model(name: &str, levels: Vec<(ThinkingLevel, Option<ThinkingApi>)>) -> ModelSpec {
-    ModelSpec {
+fn mapped_model(name: &str, levels: Vec<(ThinkingLevel, Option<ThinkingApi>)>) -> ModelDeclaration {
+    ModelDeclaration {
         name: name.to_owned(),
-        context_limit: 128_000,
-        max_output: 8_192,
-        reads_images: false,
-        thinks: true,
-        tools: true,
-        thinking: Some(Thinking {
-            levels: levels
-                .into_iter()
-                .map(|(level, api)| ThinkingOption { level, api })
-                .collect(),
-        }),
-        thinking_levels: Vec::new(),
+        overrides: ModelOverrides {
+            context_limit: Some(128_000),
+            max_output: Some(8_192),
+            reads_images: Some(false),
+            tools: Some(true),
+            thinking: Some(ThinkingOverride::Mapping(Thinking {
+                levels: levels
+                    .into_iter()
+                    .map(|(level, api)| ThinkingOption { level, api })
+                    .collect(),
+            })),
+            ..ModelOverrides::default()
+        },
     }
 }
 
@@ -2566,19 +2599,18 @@ fn mapped_model(name: &str, levels: Vec<(ThinkingLevel, Option<ThinkingApi>)>) -
 fn mapped_provider_add(
     protocol: ProviderProtocol,
     base_url: String,
-    model: ModelSpec,
+    model: ModelDeclaration,
 ) -> CommandCall {
     let default_model = Some(model.name.clone());
     CommandCall::ProviderAdd(ProviderAdd {
         name: None,
         selected_models: Vec::new(),
         enabled_models: Vec::new(),
-        declarations: Vec::new(),
+        declarations: vec![model],
         metadata_vendor: None,
         protocol,
         base_url,
         api_key: "sk-test".to_owned(),
-        models: vec![model],
         default_model,
         thinking: None,
         vendor: None,

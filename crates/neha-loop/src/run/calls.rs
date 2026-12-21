@@ -72,9 +72,7 @@ pub(super) fn resumed_calls(
                 Some(refusal) => Err(refusal.clone()),
                 // A tool the run offers no longer cannot run, whatever the
                 // record of the reply says: the Space's decision now wins.
-                // A recorded legacy `load_mcp_tools` call still resumes under
-                // the renamed `load_tools` loader the run offers now, and a
-                // recorded retired `app_*` call resumes while the run offers
+                // A recorded retired `app_*` call resumes while the run offers
                 // the current application-tool family.
                 None if !recorded_tool_offered(&recorded.tool, offered) => Err(format!(
                     "the tool {:?} is not offered to this run",
@@ -95,20 +93,7 @@ pub(super) fn resumed_calls(
 /// Only a resumed or already-approved call gets the bridges; a fresh call
 /// still has to name an offered tool exactly (see [`step_calls`]).
 pub(super) fn recorded_tool_offered(tool: &str, offered: &[ToolSpec]) -> bool {
-    offered.iter().any(|offered| offered.name == tool)
-        || legacy_loader_offered(tool, offered)
-        || legacy_app_offered(tool, offered)
-}
-
-/// Whether a recorded legacy loader call still has the renamed loader offered.
-///
-/// Only the loader's historical name gets this bridge: a fresh call must
-/// still name the exact tool the run offers.
-fn legacy_loader_offered(tool: &str, offered: &[ToolSpec]) -> bool {
-    tool == tools::LEGACY_LOAD_MCP_TOOLS
-        && offered
-            .iter()
-            .any(|offered| tools::is_load_tools(&offered.name))
+    offered.iter().any(|offered| offered.name == tool) || legacy_app_offered(tool, offered)
 }
 
 /// Whether a recorded retired application call still has the current
@@ -224,20 +209,8 @@ fn recorded_arguments(parsed: &Result<tools::Call, String>, raw: &str) -> Value 
 mod tests {
     use super::super::RecordedCall;
     use super::resumed_calls;
-    use crate::model::{ToolCall, ToolSpec};
+    use crate::model::ToolCall;
     use crate::tools::{self, SpaceCall};
-
-    fn loader(name: &str) -> ToolSpec {
-        ToolSpec {
-            name: name.to_owned(),
-            description: String::new(),
-            parameters: serde_json::json!({"type": "object"}),
-        }
-    }
-
-    fn recorded(tool: &str) -> RecordedCall {
-        recorded_with(tool, serde_json::json!({"tools": ["space_info"]}))
-    }
 
     fn recorded_with(tool: &str, arguments: serde_json::Value) -> RecordedCall {
         RecordedCall {
@@ -256,42 +229,6 @@ mod tests {
             name: tool.to_owned(),
             arguments: arguments.to_string(),
         }
-    }
-
-    #[test]
-    fn a_recorded_legacy_loader_resumes_when_the_renamed_loader_is_offered() {
-        let resumed = resumed_calls(
-            vec![recorded(tools::LEGACY_LOAD_MCP_TOOLS)],
-            &[loader(tools::LOAD_TOOLS)],
-        )
-        .expect("the legacy call resumes");
-        assert!(
-            matches!(
-                resumed[0].parsed,
-                Ok(tools::Call::Space(SpaceCall::LoadTools(_)))
-            ),
-            "the legacy name parses to the current loader call"
-        );
-
-        // A fresh call still has to name the offered tool exactly.
-        let fresh = super::step_calls(
-            0,
-            &[crate::model::ToolCall {
-                id: "call-0".to_owned(),
-                name: tools::LEGACY_LOAD_MCP_TOOLS.to_owned(),
-                arguments: r#"{"tools":["space_info"]}"#.to_owned(),
-            }],
-            &[loader(tools::LOAD_TOOLS)],
-        )
-        .expect("a step parses");
-        assert!(
-            fresh[0].parsed.is_err(),
-            "a fresh legacy-named call is not offered"
-        );
-
-        // Neither name resumes when the run offers no loader at all.
-        let absent = resumed_calls(vec![recorded(tools::LOAD_TOOLS)], &[]).expect("a step parses");
-        assert!(absent[0].parsed.is_err(), "no loader is offered");
     }
 
     #[test]

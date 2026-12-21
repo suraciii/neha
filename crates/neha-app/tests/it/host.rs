@@ -242,11 +242,6 @@ async fn a_deployment_login_lists_and_selects_spaces() {
     let logout = cli(&credential, &["logout"], None);
     assert!(logout.status.success());
     assert!(!credential.exists());
-    let state = credential.with_file_name(format!(
-        "{}.deployment",
-        credential.file_name().unwrap().to_string_lossy()
-    ));
-    assert!(!state.join("host.json").exists());
     assert!(
         ticket.join("ticket").exists(),
         "a Local Computer ticket survives"
@@ -1551,14 +1546,8 @@ impl EmailChangeHost {
     }
 }
 
-fn saved_deployment(credential: &Path, server: &str) -> (PathBuf, PathBuf) {
-    let state = credential.with_file_name(format!(
-        "{}.deployment",
-        credential.file_name().unwrap().to_string_lossy()
-    ));
+fn saved_deployment(credential: &Path, server: &str) -> PathBuf {
     let host = credential.to_path_buf();
-    let spaces = state.join("spaces");
-    std::fs::create_dir_all(&spaces).expect("a saved Spaces directory");
     std::fs::write(
         &host,
         serde_json::to_vec(&json!({
@@ -1585,9 +1574,7 @@ fn saved_deployment(credential: &Path, server: &str) -> (PathBuf, PathBuf) {
         .expect("a saved deployment credential"),
     )
     .expect("write the deployment credential");
-    std::fs::write(spaces.join("saved.json"), "{}").expect("a saved Space credential");
-    std::fs::write(state.join("current-space"), "saved").expect("the selected Space");
-    (host, spaces)
+    host
 }
 
 async fn take_space_invitation_requests(requests: &Arc<Mutex<Vec<Value>>>) -> Vec<Value> {
@@ -1625,8 +1612,7 @@ async fn deployment_password_reset_uses_the_saved_root_and_clears_sessions() {
     let (server, requests) = password_reset_server(StatusCode::OK, StatusCode::NO_CONTENT).await;
     let directory = tempfile::tempdir().expect("a temporary directory");
     let credential = directory.path().join("credential.json");
-    let (host, spaces) = saved_deployment(&credential, &server);
-    let state = credential.with_file_name("credential.json.deployment");
+    let host = saved_deployment(&credential, &server);
 
     let reset = Command::new(BIN)
         .args([
@@ -1672,8 +1658,6 @@ async fn deployment_password_reset_uses_the_saved_root_and_clears_sessions() {
         !host.exists(),
         "the revoked deployment session is forgotten"
     );
-    assert!(!spaces.exists(), "the revoked Space sessions are forgotten");
-    assert!(!state.join("current-space").exists());
     assert!(
         String::from_utf8_lossy(&reset.stdout).contains("to sign in again"),
         "the successful reset says how to sign in"
@@ -1686,7 +1670,7 @@ async fn deployment_password_reset_reports_unconfigured_email_without_forgetting
         password_reset_server(StatusCode::SERVICE_UNAVAILABLE, StatusCode::NO_CONTENT).await;
     let directory = tempfile::tempdir().expect("a temporary directory");
     let credential = directory.path().join("credential.json");
-    let (host, spaces) = saved_deployment(&credential, &server);
+    let host = saved_deployment(&credential, &server);
 
     let reset = Command::new(BIN)
         .args([
@@ -1720,7 +1704,6 @@ async fn deployment_password_reset_reports_unconfigured_email_without_forgetting
         host.exists(),
         "a failed request keeps the saved deployment session"
     );
-    assert!(spaces.join("saved.json").exists());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1728,7 +1711,7 @@ async fn deployment_password_reset_reads_stdin_and_reports_an_invalid_code() {
     let (server, requests) = password_reset_server(StatusCode::OK, StatusCode::BAD_REQUEST).await;
     let directory = tempfile::tempdir().expect("a temporary directory");
     let credential = directory.path().join("credential.json");
-    let (host, spaces) = saved_deployment(&credential, &server);
+    let host = saved_deployment(&credential, &server);
 
     let reset = password_reset_cli_with_input(
         &credential,
@@ -1773,7 +1756,6 @@ async fn deployment_password_reset_reads_stdin_and_reports_an_invalid_code() {
         host.exists(),
         "an invalid code keeps the saved deployment session"
     );
-    assert!(spaces.join("saved.json").exists());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1781,7 +1763,7 @@ async fn deployment_email_verification_updates_the_saved_account_and_skips_a_ver
     let (server, requests) = email_verification_server(StatusCode::OK, StatusCode::OK).await;
     let directory = tempfile::tempdir().expect("a temporary directory");
     let credential = directory.path().join("credential.json");
-    let (host, spaces) = saved_deployment(&credential, &server);
+    let host = saved_deployment(&credential, &server);
 
     let verified = Command::new(BIN)
         .args(["email", "verify", "--code", "123456"])
@@ -1828,7 +1810,6 @@ async fn deployment_email_verification_updates_the_saved_account_and_skips_a_ver
     assert_eq!(saved["account"]["email"], json!("owner@example.com"));
     assert_eq!(saved["url"], json!(server));
     assert_eq!(saved["token"], json!("host-token"));
-    assert!(spaces.join("saved.json").exists());
 
     let already = cli(&credential, &["email", "verify"], None);
     assert!(already.status.success(), "{already:?}");
@@ -1848,7 +1829,7 @@ async fn deployment_email_verification_reads_the_environment_code() {
     let (server, requests) = email_verification_server(StatusCode::OK, StatusCode::OK).await;
     let directory = tempfile::tempdir().expect("a temporary directory");
     let credential = directory.path().join("credential.json");
-    let (host, _) = saved_deployment(&credential, &server);
+    let host = saved_deployment(&credential, &server);
 
     let verified = Command::new(BIN)
         .args(["email", "verify"])
@@ -1888,7 +1869,7 @@ async fn deployment_email_verification_reports_an_unconfigured_mailer_unchanged(
         email_verification_server(StatusCode::SERVICE_UNAVAILABLE, StatusCode::OK).await;
     let directory = tempfile::tempdir().expect("a temporary directory");
     let credential = directory.path().join("credential.json");
-    let (host, spaces) = saved_deployment(&credential, &server);
+    let host = saved_deployment(&credential, &server);
     let before = std::fs::read(&host).expect("the saved deployment credential");
 
     let refused = Command::new(BIN)
@@ -1918,7 +1899,6 @@ async fn deployment_email_verification_reports_an_unconfigured_mailer_unchanged(
         before,
         "a failed request leaves the saved deployment credential unchanged"
     );
-    assert!(spaces.join("saved.json").exists());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1931,7 +1911,7 @@ async fn deployment_email_change_sends_a_code_with_the_current_password() {
     .await;
     let directory = tempfile::tempdir().expect("a temporary directory");
     let credential = directory.path().join("credential.json");
-    let (host, spaces) = saved_deployment(&credential, &server);
+    let host = saved_deployment(&credential, &server);
 
     let changed = cli(
         &credential,
@@ -2004,7 +1984,6 @@ async fn deployment_email_change_sends_a_code_with_the_current_password() {
     assert_eq!(saved["account"]["email"], json!("new@example.com"));
     assert_eq!(saved["account"]["email_verified"], json!(true));
     assert_eq!(saved["token"], json!("host-token"));
-    assert!(spaces.join("saved.json").exists());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2017,7 +1996,7 @@ async fn deployment_email_change_without_a_mailer_asks_for_no_code() {
     .await;
     let directory = tempfile::tempdir().expect("a temporary directory");
     let credential = directory.path().join("credential.json");
-    let (host, _) = saved_deployment(&credential, &server);
+    let host = saved_deployment(&credential, &server);
 
     let changed = cli(
         &credential,
@@ -3073,7 +3052,7 @@ fn saved_deployment_with_token(
     token: &str,
     is_operator: bool,
 ) -> PathBuf {
-    let (host, _) = saved_deployment(credential, server);
+    let host = saved_deployment(credential, server);
     let mut saved: Value =
         serde_json::from_slice(&std::fs::read(&host).expect("the saved deployment credential"))
             .expect("the saved deployment JSON");

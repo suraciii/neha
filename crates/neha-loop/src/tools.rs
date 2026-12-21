@@ -59,13 +59,12 @@ pub use space_management::{
 pub use neha::tool::{
     APP_ACT, APP_OBSERVE, APP_TYPE_SECRET, APP_WINDOWS, ASK_USER, BROWSER_ACT, BROWSER_NAMES,
     BROWSER_NAVIGATE, BROWSER_SNAPSHOT, CANVAS_READ, DELETE_CREDENTIAL, FORGET, GROUP_READ,
-    GROUP_SEARCH, LEGACY_LOAD_MCP_TOOLS, LIBRARY_SEARCH, LIST_CREDENTIALS, LIST_FILES,
-    LIST_MEMORIES, LOAD_TOOLS, PLAN, PROCESS_LIST, PROCESS_READ, PROCESS_START, PROCESS_STOP,
-    PROCESS_WRITE, READ_FILE, READ_HISTORY, REMEMBER, REQUEST_CREDENTIAL, REQUEST_TAKEOVER,
-    RUN_SKILL_SCRIPT, SCREEN_ACT, SCREEN_NAMES, SCREENSHOT, SEARCH_HISTORY, SHELL, SKILL,
-    SUBAGENT_LIST, SUBAGENT_NAMES, SUBAGENT_SEND, SUBAGENT_SPAWN, SUBAGENT_STOP, TASK_LIST,
-    WRITE_FILE, clears_observation, is_browser, is_screen, is_subagent, observes_screen,
-    observes_screen_result,
+    GROUP_SEARCH, LIBRARY_SEARCH, LIST_CREDENTIALS, LIST_FILES, LIST_MEMORIES, LOAD_TOOLS, PLAN,
+    PROCESS_LIST, PROCESS_READ, PROCESS_START, PROCESS_STOP, PROCESS_WRITE, READ_FILE,
+    READ_HISTORY, REMEMBER, REQUEST_CREDENTIAL, REQUEST_TAKEOVER, RUN_SKILL_SCRIPT, SCREEN_ACT,
+    SCREEN_NAMES, SCREENSHOT, SEARCH_HISTORY, SHELL, SKILL, SUBAGENT_LIST, SUBAGENT_NAMES,
+    SUBAGENT_SEND, SUBAGENT_SPAWN, SUBAGENT_STOP, TASK_LIST, WRITE_FILE, clears_observation,
+    is_browser, is_screen, is_subagent, observes_screen, observes_screen_result,
 };
 
 /// The largest path a file tool accepts.
@@ -377,10 +376,10 @@ pub fn is_question(name: &str) -> bool {
     name == ASK_USER
 }
 
-/// Returns whether a tool loads tool schemas on demand, under either name.
+/// Returns whether a tool loads tool schemas on demand.
 #[must_use]
 pub fn is_load_tools(name: &str) -> bool {
-    name == LOAD_TOOLS || name == LEGACY_LOAD_MCP_TOOLS
+    name == LOAD_TOOLS
 }
 
 /// Returns whether a tool operates on an Automation.
@@ -4333,10 +4332,10 @@ mod tests {
         AUTOMATION_PAUSE, AUTOMATION_RUN, AUTOMATION_UPDATE, BROWSER_NAMES, CANVAS_EDIT,
         CANVAS_READ, CREDENTIAL_NAMES, Call, CanvasEditCall, DEFAULT_GROUP_MESSAGES,
         DEFAULT_GROUP_THREADS, DELETE_CREDENTIAL, GROUP_READ, GROUP_SEARCH, GroupReadCall,
-        GroupSearchCall, HANDOFF_TO_BOT, HistoryAuthor, LEGACY_LOAD_MCP_TOOLS, LIST_COMPUTERS,
-        LIST_CREDENTIALS, LIST_FILES, LOAD_TOOLS, ListedCredential, LoadToolsCall,
-        MAX_BROWSER_ACTIONS, MAX_GROUP_CANVAS_BYTES, MAX_GROUP_MATCHES, MAX_GROUP_MESSAGES,
-        MAX_GROUP_THREADS, MAX_PROCESS_INPUT_BYTES, MAX_PROCESS_LABEL_CHARS, MAX_PROCESS_WAIT_MS,
+        GroupSearchCall, HANDOFF_TO_BOT, HistoryAuthor, LIST_COMPUTERS, LIST_CREDENTIALS,
+        LIST_FILES, LOAD_TOOLS, ListedCredential, LoadToolsCall, MAX_BROWSER_ACTIONS,
+        MAX_GROUP_CANVAS_BYTES, MAX_GROUP_MATCHES, MAX_GROUP_MESSAGES, MAX_GROUP_THREADS,
+        MAX_PROCESS_INPUT_BYTES, MAX_PROCESS_LABEL_CHARS, MAX_PROCESS_WAIT_MS,
         MAX_PROCESS_WATCH_IDLE_SECS, MAX_WAIT_MS, MIN_PROCESS_WATCH_IDLE_SECS, MemoryCall, NAMES,
         PROCESS_LIST, PROCESS_NAMES, PROCESS_READ, PROCESS_START, PROCESS_STOP, PROCESS_WRITE,
         PlanCall, PlanEntry, PlanState, READ_FILE, READ_HISTORY, RECORD_NAMES, REQUEST_CREDENTIAL,
@@ -4557,22 +4556,13 @@ mod tests {
         }
 
         assert_eq!(
-            parse(LEGACY_LOAD_MCP_TOOLS, r#"{"tools":["linear/list_issues"]}"#).unwrap(),
-            parse(LOAD_TOOLS, r#"{"tools":["linear/list_issues"]}"#).unwrap(),
-            "the legacy loader name parses into the same call"
-        );
-        assert_eq!(
-            parse(LEGACY_LOAD_MCP_TOOLS, r#"{"query":"issues"}"#).unwrap(),
+            parse(LOAD_TOOLS, r#"{"query":"issues"}"#).unwrap(),
             Call::Space(SpaceCall::LoadTools(LoadToolsCall {
                 tools: Vec::new(),
                 query: Some("issues".to_owned()),
             }))
         );
         assert!(is_load_tools(LOAD_TOOLS));
-        assert!(
-            is_load_tools(LEGACY_LOAD_MCP_TOOLS),
-            "the legacy name is still the loader"
-        );
         assert!(!is_load_tools("mcp__linear__list_issues"));
         assert!(!is_load_tools(""), "an empty name is not the loader");
         assert!(
@@ -4580,14 +4570,6 @@ mod tests {
             "loading schemas runs nothing on the Computer"
         );
         assert!(is_builtin(LOAD_TOOLS), "the loader is a built-in tool");
-        assert!(
-            !is_builtin(LEGACY_LOAD_MCP_TOOLS),
-            "the legacy alias is not an offered built-in tool"
-        );
-        assert!(
-            !NAMES.contains(&LEGACY_LOAD_MCP_TOOLS),
-            "the legacy alias stays out of the offered names"
-        );
         assert!(
             spec.description.len() < 300,
             "the loader description stays short: {}",

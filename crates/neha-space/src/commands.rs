@@ -15,12 +15,12 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
+#[cfg(test)]
 use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD as BASE64_URL_SAFE_NO_PAD;
 #[cfg(test)]
 use base64::engine::general_purpose::{
     STANDARD as BASE64_STANDARD, STANDARD_NO_PAD as BASE64_STANDARD_NO_PAD,
-    URL_SAFE as BASE64_URL_SAFE,
+    URL_SAFE as BASE64_URL_SAFE, URL_SAFE_NO_PAD as BASE64_URL_SAFE_NO_PAD,
 };
 use neha::id::Id;
 #[cfg(test)]
@@ -32,10 +32,9 @@ use neha::record::{
 use neha::seq::Seq;
 use neha::surface::{
     CommandCall, ComputerCreate, ComputerSshCreate, ComputerSshProbe, ComputerSshUpdate,
-    ComputerUpdate, ModelDeclaration, ProviderAdd, ProviderProtocol, ThinkingLevel,
+    ComputerUpdate,
 };
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use crate::catalog::CatalogStore;
 use crate::computer_link::ComputerLinks;
@@ -259,7 +258,6 @@ use neha_bot::run::RunLog;
 use neha_bot::run::RunRecorder;
 #[cfg(test)]
 pub(crate) use neha_bot::run::allows_silent;
-pub(crate) use neha_bot::run::maybe_settle_legacy_command;
 #[cfg(test)]
 use neha_bot::run::resumed_access;
 #[cfg(test)]
@@ -295,7 +293,6 @@ use page::{
     library_pin_set, page_delete, page_library, page_public_link_enable, page_public_link_revoke,
     page_rename, page_sharing, page_show,
 };
-pub(crate) use plugins::migrate_installed_packages;
 #[cfg(test)]
 use plugins::{
     MAX_REPORT_SKIPPED_LINE_BYTES, MAX_REPORT_SKIPPED_LINES, bound_skipped, install_read,
@@ -2466,82 +2463,6 @@ pub(crate) async fn existing(
     }
 
     Ok(Some(record))
-}
-
-/// The same replay check, but a Provider add may match either serialization of
-/// an empty Model list: the current one keeps `models: []`, while the shape
-/// before and after #441 omitted the field.
-pub(crate) async fn existing_compatible(
-    store: &dyn neha_record_sql::store::RecordBackend,
-    command_id: Id,
-    fingerprint: &str,
-    alternate: Option<&str>,
-) -> Result<Option<CommandRecord>, ApiError> {
-    let Some(record) = store.command(command_id).await.map_err(store_error)? else {
-        return Ok(None);
-    };
-    if record.fingerprint != fingerprint && Some(record.fingerprint.as_str()) != alternate {
-        return Err(ApiError::idempotency_conflict(format!(
-            "command {command_id} was reused with different parameters"
-        )));
-    }
-
-    Ok(Some(record))
-}
-
-/// The recorded shape of a Provider add that omitted an empty Model list.
-pub(crate) fn alternate_provider_add_fingerprint(
-    arguments: &ProviderAdd,
-) -> Result<Option<String>, ApiError> {
-    if !arguments.models.is_empty()
-        || !arguments.selected_models.is_empty()
-        || !arguments.enabled_models.is_empty()
-    {
-        return Ok(None);
-    }
-    // Serialize the historical struct shape, not a JSON Value: the struct
-    // order is part of the recorded digest, and removing `models` from the
-    // current internally-tagged Value would remove nothing from `args`.
-    #[derive(serde::Serialize)]
-    struct HistoricalAdd<'a> {
-        protocol: &'a ProviderProtocol,
-        base_url: &'a str,
-        api_key: &'a str,
-        #[serde(skip_serializing_if = "Vec::is_empty")]
-        declarations: &'a Vec<ModelDeclaration>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        default_model: &'a Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        thinking: &'a Option<ThinkingLevel>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        vendor: &'a Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        metadata_vendor: &'a Option<String>,
-        #[serde(skip_serializing_if = "std::ops::Not::not")]
-        discover: bool,
-    }
-    #[derive(serde::Serialize)]
-    #[serde(tag = "name", content = "args", rename_all = "snake_case")]
-    enum HistoricalCall<'a> {
-        ProviderAdd(HistoricalAdd<'a>),
-    }
-    let bytes = serde_json::to_vec(&HistoricalCall::ProviderAdd(HistoricalAdd {
-        protocol: &arguments.protocol,
-        base_url: &arguments.base_url,
-        api_key: &arguments.api_key,
-        declarations: &arguments.declarations,
-        default_model: &arguments.default_model,
-        thinking: &arguments.thinking,
-        vendor: &arguments.vendor,
-        metadata_vendor: &arguments.metadata_vendor,
-        discover: arguments.discover,
-    }))
-    .map_err(|_| ApiError::internal("bad command"))?;
-    let digest = Sha256::digest(&bytes);
-    Ok(Some(format!(
-        "v1:{}",
-        BASE64_URL_SAFE_NO_PAD.encode(digest)
-    )))
 }
 
 pub(crate) async fn existing_outcome(

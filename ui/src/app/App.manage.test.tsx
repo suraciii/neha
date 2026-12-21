@@ -1327,7 +1327,6 @@ describe("App management", () => {
       protocol: "chat_completions",
       base_url: "https://proxy.example/v1",
       api_key: "sk-preview",
-      models: [],
       metadata_vendor: "openai",
       discover: true,
       enabled_models: ["endpoint-atlas"],
@@ -1485,7 +1484,6 @@ describe("App management", () => {
       protocol: "openai_responses",
       base_url: "https://models.example/v1",
       api_key: "sk-settings",
-      models: [],
       declarations: [
         {
           name: "manual-model",
@@ -1701,7 +1699,6 @@ describe("App management", () => {
       protocol: "chat_completions",
       base_url: "https://fallback.example/v1",
       api_key: "sk-custom-fallback",
-      models: [],
       declarations: [{ name: "fallback-model" }],
     });
     expect(space.connects).toHaveLength(0);
@@ -1732,7 +1729,6 @@ describe("App management", () => {
       protocol: "anthropic_messages",
       base_url: "http://127.0.0.1:8000/v1",
       api_key: "sk-offline",
-      models: [],
       declarations: [{ name: "offline-model" }],
       default_model: "offline-model",
     });

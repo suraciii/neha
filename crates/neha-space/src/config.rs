@@ -921,7 +921,7 @@ impl Config {
         // Keep test lookups isolated from the developer's process environment:
         // collect only the known flag env keys from the injected closure.
         let mut env_pairs = Vec::new();
-        for name in ["NEHA_FEATURES", "NEHA_CHANNEL_WEIXIN_ENABLED"] {
+        for name in ["NEHA_FEATURES"] {
             if let Some(value) = env(name) {
                 env_pairs.push((std::ffi::OsString::from(name), value));
             }
@@ -1155,8 +1155,7 @@ pub fn deployment_plugin_seed(root: &Path) -> Result<DeploymentPluginSeed, Confi
 ///
 /// Precedence from lowest to highest:
 /// `<root>/config.toml` `[features]` < `<root>/host/config.toml` `[features]`
-/// < legacy env aliases (`NEHA_CHANNEL_WEIXIN_ENABLED`) < `NEHA_FEATURES`
-/// < `NEHA_FEATURE_<KEY>`.
+/// < `NEHA_FEATURES` < `NEHA_FEATURE_<KEY>`.
 ///
 /// # Errors
 ///
@@ -1213,7 +1212,6 @@ pub(crate) fn features_from_env_entries(
 ) -> Result<neha::flags::FlagRuleSet, ConfigError> {
     use neha::flags::{FeatureFlag, FlagRule, FlagRuleSet, is_valid_flag_key};
 
-    let mut legacy_rules = FlagRuleSet::new();
     let mut list_value: Option<String> = None;
     let mut single_entries: Vec<(String, String)> = Vec::new();
 
@@ -1244,27 +1242,6 @@ pub(crate) fn features_from_env_entries(
                 .map_err(|_| ConfigError::Invalid(format!("{key_str} must be valid UTF-8")))?;
             single_entries.push((suffix.to_ascii_lowercase(), value));
             continue;
-        }
-        for &flag in FeatureFlag::ALL {
-            if flag.meta().legacy_env == Some(key_str) {
-                let value = raw_value.to_str().ok_or_else(|| {
-                    ConfigError::Invalid(format!("{key_str} must be valid UTF-8"))
-                })?;
-                let trimmed = value.trim();
-                if trimmed.is_empty() {
-                    break;
-                }
-                let rule = if matches!(
-                    trimmed.to_ascii_lowercase().as_str(),
-                    "0" | "false" | "off" | "no"
-                ) {
-                    FlagRule::DefaultOff
-                } else {
-                    FlagRule::DefaultOn
-                };
-                legacy_rules.set(flag, rule);
-                break;
-            }
         }
     }
 
@@ -1336,9 +1313,7 @@ pub(crate) fn features_from_env_entries(
         }
     }
 
-    Ok(legacy_rules
-        .merge_over(&list_rules)
-        .merge_over(&single_rules))
+    Ok(list_rules.merge_over(&single_rules))
 }
 
 fn handle_unknown_flag(

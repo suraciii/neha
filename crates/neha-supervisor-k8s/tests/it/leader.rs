@@ -1043,43 +1043,6 @@ async fn a_missing_lease_retries_without_creating_it_and_returns_retryable_503()
 }
 
 #[tokio::test]
-async fn a_promoted_leader_runs_the_legacy_scan_once() {
-    let mock = MockK8s::new();
-    seed_lease(&mock);
-    mock.seed(
-        "persistentvolumeclaims",
-        json!({
-            "metadata": {
-                "name": pvc_name(COMPUTER),
-                "labels": {
-                    "neha.worker": "1",
-                    "neha.computer": COMPUTER,
-                    "neha.space_id": SPACE,
-                },
-                "annotations": { "neha.start-intent": "1000" },
-            },
-            "spec": {
-                "accessModes": ["ReadWriteOnce"],
-                "resources": { "requests": { "storage": "1Gi" } },
-            },
-        }),
-    );
-    let clock = Arc::new(AtomicI64::new(1_000));
-    let a = Replica::spawn(&mock, "supervisor-a", Some(clock)).await;
-    let tasks = a.supervisor.start_leader();
-    wait_until(|| a.supervisor.is_ready_leader(), "the Leader").await;
-    wait_until(
-        || {
-            mock.get("persistentvolumeclaims", &pvc_name(COMPUTER))
-                .is_some_and(|pvc| pvc["metadata"]["labels"]["neha.has-intent"] == json!("1"))
-        },
-        "the promoted Leader's legacy scan",
-    )
-    .await;
-    tasks.shutdown(a.supervisor.leader()).await;
-}
-
-#[tokio::test]
 async fn a_promoted_leader_serves_only_after_its_reflector_resync() {
     let mock = MockK8s::new();
     seed_lease(&mock);

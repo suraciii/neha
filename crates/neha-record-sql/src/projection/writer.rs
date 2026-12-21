@@ -154,28 +154,6 @@ pub async fn write_used_bot_workspace_dirs_complete_seq(
     Ok(())
 }
 
-/// Persists the one-time watermark of a completed legacy Computer MCP rule
-/// repair pass in the existing `meta` key-value table (no SQL migration).
-pub async fn write_legacy_computer_mcp_rules_repaired_seq(
-    exec: &mut DbExec<'_>,
-    seq: Seq,
-) -> Result<(), StoreError> {
-    ensure_scoped(exec)?;
-    let seq_text = seq.as_i64().to_string();
-    let mut q = exec.sql();
-    q.push("INSERT INTO meta (")
-        .push_space_col()
-        .push("key, value) VALUES (")
-        .bind_space_col()
-        .push("'legacy_computer_mcp_rules_repaired_seq', ")
-        .bind(seq_text.as_str())
-        .push(")")
-        .on_conflict(&["key"])
-        .push(" DO UPDATE SET value = excluded.value");
-    exec.execute(q).await?;
-    Ok(())
-}
-
 pub async fn invalidate_marker(exec: &mut DbExec<'_>) -> Result<(), StoreError> {
     ensure_scoped(exec)?;
     let mut q = exec.sql();

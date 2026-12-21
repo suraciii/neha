@@ -44,7 +44,6 @@ pub use shell::{
     is_read_only_shell_command, is_read_only_shell_command_for,
 };
 
-use mcp::legacy_computer_mcp_derived;
 use shell::{
     allow_command_matches, allow_shell_first_stage, ambiguous_shell, command_prefix_matches,
     lasting_shell_prefix,
@@ -235,9 +234,6 @@ pub fn derived_rule(
             script: None,
         });
     }
-    if let Some(legacy) = legacy_computer_mcp_derived(view)? {
-        return Ok(legacy);
-    }
     let plain = |command_prefix, path_prefix| DerivedRule {
         tool: tool.clone(),
         command_prefix,
@@ -326,9 +322,6 @@ pub fn recorded_derived_rule(
             skill: None,
             script: None,
         });
-    }
-    if let Some(legacy) = legacy_computer_mcp_derived(view)? {
-        return Ok(legacy);
     }
     if matches!(
         view.tool.as_str(),

@@ -12,9 +12,9 @@ pub use neha_record::store::{
     RawEvent, RawEventPage, ReadBackend, ReasoningRow, ReasoningSummary, ReasoningWrite,
     RecordBackend, Routing, RoutingIds, RunMetadataWrite, RunRouting, SecretWrite, StoreError,
     StoreReader, StoredChannelConnection, StoredChannelDeliveredCard, StoredChannelMissedNotice,
-    StoredPushSubscription, StoredReasoning, StoredRunMetadata, StoredSecret, StoredVaultValue,
-    TaskRouting, ThreadSnapshot, VaultRequestRouting, VaultValueWrite, WakeupBaseProvider,
-    WakeupContext, projected, thinking_level_from_text, thinking_level_to_text,
+    StoredPushSubscription, StoredReasoning, StoredRunMetadata, StoredVaultValue, TaskRouting,
+    ThreadSnapshot, VaultRequestRouting, VaultValueWrite, WakeupBaseProvider, WakeupContext,
+    projected, thinking_level_from_text, thinking_level_to_text,
 };
 
 pub mod append;
@@ -125,32 +125,6 @@ pub(crate) fn read_saturating_sum(
             Ok(trimmed.parse::<u64>().unwrap_or(u64::MAX))
         }
     }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-static FAIL_LEGACY_MARKER: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashSet<std::path::PathBuf>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
-
-/// Returns whether a test asked the next legacy-marker write for `path` to fail.
-#[cfg(any(test, feature = "test-support"))]
-pub fn legacy_marker_fails_for_test(path: &std::path::Path) -> bool {
-    FAIL_LEGACY_MARKER.lock().unwrap().contains(path)
-}
-
-/// Makes the next legacy-marker write for `path` fail, once, for a test.
-#[cfg(any(test, feature = "test-support"))]
-pub fn fail_legacy_import_done_for_test(path: &std::path::Path) {
-    FAIL_LEGACY_MARKER
-        .lock()
-        .unwrap()
-        .insert(path.to_path_buf());
-}
-
-/// Clears a pending legacy-marker failure for `path`.
-#[cfg(any(test, feature = "test-support"))]
-pub fn reset_legacy_import_done_for_test(path: &std::path::Path) {
-    FAIL_LEGACY_MARKER.lock().unwrap().remove(path);
 }
 
 #[cfg(any(test, feature = "test-support"))]

@@ -10,12 +10,11 @@ fn provider_add_review_models(base_url: String, default_model: Option<&str>) -> 
         name: None,
         selected_models: Vec::new(),
         enabled_models: Vec::new(),
-        declarations: Vec::new(),
         metadata_vendor: None,
         protocol: ProviderProtocol::ChatCompletions,
         base_url,
         api_key: "sk-test".to_owned(),
-        models: vec![
+        declarations: vec![
             model_spec("test-model", false, true, Vec::new()),
             model_spec("review-model", false, true, Vec::new()),
         ],

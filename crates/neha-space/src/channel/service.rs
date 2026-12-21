@@ -2184,10 +2184,7 @@ pub(crate) fn channel_error_for(kind: ChannelKind, error: ChannelError) -> ApiEr
 pub fn secret_error_kind(error: &SecretsError) -> &'static str {
     match error {
         SecretsError::NotFound => "missing",
-        SecretsError::Key
-        | SecretsError::Encrypt
-        | SecretsError::Corrupt
-        | SecretsError::LegacyImportPending(_) => "unreadable",
+        SecretsError::Key | SecretsError::Encrypt | SecretsError::Corrupt => "unreadable",
         SecretsError::Io(_) => "io",
         _ => "store",
     }

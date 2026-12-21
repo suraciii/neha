@@ -7,7 +7,6 @@
 //! should see; a command that is already recorded answers from its store.
 
 use std::collections::{BTreeMap, HashSet};
-use std::path::PathBuf;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
@@ -24,7 +23,6 @@ use serde_json::{Value, json};
 
 use super::authority::{require_still_administers, still_administers};
 use crate::error::ApiError;
-use crate::home::Home;
 use crate::identity::Account;
 use crate::mcp::{HeaderClass, header_class};
 use crate::package_index::InstalledPackage;
@@ -32,7 +30,7 @@ use crate::plugins::{
     InlineMcpPluginSpec, Package, PackageAsset, PackageServerView, PackageSkillView, PackageView,
     Source, decode_stored_archive, directory_source_identity, encode_stored_archive,
     extract_archive, extract_archive_subdir, fetch_archive, index_source_identity, neha_version,
-    normalize_plugin_name, parse_source, read_authorized_directory, read_installed_package,
+    normalize_plugin_name, parse_source, read_authorized_directory,
     repository_subdir_source_identity, synthesize_mcp_plugin, url_source_identity, validate,
 };
 use neha_blob::blobs::{Blobs, BlobsError};
@@ -57,7 +55,7 @@ fn plugin_error(error: crate::plugins::PluginError) -> ApiError {
 /// Why an installed Package's stored archive cannot be read.
 #[derive(Debug)]
 pub(super) enum InstalledPackageError {
-    /// Neither the File store nor a legacy installed copy has the package.
+    /// The File store has no archive for the package.
     Missing,
     /// The archive does not decode to the file map the record pins.
     Corrupt,
@@ -86,9 +84,6 @@ impl From<InstalledPackageError> for ApiError {
 }
 
 /// Reads and verifies one installed Package archive from the File store.
-///
-/// Legacy import belongs to Space start. A normal read never writes the File
-/// store: a missing object stays missing even when a legacy directory remains.
 pub(super) async fn read_installed_archive(
     blobs: &Blobs,
     digest: &str,
@@ -116,111 +111,6 @@ fn decode_installed_archive(
     }
 
     Ok(files)
-}
-
-/// Returns one safe legacy installed-package path from a restored record.
-fn legacy_package_dir(home: &Home, name: &str, digest: &str) -> Option<PathBuf> {
-    if name.is_empty()
-        || name == "."
-        || name == ".."
-        || name.contains('/')
-        || name.contains('\\')
-        || !neha::file::is_sha256(digest)
-    {
-        return None;
-    }
-
-    Some(home.plugins_dir().join(format!("{name}@{digest}")))
-}
-
-/// Imports one legacy `<home>/plugins/<name>@<digest>` copy at Space start.
-///
-/// The directory stays in place so reverting this release still finds it. The
-/// File store copy becomes the only runtime source once it is written.
-async fn import_legacy_package(
-    blobs: &Blobs,
-    home: &Home,
-    name: &str,
-    digest: &str,
-) -> Result<(), InstalledPackageError> {
-    let root = legacy_package_dir(home, name, digest).ok_or(InstalledPackageError::Missing)?;
-    if !root.is_dir() {
-        return Err(InstalledPackageError::Missing);
-    }
-    let files = read_installed_package(&root, &mut Vec::new())
-        .map_err(|_| InstalledPackageError::Corrupt)?;
-    if crate::plugins::digest(&files) != digest {
-        return Err(InstalledPackageError::Corrupt);
-    }
-    let package = validate(&files).map_err(|_| InstalledPackageError::Corrupt)?;
-    if package.manifest.name != name {
-        return Err(InstalledPackageError::Corrupt);
-    }
-    let bytes = encode_stored_archive(&files).map_err(|_| InstalledPackageError::Corrupt)?;
-    blobs
-        .put_plugin_archive(digest, &bytes)
-        .await
-        .map_err(InstalledPackageError::Read)?;
-
-    Ok(())
-}
-
-/// Imports legacy installed Package copies before the Space serves reads.
-///
-/// A store outage does not stop the Space. Only recorded Packages with a local
-/// legacy directory are candidates, and an existing object is checked by
-/// metadata alone. A normal restart therefore downloads no Package bodies.
-pub(crate) async fn migrate_installed_packages(
-    home: &Home,
-    state: neha_record::state::StateRef<'_>,
-    blobs: &Blobs,
-) {
-    let packages: Vec<_> = state
-        .read()
-        .map(|state| {
-            state
-                .plugins
-                .iter()
-                .map(|package| (package.name.clone(), package.digest.clone()))
-                .collect()
-        })
-        .unwrap_or_default();
-    for (name, digest) in packages {
-        let Some(root) = legacy_package_dir(home, &name, &digest) else {
-            continue;
-        };
-        if !root.is_dir() {
-            continue;
-        }
-        match blobs.plugin_archive_exists(&digest).await {
-            Ok(true) => {}
-            Ok(false) => {
-                if let Err(error) = import_legacy_package(blobs, home, &name, &digest).await
-                    && !matches!(error, InstalledPackageError::Missing)
-                {
-                    let package = format!("{name}@{digest}");
-                    tracing::warn!(
-                        target: "neha::plugin",
-                        event = "plugin.import_failed",
-                        package = %package,
-                        "an installed package's legacy copy could not be imported; restart the \
-                         Space after repairing the File store or legacy copy to retry the import"
-                    );
-                }
-            }
-            Err(error) => {
-                let package = format!("{name}@{digest}");
-                tracing::warn!(
-                    target: "neha::plugin",
-                    event = "plugin.store_unavailable",
-                    package = %package,
-                    error_kind = error.kind(),
-                    "the installed package archive could not be checked; restart the Space after \
-                     the File store recovers to retry the import"
-                );
-            }
-        }
-    }
 }
 
 /// The most skipped lines one package report carries.

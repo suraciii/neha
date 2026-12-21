@@ -504,11 +504,7 @@ An install writes the verified Plugin archive to `plugins/<digest>.tar.gz` befor
 
 Neha refuses a compressed Plugin archive larger than 64 MiB before it reads the object whole.
 
-The Space no longer extracts a Plugin archive to launch a `stdio` server; the archive stays in the File store for detail reads and legacy import. A `stdio` entry in a new package is skipped with the fixed migration guidance instead of being installed. [MCP](mcp.md#plugin-servers) covers the guidance and historical rows.
-
-When an older Space starts, Neha imports a legacy installed Plugin directory when its archive object is absent. The legacy directory stays in place so a revert can still read it. Later reads use the File store object and never recreate a missing object.
-
-If startup reports `plugin.import_failed` or `plugin.store_unavailable` for `name@digest`, repair or restore the File store, then restart the Space to retry the import.
+The Space no longer extracts a Plugin archive to launch a `stdio` server; the archive stays in the File store for detail reads. A `stdio` entry in a new package is skipped with the fixed migration guidance instead of being installed. [MCP](mcp.md#plugin-servers) covers the guidance and historical rows.
 
 A record without its objects loses the bytes of every File. Objects without the record lose the File names. Restore both.
 

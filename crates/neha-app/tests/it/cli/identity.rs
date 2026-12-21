@@ -709,7 +709,7 @@ fn device_code_login_saves_a_host_session_after_approval() {
 }
 
 #[test]
-fn a_retired_local_credential_asks_the_user_to_sign_in_again() {
+fn a_retired_local_credential_is_not_a_deployment_sign_in() {
     let directory = tempfile::tempdir().unwrap();
     let home = directory.path().join("home");
     let credential = directory.path().join("credential.json");
@@ -731,8 +731,10 @@ fn a_retired_local_credential_asks_the_user_to_sign_in_again() {
     let output = cli(&home, &credential, &["whoami"]);
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("retired local Space sign-in"), "{stderr}");
-    assert!(stderr.contains("neha login --url"), "{stderr}");
+    assert!(
+        stderr.contains("the saved deployment credential is corrupt"),
+        "{stderr}"
+    );
 }
 
 #[cfg(feature = "postgres")]

@@ -14,7 +14,6 @@ use neha::role::Role;
 use serde_json::json;
 use tempfile::TempDir;
 
-use crate::home::Home;
 use crate::identity::{
     Account, Identity, IdentityError, MAX_CODE_TRIES, MAX_DISPLAY_NAME_CHARS,
     MAX_LOCAL_TICKETS_PER_OWNER, MAX_PENDING_PER_SOURCE, PAIRING_TTL_SECS, PairingClaim,
@@ -28,7 +27,6 @@ mod postgres_fixture;
 mod sqlite_fixture;
 
 pub(super) struct ContractStores {
-    pub(super) home: Home,
     pub(super) store: Arc<Store>,
     pub(super) identity: Arc<Identity>,
     _directory: TempDir,
@@ -102,7 +100,6 @@ async fn auxiliary_secrets_bind_space_and_row_names<F: ContractFixture>() {
     let fixture = F::open().await;
     let key = [42_u8; 32];
     let secrets = Secrets::with_key_for_test(
-        &fixture.home,
         fixture.store.clone(),
         fixture.store.space_scope().to_owned(),
         key,
@@ -135,7 +132,6 @@ async fn auxiliary_secrets_bind_space_and_row_names<F: ContractFixture>() {
     let other = F::open().await;
     assert_ne!(fixture.store.space_scope(), other.store.space_scope());
     let other_secrets = Secrets::with_key_for_test(
-        &other.home,
         other.store.clone(),
         other.store.space_scope().to_owned(),
         key,

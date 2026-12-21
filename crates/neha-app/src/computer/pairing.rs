@@ -47,9 +47,9 @@ fn validate(config: &Config) -> Result<()> {
              origin; run `neha computer pair` again"
         );
     }
-    // A record that predates keys derives one; any other key must be its
-    // URL's own, which a Local Space's port change still satisfies.
-    if !config.space_key.is_empty() && config.space_key != canonical.space_key {
+    // A record's key must be its URL's own, which a Local Space's port change
+    // still satisfies.
+    if config.space_key != canonical.space_key {
         // Do not echo the stored URL or key: a pairing error is printed, and
         // both values are part of the machine's private configuration.
         bail!(
@@ -88,9 +88,7 @@ const PAIRINGS_VERSION: u64 = 2;
 
 /// Everything this machine remembers about the Spaces it serves.
 ///
-/// Version 2 holds one record per Space. A version 1 file held a single record;
-/// reading one upgrades it without moving its Workspace, and the next write
-/// stores version 2.
+/// Version 2 holds one record per Space.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Pairings {
     spaces: Vec<Config>,
@@ -149,15 +147,10 @@ impl Pairings {
         })
     }
 
-    /// Reads a version 2 document or upgrades a version 1 record.
+    /// Reads a version 2 document.
     fn parse(bytes: &[u8]) -> Result<Self> {
         let value: serde_json::Value =
             serde_json::from_slice(bytes).context("the saved computer configuration is corrupt")?;
-        if value.get("version").is_none() {
-            let config: Config = serde_json::from_value(value)
-                .context("the saved computer configuration is corrupt")?;
-            return Self::upgraded(vec![config]);
-        }
         let document: SavedDocument =
             serde_json::from_value(value).context("the saved computer configuration is corrupt")?;
         if document.version != PAIRINGS_VERSION {
@@ -166,19 +159,13 @@ impl Pairings {
                 document.version
             );
         }
-        Self::upgraded(document.spaces)
+        Self::validated(document.spaces)
     }
 
-    /// Checks every record, derives the key of one written before keys
-    /// existed, and refuses a file that pairs one Space twice.
-    fn upgraded(mut spaces: Vec<Config>) -> Result<Self> {
-        for space in &mut spaces {
+    /// Checks every record and refuses a file that pairs one Space twice.
+    fn validated(spaces: Vec<Config>) -> Result<Self> {
+        for space in &spaces {
             validate(space)?;
-            if space.space_key.is_empty() {
-                // A version 1 record predates keys; deriving one must not move
-                // the record or its Workspace.
-                space.space_key = space_key_of(&space.space_url);
-            }
         }
         let mut seen = std::collections::HashSet::new();
         for space in &spaces {
@@ -394,9 +381,6 @@ pub async fn pair(
     print_next: bool,
 ) -> Result<bool> {
     refuse_older_pairing()?;
-    // A session credential left in the working directory by the old resolver
-    // is a secret a Bot could read; refuse to pair when it cannot be cleaned.
-    migrate_legacy_credential()?;
     let pair_mode = validate_pair_mode(
         space.as_deref(),
         pairing_code,
@@ -1680,121 +1664,6 @@ pub(super) fn credential_path_from(
     Ok(resolved_path(&directory.join("credential.json")))
 }
 
-/// Removes a session credential written by the old cwd-relative resolver.
-///
-/// Before this resolver existed, a relative `XDG_CONFIG_HOME` made the CLI
-/// save the session under that relative path — inside whatever directory the
-/// User ran the command in, which is exactly where a Bot's shell may read it.
-/// The resolved file wins; when it is missing the old credential is moved
-/// there, and the old file is always removed. A cleanup failure is an error:
-/// leaving a plaintext session in a Bot-readable directory is not a warning.
-pub(crate) fn migrate_legacy_credential() -> Result<()> {
-    let cwd = std::env::current_dir().context("cannot read the working directory")?;
-
-    migrate_legacy_credential_for(
-        &cwd,
-        std::env::var_os("NEHA_CREDENTIAL").map(PathBuf::from),
-        std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
-        std::env::var_os("HOME").map(PathBuf::from),
-    )
-}
-
-/// Migrates the legacy credential for known environment values.
-pub(super) fn migrate_legacy_credential_for(
-    cwd: &Path,
-    neha_credential: Option<PathBuf>,
-    xdg_config_home: Option<PathBuf>,
-    user_home: Option<PathBuf>,
-) -> Result<()> {
-    let Some(legacy) = legacy_relative_credential_path(
-        cwd,
-        neha_credential.as_deref(),
-        xdg_config_home.as_deref(),
-    ) else {
-        return Ok(());
-    };
-    if !legacy.exists() {
-        return Ok(());
-    }
-    let target = credential_path_from(neha_credential, xdg_config_home, user_home, cwd)?;
-
-    migrate_legacy_credential_between(&target, &legacy)
-}
-
-/// Moves `legacy` to `target` unless they are the same directory entry.
-///
-/// The copy reads through the old name (a symbolic link's target is read), but
-/// the cleanup removes the name itself: for a symbolic link that is the link,
-/// never the file it points at.
-fn migrate_legacy_credential_between(target: &Path, legacy: &Path) -> Result<()> {
-    if same_directory_entry(target, legacy) {
-        // cwd == HOME and XDG_CONFIG_HOME == ".config" resolve to one entry;
-        // it already sits in the hidden configuration directory, so it stays
-        // exactly where it is.
-        return Ok(());
-    }
-    if !target.exists() {
-        let bytes = std::fs::read(legacy)
-            .with_context(|| format!("cannot read the older credential at {}", legacy.display()))?;
-        client::write_private(target, &bytes)?;
-    }
-    std::fs::remove_file(legacy).with_context(|| {
-        format!(
-            "cannot remove the older session credential {}",
-            legacy.display()
-        )
-    })?;
-
-    Ok(())
-}
-
-/// Returns whether two paths name the same directory entry.
-///
-/// Only the parent directory is resolved; the final name is kept as written.
-/// Resolving the last component would make a hard link under another name look
-/// like the same entry (it is not — the old name still exists and must go) and
-/// would turn a symbolic link into its target (whose name must never be
-/// removed).
-fn same_directory_entry(left: &Path, right: &Path) -> bool {
-    match (
-        resolved_directory_entry(left),
-        resolved_directory_entry(right),
-    ) {
-        (Some(left), Some(right)) => left == right,
-        _ => left == right,
-    }
-}
-
-/// Returns the resolved parent directory plus the path's final name.
-fn resolved_directory_entry(path: &Path) -> Option<PathBuf> {
-    let parent = path.parent()?;
-    let name = path.file_name()?;
-
-    Some(resolved_path(parent).join(name))
-}
-
-/// Returns the cwd-relative credential path the old resolver used, if any.
-///
-/// The final name is preserved even when it is a symbolic link: migration must
-/// remove the link, not the file it points at.
-pub(super) fn legacy_relative_credential_path(
-    cwd: &Path,
-    neha_credential: Option<&Path>,
-    xdg_config_home: Option<&Path>,
-) -> Option<PathBuf> {
-    // A relative NEHA_CREDENTIAL now resolves against the cwd to the very file
-    // the old resolver wrote, so there is nothing to migrate.
-    if neha_credential.is_some() {
-        return None;
-    }
-    let xdg = xdg_config_home?;
-    if xdg.is_absolute() {
-        return None;
-    }
-
-    resolved_directory_entry(&cwd.join(xdg).join("neha").join("credential.json"))
-}
-
 /// Returns the path of the saved pairing.
 pub(super) fn config_path() -> Result<PathBuf> {
     Ok(config_path_in(&config_directory()?))
@@ -2889,7 +2758,7 @@ mod pairings_tests {
     }
 
     #[test]
-    fn a_version_one_pairing_keeps_its_workspace_when_it_upgrades() {
+    fn a_versionless_pairing_table_is_refused() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("computer.json");
         std::fs::write(
@@ -2903,22 +2772,8 @@ mod pairings_tests {
         )
         .unwrap();
 
-        let pairings = Pairings::load_from(&path).unwrap();
-        let mut expected = config("http://127.0.0.1:7337", "/home/ada/.neha/workspaces");
-        expected.token = "old-token".to_owned();
-        assert_eq!(pairings.spaces(), &[expected]);
-
-        // The next write stores version 2 and changes no record.
-        pairings.save_to(&path).unwrap();
-        let saved: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(saved["version"], 2);
-        assert_eq!(saved["spaces"][0]["space_key"], "http://127.0.0.1:7337");
-        assert_eq!(
-            saved["spaces"][0]["workspace"],
-            "/home/ada/.neha/workspaces"
-        );
-        assert_eq!(Pairings::load_from(&path).unwrap(), pairings);
+        let error = format!("{:#}", Pairings::load_from(&path).unwrap_err());
+        assert!(error.contains("missing field `version`"), "{error}");
     }
 
     #[test]
@@ -3070,8 +2925,6 @@ mod pairings_tests {
             for document in [
                 serde_json::json!({ "version": 2, "spaces": [sibling, record.clone()] }),
                 serde_json::json!({ "version": 2, "spaces": [record.clone(), sibling] }),
-                // A version 1 file held the record alone.
-                record.clone(),
             ] {
                 std::fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
                 let bytes = std::fs::read(&path).unwrap();

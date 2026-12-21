@@ -919,7 +919,6 @@ async fn a_wechat_question_card_is_answered_in_place() {
             protocol: ProviderProtocol::ChatCompletions,
             base_url: provider_base,
             api_key: "sk-test".to_owned(),
-            models: Vec::new(),
             declarations: vec![ModelDeclaration {
                 name: "fake-model".to_owned(),
                 overrides: ModelOverrides::default(),
@@ -1083,7 +1082,6 @@ async fn a_wechat_bare_reply_settles_the_sole_delivered_shared_group_question() 
             protocol: ProviderProtocol::ChatCompletions,
             base_url: provider_base,
             api_key: "sk-test".to_owned(),
-            models: Vec::new(),
             declarations: vec![ModelDeclaration {
                 name: "fake-model".to_owned(),
                 overrides: ModelOverrides::default(),
@@ -1930,7 +1928,6 @@ async fn telegram_pairing_media_group_voice_inline_keyboard_and_wechat_coexisten
             protocol: ProviderProtocol::ChatCompletions,
             base_url: provider_base,
             api_key: "sk-test".to_owned(),
-            models: Vec::new(),
             declarations: vec![ModelDeclaration {
                 name: "fake-model".to_owned(),
                 overrides: ModelOverrides::default(),
@@ -2317,7 +2314,6 @@ async fn pr4b_persisted_delivered_cards_cross_client_telegram_edit_missed_digest
             protocol: ProviderProtocol::ChatCompletions,
             base_url: provider_base,
             api_key: "sk-test".to_owned(),
-            models: Vec::new(),
             declarations: vec![ModelDeclaration {
                 name: "fake-model".to_owned(),
                 overrides: ModelOverrides::default(),

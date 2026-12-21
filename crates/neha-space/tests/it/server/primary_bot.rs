@@ -628,38 +628,3 @@ async fn a_sign_in_offers_the_initial_bot_without_a_socket() {
     owner.close(None).await.unwrap();
     running.shutdown().await;
 }
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_frozen_space_skips_the_initial_bot_offer_and_keeps_the_socket() {
-    let (_dir, running, invite) = running().await;
-    let (mut owner, _token) = admin(&running, &invite).await;
-    // Refuse the join-time offer so only the Hello below would make the offer.
-    running
-        .test_fields()
-        .store
-        .refuse_next_append_matching_for_test("primary_bot_init:");
-    let session = join(&running, "", "Eve", "correct horse battery").await;
-    let token = session["token"].as_str().unwrap().to_owned();
-    let eve: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
-
-    running.test_fields().secrets.mark_legacy_import_pending();
-    let mut member = open_socket(&running, &token).await;
-    // The Hello was answered and the connection stays usable for reads; the
-    // offer, a write, was refused before it could record anything.
-    assert!(bots(&mut member).await.is_empty());
-    assert!(
-        !running
-            .test_fields()
-            .state
-            .read()
-            .unwrap()
-            .bots
-            .values()
-            .any(|bot| bot.owner == eve),
-        "a frozen reconnect does not offer the initial Bot"
-    );
-
-    member.close(None).await.unwrap();
-    owner.close(None).await.unwrap();
-    running.shutdown().await;
-}

@@ -85,7 +85,6 @@ export function customProviderArguments(input: CustomProviderInput): ProviderAdd
     protocol: input.protocol,
     base_url: input.baseUrl,
     api_key: input.apiKey,
-    models: [],
   };
   if (input.personal) args.personal = true;
   if (input.name && input.name.trim() !== "") args.name = input.name.trim();

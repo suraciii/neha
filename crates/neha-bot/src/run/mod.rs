@@ -43,8 +43,7 @@ pub use execute::Finished;
 pub use execute::{
     RunActionRuntime, RunExecution, bot_environment, cache_key_for_run, compact_history,
     execute_run, finish_completion, finish_recovered_final, load_resume_continuation,
-    maybe_settle_legacy_command, replay_pictures, restore_loaded_tools, run_access,
-    screens_offered,
+    replay_pictures, restore_loaded_tools, run_access, screens_offered,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use execute::{

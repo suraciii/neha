@@ -1,4 +1,4 @@
-//! Auxiliary state migration and restart behavior through the real service.
+//! Auxiliary state and restart behavior through the real service.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use axum::routing::post;
 use neha::id::Id;
 use neha_record_sql::store::StoreError;
+use neha_space::identity::Identity;
 use serde_json::json;
 
 use super::*;
@@ -110,6 +111,55 @@ async fn a_symlinked_secrets_directory_is_rejected_before_any_read_or_chmod() {
             & 0o777,
         0o755
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restore_invalidates_stored_credentials() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = test_home(directory.path());
+    let store = Store::open(&home).await.unwrap();
+    let secrets = Secrets::for_test(&home).await.unwrap();
+    let computer = Id::new();
+    let token = secrets.worker_token(computer).await.unwrap();
+    let identity = Identity::open(&home).await.unwrap();
+    identity
+        .ensure_computer_token(computer, &token)
+        .await
+        .unwrap();
+    drop(identity);
+    drop(secrets);
+    store.close().await.unwrap();
+
+    neha_space::invalidate_restored_credentials(directory.path(), None)
+        .await
+        .unwrap();
+
+    let database = open_database(&home).await;
+    let worker_secrets: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM space_secrets WHERE name LIKE 'worker:%'")
+            .fetch_one(&database)
+            .await
+            .unwrap();
+    let computer_tokens: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM computer_tokens")
+        .fetch_one(&database)
+        .await
+        .unwrap();
+    assert_eq!(worker_secrets, 0);
+    assert_eq!(computer_tokens, 0);
+    database.close().await;
+
+    // A later normal start cannot revive the credential that the offline
+    // restore invalidated.
+    let running = crate::start(home.clone(), 0).await.unwrap();
+    let database = open_database(&home).await;
+    let worker_secrets: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM space_secrets WHERE name LIKE 'worker:%'")
+            .fetch_one(&database)
+            .await
+            .unwrap();
+    assert_eq!(worker_secrets, 0);
+    database.close().await;
+    running.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

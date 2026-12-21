@@ -64,106 +64,6 @@ type DatabaseSelection = Option<()>;
 static FAIL_NEXT_OPEN: std::sync::LazyLock<Mutex<std::collections::HashSet<Id>>> =
     std::sync::LazyLock::new(|| Mutex::new(std::collections::HashSet::new()));
 
-/// Moves a Hosted Workspace written before one root per Computer into the
-/// current layout.
-///
-/// An old record names `<home>/computers/<computer>/workspace`; its Hosted
-/// Computer held one Bot. The new layout is
-/// `<home>/workspaces/<computer>/<bot>`. The move is idempotent: the old path
-/// is absent after the first start, and an existing new directory is never
-/// overwritten. Hosted views always name the derived root, even when no old
-/// directory exists.
-/// Worker-backed deployments normalize the view paths but leave every file to
-/// the Supervisor, including Workspaces left by an older process-local deployment.
-pub(super) fn migrate_legacy_hosted_workspaces(
-    home: &Home,
-    state: &SpaceState,
-    worker_backed: bool,
-    space_id: Option<&str>,
-) -> Result<HashMap<Id, PathBuf>, ServerError> {
-    let workspaces = state
-        .computers
-        .values()
-        .filter(|computer| computer.kind == "hosted")
-        .map(|computer| {
-            let workspace = if worker_backed {
-                PathBuf::from(crate::workers::workspace_path(space_id, computer.id))
-            } else {
-                home.workspace_dir(computer.id)
-            };
-            (computer.id, workspace)
-        })
-        .collect();
-
-    if worker_backed {
-        return Ok(workspaces);
-    }
-
-    let home_root = std::fs::canonicalize(home.root())?;
-    let legacy_root = home_root.join("computers");
-    let workspaces_root = home_root.join("workspaces");
-    // The migration only touches the exact directories the old layout names.
-    // A symlink anywhere on the path would make that name resolve elsewhere,
-    // so every existing level must be a real directory under the home.
-    if !is_real_directory(&legacy_root) || !is_real_directory(&workspaces_root) {
-        return Ok(workspaces);
-    }
-    let computers: Vec<Id> = state
-        .computers
-        .values()
-        .filter(|computer| computer.kind == "hosted")
-        .map(|computer| computer.id)
-        .collect();
-    for computer in computers {
-        let source = legacy_root.join(computer.to_string());
-        if !is_real_directory(&source) {
-            continue;
-        }
-        let legacy = source.join("workspace");
-        if !is_real_directory(&legacy) {
-            continue;
-        }
-        let bots: Vec<Id> = state
-            .bots
-            .values()
-            .filter(|bot| bot.computer == computer)
-            .map(|bot| bot.id)
-            .collect();
-        // The old layout held one Bot per Hosted Computer. Anything else is
-        // not ours to guess at; leave the files where they are.
-        if bots.len() != 1 {
-            continue;
-        }
-        let target_root = workspaces_root.join(computer.to_string());
-        match std::fs::symlink_metadata(&target_root) {
-            Ok(metadata) if !metadata.file_type().is_symlink() && metadata.is_dir() => {}
-            Ok(_) => continue,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                // The parent is a verified real directory, so this creates the
-                // exact Computer root, not an alias to another one.
-                std::fs::create_dir(&target_root)?;
-            }
-            Err(error) => return Err(ServerError::Io(error)),
-        }
-        let target = target_root.join(bots[0].to_string());
-        if std::fs::symlink_metadata(&target).is_ok() {
-            continue;
-        }
-        std::fs::rename(&legacy, &target)?;
-        let _ = std::fs::remove_dir(&source);
-    }
-
-    if is_real_directory(&legacy_root)
-        && std::fs::read_dir(&legacy_root)
-            .map(|mut entries| entries.next().is_none())
-            .unwrap_or(false)
-    {
-        let _ = std::fs::remove_dir(&legacy_root);
-    }
-
-    Ok(workspaces)
-}
-
 /// Removes stale Space export artifacts left under `<home>/tmp` by a prior crash.
 ///
 /// Only touches entries matching `export-*.tar.gz` or `.export-staging-*` inside a
@@ -250,7 +150,7 @@ async fn replay_record(
         let state = shared.read().map_err(|_| {
             ServerError::Store(StoreError::Corrupt("the Space state is locked".to_owned()))
         })?;
-        let workspaces = hosted_workspace_overlay(home, &state, hosted, space_id)?;
+        let workspaces = hosted_workspace_overlay(home, &state, hosted, space_id);
         runtime
             .lock()
             .map_err(|_| {
@@ -376,24 +276,36 @@ async fn settle_board_tasks(store: &ProjectedStore) -> Result<(), ServerError> {
 /// A deployment with neither a worker runtime nor a process-local sandbox has
 /// no backend that holds a Hosted Computer's files. Its overlay stays empty so
 /// no command can derive, clear, or delete a host directory that merely shares
-/// the Computer identifier.
+/// the Computer identifier. Hosted views always name the layout's root; a
+/// Worker-backed deployment normalizes the view paths but leaves every file to
+/// the Supervisor.
 fn hosted_workspace_overlay(
     home: &Home,
     state: &SpaceState,
     hosted: HostedBackend,
     space_id: Option<&str>,
-) -> Result<HashMap<Id, PathBuf>, ServerError> {
-    match hosted {
-        HostedBackend::Missing => Ok(HashMap::new()),
-        HostedBackend::Worker => migrate_legacy_hosted_workspaces(home, state, true, space_id),
-        HostedBackend::Local => migrate_legacy_hosted_workspaces(home, state, false, space_id),
-    }
+) -> HashMap<Id, PathBuf> {
+    let worker_backed = match hosted {
+        HostedBackend::Missing => return HashMap::new(),
+        HostedBackend::Worker => true,
+        HostedBackend::Local => false,
+    };
+    state
+        .computers
+        .values()
+        .filter(|computer| computer.kind == "hosted")
+        .map(|computer| {
+            let workspace = if worker_backed {
+                PathBuf::from(crate::workers::workspace_path(space_id, computer.id))
+            } else {
+                home.workspace_dir(computer.id)
+            };
+            (computer.id, workspace)
+        })
+        .collect()
 }
 
 /// Opens the services a start needs once the record is readable.
-///
-/// The legacy import runs before any of them serve: a Space that starts with
-/// unimported auxiliary state must say so, not silently serve half of it.
 async fn open_services(
     home: &Home,
     store: &ProjectedStore,
@@ -414,17 +326,6 @@ async fn open_services(
         )
         .await?,
     );
-    if let Err(error) = crate::legacy::import(home, &record, &secrets).await {
-        if !store.legacy_import_done().await.unwrap_or(false) {
-            secrets.mark_legacy_import_pending();
-        }
-        tracing::warn!(
-            target: "neha::startup",
-            event = "legacy.import_failed",
-            error = %error,
-            "legacy auxiliary state remains unresolved; repair or remove the named legacy files"
-        );
-    }
     warn_legacy_vault_files(home);
     let push_contact = public_url
         .map(str::to_owned)
@@ -996,7 +897,6 @@ impl SpaceServer {
             )
         };
         let space_id = space_id.unwrap_or_else(|| store.space_scope().to_owned());
-        crate::commands::approvals::repair_legacy_serverless_rules(&store).await?;
         let runtime = SharedRuntime::default();
         let bot_runtime = neha_bot::runtime::SharedRuntime::default();
         let local_process_managers =
@@ -1182,7 +1082,6 @@ impl SpaceServer {
             )
             .with_worker_runtime(Arc::downgrade(worker))
         });
-        crate::commands::migrate_installed_packages(&home, &state, &blobs).await;
         sweep_stale_export_tmp(&home);
         // The Worker manager and the meter observe each other through the
         // channel table: a drain change and a pending wake must reach clients
@@ -3282,21 +3181,7 @@ async fn fail_interrupted(
         Some(external_taint),
         false,
     ));
-    let mut request = AppendRequest::new(Id::new(), format!("recover:{}", run.id), drafts);
-    if let Some((command, confirmation)) = crate::commands::maybe_settle_legacy_command(
-        run.settles_command,
-        run.command,
-        serde_json::json!({
-            "run": run.id,
-            "message": run.message,
-            "status": "failed",
-            "reply": message,
-            "text": text,
-            "error": error,
-        }),
-    ) {
-        request = request.with_confirmation(command, confirmation);
-    }
+    let request = AppendRequest::new(Id::new(), format!("recover:{}", run.id), drafts);
     store.append(request).await?;
 
     Ok(())
@@ -3363,12 +3248,45 @@ mod projected_store_tests {
         let encoded = serde_json::to_vec(&state).unwrap();
         let decoded: SpaceState = serde_json::from_slice(&encoded).unwrap();
 
-        let workspaces = migrate_legacy_hosted_workspaces(&home, &decoded, false, None).unwrap();
+        let workspaces = hosted_workspace_overlay(&home, &decoded, HostedBackend::Local, None);
 
         assert_eq!(workspaces[&computer], home.workspace_dir(computer));
         assert_eq!(
             decoded.computers[&computer].workspace,
             "/old/snapshot/workspace"
+        );
+    }
+
+    #[test]
+    fn a_worker_backed_overlay_names_the_supervisor_workspace_layout() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = Home::open(directory.path()).unwrap();
+        let computer = Id::new();
+        let mut state = SpaceState::default();
+        state.computers.insert(
+            computer,
+            serde_json::from_value(serde_json::json!({
+                "id": computer,
+                "owner": Id::new(),
+                "kind": "hosted",
+                "online": false,
+                "workspace": "/old/snapshot/workspace",
+                "name": "Worker",
+                "sharing": "exclusive",
+                "space": false,
+            }))
+            .unwrap(),
+        );
+
+        let workspaces = hosted_workspace_overlay(&home, &state, HostedBackend::Worker, None);
+
+        assert_eq!(
+            workspaces[&computer],
+            PathBuf::from(crate::workers::workspace_path(None, computer))
+        );
+        assert!(
+            !home.workspace_dir(computer).exists(),
+            "a Worker-backed Computer keeps its Workspace with the Supervisor"
         );
     }
 
@@ -3395,8 +3313,7 @@ mod projected_store_tests {
 
         // `NEHA_WORKERS_DISABLED=true` on a worker-backed Local Space: no
         // worker runtime and no process-local sandbox, so no path is derived.
-        let workspaces =
-            hosted_workspace_overlay(&home, &state, HostedBackend::Missing, None).unwrap();
+        let workspaces = hosted_workspace_overlay(&home, &state, HostedBackend::Missing, None);
 
         assert!(
             workspaces.is_empty(),

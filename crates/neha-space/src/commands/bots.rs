@@ -26,11 +26,11 @@ use neha_record::state::{
 };
 
 use crate::commands::{
-    CommandContext, Outcome, append, append_confirming, checked_grant, computer_users,
-    discard_hosted_workspace, effective_space_default_model_id, existing, existing_outcome,
-    fresh_hosted, hosted_workspace, json_error, load_deployment_catalog, local_computer,
-    normalized_grants_for, offer_computer, read, recorded_outcome, replay_owned, stop_end_events,
-    store_error, viewed_computer, viewed_computer_for,
+    CommandContext, Outcome, append, checked_grant, computer_users, discard_hosted_workspace,
+    effective_space_default_model_id, existing, existing_outcome, fresh_hosted, hosted_workspace,
+    json_error, load_deployment_catalog, local_computer, normalized_grants_for, offer_computer,
+    read, recorded_outcome, replay_owned, stop_end_events, store_error, viewed_computer,
+    viewed_computer_for,
 };
 
 /// Notes that a Bot was assigned to a Hosted Computer.
@@ -1413,13 +1413,13 @@ pub(crate) async fn bot_delete_inner(
             super::page::delete_public_link_assets(context, *page, &link.token_hash).await?;
         }
     }
-    let appended = append_confirming(
+    let appended = append(
         context.store,
         command_id,
         fingerprint,
         drafts,
         Some(result.clone()),
-        plan.confirmations,
+        None,
     )
     .await?;
     // The deletion is committed; container locks are no longer needed, and
@@ -1495,7 +1495,6 @@ struct BotDeletePlan {
     board_claimants: Vec<(Id, Vec<Id>)>,
     scheduled_boards: std::collections::BTreeSet<Id>,
     run_drafts: Vec<EventDraft>,
-    confirmations: Vec<(Id, Value)>,
     notice_drafts: Vec<Vec<EventDraft>>,
 }
 
@@ -1686,15 +1685,8 @@ async fn collect_bot_delete_plan(
         None => Vec::new(),
     };
     let mut run_drafts = Vec::new();
-    let mut confirmations = Vec::new();
     for run in runs {
-        let (mut ended, confirmation) = stop_end_events(context, &run).await?;
-        confirmations.extend(crate::commands::maybe_settle_legacy_command(
-            run.settles_command,
-            run.command,
-            confirmation,
-        ));
-        run_drafts.append(&mut ended);
+        run_drafts.extend(stop_end_events(context, &run).await?);
     }
     Ok(BotDeletePlan {
         member_groups,
@@ -1707,7 +1699,6 @@ async fn collect_bot_delete_plan(
         board_claimants,
         scheduled_boards,
         run_drafts,
-        confirmations,
         notice_drafts,
     })
 }
@@ -2102,13 +2093,13 @@ pub(crate) async fn bot_sharing(
         Author::User(account.id),
         json!({"bot": arguments.bot, "access": access}),
     )];
-    let appended = append_confirming(
+    let appended = append(
         context.store,
         command_id,
         fingerprint,
         drafts,
         Some(result.clone()),
-        Vec::new(),
+        None,
     )
     .await?;
     if appended.existing {
@@ -5365,7 +5356,6 @@ mod tests {
             board_claimants: vec![(board, vec![claimant])],
             scheduled_boards: [board].into_iter().collect(),
             run_drafts: vec![run_draft],
-            confirmations: vec![(Id::new(), json!({}))],
             notice_drafts: vec![vec![notice_draft]],
         };
         let control = crate::screens::EndedControl {
@@ -5424,7 +5414,6 @@ mod tests {
             board_claimants: Vec::new(),
             scheduled_boards: std::collections::BTreeSet::new(),
             run_drafts: Vec::new(),
-            confirmations: Vec::new(),
             notice_drafts: Vec::new(),
         };
 

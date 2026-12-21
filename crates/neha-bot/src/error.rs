@@ -144,14 +144,10 @@ impl BotError {
         fingerprint: String,
         drafts: Vec<EventDraft>,
         result: Option<Value>,
-        confirmation: Option<(Id, Value)>,
     ) -> Result<AppendResult, Self> {
         let mut request = AppendRequest::new(command, fingerprint, drafts);
         if let Some(result) = result {
             request = request.with_result(result);
-        }
-        if let Some((confirmed, result)) = confirmation {
-            request = request.with_confirmation(confirmed, result);
         }
         Self::append_request(store, request).await
     }

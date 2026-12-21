@@ -2238,7 +2238,6 @@ mod tests {
             "list_credentials",
             "delete_credential",
             "load_tools",
-            "load_mcp_tools",
             "subagent_spawn",
             "subagent_list",
             "subagent_send",

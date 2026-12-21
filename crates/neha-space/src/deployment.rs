@@ -76,12 +76,11 @@ async fn invalidate_restored_credentials_inner(
         }
     };
     let key_available = kek.is_some() || home.root().join("secrets/master.key").is_file();
-    let key_missing = !key_available
-        && (store.has_encrypted_rows().await? || crate::legacy::has_sealed_files(&home)?);
+    let key_missing = !key_available && store.has_encrypted_rows().await?;
     if !key_available && !key_missing {
-        // A pre-secret Home has no master key to preserve. Create one so its
-        // plaintext Worker tokens and push state can follow the normal
-        // import path; a Home with ciphertext takes the failure path below.
+        // A pre-secret Home has no master key to preserve. Create one so the
+        // restored Space can load its normal credential store; a Home with
+        // ciphertext takes the failure path below.
         std::fs::create_dir_all(home.root().join("secrets")).map_err(StoreError::from_io)?;
     }
     let secrets = if key_missing {
@@ -99,23 +98,11 @@ async fn invalidate_restored_credentials_inner(
         .await
         .map_err(|error| StoreError::Corrupt(error.to_string()))
     };
-    let imported = match &secrets {
-        Ok(secrets) => crate::legacy::import(&home, store.as_ref(), secrets).await,
-        Err(error) => Err(StoreError::Corrupt(error.to_string())),
-    };
-    let discarded = if imported.is_err() {
-        // A failed import must not leave a restored Worker token waiting on
-        // disk for a later normal start to import and revive.
-        crate::legacy::discard_legacy_worker_tokens(&home)
-    } else {
-        Ok(())
-    };
+    let loaded = secrets.map(|_| ());
     let invalidated = store.invalidate_restored_credentials().await;
-    drop(secrets);
     let store = Arc::try_unwrap(store).map_err(|_| StoreError::WriterGone)?;
     let closed = store.close().await;
-    imported?;
-    discarded?;
+    loaded?;
     invalidated?;
     closed?;
     Ok(())

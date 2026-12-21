@@ -34,7 +34,6 @@ use neha_space::server::{
 use neha::id::Id;
 
 use crate::client::{self, Credential, SignedIn};
-use crate::computer;
 
 /// Returns the email or username an Account signs in with.
 pub fn identifier(account: &HostAccount) -> &str {
@@ -104,17 +103,23 @@ pub struct SavedSpace {
 impl HostCredential {
     /// Loads the saved deployment sign-in.
     pub fn load() -> Result<Self> {
-        computer::migrate_legacy_credential()?;
         let path = credential_path()?;
         Self::load_from(&path)
     }
 
-    /// Loads one primary credential and its adjacent legacy Hosted sidecar.
+    /// Loads the saved deployment credential at one path.
     fn load_from(path: &std::path::Path) -> Result<Self> {
         let bytes = match fs::read(path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Self::migrate_legacy_host_from(path);
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!(
+                        "not signed in to a deployment: {} is missing; run `neha login --url <root>`",
+                        path.display()
+                    ),
+                )
+                .into());
             }
             Err(error) => {
                 return Err(error).with_context(|| {
@@ -136,55 +141,10 @@ impl HostCredential {
                         credential.version
                     );
                 }
-                if credential.spaces.is_empty() {
-                    migrate_owned_spaces(path, &mut credential)?;
-                }
                 Ok(credential)
             }
-            Err(error) => {
-                let value: Value = serde_json::from_slice(&bytes)
-                    .context("the saved deployment credential is corrupt")?;
-                if serde_json::from_value::<LegacyLocalCredential>(value).is_ok() {
-                    if legacy_state_for(path)?.join("host.json").exists() {
-                        return Self::migrate_legacy_host_from(path);
-                    }
-                    bail!(
-                        "the saved credential belongs to the retired local Space sign-in; run `neha login --url <root>` to sign in through the Control Plane"
-                    );
-                }
-                Err(error).context("the saved deployment credential is corrupt")
-            }
+            Err(error) => Err(error).context("the saved deployment credential is corrupt"),
         }
-    }
-
-    /// Moves an older Hosted save beside one primary credential into the
-    /// unified shape, replacing a retired Local primary when both exist.
-    fn migrate_legacy_host_from(path: &std::path::Path) -> Result<Self> {
-        let state = legacy_state_for(path)?;
-        let legacy = state.join("host.json");
-        if !legacy.exists() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                format!(
-                    "not signed in to a deployment: {} is missing; run `neha login --url <root>`",
-                    path.display()
-                ),
-            )
-            .into());
-        }
-        let bytes = fs::read(&legacy).context("the saved deployment credential is corrupt")?;
-        let mut credential: Self =
-            serde_json::from_slice(&bytes).context("the saved deployment credential is corrupt")?;
-        credential.version = default_credential_version();
-        credential.kind = HostCredentialKind::Host;
-        migrate_saved_spaces(&mut credential, &state)?;
-        credential.save_to(path)?;
-        if state.exists() {
-            fs::remove_dir_all(&state).with_context(|| {
-                format!("cannot remove old credential state at {}", state.display())
-            })?;
-        }
-        Ok(credential)
     }
 
     /// Returns the selected Space entry.
@@ -220,7 +180,6 @@ impl HostCredential {
 
     /// Saves this deployment sign-in.
     pub fn save(&self) -> Result<()> {
-        computer::migrate_legacy_credential()?;
         self.save_to(&credential_path()?)
     }
 
@@ -239,97 +198,8 @@ impl HostCredential {
                 return Err(error).with_context(|| format!("cannot remove {}", path.display()));
             }
         }
-        let state = legacy_state_path()?;
-        match fs::remove_dir_all(&state) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(error).with_context(|| format!("cannot remove {}", state.display()));
-            }
-        }
         Ok(())
     }
-}
-
-fn legacy_state_path() -> Result<PathBuf> {
-    let path = credential_path()?;
-    legacy_state_for(&path)
-}
-
-/// Returns the legacy sidecar directory adjacent to one primary credential.
-fn legacy_state_for(path: &std::path::Path) -> Result<PathBuf> {
-    let name = path
-        .file_name()
-        .context("the credential path has no file name")?;
-    Ok(path.with_file_name(format!("{}.deployment", name.to_string_lossy())))
-}
-
-/// Imports old per-Space metadata without importing any Space token.
-fn migrate_saved_spaces(credential: &mut HostCredential, state: &std::path::Path) -> Result<()> {
-    let directory = state.join("spaces");
-    let entries = match fs::read_dir(&directory) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error).context("cannot read the saved Spaces"),
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|value| value.to_str()) != Some("json") {
-            continue;
-        }
-        let Ok(bytes) = fs::read(&path) else {
-            continue;
-        };
-        let Ok(saved) = serde_json::from_value::<client::Credential>(
-            serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
-        ) else {
-            continue;
-        };
-        let Some(id) = saved.space_id.clone() else {
-            continue;
-        };
-        if credential.spaces.iter().any(|space| space.id == id) {
-            continue;
-        }
-        credential.spaces.push(SavedSpace {
-            address: saved.address.unwrap_or_default(),
-            name: saved.account.display_name,
-            url: saved.url,
-            role: saved.account.role.map(|role| role.as_str().to_owned()),
-            local_user_id: Some(saved.account.id.to_string()),
-            id,
-        });
-    }
-    if credential.space_id.is_none() {
-        let current = state.join("current-space");
-        if let Ok(key) = fs::read_to_string(current) {
-            let key = key.trim();
-            if let Some(space) = credential
-                .spaces
-                .iter()
-                .find(|space| space.id == key || space.url.trim_end_matches('/') == key)
-            {
-                credential.space_id = Some(space.id.clone());
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Imports legacy Space metadata only when the adjacent Hosted sidecar names
-/// the same deployment Session as the primary credential.
-fn migrate_owned_spaces(path: &std::path::Path, credential: &mut HostCredential) -> Result<()> {
-    let state = legacy_state_for(path)?;
-    let Ok(bytes) = fs::read(state.join("host.json")) else {
-        return Ok(());
-    };
-    let Ok(sidecar) = serde_json::from_slice::<HostCredential>(&bytes) else {
-        return Ok(());
-    };
-    if sidecar.url != credential.url || sidecar.token != credential.token {
-        return Ok(());
-    }
-    migrate_saved_spaces(credential, &state)
 }
 
 fn credential_path() -> Result<PathBuf> {
@@ -424,26 +294,6 @@ pub fn populate_known_spaces(credential: &mut HostCredential, spaces: &[SpaceVie
     {
         credential.space_id = None;
     }
-}
-
-/// The marker the retired local-Space credential carried.
-///
-/// Its Account had an `is_admin` flag; a Control Plane Account never does. The
-/// typed probe replaces the old field lookups so the credential loader reads
-/// no response or saved file by string key.
-#[derive(Deserialize)]
-struct LegacyLocalCredential {
-    /// The retired Account. The deserializer only needs the shape to match.
-    #[allow(dead_code)]
-    account: LegacyLocalAccount,
-}
-
-/// The retired local-Space Account's admin flag.
-#[derive(Deserialize)]
-struct LegacyLocalAccount {
-    /// Whether the retired local Account administered its Space.
-    #[allow(dead_code)]
-    is_admin: bool,
 }
 
 /// The part of a sign-in answer that decides whether a code is needed.
@@ -2423,190 +2273,6 @@ mod tests {
         assert_eq!(credential.kind, HostCredentialKind::Host);
         assert_eq!(credential.space_id, None);
         assert!(credential.spaces.is_empty());
-    }
-
-    fn hosted_sidecar(directory: &std::path::Path) -> std::path::PathBuf {
-        let state = directory.join("credential.json.deployment");
-        std::fs::create_dir_all(state.join("spaces")).unwrap();
-        std::fs::write(
-            state.join("host.json"),
-            json!({
-                "url": "https://hosted.example",
-                "token": "hosted-token",
-                "account": {
-                    "id": "01890a5d-ac96-774b-bcce-b302099a8058",
-                    "email": "owner@example.com",
-                    "email_verified": true,
-                    "display_name": "Owner",
-                    "is_operator": true,
-                    "space_quota": 3,
-                },
-            })
-            .to_string(),
-        )
-        .unwrap();
-        std::fs::write(
-            state.join("spaces").join("space.json"),
-            json!({
-                "url": "https://old.hosted.example",
-                "token": "old-space-token",
-                "account": {
-                    "id": "01890a5d-ac96-774b-bcce-b302099a8057",
-                    "display_name": "Owner",
-                    "is_admin": true,
-                    "role": "owner",
-                },
-                "space_id": "01890a5d-ac96-774b-bcce-b302099a805c",
-                "address": "old",
-            })
-            .to_string(),
-        )
-        .unwrap();
-        std::fs::write(
-            state.join("current-space"),
-            "01890a5d-ac96-774b-bcce-b302099a805c",
-        )
-        .unwrap();
-        state
-    }
-
-    #[test]
-    fn a_hosted_sidecar_migrates_without_a_primary() {
-        let directory = tempfile::tempdir().unwrap();
-        let primary = directory.path().join("credential.json");
-        let state = hosted_sidecar(directory.path());
-        let credential = HostCredential::load_from(&primary).unwrap();
-        assert_eq!(credential.token, "hosted-token");
-        assert_eq!(
-            credential.space_id.as_deref(),
-            Some("01890a5d-ac96-774b-bcce-b302099a805c")
-        );
-        assert_eq!(
-            credential.spaces[0].local_user_id.as_deref(),
-            Some("01890a5d-ac96-774b-bcce-b302099a8057")
-        );
-        assert!(primary.is_file());
-        assert!(!state.exists());
-    }
-
-    #[test]
-    fn a_hosted_sidecar_replaces_a_retired_local_primary() {
-        let directory = tempfile::tempdir().unwrap();
-        let primary = directory.path().join("credential.json");
-        let state = hosted_sidecar(directory.path());
-        std::fs::write(
-            &primary,
-            json!({
-                "url": "http://127.0.0.1:7337",
-                "token": "retired-local-token",
-                "account": {
-                    "id": "01890a5d-ac96-774b-bcce-b302099a8059",
-                    "display_name": "Owner",
-                    "is_admin": true,
-                },
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let credential = HostCredential::load_from(&primary).unwrap();
-        assert_eq!(credential.token, "hosted-token");
-        assert_eq!(credential.spaces.len(), 1);
-        assert!(!state.exists());
-    }
-
-    #[test]
-    fn a_versioned_primary_imports_only_its_own_hosted_sidecar() {
-        let directory = tempfile::tempdir().unwrap();
-        let primary = directory.path().join("credential.json");
-        let state = hosted_sidecar(directory.path());
-        std::fs::write(
-            &primary,
-            json!({
-                "version": 1,
-                "kind": "host",
-                "url": "https://hosted.example",
-                "token": "hosted-token",
-                "account": {
-                    "id": "01890a5d-ac96-774b-bcce-b302099a8058",
-                    "email": "owner@example.com",
-                    "email_verified": true,
-                    "display_name": "Owner",
-                    "is_operator": true,
-                    "space_quota": 3,
-                },
-                "spaces": [],
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let credential = HostCredential::load_from(&primary).unwrap();
-        assert_eq!(credential.spaces.len(), 1);
-        assert_eq!(
-            credential.space_id.as_deref(),
-            Some("01890a5d-ac96-774b-bcce-b302099a805c")
-        );
-        assert!(
-            state.exists(),
-            "loading a valid primary does not consume the sidecar"
-        );
-    }
-
-    #[test]
-    fn a_retired_local_primary_without_a_sidecar_still_requires_login() {
-        let directory = tempfile::tempdir().unwrap();
-        let primary = directory.path().join("credential.json");
-        std::fs::write(
-            &primary,
-            json!({
-                "url": "http://127.0.0.1:7337",
-                "token": "retired-local-token",
-                "account": {
-                    "id": "01890a5d-ac96-774b-bcce-b302099a8059",
-                    "display_name": "Owner",
-                    "is_admin": true,
-                },
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let error = HostCredential::load_from(&primary).unwrap_err().to_string();
-        assert!(error.contains("retired local Space sign-in"), "{error}");
-        assert!(error.contains("neha login --url"), "{error}");
-    }
-
-    #[test]
-    fn a_new_empty_deployment_never_imports_another_deployments_spaces() {
-        let directory = tempfile::tempdir().unwrap();
-        let primary = directory.path().join("credential.json");
-        let state = hosted_sidecar(directory.path());
-        std::fs::write(
-            &primary,
-            json!({
-                "version": 1,
-                "kind": "host",
-                "url": "https://second.example",
-                "token": "second-token",
-                "account": {
-                    "id": "01890a5d-ac96-774b-bcce-b302099a805a",
-                    "email": "owner@example.com",
-                    "email_verified": true,
-                    "display_name": "Owner",
-                    "is_operator": true,
-                    "space_quota": 3,
-                },
-                "spaces": [],
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let credential = HostCredential::load_from(&primary).unwrap();
-        assert_eq!(credential.token, "second-token");
-        assert!(credential.spaces.is_empty());
-        assert_eq!(credential.space_id, None);
-        assert!(
-            state.exists(),
-            "valid new credentials do not consume another deployment's sidecar"
-        );
     }
 
     #[test]

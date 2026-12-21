@@ -16,7 +16,6 @@ pub mod diagnostics;
 pub(crate) mod error;
 pub mod home;
 pub mod identity;
-pub(crate) mod legacy;
 mod local;
 pub mod metrics;
 pub(crate) use neha_net::net;
@@ -274,20 +273,6 @@ pub mod test_support {
             url: &str,
         ) -> Result<reqwest::RequestBuilder, neha_model_client::ModelError> {
             transport.model_client().post(url)
-        }
-    }
-
-    pub mod legacy {
-        pub use super::super::legacy::{fail_cleanup_for_test, reset_cleanup_failure_for_test};
-    }
-
-    pub mod store {
-        pub fn fail_legacy_import_done_for_test(path: &std::path::Path) {
-            neha_record_sql::store::Store::fail_legacy_import_done_for_test(path);
-        }
-
-        pub fn reset_legacy_import_done_for_test(path: &std::path::Path) {
-            neha_record_sql::store::Store::reset_legacy_import_done_for_test(path);
         }
     }
 

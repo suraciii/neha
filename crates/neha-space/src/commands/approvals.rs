@@ -23,11 +23,9 @@ use crate::commands::{
 };
 
 mod decide;
-mod legacy_repair;
 mod list;
 
 pub(crate) use decide::approval_decide;
-pub(crate) use legacy_repair::repair_legacy_serverless_rules;
 pub(crate) use list::approval_cards_in;
 
 mod rules;

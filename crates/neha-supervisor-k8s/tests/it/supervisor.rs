@@ -4456,208 +4456,6 @@ async fn periodic_reconciliation_cleans_a_purged_tombstone_and_stops_scanning_it
     }));
 }
 
-#[tokio::test]
-async fn the_legacy_pass_labels_and_cleans_n_minus_one_leftovers() {
-    let clock = Arc::new(AtomicI64::new(1_000));
-    let app = TestApp::with_clock(Arc::clone(&clock));
-    assert_eq!(
-        app.call(
-            "POST",
-            "/v1/workers",
-            Some(worker_body(COMPUTER, None)),
-            Some(1),
-            true,
-        )
-        .await
-        .0,
-        StatusCode::CREATED
-    );
-    // An N-1 Supervisor wrote the intent without the intent label.
-    app.mock.update_annotation(
-        "persistentvolumeclaims",
-        &pvc_name(COMPUTER),
-        "neha.start-intent",
-        "1000",
-    );
-
-    // An N-1 Supervisor purged Space 2 without a purge-pending label and left
-    // resources behind.
-    assert_eq!(
-        app.call(
-            "POST",
-            "/v1/workers",
-            Some(worker_body_in(SPACE_2, COMPUTER_2)),
-            Some(1),
-            true,
-        )
-        .await
-        .0,
-        StatusCode::CREATED
-    );
-    assert_eq!(
-        app.call(
-            "DELETE",
-            &format!("/v1/spaces/{SPACE_2}/workers?keep_data=false"),
-            None,
-            Some(2),
-            true,
-        )
-        .await
-        .0,
-        StatusCode::NO_CONTENT
-    );
-    app.mock.update_labels(
-        "configmaps",
-        &format!("neha-space-epoch-{SPACE_2}"),
-        json!({ "neha.space_id": SPACE_2 }),
-    );
-    let leftover_labels = labels_in(SPACE_2, COMPUTER_2);
-    app.mock.seed(
-        "persistentvolumeclaims",
-        json!({
-            "metadata": { "name": pvc_name(COMPUTER_2), "labels": leftover_labels },
-            "spec": { "accessModes": ["ReadWriteOnce"], "resources": { "requests": { "storage": "1Gi" } } },
-        }),
-    );
-    app.mock.seed(
-        "secrets",
-        json!({
-            "metadata": { "name": format!("neha-tok-{COMPUTER_2}"), "labels": leftover_labels },
-            "data": { "token": "d29ya2VyLXRva2Vu" },
-        }),
-    );
-    app.mock.seed(
-        "pods",
-        json!({
-            "metadata": { "name": pod_name(COMPUTER_2), "labels": leftover_labels },
-            "spec": {
-                "containers": [{ "name": "worker", "image": "worker:test" }],
-                "restartPolicy": "Never",
-                "volumes": [{
-                    "name": "workspace",
-                    "persistentVolumeClaim": { "claimName": pvc_name(COMPUTER_2) },
-                }],
-            },
-            "status": { "phase": "Running" },
-        }),
-    );
-    let mut job_labels = leftover_labels.clone();
-    job_labels["neha.reset-generation"] = json!("1");
-    app.mock.seed(
-        "jobs",
-        json!({
-            "metadata": { "name": format!("neha-clean-{COMPUTER_2}-g1"), "labels": job_labels },
-            "spec": {
-                "template": {
-                    "spec": {
-                        "containers": [{ "name": "cleanup", "image": "worker:test" }],
-                        "restartPolicy": "Never",
-                        "volumes": [{
-                            "name": "workspace",
-                            "persistentVolumeClaim": { "claimName": pvc_name(COMPUTER_2) },
-                        }],
-                    },
-                },
-            },
-        }),
-    );
-
-    // The periodic pass only queries labels, so it must leave N-1 leftovers
-    // alone until the Leader runs the legacy pass.
-    app.reconcile().await;
-    assert!(app.mock.get("pods", &pod_name(COMPUTER_2)).is_some());
-    assert!(
-        app.mock
-            .get("jobs", &format!("neha-clean-{COMPUTER_2}-g1"))
-            .is_some()
-    );
-    assert!(
-        app.mock
-            .get("secrets", &format!("neha-tok-{COMPUTER_2}"))
-            .is_some()
-    );
-    assert!(
-        app.mock
-            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
-            .unwrap()["metadata"]["labels"]
-            .get("neha.has-intent")
-            .is_none()
-    );
-
-    app.supervisor.reconcile_legacy_once().await.unwrap();
-    for (resource, name) in [
-        ("pods", pod_name(COMPUTER_2)),
-        ("jobs", format!("neha-clean-{COMPUTER_2}-g1")),
-        ("secrets", format!("neha-tok-{COMPUTER_2}")),
-        ("persistentvolumeclaims", pvc_name(COMPUTER_2)),
-    ] {
-        assert!(
-            app.mock.get(resource, &name).is_none(),
-            "{resource}/{name} survived the legacy pass"
-        );
-    }
-    let tombstone = app
-        .mock
-        .get("configmaps", &format!("neha-space-epoch-{SPACE_2}"))
-        .unwrap();
-    assert_eq!(
-        tombstone["metadata"]["labels"]["neha.purge-pending"],
-        json!("1"),
-        "the legacy pass must select an N-1 tombstone for the periodic scan"
-    );
-    assert_eq!(tombstone["data"]["neha.purged-at"], json!("1000"));
-    assert!(
-        tombstone["data"].get("neha.purged-cleaned").is_none(),
-        "the quiescence window starts when the legacy pass records the purge"
-    );
-    let pvc = app
-        .mock
-        .get("persistentvolumeclaims", &pvc_name(COMPUTER))
-        .unwrap();
-    assert_eq!(pvc["metadata"]["labels"]["neha.has-intent"], json!("1"));
-    assert_eq!(
-        pvc["metadata"]["annotations"]["neha.start-intent"],
-        json!("1000")
-    );
-
-    // Once labeled, the regular periodic pass sees and expires the intent and
-    // cleans the tombstone whose quiescence window has now elapsed.
-    clock.store(2_000, Ordering::SeqCst);
-    app.mock.clear_requests();
-    app.reconcile().await;
-    let pvc = app
-        .mock
-        .get("persistentvolumeclaims", &pvc_name(COMPUTER))
-        .unwrap();
-    assert!(
-        pvc["metadata"]["annotations"]
-            .get("neha.start-intent")
-            .is_none()
-    );
-    assert!(pvc["metadata"]["labels"].get("neha.has-intent").is_none());
-    let tombstone = app
-        .mock
-        .get("configmaps", &format!("neha-space-epoch-{SPACE_2}"))
-        .unwrap();
-    assert_eq!(tombstone["data"]["neha.purged-cleaned"], json!("true"));
-    assert!(
-        tombstone["metadata"]["labels"]
-            .get("neha.purge-pending")
-            .is_none()
-    );
-
-    app.mock.clear_requests();
-    app.reconcile().await;
-    assert_eq!(app.mock.requests().len(), 5);
-    assert!(
-        !app.mock
-            .requests()
-            .iter()
-            .any(|request| request.path.contains("/configmaps/")),
-        "a cleaned tombstone must not be read again"
-    );
-}
-
 #[tokio::test(start_paused = true)]
 async fn a_rejected_watch_keeps_the_cache_unsynced_and_backs_off() {
     let app = TestApp::new();
@@ -4797,73 +4595,6 @@ async fn a_disconnected_watch_clears_readiness_and_reconnects() {
     );
 }
 
-#[tokio::test(start_paused = true)]
-async fn the_single_replica_loop_runs_the_legacy_scan_and_retries_failures() {
-    let clock = Arc::new(AtomicI64::new(1_000));
-    let app = Arc::new(TestApp::with_clock(Arc::clone(&clock)));
-    app.call(
-        "POST",
-        "/v1/workers",
-        Some(worker_body(COMPUTER, None)),
-        Some(1),
-        true,
-    )
-    .await;
-    app.mock.update_annotation(
-        "persistentvolumeclaims",
-        &pvc_name(COMPUTER),
-        "neha.start-intent",
-        "1000",
-    );
-    app.mock.fail_next_patch("persistentvolumeclaims");
-    let task = app.supervisor.clone().spawn_reconciliation();
-    settle().await;
-    let pvc = app
-        .mock
-        .get("persistentvolumeclaims", &pvc_name(COMPUTER))
-        .unwrap();
-    assert!(
-        pvc["metadata"]["labels"].get("neha.has-intent").is_none(),
-        "the injected failure must leave the first legacy scan incomplete"
-    );
-
-    tokio::time::advance(Duration::from_secs(60)).await;
-    settle().await;
-    let pvc = app
-        .mock
-        .get("persistentvolumeclaims", &pvc_name(COMPUTER))
-        .unwrap();
-    assert_eq!(
-        pvc["metadata"]["labels"]["neha.has-intent"],
-        json!("1"),
-        "the single-replica loop must retry the legacy scan"
-    );
-    let worker_lists = || {
-        app.mock
-            .requests()
-            .into_iter()
-            .filter(|request| {
-                request.method == "GET"
-                    && request.path.ends_with("/persistentvolumeclaims")
-                    && request.query.as_deref().is_some_and(|query| {
-                        query.contains("labelSelector=neha.worker")
-                            && !query.contains("neha.transfer")
-                    })
-            })
-            .count()
-    };
-    assert_eq!(worker_lists(), 2);
-
-    tokio::time::advance(Duration::from_secs(60)).await;
-    settle().await;
-    assert_eq!(
-        worker_lists(),
-        2,
-        "the legacy scan must not repeat after it succeeds"
-    );
-    task.abort();
-}
-
 #[tokio::test]
 async fn the_single_replica_loop_is_inert_when_leader_election_is_enabled() {
     let config = Config::new("neha-workers", TOKEN)
@@ -4905,44 +4636,6 @@ async fn the_single_replica_loop_is_inert_when_leader_election_is_enabled() {
         .get("persistentvolumeclaims", &pvc_name(COMPUTER))
         .unwrap();
     assert!(pvc["metadata"]["labels"].get("neha.has-intent").is_none());
-}
-
-#[tokio::test]
-async fn a_failed_legacy_scan_is_reported_and_retried() {
-    let clock = Arc::new(AtomicI64::new(1_000));
-    let app = TestApp::with_clock(Arc::clone(&clock));
-    app.call(
-        "POST",
-        "/v1/workers",
-        Some(worker_body(COMPUTER, None)),
-        Some(1),
-        true,
-    )
-    .await;
-    app.mock.update_annotation(
-        "persistentvolumeclaims",
-        &pvc_name(COMPUTER),
-        "neha.start-intent",
-        "1000",
-    );
-    app.mock.fail_next_patch("persistentvolumeclaims");
-    let result = app.supervisor.reconcile_legacy_once().await;
-    assert!(
-        result.is_err(),
-        "an item failure must be reported so the caller retries"
-    );
-    let pvc = app
-        .mock
-        .get("persistentvolumeclaims", &pvc_name(COMPUTER))
-        .unwrap();
-    assert!(pvc["metadata"]["labels"].get("neha.has-intent").is_none());
-
-    app.supervisor.reconcile_legacy_once().await.unwrap();
-    let pvc = app
-        .mock
-        .get("persistentvolumeclaims", &pvc_name(COMPUTER))
-        .unwrap();
-    assert_eq!(pvc["metadata"]["labels"]["neha.has-intent"], json!("1"));
 }
 
 #[tokio::test]
@@ -8175,13 +7868,21 @@ async fn reconcile_purged_space_removes_transfer_resources() {
         0,
         Some(&format!(r#"{{"sha256":"{TRANSFER_SHA}","bytes":32}}"#)),
     );
-    // An N-1 style tombstone lacks the purge-pending label and relies on the
-    // legacy pass to notice and clean the Space's transfer artifacts.
-    let mut tombstone = app.mock.get("configmaps", &config_map_name()).unwrap();
-    tombstone["data"]["neha.purged"] = json!("true");
-    tombstone["data"]["neha.epoch"] = json!("3");
-    app.mock.seed("configmaps", tombstone);
-    app.supervisor.reconcile_legacy_once().await.unwrap();
+    // Purging the Space leaves a tombstone the periodic pass selects, and the
+    // pass cleans the Space's transfer artifacts.
+    assert_eq!(
+        app.call(
+            "DELETE",
+            &format!("/v1/spaces/{SPACE}/workers?keep_data=false"),
+            None,
+            Some(2),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    app.reconcile().await;
     assert!(app.mock.list("jobs").is_empty());
     assert!(app.mock.list("secrets").is_empty());
     assert!(app.mock.list("pods").is_empty());
@@ -8189,7 +7890,8 @@ async fn reconcile_purged_space_removes_transfer_resources() {
     let tombstone = app.mock.get("configmaps", &config_map_name()).unwrap();
     assert_eq!(
         tombstone["metadata"]["labels"]["neha.purge-pending"],
-        json!("1")
+        json!("1"),
+        "the purge leaves a tombstone the periodic pass selects"
     );
     clock.store(2_000, Ordering::SeqCst);
     app.reconcile().await;

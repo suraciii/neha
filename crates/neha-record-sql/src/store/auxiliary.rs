@@ -18,7 +18,7 @@ use super::sql_error::SqlError as StoreError;
 use super::{
     CommandRecord, ContinuationWrite, DigestWatermark, MAX_REASONING_BYTES,
     MAX_REASONING_PREVIEW_CHARS, ReasoningRow, ReasoningSummary, RunMetadataWrite,
-    StoredPushSubscription, StoredReasoning, StoredRunMetadata, StoredSecret, StoredVaultValue,
+    StoredPushSubscription, StoredReasoning, StoredRunMetadata, StoredVaultValue,
     thinking_level_from_text, thinking_level_to_text,
 };
 
@@ -622,58 +622,8 @@ pub async fn get_or_create_master_key(
 }
 
 // ---------------------------------------------------------------------------
-// Legacy import & Web Push subscriptions
+// Web Push subscriptions
 // ---------------------------------------------------------------------------
-
-/// Returns whether the one-time legacy auxiliary import committed.
-pub async fn legacy_import_done(exec: &mut DbExec<'_>) -> Result<bool, StoreError> {
-    let mut q = exec.sql();
-    q.push("SELECT EXISTS(SELECT 1 FROM meta WHERE ")
-        .where_space()
-        .push("key = 'legacy_import_done')");
-    Ok(exec.fetch_bool(q).await?)
-}
-
-/// Imports legacy secret and Push subscription rows without replacing rows the
-/// database already owns, then marks `legacy_import_done`.
-pub async fn import_legacy_state(
-    exec: &mut DbExec<'_>,
-    secrets: &[StoredSecret],
-    subscriptions: &[StoredPushSubscription],
-) -> Result<(), StoreError> {
-    for secret in secrets {
-        let mut q = exec.sql();
-        q.insert("space_secrets")
-            .col("name", secret.name.as_str())
-            .col("ciphertext", secret.ciphertext.as_slice())
-            .col("updated_at", secret.updated_at)
-            .finish()
-            .on_conflict_do_nothing();
-        exec.execute(q).await?;
-    }
-    for subscription in subscriptions {
-        let mut q = exec.sql();
-        q.insert("push_subscriptions")
-            .col("endpoint", subscription.endpoint.as_str())
-            .col("account_id", subscription.account_id.as_str())
-            .col("session_id", subscription.session_id.as_deref())
-            .col("p256dh", subscription.p256dh.as_str())
-            .col("auth", subscription.auth.as_str())
-            .col("created_at", subscription.created_at)
-            .finish()
-            .on_conflict_do_nothing();
-        exec.execute(q).await?;
-    }
-    let mut meta = exec.sql();
-    meta.insert("meta")
-        .col("key", "legacy_import_done")
-        .col("value", Timestamp::now().as_microseconds().to_string())
-        .finish()
-        .on_conflict(&["key"])
-        .push(" DO UPDATE SET value = excluded.value");
-    exec.execute(meta).await?;
-    Ok(())
-}
 
 /// Returns every stored Web Push subscription ordered by `(created_at, endpoint)`.
 pub async fn push_subscriptions(

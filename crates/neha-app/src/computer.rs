@@ -24,7 +24,6 @@ use pairing::{
 };
 pub(crate) use pairing::{
     cli_session_name, credential_path, detected_machine_name, display_pairing_code,
-    migrate_legacy_credential,
 };
 
 use std::path::{Path, PathBuf};
@@ -71,9 +70,6 @@ pub async fn run(space: Option<String>, workspace: Option<PathBuf>) -> Result<()
     // migrated, and it must not be ignored now that one file holds every
     // Space.
     refuse_older_pairing()?;
-    // A session credential left in the working directory by the old resolver
-    // is a secret a Bot could read; refuse to serve when it cannot be cleaned.
-    migrate_legacy_credential()?;
     let pairing_directory = config_directory()?;
     let pairings = Pairings::load()?;
     let mut configs = selected_pairings(&pairings, space.as_deref())?;

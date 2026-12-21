@@ -587,7 +587,6 @@ async fn deleted_space_model_in_automation_is_not_misclassified_as_quota_exceede
             protocol: neha::surface::ProviderProtocol::ChatCompletions,
             base_url: "https://space-provider.example.com/v1".to_owned(),
             api_key: "sk-space-secret".to_owned(),
-            models: Vec::new(),
             default_model: Some("ephemeral-space-model".to_owned()),
             thinking: None,
             vendor: None,

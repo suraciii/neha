@@ -1352,9 +1352,8 @@ where
                 // write: it asks no approval and starts no action. The
                 // loaded schemas append to the run's tools, never reorder
                 // them, and the same call answers from the record on replay.
-                // The legacy loader name still reaches here for a recorded
-                // call, and a call whose arguments failed to parse falls
-                // through and is recorded as the failed action it is.
+                // A call whose arguments failed to parse falls through and is
+                // recorded as the failed action it is.
                 if call.recorded.server.is_none()
                     && tools::is_load_tools(&call.recorded.tool)
                     && let Ok(tools::Call::Space(tools::SpaceCall::LoadTools(request))) =

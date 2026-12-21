@@ -470,7 +470,7 @@ async fn restore(from: &Path, data: &Path, force: bool) -> Result<()> {
     for (path, permissions) in file_permissions {
         match fs::set_permissions(&path, permissions) {
             Ok(()) => {}
-            // Credential invalidation removes imported legacy secret files.
+            // A snapshot entry that is already absent stays skipped.
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
                 return Err(error).with_context(|| {

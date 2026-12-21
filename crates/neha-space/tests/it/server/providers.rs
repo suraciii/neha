@@ -418,7 +418,6 @@ async fn catalog_metadata_is_previewed_inherited_and_overridden() {
             protocol: ProviderProtocol::ChatCompletions,
             base_url: "http://127.0.0.1:9/v1".to_owned(),
             api_key: "sk-test".to_owned(),
-            models: Vec::new(),
             default_model: None,
             thinking: None,
             vendor: None,
@@ -635,7 +634,6 @@ async fn a_partial_catalog_limit_falls_through_to_discovery_and_survives_an_edit
             protocol: ProviderProtocol::ChatCompletions,
             base_url: format!("http://{endpoint_addr}/v1"),
             api_key: "sk-test".to_owned(),
-            models: Vec::new(),
             default_model: None,
             thinking: None,
             vendor: None,
@@ -794,7 +792,6 @@ async fn discovery_inherits_a_named_catalog_and_keeps_overrides_across_refresh()
             protocol: ProviderProtocol::ChatCompletions,
             base_url: format!("http://{addr}/v1"),
             api_key: "sk-test".to_owned(),
-            models: Vec::new(),
             default_model: None,
             thinking: None,
             vendor: None,
@@ -912,7 +909,6 @@ async fn discovery_adds_only_the_selected_model_names() {
             protocol: ProviderProtocol::ChatCompletions,
             base_url: format!("http://{addr}/v1"),
             api_key: String::new(),
-            models: Vec::new(),
             default_model: None,
             thinking: None,
             vendor: None,
@@ -943,7 +939,6 @@ async fn discovery_adds_only_the_selected_model_names() {
             protocol: ProviderProtocol::ChatCompletions,
             base_url: format!("http://{addr}/v1"),
             api_key: String::new(),
-            models: Vec::new(),
             default_model: None,
             thinking: None,
             vendor: None,
@@ -979,12 +974,11 @@ async fn a_provider_write_waits_for_the_bot_selection_lock() {
             name: None,
             selected_models: Vec::new(),
             enabled_models: Vec::new(),
-            declarations: Vec::new(),
             metadata_vendor: None,
             protocol: ProviderProtocol::ChatCompletions,
             base_url: "http://127.0.0.1:1/v1".to_owned(),
             api_key: "sk-test".to_owned(),
-            models: vec![model_spec(
+            declarations: vec![model_spec(
                 "thinker",
                 true,
                 true,
@@ -1054,7 +1048,6 @@ async fn a_provider_write_waits_for_the_bot_selection_lock() {
                 protocol: ProviderProtocol::ChatCompletions,
                 base_url: format!("http://{addr}/v1"),
                 api_key: "sk-test".to_owned(),
-                models: Vec::new(),
                 default_model: None,
                 thinking: None,
                 vendor: None,
@@ -1144,12 +1137,11 @@ async fn a_provider_add_leaves_a_stranded_bot_to_its_next_request() {
             name: None,
             selected_models: Vec::new(),
             enabled_models: Vec::new(),
-            declarations: Vec::new(),
             metadata_vendor: None,
             protocol: ProviderProtocol::ChatCompletions,
             base_url: "http://127.0.0.1:1/v1".to_owned(),
             api_key: "sk-test".to_owned(),
-            models: vec![model_spec(
+            declarations: vec![model_spec(
                 "thinker",
                 true,
                 true,
@@ -1187,12 +1179,11 @@ async fn a_provider_add_leaves_a_stranded_bot_to_its_next_request() {
         name: None,
         selected_models: Vec::new(),
         enabled_models: Vec::new(),
-        declarations: Vec::new(),
         metadata_vendor: None,
         protocol: ProviderProtocol::ChatCompletions,
         base_url: "http://127.0.0.1:2/v1".to_owned(),
         api_key: "sk-test".to_owned(),
-        models: vec![model_spec("plain", false, true, Vec::new())],
+        declarations: vec![model_spec("plain", false, true, Vec::new())],
         default_model: Some("plain".to_owned()),
         thinking: None,
         vendor: None,
@@ -1548,7 +1539,6 @@ async fn a_provider_discovers_and_refreshes_its_models() {
             protocol: ProviderProtocol::ChatCompletions,
             base_url: format!("http://{addr}/v1"),
             api_key: "sk-test".to_owned(),
-            models: Vec::new(),
             default_model: None,
             thinking: None,
             vendor: None,
@@ -1663,6 +1653,7 @@ async fn an_admin_replaces_a_provider_key_once() {
             "id": provider,
             "protocol": "chat_completions",
             "base_url": "http://127.0.0.1:1/v1",
+            "discovery_mode": "named",
             "vendor": null,
             "scope": "space",
         }])
@@ -1844,6 +1835,7 @@ async fn an_admin_removes_a_provider_its_models_and_its_key_once() {
             "id": kept_provider,
             "protocol": "chat_completions",
             "base_url": "http://127.0.0.1:2/v1",
+            "discovery_mode": "named",
             "vendor": null,
             "scope": "space",
         }]),
@@ -1935,6 +1927,7 @@ async fn an_admin_removes_a_provider_its_models_and_its_key_once() {
             "id": kept_provider,
             "protocol": "chat_completions",
             "base_url": "http://127.0.0.1:2/v1",
+            "discovery_mode": "named",
             "vendor": null,
             "scope": "space",
         }])
@@ -3280,7 +3273,6 @@ async fn a_catalog_vendors_thinking_values_can_be_overridden_and_reset() {
             protocol: ProviderProtocol::OpenAiResponses,
             base_url: "https://api.openai.com/v1".to_owned(),
             api_key: "sk-test".to_owned(),
-            models: Vec::new(),
             default_model: None,
             thinking: None,
             vendor: Some("openai".to_owned()),
@@ -3385,7 +3377,6 @@ async fn a_manual_refresh_keeps_an_admins_thinking_values() {
             protocol: ProviderProtocol::ChatCompletions,
             base_url: format!("http://{addr}/v1"),
             api_key: "sk-test".to_owned(),
-            models: Vec::new(),
             default_model: None,
             thinking: None,
             vendor: None,
@@ -3455,17 +3446,24 @@ async fn a_default_change_waits_for_the_refresh_it_races() {
     // refresh is provably in flight while the default changes.
     let arrived = std::sync::Arc::new(tokio::sync::Notify::new());
     let release = std::sync::Arc::new(tokio::sync::Notify::new());
+    let requests = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let app = {
         let arrived = std::sync::Arc::clone(&arrived);
         let release = std::sync::Arc::clone(&release);
+        let requests = std::sync::Arc::clone(&requests);
         Router::new().route(
             "/v1/models",
             get(move || {
                 let arrived = std::sync::Arc::clone(&arrived);
                 let release = std::sync::Arc::clone(&release);
+                let requests = std::sync::Arc::clone(&requests);
                 async move {
-                    arrived.notify_one();
-                    release.notified().await;
+                    // The add's discovery answers at once; the refresh's
+                    // discovery holds until the test releases it.
+                    if requests.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0 {
+                        arrived.notify_one();
+                        release.notified().await;
+                    }
                     axum::Json(json!({
                         "data": [{"id": "fast"}, {"id": "slow"}],
                     }))
@@ -3484,18 +3482,37 @@ async fn a_default_change_waits_for_the_refresh_it_races() {
     let added = command(
         &mut socket,
         Id::new(),
-        provider_add_models(
-            format!("http://{addr}/v1"),
-            vec![
-                model_spec("fast", false, true, Vec::new()),
-                model_spec("slow", false, true, Vec::new()),
-            ],
-        ),
+        CommandCall::ProviderAdd(ProviderAdd {
+            name: None,
+            declarations: Vec::new(),
+            metadata_vendor: None,
+            protocol: ProviderProtocol::ChatCompletions,
+            base_url: format!("http://{addr}/v1"),
+            api_key: "sk-test".to_owned(),
+            default_model: Some("fast".to_owned()),
+            thinking: None,
+            vendor: None,
+            discover: true,
+            selected_models: Vec::new(),
+            enabled_models: Vec::new(),
+            personal: false,
+        }),
     )
     .await;
     let provider: Id = serde_json::from_value(added["provider"].clone()).unwrap();
-    let fast: Id = serde_json::from_value(added["models"][0]["id"].clone()).unwrap();
-    let slow: Id = serde_json::from_value(added["models"][1]["id"].clone()).unwrap();
+    let model_id = |name: &str| -> Id {
+        serde_json::from_value(
+            added["models"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|model| model["name"] == json!(name))
+                .unwrap()["id"]
+                .clone(),
+        )
+        .unwrap()
+    };
+    let (fast, slow) = (model_id("fast"), model_id("slow"));
 
     let mut refresh_socket = open_socket(&running, &token).await;
     let refresh = tokio::spawn(async move {
@@ -3593,7 +3610,6 @@ async fn a_provider_without_discovery_is_declared_manually() {
             protocol: ProviderProtocol::ChatCompletions,
             base_url: format!("http://{addr}/v1"),
             api_key: "sk-test".to_owned(),
-            models: Vec::new(),
             default_model: None,
             thinking: None,
             vendor: None,
@@ -3662,7 +3678,6 @@ async fn a_responses_provider_refreshes_its_discovered_models() {
             protocol: ProviderProtocol::OpenAiResponses,
             base_url: format!("http://{addr}/v1"),
             api_key: "sk-test".to_owned(),
-            models: Vec::new(),
             default_model: None,
             thinking: None,
             vendor: None,
@@ -3899,12 +3914,11 @@ async fn a_default_model_change_is_left_to_the_next_request() {
             name: None,
             selected_models: Vec::new(),
             enabled_models: Vec::new(),
-            declarations: Vec::new(),
             metadata_vendor: None,
             protocol: ProviderProtocol::ChatCompletions,
             base_url: "http://127.0.0.1:1/v1".to_owned(),
             api_key: "sk-test".to_owned(),
-            models: vec![
+            declarations: vec![
                 model_spec(
                     "thinker",
                     true,
@@ -4730,7 +4744,6 @@ async fn a_saved_provider_test_probes_a_draft_address_with_its_sealed_key() {
             protocol: ProviderProtocol::ChatCompletions,
             base_url: "http://127.0.0.1:1/v1".to_owned(),
             api_key: "sk-test".to_owned(),
-            models: Vec::new(),
             default_model: None,
             thinking: None,
             vendor: None,
@@ -5133,7 +5146,6 @@ async fn custom_enabled_models_personal_connect_and_v1_auth_propagation() {
             protocol: ProviderProtocol::ChatCompletions,
             base_url: format!("http://{address}/v1"),
             api_key: "sk-live".to_owned(),
-            models: Vec::new(),
             declarations: Vec::new(),
             default_model: None,
             thinking: None,
@@ -5158,7 +5170,6 @@ async fn custom_enabled_models_personal_connect_and_v1_auth_propagation() {
             protocol: ProviderProtocol::ChatCompletions,
             base_url: format!("http://{address}/v1"),
             api_key: "sk-live".to_owned(),
-            models: Vec::new(),
             declarations: Vec::new(),
             default_model: None,
             thinking: None,
@@ -5289,7 +5300,6 @@ async fn custom_provider_matches_known_models_from_catalog_and_searches_specs() 
             protocol: ProviderProtocol::OpenAiResponses,
             base_url: format!("http://{addr}/v1"),
             api_key: String::new(),
-            models: Vec::new(),
             default_model: Some("deepseek-v4.1-flash".to_owned()),
             thinking: None,
             vendor: None,

@@ -143,14 +143,6 @@ pub struct ProjectionMetadata {
     /// prove, so hydration reserves them conservatively over existing
     /// Computers.
     pub used_bot_workspace_dirs_complete_seq: Option<Seq>,
-    /// Highest rule sequence covered by a completed legacy Computer MCP rule
-    /// repair pass (`meta.legacy_computer_mcp_rules_repaired_seq`).
-    ///
-    /// [`crate::store::ProjectedStore::open`] captures this watermark from its
-    /// single `projection_metadata()` read; once present, Space startup's
-    /// legacy-rule repair trusts that completed pass and skips the scan (and
-    /// its approvals query) entirely.
-    pub legacy_computer_mcp_rules_repaired_seq: Option<Seq>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -577,7 +569,6 @@ mod tests {
                 used_bot_workspace_dirs_by_computer: BTreeMap::new(),
                 used_bot_workspace_dir_owners_by_computer: BTreeMap::new(),
                 used_bot_workspace_dirs_complete_seq: None,
-                legacy_computer_mcp_rules_repaired_seq: None,
             };
             assert!(
                 !metadata.needs_cache_validation(MAX_AUTHORITY_KIND_VERSION),
@@ -678,7 +669,6 @@ mod tests {
             used_bot_workspace_dirs_by_computer: BTreeMap::new(),
             used_bot_workspace_dir_owners_by_computer: BTreeMap::new(),
             used_bot_workspace_dirs_complete_seq: None,
-            legacy_computer_mcp_rules_repaired_seq: None,
         };
         let HydratedProjectionTrust::Trusted(state) =
             metadata.trust_and_hydrate(MAX_AUTHORITY_KIND_VERSION)
@@ -783,7 +773,6 @@ mod tests {
             used_bot_workspace_dirs_by_computer: BTreeMap::from([(second, second_map)]),
             used_bot_workspace_dir_owners_by_computer: BTreeMap::from([(second, second_owners)]),
             used_bot_workspace_dirs_complete_seq: None,
-            legacy_computer_mcp_rules_repaired_seq: None,
         };
         let HydratedProjectionTrust::Trusted(state) =
             metadata.trust_and_hydrate(MAX_AUTHORITY_KIND_VERSION)
@@ -906,7 +895,6 @@ mod tests {
                 ]),
             )]),
             used_bot_workspace_dirs_complete_seq: Some(Seq::from_i64(5).unwrap()),
-            legacy_computer_mcp_rules_repaired_seq: None,
         };
         let stale = ProjectionMetadata {
             used_bot_workspace_dirs_complete_seq: Some(Seq::from_i64(4).unwrap()),
@@ -976,7 +964,6 @@ mod tests {
             used_bot_workspace_dirs_by_computer: BTreeMap::new(),
             used_bot_workspace_dir_owners_by_computer: BTreeMap::new(),
             used_bot_workspace_dirs_complete_seq: None,
-            legacy_computer_mcp_rules_repaired_seq: None,
         };
         let valid_hot = |updated_seq: i64| HotProjectionRows {
             space_settings: vec![settings_row(updated_seq)],
@@ -1347,7 +1334,6 @@ mod tests {
             used_bot_workspace_dirs_by_computer: BTreeMap::new(),
             used_bot_workspace_dir_owners_by_computer: BTreeMap::new(),
             used_bot_workspace_dirs_complete_seq: None,
-            legacy_computer_mcp_rules_repaired_seq: None,
         };
         assert!(catchup.needs_cache_validation(MAX_AUTHORITY_KIND_VERSION));
         assert!(catchup.needs_hot_projections(MAX_AUTHORITY_KIND_VERSION));
