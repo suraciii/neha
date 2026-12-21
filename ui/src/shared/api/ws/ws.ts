@@ -138,6 +138,7 @@ const UNIT_COMMAND_NAMES = [
   "user_list",
   "space_settings",
   "space_info",
+  "feature_flags",
   "notification_list",
   "preference_list",
   "quota_status",
@@ -552,6 +553,15 @@ export class Commands {
     // Reconnect replaces this set, so a different older Space still closes
     // the multi-File path instead of inheriting the previous Space's answer.
     return this.serverCapabilities.has("message_files_v1");
+  }
+
+  /**
+   * Whether this Space advertises `feature_flags` in its hello capabilities.
+   * Before the greeting, or against an N-1 Space that lacks the capability,
+   * returns false so the client never sends an unknown `feature_flags` command.
+   */
+  supportsFeatureFlags(): boolean {
+    return this.serverCapabilities.has("feature_flags");
   }
 
   /**

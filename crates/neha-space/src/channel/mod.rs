@@ -91,21 +91,6 @@ pub fn now_micros() -> i64 {
     neha::time::Timestamp::now().as_microseconds()
 }
 
-/// Returns whether the operator allows the WeChat channel.
-///
-/// The default is on: a Hosted Deployment that must not let tenants bind
-/// WeChat sets `NEHA_CHANNEL_WEIXIN_ENABLED=0`, and the API then reports the
-/// channel as unavailable instead of opening a socket.
-pub fn enabled_from_env() -> bool {
-    match std::env::var("NEHA_CHANNEL_WEIXIN_ENABLED") {
-        Ok(value) => !matches!(
-            value.trim().to_ascii_lowercase().as_str(),
-            "0" | "false" | "off" | "no"
-        ),
-        Err(_) => true,
-    }
-}
-
 /// One external media item a poller forwards to the Space.
 ///
 /// The Space downloads the bytes itself: the poller holds no File store, and

@@ -187,6 +187,10 @@ export class FakeCommands {
     return space.messageFilesSupported;
   }
 
+  supportsFeatureFlags(): boolean {
+    return space.featureFlagsSupported;
+  }
+
   supportsOutgoingDraftEdits(): boolean {
     return space.outgoingDraftEditsSupported;
   }
@@ -462,6 +466,7 @@ export class FakeCommands {
       case "plugin_remove":
         return pluginsCommand(ctx, name, args);
       case "user_list":
+      case "feature_flags":
       case "space_settings":
       case "space_update":
       case "quota_status":

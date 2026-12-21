@@ -17,8 +17,7 @@ use neha_channel::{ChannelError, ChannelKind};
 
 use super::{
     AUTH_TTL_SECONDS, AUTH_TTL_US, MAX_PENDING_AUTH_PER_USER, STATUS_ACTIVE, STATUS_DISABLED,
-    STATUS_PAUSED, STATUS_REAUTH_REQUIRED, SYNC_SMART, SYNC_WECHAT_ONLY, enabled_from_env,
-    now_micros, secret_name,
+    STATUS_PAUSED, STATUS_REAUTH_REQUIRED, SYNC_SMART, SYNC_WECHAT_ONLY, now_micros, secret_name,
 };
 use crate::error::ApiError;
 use crate::secrets::{Secrets, SecretsError};
@@ -313,19 +312,6 @@ pub struct Channels {
 }
 
 impl Channels {
-    /// Opens the channel state for one Space and loads its connections.
-    ///
-    /// A connection whose token cannot be opened stays pollable by the manager
-    /// but cannot deliver from this process; the row keeps its generation so a
-    /// re-scan repairs it.
-    pub(crate) async fn open(
-        store: Arc<dyn neha_record_sql::store::RecordBackend>,
-        secrets: Arc<Secrets>,
-        security: &crate::config::SecurityPolicy,
-    ) -> Arc<Self> {
-        Self::open_with_enabled(store, secrets, security, enabled_from_env()).await
-    }
-
     /// Opens the channel state with an explicit operator switch.
     pub(crate) async fn open_with_enabled(
         store: Arc<dyn neha_record_sql::store::RecordBackend>,

@@ -357,6 +357,50 @@ pub async fn deployment_plugin_snapshot(
     }
 }
 
+/// The Control Plane / Deployment seam serving the effective feature flag rule set.
+///
+/// Reads are synchronous and lock-free so Command handlers, channels, and Run
+/// startup pay zero async I/O overhead. A directly opened Space without a
+/// Hosting seam falls back to `SpaceConfig.features`.
+pub trait DeploymentFlags: Send + Sync {
+    /// Returns the deployment's current effective feature flag ruleset.
+    fn ruleset(&self) -> std::sync::Arc<neha::flags::FlagRuleSet>;
+}
+
+/// Static [`DeploymentFlags`] backed by an immutable startup ruleset.
+#[derive(Clone, Debug)]
+pub struct StaticDeploymentFlags(std::sync::Arc<neha::flags::FlagRuleSet>);
+
+impl StaticDeploymentFlags {
+    /// Wraps one startup ruleset.
+    #[must_use]
+    pub fn new(ruleset: neha::flags::FlagRuleSet) -> Self {
+        Self(std::sync::Arc::new(ruleset))
+    }
+}
+
+impl DeploymentFlags for StaticDeploymentFlags {
+    fn ruleset(&self) -> std::sync::Arc<neha::flags::FlagRuleSet> {
+        std::sync::Arc::clone(&self.0)
+    }
+}
+
+/// Resolves the effective feature flag ruleset for one Space.
+///
+/// Under a Hosting deployment, the [`DeploymentFlags`] seam is the single
+/// authoritative source (matching [`deployment_plugin_snapshot`]). A directly
+/// opened Space without a Hosting seam falls back to `config.features`.
+#[must_use]
+pub fn effective_flag_ruleset(
+    seam: Option<&std::sync::Arc<dyn DeploymentFlags>>,
+    config: &crate::config::SpaceConfig,
+) -> std::sync::Arc<neha::flags::FlagRuleSet> {
+    match seam {
+        Some(seam) => seam.ruleset(),
+        None => std::sync::Arc::new(config.features.clone()),
+    }
+}
+
 /// A directory refusal translated to the Space API's status and error shape.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpaceDirectoryError {

@@ -75,6 +75,8 @@ const primaryChat = { id: "h1", bot: "b1", owner: "u1" } as unknown as Chat;
 
 function workspaceFeed(options: {
   command: (name: string) => Promise<unknown>;
+  supportsFeatureFlags?: () => boolean;
+  updateFlags?: (patch: unknown) => void;
   activeConversation?: () => Conversation | null;
   selectConversation?: (
     conversation: Conversation,
@@ -88,8 +90,10 @@ function workspaceFeed(options: {
       command: options.command,
       subscribe: vi.fn(),
       supportsStandingWork: () => false,
+      supportsFeatureFlags: options.supportsFeatureFlags ?? (() => false),
     } as unknown as Commands,
     updateShell: vi.fn(),
+    updateFlags: options.updateFlags,
     updateChat: vi.fn(),
     applyRecordEvent: vi.fn(),
     applyMutedEvent: vi.fn(),
@@ -159,5 +163,113 @@ describe("the workspace read", () => {
     await feed.loadWorkspace(false);
 
     expect(selectConversation).not.toHaveBeenCalled();
+  });
+
+  it("never sends feature_flags to an older Space that omits the capability", async () => {
+    const command = vi.fn(async (name: string) =>
+      name === "bot_list" ? [primaryBot] : name === "chat_list" ? [primaryChat] : [],
+    );
+    const updateFlags = vi.fn();
+    const feed = workspaceFeed({
+      command,
+      supportsFeatureFlags: () => false,
+      updateFlags,
+    });
+
+    await feed.loadWorkspace(false);
+
+    expect(command).not.toHaveBeenCalledWith("feature_flags");
+    expect(updateFlags).toHaveBeenCalledWith({
+      featureFlags: {},
+      labs: [],
+      flagsStatus: "ready",
+    });
+  });
+
+  it("loads feature flags when supported and preserves prior flags on transient failure", async () => {
+    let failFlags = false;
+    const command = vi.fn(async (name: string) => {
+      if (name === "feature_flags") {
+        if (failFlags) throw new Error("transient error");
+        return {
+          revision: 1,
+          flags: { channel_weixin: true },
+          labs: [],
+          details: [],
+        };
+      }
+      if (name === "bot_list") return [primaryBot];
+      if (name === "chat_list") return [primaryChat];
+      return [];
+    });
+    const updateFlags = vi.fn();
+    const feed = workspaceFeed({
+      command,
+      supportsFeatureFlags: () => true,
+      updateFlags,
+    });
+
+    await feed.loadWorkspace(false);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(updateFlags).toHaveBeenLastCalledWith({
+      featureFlags: { channel_weixin: true },
+      labs: [],
+      flagsStatus: "ready",
+    });
+
+    failFlags = true;
+    await feed.loadFeatureFlags();
+    expect(updateFlags).toHaveBeenLastCalledWith({ flagsStatus: "error" });
+  });
+
+  it("discards stale and post-reset feature_flags answers", async () => {
+    let resolveFirst!: (value: unknown) => void;
+    let resolveSecond!: (value: unknown) => void;
+    let calls = 0;
+    const command = vi.fn((name: string) => {
+      if (name === "feature_flags") {
+        calls += 1;
+        return new Promise((resolve) => {
+          if (calls === 1) resolveFirst = resolve;
+          else resolveSecond = resolve;
+        });
+      }
+      return Promise.resolve([]);
+    });
+    const updateFlags = vi.fn();
+    const feed = workspaceFeed({
+      command,
+      supportsFeatureFlags: () => true,
+      updateFlags,
+    });
+
+    const first = feed.loadFeatureFlags();
+    const second = feed.loadFeatureFlags();
+    // Resolve second first, then stale first: stale answer must be ignored.
+    resolveSecond({ revision: 2, flags: { channel_weixin: false }, labs: [], details: [] });
+    await second;
+    resolveFirst({ revision: 1, flags: { channel_weixin: true }, labs: [], details: [] });
+    await first;
+    expect(updateFlags).toHaveBeenCalledTimes(1);
+    expect(updateFlags).toHaveBeenLastCalledWith({
+      featureFlags: { channel_weixin: false },
+      labs: [],
+      flagsStatus: "ready",
+    });
+
+    // An in-flight read across resetSession() must also be discarded.
+    let resolveThird!: (value: unknown) => void;
+    command.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveThird = resolve;
+        }),
+    );
+    const third = feed.loadFeatureFlags();
+    feed.resetSession();
+    resolveThird({ revision: 3, flags: { channel_weixin: true }, labs: [], details: [] });
+    await third;
+    expect(updateFlags).toHaveBeenCalledTimes(1);
   });
 });

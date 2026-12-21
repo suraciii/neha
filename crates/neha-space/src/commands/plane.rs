@@ -139,6 +139,8 @@ pub struct CommandPlane {
     /// The Control Plane's Deployment plugin settings seam, when this Space
     /// runs under a Hosting process.
     pub(crate) deployment_plugins: Option<Arc<dyn crate::seam::DeploymentPlugins>>,
+    /// The Deployment's feature flag seam, when this Space runs under Hosting.
+    pub(crate) deployment_flags: Option<Arc<dyn crate::seam::DeploymentFlags>>,
     /// Per-Space in-memory tracker for active in-flight Model call reservations.
     pub(crate) quota_reservations: Arc<neha_record::billing::QuotaReservations>,
     pub(crate) browser_host: String,
@@ -197,6 +199,19 @@ impl CommandPlane {
     /// Returns whether the owning Space has stopped accepting work.
     pub(crate) fn is_closed(&self) -> bool {
         self.closed.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Returns the effective deployment feature flag ruleset for this Space.
+    #[must_use]
+    pub(crate) fn effective_flags(&self) -> Arc<neha::flags::FlagRuleSet> {
+        crate::seam::effective_flag_ruleset(self.deployment_flags.as_ref(), &self.config)
+    }
+
+    /// Returns whether one deployment/ops feature flag is currently enabled.
+    #[must_use]
+    pub(crate) fn flag_enabled(&self, flag: neha::flags::FeatureFlag) -> bool {
+        self.effective_flags()
+            .is_enabled(flag, neha::flags::LabsOverride::default())
     }
 
     /// Returns whether this Space is a personal Local deployment.
@@ -300,6 +315,7 @@ impl CommandPlane {
             mcp_tools: &self.mcp_tools,
             runs: &self.runs,
             deployment_plugins: self.deployment_plugins.as_ref(),
+            deployment_flags: self.deployment_flags.as_ref(),
             run_wake: None,
             expiry: self.expiry.clone(),
             standing: &self.standing,

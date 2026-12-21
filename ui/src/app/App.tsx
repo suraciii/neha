@@ -501,6 +501,7 @@ export default function App() {
   });
   recordFeed = createRecordFeed({
     ...chatRuntime.recordHooks,
+    updateFlags: updateShell,
     openBoard: (boardId, thread, message) => {
       openBoard(boardId, {
         focus: thread

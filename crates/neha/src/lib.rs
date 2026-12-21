@@ -21,6 +21,7 @@ pub mod diagnostics;
 pub mod error;
 pub mod event;
 pub mod file;
+pub mod flags;
 pub mod folder;
 pub mod guides;
 pub mod id;

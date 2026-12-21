@@ -11446,6 +11446,7 @@ fn computer_mcp_review_deps(
         computer: Arc::clone(&base.plane.computer),
         host: Arc::clone(&base.plane.host),
         quota: Arc::clone(&base.plane.quota),
+        flags: Arc::clone(&base.plane.flags),
         executor: Arc::clone(&base.plane.executor),
     });
     neha_bot::run::RunDeps {
