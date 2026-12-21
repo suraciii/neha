@@ -982,6 +982,7 @@ impl SpaceServer {
             )
         };
         let space_id = space_id.unwrap_or_else(|| store.space_scope().to_owned());
+        crate::commands::approvals::repair_legacy_serverless_rules(&store).await?;
         let runtime = SharedRuntime::default();
         let bot_runtime = neha_bot::runtime::SharedRuntime::default();
         let local_process_managers =

@@ -9625,9 +9625,13 @@ async fn reopen_fixture_store(
             .await
             .expect("the fixture record opens again"),
     );
-    neha_record_sql::store::ProjectedStore::open(record)
+    let store = neha_record_sql::store::ProjectedStore::open(record)
         .await
-        .expect("the restarted projection opens")
+        .expect("the restarted projection opens");
+    crate::commands::approvals::repair_legacy_serverless_rules(&store)
+        .await
+        .expect("the legacy serverless rule repair runs on startup");
+    store
 }
 
 async fn append_test_events(
@@ -10079,6 +10083,58 @@ async fn legacy_computer_mcp_process_start_rule_is_repaired_on_open() {
         .expect("the process_start repair is persisted in SQL");
     assert_eq!(persisted.server, Some(expected_server));
     assert_eq!(persisted.command_prefix, None);
+}
+
+#[tokio::test]
+async fn projected_store_open_leaves_legacy_rules_untouched_until_startup_repair_runs() {
+    let fixture = computer_mcp_approval_fixture().await;
+    let approval = Id::new();
+    record_legacy_computer_mcp_card(
+        &fixture,
+        approval,
+        Id::new(),
+        "app_act",
+        json!({"app": "Notes", "action": "type", "text": "hi"}),
+        "computer:fake: app_act",
+    )
+    .await;
+    let legacy_rule = Id::new();
+    record_legacy_allow_rule(&fixture, approval, legacy_rule, "app_act", None).await;
+
+    let record = std::sync::Arc::new(
+        neha_record_sql::store::Store::open(&fixture.space.home)
+            .await
+            .expect("the fixture record opens"),
+    );
+    let store = neha_record_sql::store::ProjectedStore::open(record)
+        .await
+        .expect("ProjectedStore::open succeeds without running approval repair");
+    assert_eq!(
+        store.legacy_computer_mcp_rules_repaired_seq(),
+        None,
+        "ProjectedStore::open captures the persisted watermark without running repair"
+    );
+    assert!(
+        test_rules(&store)
+            .iter()
+            .any(|rule| rule.rule == legacy_rule && rule.server.is_none()),
+        "ProjectedStore::open must not mutate legacy approval rules"
+    );
+
+    crate::commands::approvals::repair_legacy_serverless_rules(&store)
+        .await
+        .expect("Space startup repair succeeds");
+    assert_eq!(
+        store.legacy_computer_mcp_rules_repaired_seq(),
+        Some(store.seq()),
+        "startup repair updates the cached watermark at the completion cursor"
+    );
+    assert!(
+        test_rules(&store)
+            .iter()
+            .all(|rule| rule.rule != legacy_rule),
+        "startup repair replaces the legacy serverless rule"
+    );
 }
 
 #[tokio::test]

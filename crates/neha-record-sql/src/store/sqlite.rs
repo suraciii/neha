@@ -466,7 +466,15 @@ impl StoreTx for SqliteStore {
         Box::pin(async move { self.writer.run_exec(move |exec| op(exec)).await })
     }
 
-    fn write_op<'a, T, F>(&'a self, op: F) -> BoxFuture<'a, Result<T, SqlError>>
+    fn fenced_aux_write_op<'a, T, F>(&'a self, op: F) -> BoxFuture<'a, Result<T, SqlError>>
+    where
+        T: Send + 'static,
+        F: for<'c> FnOnce(DbExec<'c>) -> BoxFuture<'c, Result<T, SqlError>> + Send + 'static,
+    {
+        Box::pin(async move { self.writer.run_tx(move |exec| op(exec)).await })
+    }
+
+    fn serialized_fenced_write_op<'a, T, F>(&'a self, op: F) -> BoxFuture<'a, Result<T, SqlError>>
     where
         T: Send + 'static,
         F: for<'c> FnOnce(DbExec<'c>) -> BoxFuture<'c, Result<T, SqlError>> + Send + 'static,
@@ -521,33 +529,6 @@ impl RecordBackend for SqliteStore {
                 }
                 let mut read = DbRead::acquire_sqlite(&self.reader).await?;
                 auxiliary::legacy_import_done(&mut read.exec()).await
-            })
-            .await
-            .map_err(StoreError::from)
-        })
-    }
-
-    fn save_channel_connection_with_secret(
-        &self,
-        row: StoredChannelConnection,
-        secret_name: String,
-        sealed: Vec<u8>,
-    ) -> BoxFuture<'_, Result<(), StoreError>> {
-        Box::pin(async move {
-            (async move {
-                self.writer
-                    .run_tx(move |mut exec| {
-                        Box::pin(async move {
-                            channel::save_channel_connection_with_secret(
-                                &mut exec,
-                                &row,
-                                &secret_name,
-                                &sealed,
-                            )
-                            .await
-                        })
-                    })
-                    .await
             })
             .await
             .map_err(StoreError::from)
