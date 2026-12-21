@@ -1249,4 +1249,92 @@ mod tests {
         .await
         .expect("dropping OpeningSpace aborts its tracked background tasks");
     }
+
+    #[tokio::test]
+    async fn begin_drain_defers_compute_flush_until_stop_and_flush_billing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = Home::open(dir.path().to_path_buf()).expect("open test home");
+        let proxy = ProxyConfig::local_for_test();
+        let policy = DeploymentPolicy::resolve(
+            DeploymentMode::Standalone,
+            false,
+            None,
+            false,
+            false,
+            Some(1),
+        )
+        .expect("single-origin policy");
+        let mut options = SpaceOptions::from_env(home).expect("default space options");
+        options.public_url = None;
+        options.workers = crate::config::WorkerPlan::Supervisor(Box::new(
+            neha_supervisor_client::WorkerConfig::for_test(
+                "http://127.0.0.1:9",
+                "secret",
+                false,
+                Duration::from_secs(3_600),
+            ),
+        ));
+        options.proxy = proxy;
+        options.delegated = Some(DelegatedSpaceOptions {
+            authority: Arc::new(TestSessionAuthority),
+            directory: Arc::new(TestSpaceDirectory),
+            space_id: Some(Id::new().to_string()),
+            policy,
+            cluster_node: None,
+            database: None,
+            space_id_override: None,
+            storage: None,
+            shared: None,
+            models: None,
+            deployment_plugins: None,
+            deployment_flags: None,
+            hosted_compute: None,
+        });
+        let opening = OpeningSpace::open(options).await.expect("open space");
+        let cursor = opening.last_seq().await.expect("last seq");
+        opening.recover_runs().await.expect("recover runs");
+        opening
+            .start_background_tasks(cursor, Arc::new(|| false))
+            .await
+            .expect("start space tasks");
+        let hosted = opening.finish();
+        let meter = hosted
+            .server
+            .compute_meter()
+            .expect("supervisor plan attaches a ComputeMeter");
+        let computer = Id::new();
+        meter
+            .on_connected(
+                computer,
+                Id::new(),
+                "Hosted Computer".to_owned(),
+                true,
+                || true,
+            )
+            .await
+            .expect("active session opens");
+
+        // Mirror Running::shutdown: stop_accepting -> begin_drain -> stop_and_flush_billing.
+        // begin_drain must NOT prematurely flush or clear the live session before
+        // runs/tasks/sockets finish draining.
+        meter.stop_accepting();
+        hosted.server.begin_drain().await;
+        assert!(
+            meter.awake_since(computer).is_some(),
+            "begin_drain must keep active sessions alive until post-drain flush"
+        );
+
+        stop_and_flush_billing(
+            &hosted.server,
+            &hosted.tasks,
+            || true,
+            Duration::from_millis(50),
+            false,
+        )
+        .await;
+        assert!(
+            meter.awake_since(computer).is_none(),
+            "stop_and_flush_billing performs the single authoritative post-drain flush"
+        );
+    }
 }

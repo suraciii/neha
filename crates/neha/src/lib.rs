@@ -26,6 +26,7 @@ pub mod folder;
 pub mod guides;
 pub mod id;
 pub mod identity;
+pub mod mcp;
 pub mod memory;
 pub mod model;
 pub mod plugin;

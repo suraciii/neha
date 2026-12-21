@@ -580,6 +580,8 @@ pub struct StdioClient {
     stdin: ChildStdin,
     /// The child's standard output: one JSON-RPC message per line.
     stdout: BufReader<ChildStdout>,
+    /// Cancel-safe bounded accumulator for incomplete stdout frames.
+    line_buffer: neha::mcp::LineFrameBuffer,
     /// The token the server may use, when the Space has one.
     scrubber: crate::redact::SecretSet,
     /// The next JSON-RPC request id.
@@ -638,6 +640,7 @@ impl StdioClient {
             process,
             stdin,
             stdout: BufReader::new(stdout),
+            line_buffer: neha::mcp::LineFrameBuffer::new(MAX_ANSWER_BYTES),
             scrubber,
             next_id: 1,
             opened: false,
@@ -781,11 +784,11 @@ impl StdioClient {
             transport = "stdio",
             otel.kind = "client",
         );
-        let mut message = json!({"jsonrpc": "2.0", "id": id, "method": method});
-        if let Some(mut params) = params {
+        let params = params.map(|mut params| {
             span.in_scope(|| crate::telemetry::inject_json_meta(&mut params));
-            message["params"] = params;
-        }
+            params
+        });
+        let message = neha::mcp::request(id, method, params);
 
         let result = match tokio::time::timeout(
             timeout,
@@ -810,7 +813,7 @@ impl StdioClient {
     /// Sends one JSON-RPC notification; the protocol has no answer.
     async fn notify(&mut self, method: &str) -> Result<(), StdioError> {
         self.require_live()?;
-        let message = json!({"jsonrpc": "2.0", "method": method});
+        let message = neha::mcp::notification(method, None);
         match tokio::time::timeout(self.handshake_timeout, self.write(&message)).await {
             Ok(result) => result,
             Err(_) => {
@@ -836,81 +839,42 @@ impl StdioClient {
             return Err(error);
         }
         loop {
-            let line = match read_line(&mut self.stdout).await {
+            let line = match read_line(&mut self.stdout, &mut self.line_buffer).await {
                 Ok(line) => line,
                 Err(error) => {
                     self.kill().await;
                     return Err(error);
                 }
             };
-            let message: Value = match serde_json::from_slice(&line) {
-                Ok(message) => message,
-                Err(_) => {
-                    self.kill().await;
-                    return Err(protocol_error("the MCP server's answer is not JSON"));
-                }
-            };
-            let Some(object) = message.as_object() else {
-                self.kill().await;
-                return Err(protocol_error(
-                    "the MCP server's answer is not a JSON-RPC message",
-                ));
-            };
-            if object.contains_key("method") {
-                // A notification answers nothing and is ignored. A request
-                // needs an answer of its own: `ping` is the one request MCP
-                // requires every client to serve, and every other method is
-                // reported as not found. The answer keeps the server's own id
-                // so it can match the reply to its request, and the next line
-                // may carry ours.
-                let Some(request_id) = object.get("id") else {
+            match neha::mcp::classify_frame(&line, id) {
+                Ok(neha::mcp::IncomingMessage::ServerNotification) => continue,
+                Ok(neha::mcp::IncomingMessage::ServerRequest { reply }) => {
+                    if let Err(error) = self.write(&reply).await {
+                        self.kill().await;
+                        return Err(error);
+                    }
                     continue;
-                };
-                let reply = if object.get("method").and_then(Value::as_str) == Some("ping") {
-                    json!({"jsonrpc": "2.0", "id": request_id, "result": {}})
-                } else {
-                    json!({
-                        "jsonrpc": "2.0",
-                        "id": request_id,
-                        "error": {"code": -32601_i64, "message": "method not found"},
-                    })
-                };
-                if let Err(error) = self.write(&reply).await {
-                    self.kill().await;
-                    return Err(error);
                 }
-                continue;
+                Ok(neha::mcp::IncomingMessage::Result(result)) => return Ok(result),
+                Ok(neha::mcp::IncomingMessage::Error { message }) => {
+                    return Err(self.server_error(&message));
+                }
+                Ok(neha::mcp::IncomingMessage::UnexpectedId { .. }) => {
+                    self.kill().await;
+                    return Err(protocol_error(neha::mcp::UNEXPECTED_ID_MESSAGE));
+                }
+                Err(error) => {
+                    self.kill().await;
+                    return Err(protocol_error(error.message()));
+                }
             }
-            if object.get("jsonrpc") != Some(&Value::from("2.0")) {
-                self.kill().await;
-                return Err(protocol_error(
-                    "the MCP server's answer names another JSON-RPC version",
-                ));
-            }
-            if object.get("id") != Some(&Value::from(id)) {
-                self.kill().await;
-                return Err(protocol_error(
-                    "the MCP server's answer did not match the request",
-                ));
-            }
-            if let Some(error) = object.get("error") {
-                return Err(self.server_error(error));
-            }
-            if let Some(result) = object.get("result") {
-                return Ok(result.clone());
-            }
-            self.kill().await;
-            return Err(protocol_error(
-                "the MCP server's answer is neither a result nor an error",
-            ));
         }
     }
 
     /// Writes one JSON-RPC message as one line.
     async fn write(&mut self, message: &Value) -> Result<(), StdioError> {
-        let mut bytes = serde_json::to_vec(message)
+        let bytes = neha::mcp::encode_line(message)
             .map_err(|_| protocol_error("the MCP request could not be encoded"))?;
-        bytes.push(b'\n');
         self.stdin
             .write_all(&bytes)
             .await
@@ -922,11 +886,7 @@ impl StdioClient {
     }
 
     /// The message of a JSON-RPC error a server reported.
-    fn server_error(&self, error: &Value) -> StdioError {
-        let message = error
-            .get("message")
-            .and_then(Value::as_str)
-            .unwrap_or("the server reported an error");
+    fn server_error(&self, message: &str) -> StdioError {
         protocol_error(&format!(
             "the MCP server reported an error: {}",
             self.redact(message)
@@ -962,12 +922,19 @@ impl StdioClient {
 ///
 /// The line is bounded by [`MAX_ANSWER_BYTES`]: bytes past it mean the server
 /// wrote a message this client will not buffer, and the transport is unusable.
-async fn read_line<R>(reader: &mut R) -> Result<Vec<u8>, StdioError>
+/// Partial bytes remain inside `buffer`, keeping reads cancel-safe across
+/// timeouts.
+async fn read_line<R>(
+    reader: &mut R,
+    buffer: &mut neha::mcp::LineFrameBuffer,
+) -> Result<Vec<u8>, StdioError>
 where
     R: AsyncBufRead + Unpin,
 {
-    let mut line = Vec::new();
     loop {
+        if let Some(line) = buffer.take_line() {
+            return Ok(line);
+        }
         let available = reader
             .fill_buf()
             .await
@@ -977,23 +944,11 @@ where
                 "the MCP server closed its output before answering",
             ));
         }
-        let newline = available.iter().position(|byte| *byte == b'\n');
-        let taken = newline.map_or(available.len(), |position| position + 1);
-        line.extend_from_slice(&available[..taken]);
-        reader.consume(taken);
-        if newline.is_some() {
-            break;
-        }
-        if line.len() > MAX_ANSWER_BYTES {
-            return Err(protocol_error("the MCP server's answer is too large"));
-        }
+        let consumed = buffer
+            .feed(available)
+            .map_err(|_| protocol_error("the MCP server's answer is too large"))?;
+        reader.consume(consumed);
     }
-    // The terminating newline is framing, not message bytes: a message of
-    // exactly the bound is read, and one byte more is refused.
-    if line.len().saturating_sub(1) > MAX_ANSWER_BYTES {
-        return Err(protocol_error("the MCP server's answer is too large"));
-    }
-    Ok(line)
 }
 
 /// Reads a server's standard error, keeping at most [`MAX_STDERR_BYTES`].
