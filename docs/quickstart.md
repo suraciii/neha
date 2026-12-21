@@ -340,7 +340,7 @@ target/debug/neha user role <name> admin
 
 ## Share a Bot with the new Member
 
-Only a Bot's owner shares it. In the browser, open the Bot's settings and choose **Who can use it**, then set who may use the Bot: only you, everyone in the Space, or the Users you pick. From the CLI:
+Only a Bot's owner shares it. In the browser, open the Bot's settings and choose **Who can use it**, then set who may use the Bot: only you, everyone in the Space, or the Users you pick. **Done** in the member picker fills the draft; **Save access** stores it, and a refused save keeps the draft for another try. The Group response mode below the divider saves at once. From the CLI:
 
 ```bash
 target/debug/neha bot share "$BOT_ID" --everyone

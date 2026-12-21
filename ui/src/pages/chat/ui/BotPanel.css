@@ -708,6 +708,175 @@
     font-weight: 500;
   }
 
+  /* The Named Users row opens the member picker. It carries the summary as a
+     quiet full-width control so the names read as the value of the scope. */
+
+  .bot-access__pick {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    width: 100%;
+    min-height: var(--h-ctl-lg);
+    padding: 8px var(--sp-3);
+    border-radius: var(--r-md);
+    background: var(--sunken);
+    color: var(--ink);
+    font-size: var(--text-md);
+    text-align: left;
+    transition: background-color var(--dur-fast) var(--ease-soft);
+  }
+
+  .bot-access__pick:hover:not(:disabled) {
+    background: var(--accent-soft);
+  }
+
+  .bot-access__pick:disabled {
+    color: var(--ink-4);
+    cursor: not-allowed;
+  }
+
+  .bot-access__pick .icon {
+    flex: none;
+    color: var(--ink-3);
+  }
+
+  .bot-access__pick-text {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .bot-access__pick-chevron {
+    margin-left: auto;
+  }
+
+  /* A shared reader sees the Members the record names, read-only: one row per
+     account, with the identifier standing in for a name the Space no longer
+     lists. */
+
+  .bot-access__members {
+    display: grid;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .bot-access__members-title {
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-2);
+    font-size: var(--text-md);
+    font-weight: 600;
+  }
+
+  .bot-access__members-count {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .bot-access__members-list {
+    display: grid;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .bot-access__member {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    min-width: 0;
+    padding: 10px 0;
+    font-size: var(--text-md);
+  }
+
+  .bot-access__member + .bot-access__member {
+    border-top: 1px solid var(--line);
+  }
+
+  .bot-access__member-name {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .bot-access__error {
+    margin: 0;
+  }
+
+  /* A divider sets the Bot's Group reply mode apart from who may use it; the
+     two write independently. */
+
+  .bot-settings--detail .bot-section--reply {
+    padding-top: var(--sp-5);
+    border-top: 1px solid var(--line);
+  }
+
+  /* The member picker: one search field over a scrollable list of Members,
+     each row a checkbox with the account's face and name. Its footer counts
+     the choice and keeps Done beside Cancel. */
+
+  .bot-picker__body {
+    display: grid;
+    gap: var(--sp-3);
+    align-content: start;
+  }
+
+  .bot-picker__list {
+    border-top: 1px solid var(--line);
+  }
+
+  .bot-picker__row.check {
+    width: 100%;
+    min-height: var(--h-ctl-lg);
+    padding: 8px 2px;
+    justify-content: space-between;
+    gap: var(--sp-3);
+  }
+
+  .bot-picker__row input {
+    order: 2;
+  }
+
+  .bot-picker__row + .bot-picker__row {
+    border-top: 1px solid var(--line);
+  }
+
+  .bot-picker__who {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: var(--sp-3);
+    min-width: 0;
+  }
+
+  .bot-picker__name {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .bot-picker__empty {
+    margin: var(--sp-2) 0;
+  }
+
+  .bot-picker__foot {
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .bot-picker__count {
+    margin: 0;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .bot-picker__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+    margin-left: auto;
+  }
+
   .bot-library__group {
     display: grid;
     gap: var(--sp-2);

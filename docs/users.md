@@ -96,7 +96,7 @@ The receiving User becomes the Space Owner, and the sending User becomes an Admi
 
 Only a Bot's owner decides who else may use it. The owner changes it on the Bot's settings page in the browser, or with `neha bot share` from the CLI. A personal Local Space hides **Who can use it** because there is no other User to share with. Your Primary Bot is never shared one-to-one: its settings have no **Who can use it**, and the Space refuses to share it. Put the Bot's id from `neha bot list` in `BOT_ID` first.
 
-In the browser, open the Bot's settings and choose **Who can use it**. The page offers three choices: only you, everyone in the Space, or the Users you pick. From the CLI:
+In the browser, open the Bot's settings and choose **Who can use it**. The page offers three choices: only you, everyone in the Space, or the Users you pick. With Named Users, the row opens a searchable member picker: **Done** fills the draft, **Cancel** leaves it unchanged, and **Save access** stores the range. A refused save keeps the draft and names the range the Space still holds, so you can try again. Below the divider, the Group response mode saves at once; a refused write puts the switch back. A User you share with reads the page without the controls: they see only the range, the owner, the named Members, and the Group reply mode. From the CLI:
 
 ```bash
 target/debug/neha bot share "$BOT_ID" --everyone
@@ -107,7 +107,7 @@ Each User you allow gets a Chat of their own with the Bot. That Chat is private 
 
 The owner stops sharing at any time. `neha bot unshare "$BOT_ID"` makes the Bot yours alone again, and `--user` takes one User out of the list. The Bot leaves that User's roster at once and they can no longer read the Chat; the record keeps it, and sharing with them again brings the same Chat back.
 
-A Bot on a Local Computer is no exception: when you share one, the settings page says that an allowed User can make the Bot act on your machine and approves those actions themselves. It also notes that other Users' requests do not run on your machine automatically and recommends a Hosted Computer for collaboration.
+A Bot on a Local Computer or an SSH Computer is no exception: when you share one, the settings page says that an allowed User can make the Bot act on that computer and approves those actions themselves. On a Local Computer it also recommends a Hosted Computer for collaboration. A Bot on a Personal Model cannot be shared until you switch it to a Space or Deployment Model, and you can always return the range to only yourself. Saved memories stay private to the owner, but the Bot keeps using them when it replies to other people.
 
 ## Let your Primary Bot manage your Space
 
