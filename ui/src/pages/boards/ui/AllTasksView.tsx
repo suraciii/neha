@@ -17,7 +17,7 @@ import IconButton from "@/shared/ui/IconButton";
 import PageHeader from "@/shared/ui/PageHeader";
 import { LoadingState } from "@/shared/ui/Spinner";
 import TaskFormSheet from "@/shared/ui/TaskFormSheet";
-import { BoardTaskLanes } from "@/shared/ui/TaskList";
+import { BoardTaskFilter, BoardTaskLanes } from "@/shared/ui/TaskList";
 import {
   type AllTasksSource,
   dependentCounts,
@@ -204,6 +204,14 @@ export default function AllTasksView(props: AllTasksViewProps) {
           onManageBoards={props.onManageBoards}
         />
       </PageHeader>
+      <BoardTaskFilter
+        tasks={tasks()}
+        bots={props.bots}
+        filter={filter()}
+        open={filtersOpen()}
+        onOpenChange={setFiltersOpen}
+        onFilterChange={setFilter}
+      />
       <div class="all-tasks__body">
         <Show when={error()}>
           {(said) => (
@@ -234,8 +242,6 @@ export default function AllTasksView(props: AllTasksViewProps) {
             titles={titles()}
             bots={props.bots}
             filter={filter()}
-            filtersOpen={filtersOpen()}
-            onFiltersOpenChange={setFiltersOpen}
             requestEntries={requestEntries()}
             dependentsByTask={dependentsByTask()}
             sourceOf={sourceOf}

@@ -222,6 +222,7 @@ const app: Record<AppKey, string> = {
   "boards.roster.openMany": "{count} 个未完成任务",
   "boards.roster.openOne": "1 个未完成任务",
   "boards.requests.title": "等你回应",
+  "boards.requests.shortTitle": "待回应",
   "boards.requests.count": "{count} 项等你回应",
   "boards.requests.empty": "暂时没有等你回应的看板请求。",
   "boards.requests.unlocated":
@@ -262,7 +263,7 @@ const app: Record<AppKey, string> = {
   "boards.info": "看板信息",
   "boards.info.title": "关于这个看板",
   "boards.lanes.jump": "跳到任务分组",
-  "boards.lanes.jumpButton": "跳至分组",
+  "boards.lanes.jumpTo": "跳至分组，{lane} {count}",
   "boards.save": "保存看板",
   "boards.saving": "正在保存…",
   "boards.settings.title": "看板设置",

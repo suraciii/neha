@@ -222,6 +222,7 @@ const app = {
   "boards.roster.openMany": "{count} open Tasks",
   "boards.roster.openOne": "1 open Task",
   "boards.requests.title": "Waiting on you",
+  "boards.requests.shortTitle": "Waiting",
   "boards.requests.count": "{count} waiting on you",
   "boards.requests.empty": "No Board requests are waiting for you.",
   "boards.requests.unlocated":
@@ -262,7 +263,7 @@ const app = {
   "boards.info": "Board information",
   "boards.info.title": "About this Board",
   "boards.lanes.jump": "Jump to Task groups",
-  "boards.lanes.jumpButton": "Jump to group",
+  "boards.lanes.jumpTo": "Jump to group, {lane} {count}",
   "boards.save": "Save Board",
   "boards.saving": "Saving…",
   "boards.settings.title": "Board settings",

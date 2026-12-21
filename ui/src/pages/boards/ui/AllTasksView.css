@@ -16,6 +16,13 @@
     gap: var(--sp-2);
   }
 
+  /* The filter summary and panel sit above the task scroll port, aligned with
+     the lanes column. */
+  .all-tasks > .task-filter {
+    padding: var(--sp-2) var(--gutter-page) 0;
+    background: var(--bg);
+  }
+
   .all-tasks__body {
     display: grid;
     flex: 1;
@@ -23,7 +30,7 @@
     gap: var(--sp-3);
     min-height: 0;
     overflow-y: auto;
-    padding: var(--sp-4) var(--gutter-page) var(--sp-7);
+    padding: 0 var(--gutter-page) var(--sp-7);
     background: var(--accent-wash);
     overscroll-behavior: contain;
   }
@@ -32,6 +39,10 @@
   .all-tasks__loading {
     width: min(100%, 1380px);
     margin-inline: auto;
+  }
+
+  .all-tasks__banner {
+    margin-top: var(--sp-3);
   }
 
   .all-tasks__loading {

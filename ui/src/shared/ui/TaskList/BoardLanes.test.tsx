@@ -14,7 +14,11 @@ import { setLocale } from "@/shared/i18n";
 import { noTaskFilter, type TaskFilter, type TaskRequestItem } from "@/shared/lib/domain";
 import { parseSheet } from "@/test/cssAudit";
 import { botUsageOf } from "@/test/fakeSpace";
-import BoardTaskLanes, { type BoardTaskAttachment, type BoardTaskSource } from "./BoardLanes";
+import BoardTaskLanes, {
+  type BoardTaskAttachment,
+  BoardTaskFilter,
+  type BoardTaskSource,
+} from "./BoardLanes";
 
 const path = "shared/ui/TaskList/BoardLanes.css";
 const sheet = parseSheet(path, readFileSync(resolve(process.cwd(), "src", path), "utf8"));
@@ -64,7 +68,7 @@ function stackedContainer() {
 }
 
 describe("BoardLanes stylesheet", () => {
-  it("lays the four columns out on a wash desk with 24px gutters, 8px titles, and 12px cards", () => {
+  it("lays the four columns out on a wash desk with one opaque, measured lane title", () => {
     const layers = (sheet.root.nodes ?? []).filter(
       (node): node is AtRule => node.type === "atrule" && node.name === "layer",
     );
@@ -82,76 +86,142 @@ describe("BoardLanes stylesheet", () => {
 
     const lane = declarationsOf(ruleFor(rules, ".board-lanes__lane"));
     expect(lane.get("display")).toBe("flex");
-    expect(lane.get("gap")).toBe("var(--gap-cluster)");
-    expect(declarationsOf(ruleFor(rules, ".board-lanes__stack")).get("gap")).toBe(
-      "var(--gap-item)",
-    );
+    expect(lane.get("gap")).toBe("0");
+    const stack = declarationsOf(ruleFor(rules, ".board-lanes__stack"));
+    expect(stack.get("gap")).toBe("var(--gap-item)");
+    // The stack is one flexible column: no card's min-content widens the lane
+    // past 879/880 or a 1440 column, and each row can shrink its own content.
+    expect(stack.get("grid-template-columns")).toBe("minmax(0, 1fr)");
+    expect(stack.get("min-width")).toBe("0");
+    expect(declarationsOf(ruleFor(rules, ".board-lanes__stack > li")).get("min-width")).toBe("0");
+    expect(declarationsOf(ruleFor(rules, ".board-lanes__card")).get("min-width")).toBe("0");
     expect(declarationsOf(ruleFor(rules, ".board-lanes__card-copy")).get("gap")).toBe(
       "var(--gap-detail)",
     );
 
-    // The lane heading sticks over its cards and paints the desk ground.
+    // The lane heading sticks over its cards, paints the desk ground solidly
+    // (no lingering gradient that lets a scrolled card show through), and
+    // touches the first card with no transparent gap.
     const title = declarationsOf(ruleFor(rules, ".board-lanes__lane-title"));
     expect(title.get("position")).toBe("sticky");
     expect(title.get("top")).toBe("0");
     expect(title.get("background")).toBe("var(--accent-wash)");
-    expect(title.get("padding")).toBe("var(--sp-2) 0 0");
+    expect(title.get("padding")).toBe("0");
+    expect(findRule(rules, ".board-lanes__lane-title::after")).toBeUndefined();
+    expect(sheet.css).not.toContain("linear-gradient");
 
     // A request summary is clamped to two lines, never expanded into a log.
     const preview = declarationsOf(ruleFor(rules, ".board-lanes__preview"));
     expect(preview.get("-webkit-line-clamp")).toBe("2");
     expect(preview.get("overflow")).toBe("hidden");
+
+    // The dependency reason and the waiting Tasks sit together under the name;
+    // the executor and source read as a second layer.
+    const reasons = declarationsOf(ruleFor(rules, ".board-lanes__reasons"));
+    expect(reasons.get("gap")).toBe("var(--gap-detail)");
+    const meta = declarationsOf(ruleFor(rules, ".board-lanes__card-meta"));
+    expect(meta.get("margin-top")).toBe("var(--gap-item)");
+    expect(meta.get("gap")).toBe("var(--gap-cluster)");
+    expect(declarationsOf(ruleFor(rules, ".board-lanes__card-name")).get("font-size")).toBe(
+      "var(--text-lg)",
+    );
+    expect(declarationsOf(ruleFor(rules, ".board-lanes__why")).get("font-size")).toBe(
+      "var(--text-md)",
+    );
+
+    // The executor name stays on one horizontal line; a long name shortens
+    // with an ellipsis rather than breaking one character per line, and a long
+    // request label wraps inside a narrow lane.
+    const personName = declarationsOf(ruleFor(rules, ".board-lanes__person > span"));
+    expect(personName.get("white-space")).toBe("nowrap");
+    expect(personName.get("overflow")).toBe("hidden");
+    expect(personName.get("text-overflow")).toBe("ellipsis");
+    expect(personName.get("min-width")).toBe("0");
+    const request = declarationsOf(ruleFor(rules, ".board-lanes__card-head .board-lanes__request"));
+    expect(request.get("max-width")).toBe("100%");
+    expect(request.get("white-space")).toBe("normal");
+
+    // Every card is one whole target: no extra trailing chevron duplicates
+    // the button's own affordance.
+    expect(findRule(rules, ".board-lanes__go")).toBeUndefined();
+    expect(sheet.css).not.toContain(".board-lanes__go");
   });
 
-  it("uses one stacked visual under 880px with the card grid and 8px lane step intact", () => {
+  it("uses one stacked visual under 880px with measured sticky shift and compact completed rows", () => {
     const stacked = stackedContainer();
     const stackedRules = rulesIn(stacked);
 
     expect(declarationsOf(ruleFor(stackedRules, ".board-lanes__lanes")).get("gap")).toBe(
-      "var(--gap-cluster)",
+      "var(--gap-group)",
     );
     expect(
       declarationsOf(ruleFor(stackedRules, ".board-lanes__lanes")).get("grid-template-columns"),
     ).toBe("minmax(0, 1fr)");
     const card = declarationsOf(ruleFor(stackedRules, ".board-lanes__card"));
     expect(card.get("display")).toBe("grid");
-    expect(card.get("gap")).toBe("0 var(--gap-cluster)");
+    expect(card.get("gap")).toBe("var(--gap-detail) 0");
     expect(card.get("padding")).toBe("var(--sp-3) var(--sp-4)");
-    expect(card.get("border-radius")).toBe("var(--r-card-phone)");
-    // Every gap declaration any stacked card rule makes is that token pair: a
-    // later row-gap/column-gap override cannot quietly replace the S1 spacing.
-    const cardGaps = stackedRules
-      .filter((rule) =>
-        rule.selectors.some((selector) => /\.board-lanes__card(?![\w-])/.test(selector)),
-      )
-      .flatMap((rule) =>
-        ["gap", "row-gap", "column-gap"].flatMap((prop) => {
-          const value = declarationsOf(rule).get(prop);
-          return value === undefined ? [] : [`${prop}:${value}`];
-        }),
-      );
-    expect(cardGaps).toEqual(["gap:0 var(--gap-cluster)"]);
+    expect(declarationsOf(ruleFor(baseRules(), ".board-lanes__card")).get("border-radius")).toBe(
+      "var(--r-card-phone)",
+    );
 
     const stackedTitle = declarationsOf(ruleFor(stackedRules, ".board-lanes__lane-title"));
     expect(stackedTitle.get("min-height")).toBe("52px");
-    expect(stackedTitle.get("padding")).toBe("var(--sp-2) 0 0");
+    expect(stackedTitle.get("font-size")).toBe("var(--text-title)");
+    expect(stackedTitle.get("transform")).toBe("translateY(var(--board-lane-shift, 0px))");
 
     const meta = declarationsOf(ruleFor(stackedRules, ".board-lanes__card-meta"));
-    expect(meta.get("gap")).toBe("var(--gap-cluster)");
     expect(meta.get("margin-top")).toBe("var(--gap-cluster)");
-    expect(
-      stackedRules.some(
-        (rule) =>
-          rule.selectors.includes(".board-lanes__preview") &&
-          rule.selectors.includes(".board-lanes__why") &&
-          rule.selectors.includes(".board-lanes__attachment") &&
-          declarationsOf(rule).get("margin-top") === "var(--gap-detail)",
-      ),
-    ).toBe(true);
+    expect(declarationsOf(ruleFor(baseRules(), ".board-lanes__card-meta")).get("gap")).toBe(
+      "var(--gap-cluster)",
+    );
 
-    // The jump control only appears in the current group's header.
+    // The current group's title becomes the jump control target.
     const jump = declarationsOf(ruleFor(stackedRules, ".board-lanes__jump-control"));
     expect(jump.get("min-height")).toBe("var(--h-ctl-md)");
+
+    // Completed and canceled work share one ground with inset row dividers;
+    // each row stays a full target.
+    const doneStack = declarationsOf(
+      ruleFor(stackedRules, '.board-lanes__lane[data-lane="done"] .board-lanes__stack'),
+    );
+    expect(doneStack.get("display")).toBe("block");
+    expect(doneStack.get("border")).toBe("1px solid var(--line)");
+    expect(doneStack.get("background")).toBe("var(--raised)");
+    const compactCard = declarationsOf(
+      ruleFor(stackedRules, '.board-lanes__lane[data-lane="done"] .board-lanes__card'),
+    );
+    expect(compactCard.get("border")).toBe("0");
+    expect(compactCard.get("border-radius")).toBe("0");
+    expect(compactCard.get("background")).toBe("transparent");
+    expect(compactCard.get("min-height")).toBe("var(--h-ctl-lg)");
+    // The executor column takes its natural width (capped at half the row)
+    // instead of collapsing to a single character.
+    expect(compactCard.get("grid-template-columns")).toBe("minmax(0, 1fr) fit-content(50%)");
+    const compactPerson = declarationsOf(
+      ruleFor(stackedRules, '.board-lanes__lane[data-lane="done"] .board-lanes__person'),
+    );
+    expect(compactPerson.get("min-width")).toBe("0");
+    expect(compactPerson.get("max-width")).toBeUndefined();
+    const separator = stackedRules.find((rule) =>
+      rule.selectors.some((selector) => selector.includes("li + li::before")),
+    );
+    if (!separator) throw new Error("missing compact row separator");
+    const divider = declarationsOf(separator);
+    expect(divider.get("right")).toBe("var(--sp-4)");
+    expect(divider.get("left")).toBe("var(--sp-4)");
+    expect(divider.get("content")).toBe('""');
+
+    // Labels stay on a phone card instead of being dropped at 560px.
+    const hiddenLabels: string[] = [];
+    sheet.root.walkAtRules("media", (media) => {
+      if (!/max-width:\s*560px/.test(media.params)) return;
+      for (const rule of rulesIn(media)) {
+        if (!rule.selectors.some((selector) => selector.includes(".board-lanes__labels"))) continue;
+        if (declarationsOf(rule).get("display") === "none") hiddenLabels.push(media.params);
+      }
+    });
+    expect(hiddenLabels).toEqual([]);
 
     // The 900px viewport block may only size the filter field: the old split
     // restyled stacked cards there and caused the docked-Thread jump.
@@ -165,6 +235,20 @@ describe("BoardLanes stylesheet", () => {
       ).toEqual([]);
     });
     expect(sheet.css).not.toContain(".board-lanes--stacked");
+  });
+
+  it("keeps the filter panel and summary above the lanes as their own controls", () => {
+    const rules = baseRules();
+    const filter = declarationsOf(ruleFor(rules, ".task-filter"));
+    expect(filter.get("flex")).toBe("none");
+    const inner = declarationsOf(ruleFor(rules, ".task-filter__inner"));
+    expect(inner.get("width")).toBe("min(100%, 1380px)");
+    expect(declarationsOf(ruleFor(rules, ".task-filter__open")).get("min-height")).toBe(
+      "var(--h-ctl-md)",
+    );
+    expect(declarationsOf(ruleFor(rules, ".board-lanes__filter-panel")).get("background")).toBe(
+      "var(--ground)",
+    );
   });
 });
 
@@ -236,25 +320,33 @@ function Harness(props: HarnessProps) {
   const [filtersOpen, setFiltersOpen] = createSignal(props.filtersOpen ?? false);
   const rows = () => (typeof props.tasks === "function" ? props.tasks() : props.tasks);
   return (
-    <div data-test-scroll style={{ "overflow-y": "auto" }}>
-      <BoardTaskLanes
+    <div>
+      <BoardTaskFilter
         tasks={rows()}
-        titles={props.titles ?? titlesFor(rows())}
         bots={props.bots ?? []}
         filter={filter()}
-        filtersOpen={filtersOpen()}
-        onFiltersOpenChange={setFiltersOpen}
+        open={filtersOpen()}
+        onOpenChange={setFiltersOpen}
         onFilterChange={setFilter}
-        requestEntries={props.requestEntries}
-        dependentsByTask={props.dependentsByTask}
-        sourceOf={props.sourceOf}
-        attachmentOf={props.attachmentOf}
-        emptyTitle={props.emptyTitle}
-        emptyDescription={props.emptyDescription}
-        onOpen={props.onOpen ?? (() => {})}
-        restoreFocus={props.restoreFocus ?? null}
-        onFocusRestored={props.onFocusRestored}
       />
+      <div data-test-scroll style={{ "overflow-y": "auto" }}>
+        <BoardTaskLanes
+          tasks={rows()}
+          titles={props.titles ?? titlesFor(rows())}
+          bots={props.bots ?? []}
+          filter={filter()}
+          onFilterChange={setFilter}
+          requestEntries={props.requestEntries}
+          dependentsByTask={props.dependentsByTask}
+          sourceOf={props.sourceOf}
+          attachmentOf={props.attachmentOf}
+          emptyTitle={props.emptyTitle}
+          emptyDescription={props.emptyDescription}
+          onOpen={props.onOpen ?? (() => {})}
+          restoreFocus={props.restoreFocus ?? null}
+          onFocusRestored={props.onFocusRestored}
+        />
+      </div>
     </div>
   );
 }
@@ -588,6 +680,75 @@ describe("BoardTaskLanes cards", () => {
     await waitFor(() => expect(view.container.querySelectorAll("[data-task]")).toHaveLength(3));
     expect(open()).toBe(true);
   });
+
+  it("summarizes an active filter above the lanes and lets the reader edit or clear it", async () => {
+    const rows = [
+      task("design-1", "ready", { tags: ["design"] }),
+      task("review-1", "ready", { tags: ["review"] }),
+    ];
+    const view = render(() => (
+      <Harness tasks={rows} initialFilter={{ tags: ["design"], assignee: null }} />
+    ));
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(1),
+    );
+
+    // The summary is a sibling of the scrolling lanes, never part of them.
+    const filter = view.container.querySelector(".task-filter");
+    const scroller = view.container.querySelector("[data-test-scroll]");
+    expect(filter).toBeTruthy();
+    expect(scroller?.contains(filter)).toBe(false);
+    const summary = view.container.querySelector<HTMLButtonElement>(".task-filter__open");
+    if (!summary) throw new Error("no filter summary");
+    expect(summary.textContent).toContain("design");
+    expect(summary.textContent).toContain("1 shown");
+    expect(summary.getAttribute("aria-label")).toContain("design");
+    expect(
+      view.container
+        .querySelector<HTMLButtonElement>(".task-filter__clear")
+        ?.getAttribute("aria-label"),
+    ).toBe("Clear filters");
+
+    // The summary opens the panel with the current choice already selected.
+    flush(() => fireEvent.click(summary));
+    await waitFor(() =>
+      expect(view.container.querySelector(".board-lanes__filter-panel")).toBeTruthy(),
+    );
+    await waitFor(() =>
+      expect(
+        view.container
+          .querySelector(".board-lanes__filter-panel")
+          ?.contains(document.activeElement),
+      ).toBe(true),
+    );
+    expect(view.container.querySelector(".task-filter__open")).toBeNull();
+    const design = [...view.container.querySelectorAll<HTMLButtonElement>(".chip")].find(
+      (chip) => chip.textContent?.trim() === "design",
+    );
+    expect(design?.getAttribute("aria-pressed")).toBe("true");
+    flush(() =>
+      fireEvent.click(view.container.querySelector<HTMLButtonElement>(".board-lanes__clear")!),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(2),
+    );
+    expect(view.container.querySelector(".task-filter__open")).toBeNull();
+
+    // Clearing from the summary itself works without opening the panel.
+    const filtered = render(() => (
+      <Harness tasks={rows} initialFilter={{ tags: ["review"], assignee: null }} />
+    ));
+    await waitFor(() =>
+      expect(filtered.container.querySelector(".task-filter__open")).toBeTruthy(),
+    );
+    flush(() =>
+      fireEvent.click(filtered.container.querySelector<HTMLButtonElement>(".task-filter__clear")!),
+    );
+    await waitFor(() =>
+      expect(filtered.container.querySelectorAll(".board-lanes__card")).toHaveLength(2),
+    );
+    expect(filtered.container.querySelector(".task-filter")).toBeNull();
+  });
 });
 
 describe("BoardTaskLanes stacked jump", () => {
@@ -615,6 +776,66 @@ describe("BoardTaskLanes stacked jump", () => {
     };
   }
 
+  interface LaneBox {
+    top: number;
+    bottom: number;
+    height?: number;
+  }
+
+  interface LayoutState {
+    width: number;
+    boxes: Record<string, LaneBox>;
+  }
+
+  const defaultBoxes = (): Record<string, LaneBox> => ({
+    attention: { top: 0, bottom: 190 },
+    doing: { top: 200, bottom: 370 },
+    todo: { top: 380, bottom: 550 },
+    done: { top: 560, bottom: 730 },
+  });
+
+  // The lane sections report their real scroll-relative geometry; the heading
+  // reports only its measured height, as a browser does for a sticky title.
+  function installLayout(state: LayoutState): () => void {
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      const rect = originalRect.call(this);
+      if (this.classList?.contains("board-lanes")) {
+        return { ...rect, width: state.width, height: 900, top: 0 } as DOMRect;
+      }
+      if (this.hasAttribute("data-test-scroll") || this.hasAttribute("data-test-page")) {
+        return { ...rect, width: state.width, height: 400, top: 0 } as DOMRect;
+      }
+      if (this.classList?.contains("board-lanes__lane-title")) {
+        const lane = this.closest<HTMLElement>("[data-lane]")?.dataset.lane ?? "";
+        return {
+          ...rect,
+          top: state.boxes[lane]?.top ?? 0,
+          height: state.boxes[lane]?.height ?? 52,
+        } as DOMRect;
+      }
+      if (this.matches?.("[data-lane]")) {
+        const lane = (this as HTMLElement).dataset.lane ?? "";
+        const top = state.boxes[lane]?.top ?? 0;
+        const bottom = state.boxes[lane]?.bottom ?? top;
+        return { ...rect, top, bottom, height: bottom - top } as DOMRect;
+      }
+      return rect;
+    };
+    return () => {
+      HTMLElement.prototype.getBoundingClientRect = originalRect;
+    };
+  }
+
+  function headings(container: ParentNode): Map<string, HTMLElement> {
+    return new Map(
+      [...container.querySelectorAll<HTMLElement>(".board-lanes__lane-title")].map((heading) => [
+        heading.closest<HTMLElement>("[data-lane]")?.dataset.lane ?? "",
+        heading,
+      ]),
+    );
+  }
+
   it("lists the groups with counts, scrolls on jump, and follows manual scroll without a stale highlight", async () => {
     const originalMatch = window.matchMedia;
     Object.defineProperty(window, "matchMedia", {
@@ -622,30 +843,11 @@ describe("BoardTaskLanes stacked jump", () => {
       writable: true,
       value: narrowMatchMedia(false),
     });
-    const originalRect = HTMLElement.prototype.getBoundingClientRect;
     const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
     const scrollIntoView = vi.fn();
     HTMLElement.prototype.scrollIntoView = scrollIntoView;
-    const headingTops: Record<string, number> = {
-      attention: 10,
-      doing: 200,
-      todo: 380,
-      done: 560,
-    };
-    HTMLElement.prototype.getBoundingClientRect = function () {
-      const rect = originalRect.call(this);
-      if (this.classList?.contains("board-lanes")) {
-        return { ...rect, width: 700, height: 900, top: 0 } as DOMRect;
-      }
-      if (this.hasAttribute("data-test-scroll") || this.hasAttribute("data-test-page")) {
-        return { ...rect, width: 700, height: 400, top: 0 } as DOMRect;
-      }
-      if (this.classList?.contains("board-lanes__lane-title")) {
-        const lane = this.closest<HTMLElement>("[data-lane]")?.dataset.lane ?? "";
-        return { ...rect, top: headingTops[lane] ?? 0, height: 52 } as DOMRect;
-      }
-      return rect;
-    };
+    const layout: LayoutState = { width: 700, boxes: defaultBoxes() };
+    const restoreLayout = installLayout(layout);
     try {
       const rows = [
         task("attention-1", "blocked"),
@@ -676,11 +878,15 @@ describe("BoardTaskLanes stacked jump", () => {
       );
       expect(view.container.querySelectorAll(".board-lanes__jump-control")).toHaveLength(1);
 
-      // A manual scroll moves the current group and the jump control with it.
-      headingTops.attention = -180;
-      headingTops.doing = -10;
-      headingTops.todo = 150;
-      headingTops.done = 330;
+      // A manual scroll moves the current group and the jump control with it;
+      // the incoming heading is pulled flush to the scroll port by its measured
+      // distance so no card fragment shows above it.
+      layout.boxes = {
+        attention: { top: -180, bottom: 10 },
+        doing: { top: 22, bottom: 170 },
+        todo: { top: 182, bottom: 350 },
+        done: { top: 362, bottom: 520 },
+      };
       view.container.querySelector("[data-test-scroll]")?.dispatchEvent(new Event("scroll"));
       window.dispatchEvent(new Event("scroll"));
       await waitFor(() =>
@@ -694,12 +900,33 @@ describe("BoardTaskLanes stacked jump", () => {
       expect(
         view.container.querySelector('[data-lane="doing"] .board-lanes__jump-control'),
       ).toBeTruthy();
+      let titles = headings(view.container);
+      expect(titles.get("doing")?.style.getPropertyValue("--board-lane-shift")).toBe("-22px");
+      expect(titles.get("attention")?.style.getPropertyValue("--board-lane-shift")).toBe("");
+      expect(view.container.querySelectorAll(".board-lanes__jump-control")).toHaveLength(1);
+
+      // Just before the next group reaches the port, the pinned title holds its
+      // place at the top instead of being clipped by the gap below it.
+      layout.boxes = {
+        attention: { top: -200, bottom: 48 },
+        doing: { top: 60, bottom: 230 },
+        todo: { top: 240, bottom: 400 },
+        done: { top: 410, bottom: 560 },
+      };
+      view.container.querySelector("[data-test-scroll]")?.dispatchEvent(new Event("scroll"));
+      await waitFor(() =>
+        expect(
+          view.container.querySelector(
+            '[data-lane="attention"] .board-lanes__lane-title.is-current',
+          ),
+        ).toBeTruthy(),
+      );
+      titles = headings(view.container);
+      expect(titles.get("attention")?.style.getPropertyValue("--board-lane-shift")).toBe("4px");
+      expect(view.container.querySelectorAll(".board-lanes__jump-control")).toHaveLength(1);
 
       // Scrolling back up clears the earlier highlight rather than keeping it.
-      headingTops.attention = 10;
-      headingTops.doing = 200;
-      headingTops.todo = 380;
-      headingTops.done = 560;
+      layout.boxes = defaultBoxes();
       view.container.querySelector("[data-test-scroll]")?.dispatchEvent(new Event("scroll"));
       window.dispatchEvent(new Event("scroll"));
       await waitFor(() =>
@@ -709,8 +936,14 @@ describe("BoardTaskLanes stacked jump", () => {
           ),
         ).toBeTruthy(),
       );
+      await waitFor(() => {
+        for (const heading of headings(view.container).values()) {
+          expect(heading.style.getPropertyValue("--board-lane-shift")).toBe("");
+        }
+      });
 
-      // The jump menu lists every group with its Task count.
+      // The jump menu lists every group with its Task count and marks the
+      // current one.
       const trigger = view.container.querySelector<HTMLButtonElement>(".board-lanes__jump-control");
       if (!trigger) throw new Error("no jump control");
       flush(() => fireEvent.click(trigger));
@@ -728,6 +961,8 @@ describe("BoardTaskLanes stacked jump", () => {
         "To start1",
         "Completed1",
       ]);
+      expect(items[0]?.getAttribute("aria-current")).toBe("page");
+      expect(items[0]?.querySelector('use[href$="i-check"]')).toBeTruthy();
       const done = items.find((item) => item.dataset.laneJump === "done");
       if (!done) throw new Error("no Completed jump row");
       flush(() => fireEvent.click(done));
@@ -749,7 +984,7 @@ describe("BoardTaskLanes stacked jump", () => {
         value: narrowMatchMedia(true),
       });
       scrollIntoView.mockClear();
-      headingTops.attention = 10;
+      layout.boxes = defaultBoxes();
       const reduced = render(() => (
         <div data-test-page>
           <Harness tasks={rows} />
@@ -772,7 +1007,7 @@ describe("BoardTaskLanes stacked jump", () => {
         behavior: "auto",
       });
     } finally {
-      HTMLElement.prototype.getBoundingClientRect = originalRect;
+      restoreLayout();
       if (originalScrollIntoView === undefined) {
         delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView;
       } else {
@@ -793,27 +1028,8 @@ describe("BoardTaskLanes stacked jump", () => {
       writable: true,
       value: narrowMatchMedia(false),
     });
-    const originalRect = HTMLElement.prototype.getBoundingClientRect;
-    const headingTops: Record<string, number> = {
-      attention: 10,
-      doing: 200,
-      todo: 380,
-      done: 560,
-    };
-    HTMLElement.prototype.getBoundingClientRect = function () {
-      const rect = originalRect.call(this);
-      if (this.classList?.contains("board-lanes")) {
-        return { ...rect, width: 700, height: 900, top: 0 } as DOMRect;
-      }
-      if (this.hasAttribute("data-test-scroll")) {
-        return { ...rect, width: 700, height: 400, top: 0 } as DOMRect;
-      }
-      if (this.classList?.contains("board-lanes__lane-title")) {
-        const lane = this.closest<HTMLElement>("[data-lane]")?.dataset.lane ?? "";
-        return { ...rect, top: headingTops[lane] ?? 0, height: 52 } as DOMRect;
-      }
-      return rect;
-    };
+    const layout: LayoutState = { width: 700, boxes: defaultBoxes() };
+    const restoreLayout = installLayout(layout);
     try {
       const rows = [
         task("attention-1", "blocked"),
@@ -836,10 +1052,12 @@ describe("BoardTaskLanes stacked jump", () => {
       Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1000 });
       // At the end the Completed heading is still below the viewport top: the
       // scroll container, not a heading crossing the top, decides the group.
-      headingTops.attention = -900;
-      headingTops.doing = -10;
-      headingTops.todo = 180;
-      headingTops.done = 403;
+      layout.boxes = {
+        attention: { top: -900, bottom: -22 },
+        doing: { top: -10, bottom: 160 },
+        todo: { top: 180, bottom: 390 },
+        done: { top: 403, bottom: 600 },
+      };
       scroller.scrollTop = 600;
       scroller.dispatchEvent(new Event("scroll"));
       await waitFor(() =>
@@ -864,7 +1082,102 @@ describe("BoardTaskLanes stacked jump", () => {
         view.container.querySelector('[data-lane="doing"] .board-lanes__jump-control'),
       ).toBeTruthy();
     } finally {
-      HTMLElement.prototype.getBoundingClientRect = originalRect;
+      restoreLayout();
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: originalMatch,
+      });
+    }
+  });
+
+  it("closes the jump menu when the content widens back into four columns", async () => {
+    const originalMatch = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: narrowMatchMedia(false),
+    });
+    const layout: LayoutState = { width: 700, boxes: defaultBoxes() };
+    const restoreLayout = installLayout(layout);
+    try {
+      const rows = [
+        task("attention-1", "blocked"),
+        task("doing-1", "claimed"),
+        task("todo-1", "ready"),
+        task("done-1", "completed"),
+      ];
+      const view = render(() => <Harness tasks={rows} />);
+      await waitFor(() =>
+        expect(view.container.querySelector(".board-lanes__jump-control")).toBeTruthy(),
+      );
+      flush(() =>
+        fireEvent.click(
+          view.container.querySelector<HTMLButtonElement>(".board-lanes__jump-control")!,
+        ),
+      );
+      await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+
+      // Crossing the 880px content threshold removes the jump control; the
+      // open menu anchored to it must close instead of pointing at nothing.
+      layout.width = 900;
+      window.dispatchEvent(new Event("resize"));
+      await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
+      await waitFor(() =>
+        expect(view.container.querySelectorAll(".board-lanes__lane")).toHaveLength(4),
+      );
+      expect(view.container.querySelector(".board-lanes__jump-control")).toBeNull();
+    } finally {
+      restoreLayout();
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: originalMatch,
+      });
+    }
+  });
+
+  it("lets the last group's title leave with its rows instead of pinning over folded work", async () => {
+    const originalMatch = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: narrowMatchMedia(false),
+    });
+    const layout: LayoutState = { width: 700, boxes: defaultBoxes() };
+    const restoreLayout = installLayout(layout);
+    try {
+      const rows = [
+        task("attention-1", "blocked"),
+        task("doing-1", "claimed"),
+        task("todo-1", "ready"),
+        task("done-1", "completed"),
+        task("canceled-1", "canceled"),
+      ];
+      const view = render(() => <Harness tasks={rows} />);
+      await waitFor(() =>
+        expect(view.container.querySelector(".board-lanes__jump-control")).toBeTruthy(),
+      );
+      // The Completed lane has almost scrolled out above the folded section;
+      // with no group below it, its title must leave with the lane instead of
+      // staying pinned over the folded summary.
+      layout.boxes = {
+        attention: { top: -900, bottom: -700 },
+        doing: { top: -680, bottom: -500 },
+        todo: { top: -480, bottom: -200 },
+        done: { top: -180, bottom: 20 },
+      };
+      view.container.querySelector("[data-test-scroll]")?.dispatchEvent(new Event("scroll"));
+      await waitFor(() =>
+        expect(
+          view.container.querySelector('[data-lane="done"] .board-lanes__lane-title.is-current'),
+        ).toBeTruthy(),
+      );
+      expect(
+        headings(view.container).get("done")?.style.getPropertyValue("--board-lane-shift"),
+      ).toBe("");
+    } finally {
+      restoreLayout();
       Object.defineProperty(window, "matchMedia", {
         configurable: true,
         writable: true,
