@@ -751,6 +751,9 @@ test("a stalled daemon is terminated on timeout or on a second Stop", {
         "-e",
         `
       process.on('SIGTERM', () => {});
+      // Keep the daemon itself stalled even after stdin closes and taskkill /T
+      // terminates its child helper first on Windows.
+      setInterval(() => {}, 60000);
       process.stdin.resume();
       const helper = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 60000)'], {
         detached: process.platform !== 'win32', stdio: ['ignore', process.stdout, 'ignore'], windowsHide: true,
