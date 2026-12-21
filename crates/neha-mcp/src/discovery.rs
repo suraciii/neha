@@ -1185,11 +1185,7 @@ fn public_icon_target(url: &Url) -> bool {
     if let Ok(address) = host.parse::<std::net::IpAddr>() {
         return public_address(address);
     }
-    if !valid_domain(host) || url_is_loopback(url) {
-        return false;
-    }
-
-    true
+    valid_domain(host) && !url_is_loopback(url)
 }
 
 /// Keeps one website or documentation link only when it is a safe HTTPS (or

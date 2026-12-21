@@ -107,7 +107,6 @@ def test_cluster_rust_enables_chaos() -> None:
     for path in (
         "crates/neha-app/tests/chaos/mod.rs",
         "crates/neha/src/schema.rs",
-        "rust-toolchain.toml",
     ):
         assert active(classify_paths([path])) == {
             "docs",
@@ -116,6 +115,14 @@ def test_cluster_rust_enables_chaos() -> None:
             "platform",
             "platform_runtime",
         }, path
+    assert active(classify_paths(["rust-toolchain.toml"])) == {
+        "docs",
+        "rust",
+        "chaos",
+        "platform",
+        "platform_runtime",
+        "deploy",
+    }
 
 
 def test_former_chaos_paths_no_longer_enable_chaos() -> None:

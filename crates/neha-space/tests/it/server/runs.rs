@@ -2070,7 +2070,7 @@ async fn a_started_run_keeps_its_provider_snapshot_after_a_removal() {
         let release = std::sync::Arc::clone(&release);
         Router::new().route(
             "/v1/chat/completions",
-            post(move || {
+            post(move |_request: axum::body::Bytes| {
                 let arrived = std::sync::Arc::clone(&arrived);
                 let release = std::sync::Arc::clone(&release);
                 async move {

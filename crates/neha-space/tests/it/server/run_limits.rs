@@ -91,7 +91,7 @@ async fn clock_provider(
     let replies = Arc::new(replies);
     let app = Router::new().route(
         "/v1/chat/completions",
-        post(move || {
+        post(move |_request: axum::body::Bytes| {
             let clock = Arc::clone(&clock);
             let replies = Arc::clone(&replies);
             let seen = Arc::clone(&seen);
