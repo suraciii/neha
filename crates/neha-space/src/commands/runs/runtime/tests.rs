@@ -75,6 +75,7 @@ struct BackgroundEligibility<'a> {
     subagent: Option<Id>,
     target_home: bool,
     target_kind: &'a str,
+    target_policy: Option<neha::record::LocalExecutionPolicy>,
     grant: bool,
     grant_owner_acting: bool,
     bot_owned_by_acting: bool,
@@ -92,6 +93,7 @@ impl<'a> BackgroundEligibility<'a> {
             subagent: None,
             target_home: true,
             target_kind: "local",
+            target_policy: None,
             grant: false,
             grant_owner_acting: true,
             bot_owned_by_acting: true,
@@ -110,6 +112,7 @@ impl<'a> BackgroundEligibility<'a> {
             subagent: None,
             target_home: false,
             target_kind: "local",
+            target_policy: None,
             grant: true,
             grant_owner_acting: true,
             bot_owned_by_acting: true,
@@ -128,6 +131,7 @@ async fn background_eligibility(request: BackgroundEligibility<'_>) -> Option<St
         subagent,
         target_home,
         target_kind,
+        target_policy,
         grant,
         grant_owner_acting,
         bot_owned_by_acting,
@@ -163,6 +167,7 @@ async fn background_eligibility(request: BackgroundEligibility<'_>) -> Option<St
         home_view.owner = acting;
         state.computers.insert(home, home_view);
         let mut granted_view = computer_view(granted, target_kind);
+        granted_view.execution_policy = target_policy;
         granted_view.owner = if grant_owner_acting {
             acting
         } else {
@@ -321,6 +326,14 @@ async fn background_start_eligibility_closes_each_forbidden_context() {
             .as_deref()
             .is_some_and(|reason| reason.contains("for good")),
         "{answer:?}"
+    );
+    let mut allow_policy_without_first_use = BackgroundEligibility::granted_local();
+    allow_policy_without_first_use.first_use = false;
+    allow_policy_without_first_use.target_policy = Some(neha::record::LocalExecutionPolicy::Allow);
+    assert_eq!(
+        background_eligibility(allow_policy_without_first_use).await,
+        None,
+        "a granted Local Computer configured to Run directly (Allow) may host a background process without a prior FirstUseLocal card"
     );
     let mut not_owner_computer = BackgroundEligibility::granted_local();
     not_owner_computer.grant_owner_acting = false;

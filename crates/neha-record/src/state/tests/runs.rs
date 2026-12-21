@@ -5670,6 +5670,88 @@ fn queued_runs_capture_watched_and_schedule_origins_and_pre_taint() {
         Some(work)
     );
 
+    // An ordinary delivery carrying a Schedule lineage stays unattended even
+    // if its anchor message is User-authored.
+    let user_message = Id::new();
+    state
+        .apply(&event(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            serde_json::json!({
+                "message": user_message,
+                "chat": chat,
+                "text": "hello",
+            }),
+            15,
+        ))
+        .unwrap();
+    let schedule_delivery = Id::new();
+    let mut delivery_data = run_data(chat, bot, schedule_delivery);
+    delivery_data["message"] = serde_json::json!(user_message);
+    delivery_data["origin"] = serde_json::json!("subagent_delivery");
+    delivery_data["origin_standing_work"] = serde_json::json!(work);
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            delivery_data,
+            16,
+        ))
+        .unwrap();
+    assert!(!state.hot.runs[&schedule_delivery].origin_attended);
+    assert_eq!(
+        state.hot.runs[&schedule_delivery].origin_standing_work,
+        Some(work)
+    );
+
+    // A Watcher Standing Work ID passed in origin_standing_work is rejected
+    // from scheduled trust while keeping the delivery unattended.
+    let watcher_work = Id::new();
+    state.hot.standing_work.insert(
+        watcher_work,
+        crate::state::StandingWorkView {
+            work: watcher_work,
+            bot,
+            conversation: chat,
+            creator: owner,
+            name: "Watch".to_owned(),
+            trigger: StandingTrigger::Watch(neha::record::StandingWatch {
+                command: "true".to_owned(),
+                every_seconds: 300,
+            }),
+            prompt: "report changes".to_owned(),
+            prompt_author: Some(owner),
+            time_zone: "UTC".to_owned(),
+            paused: false,
+            done: false,
+            next_due: None,
+            failures: 0,
+            seq: Seq::from_i64(17).unwrap(),
+            trigger_generation: 0,
+            last_failed_run: None,
+            fingerprint: None,
+            can_manage: None,
+            workday_calendar_known: None,
+        },
+    );
+    let watcher_child = Id::new();
+    let mut watcher_child_data = run_data(chat, bot, watcher_child);
+    watcher_child_data["origin"] = serde_json::json!("subagent");
+    watcher_child_data["subagent"] = serde_json::json!(Id::new());
+    watcher_child_data["origin_standing_work"] = serde_json::json!(watcher_work);
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            watcher_child_data,
+            17,
+        ))
+        .unwrap();
+    assert_eq!(state.hot.runs[&watcher_child].origin_standing_work, None);
+    assert!(!state.hot.runs[&watcher_child].origin_attended);
+
     // A Board Task created in a tainted Run starts its claiming Run external
     // and tainted from enqueue on.
     let tainted_run = Id::new();
@@ -5682,7 +5764,7 @@ fn queued_runs_capture_watched_and_schedule_origins_and_pre_taint() {
             Author::Bot(bot),
             owner,
             tainted_data,
-            15,
+            18,
         ))
         .unwrap();
     let queued = &state.hot.runs[&tainted_run];

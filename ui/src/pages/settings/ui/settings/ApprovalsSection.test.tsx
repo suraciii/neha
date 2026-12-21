@@ -706,6 +706,65 @@ describe("ApprovalsSection Advanced rules", () => {
     );
     expect(form.querySelector<HTMLInputElement>('input[name="rule_path"]')?.value).toBe("/data");
   });
+
+  it("offers a Computer picker for a Bot with granted Computers and submits the chosen target", async () => {
+    const onAddRule = vi.fn(async () => true);
+    const view = renderSection({
+      computers: [
+        computer({ id: "h1", name: "Cloud", kind: "hosted", owner: "u1" }),
+        computer({ id: "l1", name: "Desk Mac", kind: "local", owner: "u1" }),
+        computer({ id: "s1", name: "Prod SSH", kind: "ssh", owner: "u1" }),
+      ],
+      bots: [
+        bot({
+          id: "b1",
+          name: "Cloud Bot",
+          owner: "u1",
+          computer: "h1",
+          granted_computers: ["l1", "s1"],
+        }),
+      ],
+      onAddRule,
+    });
+    flush(() => fireEvent.click(view.getByRole("button", { name: /Advanced/ })));
+    const form = view.container.querySelector<HTMLFormElement>("form.approvals-rule-form");
+    if (!form) throw new Error("no Advanced rule form");
+    const target = form.querySelector<HTMLSelectElement>('select[name="rule_computer"]');
+    if (!target) throw new Error("expected Computer selector for granted Computers");
+    expect(target.value).toBe("l1");
+    flush(() => fireEvent.change(target, { target: { value: "s1" } }));
+    flush(() =>
+      fireEvent.change(form.querySelector('select[name="rule_tool"]') as HTMLSelectElement, {
+        target: { value: "shell" },
+      }),
+    );
+    fireEvent.input(form.querySelector('input[name="rule_command"]') as HTMLInputElement, {
+      target: { value: "systemctl" },
+    });
+    flush();
+    fireEvent.submit(form);
+    await waitFor(() =>
+      expect(onAddRule).toHaveBeenCalledWith({
+        bot: "b1",
+        effect: "ask",
+        tool: "shell",
+        command_prefix: "systemctl",
+        path_prefix: null,
+        computer: "s1",
+      }),
+    );
+  });
+
+  it("renders the error banner and retries when loading saved rules fails", async () => {
+    const onRefreshRules = vi.fn(async () => {});
+    const view = renderSection({
+      rulesStatus: "error",
+      onRefreshRules,
+    });
+    expect(view.getByText("This could not be read.")).toBeTruthy();
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Try again" })));
+    await waitFor(() => expect(onRefreshRules).toHaveBeenCalledOnce());
+  });
 });
 
 describe("ApprovalsSection Plugins entry", () => {

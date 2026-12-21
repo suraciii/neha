@@ -29,6 +29,34 @@ final class DataImageDownload {
         String fallbackName(long timestamp) {
             return "neha-image-" + timestamp + "." + extension;
         }
+
+        /**
+         * Ensures a sanitized caller filename carries the verified image
+         * extension (preserving {@code .jpeg} for JPEG), or falls back to a
+         * timestamped image filename when absent.
+         */
+        String fileNameFor(String named, long timestamp) {
+            if (named == null || named.isEmpty()) {
+                return fallbackName(timestamp);
+            }
+            String lower = named.toLowerCase(Locale.ROOT);
+            if (matchesVerifiedExtension(lower)) {
+                return named;
+            }
+            int dot = named.lastIndexOf('.');
+            String stem = dot > 0 ? named.substring(0, dot) : named;
+            String suffix = "." + extension;
+            int maxStem = Math.max(1, DownloadName.MAX_LENGTH - suffix.length());
+            stem = DownloadName.prefix(stem, maxStem);
+            return (stem.isEmpty() ? "neha-image" : stem) + suffix;
+        }
+
+        private boolean matchesVerifiedExtension(String lowerName) {
+            if ("jpg".equals(extension)) {
+                return lowerName.endsWith(".jpg") || lowerName.endsWith(".jpeg");
+            }
+            return lowerName.endsWith("." + extension);
+        }
     }
 
     private DataImageDownload() {}

@@ -208,7 +208,10 @@ pub(crate) fn background_start_refusal(
                     .to_owned(),
             );
         }
-        if !state.first_use_allowed(bot_id, acting, target) {
+        if state.effective_local_execution_policy(computer)
+            != neha::record::LocalExecutionPolicy::Allow
+            && !state.first_use_allowed(bot_id, acting, target)
+        {
             return Some(
                 "this Bot has not been allowed on this granted Local Computer for good; a background process outlives the Run, so allow the Bot on this Computer for good first"
                     .to_owned(),

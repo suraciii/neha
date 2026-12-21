@@ -23,6 +23,7 @@ import {
   presentRuleItem,
   type RuleTargetIssue,
   ruleIssueOf,
+  ruleTargets,
   toolDisplayName,
 } from "@/shared/lib/tools";
 import Banner from "@/shared/ui/Banner";
@@ -175,6 +176,7 @@ export default function ApprovalsSection(props: {
     tool: string;
     command_prefix: string | null;
     path_prefix: string | null;
+    computer?: string | null;
   }) => Promise<boolean>;
 }) {
   const [approvalError, setApprovalError] = createSignal<MessageKey | null>(null);
@@ -197,6 +199,7 @@ export default function ApprovalsSection(props: {
   const [allowAdded, setAllowAdded] = createSignal(false);
   const [advancedOpen, setAdvancedOpen] = createSignal(false);
   const [ruleBot, setRuleBot] = createSignal("");
+  const [ruleComputer, setRuleComputer] = createSignal("");
   const [ruleEffect, setRuleEffect] = createSignal<Rule["effect"]>("ask");
   const [ruleTool, setRuleTool] = createSignal("");
   const [ruleCommand, setRuleCommand] = createSignal("");
@@ -648,6 +651,25 @@ export default function ApprovalsSection(props: {
     const available = ownerBots();
     return available.some((bot) => bot.id === ruleBot()) ? ruleBot() : (available[0]?.id ?? "");
   };
+  const selectedRuleBot = () => ownerBots().find((bot) => bot.id === chosenRuleBot());
+  const ruleComputerTargets = createMemo(() => {
+    const bot = selectedRuleBot();
+    return bot ? ruleTargets(bot, props.computers) : [];
+  });
+  const showRuleComputer = () => {
+    const bot = selectedRuleBot();
+    const targets = ruleComputerTargets();
+    const first = targets[0];
+    return (
+      bot !== undefined && first !== undefined && (targets.length > 1 || first.id !== bot.computer)
+    );
+  };
+  const chosenRuleComputer = () => {
+    const targets = ruleComputerTargets();
+    const first = targets[0];
+    if (first === undefined) return "";
+    return targets.some((computer) => computer.id === ruleComputer()) ? ruleComputer() : first.id;
+  };
 
   async function submitRule(event?: SubmitEvent) {
     event?.preventDefault();
@@ -656,6 +678,7 @@ export default function ApprovalsSection(props: {
     const command = tool === "shell" ? ruleCommand().trim() : "";
     const files = tool === "read_file" || tool === "write_file" || tool === "list_files";
     const path = files ? rulePath().trim() : "";
+    const computer = showRuleComputer() ? chosenRuleComputer() : "";
     setRuleFormError(null);
     setRuleSaving(true);
     let saved = false;
@@ -666,6 +689,7 @@ export default function ApprovalsSection(props: {
         tool,
         command_prefix: command === "" ? null : command,
         path_prefix: path === "" ? null : path,
+        ...(computer !== "" ? { computer } : {}),
       });
     } catch {
       saved = false;
@@ -785,6 +809,15 @@ export default function ApprovalsSection(props: {
         <div class="settings-group">
           <h3 class="settings-group__title">{t("settings.approvals.exceptions.title")}</h3>
           <p class="settings-group__note">{t("settings.approvals.exceptions.note")}</p>
+          <Show when={props.rulesStatus === "error"}>
+            <Banner
+              tone="error"
+              retryLabel={t("common.retry")}
+              onRetry={() => void props.onRefreshRules()}
+            >
+              {t("settings.read.error")}
+            </Banner>
+          </Show>
 
           <ExceptionGroup
             label={t("settings.approvals.exceptions.ask.title")}
@@ -885,6 +918,25 @@ export default function ApprovalsSection(props: {
                     </For>
                   </Select>
                 </Field>
+                <Show when={showRuleComputer()}>
+                  <Field label={t("bot.section.computer")} forId="approval-rule-computer">
+                    <Select
+                      id="approval-rule-computer"
+                      name="rule_computer"
+                      value={chosenRuleComputer()}
+                      disabled={props.busy || ruleSaving()}
+                      onChange={(event) => setRuleComputer(event.currentTarget.value)}
+                    >
+                      <For each={ruleComputerTargets()}>
+                        {(computer) => (
+                          <option value={computer.id}>
+                            {computerDisplayName(computer, props.computers)}
+                          </option>
+                        )}
+                      </For>
+                    </Select>
+                  </Field>
+                </Show>
                 <Field label={t("bot.rules.effect")}>
                   <SegmentedControl<Rule["effect"]>
                     label={t("bot.rules.effect")}

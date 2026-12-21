@@ -1093,8 +1093,12 @@ module.exports = function createWindows({ ctx, electron, lib }) {
       ) {
         throw error;
       }
+      if (rootLoadErrorShowing()) {
+        return false;
+      }
     }
     ctx.maybeCapture();
+    return true;
   }
 
   /**
@@ -1105,15 +1109,15 @@ module.exports = function createWindows({ ctx, electron, lib }) {
     const target = ctx.errorTarget;
     if (!target) return false;
     if (target.kind === "space") {
-      await ctx.showSpace(target.key);
-      return true;
+      return (await ctx.showSpace(target.key)) !== false;
     }
     if (target.kind === "root") {
       const failedUrl = ctx.rootLoadError?.failedUrl;
       const root = ctx.rootOrigin;
       if (typeof root !== "string" || typeof failedUrl !== "string") return false;
-      await ctx.openRoot(root, failedUrl, ctx.rootReturnKey, { rememberRoot: false });
-      return true;
+      return (
+        (await ctx.openRoot(root, failedUrl, ctx.rootReturnKey, { rememberRoot: false })) !== false
+      );
     }
     return false;
   }
@@ -1298,8 +1302,7 @@ module.exports = function createWindows({ ctx, electron, lib }) {
       }
       if (savedPath !== null && selection.isConsolePath(savedPath)) {
         if (sharedRoot !== null) {
-          await ctx.openRoot(sharedRoot, url, key, { rememberRoot: false });
-          return;
+          return await ctx.openRoot(sharedRoot, url, key, { rememberRoot: false });
         }
         const origin = selection.originKey(url);
         targetUrl = origin === null ? null : `${origin}/`;
@@ -1346,8 +1349,7 @@ module.exports = function createWindows({ ctx, electron, lib }) {
       const root = selection.savedRootFor(ctx.model, entry.key);
       if (root !== null && selection.canonicalRootLogin(root, current)) {
         ctx.writeModel({ ...ctx.model, last: entry.key });
-        await ctx.openRoot(root, current, entry.key);
-        return;
+        return await ctx.openRoot(root, current, entry.key);
       }
     }
     // A live view keeps the page it reached. Loading its address again would
@@ -1373,9 +1375,10 @@ module.exports = function createWindows({ ctx, electron, lib }) {
         if (entry.rootRedirect) {
           delete entry.loadError;
         } else if (loadErrorShowingFor(entry)) {
-          // The trusted error page now owns the window; returning here keeps
-          // callers from replacing it with the launcher.
-          return;
+          // The trusted error page now owns the window; returning false lets
+          // retryLoadError report that the reload did not recover while
+          // keeping callers from replacing it with the launcher.
+          return false;
         } else {
           throw error;
         }
@@ -1397,10 +1400,9 @@ module.exports = function createWindows({ ctx, electron, lib }) {
           ? entry.key
           : null;
         if (returnKey !== null) ctx.writeModel({ ...ctx.model, last: entry.key });
-        await ctx.openRoot(root, rootRedirect, returnKey, {
+        return await ctx.openRoot(root, rootRedirect, returnKey, {
           rememberRoot: savedRoot !== null || knownRoot !== null,
         });
-        return;
       }
     }
     ctx.evictBeyondCap();
@@ -1424,6 +1426,7 @@ module.exports = function createWindows({ ctx, electron, lib }) {
       ctx.refreshSpaceLists();
       void ctx.syncCatalog(true).then(() => ctx.refreshSpaceLists());
     }
+    return true;
   }
   /**
    * @param {SpaceEntry} entry
