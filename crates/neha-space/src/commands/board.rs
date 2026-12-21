@@ -1352,7 +1352,6 @@ pub(crate) async fn board_create(
     } else {
         Some(context.locks.management().await)
     };
-    let _attachments = context.locks.board_attachments().await;
     if let Some(outcome) = replay_owned(
         context.store,
         command.command_id,
@@ -1468,7 +1467,6 @@ async fn board_grant_inner(
     } else {
         Some(context.locks.management().await)
     };
-    let _attachments = context.locks.board_attachments().await;
     let _group = context.locks.groups().lock_many(&[board]).await;
     if let Some(mut outcome) = replay_owned(
         context.store,
@@ -1842,7 +1840,6 @@ pub(crate) async fn board_archive(
     archived: bool,
 ) -> Result<Outcome, ApiError> {
     let context = command.context;
-    let _attachments = context.locks.board_attachments().await;
     let _group = context.locks.groups().lock_many(&[board]).await;
     if let Some(mut outcome) = replay_owned(
         context.store,
@@ -2036,7 +2033,6 @@ pub(crate) async fn board_update(
     } else {
         Some(context.locks.management().await)
     };
-    let _attachments = context.locks.board_attachments().await;
     let _group = context.locks.groups().lock_many(&[board]).await;
     if let Some(mut outcome) =
         replay_owned(context.store, command_id, &fingerprint, account).await?
@@ -2151,9 +2147,8 @@ pub(crate) async fn board_delete(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    // Serialize with Board management. The reducer clears only references that
-    // still point to this Board, never a replacement made after this read.
-    let _attachments = context.locks.board_attachments().await;
+    // The reducer clears only references that still point to this Board, never
+    // a replacement made after this read.
     let group_ids = {
         let state = context
             .state
