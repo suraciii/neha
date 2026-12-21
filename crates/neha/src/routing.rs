@@ -620,4 +620,52 @@ mod tests {
             assert!(!is_ip_authority(rejected), "{rejected:?}");
         }
     }
+
+    #[test]
+    fn cross_runtime_parity_fixture_matches_routing_rules() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../fixtures/cross-runtime-parity.json"))
+                .expect("cross-runtime parity fixture must be valid JSON");
+
+        let console_paths = fixture["console_paths"]
+            .as_array()
+            .expect("console_paths array");
+        assert!(!console_paths.is_empty());
+        for entry in console_paths {
+            let path = entry["path"].as_str().expect("console path string");
+            let expected = entry["is_console"].as_bool().expect("is_console bool");
+            assert_eq!(
+                is_console_path(path),
+                expected,
+                "console_paths mismatch for {path:?}"
+            );
+        }
+
+        let subdomain_labels = fixture["subdomain_labels"]
+            .as_array()
+            .expect("subdomain_labels array");
+        assert!(!subdomain_labels.is_empty());
+        for entry in subdomain_labels {
+            let label = entry["label"].as_str().expect("label string");
+            let expected = entry["valid"].as_bool().expect("valid bool");
+            assert_eq!(
+                valid_subdomain_label(label),
+                expected,
+                "subdomain_labels mismatch for {label:?}"
+            );
+            let host = format!("{label}.neha.example");
+            let target = classify_request(
+                RoutingTopology::Subdomain {
+                    domain: "neha.example",
+                },
+                &host,
+                "/",
+            );
+            assert_eq!(
+                matches!(target, RequestTarget::SpaceSubdomain { .. }),
+                expected,
+                "classify_request subdomain mismatch for {host:?}"
+            );
+        }
+    }
 }

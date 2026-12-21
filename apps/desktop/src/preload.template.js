@@ -82,6 +82,7 @@ const CHANNELS = __CHANNELS__;
  *
  * A Space page's narrow bridge.
  * @typedef {{
+ *   isLocalSpace: boolean,
  *   openSpaces: (rect: unknown, locale: unknown) => Promise<unknown>,
  *   getSpaceLabel: () => Promise<unknown>,
  *   localComputerId: (candidateId: unknown) => Promise<unknown>,
@@ -257,9 +258,29 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
     }),
   );
 } else if (pageKind === "space") {
+  // Buffer the latest unconsumed notification click target so cold-starting or
+  // recreating an evicted Space view never drops navigation before the page's
+  // framework mounts its `onNotificationOpen` handler.
+  /** @type {unknown} */
+  let pendingNotificationOpen = null;
+  let hasPendingNotificationOpen = false;
+  /** @type {Set<(target: unknown) => void>} */
+  const notificationOpenListeners = new Set();
+  ipcRenderer.on(CHANNELS.notificationOpen, (_event, payload) => {
+    if (notificationOpenListeners.size === 0) {
+      pendingNotificationOpen = payload;
+      hasPendingNotificationOpen = true;
+      return;
+    }
+    for (const listener of [...notificationOpenListeners]) {
+      listener(payload);
+    }
+  });
+
   contextBridge.exposeInMainWorld(
     "nehaDesktop",
     /** @type {SpaceDesktopBridge} */ ({
+    isLocalSpace: process.argv.includes("--neha-local-space"),
     openSpaces: (rect, locale) =>
       ipcRenderer.invoke(
         CHANNELS.spaceOpenPicker,
@@ -352,9 +373,16 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
         .catch(() => {});
     },
     onNotificationOpen: (callback) => {
-      const listener = channelListener(callback);
-      ipcRenderer.on(CHANNELS.notificationOpen, listener);
-      return () => ipcRenderer.removeListener(CHANNELS.notificationOpen, listener);
+      notificationOpenListeners.add(callback);
+      if (hasPendingNotificationOpen) {
+        const payload = pendingNotificationOpen;
+        pendingNotificationOpen = null;
+        hasPendingNotificationOpen = false;
+        callback(payload);
+      }
+      return () => {
+        notificationOpenListeners.delete(callback);
+      };
     },
     hostedRoot: () => ipcRenderer.invoke(CHANNELS.hostedRoot),
     openYourSpaces: () => ipcRenderer.invoke(CHANNELS.openYourSpaces),

@@ -359,7 +359,7 @@ function createTrayShell({ ctx, electron, lib }) {
       (/** @type {{ url: string, label?: string, name?: string }} */ entry) => {
         const key = selection.originKey(entry.url);
         if (key === null) return [];
-        const known = ctx.spaces.get(key);
+        const known = ctx.spaces.get(key) ?? ctx.spaceMonitor?.stateFor(key);
         return [
           {
             label: `${ctx.labelFor(key)}${known?.waiting ? ` (${known.waiting})` : ""}`,

@@ -517,7 +517,7 @@ export function isSoloLocal(
 // Spaces, received invitations, Account & security, and—for an Operator—Admin.
 export type ConsoleSectionName = "spaces" | "invitations" | "account" | "admin";
 
-const SPACE_ADDRESS = /^[a-z0-9][a-z0-9-]*$/;
+const SPACE_ADDRESS = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 
 function currentSpaceAddress(deployment: DeploymentConfig): string {
   if (deployment.address_mode !== "subdomain" || typeof window === "undefined") return "";

@@ -287,6 +287,7 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
       } catch {}
     }
     ctx.model = next;
+    ctx.spaceMonitor?.sync();
 
     return ctx.model;
   }
@@ -626,6 +627,7 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
         ctx.log(`could not read the Spaces at ${root}:`, errorMessage(error));
       }
     }
+    ctx.spaceMonitor?.refreshAuth();
     return changed;
   }
 
@@ -895,6 +897,7 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
       entry.view?.webContents.close();
       if (wasActive) ctx.activeKey = null;
     }
+    ctx.spaceMonitor?.forget(key);
     ctx.writeModel(selection.withoutRemote(ctx.model, key));
     // Forgetting the Space is done here; showing the next one is not part of it,
     // so a Space that cannot be reached leaves the removal reported as it is.

@@ -1810,6 +1810,7 @@ impl SpaceServer {
             use super::directory;
             router = router
                 .route("/api/space/bootstrap", get(space_bootstrap))
+                .route("/api/space/attention", get(super::attention::get))
                 .route("/api/space/name", patch(directory::rename_space))
                 .route("/api/space/members", get(directory::members))
                 .route(

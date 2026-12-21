@@ -15,6 +15,7 @@ const {
   net,
   Notification,
   nativeTheme,
+  powerMonitor,
   powerSaveBlocker,
   protocol,
   session,
@@ -192,6 +193,7 @@ const createComputer = require("./computer");
 const createRemoteLogin = require("./remote-login");
 const createDesktopLink = require("./desktop-link");
 const createIpc = require("./ipc");
+const { createSpaceMonitor } = require("./space-monitor");
 
 const electron = {
   app,
@@ -202,6 +204,7 @@ const electron = {
   net,
   Notification,
   nativeTheme,
+  powerMonitor,
   powerSaveBlocker,
   protocol,
   session,
@@ -291,6 +294,7 @@ const tray = createTrayShell({ ctx, electron, lib });
 const deepLink = createDeepLink({ ctx, electron, lib });
 const remoteAccess = createRemoteAccessShell({ ctx, electron, lib });
 const lifecycle = createLifecycle({ ctx, electron, electronModule, lib });
+ctx.spaceMonitor = createSpaceMonitor({ ctx, electron, lib });
 
 // The domain modules are assembled here: the shell's surface is the union of
 // their exports.

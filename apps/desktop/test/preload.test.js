@@ -11,6 +11,7 @@ function load(kind, protocol = "https:", platform = "darwin", options = {}) {
   const calls = [];
   const listeners = new Map();
   const removed = [];
+  const argv = Array.isArray(options.argv) ? options.argv : [`--neha-${kind}`];
   vm.runInNewContext(source, {
     require: () => ({
       contextBridge: {
@@ -29,7 +30,7 @@ function load(kind, protocol = "https:", platform = "darwin", options = {}) {
       },
       webUtils: options.webUtils,
     }),
-    process: { argv: [`--neha-${kind}`], platform },
+    process: { argv, platform },
     window: { location: { protocol } },
   });
   return { exposed, calls, listeners, removed };
@@ -94,6 +95,7 @@ test("preload exposes exact allowlisted bridge keys per page kind", () => {
     "getPreferences",
     "getSpaceLabel",
     "hostedRoot",
+    "isLocalSpace",
     "localComputerId",
     "localComputerStatus",
     "notify",
@@ -117,6 +119,18 @@ test("preload exposes exact allowlisted bridge keys per page kind", () => {
     "setTimeZone",
     "spaceOpenRemoteAccess",
   ]);
+  assert.equal(space.nehaDesktop.isLocalSpace, false);
+
+  const localSpace = load("space", "http:", "darwin", {
+    argv: ["--neha-space", "--neha-local-space"],
+  }).exposed;
+  assert.deepEqual(Object.keys(localSpace).sort(), ["nehaDesktop"]);
+  assert.equal(localSpace.nehaDesktop.isLocalSpace, true);
+  assert.equal(trusted.nehaDesktop.isLocalSpace, undefined);
+  assert.deepEqual(
+    load("root", "https:", "darwin", { argv: ["--neha-root", "--neha-local-space"] }).exposed,
+    {},
+  );
 });
 
 test("a Space page can open its root but never receives the Space list", async () => {
@@ -314,4 +328,48 @@ test("a Space page opens its Workspace and Files only through the narrow bridge"
     invoke: async () => null,
   });
   assert.equal(await refused.exposed.nehaDesktop.resolveDroppedFolderPath({}), null);
+});
+
+test("onNotificationOpen buffers cold-start payloads and replays the latest on first subscribe", () => {
+  const { exposed, listeners } = load("space", "https:");
+  const dispatch = listeners.get("desktop:notification-open");
+  assert.equal(typeof dispatch, "function");
+
+  // Two clicks arrive before SolidJS registers `onNotificationOpen`: the latest
+  // unconsumed payload is buffered and replayed once on first subscribe.
+  dispatch({}, { chat: "chat-old", message: null });
+  dispatch({}, { chat: "chat-latest", message: "msg-1" });
+
+  const received = [];
+  const stop = exposed.nehaDesktop.onNotificationOpen((target) => received.push(target));
+  assert.deepEqual(JSON.parse(JSON.stringify(received)), [
+    { chat: "chat-latest", message: "msg-1" },
+  ]);
+
+  // A second subscriber must not receive the already-consumed buffered payload.
+  const second = [];
+  const stopSecond = exposed.nehaDesktop.onNotificationOpen((target) => second.push(target));
+  assert.deepEqual(second, []);
+
+  // Live events deliver to active subscribers and stop after unsubscribe.
+  dispatch({}, { chat: "chat-live", message: null });
+  assert.deepEqual(JSON.parse(JSON.stringify(received)), [
+    { chat: "chat-latest", message: "msg-1" },
+    { chat: "chat-live", message: null },
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(second)), [{ chat: "chat-live", message: null }]);
+
+  stop();
+  stopSecond();
+  dispatch({}, { chat: "chat-after-unsub", message: null });
+  assert.equal(received.length, 2);
+  assert.equal(second.length, 1);
+
+  // After all listeners unsubscribe, a new click buffers again for the next mount.
+  const remounted = [];
+  const stopRemount = exposed.nehaDesktop.onNotificationOpen((target) => remounted.push(target));
+  assert.deepEqual(JSON.parse(JSON.stringify(remounted)), [
+    { chat: "chat-after-unsub", message: null },
+  ]);
+  stopRemount();
 });

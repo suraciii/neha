@@ -20,15 +20,6 @@ import type { DesktopCapability } from "../../model/store";
 import ComputersSection from "./ComputersSection";
 import { createComputersSectionState } from "./sectionState";
 
-// The test document answers on jsdom's own origin, but the Local Space is a
-// `http://neha-<hash>.localhost` page. The shared desktop module owns that
-// question, so a test whose case is the Local Space overrides its answer.
-const desktopPage = vi.hoisted(() => ({ local: false }));
-vi.mock("@/shared/desktop", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/shared/desktop")>();
-  return { ...actual, localSpacePage: () => desktopPage.local };
-});
-
 type Props = ComponentProps<typeof ComputersSection>;
 type Command = "onRevoke" | "onReset" | "onDelete" | "onStop";
 
@@ -251,6 +242,7 @@ function desktopBridge(overrides: Record<string, unknown> = {}) {
   const states: Array<(state: { phase: "connected" | "failed"; message?: string }) => void> = [];
   return {
     states,
+    isLocalSpace: false,
     openSpaces: () => {},
     getSpaceLabel: async () => "Acme",
     hostedRoot: async () => null,
@@ -329,7 +321,6 @@ beforeEach(() => setLocale("en-US"));
 afterEach(() => {
   cleanup();
   localStorage.clear();
-  desktopPage.local = false;
   Reflect.deleteProperty(navigator, "clipboard");
   Reflect.deleteProperty(window, "nehaDesktop");
   vi.restoreAllMocks();
@@ -538,7 +529,10 @@ describe("ComputersSection confirmations", () => {
   });
 
   it("keeps a Local default Computer listed but not removable", () => {
-    desktopPage.local = true;
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: desktopBridge({ isLocalSpace: true }),
+    });
     const view = renderSection({
       computers: [
         makeComputer({ id: "space-hosted", name: "Space Computer", space: true }),
@@ -566,7 +560,10 @@ describe("ComputersSection confirmations", () => {
   });
 
   it("lists this computer before its daemon pairs", () => {
-    desktopPage.local = true;
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: desktopBridge({ isLocalSpace: true }),
+    });
     const machine = {
       ...makeComputer({
         id: "space-local",
@@ -583,6 +580,23 @@ describe("ComputersSection confirmations", () => {
     expect(row?.textContent).toContain("Offline");
     openDetail(view, "Default Computer");
     expect(view.queryByRole("button", { name: /Remove from/ })).toBeNull();
+  });
+
+  it("lists an unpaired Local Space machine in a standalone browser tab", () => {
+    const machine = {
+      ...makeComputer({
+        id: "space-local",
+        kind: "local",
+        space: true,
+        name: "This computer",
+        online: false,
+      }),
+      paired: false,
+    } as Computer;
+    const view = renderSection({ computers: [machine], isLocalDeployment: true });
+    const row = view.container.querySelector<HTMLElement>(".computers-row");
+    expect(row?.textContent).toContain("Default Computer");
+    expect(row?.textContent).toContain("Offline");
   });
 
   it("keeps a Local screen capability out of Desktop state and open controls", () => {
@@ -1406,10 +1420,9 @@ describe("ComputersSection confirmations", () => {
   });
 
   it("keeps the command fallback in the Local Space when the shell cannot retry", () => {
-    desktopPage.local = true;
     Object.defineProperty(window, "nehaDesktop", {
       configurable: true,
-      value: desktopBridge({ retryLocalComputer: undefined }),
+      value: desktopBridge({ isLocalSpace: true, retryLocalComputer: undefined }),
     });
     const view = renderSection();
 
@@ -1421,7 +1434,6 @@ describe("ComputersSection confirmations", () => {
   });
 
   it("shows a failed automatic connection without offering a manual reconnect", async () => {
-    desktopPage.local = true;
     const localComputerStatus = vi.fn(async () => ({
       paired: true,
       online: false,
@@ -1431,6 +1443,7 @@ describe("ComputersSection confirmations", () => {
     const retryLocalComputer = vi.fn(async () => ({ ok: true }));
     const localComputerId = vi.fn(async () => "p1");
     const bridge = desktopBridge({
+      isLocalSpace: true,
       localComputerStatus,
       retryLocalComputer,
       // A saved pairing record is not connectivity, so it must not show as
@@ -1455,9 +1468,9 @@ describe("ComputersSection confirmations", () => {
   });
 
   it("takes Connected from the shell's status, not from a saved pairing", async () => {
-    desktopPage.local = true;
     const localComputerId = vi.fn(async () => "p1");
     const bridge = desktopBridge({
+      isLocalSpace: true,
       localComputerId,
       localComputerStatus: async () => ({
         paired: true,
@@ -1479,10 +1492,9 @@ describe("ComputersSection confirmations", () => {
   });
 
   it("retries the Local Computer from the Local Space without a pairing code", async () => {
-    desktopPage.local = true;
     const retryLocalComputer = vi.fn(async () => ({ ok: true }));
     const pairLocalComputer = vi.fn(async () => ({ ok: true, code: "ABCD2345" }));
-    const bridge = desktopBridge({ retryLocalComputer, pairLocalComputer });
+    const bridge = desktopBridge({ isLocalSpace: true, retryLocalComputer, pairLocalComputer });
     Object.defineProperty(window, "nehaDesktop", {
       configurable: true,
       value: bridge,
@@ -1509,12 +1521,11 @@ describe("ComputersSection confirmations", () => {
   });
 
   it("shows why the Local Computer retry failed and keeps the retry available", async () => {
-    desktopPage.local = true;
     const retryLocalComputer = vi
       .fn()
       .mockResolvedValueOnce({ ok: false, message: "Sign in to the Local Space first." })
       .mockResolvedValueOnce({ ok: true });
-    const bridge = desktopBridge({ retryLocalComputer });
+    const bridge = desktopBridge({ isLocalSpace: true, retryLocalComputer });
     Object.defineProperty(window, "nehaDesktop", {
       configurable: true,
       value: bridge,
@@ -1560,11 +1571,11 @@ describe("ComputersSection confirmations", () => {
   });
 
   it("shows Offline without a manual reconnect after this computer goes offline", async () => {
-    desktopPage.local = true;
     const retryLocalComputer = vi.fn(async () => ({ ok: true }));
     Object.defineProperty(window, "nehaDesktop", {
       configurable: true,
       value: desktopBridge({
+        isLocalSpace: true,
         localComputerId: async () => "p1",
         localComputerStatus: async () => ({
           paired: true,
@@ -1591,11 +1602,11 @@ describe("ComputersSection confirmations", () => {
   });
 
   it("forgets the shell's connected state when another device unpairs this computer", async () => {
-    desktopPage.local = true;
     const retryLocalComputer = vi.fn(async () => ({ ok: true }));
     Object.defineProperty(window, "nehaDesktop", {
       configurable: true,
       value: desktopBridge({
+        isLocalSpace: true,
         localComputerId: async () => "p1",
         localComputerStatus: async () => ({
           paired: true,
@@ -1635,10 +1646,10 @@ describe("ComputersSection confirmations", () => {
   });
 
   it("keeps this machine's identity when another Computer is revoked", async () => {
-    desktopPage.local = true;
     Object.defineProperty(window, "nehaDesktop", {
       configurable: true,
       value: desktopBridge({
+        isLocalSpace: true,
         localComputerId: async () => "p1",
         localComputerStatus: async () => ({
           paired: true,
@@ -2728,10 +2739,10 @@ describe("ComputersSection pages", () => {
   });
 
   it("hides CLI online commands and keeps Remove on an offline desktop-managed remote This computer", async () => {
-    desktopPage.local = false;
     Object.defineProperty(window, "nehaDesktop", {
       configurable: true,
       value: desktopBridge({
+        isLocalSpace: false,
         platform: "darwin",
         localComputerId: async () => "this-1",
       }),
@@ -2796,7 +2807,10 @@ describe("ComputersSection pages", () => {
   });
 
   it("offers Rename for a Local Space's own machine through the Server", async () => {
-    desktopPage.local = true;
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: desktopBridge({ isLocalSpace: true }),
+    });
     const [computers, setComputers] = createSignal<Computer[]>([
       {
         ...makeComputer({ kind: "local", name: "This computer", space: true }),
@@ -2894,7 +2908,10 @@ describe("ComputersSection pages", () => {
   });
 
   it("does not offer Remove for this computer", () => {
-    desktopPage.local = true;
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: desktopBridge({ isLocalSpace: true }),
+    });
     const view = renderSection({
       computers: [
         {
@@ -2908,7 +2925,6 @@ describe("ComputersSection pages", () => {
   });
 
   it("keeps Remove for a remote Local Space's own computer", () => {
-    desktopPage.local = false;
     const view = renderSection({
       computers: [
         {

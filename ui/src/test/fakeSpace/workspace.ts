@@ -2,6 +2,7 @@
 
 import type {
   CommandResultMap,
+  DeploymentMode,
   RunStatus,
   Session,
   SpaceInvitation,
@@ -62,6 +63,7 @@ export function workspaceState() {
     deviceDenials: [] as string[],
     deviceClient: "pluto · pts-2",
     hosted: false,
+    deploymentMode: "standalone" as DeploymentMode,
     yourSpacesUrl: null as string | null,
     // The name the hosting directory gives this Space, like `space_settings`
     // answers; null on a Local Space and while the directory has no record.
@@ -89,6 +91,7 @@ export function resetWorkspace(space: FakeSpace): void {
   space.deviceDenials = [];
   space.deviceClient = "pluto · pts-2";
   space.hosted = false;
+  space.deploymentMode = "standalone";
   space.yourSpacesUrl = null;
   space.account.is_admin = true;
   space.account.role = "owner";
@@ -153,7 +156,8 @@ export function workspaceCommand(ctx: FakeContext, name: string, args: unknown):
         allow_personal_providers: space.allowPersonalProviders,
         default_thinking: space.defaultThinking,
         default_thinking_preference: space.defaultThinking,
-        hosted: true,
+        hosted: space.deploymentMode !== "local",
+        solo_local: space.deploymentMode === "local" && space.users.length <= 1,
       } satisfies CommandResultMap["space_settings"];
     case "space_update": {
       if (!space.account.is_admin) {

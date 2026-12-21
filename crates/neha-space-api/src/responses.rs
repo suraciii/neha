@@ -3575,6 +3575,10 @@ pub struct SpaceSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub space_id: Option<String>,
+    /// Whether this is a Local Space with at most one Member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub solo_local: Option<bool>,
 }
 
 /// What a Space reports about itself and the Computers it supports.
@@ -4744,6 +4748,7 @@ mod tests {
             your_spaces_url: None,
             space_name: Some("Home".to_owned()),
             space_id: None,
+            solo_local: None,
         };
         let value = serde_json::to_value(answer).unwrap();
         assert_eq!(

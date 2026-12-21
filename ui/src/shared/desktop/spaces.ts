@@ -236,6 +236,9 @@ export interface NotificationTarget {
 }
 
 export interface SpacePageBridge {
+  // Whether this Space view is the Desktop shell's own bundled Local Space.
+  // An older shell omits the field.
+  isLocalSpace?: boolean;
   openSpaces(rect: SpaceRect, locale?: string): void;
   getSpaceLabel(): Promise<string>;
   // The paired Computer on this machine for this Space and candidate, if any.
@@ -400,14 +403,11 @@ export function spacePageBridge(): SpacePageBridge | null {
   return bridge && "openSpaces" in bridge ? bridge : null;
 }
 
-// Whether this page is the bundled Local Space, which the shell serves on a
-// `http://neha-<hash>.localhost` address. A Hosted Space answers on its own
-// origin, and a browser tab showing the Local Space has no shell bridge at all.
+// Whether this page is the Desktop shell's own bundled Local Space view. The
+// shell declares that explicitly on its bridge; a remote Space or a standalone
+// browser tab has no such flag.
 export function localSpacePage(): boolean {
-  return (
-    window.location.protocol === "http:" &&
-    /^neha-[a-f0-9]+\.localhost$/.test(window.location.hostname)
-  );
+  return spacePageBridge()?.isLocalSpace === true;
 }
 
 // The Local Computer this desktop shell paired, without letting a Space page

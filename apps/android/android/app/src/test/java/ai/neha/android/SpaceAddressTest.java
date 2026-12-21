@@ -5,6 +5,8 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
+import java.util.List;
+import java.util.Map;
 import org.junit.Test;
 
 public class SpaceAddressTest {
@@ -228,5 +230,22 @@ public class SpaceAddressTest {
                 "http://neha-0a1b2c.localhost:80/"
             )
         );
+    }
+
+    @Test
+    public void crossRuntimeParityFixtureMatchesCanonicalLocalRedirects() throws Exception {
+        Map<String, Object> fixture = SpaceBootstrapTest.loadParityFixture();
+        List<Map<String, Object>> cases = SpaceBootstrapTest.entryList(fixture, "canonical_local_redirects");
+        assertTrue(!cases.isEmpty());
+        for (Map<String, Object> entry : cases) {
+            String from = (String) entry.get("from");
+            String next = (String) entry.get("next");
+            boolean expected = ((Boolean) entry.get("allowed")).booleanValue();
+            assertEquals(
+                "canonical_local_redirects: " + from + " -> " + next,
+                expected,
+                SpaceAddress.canonicalLocalRedirect(from, next)
+            );
+        }
     }
 }

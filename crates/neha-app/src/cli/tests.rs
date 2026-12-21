@@ -3646,7 +3646,6 @@ fn working_folder_flags_are_gone_and_computer_update_takes_a_workspace() {
     };
     assert!(shared && !exclusive);
 }
-
 #[test]
 fn feature_list_parses_flags_and_formats_labs_and_details() {
     let Top::Feature {
@@ -3717,5 +3716,868 @@ fn feature_list_parses_flags_and_formats_labs_and_details() {
     assert_eq!(
         super::feature::format_list(&with_labs, true),
         "channel_weixin\tops\toff\tkill_switch\t[locked_off]\n"
+    );
+}
+
+#[test]
+fn new_parity_cli_subcommands_parse_and_reject_invalid_forms() {
+    let id = Id::new();
+    let id_text = id.to_string();
+
+    // `neha notification { list, mute, unmute }`
+    assert!(matches!(
+        parse(&["notification", "list", "--json"]),
+        Top::Notification {
+            command: super::notifications::NotificationCommand::List { json: true },
+        }
+    ));
+    assert!(matches!(
+        parse(&["notification", "mute", "--space"]),
+        Top::Notification {
+            command: super::notifications::NotificationCommand::Mute { json: false, .. },
+        }
+    ));
+    assert!(matches!(
+        parse(&["notification", "unmute", "--board", &id_text, "--json"]),
+        Top::Notification {
+            command: super::notifications::NotificationCommand::Unmute { json: true, .. },
+        }
+    ));
+    assert!(
+        Cli::try_parse_from(["neha", "notification", "mute"]).is_err(),
+        "mute requires exactly one scope"
+    );
+    assert!(
+        Cli::try_parse_from(["neha", "notification", "mute", "--space", "--bot", &id_text])
+            .is_err(),
+        "mute rejects conflicting scopes"
+    );
+
+    // `neha approval exception { list, add, remove, enable, disable }`
+    assert!(matches!(
+        parse(&["approval", "exception", "list", "--json"]),
+        Top::Approval {
+            command: super::approvals::ApprovalCommand::Exception {
+                command: super::approvals::ApprovalExceptionCommand::List { json: true },
+            },
+        }
+    ));
+    assert!(matches!(
+        parse(&[
+            "approval",
+            "exception",
+            "add",
+            "--effect",
+            "allow",
+            "Allow routine status reads",
+        ]),
+        Top::Approval {
+            command: super::approvals::ApprovalCommand::Exception {
+                command: super::approvals::ApprovalExceptionCommand::Add {
+                    effect: super::approvals::RuleEffectChoice::Allow,
+                    ..
+                },
+            },
+        }
+    ));
+    // Built-in payment exception uses a string id, not a UUID.
+    assert!(matches!(
+        parse(&["approval", "exception", "remove", "builtin:payments"]),
+        Top::Approval {
+            command: super::approvals::ApprovalCommand::Exception {
+                command: super::approvals::ApprovalExceptionCommand::Remove { id, json: false },
+            },
+        } if id == "builtin:payments"
+    ));
+    assert!(matches!(
+        parse(&["approval", "exception", "enable", "builtin:payments", "--json"]),
+        Top::Approval {
+            command: super::approvals::ApprovalCommand::Exception {
+                command: super::approvals::ApprovalExceptionCommand::Enable { id, json: true },
+            },
+        } if id == "builtin:payments"
+    ));
+    assert!(matches!(
+        parse(&["approval", "exception", "disable", "builtin:payments"]),
+        Top::Approval {
+            command: super::approvals::ApprovalCommand::Exception {
+                command: super::approvals::ApprovalExceptionCommand::Disable { id, json: false },
+            },
+        } if id == "builtin:payments"
+    ));
+
+    // `neha computer rename` and `neha computer admin { list, stop }`
+    assert!(matches!(
+        parse(&["computer", "rename", &id_text, "Studio", "--json"]),
+        Top::Computer {
+            command: super::computer::ComputerCommand::Rename { computer, name, json: true },
+        } if computer == id && name == "Studio"
+    ));
+    assert!(matches!(
+        parse(&["computer", "admin", "list", "--json"]),
+        Top::Computer {
+            command: super::computer::ComputerCommand::Admin {
+                command: super::computer::ComputerAdminCommand::List { json: true },
+            },
+        }
+    ));
+    assert!(matches!(
+        parse(&["computer", "admin", "stop", &id_text]),
+        Top::Computer {
+            command: super::computer::ComputerCommand::Admin {
+                command: super::computer::ComputerAdminCommand::Stop { computer, json: false },
+            },
+        } if computer == id
+    ));
+
+    // `neha skill show` and `neha skill update`
+    assert!(matches!(
+        parse(&["skill", "show", &id_text, "--script", "run.sh", "--json"]),
+        Top::Skill {
+            command: super::skill::SkillCommand::Show { skill, script: Some(script), json: true },
+        } if skill == id && script == "run.sh"
+    ));
+    assert!(matches!(
+        parse(&[
+            "skill",
+            "update",
+            &id_text,
+            "--description",
+            "Updated",
+            "--clear-scripts",
+            "--json",
+        ]),
+        Top::Skill {
+            command: super::skill::SkillCommand::Update {
+                skill,
+                description: Some(desc),
+                body: None,
+                scripts_dir: None,
+                clear_scripts: true,
+                json: true,
+            },
+        } if skill == id && desc == "Updated"
+    ));
+    assert!(
+        Cli::try_parse_from(["neha", "skill", "update", &id_text]).is_err(),
+        "skill update requires at least one change"
+    );
+    assert!(
+        Cli::try_parse_from([
+            "neha",
+            "skill",
+            "update",
+            &id_text,
+            "--scripts-dir",
+            "/tmp/scripts",
+            "--clear-scripts",
+        ])
+        .is_err(),
+        "scripts-dir and clear-scripts are mutually exclusive"
+    );
+
+    // `neha mcp tools` and `neha mcp connect` (never accepts raw secret flags)
+    assert!(matches!(
+        parse(&["mcp", "tools", &id_text, "--json"]),
+        Top::Mcp {
+            command: super::mcp::McpCommand::Tools { server, json: true },
+        } if server == id
+    ));
+    assert!(matches!(
+        parse(&["mcp", "connect", &id_text, "--json"]),
+        Top::Mcp {
+            command: super::mcp::McpCommand::Connect { server, json: true },
+        } if server == id
+    ));
+    assert!(
+        Cli::try_parse_from(["neha", "mcp", "connect", &id_text, "--token", "secret"]).is_err(),
+        "mcp connect must never accept a raw secret flag"
+    );
+
+    // `neha catalog search`
+    assert!(matches!(
+        parse(&[
+            "catalog",
+            "search",
+            "claude",
+            "--protocol",
+            "anthropic-messages",
+            "--limit",
+            "5",
+            "--json",
+        ]),
+        Top::Catalog {
+            command: super::providers::CatalogCommand::Search {
+                query,
+                protocol: neha::surface::ProviderProtocol::AnthropicMessages,
+                limit: Some(5),
+                json: true,
+            },
+        } if query == "claude"
+    ));
+}
+
+#[test]
+fn cli_exposes_every_user_facing_command_call() {
+    use neha::surface::CommandCall;
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    macro_rules! cli_command_inventory {
+        (
+            exposed: [
+                $( $exp_variant:ident $( { $($exp_fields:tt)* } )? $( ( $($exp_tuple:tt)* ) )? ),* $(,)?
+            ],
+            excluded: [
+                $( $exc_variant:ident $( { $($exc_fields:tt)* } )? $( ( $($exc_tuple:tt)* ) )? => $reason:expr ),* $(,)?
+            ],
+        ) => {
+            // Compile-time exhaustive match on CommandCall: adding any new
+            // CommandCall variant without classifying it here fails to compile.
+            fn assert_exhaustive(call: &CommandCall) {
+                match call {
+                    $( CommandCall::$exp_variant $( { $($exp_fields)* } )? $( ( $($exp_tuple)* ) )? => {} )*
+                    $( CommandCall::$exc_variant $( { $($exc_fields)* } )? $( ( $($exc_tuple)* ) )? => {} )*
+                }
+            }
+            const EXPOSED_VARIANTS: &[&str] = &[ $( stringify!($exp_variant) ),* ];
+            const EXCLUDED_VARIANTS: &[(&str, &str)] = &[ $( (stringify!($exc_variant), $reason) ),* ];
+        };
+    }
+
+    cli_command_inventory! {
+        exposed: [
+            NotificationList,
+            NotificationMute { .. },
+            PreferenceList,
+            PreferenceSet { .. },
+            PreferenceApprovalModeSet { .. },
+            ApprovalExceptionAdd { .. },
+            ApprovalExceptionRemove { .. },
+            ApprovalExceptionToggle { .. },
+            SpaceReviewModelSet { .. },
+            StandingWorkList { .. },
+            StandingWorkUpdate(_),
+            StandingWorkRemove { .. },
+            StandingWorkRun { .. },
+            StandingWorkHistory { .. },
+            ProviderAdd(_),
+            ProviderConnect(_),
+            ProviderRefresh { .. },
+            ProviderEdit(_),
+            ProviderRemove { .. },
+            CatalogList,
+            CatalogShow { .. },
+            CatalogSearch(_),
+            CatalogStatus,
+            CatalogRefresh,
+            ProviderList,
+            ModelList,
+            ModelDefault { .. },
+            ModelThinkingSet { .. },
+            ModelSet(_),
+            ModelSetEnabled(_),
+            ModelReset { .. },
+            ProviderPreview(_),
+            ProviderTest(_),
+            UsageSummary(_),
+            QuotaStatus,
+            SpaceQuotaGet,
+            SpaceQuotaDefaultSet(_),
+            SpaceQuotaMemberSet(_),
+            ComputerAdd { .. },
+            ComputerList,
+            ProcessSessionList(_),
+            ProcessSessionInspect(_),
+            ProcessSessionStop(_),
+            ComputerCreate(_),
+            ComputerUpdate(_),
+            ComputerExecutionPolicySet { .. },
+            ComputerRename { .. },
+            ComputerReset { .. },
+            ComputerRevoke { .. },
+            ComputerGrantAdd { .. },
+            ComputerGrantRemove { .. },
+            ComputerCapabilities,
+            ComputerWake { .. },
+            ComputerStop { .. },
+            ComputerAdminInventory,
+            ComputerAdminStop { .. },
+            ComputerDelete { .. },
+            ComputerSshProbe(_),
+            ComputerSshCreate(_),
+            ComputerSshUpdate(_),
+            BotCreate(_),
+            BotUpdate(_),
+            BotSharing(_),
+            BotDelete { .. },
+            BotMove { .. },
+            BotList,
+            BotShow { .. },
+            ChatList,
+            ConversationList,
+            GroupCreate(_),
+            GroupUpdate(_),
+            GroupList,
+            GroupShow { .. },
+            GroupGrantSet { .. },
+            GroupGrantRevoke { .. },
+            GroupBotSubscribe { .. },
+            GroupThreadsList { .. },
+            GroupMemberAdd { .. },
+            GroupMemberRemove { .. },
+            GroupLeave { .. },
+            GroupDelete { .. },
+            TaskCreate { .. },
+            TaskPromote { .. },
+            TaskUpdate { .. },
+            TaskList { .. },
+            TaskShow { .. },
+            TaskCancel { .. },
+            TaskReopen { .. },
+            BoardCreate { .. },
+            BoardGrantSet { .. },
+            BoardGrantRevoke { .. },
+            BoardArchive { .. },
+            BoardCanvasSave { .. },
+            BoardLibrary { .. },
+            BoardFileDelete { .. },
+            BoardUpdate { .. },
+            BoardDelete { .. },
+            BoardList { .. },
+            BoardShow { .. },
+            GroupCanvasSave { .. },
+            ChatOpen { .. },
+            FileList { .. },
+            PageShow { .. },
+            PageLibrary { .. },
+            LibraryPinSet { .. },
+            PageSharing { .. },
+            PageRename { .. },
+            PageDelete { .. },
+            PagePublicLinkEnable { .. },
+            PagePublicLinkRevoke { .. },
+            ChatRead { .. },
+            ConversationRead { .. },
+            Search(_),
+            MessageSend(_),
+            RunShow { .. },
+            RunStop { .. },
+            RunList(_),
+            RunTrace(_),
+            RunItemDetail(_),
+            SubagentList { .. },
+            SubagentShow { .. },
+            SubagentStop { .. },
+            AttentionList,
+            ApprovalList { .. },
+            ApprovalDecide { .. },
+            QuestionDecide { .. },
+            QuestionList { .. },
+            TakeoverDecide { .. },
+            ControlRelease { .. },
+            RuleList { .. },
+            RuleAdd { .. },
+            RuleRemove { .. },
+            SkillAdd(_),
+            SkillList { .. },
+            SkillDetail { .. },
+            SkillUpdate(_),
+            SkillRemove { .. },
+            BotSkillEnable { .. },
+            BotSkillDisable { .. },
+            McpAdd(_),
+            McpList,
+            McpTools { .. },
+            McpRemove { .. },
+            McpConnect { .. },
+            McpSignInStart(_),
+            McpSignInStatus { .. },
+            McpSignInFinish { .. },
+            McpOAuthClientSet { .. },
+            McpOAuthClientClear { .. },
+            McpOAuthInfo { .. },
+            BotMcpEnable { .. },
+            BotMcpDisable { .. },
+            PluginInstallPinned { .. },
+            PluginDetail { .. },
+            PluginPreview { .. },
+            PluginBrowse { .. },
+            PluginPreviewIndex { .. },
+            PluginInstallIndex { .. },
+            PluginPreviewUrl(_),
+            PluginInstallUrl(_),
+            PublicDirectorySearch { .. },
+            PluginList,
+            PluginRemove { .. },
+            PluginEnable { .. },
+            PluginDisable { .. },
+            MemoryList { .. },
+            MemorySave { .. },
+            MemoryRemove { .. },
+            VaultList { .. },
+            VaultSet(_),
+            VaultRemove { .. },
+            VaultSubmit { .. },
+            VaultSubmitScoped(_),
+            VaultDecline { .. },
+            VaultUpdate(_),
+            VaultReplace { .. },
+            UserList,
+            SpaceSettings,
+            SpaceInfo,
+            FeatureFlags,
+            SpaceUpdate { .. },
+            SpaceQuotasUpdate { .. },
+            UserSetRole { .. },
+            UserTransfer { .. },
+        ],
+        excluded: [
+            UserPrimaryBotSet { .. } => "legacy N-1 compat no-op; every Member keeps a built-in Primary Bot",
+            PresenceReport { .. } => "browser/desktop active-conversation lease for suppressing push notifications",
+            ProviderUpdate(_) => "legacy API-key-only update superseded by ProviderEdit (`neha provider edit`)",
+            ComputerPermissionRequest { .. } => "interactive OS GUI permission prompt triggered from the Desktop client",
+            ChatSuggestions { .. } => "ephemeral UI composer suggestion chips",
+            DigestSnapshot { .. } => "Web/Desktop home catch-up digest card",
+            DigestAck { .. } => "Web/Desktop home digest acknowledgement",
+            McpAppCall(_) => "sandboxed iframe MCP App widget RPC bridge",
+            McpAppResource(_) => "sandboxed iframe MCP App ui:// HTML resource loader",
+            PluginInstall { .. } => "legacy unpinned package install superseded by TOCTOU-safe PluginInstallPinned/Index/Url",
+        ],
+    }
+
+    let _: fn(&CommandCall) = assert_exhaustive;
+
+    let mut classified = BTreeSet::new();
+    for &variant in EXPOSED_VARIANTS {
+        assert!(
+            classified.insert(variant),
+            "duplicate CommandCall variant in EXPOSED_VARIANTS: {variant}"
+        );
+    }
+    for &(variant, reason) in EXCLUDED_VARIANTS {
+        assert!(
+            !reason.trim().is_empty(),
+            "excluded CommandCall::{variant} must state a non-empty reason"
+        );
+        assert!(
+            classified.insert(variant),
+            "duplicate CommandCall variant across EXPOSED/EXCLUDED: {variant}"
+        );
+    }
+
+    assert_eq!(
+        classified.len(),
+        neha_space_api::responses::commands().len(),
+        "classified CommandCall count must match neha_space_api::responses::commands()"
+    );
+
+    fn collect_rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .expect("read cli source dir")
+            .map(|entry| entry.expect("dir entry").path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                collect_rs_files(&path, out);
+            } else if path.extension().and_then(|ext| ext.to_str()) == Some("rs")
+                && path.file_name().and_then(|name| name.to_str()) != Some("tests.rs")
+            {
+                out.push(path);
+            }
+        }
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum Token<'a> {
+        Ident(&'a str),
+        ColonColon,
+        Hash,
+        Bang,
+        LBracket,
+        RBracket,
+        LBrace,
+        RBrace,
+        LParen,
+        RParen,
+        Semi,
+        Eq,
+        Other,
+    }
+
+    fn tokenize_rust_code(source: &str) -> Vec<Token<'_>> {
+        let bytes = source.as_bytes();
+        let len = bytes.len();
+        let mut i = 0;
+        let mut tokens = Vec::new();
+
+        while i < len {
+            let b = bytes[i];
+            if b.is_ascii_whitespace() {
+                i += 1;
+                continue;
+            }
+            // Line comment `// ...`
+            if b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
+                i += 2;
+                while i < len && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            // Nested block comment `/* ... */`
+            if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+                i += 2;
+                let mut depth = 1usize;
+                while i < len && depth > 0 {
+                    if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                        depth += 1;
+                        i += 2;
+                    } else if i + 1 < len && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                        depth -= 1;
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+                continue;
+            }
+            // Raw string literal: `r"..."`, `r#"..."#`, `br#"..."#`, `cr#"..."#`
+            let raw_prefix_len = if b == b'r' {
+                Some(1)
+            } else if (b == b'b' || b == b'c') && i + 1 < len && bytes[i + 1] == b'r' {
+                Some(2)
+            } else {
+                None
+            };
+            if let Some(prefix_len) = raw_prefix_len {
+                let mut j = i + prefix_len;
+                let mut hashes = 0usize;
+                while j < len && bytes[j] == b'#' {
+                    hashes += 1;
+                    j += 1;
+                }
+                if j < len && bytes[j] == b'"' {
+                    i = j + 1;
+                    while i < len {
+                        if bytes[i] == b'"' {
+                            let mut k = 0usize;
+                            while k < hashes && i + 1 + k < len && bytes[i + 1 + k] == b'#' {
+                                k += 1;
+                            }
+                            if k == hashes {
+                                i += 1 + hashes;
+                                break;
+                            }
+                        }
+                        i += 1;
+                    }
+                    tokens.push(Token::Other);
+                    continue;
+                }
+            }
+            // Normal / byte / C string literal: `"..."`, `b"..."`, `c"..."`
+            let str_open = if b == b'"' {
+                Some(i + 1)
+            } else if (b == b'b' || b == b'c') && i + 1 < len && bytes[i + 1] == b'"' {
+                Some(i + 2)
+            } else {
+                None
+            };
+            if let Some(start) = str_open {
+                i = start;
+                while i < len {
+                    if bytes[i] == b'\\' {
+                        i = (i + 2).min(len);
+                    } else if bytes[i] == b'"' {
+                        i += 1;
+                        break;
+                    } else {
+                        i += 1;
+                    }
+                }
+                tokens.push(Token::Other);
+                continue;
+            }
+            // Byte literal: `b'...'`
+            if b == b'b' && i + 1 < len && bytes[i + 1] == b'\'' {
+                i += 2;
+                while i < len {
+                    if bytes[i] == b'\\' {
+                        i = (i + 2).min(len);
+                    } else if bytes[i] == b'\'' {
+                        i += 1;
+                        break;
+                    } else {
+                        i += 1;
+                    }
+                }
+                tokens.push(Token::Other);
+                continue;
+            }
+            // Char literal `'a'` / `'\''` (without swallowing lifetimes like `'a`)
+            if b == b'\'' && i + 1 < len {
+                if bytes[i + 1] == b'\\' {
+                    i += 2;
+                    if i < len {
+                        i += 1;
+                    }
+                    while i < len && bytes[i] != b'\'' && bytes[i] != b'\n' {
+                        i += 1;
+                    }
+                    if i < len && bytes[i] == b'\'' {
+                        i += 1;
+                    }
+                    tokens.push(Token::Other);
+                    continue;
+                } else if let Some(ch) = source[i + 1..].chars().next() {
+                    let after_ch = i + 1 + ch.len_utf8();
+                    if ch != '\''
+                        && ch != '\n'
+                        && ch != '\r'
+                        && after_ch < len
+                        && bytes[after_ch] == b'\''
+                    {
+                        i = after_ch + 1;
+                        tokens.push(Token::Other);
+                        continue;
+                    }
+                }
+            }
+            // Identifier
+            if b.is_ascii_alphabetic() || b == b'_' {
+                let start = i;
+                i += 1;
+                while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                tokens.push(Token::Ident(&source[start..i]));
+                continue;
+            }
+            // Punctuation
+            match b {
+                b':' if i + 1 < len && bytes[i + 1] == b':' => {
+                    tokens.push(Token::ColonColon);
+                    i += 2;
+                }
+                b'#' => {
+                    tokens.push(Token::Hash);
+                    i += 1;
+                }
+                b'!' => {
+                    tokens.push(Token::Bang);
+                    i += 1;
+                }
+                b'[' => {
+                    tokens.push(Token::LBracket);
+                    i += 1;
+                }
+                b']' => {
+                    tokens.push(Token::RBracket);
+                    i += 1;
+                }
+                b'{' => {
+                    tokens.push(Token::LBrace);
+                    i += 1;
+                }
+                b'}' => {
+                    tokens.push(Token::RBrace);
+                    i += 1;
+                }
+                b'(' => {
+                    tokens.push(Token::LParen);
+                    i += 1;
+                }
+                b')' => {
+                    tokens.push(Token::RParen);
+                    i += 1;
+                }
+                b';' => {
+                    tokens.push(Token::Semi);
+                    i += 1;
+                }
+                b'=' => {
+                    tokens.push(Token::Eq);
+                    i += 1;
+                }
+                _ => {
+                    let ch_len = source[i..].chars().next().map_or(1, char::len_utf8);
+                    tokens.push(Token::Other);
+                    i += ch_len;
+                }
+            }
+        }
+        tokens
+    }
+
+    fn skip_balanced(tokens: &[Token<'_>], i: &mut usize, open: Token<'_>, close: Token<'_>) {
+        if tokens.get(*i) != Some(&open) {
+            return;
+        }
+        let mut depth = 1usize;
+        *i += 1;
+        while *i < tokens.len() && depth > 0 {
+            if tokens[*i] == open {
+                depth += 1;
+            } else if tokens[*i] == close {
+                depth -= 1;
+            }
+            *i += 1;
+        }
+    }
+
+    fn is_cfg_test_attr(attr: &[Token<'_>]) -> bool {
+        matches!(
+            attr,
+            [
+                Token::Ident("cfg"),
+                Token::LParen,
+                Token::Ident("test"),
+                Token::RParen
+            ]
+        )
+    }
+
+    fn scan_command_calls(source: &str, found: &mut BTreeSet<String>) {
+        let tokens = tokenize_rust_code(source);
+        let mut i = 0usize;
+        while i < tokens.len() {
+            // Inner attribute `#![cfg(test)]`: entire file is test-only.
+            if tokens.get(i) == Some(&Token::Hash)
+                && tokens.get(i + 1) == Some(&Token::Bang)
+                && tokens.get(i + 2) == Some(&Token::LBracket)
+            {
+                let start = i + 3;
+                i += 2;
+                skip_balanced(&tokens, &mut i, Token::LBracket, Token::RBracket);
+                let end = i.saturating_sub(1);
+                if end >= start && is_cfg_test_attr(&tokens[start..end]) {
+                    break;
+                }
+                continue;
+            }
+            // Outer attribute `#[cfg(test)]`: skip ONLY the annotated item.
+            if tokens.get(i) == Some(&Token::Hash) && tokens.get(i + 1) == Some(&Token::LBracket) {
+                let start = i + 2;
+                i += 1;
+                skip_balanced(&tokens, &mut i, Token::LBracket, Token::RBracket);
+                let end = i.saturating_sub(1);
+                if end >= start && is_cfg_test_attr(&tokens[start..end]) {
+                    // Skip any sibling outer attributes stacked on the same item.
+                    while tokens.get(i) == Some(&Token::Hash)
+                        && tokens.get(i + 1) == Some(&Token::LBracket)
+                    {
+                        i += 1;
+                        skip_balanced(&tokens, &mut i, Token::LBracket, Token::RBracket);
+                    }
+                    // Skip the single annotated item (either `;`-terminated or block-terminated).
+                    let mut needs_semicolon = tokens.get(i) == Some(&Token::Ident("use"));
+                    while i < tokens.len() {
+                        match tokens[i] {
+                            Token::Semi => {
+                                i += 1;
+                                break;
+                            }
+                            Token::LBrace => {
+                                skip_balanced(&tokens, &mut i, Token::LBrace, Token::RBrace);
+                                if !needs_semicolon {
+                                    break;
+                                }
+                            }
+                            Token::LParen => {
+                                skip_balanced(&tokens, &mut i, Token::LParen, Token::RParen);
+                            }
+                            Token::LBracket => {
+                                skip_balanced(&tokens, &mut i, Token::LBracket, Token::RBracket);
+                            }
+                            Token::Eq => {
+                                needs_semicolon = true;
+                                i += 1;
+                            }
+                            _ => {
+                                i += 1;
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            if i + 2 < tokens.len()
+                && let (Token::Ident("CommandCall"), Token::ColonColon, Token::Ident(variant)) =
+                    (&tokens[i], &tokens[i + 1], &tokens[i + 2])
+            {
+                found.insert((*variant).to_owned());
+                i += 3;
+                continue;
+            }
+            i += 1;
+        }
+    }
+
+    // Verify scanner resilience against comments, strings, char literals, and
+    // inline `#[cfg(test)]` items followed by real production code.
+    let mut probe = BTreeSet::new();
+    scan_command_calls(
+        r###"
+        // CommandCall::InLineComment
+        /* CommandCall::InBlockComment /* nested CommandCall::InNestedComment */ */
+        const S: &str = "CommandCall::InString";
+        const R: &str = r#"CommandCall::InRawString"#;
+        fn before<'a>() -> char {
+            let _ = '{';
+            let _ = '"';
+            let _ = CommandCall::BeforeTest;
+            'a'
+        }
+        #[cfg(test)]
+        #[allow(dead_code)]
+        mod inline_tests {
+            fn ignored() {
+                let _ = CommandCall::InsideCfgTest;
+            }
+        }
+        #[cfg(test)]
+        use foo::{CommandCall as IgnoredUse};
+        fn after_inline_test() {
+            let _ = CommandCall::AfterTest;
+        }
+        "###,
+        &mut probe,
+    );
+    assert_eq!(
+        probe,
+        BTreeSet::from(["BeforeTest".to_owned(), "AfterTest".to_owned()]),
+        "scanner must skip only #[cfg(test)] items, comments, and literals"
+    );
+
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = vec![src.join("cli.rs")];
+    collect_rs_files(&src.join("cli"), &mut files);
+
+    let mut constructed = BTreeSet::new();
+    for path in files {
+        let source = std::fs::read_to_string(&path).expect("read cli source file");
+        scan_command_calls(&source, &mut constructed);
+    }
+
+    let missing: Vec<&str> = EXPOSED_VARIANTS
+        .iter()
+        .copied()
+        .filter(|variant| !constructed.contains(*variant))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "Exposed CommandCall variants missing from CLI production code: {missing:?}"
+    );
+
+    let unexpected_excluded: Vec<&str> = EXCLUDED_VARIANTS
+        .iter()
+        .map(|&(variant, _)| variant)
+        .filter(|variant| constructed.contains(*variant))
+        .collect();
+    assert!(
+        unexpected_excluded.is_empty(),
+        "Excluded CommandCall variants are now constructed in CLI production code — move them to EXPOSED_VARIANTS: {unexpected_excluded:?}"
     );
 }

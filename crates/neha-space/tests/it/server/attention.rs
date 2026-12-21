@@ -379,3 +379,223 @@ async fn attention_list_joins_every_wait_and_keeps_credentials_with_their_acting
     provider_task.abort();
     running.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn space_attention_endpoint_requires_auth_dedups_bots_respects_mutes_and_omits_bodies() {
+    use neha::record::NotificationScope;
+    use neha::surface::NOTIFICATION_MUTE_CAPABILITY;
+
+    let (_dir, running, invite) = running().await;
+    let client = http_client();
+    let url = format!("{}/api/space/attention", running.url());
+
+    // 1. Unauthenticated requests are rejected with 401.
+    let unauth = client.get(&url).send().await.unwrap();
+    assert_eq!(unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    let (mut owner, owner_token) = admin(&running, &invite).await;
+    // Open a socket with notification-mute capability so we can toggle mutes.
+    let mut mute_socket =
+        open_socket_with(&running, &owner_token, &[NOTIFICATION_MUTE_CAPABILITY]).await;
+
+    let secret_question = "CONFIDENTIAL_QUESTION_BODY_DO_NOT_LEAK";
+    let secret_command = "echo CONFIDENTIAL_SHELL_CMD_DO_NOT_LEAK";
+    let secret_purpose = "CONFIDENTIAL_VAULT_PURPOSE_DO_NOT_LEAK";
+    let (base, provider_task, _recorded) = scripted_provider_recording(vec![
+        tool("ask_user", json!({"text": secret_question})),
+        tool("shell", json!({"command": secret_command})),
+        tool(
+            "request_credential",
+            json!({
+                "label": "Secret Key",
+                "purpose": secret_purpose,
+                "kind": "secret",
+                "name": "secret-key",
+            }),
+        ),
+        text("done"),
+    ])
+    .await;
+    command(&mut owner, Id::new(), provider_add(base)).await;
+    let (computer, machine) = paired_computer(&mut owner, &running).await;
+    let scout_created = command(&mut owner, Id::new(), add_bot("Scout", Some(computer))).await;
+    let scout = id_of(&scout_created["bot"]["id"]);
+    let scout_chat = id_of(&scout_created["chat"]["id"]);
+    let pilot_created = command(&mut owner, Id::new(), add_bot("Pilot", Some(computer))).await;
+    let _pilot = id_of(&pilot_created["bot"]["id"]);
+    let pilot_chat = id_of(&pilot_created["chat"]["id"]);
+    let mut device = screen_daemon(&running, &machine, computer).await;
+    wait_online(&mut owner, computer).await;
+
+    // Empty Space reports 0 waiting bots and no items.
+    let empty: Value = client
+        .get(&url)
+        .bearer_auth(&owner_token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(empty, json!({"waiting_bots": 0, "items": []}));
+
+    // Create two waits for the SAME Bot (Scout) — a Question in Scout's Chat
+    // and an Approval in a Group — plus a Vault request for a SECOND Bot (Pilot).
+    let q_run = run_of(&submit(&mut owner, scout_chat, "ask me", None).await);
+    let q_id = id_of(&wait_status(&mut owner, q_run, "waiting").await["question"]);
+
+    let group = id_of(
+        &command(
+            &mut owner,
+            Id::new(),
+            CommandCall::GroupCreate(neha::surface::GroupCreate {
+                description: None,
+                name: "Ops".to_owned(),
+                users: Vec::new(),
+                bots: vec![scout],
+                public: false,
+            }),
+        )
+        .await["group"],
+    );
+    let a_run = send_to_group(&mut owner, group, scout, "run command").await;
+    wait_status(&mut owner, a_run, "waiting").await;
+    let a_id = id_of(&approval_for_run(&mut owner, a_run).await["approval"]);
+
+    let v_run = run_of(&submit(&mut owner, pilot_chat, "need cred", None).await);
+    let v_id = id_of(&wait_status(&mut owner, v_run, "waiting").await["vault_request"]);
+
+    // 3 waiting items across 2 distinct Bots -> waiting_bots MUST be 2.
+    let raw_text = client
+        .get(&url)
+        .bearer_auth(&owner_token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    // Privacy: no message body, question text, command, or vault purpose leaks.
+    assert!(
+        !raw_text.contains(secret_question),
+        "question leaked: {raw_text}"
+    );
+    assert!(
+        !raw_text.contains(secret_command),
+        "command leaked: {raw_text}"
+    );
+    assert!(
+        !raw_text.contains(secret_purpose),
+        "purpose leaked: {raw_text}"
+    );
+    assert!(!raw_text.contains("ask me"), "chat body leaked: {raw_text}");
+
+    let body: Value = serde_json::from_str(&raw_text).unwrap();
+    assert_eq!(body["waiting_bots"], 2);
+    let items = body["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    // Verify exact minimal schema on every item.
+    for item in items {
+        let map = item.as_object().unwrap();
+        let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["bot_name", "conversation", "id", "kind", "muted"]);
+    }
+    assert_eq!(
+        items[0],
+        json!({
+            "id": q_id,
+            "kind": "question",
+            "bot_name": "Scout",
+            "conversation": scout_chat,
+            "muted": false,
+        })
+    );
+    assert_eq!(
+        items[1],
+        json!({
+            "id": a_id,
+            "kind": "approval",
+            "bot_name": "Scout",
+            "conversation": group,
+            "muted": false,
+        })
+    );
+    assert_eq!(
+        items[2],
+        json!({
+            "id": v_id,
+            "kind": "vault",
+            "bot_name": "Pilot",
+            "conversation": pilot_chat,
+            "muted": false,
+        })
+    );
+
+    // Mute the Ops Group: only the group approval becomes muted=true; Scout's
+    // private Chat question and Pilot's vault request stay muted=false.
+    command(
+        &mut mute_socket,
+        Id::new(),
+        CommandCall::NotificationMute {
+            scope: NotificationScope::Group { group },
+            muted: true,
+        },
+    )
+    .await;
+    let after_group_mute: Value = client
+        .get(&url)
+        .bearer_auth(&owner_token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(after_group_mute["waiting_bots"], 2);
+    assert_eq!(after_group_mute["items"][0]["muted"], false);
+    assert_eq!(after_group_mute["items"][1]["muted"], true);
+    assert_eq!(after_group_mute["items"][2]["muted"], false);
+
+    // Mute the whole Space: all items report muted=true.
+    command(
+        &mut mute_socket,
+        Id::new(),
+        CommandCall::NotificationMute {
+            scope: NotificationScope::Space,
+            muted: true,
+        },
+    )
+    .await;
+    let after_space_mute: Value = client
+        .get(&url)
+        .bearer_auth(&owner_token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        after_space_mute["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["muted"] == true),
+        "Space-wide mute must mark every item muted: {after_space_mute}"
+    );
+
+    device.close(None).await.unwrap();
+    mute_socket.close(None).await.unwrap();
+    owner.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}

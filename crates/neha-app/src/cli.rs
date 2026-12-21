@@ -33,6 +33,7 @@ mod mcp;
 mod migrate_db;
 #[cfg(feature = "postgres")]
 mod migrate_schema;
+mod notifications;
 mod operator;
 mod output;
 mod pages;
@@ -204,6 +205,11 @@ enum Top {
     Feature {
         #[command(subcommand)]
         command: feature::FeatureCommand,
+    },
+    /// List or change your notification mutes.
+    Notification {
+        #[command(subcommand)]
+        command: notifications::NotificationCommand,
     },
     /// Connect or list Providers.
     Provider {
@@ -433,6 +439,7 @@ async fn run_command_inner(cli: Cli) -> Result<()> {
         Top::Account { command } => account::account(command).await,
         Top::Preference { command } => preferences::run(command).await,
         Top::Feature { command } => feature::run(command).await,
+        Top::Notification { command } => notifications::run(command).await,
         Top::Provider { command } => providers::provider(command).await,
         Top::Catalog { command } => providers::catalog(command).await,
         Top::Model { command } => providers::model(command).await,
