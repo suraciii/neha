@@ -26,7 +26,7 @@ bytes.workspace = true
 futures-util.workspace = true
 neha = { path = "../neha" }
 opendal = { version = "0.59", default-features = false, features = ["services-fs", "services-s3", "executors-tokio", "http-transport-reqwest", "layers-timeout"] }
-opendal-http-transport-reqwest = "0.59"
+opendal-http-transport-reqwest = "0.60"
 reqwest = { workspace = true, features = ["rustls"] }
 sha2.workspace = true
 thiserror.workspace = true
