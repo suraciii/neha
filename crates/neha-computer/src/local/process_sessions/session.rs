@@ -1393,7 +1393,12 @@ pub(super) async fn pump_terminal(
 /// directly into the session's `vt100::Parser`, skipping `ClixmlDecoder`.
 #[cfg(windows)]
 pub(super) async fn pump_windows_terminal(reader: std::fs::File, session: Arc<Session>) {
-    let reader_session = Arc::clone(&session);
+    // Hold only a weak reference inside `spawn_blocking`: `Session` owns the
+    // `WindowsPseudoConsole`, so holding a strong `Arc<Session>` inside the
+    // blocking read loop would prevent `Session::drop` from calling
+    // `ClosePseudoConsole` (and unblocking `reader.read`) if the async tasks
+    // are dropped during runtime shutdown.
+    let reader_session = Arc::downgrade(&session);
     let _ = tokio::task::spawn_blocking(move || {
         use std::io::Read as _;
 
@@ -1402,7 +1407,12 @@ pub(super) async fn pump_windows_terminal(reader: std::fs::File, session: Arc<Se
         loop {
             match reader.read(&mut buffer) {
                 Ok(0) | Err(_) => break,
-                Ok(count) => reader_session.push(Stream::Stdout, &buffer[..count]),
+                Ok(count) => {
+                    let Some(live) = reader_session.upgrade() else {
+                        break;
+                    };
+                    live.push(Stream::Stdout, &buffer[..count]);
+                }
             }
         }
     })

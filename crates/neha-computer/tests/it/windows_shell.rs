@@ -1204,32 +1204,42 @@ async fn windows_conpty_session_supports_vt_screen_echo_and_ctrl_c_interrupt() {
         .await
         .expect("write interactive input");
 
-    let mut exited = false;
-    let mut exit_code = None;
-    let mut screen_text = String::new();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-    while !exited && tokio::time::Instant::now() < deadline {
-        let reply = manager
-            .read(
-                owner,
-                &started.session,
-                cursors,
-                Duration::from_secs(5),
-                true,
-                ProcessReadView::Screen,
-                None,
-            )
-            .await
-            .expect("read ConPTY screen");
-        cursors.stdout = reply.stdout.next_cursor;
-        if let Some(screen) = reply.screen {
-            screen_text = screen.content;
-        }
-        exited = reply.exited;
-        exit_code = reply.exit_code;
-    }
-    assert!(exited, "ConPTY session must exit cleanly");
-    assert_eq!(exit_code, Some(0), "unexpected exit code: {screen_text:?}");
+    let finished_echo = manager
+        .read(
+            owner,
+            &started.session,
+            cursors,
+            Duration::from_secs(15),
+            true,
+            ProcessReadView::Stream,
+            None,
+        )
+        .await
+        .expect("wait for ConPTY echo exit");
+    cursors.stdout = finished_echo.stdout.next_cursor;
+    assert!(finished_echo.exited, "ConPTY session must exit cleanly");
+    assert_eq!(
+        finished_echo.exit_code,
+        Some(0),
+        "unexpected exit code: {:?}",
+        finished_echo.stdout.text
+    );
+    let screen_reply = manager
+        .read(
+            owner,
+            &started.session,
+            cursors,
+            Duration::ZERO,
+            false,
+            ProcessReadView::Screen,
+            None,
+        )
+        .await
+        .expect("read ConPTY screen");
+    let screen_text = screen_reply
+        .screen
+        .map(|screen| screen.content)
+        .unwrap_or_default();
     assert!(
         screen_text.contains("GOT=hello-conpty"),
         "VT screen must render echoed output: {screen_text:?}"
