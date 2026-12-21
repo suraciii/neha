@@ -119,17 +119,17 @@ and references are plain names rather than Skills of their own.
 
 Every binary also embeds the read-only `office` Skill from the official Office
 package. A Bot sees one `office` line in its Skills index even before anyone
-installs the package, unless the Space installed a package named `office`, that
-package is disabled, or an enabled Skill has the same name. Loading it returns
-its body and the four reference names (`pptx.md`, `docx.md`, `xlsx.md`, and
-`pdf.md`); loading a reference returns that text. It carries no scripts, so the
-Bot needs no script approval to read it.
+installs the package, unless an enabled Skill has the same name or the Space
+installed and disabled a package named `office`. Loading it returns its body
+and the four reference names (`pptx.md`, `docx.md`, `xlsx.md`, and `pdf.md`);
+loading a reference returns that text. It carries no scripts, so the Bot needs
+no script approval to read it.
 
-Installing the Office package records its own `office` Skill and hides the
-embedded fallback for the Space; the package's ordinary Bot enablement decides
-which Bots see the recorded Skill. Disabling the package hides the Skill
-instead of falling back to the built-in entry, and removing the package
-restores the embedded entry. The guide `neha:doc` stays separate and unchanged.
+Installing the Office package records its own `office` Skill; the embedded
+fallback remains available to a Bot until that recorded Skill is enabled for
+it, and then the recorded Skill takes over. Disabling the package hides the
+fallback instead of leaving it visible, and removing the package restores the
+embedded entry. The guide `neha:doc` stays separate and unchanged.
 
 ## Plugin reference files
 
