@@ -28,6 +28,21 @@
     font-weight: 600;
   }
 
+  @media (max-width: 560px) {
+    /* Follow the reply's measure, not the full-width composer below it. */
+    .created-bot {
+      width: 86%;
+    }
+
+    .created-bot__open {
+      font-size: var(--text-md);
+    }
+
+    .created-bot__open > .icon {
+      display: none;
+    }
+  }
+
   .created-bot__setup {
     display: flex;
     flex-wrap: wrap;

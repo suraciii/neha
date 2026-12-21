@@ -468,13 +468,38 @@ async function withBrowser(options, mock, home, username, password) {
     const phone = { width: 390, height: 800 };
     await page.setViewportSize(phone);
     await page.evaluate(() => document.fonts.ready);
+    const back = page.getByRole("button", { name: "Back to Chats" });
+    await back.click();
+    const primary = page.locator("[data-bot-item]", { has: page.locator("[data-primary-bot]") });
+    const primaryActions = primary.getByRole("button", { name: "Actions for Neha" });
+    await primaryActions.waitFor();
+    const open = await primary.locator("[data-bot-row]").boundingBox();
+    const name = await primary.locator(".roster__name").boundingBox();
+    const more = await primaryActions.boundingBox();
+    if (!open || !name || !more || more.width < 40 || more.height < 40 ||
+        open.x + open.width > more.x || Math.abs(name.x + name.width / 2 - phone.width / 2) > 1) {
+      fail(`the primary Chat and its menu must not compete for a tap: ${JSON.stringify({ open, name, more })}`);
+    }
+    await page.locator("[data-bot-row]").filter({ hasText: "Smoke" }).click();
     const identity = page.locator(".chat__head .chat__name");
+    await identity.getByText("Smoke", { exact: true }).waitFor();
+    const navigation = await page.locator(".chat__head :is(.chat__back, .chat__more)").evaluateAll(
+      (buttons) => buttons.map((button) => button.getBoundingClientRect().toJSON()),
+    );
+    if (!navigation.length || navigation.some((rect) => rect.width < 44 || rect.height < 44)) {
+      fail("unframed phone navigation must keep full touch targets");
+    }
     const idle = await identity.boundingBox();
     await composer.click();
     await composer.pressSequentially("Create smoke.txt for the release gate.", { delay: 15 });
     await page.waitForTimeout(300);
     if ((await composer.inputValue()) === "") {
       fail("the composer dropped the typed Message");
+    }
+    const draft = await composer.boundingBox();
+    const send = await page.getByRole("button", { name: "Send Message" }).boundingBox();
+    if (!draft || !send || draft.y + draft.height > send.y || draft.x + draft.width < send.x + send.width - 1) {
+      fail(`the phone draft needs the full line above Send: ${JSON.stringify({ draft, send })}`);
     }
     // Hold the model response so even a fast local Run shows its working UI.
     let release;
@@ -521,14 +546,16 @@ async function withBrowser(options, mock, home, username, password) {
     // On narrow screens one menu keeps the bubble wide and the text selectable.
     await composer.hover();
     await page.setViewportSize(phone);
-    const menu = turn.getByRole("button", { name: "Message actions" });
+    // Both layouts have a Message actions button. Wait for the narrow one
+    // before measuring the bubble, not the outgoing desktop toolbar.
+    const menu = turn.locator("[data-compact]").getByRole("button", { name: "Message actions" });
     await menu.waitFor();
     const box = await bubble.boundingBox();
     const rect = await menu.boundingBox();
     if (!box || !rect || rect.x < box.x + box.width - 1 || rect.x + rect.width > phone.width ||
         rect.width < 40 || rect.height < 40 || (await copy.count()) ||
         Math.abs(rect.y + rect.height / 2 - box.y - box.height / 2) > 1) {
-      fail("one touch menu must sit beside the reply");
+      fail(`one touch menu must sit beside the reply: ${JSON.stringify({ box, rect })}`);
     }
     await menu.click();
     await page.getByRole("menuitem", { name: "Copy message" }).waitFor();

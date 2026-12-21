@@ -7,7 +7,7 @@ Playwright:
 
 1. register the Owner on a fresh deployment;
 2. show a clear error for a base URL without `/v1`, then connect;
-3. create the first Bot and finish a Chat whose model writes `smoke.txt`;
+3. create a Bot, check that the phone's Primary Bot and its menu have separate targets, and send a full-width draft to the new Bot to write `smoke.txt`;
 4. reveal Copy on hover, then on a narrow screen open the menu beside the reply, read its Run summary, and return to Chat;
 5. restart `neha serve` and assert the Chat survived;
 6. run `neha deployment backup`, `verify`, and `restore`, then sign in again and
