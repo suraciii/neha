@@ -1,6 +1,6 @@
 # Automations
 
-An Automation is work you give a Bot once, to run later or repeat. Create one by telling the Bot what you want in a Chat or Group; there is no manual form.
+An Automation is work you give a Bot once, to run later or repeat. Create one by telling the Bot what you want in a Chat or Group; there is no manual form. After saving, the Bot confirms the schedule and its next run in the Automation's saved time zone, including the weekday, and ends its turn; it test-runs the work only when you ask.
 
 ## Choose a trigger
 
