@@ -938,6 +938,39 @@ export interface PushSubscriptionBody {
   keys: { p256dh: string; auth: string };
 }
 
+// The one-time pairing token a signed-in User mints for adding another
+// Computer. The Space answers the token once and keeps only its digest.
+export interface ComputerPairToken {
+  token: string;
+  expires_in: number;
+}
+
+// The steps one SSH Computer upgrade reports, in the order it runs them.
+export type SshUpgradeStep = "probe" | "download" | "install" | "pair" | "wait" | "done";
+
+// One SSH upgrade job as the Space reports it while the client polls. The
+// fields after `completed` are absent while the upgrade runs and on success.
+export interface SshUpgradeJob {
+  state: "running" | "succeeded" | "failed";
+  step: SshUpgradeStep;
+  completed: SshUpgradeStep[];
+  computer?: string | null;
+  error?: string | null;
+  manual_command?: string | null;
+}
+
+// What starts an SSH upgrade. The Space refuses a request without explicit
+// confirmation, so the caller always names it.
+export interface SshUpgradeRequest {
+  confirm: boolean;
+  release_base?: string;
+}
+
+// The job an SSH upgrade start answers; the client polls this id.
+export interface SshUpgradeStarted {
+  job: string;
+}
+
 // One Chat channel as `/api/channels` lists it. The Space's Rust definition is
 // the authority; the generated types keep the client's shapes aligned.
 export type {
@@ -954,12 +987,9 @@ export type ChannelSyncMode = "smart" | "channel_only" | "wechat_only";
 // The command answers, generated from the Rust response types.
 import type { ComputerCapability, MessagePage, VaultRequest } from "@/generated/commands";
 
-// Normalizes a `chat_read` / `conversation_read` response across paginated and
-// legacy array shapes so callers always work with one typed page.
-export function unpackMessagePage(
-  raw: MessagePage | MessageView[] | null | undefined,
-): MessagePage {
-  if (Array.isArray(raw)) return { messages: raw, has_more: false };
+// Returns the `chat_read` / `conversation_read` page, or an empty page when
+// the answer is missing.
+export function unpackMessagePage(raw: MessagePage | null | undefined): MessagePage {
   if (raw && Array.isArray(raw.messages)) return raw;
   return { messages: [], has_more: false };
 }

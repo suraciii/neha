@@ -52,7 +52,7 @@ fn package(
     }
 }
 
-static PACKAGES: LazyLock<[BuiltinPackage; 11]> = LazyLock::new(|| {
+static PACKAGES: LazyLock<[BuiltinPackage; 12]> = LazyLock::new(|| {
     [
         package(
             "linear",
@@ -239,7 +239,7 @@ static PACKAGES: LazyLock<[BuiltinPackage; 11]> = LazyLock::new(|| {
         ),
         package(
             "coding",
-            "1.2.0",
+            "1.3.0",
             "Drive coding agents (dsh, pi, Claude Code, Codex, Antigravity, OpenCode) to read, change, and verify software, and install or configure them on your Computer.",
             "development",
             &[
@@ -291,6 +291,39 @@ static PACKAGES: LazyLock<[BuiltinPackage; 11]> = LazyLock::new(|| {
                 (
                     "skills/coding/references/opencode.md",
                     include_bytes!("../data/plugins/coding/skills/coding/references/opencode.md"),
+                ),
+            ],
+        ),
+        package(
+            "github",
+            "1.0.0",
+            "Inspect GitHub issues, pull requests, code reviews, and repositories from Neha.",
+            "development",
+            &[
+                "github",
+                "git",
+                "issues",
+                "pull-requests",
+                "code-review",
+                "repositories",
+            ],
+            include_bytes!("../data/plugins/github/assets/icon.svg"),
+            &[
+                (
+                    "plugin.json",
+                    include_bytes!("../data/plugins/github/plugin.json"),
+                ),
+                (
+                    "mcp.json",
+                    include_bytes!("../data/plugins/github/mcp.json"),
+                ),
+                (
+                    "assets/icon.svg",
+                    include_bytes!("../data/plugins/github/assets/icon.svg"),
+                ),
+                (
+                    "skills/github/SKILL.md",
+                    include_bytes!("../data/plugins/github/skills/github/SKILL.md"),
                 ),
             ],
         ),

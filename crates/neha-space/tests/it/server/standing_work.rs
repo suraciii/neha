@@ -870,6 +870,62 @@ async fn creating_an_automation_in_a_paused_space_tells_the_bot_it_is_paused() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn saving_an_automation_tells_the_bot_the_local_weekday_of_its_next_run() {
+    let mut fixture = fixture(vec![
+        tool(
+            "automation_create",
+            json!({
+                "name": "lesson reminder",
+                "when": {"kind": "schedule", "at": "2026-12-21T23:30:00Z"},
+                "prompt": "Prepare the lesson."
+            }),
+        ),
+        text("saved"),
+    ])
+    .await;
+    // This session reads Asia/Shanghai, where the UTC Monday evening is already
+    // Tuesday morning. The sender's own socket keeps the session connected.
+    let mut zoned = open_socket_with_zone(
+        &fixture.running,
+        &fixture.local.token,
+        &[],
+        Some("Asia/Shanghai"),
+    )
+    .await;
+    let _ = zoned.close(None).await;
+    let run = send(
+        &mut fixture.local.socket,
+        fixture.local.chat,
+        "create a lesson reminder",
+    )
+    .await;
+    fixture
+        .wait_for_full("the creation run", |state| {
+            state
+                .run_record(run)
+                .is_some_and(|run| run.status == RunStatus::Succeeded)
+        })
+        .await;
+    {
+        let recorded = fixture.recorded.lock().unwrap();
+        let bodies = recorded
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            bodies.contains("Tuesday, 2026-12-22 at 07:30 (Asia/Shanghai)"),
+            "the provider sees the local weekday confirmation: {recorded:?}"
+        );
+        assert!(
+            !bodies.contains("Monday, 2026-12-22"),
+            "the wrong UTC weekday never reaches the provider: {recorded:?}"
+        );
+    }
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_schedule_fires_once_and_returns_its_result_to_the_original_chat() {
     let mut fixture = fixture(vec![
         tool(

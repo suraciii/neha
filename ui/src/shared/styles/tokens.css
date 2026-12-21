@@ -222,7 +222,6 @@
     --screen-note: #d6d6d6;
     --screen-line: #3a3a3a;
     --screen-control: #262626;
-    --screen-error: #f5f5f5;
 
     /* A QR code is optical data, not themed chrome: its ground and modules stay
      fixed so a scanner sees the same contrast in either palette. */
@@ -320,7 +319,6 @@
     --screen-note: #d6d6d6;
     --screen-line: #3a3a3a;
     --screen-control: #262626;
-    --screen-error: #f5f5f5;
 
     --qr-ground: #fff;
     --qr-modules: #0a0a0a;

@@ -590,6 +590,7 @@ pub async fn write_projections(
     for (chat_id, thread_id) in thread_refreshes {
         refresh_thread_status(exec, chat_id, thread_id).await?;
     }
+    let pg_sanitize = exec.dialect().is_postgres();
     for mutation in mutations {
         if let ProjectionMutation::MessageCompaction {
             chat_id,
@@ -602,7 +603,7 @@ pub async fn write_projections(
             q.push("UPDATE messages SET compacted = ")
                 .bind_flag(*compacted)
                 .push(", compacted_summary = ")
-                .bind(summary.as_deref())
+                .bind(pg_text_val(summary.as_deref(), pg_sanitize))
                 .push(" WHERE ")
                 .where_space()
                 .push("chat_id = ")
@@ -632,9 +633,18 @@ pub fn chunk_row_limit(dialect: Dialect, table: ProjectionTable, width: usize) -
         .min((max_binds / row_binds).max(1))
 }
 
-fn projection_val(value: &ProjectionValue) -> DbVal<'_> {
+fn pg_text_val(value: Option<&str>, sanitize_nul: bool) -> DbVal<'_> {
     match value {
-        ProjectionValue::Text(value) => DbVal::Text(Some(value.as_str())),
+        Some(value) if sanitize_nul && value.contains('\0') => {
+            DbVal::OwnedText(Some(value.replace('\0', "\u{FFFD}")))
+        }
+        other => DbVal::Text(other),
+    }
+}
+
+fn projection_val(value: &ProjectionValue, sanitize_nul: bool) -> DbVal<'_> {
+    match value {
+        ProjectionValue::Text(value) => pg_text_val(Some(value.as_str()), sanitize_nul),
         ProjectionValue::Integer(value) => DbVal::I64(Some(*value)),
         ProjectionValue::Null => DbVal::Text(None),
         ProjectionValue::NullInteger => DbVal::I64(None),
@@ -1213,6 +1223,7 @@ async fn upsert_rows(
             .all(|data| data.row.table() == table && data.values.len() == width)
     );
 
+    let sanitize_nul = exec.dialect().is_postgres();
     let mut q = exec.sql();
     if rows.len() > 1 {
         q.non_persistent();
@@ -1237,7 +1248,7 @@ async fn upsert_rows(
             if col_index > 0 {
                 q.push(", ");
             }
-            q.bind(projection_val(value));
+            q.bind(projection_val(value, sanitize_nul));
         }
         q.push(")");
     }

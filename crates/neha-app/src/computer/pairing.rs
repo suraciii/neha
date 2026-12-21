@@ -1,6 +1,6 @@
 //! Pairing, tickets, and the configuration paths that protect their secrets.
 
-use std::io::{IsTerminal as _, Write as _};
+use std::io::{BufRead as _, IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
@@ -371,15 +371,23 @@ fn lock_path(path: &Path) -> PathBuf {
 /// started without an Admin writes none; a signed-in CLI asks the Space for one
 /// instead. `pairing_code` forces the code flow even for a Space on this
 /// machine: a containerized Hosted Space is reached through its proxy, so its
-/// local-ticket route refuses this machine. The pairing is saved in the
+/// local-ticket route refuses this machine. `connect` and `connect_stdin` pair
+/// from a one-time token a signed-in User minted with
+/// `neha computer pair-token`; the token is read at a hidden prompt or from
+/// standard input and never from the command line. The pairing is saved in the
 /// configuration directory, and `neha computer run` then serves it.
 ///
 /// When `print_next` is true, prints the follow-up commands to bring the
 /// Computer online. Returns `Ok(true)` when the pairing was saved, or
 /// `Ok(false)` when the user declined confirmation.
+// Each parameter is one `neha computer pair` flag; grouping them would need a
+// public options type this module exports through the computer module.
+#[allow(clippy::too_many_arguments)]
 pub async fn pair(
     space: Option<String>,
     pairing_code: bool,
+    connect: bool,
+    connect_stdin: bool,
     ticket_file: Option<PathBuf>,
     workspace: Option<PathBuf>,
     yes: bool,
@@ -389,7 +397,13 @@ pub async fn pair(
     // A session credential left in the working directory by the old resolver
     // is a secret a Bot could read; refuse to pair when it cannot be cleaned.
     migrate_legacy_credential()?;
-    let pair_mode = validate_pair_mode(space.as_deref(), pairing_code, ticket_file.is_some())?;
+    let pair_mode = validate_pair_mode(
+        space.as_deref(),
+        pairing_code,
+        connect,
+        connect_stdin,
+        ticket_file.is_some(),
+    )?;
 
     // A Workspace in a protected directory is refused before anything reaches
     // a Space.
@@ -407,6 +421,18 @@ pub async fn pair(
         PairMode::Code(space_url) => {
             return pair_with_code(
                 space_url,
+                workspace,
+                &config_directory,
+                &pairings,
+                yes,
+                print_next,
+            )
+            .await;
+        }
+        PairMode::Token { space_url, source } => {
+            return pair_with_token(
+                space_url,
+                source,
                 workspace,
                 &config_directory,
                 &pairings,
@@ -579,17 +605,53 @@ pub async fn pair(
 enum PairMode {
     /// Pair through a pairing code against this normalized Space URL.
     Code(String),
+    /// Pair through a one-time pairing token against this normalized Space URL.
+    Token {
+        /// The normalized Space URL the token was minted by.
+        space_url: String,
+        /// Where the token is read from.
+        source: TokenInput,
+    },
     /// Pair locally against an optional normalized loopback Space URL.
     Local(Option<String>),
 }
 
-/// Validates `--space`, `--pairing-code`, and `--ticket-file` before any
-/// ticket file is touched or any Space is contacted.
+/// Where `neha computer pair` reads its one-time pairing token from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TokenInput {
+    /// Prompt for the token on a terminal without echoing it.
+    Interactive,
+    /// Read one line from standard input.
+    Stdin,
+}
+
+/// Validates `--space`, `--pairing-code`, `--connect`, `--connect-stdin`, and
+/// `--ticket-file` before any ticket file is touched or any Space is contacted.
 fn validate_pair_mode(
     space: Option<&str>,
     pairing_code: bool,
+    connect: bool,
+    connect_stdin: bool,
     has_ticket_file: bool,
 ) -> Result<PairMode> {
+    if connect && connect_stdin {
+        bail!(
+            "--connect and --connect-stdin are two ways to pass one pairing token; pass only one"
+        );
+    }
+    let token_input = match (connect, connect_stdin) {
+        (true, _) => Some((TokenInput::Interactive, "--connect")),
+        (_, true) => Some((TokenInput::Stdin, "--connect-stdin")),
+        _ => None,
+    };
+    if let Some((_, flag)) = token_input {
+        if pairing_code {
+            bail!("{flag} pairs with a one-time pairing token; leave out --pairing-code");
+        }
+        if has_ticket_file {
+            bail!("{flag} pairs with a one-time pairing token; leave out --ticket-file");
+        }
+    }
     if pairing_code && has_ticket_file {
         bail!("--pairing-code pairs with a code; leave out --ticket-file");
     }
@@ -597,6 +659,12 @@ fn validate_pair_mode(
         .map(normalized_any_space_url)
         .transpose()
         .context("--space is not a usable Space URL")?;
+    if let Some((source, flag)) = token_input {
+        let space_url = explicit_space.context(format!(
+            "{flag} needs --space <url> to name the Space it pairs with"
+        ))?;
+        return Ok(PairMode::Token { space_url, source });
+    }
     if pairing_code {
         let space_url = explicit_space
             .context("--pairing-code needs --space <url> to name the Space it pairs with")?;
@@ -683,6 +751,277 @@ async fn pair_with_code(
     }
 
     Ok(true)
+}
+
+/// Pairs this machine with a Space from a one-time pairing token.
+///
+/// The token comes from `neha computer pair-token` on a signed-in client. The
+/// machine generates its own credential before the first request and keeps
+/// both the request id and the credential in `pending_pair.json`, so a retry
+/// after a lost answer gets the Computer the first attempt made instead of a
+/// second one. The Space's refusals (an invalid or spent token) delete the
+/// pending file because retrying cannot succeed; a lost connection or a server
+/// error keeps it for a retry with the same request.
+async fn pair_with_token(
+    space_url: String,
+    source: TokenInput,
+    workspace: Option<PathBuf>,
+    config_directory: &Path,
+    pairings: &Pairings,
+    yes: bool,
+    print_next: bool,
+) -> Result<bool> {
+    if source == TokenInput::Interactive && !std::io::stdin().is_terminal() {
+        bail!(
+            "stdin is not a terminal; pass --connect-stdin to read the pairing token from \
+             standard input"
+        );
+    }
+    let (workspace, secure_workspace) =
+        resolve_pairing_workspace(pairings, config_directory, &space_url, workspace)?;
+    if !confirm_pairing(&space_url, yes)? {
+        println!("Pairing cancelled.");
+        return Ok(false);
+    }
+    let token = read_pairing_token(source)?;
+
+    let space_key = space_key_for(&space_url)?;
+    let workspace = prepare_workspace(&workspace, secure_workspace)?;
+    refuse_workspace_among(
+        config_directory,
+        &other_workspaces(pairings, &space_key),
+        &workspace,
+    )?;
+    let workspace_text = workspace
+        .to_str()
+        .context("the working directory path is not valid UTF-8; pairing needs a text path")?;
+    // Windows `canonicalize` returns a verbatim `\\?\C:\...` path, which the
+    // Space refuses; its drive-letter spelling names the same directory.
+    #[cfg(windows)]
+    let workspace_text = workspace_text
+        .strip_prefix(r"\\?\")
+        .unwrap_or(workspace_text);
+
+    let pending_path = pending_path_in(config_directory);
+    let pending = pending_for(
+        &pending_path,
+        &space_url,
+        &token,
+        workspace_text,
+        &machine_name(),
+    )?;
+    let paired = match client::redeem_pair_token(
+        &space_url,
+        &pending.token,
+        &pending.request_id,
+        &pending.credential,
+        &pending.machine,
+        workspace_text,
+    )
+    .await
+    {
+        Ok(paired) => paired,
+        Err(error) => {
+            if let Some(status) = error
+                .downcast_ref::<client::PairTokenRefused>()
+                .map(|refusal| refusal.status)
+            {
+                remove_pending(&pending_path);
+                return Err(error.context(format!(
+                    "the pairing token was refused (HTTP {}); generate a new token with \
+                     `neha computer pair-token` and run this command again",
+                    status
+                )));
+            }
+            return Err(error.context(format!(
+                "cannot redeem the pairing token; the pending pairing is kept at {}; run \
+                 this command again with the same token to retry",
+                pending_path.display()
+            )));
+        }
+    };
+    let config = Config {
+        space_key,
+        space_url,
+        computer: paired.computer,
+        token: paired.credential,
+        workspace,
+    };
+    save_pairing(&config, config_directory)?;
+    remove_pending(&pending_path);
+    println!(
+        "Paired Computer {} with {}.",
+        config.computer, config.space_url
+    );
+    if print_next {
+        print_next_step(&config.space_url);
+    }
+
+    Ok(true)
+}
+
+/// Reads one pairing token from the terminal or standard input.
+fn read_pairing_token(source: TokenInput) -> Result<String> {
+    let raw = match source {
+        TokenInput::Interactive => rpassword::prompt_password("Pairing token: ")
+            .context("cannot read the pairing token")?,
+        TokenInput::Stdin => {
+            let mut line = String::new();
+            let read = std::io::stdin()
+                .lock()
+                .read_line(&mut line)
+                .context("cannot read the pairing token from standard input")?;
+            if read == 0 {
+                bail!("no pairing token was provided on standard input");
+            }
+            line
+        }
+    };
+
+    pairing_token_from(&raw)
+}
+
+/// Cleans and checks one pasted pairing token without echoing it.
+fn pairing_token_from(raw: &str) -> Result<String> {
+    let token = raw.trim();
+    if token.is_empty() {
+        bail!("the pairing token is empty");
+    }
+    if !client::is_pairing_token(token) {
+        bail!(
+            "the pairing token is not usable; paste the full token that \
+             `neha computer pair-token` printed"
+        );
+    }
+
+    Ok(token.to_owned())
+}
+
+/// The file that remembers one unfinished pairing exchange.
+const PENDING_PAIR_NAME: &str = "pending_pair.json";
+
+/// The version of the pending pairing document this build reads and writes.
+const PENDING_PAIR_VERSION: u64 = 1;
+
+/// One pairing exchange that has not finished.
+///
+/// It holds the pairing token and the machine's new credential until the
+/// exchange completes or the Space refuses the token, so a retry after a lost
+/// answer reuses the same request id and credential and the Space returns the
+/// Computer it already made.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct PendingPair {
+    version: u64,
+    space_url: String,
+    token: String,
+    request_id: String,
+    credential: String,
+    machine: String,
+    workspace: String,
+}
+
+impl std::fmt::Debug for PendingPair {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PendingPair")
+            .field("version", &self.version)
+            .field("space_url", &self.space_url)
+            .field("token", &"<redacted>")
+            .field("request_id", &self.request_id)
+            .field("credential", &"<redacted>")
+            .field("machine", &self.machine)
+            .field("workspace", &self.workspace)
+            .finish()
+    }
+}
+
+/// Returns the pending pairing file inside one configuration directory.
+fn pending_path_in(config_directory: &Path) -> PathBuf {
+    config_directory.join(PENDING_PAIR_NAME)
+}
+
+impl PendingPair {
+    /// Whether this pending file names the same Space, token, and Workspace.
+    fn matches(&self, space_url: &str, token: &str, workspace: &str) -> bool {
+        self.space_url == space_url && self.token == token && self.workspace == workspace
+    }
+
+    /// Loads one pending pairing, or `None` when there is none or it is unusable.
+    ///
+    /// A file that does not parse, carries another version, or lacks a usable
+    /// request id or credential cannot name an exchange to resume; pairing
+    /// replaces it with a fresh one instead of refusing to run.
+    fn load_from(path: &Path) -> Result<Option<Self>> {
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(error).with_context(|| format!("cannot read {}", path.display()));
+            }
+        };
+        let Ok(pending) = serde_json::from_slice::<Self>(&bytes) else {
+            return Ok(None);
+        };
+        if pending.version != PENDING_PAIR_VERSION
+            || !usable_token(&pending.request_id)
+            || pending.request_id.len() > 128
+            || !client::is_pairing_token(&pending.token)
+            || !client::is_pairing_token(&pending.credential)
+            || pending.space_url.trim().is_empty()
+            || pending.workspace.trim().is_empty()
+        {
+            return Ok(None);
+        }
+
+        Ok(Some(pending))
+    }
+
+    /// Saves the pending pairing privately and atomically.
+    fn save_to(&self, path: &Path) -> Result<()> {
+        client::write_private(path, &serde_json::to_vec(self)?)
+    }
+}
+
+/// Returns the pending exchange for this pairing, creating and saving one when
+/// the saved file names another Space, token, or Workspace.
+fn pending_for(
+    path: &Path,
+    space_url: &str,
+    token: &str,
+    workspace: &str,
+    machine: &str,
+) -> Result<PendingPair> {
+    if let Some(pending) = PendingPair::load_from(path)?
+        && pending.matches(space_url, token, workspace)
+    {
+        return Ok(pending);
+    }
+    let pending = PendingPair {
+        version: PENDING_PAIR_VERSION,
+        space_url: space_url.to_owned(),
+        token: token.to_owned(),
+        request_id: Id::new().to_string(),
+        credential: client::random_secret(),
+        machine: machine.to_owned(),
+        workspace: workspace.to_owned(),
+    };
+    pending.save_to(path)?;
+
+    Ok(pending)
+}
+
+/// Removes one pending pairing; a missing file is already clean.
+fn remove_pending(path: &Path) {
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => tracing::warn!(
+            target: "neha::computer",
+            event = "computer.pending_pair.cleanup.failed",
+            error_message = scrub_error(&error.to_string()).as_str(),
+            "cannot delete the pending pairing file"
+        ),
+    }
 }
 
 /// Records one pairing after re-reading the file under the machine's lock.
@@ -3709,7 +4048,7 @@ mod pairings_tests {
 
     #[test]
     fn pairing_code_names_its_space_and_takes_no_ticket() {
-        let error = super::validate_pair_mode(None, true, false)
+        let error = super::validate_pair_mode(None, true, false, false, false)
             .unwrap_err()
             .to_string();
         assert!(
@@ -3717,7 +4056,7 @@ mod pairings_tests {
             "{error}"
         );
 
-        let error = super::validate_pair_mode(Some("https://localhost"), true, true)
+        let error = super::validate_pair_mode(Some("https://localhost"), true, false, false, true)
             .unwrap_err()
             .to_string();
         assert!(
@@ -3725,25 +4064,285 @@ mod pairings_tests {
             "{error}"
         );
 
-        let error = super::validate_pair_mode(Some("https://neha.example.com"), false, true)
-            .unwrap_err()
-            .to_string();
+        let error =
+            super::validate_pair_mode(Some("https://neha.example.com"), false, false, false, true)
+                .unwrap_err()
+                .to_string();
         assert!(
             error.contains("--ticket-file pairs with a Space on this machine"),
             "{error}"
         );
 
         assert_eq!(
-            super::validate_pair_mode(Some("http://127.0.0.1:7337"), true, false).unwrap(),
+            super::validate_pair_mode(Some("http://127.0.0.1:7337"), true, false, false, false)
+                .unwrap(),
             super::PairMode::Code("http://127.0.0.1:7337".to_owned())
         );
         assert_eq!(
-            super::validate_pair_mode(Some("https://neha.example.com"), false, false).unwrap(),
+            super::validate_pair_mode(Some("https://neha.example.com"), false, false, false, false)
+                .unwrap(),
             super::PairMode::Code("https://neha.example.com".to_owned())
         );
         assert_eq!(
-            super::validate_pair_mode(Some("http://127.0.0.1:7337"), false, true).unwrap(),
+            super::validate_pair_mode(Some("http://127.0.0.1:7337"), false, false, false, true)
+                .unwrap(),
             super::PairMode::Local(Some("http://127.0.0.1:7337".to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_pairing_token_names_its_space_and_takes_no_other_input() {
+        // The two token inputs cannot be given together.
+        let error =
+            super::validate_pair_mode(Some("https://neha.example.com"), false, true, true, false)
+                .unwrap_err()
+                .to_string();
+        assert!(
+            error.contains("--connect") && error.contains("--connect-stdin"),
+            "{error}"
+        );
+
+        // Both need --space: the token does not name its Space.
+        for (connect, connect_stdin, flag) in
+            [(true, false, "--connect"), (false, true, "--connect-stdin")]
+        {
+            let error = super::validate_pair_mode(None, false, connect, connect_stdin, false)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains(&format!("{flag} needs --space <url>")),
+                "{error}"
+            );
+        }
+
+        // Neither combines with the older pairing inputs.
+        let error =
+            super::validate_pair_mode(Some("https://neha.example.com"), true, true, false, false)
+                .unwrap_err()
+                .to_string();
+        assert!(
+            error.contains("--connect pairs with a one-time pairing token")
+                && error.contains("--pairing-code"),
+            "{error}"
+        );
+        let error =
+            super::validate_pair_mode(Some("https://neha.example.com"), false, false, true, true)
+                .unwrap_err()
+                .to_string();
+        assert!(
+            error.contains("--connect-stdin pairs with a one-time pairing token")
+                && error.contains("--ticket-file"),
+            "{error}"
+        );
+
+        // The mode keeps the normalized Space and how the token is read.
+        assert_eq!(
+            super::validate_pair_mode(Some("https://neha.example.com/"), false, true, false, false)
+                .unwrap(),
+            super::PairMode::Token {
+                space_url: "https://neha.example.com".to_owned(),
+                source: super::TokenInput::Interactive,
+            }
+        );
+        assert_eq!(
+            super::validate_pair_mode(Some("http://127.0.0.1:7337"), false, false, true, false)
+                .unwrap(),
+            super::PairMode::Token {
+                space_url: "http://127.0.0.1:7337".to_owned(),
+                source: super::TokenInput::Stdin,
+            }
+        );
+    }
+}
+
+#[cfg(test)]
+mod pending_pair_tests {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+    use super::{PendingPair, pairing_token_from, pending_for, pending_path_in, remove_pending};
+    use crate::client::is_pairing_token;
+
+    /// One distinct secret in the shape the Space issues.
+    fn secret(byte: u8) -> String {
+        URL_SAFE_NO_PAD.encode([byte; 32])
+    }
+
+    #[test]
+    fn a_pending_pairing_is_private_and_resumed_by_the_same_exchange() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = pending_path_in(directory.path());
+        assert!(PendingPair::load_from(&path).unwrap().is_none());
+        assert!(pending_path_in(directory.path()).ends_with("pending_pair.json"));
+
+        let first = pending_for(
+            &path,
+            "https://neha.example.com",
+            &secret(1),
+            "/workspaces/a",
+            "pluto",
+        )
+        .unwrap();
+        assert_eq!(first.version, 1);
+        assert_eq!(first.space_url, "https://neha.example.com");
+        assert_eq!(first.token, secret(1));
+        assert_eq!(first.machine, "pluto");
+        assert_eq!(first.workspace, "/workspaces/a");
+        assert!(!first.request_id.is_empty());
+        assert!(first.request_id.len() <= 128);
+        assert!(is_pairing_token(&first.credential));
+
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["version"], 1);
+        assert_eq!(saved["space_url"], "https://neha.example.com");
+        assert_eq!(saved["token"], secret(1));
+        assert_eq!(saved["request_id"], first.request_id);
+        assert_eq!(saved["credential"], first.credential);
+        assert_eq!(saved["machine"], "pluto");
+        assert_eq!(saved["workspace"], "/workspaces/a");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(
+                mode & 0o777,
+                0o600,
+                "the pending pairing is private to the machine user"
+            );
+        }
+
+        // The same Space, token, and Workspace resume the same exchange, and
+        // resuming does not rewrite the file.
+        let bytes = std::fs::read(&path).unwrap();
+        let resumed = pending_for(
+            &path,
+            "https://neha.example.com",
+            &secret(1),
+            "/workspaces/a",
+            "pluto",
+        )
+        .unwrap();
+        assert_eq!(resumed, first);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+
+        // Another Space, token, or Workspace starts a new exchange.
+        let mut current = first;
+        for (space_url, token, workspace) in [
+            ("https://neha.example.com", secret(2), "/workspaces/a"),
+            ("https://other.example.com", secret(1), "/workspaces/a"),
+            ("https://neha.example.com", secret(1), "/workspaces/b"),
+        ] {
+            let next = pending_for(&path, space_url, &token, workspace, "pluto").unwrap();
+            assert_ne!(next.request_id, current.request_id);
+            assert_ne!(next.credential, current.credential);
+            assert_eq!(next.space_url, space_url);
+            assert_eq!(next.token, token);
+            assert_eq!(next.workspace, workspace);
+            let saved: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(saved["request_id"], next.request_id);
+            assert_eq!(saved["credential"], next.credential);
+            current = next;
+        }
+    }
+
+    #[test]
+    fn a_pending_pairing_that_cannot_be_resumed_is_replaced() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = pending_path_in(directory.path());
+        let good = PendingPair {
+            version: 1,
+            space_url: "https://neha.example.com".to_owned(),
+            token: secret(1),
+            request_id: "previous-request".to_owned(),
+            credential: secret(3),
+            machine: "pluto".to_owned(),
+            workspace: "/workspaces/a".to_owned(),
+        };
+        let mutated = |field: &str, value: serde_json::Value| {
+            let mut document = serde_json::to_value(&good).unwrap();
+            document[field] = value;
+            document.to_string()
+        };
+        let documents = [
+            "not json at all".to_owned(),
+            serde_json::json!({"version": 1}).to_string(),
+            mutated("version", serde_json::json!(2)),
+            mutated("credential", serde_json::json!("short")),
+            mutated("token", serde_json::json!("short")),
+            mutated("request_id", serde_json::json!("")),
+            mutated("request_id", serde_json::json!(" previous-request ")),
+            mutated("request_id", serde_json::json!("a".repeat(129))),
+            mutated("space_url", serde_json::json!(" ")),
+            mutated("workspace", serde_json::json!("")),
+        ];
+        for document in documents {
+            std::fs::write(&path, &document).unwrap();
+            assert!(
+                PendingPair::load_from(&path).unwrap().is_none(),
+                "{document}"
+            );
+
+            // Pairing replaces the unusable file instead of refusing to run.
+            let pending = pending_for(
+                &path,
+                "https://neha.example.com",
+                &secret(1),
+                "/workspaces/a",
+                "pluto",
+            )
+            .unwrap();
+            assert_ne!(pending.request_id, "previous-request", "{document}");
+            assert_ne!(pending.credential, secret(3), "{document}");
+            let saved: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(saved["request_id"], pending.request_id);
+            assert_eq!(saved["credential"], pending.credential);
+        }
+    }
+
+    #[test]
+    fn a_pending_pairing_is_removed_and_a_missing_one_is_already_clean() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = pending_path_in(directory.path());
+
+        remove_pending(&path);
+        assert!(!path.exists());
+
+        pending_for(
+            &path,
+            "https://neha.example.com",
+            &secret(1),
+            "/workspaces/a",
+            "pluto",
+        )
+        .unwrap();
+        assert!(path.exists());
+        remove_pending(&path);
+        assert!(!path.exists());
+
+        // Removing it again is not an error either.
+        remove_pending(&path);
+    }
+
+    #[test]
+    fn a_pasted_pairing_token_is_trimmed_and_checked_without_echoing_it() {
+        let token = secret(7);
+        assert_eq!(
+            pairing_token_from(&format!("  {token}  \r\n")).unwrap(),
+            token
+        );
+
+        let error = pairing_token_from(" \r\n").unwrap_err().to_string();
+        assert!(error.contains("empty"), "{error}");
+
+        let pasted = "SECRET-PAIRING-TOKEN";
+        let error = pairing_token_from(pasted).unwrap_err().to_string();
+        assert!(error.contains("not usable"), "{error}");
+        assert!(
+            !error.contains(pasted),
+            "the error echoed the pasted value: {error}"
         );
     }
 }

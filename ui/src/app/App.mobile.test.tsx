@@ -408,24 +408,10 @@ describe("the mobile client", () => {
     expect(element(view, ".chat__name-text").textContent).toBe("Scout");
   });
 
-  it("restores a Chat from an entry the client before this one wrote", async () => {
-    // The client before this one wrote an entry that names only its Chat. An
-    // installed client that upgrades and reloads must land on that Chat, in the
-    // same entry rather than in a new one.
-    history.replaceState({ nehaChat: space.chat.id }, "");
-    const before = history.length;
-    mobile();
-    const view = renderApp();
-
-    await waitFor(() => expect(view.baseElement.querySelector(".app--detail")).toBeTruthy());
-    expect(history.state?.nehaChat).toBe(space.chat.id);
-    expect(history.length).toBe(before);
-  });
-
-  it("opens and closes a Screen from a Chat an older entry restored", async () => {
-    // The entry names only `nehaChat`; opening the screen must write a step
-    // this client can recognize, so Back closes it and Forward opens it again.
-    history.replaceState({ nehaChat: space.chat.id }, "");
+  it("opens and closes a Screen from a Chat the entry restored", async () => {
+    // Opening the screen writes a step this client can recognize, so Back
+    // closes it and Forward opens it again.
+    history.replaceState({ chat: space.chat.id }, "");
     space.hostedComputer.space = false;
     space.hostedComputer.screen = true;
     space.hostedComputer.online = true;
@@ -440,7 +426,6 @@ describe("the mobile client", () => {
 
     await waitFor(() => expect(view.baseElement.querySelector(".screen")).toBeTruthy());
     expect(history.state?.chat).toBe(space.chat.id);
-    expect(history.state?.nehaChat).toBeUndefined();
 
     history.back();
     await waitFor(() => expect(view.baseElement.querySelector(".screen")).toBeNull());
@@ -448,26 +433,6 @@ describe("the mobile client", () => {
 
     history.forward();
     await waitFor(() => expect(view.baseElement.querySelector(".screen")).toBeTruthy());
-  });
-
-  it.each([
-    ["appearance", "Preferences"],
-    ["sending", "Preferences"],
-    ["catalog", "Models"],
-    // A Hosted Space keeps Account security in the Console, so the old Devices
-    // anchor lands on the first pane this dialog still shows.
-    ["devices", "Preferences"],
-  ])("restores an older %s section as %s without adding history", async (old, current) => {
-    history.replaceState(
-      { chat: space.chat.id, view: "chats", settings: true, section: old, bot: null },
-      "",
-    );
-    const before = history.length;
-    mobile();
-    const view = renderApp();
-
-    await waitFor(() => expect(panelText(view, current)).toBeTruthy());
-    expect(history.length).toBe(before);
   });
 
   it("restores the older Computers history as Personal Computers", async () => {
@@ -765,6 +730,9 @@ describe("the mobile client", () => {
     await waitFor(() => expect(view.baseElement.querySelector("form.composer")).toBeTruthy());
     await waitFor(() => expect(space.handlers).not.toBeNull());
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
+    expect(
+      view.baseElement.querySelector("form.composer")?.classList.contains("composer--idle"),
+    ).toBe(true);
 
     const field = element(view, ".composer__field");
     const textarea = field.querySelector<HTMLTextAreaElement>("textarea.composer__input");

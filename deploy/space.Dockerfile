@@ -263,6 +263,26 @@ RUN set -eu; \
     rm -f /tmp/himalaya.tgz /tmp/himalaya; \
     himalaya --version
 
+# gh is the GitHub CLI the coding Skill drives for private repositories,
+# branch pushes, and pull requests. Verify the pinned release archive for both
+# Worker architectures before the binary is installed; the root filesystem
+# stays read-only at run time.
+ARG GH_VERSION=2.108.0
+RUN set -eu; \
+    arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
+    case "${arch}" in \
+        amd64) gh_arch=amd64; gh_sha=09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e ;; \
+        arm64) gh_arch=arm64; gh_sha=46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02 ;; \
+        *) echo "unsupported architecture: ${arch}" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSLo /tmp/gh.tgz \
+        "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${gh_arch}.tar.gz"; \
+    echo "${gh_sha}  /tmp/gh.tgz" | sha256sum -c -; \
+    tar -xzf /tmp/gh.tgz -C /tmp "gh_${GH_VERSION}_linux_${gh_arch}/bin/gh"; \
+    install -m 0755 "/tmp/gh_${GH_VERSION}_linux_${gh_arch}/bin/gh" /usr/local/bin/gh; \
+    rm -rf /tmp/gh.tgz "/tmp/gh_${GH_VERSION}_linux_${gh_arch}"; \
+    gh --version
+
 # A Bot's tools write only under its Workspace: the root filesystem is
 # read-only and `/tmp` cannot execute anything. The Worker process carries
 # these values, and its shell inherits exactly this list

@@ -139,14 +139,14 @@ pub(super) fn is_absolute_path(value: &str) -> bool {
 /// Pairing is the only unauthenticated write, and both values reach a terminal
 /// and the record: a newline or an ANSI escape could forge either. The refusal
 /// never echoes the value back.
-fn is_pairing_text(value: &str) -> bool {
+pub(super) fn is_pairing_text(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= MAX_PAIRING_FIELD_BYTES
         && !value.chars().any(char::is_control)
 }
 
 /// Returns whether a value is a 32-byte URL-safe base64 secret.
-fn is_pairing_secret(value: &str) -> bool {
+pub(super) fn is_pairing_secret(value: &str) -> bool {
     value.len() == 43
         && URL_SAFE_NO_PAD
             .decode(value)

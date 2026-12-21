@@ -776,7 +776,9 @@ describe("OAuth client settings", () => {
     expect(view.baseElement.querySelector('[data-oauth-toggle="s3"]')).toBeNull();
 
     const panel = await openOAuth(view);
-    expect(panel.textContent).toContain("Signing in needs an OAuth client. Add one here.");
+    expect(panel.textContent).toContain(
+      "Browser sign-in needs an OAuth client configured here, or connect directly with Use access token and a personal access token.",
+    );
     expect(panel.textContent).toContain("No OAuth client is configured yet.");
     expect(panel.textContent).toContain(oauthRedirectUri());
 
@@ -820,7 +822,7 @@ describe("OAuth client settings", () => {
     const saved = element(view, '[data-oauth-settings="s2"]');
     expect(saved.textContent).toContain("This Space");
     expect(saved.textContent).toContain("Saved");
-    expect(saved.textContent).not.toContain("Signing in needs an OAuth client");
+    expect(saved.textContent).not.toContain("Browser sign-in needs an OAuth client");
 
     // Clearing takes two presses, then the server is unconfigured again and
     // the hint returns.
@@ -842,7 +844,7 @@ describe("OAuth client settings", () => {
       ),
     );
     const cleared = element(view, '[data-oauth-settings="s2"]');
-    expect(cleared.textContent).toContain("Signing in needs an OAuth client");
+    expect(cleared.textContent).toContain("Browser sign-in needs an OAuth client");
     expect(button(view, "Sign in")).toBeTruthy();
   });
 

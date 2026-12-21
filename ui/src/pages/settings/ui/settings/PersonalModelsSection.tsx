@@ -1,7 +1,6 @@
 import { createEffect, createMemo, createSignal, Show } from "solid-js";
 import type {
   CatalogModelMatch,
-  CatalogPreview,
   CatalogVendor,
   Model,
   ModelOverrideField,
@@ -76,7 +75,6 @@ export default function PersonalModelsSection(props: {
   onRemove: (provider: string) => Promise<boolean>;
   onSet: (model: string, overrides: ModelOverrides) => Promise<boolean>;
   onReset: (model: string, fields: ModelOverrideField[]) => Promise<boolean>;
-  onPreviewCatalog: (vendor: string, protocol: ProviderProtocol | null) => Promise<CatalogPreview>;
   onSearchCatalog?: (query: string, protocol: ProviderProtocol) => Promise<CatalogModelMatch[]>;
   onPreviewProvider: (input: ProviderPreviewInput) => Promise<ProviderPreviewResult>;
 }) {
@@ -399,7 +397,6 @@ export default function PersonalModelsSection(props: {
                 }
                 return done;
               }}
-              onPreviewCatalog={props.onPreviewCatalog}
               onPreviewProvider={props.onPreviewProvider}
               onTestProvider={props.onTestProvider}
               onCancel={closeAdd}

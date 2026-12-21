@@ -108,7 +108,6 @@ describe("SidebarSchedule", () => {
     // the Automations page.
     expect(container.querySelector("input[role='switch']")).toBeNull();
     expect(container.textContent).not.toContain("Collect interviews");
-    expect(container.querySelector(".computer__schedule-list")).toBeNull();
     expect(container.querySelector(".computer__schedule-add")).toBeTruthy();
     fireEvent.click(button(container, t("bot.sidebar.schedule.create")));
     expect(props.onCreate).toHaveBeenCalledTimes(1);

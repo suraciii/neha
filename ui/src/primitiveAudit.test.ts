@@ -61,7 +61,7 @@ const DYNAMIC_STYLE_PROPERTIES = new Set(
 // General primitives: every shared/ui component that is not a domain
 // composite. Domain composites model a record or platform bridge.
 const GENERAL_PRIMITIVES = new Set(
-  "ActionMenu Avatar Badge Banner Brand Button CheckRow Checkbox CodeBlock Combobox CommandSnippet ConfirmDialog CopyButton DetailRow DialogShell Disclosure EmptyState Field FilterChip HelpPopover Icon IconButton InlineConfirm Kbd LocaleSwitch Markdown Menu Meter PageHeader PasswordInput Popover ProviderMark Radio SearchInput SegmentedControl Spinner StatePill SubpageFormFoot SubpageHeader Switch TabBar Tooltip VendorPicker VerificationCode".split(
+  "ActionMenu Avatar Badge Banner Brand Button CheckRow Checkbox CodeBlock Combobox CommandSnippet ConfirmDialog CopyButton DetailRow DialogShell Disclosure EmptyState Field FilterChip Icon IconButton InlineConfirm Kbd LocaleSwitch Markdown Menu Meter PageHeader PasswordInput Popover ProviderMark Radio SearchInput SegmentedControl Spinner StatePill SubpageFormFoot SubpageHeader Switch TabBar Tooltip VendorPicker VerificationCode".split(
     " ",
   ),
 );

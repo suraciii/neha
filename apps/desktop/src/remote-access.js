@@ -213,11 +213,6 @@ function createRemoteAccessShell({ ctx, electron, lib }) {
 
   // ------------------------------------------------------------- remote access ---
 
-  /** The old token location outside the Space fence; migrated then removed. */
-  function legacyRelayTokenFile() {
-    return path.join(ctx.userDataDir(), "relay-token");
-  }
-
   /**
    * The file holding the relay invite token, inside the NEHA_HOME fence.
    *
@@ -243,28 +238,13 @@ function createRemoteAccessShell({ ctx, electron, lib }) {
     }
   }
 
-  /** Removes one file, logging only its error code; `true` when it is gone.
-   * @param {string} file
-   * @param {string} [message]
-   */
-  function removeFileQuietly(file, message) {
-    try {
-      fs.rmSync(file, { force: true });
-      return true;
-    } catch (error) {
-      if (message) ctx.log(message, errorCode(error) || "I/O error");
-      return false;
-    }
-  }
-
   /**
    * Writes the relay token atomically with owner-only permissions.
    *
    * The temporary file lives in the same directory as the target so the rename
    * replaces it in one step; a failed write removes the temporary file and
    * leaves any previous token untouched. The file and its directory are synced
-   * so a crash cannot leave a visible empty token. The legacy file is never
-   * touched here: callers remove it only after the new state is committed.
+   * so a crash cannot leave a visible empty token.
    * @param {string} token
    */
   function writeRelayToken(token) {
@@ -308,67 +288,24 @@ function createRemoteAccessShell({ ctx, electron, lib }) {
   }
 
   /**
-   * Resolves the saved relay token at the fenced path, migrating a legacy copy.
+   * Resolves the saved relay token at the fenced path.
    *
-   * Migration counts as complete only when the fenced copy exists and the old
-   * userData copy is gone. A failed write or a failed removal of the old copy
-   * reports no token and keeps the old file, so a half-migrated secret is never
-   * used as the active token; every read retries the cleanup, so a fixed
-   * permission converges on the next read, save, or start.
-   *
-   * @returns {{ token: string | null, problem: "missing" | "unreadable" | "unmigratable" | "legacy-unremovable" | null }}
+   * @returns {{ token: string | null, problem: "missing" | "unreadable" | null }}
    */
   function resolveRelayToken() {
     const target = ctx.relayTokenFile();
-    const legacy = legacyRelayTokenFile();
-    const legacyExists = fs.existsSync(legacy);
-    if (fs.existsSync(target)) {
-      // Read the fenced copy before touching the legacy one: a damaged or
-      // momentarily unreadable target must not take the last usable copy with
-      // it. Once the fenced token is readable, removing the old copy can no
-      // longer lose the secret.
-      const token = readRelayTokenFile(target);
-      if (token === null) return { token: null, problem: "unreadable" };
-      const parsed = parseRelayToken(token);
-      if ("message" in parsed) return { token: null, problem: "unreadable" };
-      if (
-        legacyExists &&
-        !removeFileQuietly(legacy, "the legacy relay invite token file could not be removed:")
-      ) {
-        return { token: null, problem: "legacy-unremovable" };
-      }
-      return { token: parsed.token, problem: null };
-    }
-    if (!legacyExists) return { token: null, problem: "missing" };
-    const legacyToken = readRelayTokenFile(legacy);
-    if (legacyToken === null) return { token: null, problem: "unreadable" };
-    const parsed = parseRelayToken(legacyToken);
+    if (!fs.existsSync(target)) return { token: null, problem: "missing" };
+    const token = readRelayTokenFile(target);
+    if (token === null) return { token: null, problem: "unreadable" };
+    const parsed = parseRelayToken(token);
     if ("message" in parsed) return { token: null, problem: "unreadable" };
-    try {
-      writeRelayToken(parsed.token);
-    } catch (error) {
-      ctx.log(
-        "the legacy relay invite token could not be migrated:",
-        errorCode(error) || "I/O error",
-      );
-      return { token: null, problem: "unmigratable" };
-    }
-    if (!removeFileQuietly(legacy, "the legacy relay invite token file could not be removed:")) {
-      return { token: null, problem: "legacy-unremovable" };
-    }
     return { token: parsed.token, problem: null };
   }
 
-  /** One sentence for a token state that blocked a start or left cleanup pending.
+  /** One sentence for a token state that blocked a start.
    * @param {unknown} problem
    */
   function relayTokenProblemMessage(problem) {
-    if (problem === "unmigratable") {
-      return "The saved relay invite token could not be migrated into the Space folder; check its file permissions and try again.";
-    }
-    if (problem === "legacy-unremovable") {
-      return "The legacy relay invite token could not be removed from the old location; check its file permissions and try again.";
-    }
     if (problem === "unreadable") {
       return "The saved relay invite token could not be read; enter it again in Remote Access settings.";
     }
@@ -389,28 +326,16 @@ function createRemoteAccessShell({ ctx, electron, lib }) {
    * Makes sure one usable relay invite token is ready at the fenced path.
    *
    * A cold start can launch a saved relay Local Space before any Remote Access
-   * view or save runs. The start asks for this preparation explicitly: it runs
-   * the legacy migration and reports whether the relay child has a token file
-   * to read, so a missing or unmigratable token fails the start clearly instead
-   * of handing the CLI a path that does not exist.
+   * view or save runs. The start asks for this preparation explicitly: it
+   * reports whether the relay child has a token file to read, so a missing
+   * token fails the start clearly instead of handing the CLI a path that does
+   * not exist.
    */
   function prepareRelayToken() {
     const { token, problem } = resolveRelayToken();
     return token === null
       ? { ok: false, message: relayTokenProblemMessage(problem) }
       : { ok: true };
-  }
-
-  /**
-   * The visible warning for a save whose legacy token copy is still outside
-   * the fence. A save reports it instead of claiming success; the next read or
-   * retry removes the old copy once permissions allow.
-   */
-  function legacyTokenCleanupWarning() {
-    const { problem } = resolveRelayToken();
-    return problem === "legacy-unremovable" || problem === "unmigratable"
-      ? relayTokenProblemMessage(problem)
-      : null;
   }
 
   /**
@@ -452,9 +377,8 @@ function createRemoteAccessShell({ ctx, electron, lib }) {
     return { ok: true, token };
   }
 
-  /** Removes both token copies; the fenced file goes last so a failure cannot resurrect it. */
+  /** Removes the saved token file. */
   function removeRelayToken() {
-    fs.rmSync(legacyRelayTokenFile(), { force: true });
     fs.rmSync(ctx.relayTokenFile(), { force: true });
   }
 
@@ -778,7 +702,6 @@ function createRemoteAccessShell({ ctx, electron, lib }) {
       selection.needsSpaceRestart(previous, next) ||
       (tokenChanged && next.enabled && next.mode === "relay");
     if (same && !needsStart) {
-      const cleanupWarning = legacyTokenCleanupWarning();
       if (
         next.enabled &&
         next.mode === "relay" &&
@@ -791,16 +714,12 @@ function createRemoteAccessShell({ ctx, electron, lib }) {
       }
       ctx.updateSleepPrevention();
       const view = ctx.remoteAccessView();
-      return cleanupWarning === null
-        ? { ok: true, view }
-        : { ok: true, view, warning: cleanupWarning };
+      return { ok: true, view };
     }
     // The token and the saved list are two files. Write the token first, but
     // restore it when the list write is refused so a failed save leaves both
     // the model and the token exactly as they were.
-    // Capture the token currently at the fenced path for rollback. A legacy copy
-    // is left untouched until the new token is committed, so a failed model
-    // write never loses it.
+    // Capture the token currently at the fenced path for rollback.
     const previousToken = tokenChanged ? readRelayTokenFile(ctx.relayTokenFile()) : null;
     if (tokenChanged) {
       try {
@@ -827,11 +746,6 @@ function createRemoteAccessShell({ ctx, electron, lib }) {
       throw error;
     }
     let warning;
-    if (tokenChanged) {
-      // The new token owns the fenced path; any legacy copy is stale now. A
-      // failed removal stays visible as a warning instead of silent success.
-      warning = legacyTokenCleanupWarning() ?? undefined;
-    }
     if (tokenInvalidated) {
       try {
         removeRelayToken();
@@ -849,9 +763,8 @@ function createRemoteAccessShell({ ctx, electron, lib }) {
         }
         return {
           ok: false,
-          message: fs.existsSync(legacyRelayTokenFile())
-            ? "The legacy relay invite token could not be removed from the old location; check its file permissions and try again."
-            : "The relay invite token could not be removed; check its file permissions and try again.",
+          message:
+            "The relay invite token could not be removed; check its file permissions and try again.",
         };
       }
     }

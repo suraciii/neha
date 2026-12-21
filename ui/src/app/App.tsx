@@ -817,7 +817,6 @@ export default function App() {
     await bootApp({
       atConnectRoute,
       bootSpace,
-      commands,
       readDeviceRoute,
       session,
       setAuthMode,
@@ -893,7 +892,6 @@ export default function App() {
     enterWorkspace,
     leaveDevice,
     saveChatBotModel,
-    previewCatalog,
     previewProvider,
     testProviderDraft,
     openModelsSettings,
@@ -1204,27 +1202,6 @@ export default function App() {
     void boot();
   });
 
-  // A Local Computer pairing started from the native menu arrives here as its
-  // one-use code. This signed-in Space page owns the server approval, so the
-  // shell can finish the pairing without exposing its token or polling secret.
-  onSettled(() => {
-    const bridge = spacePageBridge();
-    if (!bridge?.onLocalComputerCode) return;
-    return bridge.onLocalComputerCode(({ code }) => {
-      if (typeof code !== "string" || code === "") return;
-      void commands
-        .command("computer_add", { code })
-        .then(() => {
-          // An open Settings section reads the list again; it owns the
-          // permission wording for the Computer that just appeared.
-          window.dispatchEvent(new CustomEvent("neha-computers-changed"));
-        })
-        .catch((error) => {
-          console.warn("The Local Computer pairing could not be approved:", error);
-        });
-    });
-  });
-
   // The shell's "Connect phone…" menu opens this Settings pane on a page that
   // is already showing the Space. A signed-out or non-Local page ignores it.
   onSettled(() => {
@@ -1269,7 +1246,6 @@ export default function App() {
     threadRequest: route.threadRequest,
     providerBusy,
     saveChatBotModel,
-    previewCatalog,
     previewProvider,
     testProvider: testProviderDraft,
   };

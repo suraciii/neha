@@ -16,7 +16,6 @@ final class SpaceStore {
 
     private static final String FILE = "neha.space";
     private static final String KEY_SPACES = "spaces";
-    private static final String KEY_ORIGIN = "origin";
     private static final int MAX_JSON_LENGTH = 64 * 1024;
     private static final Object LOCK = new Object();
 
@@ -125,13 +124,11 @@ final class SpaceStore {
             try {
                 return SpaceList.fromJson(saved);
             } catch (IllegalArgumentException ignored) {
-                // Fall through to the legacy value, or to an empty list when
-                // there is nothing recoverable.
+                // A damaged value reads as an empty list rather than crashing
+                // on launch.
             }
         }
-        SpaceList migrated = SpaceList.fromLegacy(safeString(KEY_ORIGIN));
-        save(migrated);
-        return migrated;
+        return new SpaceList();
     }
 
     private String safeString(String key) {
@@ -145,9 +142,6 @@ final class SpaceStore {
     }
 
     private void save(SpaceList list) {
-        preferences.edit()
-            .putString(KEY_SPACES, list.toJson())
-            .remove(KEY_ORIGIN)
-            .apply();
+        preferences.edit().putString(KEY_SPACES, list.toJson()).apply();
     }
 }

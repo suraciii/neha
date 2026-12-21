@@ -1370,7 +1370,7 @@ pub fn automation_specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
             name: AUTOMATION_CREATE.to_owned(),
-            description: "Create an Automation for the acting User in this Conversation. Translate timing into the structured `when` trigger (Chinese statutory workdays use `workdays`, CN). Result has `next_due`; after saving, confirm the schedule to the User and end this turn — do not test-run it or install dependencies unless this turn's request explicitly asks to run now or check the environment. On `space_paused: true`, say it is saved but all Automations are paused and will run after resuming."
+            description: "Create an Automation for the acting User in this Conversation. Translate timing into the structured `when` trigger. Result has `message`; after saving, confirm the schedule to the User from `message`, keeping its date, time, weekday, and zone exact and never computing them yourself, then end this turn — do not test-run it or install dependencies unless explicitly asked to run now or check the environment. On `space_paused: true`, say it is saved but all Automations are paused until resumed."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -5718,11 +5718,14 @@ mod tests {
         };
         let create = find(AUTOMATION_CREATE);
         for phrase in [
-            "next_due",
-            "confirm the schedule to the User and end this turn",
+            "Result has `message`",
+            "confirm the schedule to the User from `message`",
+            "keeping its date, time, weekday, and zone exact",
+            "never computing them yourself",
             "do not test-run it or install dependencies",
-            "explicitly asks to run now or check the environment",
+            "unless explicitly asked to run now or check the environment",
             "space_paused: true",
+            "paused until resumed",
         ] {
             assert!(
                 create.description.contains(phrase),

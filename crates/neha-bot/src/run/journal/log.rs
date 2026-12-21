@@ -790,7 +790,7 @@ impl<'a> RunLog<'a> {
             thread,
             bot: self.bot,
             up_to_seq,
-            summary,
+            summary: neha::computer::sanitize_nul(summary),
         })
         .map_err(|error| LoopError::Record(error.to_string()))?;
         self.append(vec![self.bot_draft(EventKind::ChatCompacted, data)])

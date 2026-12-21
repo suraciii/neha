@@ -3,8 +3,7 @@
      pane draws its own title row and sticky action bar, and the pane around the
      Vault drops its padding so the page pads its own content. A phone names the
      open page in the Settings head instead, so the page's title row is hidden
-     there. The field, builder, conflict, and drawer rules below stay shared
-     with the legacy Dialog forms until nothing renders them. */
+     there. */
 
   /* ------------------------------------------------------------ the page --- */
 

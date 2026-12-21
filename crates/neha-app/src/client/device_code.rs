@@ -135,19 +135,20 @@ fn remote_pairing_client(space_url: &str) -> Result<reqwest::Client> {
         .context("cannot build the pairing HTTP client")
 }
 
-/// Whether a pairing-code exchange may use the environment's proxy.
+/// Whether a pairing exchange may use the environment's proxy.
 ///
 /// A loopback Space is on this machine; the start and poll bodies carry the
-/// machine's new token and its poll secret, so a system proxy must not see
-/// them. A Space reached over the network keeps the environment's policy.
-fn pairing_code_uses_proxy(space_url: &str) -> bool {
+/// machine's new token and its poll secret, as do the one-time pairing token
+/// exchanges, so a system proxy must not see them. A Space reached over the
+/// network keeps the environment's policy.
+fn pairing_uses_proxy(space_url: &str) -> bool {
     !crate::computer::is_loopback_space_url(space_url)
 }
 
-/// The HTTP client for a pairing-code exchange.
-fn pairing_code_client(space_url: &str) -> Result<reqwest::Client> {
+/// The HTTP client for a pairing exchange that carries secrets.
+pub(super) fn pairing_client(space_url: &str) -> Result<reqwest::Client> {
     let builder = super::no_redirect_http_builder(space_url);
-    let builder = if pairing_code_uses_proxy(space_url) {
+    let builder = if pairing_uses_proxy(space_url) {
         builder
     } else {
         builder.no_proxy()
@@ -166,7 +167,7 @@ pub async fn start_pairing(
     token: &str,
     poll_secret: &str,
 ) -> Result<StartedPairing> {
-    let response = pairing_code_client(space_url)?
+    let response = pairing_client(space_url)?
         .post(format!(
             "{}/api/computers/pair",
             space_url.trim_end_matches('/')
@@ -201,7 +202,7 @@ pub async fn start_pairing(
 
 /// Polls one remote pairing. A 404 means the Space forgot the pairing.
 pub async fn poll_pairing(space_url: &str, device: &str, poll_secret: &str) -> Result<PairingPoll> {
-    let response = pairing_code_client(space_url)?
+    let response = pairing_client(space_url)?
         .post(format!(
             "{}/api/computers/pair/{device}",
             space_url.trim_end_matches('/')
@@ -337,7 +338,7 @@ pub(super) fn pairing_code(value: &str) -> Result<String> {
 }
 
 /// Returns the Computer identifier the Space recorded for this machine.
-fn pairing_computer(value: &str) -> Result<String> {
+pub(super) fn pairing_computer(value: &str) -> Result<String> {
     value
         .parse::<Id>()
         .map(|_| value.to_owned())
@@ -453,14 +454,14 @@ mod tests {
             "http://neha-0123456789abcdef.localhost:7337",
         ] {
             assert!(
-                !pairing_code_uses_proxy(local),
+                !pairing_uses_proxy(local),
                 "{local} must bypass the system proxy"
             );
         }
         // A Space on another machine keeps the environment's proxy policy.
         for remote in ["https://neha.example.com", "https://space.example.com:8443"] {
             assert!(
-                pairing_code_uses_proxy(remote),
+                pairing_uses_proxy(remote),
                 "{remote} keeps the configured proxy"
             );
         }

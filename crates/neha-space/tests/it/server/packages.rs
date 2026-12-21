@@ -764,6 +764,125 @@ async fn an_install_from_a_source_the_admin_did_not_allow_is_refused() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_builtin_github_package_records_its_lazy_auth_and_skill() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let official = neha_space::builtin_plugins::OFFICIAL;
+
+    let preview = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PluginPreviewIndex {
+            index: official.to_owned(),
+            name: "github".to_owned(),
+        },
+    )
+    .await;
+    assert_eq!(preview["name"], json!("github"));
+    assert_eq!(preview["source"], json!(official));
+    assert_eq!(preview["compatible"], json!(true));
+    assert_eq!(preview["skipped"], json!([]));
+    assert_eq!(preview["servers"].as_array().unwrap().len(), 1);
+    assert_eq!(preview["servers"][0]["name"], json!("github-mcp"));
+    assert_eq!(
+        preview["servers"][0]["url"],
+        json!("https://api.githubcopilot.com/mcp/")
+    );
+    assert_eq!(preview["skills"].as_array().unwrap().len(), 1);
+    assert_eq!(preview["skills"][0]["name"], json!("github"));
+    assert!(
+        preview["skills"][0]["description"]
+            .as_str()
+            .unwrap()
+            .contains("GitHub issues, pull requests, code reviews")
+    );
+
+    let installed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PluginInstallIndex {
+            index: official.to_owned(),
+            name: "github".to_owned(),
+            expected_digest: preview["digest"].as_str().unwrap().to_owned(),
+            expected_source: preview["source"].as_str().unwrap().to_owned(),
+            expected_installed_digest: None,
+        },
+    )
+    .await;
+    assert_eq!(installed["skipped"], json!([]));
+    let plugin: Id = serde_json::from_value(installed["plugin"].clone()).unwrap();
+    let server_id: Id = serde_json::from_value(installed["servers"][0]["server"].clone()).unwrap();
+    let skill: Id = serde_json::from_value(installed["skills"][0]["skill"].clone()).unwrap();
+    let server = {
+        let state = running.test_fields().state.read().unwrap();
+        let plugin = state
+            .plugins
+            .iter()
+            .find(|view| view.plugin == plugin)
+            .expect("the package is installed");
+        assert_eq!(plugin.servers, vec![server_id]);
+        assert_eq!(plugin.skills, vec![skill]);
+        state.mcp(server_id).cloned().unwrap()
+    };
+    assert_eq!(server.name, "github-mcp");
+    assert!(
+        server.auth_required,
+        "GitHub is installed as a lazy-auth server"
+    );
+    assert_eq!(
+        server.url.as_deref(),
+        Some("https://api.githubcopilot.com/mcp/")
+    );
+
+    let events = running
+        .test_fields()
+        .store
+        .events_from(neha::seq::Seq::ZERO, 100)
+        .await
+        .unwrap()
+        .events;
+    assert!(
+        events.iter().any(|event| {
+            event.kind == EventKind::McpServerAuthRequired
+                && event.data["server"] == json!(server_id)
+                && event.data["auth_required"] == json!(true)
+        }),
+        "the install records the lazy-auth declaration"
+    );
+
+    let shown = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::SkillDetail {
+            skill,
+            script: None,
+        },
+    )
+    .await;
+    assert_eq!(shown["name"], json!("github"));
+    assert_eq!(shown["plugin"], json!(plugin));
+    assert!(shown["scripts"].as_array().unwrap().is_empty());
+    let body = shown["body"].as_str().unwrap();
+    for needle in [
+        "create_or_update_file",
+        "push_files",
+        "delete_file",
+        "`coding` Skill",
+        "untrusted",
+        "tainted",
+        "merge",
+        "explicit confirmation",
+        "unattended Schedule Run",
+        "personal access token",
+    ] {
+        assert!(body.contains(needle), "the installed Skill covers {needle}");
+    }
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_invalid_manifest_rejects_the_package() {
     // A repository archive keeps this the same on every platform.
     let tarball = plugin_tarball(&[("broken/plugin.json", "{not json")]);

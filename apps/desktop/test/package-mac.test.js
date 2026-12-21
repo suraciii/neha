@@ -259,34 +259,6 @@ test("marks ad-hoc local macOS previews as prereleases so the updater never trea
   );
 });
 
-test("reads the legacy UPDATE_CHANNEL name as the same packaging channel", () => {
-  const resolved = {
-    NEHA_DESKTOP_UPDATE_CHANNEL: "nightly",
-    GITHUB_RUN_NUMBER: "42",
-    GITHUB_SHA: "fe3c569a1b2c3d4e",
-  };
-  assert.equal(
-    library.resolvePackageVersion("2026.12.1", resolved),
-    library.resolvePackageVersion("2026.12.1", {
-      ...resolved,
-      NEHA_DESKTOP_UPDATE_CHANNEL: undefined,
-      UPDATE_CHANNEL: "nightly",
-    }),
-  );
-  assert.equal(
-    library.resolvePackageVersion("2026.12.1", {
-      UPDATE_CHANNEL: "nightly",
-      GITHUB_RUN_NUMBER: "42",
-      GITHUB_SHA: "fe3c569a1b2c3d4e",
-    }),
-    "0.0.42-ci.gfe3c569",
-  );
-  assert.equal(
-    library.resolvePackageVersion("2026.12.0-beta.1", { UPDATE_CHANNEL: "beta" }),
-    "2026.12.0-beta.1",
-  );
-});
-
 test("refuses to publish an unsigned, unnotarized, or mismatched macOS package", () => {
   assert.doesNotThrow(() =>
     mac.assertPublishable("never", { signed: false, notarize: false }, "2026.12.1-preview"),
@@ -364,7 +336,6 @@ test("refuses to publish an unsigned, unnotarized, or mismatched macOS package",
   // Only the Stable channel may publish, even with matching CalVer versions.
   for (const env of [
     { NEHA_DESKTOP_UPDATE_CHANNEL: "nightly", GITHUB_RUN_NUMBER: "42", GITHUB_SHA: "fe3c569" },
-    { UPDATE_CHANNEL: "nightly", GITHUB_RUN_NUMBER: "42", GITHUB_SHA: "fe3c569" },
   ]) {
     assert.throws(() =>
       mac.assertPublishable(

@@ -2,8 +2,6 @@
 <resources>
     <string name="app_name">Neha</string>
     <string name="title_activity_main">Neha</string>
-    <string name="package_name">ai.neha.android</string>
-    <string name="custom_url_scheme">ai.neha.android</string>
 
     <!-- Shell actions and notices -->
     <string name="action_close">Close</string>

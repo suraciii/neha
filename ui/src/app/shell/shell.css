@@ -66,8 +66,7 @@
 
   /* The expanded directory shares the main grid cell. The modal directory
      covers the viewport and leaves the underlying Chat visible and inert. */
-  .app--library .main,
-  .app--library .library-layer {
+  .app--library .main {
     grid-area: 1 / -2;
   }
 

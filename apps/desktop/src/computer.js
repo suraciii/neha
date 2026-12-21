@@ -118,8 +118,6 @@ function createComputer({ ctx, electron, lib }) {
     localComputerStatus,
     logs,
     machineName,
-    migratePairing,
-    migrationCandidate,
     pairingWorkspace,
     path,
     pathsOverlap,
@@ -1080,21 +1078,6 @@ function createComputer({ ctx, electron, lib }) {
           errorMessage(error),
         );
         return localStartFailure("The saved Local Computer pairing could not be updated.");
-      }
-    } else if (!rePair) {
-      // An older shell paired this Local Space by its loopback port. Move that
-      // record to the stable canonical key instead of pairing the Space twice.
-      try {
-        const migration = migrationCandidate(ctx.binaryPath(), controller.configFile, origin, [
-          controller.workspace,
-          ctx.legacyLocalComputerWorkspace?.() ?? "",
-        ]);
-        if (migration !== null) {
-          paired = await migratePairing(ctx.binaryPath(), controller.home, migration);
-          if (paired) ctx.log("moved the Local Computer pairing to this Space's stable address");
-        }
-      } catch (error) {
-        ctx.log("the old Local Computer pairing could not be moved:", errorMessage(error));
       }
     }
     if (!paired) {

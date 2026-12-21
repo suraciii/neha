@@ -3,7 +3,6 @@ import {
   documentRowTitle,
   documentTypeLabel,
   isOrdinaryDocumentMediaType,
-  normalizedMediaType,
   sharedTitle,
 } from "@/shared/lib/chat";
 import { isAudioMediaType } from "@/shared/ui/AudioPlayer";
@@ -40,10 +39,6 @@ export function messageFileKind(
   if (isAudioMediaType(file.media_type)) return "audio";
   if (isOrdinaryDocument(file)) return "document";
   return "other";
-}
-
-export function mediaTypeOf(file: FileSummary | null | undefined): string {
-  return normalizedMediaType(file?.media_type);
 }
 
 // The identity a single Chat's image group folds under: the Conversation, the

@@ -334,11 +334,6 @@
     white-space: nowrap;
   }
 
-  .board-settings__hint {
-    flex-basis: 100%;
-    margin: 0;
-  }
-
   .board-settings__role {
     width: auto;
     min-width: 110px;

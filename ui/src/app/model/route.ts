@@ -448,13 +448,11 @@ export function createRoute(deps: RouteDeps) {
     };
   }
 
-  // The screen one history entry names. An entry the client before this one
-  // wrote names only its Chat, so it is read the same way: that Chat, on the
-  // list of Chats. An entry this client did not write at all reads as the list
-  // of Chats rather than as nothing.
+  // The screen one history entry names. An entry this client did not write at
+  // all reads as the list of Chats rather than as nothing.
   function screenOf(written: unknown): Screen {
-    const entry = (written ?? {}) as Partial<Omit<Screen, "view">> & { nehaChat?: unknown };
-    const named = typeof entry.chat === "string" ? entry.chat : entry.nehaChat;
+    const entry = (written ?? {}) as Partial<Omit<Screen, "view">>;
+    const named = typeof entry.chat === "string" ? entry.chat : null;
     const view = (entry as { view?: unknown }).view;
     // A client before this dialog wrote its Settings as a surface of its own.
     // The same dialog is open over whatever the rest of the entry names.

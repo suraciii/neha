@@ -1280,6 +1280,9 @@ impl SpaceServer {
             pairs: Mutex::new(PairLimiter::default()),
             pair_polls: Mutex::new(PairLimiter::default()),
             pair_work: tokio::sync::Semaphore::new(ANONYMOUS_PAIR_PERMITS),
+            pair_tokens: PairTokens::default(),
+            pair_redeem: tokio::sync::Mutex::new(()),
+            ssh_upgrades: SshUpgrades::default(),
             catchup_work: tokio::sync::Semaphore::new(super::CATCHUP_RECOVERY_PERMITS),
             session_liveness: super::delegated::SessionLivenessCache::default(),
             start_ticket: Mutex::new(None),
@@ -1763,6 +1766,10 @@ impl SpaceServer {
     /// and the home lock lives as long as the last one.
     pub(crate) fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
+        // An upgrade job holds a server handle while it waits on SSH; abort it
+        // so the Space can release its home lock instead of waiting out a
+        // remote command's timeout.
+        self.ssh_upgrades.abort_all();
         self.runs.stop();
         self.fanout.clear();
         self.session_liveness.clear();
@@ -1821,6 +1828,19 @@ impl SpaceServer {
             .route("/api/computer/pair", post(computer_pair))
             .route("/api/computers/pair", post(computer_pair_start))
             .route("/api/computers/pair/{device}", post(computer_pair_poll))
+            .route(
+                "/api/computers/pair-token",
+                post(computer_pair_token_create),
+            )
+            .route("/api/computer/pair-token", post(computer_pair_token_redeem))
+            .route(
+                "/api/computers/{computer}/ssh-upgrade",
+                post(computer_ssh_upgrade),
+            )
+            .route(
+                "/api/computers/{computer}/ssh-upgrade/{job}",
+                get(computer_ssh_upgrade_status),
+            )
             .route(
                 "/api/chats/{chat}/files",
                 post(file_upload).layer(DefaultBodyLimit::max(MAX_FILE_BYTES as usize)),

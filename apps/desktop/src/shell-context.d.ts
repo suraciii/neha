@@ -412,9 +412,6 @@ export interface ShellContext {
 
   // --- Shell configuration, saved list, and Space services (space-store.js) -
   addRemoteSpace: (input: unknown, probedBootstrap?: unknown) => Promise<void>;
-  archiveLegacyAutoAdmin: () => void;
-  archiveLegacyData: () => void;
-  archiveLegacySpaceHome: () => void;
   binaryPath: () => string;
   broadcastPreferencesChanged: () => void;
   cliComputerConfigFile: () => string | null;
@@ -428,8 +425,6 @@ export interface ShellContext {
   healSavedModel: (model: SavedModel) => SavedModel;
   hostedComputerWorkspace: (key: string) => string;
   labelFor: (key: string | null) => string;
-  legacyAccountFile: () => string;
-  legacyLocalComputerWorkspace: () => string;
   localComputerWorkspace: () => string;
   log: (...args: unknown[]) => void;
   logLoadError: (message: string, origin: unknown, error: unknown) => void;
@@ -598,8 +593,6 @@ export interface ShellLib {
   parseSpaceTitle: typeof import("./title").parseSpaceTitle;
   parseStartupLine: typeof import("./startup").parseStartupLine;
   startupUrl: typeof import("./startup").startupUrl;
-  archiveLegacyHome: typeof import("./data-layout").archiveLegacyHome;
-  hasLegacyLayout: typeof import("./data-layout").hasLegacyLayout;
   applyPairing: typeof import("./local-computer").applyPairing;
   findPairing: typeof import("./local-computer").findPairing;
   localComputerId: typeof import("./local-computer").localComputerId;
@@ -609,8 +602,6 @@ export interface ShellLib {
   localComputerConnectFailure: typeof import("./local-computer").localComputerConnectFailure;
   CREDENTIAL_REJECTED: typeof import("./local-computer").CREDENTIAL_REJECTED;
   machineName: typeof import("./local-computer").machineName;
-  migratePairing: typeof import("./local-computer").migratePairing;
-  migrationCandidate: typeof import("./local-computer").migrationCandidate;
   prefetchPairings: typeof import("./local-computer").prefetchPairings;
   pairingWorkspace: typeof import("./local-computer").pairingWorkspace;
   pathsOverlap: typeof import("./local-computer").pathsOverlap;

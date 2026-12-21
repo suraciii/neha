@@ -319,15 +319,6 @@
     min-width: 0;
   }
 
-  .settings-error-bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-3);
-    padding: var(--sp-3) 0;
-    border-top: 1px solid var(--line-soft);
-  }
-
   @media (max-width: 900px) {
     .settings-inline-add {
       flex-direction: column;

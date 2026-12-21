@@ -54,9 +54,8 @@ export default function RosterAppsMenu(props: {
     },
   );
 
-  // The trigger names itself in words beside its mark; the folded roster paints
-  // only the mark, so the aria-label names the control in either shape. The
-  // caret turns with the menu: down while it is closed, up once it is open.
+  // Phones and the folded rail show only the mark. Keep the same accessible
+  // name as the expanded desktop entry.
   return (
     <div class="roster__apps-wrap">
       <button

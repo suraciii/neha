@@ -219,6 +219,8 @@ function harness(
     viewer?: Account;
     refreshVault?: () => Promise<VaultRefreshResult>;
     sharedVault?: boolean;
+    open?: boolean;
+    section?: SettingsSection | null;
   } = {},
 ) {
   const [state, setState] = createStore(emptySettingsState());
@@ -252,8 +254,8 @@ function harness(
   const setComputers = vi.fn();
   const setProvidersModels = vi.fn();
   const route: { open: boolean; section: SettingsSection | null } = {
-    open: false,
-    section: null,
+    open: options.open === true,
+    section: options.section ?? null,
   };
   let settings!: ReturnType<typeof createSettings>;
   let runtime: ReturnType<typeof createChatRuntime> | undefined;
@@ -406,6 +408,31 @@ describe("Settings read state", () => {
     fresh.resolve([{ ...computer, id: "fresh" }]);
     await vi.waitFor(() => expect(state.computersStatus).toBe("ready"));
     expect(setComputers).toHaveBeenLastCalledWith([{ ...computer, id: "fresh" }]);
+  });
+
+  it("rereads an open Personal Computers list when a Computer event arrives", async () => {
+    const readComputers = vi.fn(async () => [computer]);
+    const { state, route, setComputerEvents } = harness({
+      readComputers,
+      open: true,
+      section: "computers",
+    });
+    await vi.waitFor(() => expect(state.computersStatus).toBe("ready"));
+    // Opening Settings reads the list once; the event effect's mount run adds
+    // no duplicate read.
+    expect(readComputers).toHaveBeenCalledTimes(1);
+
+    // A Computer created elsewhere, such as a machine that redeemed a pairing
+    // token, refreshes the list the open section shows.
+    setComputerEvents(1);
+    await vi.waitFor(() => expect(readComputers).toHaveBeenCalledTimes(2));
+
+    // An event on another section leaves the Personal Computers list alone.
+    route.section = "models";
+    setComputerEvents(2);
+    flush();
+    await Promise.resolve();
+    expect(readComputers).toHaveBeenCalledTimes(2);
   });
 
   it("reads again when the shared Computer reader was superseded", async () => {

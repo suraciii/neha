@@ -459,12 +459,6 @@
     overflow-wrap: anywhere;
   }
 
-  .credential__form .approval__actions {
-    margin-top: 2px;
-    padding-top: 0;
-    border-top: 0;
-  }
-
   /* A credential request renders as a compact single-row Card in the chat
    stream: leading icon tile, title and quiet subtitle, and Open or outcome on
    the right. Clicking Open launches the focused secure form dialog. */

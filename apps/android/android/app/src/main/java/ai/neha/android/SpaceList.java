@@ -31,19 +31,6 @@ final class SpaceList {
     private final Set<String> dismissed = new LinkedHashSet<>();
     private String active;
 
-    static SpaceList fromLegacy(String origin) {
-        SpaceList list = new SpaceList();
-        if (origin != null && !origin.trim().isEmpty()) {
-            try {
-                list.add(origin);
-            } catch (IllegalArgumentException ignored) {
-                // A damaged legacy value must not keep the app on its address
-                // screen forever. The User can enter a valid Space again.
-            }
-        }
-        return list;
-    }
-
     static SpaceList fromJson(String value) {
         if (value == null || value.trim().isEmpty()) return new SpaceList();
         Json json = new Json(value);
@@ -250,19 +237,6 @@ final class SpaceList {
             bootstrap.addressMode(),
             bootstrap.rootOrigin()
         );
-        if (validated == null) return false;
-        metadata.put(origin, validated);
-        return true;
-    }
-
-    boolean setMetadata(String address, String addressMode, String rootOrigin) {
-        String origin = normalize(address);
-        if (!origins.contains(origin)) return false;
-        if (addressMode == null && rootOrigin == null) {
-            metadata.remove(origin);
-            return true;
-        }
-        SpaceBootstrap validated = SpaceBootstrap.of(origin, addressMode, rootOrigin);
         if (validated == null) return false;
         metadata.put(origin, validated);
         return true;

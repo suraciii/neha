@@ -252,27 +252,3 @@ export function createPushSyncCoordinator(): PushSyncCoordinator {
     reset,
   };
 }
-
-/**
- * The browser's existing Web Push subscription, re-posted to the Space. A
- * server restart keeps its state file, but re-posting makes the device and the
- * Space agree after either one lost the other. Returns whether the browser had
- * a subscription, so the Notifications switch can show that state without a
- * second read. A refused request is the caller's to report.
- */
-export async function repostBrowserPushSubscription(): Promise<boolean> {
-  return await createPushSyncCoordinator().repostExisting({ force: true });
-}
-
-/**
- * Re-posts the browser's existing Web Push subscription to the Space. The
- * signed-in page runs this when it opens, before (and without) a visit to
- * Notifications. A browser with no push capability, permission, or
- * subscription has nothing to sync, so that is not an error; the Notifications
- * section reports its own state when opened.
- */
-export async function syncExistingPushSubscription(
-  environment: PushEnvironment = currentPushEnvironment(),
-): Promise<void> {
-  await createPushSyncCoordinator().syncExisting(environment);
-}

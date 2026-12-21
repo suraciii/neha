@@ -107,7 +107,6 @@ export default function ChatPage(props: ChatPageProps) {
     busy: providerBusy,
     connectVendor: onConnectVendor,
     connectProvider: onConnectProvider,
-    previewCatalog: onPreviewCatalog,
     previewProvider: onPreviewProvider,
     testProvider: onTestProvider,
   } = page.providerConnect;
@@ -674,7 +673,6 @@ export default function ChatPage(props: ChatPageProps) {
                         Promise.resolve(false)
                     : undefined
                 }
-                onPreviewCatalog={onPreviewCatalog}
                 onPreviewProvider={onPreviewProvider}
                 onTestProvider={onTestProvider}
                 bot={bot()}

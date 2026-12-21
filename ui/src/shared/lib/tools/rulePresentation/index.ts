@@ -6,7 +6,7 @@
 import type { Bot, Computer, Rule, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { computerDisplayName } from "@/shared/lib/computers";
-import { isComputerTool, LEGACY_SCREEN_TOOLS } from "../computerTool";
+import { isComputerTool } from "../computerTool";
 import { toolDisplayName } from "../toolNames";
 
 export type DisplayedRuleKind = "single" | "screen_family" | "app_family";
@@ -42,15 +42,6 @@ interface FamilyDraft {
   kind: "screen_family" | "app_family";
   rules: Rule[];
   screenTagged: number;
-  legacyScreen: number;
-}
-
-function hasScope(rule: Rule): boolean {
-  return Boolean(rule.server || rule.skill || rule.command_prefix || rule.path_prefix);
-}
-
-function isLegacyScreenRule(rule: Rule): boolean {
-  return LEGACY_SCREEN_TOOLS.has(rule.tool) && !hasScope(rule);
 }
 
 function familyKey(parts: string[]): string {
@@ -68,7 +59,6 @@ function draftFor(
     kind,
     rules: [],
     screenTagged: 0,
-    legacyScreen: 0,
   };
   families.set(key, draft);
   return draft;
@@ -78,10 +68,10 @@ function draftFor(
  * Folds the record's individual rules into the items a reader sees.
  *
  * A screen family covers one `(bot, user, effect, computer)` and forms when it
- * holds any `screen: true` rule or at least two legacy screen-tool rules. An
- * app family covers one `(bot, user, effect, app_computer)` and always forms
- * when that Computer is present. Every other rule stays single. Items keep the
- * order of their first underlying rule.
+ * holds a `screen: true` rule. An app family covers one
+ * `(bot, user, effect, app_computer)` and always forms when that Computer is
+ * present. Every other rule stays single. Items keep the order of their first
+ * underlying rule.
  */
 export function groupRulesForDisplay(
   rules: readonly Rule[],
@@ -95,8 +85,7 @@ export function groupRulesForDisplay(
       continue;
     }
     const tagged = rule.screen === true;
-    const legacy = !tagged && isLegacyScreenRule(rule);
-    if (!tagged && !legacy) continue;
+    if (!tagged) continue;
     // An older rule names no Computer while the same Bot's newer rule names its
     // Home; both cover the same machine and read as one screen family.
     const bot = bots?.find((known) => known.id === rule.bot);
@@ -109,14 +98,12 @@ export function groupRulesForDisplay(
     ]);
     const draft = draftFor(families, key, "screen_family");
     draft.rules.push(rule);
-    if (tagged) draft.screenTagged += 1;
-    else draft.legacyScreen += 1;
+    draft.screenTagged += 1;
   }
 
   const familyOfRule = new Map<string, DisplayedRuleItem>();
   for (const draft of families.values()) {
-    const qualifies =
-      draft.kind === "app_family" || draft.screenTagged >= 1 || draft.legacyScreen >= 2;
+    const qualifies = draft.kind === "app_family" || draft.screenTagged >= 1;
     const lead = draft.rules[0];
     if (!qualifies || lead === undefined) continue;
     const item: DisplayedRuleItem = {

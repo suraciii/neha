@@ -964,10 +964,10 @@ pub async fn record_recovered_action(
                 "action": action.id,
                 "tool": action.tool,
                 "status": status,
-                "output": scrubbed.text(&output),
+                "output": neha::computer::sanitize_nul(scrubbed.text(&output)),
                 "truncated": false,
                 "omitted_bytes": 0,
-                "error": error.map(|error| scrubbed.text(&error)),
+                "error": error.map(|error| neha::computer::sanitize_nul(scrubbed.text(&error))),
             }),
         )
         .acting(pending.acting),

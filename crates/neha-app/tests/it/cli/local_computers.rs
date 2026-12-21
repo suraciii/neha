@@ -1875,3 +1875,613 @@ async fn a_space_refusal_does_not_reflect_the_pairing_secret() {
         );
     }
 }
+
+/// Runs one machine-side `neha computer` command with standard input.
+fn computer_command_with_stdin(
+    machine: &MachineEnv,
+    credential: Option<&Path>,
+    arguments: &[&str],
+    input: &str,
+) -> Output {
+    use std::io::Write as _;
+
+    let mut command = Command::new(BIN);
+    command
+        .args(arguments)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(credential) = credential {
+        command.env("NEHA_CREDENTIAL", credential);
+    }
+    machine.apply(&mut command);
+    let mut child = command.spawn().expect("neha computer runs");
+    child
+        .stdin
+        .take()
+        .expect("the child has standard input")
+        .write_all(input.as_bytes())
+        .unwrap();
+    child.wait_with_output().expect("neha computer finishes")
+}
+
+/// One one-time pairing token in the shape the Space issues.
+fn fake_pairing_token(seed: u8) -> String {
+    use base64::Engine as _;
+
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([seed; 32])
+}
+
+/// A fake Space that records each pairing-token exchange and answers it with
+/// the next scripted status, reflecting the token in every body.
+async fn fake_pair_token_space(
+    answers: Vec<u16>,
+) -> (
+    String,
+    Arc<Mutex<Vec<serde_json::Value>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::Json;
+    use axum::extract::Json as AxumJson;
+    use axum::http::StatusCode;
+    use axum::routing::post;
+
+    let bodies = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+    let recorder = Arc::clone(&bodies);
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let app = axum::Router::new().route(
+        "/api/computer/pair-token",
+        post(move |AxumJson(body): AxumJson<serde_json::Value>| {
+            let recorder = Arc::clone(&recorder);
+            let attempts = Arc::clone(&attempts);
+            let answers = answers.clone();
+            async move {
+                let attempt = attempts.fetch_add(1, Ordering::SeqCst);
+                let code = answers.get(attempt).copied().unwrap_or(200);
+                // A careless Space could reflect the token in its error body;
+                // the CLI must never show it.
+                let reflected = format!("rejected {}", body["token"]);
+                recorder.lock().unwrap().push(body);
+                let status = StatusCode::from_u16(code).expect("a scripted status");
+
+                (
+                    status,
+                    Json(serde_json::json!({
+                        "computer": "01890a5d-ac96-774b-bcce-b302099a8057",
+                        "message": reflected,
+                    })),
+                )
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    (url, bodies, server)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pairing_token_from_stdin_pairs_and_saves_the_computer() {
+    let (url, bodies, server) = fake_pair_token_space(vec![200]).await;
+    let directory = tempfile::tempdir().unwrap();
+    let machine = MachineEnv::under(
+        &directory.path().join("space"),
+        &directory.path().join("machine"),
+    );
+    let workspace = directory.path().join("workspace");
+    let token = fake_pairing_token(1);
+    // No saved session is needed: the one-time token is the authorization.
+    let output = computer_command_with_stdin(
+        &machine,
+        None,
+        &[
+            "computer",
+            "pair",
+            "--space",
+            &url,
+            "--connect-stdin",
+            "--workspace",
+            workspace.to_str().unwrap(),
+            "--yes",
+        ],
+        &format!("  {token}\r\n"),
+    );
+    server.abort();
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "pairing failed:\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        stdout.contains("Paired Computer 01890a5d-ac96-774b-bcce-b302099a8057 with "),
+        "{stdout}"
+    );
+    assert!(stdout.contains(&url), "{stdout}");
+    assert!(
+        !stdout.contains(&token) && !stderr.contains(&token),
+        "the pairing token was echoed:\nstdout: {stdout}\nstderr: {stderr}"
+    );
+
+    let bodies = bodies.lock().unwrap().clone();
+    assert_eq!(bodies.len(), 1);
+    let body = &bodies[0];
+    assert_eq!(body["token"], token.as_str(), "a pasted token is trimmed");
+    let request_id = body["request_id"].as_str().expect("a request id");
+    assert!(!request_id.is_empty() && request_id.len() <= 128);
+    assert!(!request_id.chars().any(char::is_control));
+    let credential_sent = body["credential"].as_str().expect("a credential");
+    assert_eq!(credential_sent.len(), 43);
+    let name = body["name"].as_str().expect("a machine name");
+    assert!(!name.is_empty() && !name.chars().any(char::is_control));
+    let sent_workspace = body["workspace"].as_str().expect("a workspace");
+    assert!(
+        Path::new(sent_workspace).ends_with("workspace"),
+        "{sent_workspace}"
+    );
+
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(machine.config_path()).unwrap()).unwrap();
+    assert_eq!(saved["version"], 2);
+    assert_eq!(saved["spaces"][0]["space_key"], url);
+    assert_eq!(saved["spaces"][0]["space_url"], url);
+    assert_eq!(
+        saved["spaces"][0]["computer"],
+        "01890a5d-ac96-774b-bcce-b302099a8057"
+    );
+    assert_eq!(saved["spaces"][0]["token"], credential_sent);
+    assert_eq!(saved["spaces"][0]["workspace"], sent_workspace);
+    assert!(
+        !machine.computer_home.join("pending_pair.json").exists(),
+        "the pending pairing is cleaned after success"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pairing_token_retry_reuses_the_pending_request_and_credential() {
+    let (url, bodies, server) = fake_pair_token_space(vec![500, 200]).await;
+    let directory = tempfile::tempdir().unwrap();
+    let machine = MachineEnv::under(
+        &directory.path().join("space"),
+        &directory.path().join("machine"),
+    );
+    let token = fake_pairing_token(2);
+    let arguments = [
+        "computer",
+        "pair",
+        "--space",
+        &url,
+        "--connect-stdin",
+        "--yes",
+    ];
+
+    // A server failure is transient: the pending exchange is kept and the
+    // User is told the same command can retry it.
+    let first = computer_command_with_stdin(&machine, None, &arguments, &format!("{token}\n"));
+    let first_stdout = String::from_utf8_lossy(&first.stdout);
+    let first_stderr = String::from_utf8_lossy(&first.stderr);
+    assert!(
+        !first.status.success(),
+        "a server error must not report a pairing:\nstdout: {first_stdout}"
+    );
+    assert!(
+        first_stderr.contains("pending pairing is kept") && first_stderr.contains("retry"),
+        "the failure tells the User the exchange can be retried:\nstderr: {first_stderr}"
+    );
+    assert!(
+        !first_stdout.contains(&token) && !first_stderr.contains(&token),
+        "the failure echoed the token:\nstdout: {first_stdout}\nstderr: {first_stderr}"
+    );
+    assert!(
+        !machine.config_path().exists(),
+        "a failed pairing saves no Computer"
+    );
+    let pending_path = machine.computer_home.join("pending_pair.json");
+    let pending: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(&pending_path).expect("the pending pairing was kept"),
+    )
+    .unwrap();
+    assert_eq!(pending["version"], 1);
+    assert_eq!(pending["space_url"], url);
+    assert_eq!(pending["token"], token);
+    let request_id = pending["request_id"].as_str().expect("a request id");
+    assert!(!request_id.is_empty() && request_id.len() <= 128);
+    let credential = pending["credential"]
+        .as_str()
+        .expect("a credential")
+        .to_owned();
+    assert_eq!(credential.len(), 43);
+    let machine_name = pending["machine"].as_str().expect("a machine name");
+    assert!(!machine_name.is_empty());
+    let workspace = pending["workspace"].as_str().expect("a workspace");
+    assert!(Path::new(workspace).ends_with("local"), "{workspace}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&pending_path)
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(
+            mode & 0o777,
+            0o600,
+            "the pending pairing is private to the machine user"
+        );
+    }
+    let first_body = bodies.lock().unwrap()[0].clone();
+    let request_id_owned = request_id.to_owned();
+    assert_eq!(
+        first_body,
+        serde_json::json!({
+            "token": token,
+            "request_id": request_id_owned,
+            "credential": credential,
+            "name": machine_name,
+            "workspace": workspace,
+        })
+    );
+
+    // The retry with the same token resumes the pending exchange and sends the
+    // same request id and credential, so the Space returns the same Computer.
+    let second = computer_command_with_stdin(&machine, None, &arguments, &format!("{token}\n"));
+    let second_stdout = String::from_utf8_lossy(&second.stdout);
+    let second_stderr = String::from_utf8_lossy(&second.stderr);
+    assert!(
+        second.status.success(),
+        "the retry failed:\nstdout: {second_stdout}\nstderr: {second_stderr}"
+    );
+    assert!(
+        second_stdout.contains("Paired Computer 01890a5d-ac96-774b-bcce-b302099a8057 with "),
+        "{second_stdout}"
+    );
+    assert!(
+        !second_stdout.contains(&token) && !second_stderr.contains(&token),
+        "the retry echoed the token:\nstdout: {second_stdout}\nstderr: {second_stderr}"
+    );
+    let all = bodies.lock().unwrap().clone();
+    assert_eq!(all.len(), 2);
+    assert_eq!(
+        all[1], all[0],
+        "the retry sends the same request id, credential, and name"
+    );
+    assert_eq!(all[1]["request_id"], request_id_owned);
+    assert_eq!(all[1]["credential"], credential);
+    assert!(
+        !pending_path.exists(),
+        "the pending pairing is cleaned after success"
+    );
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(machine.config_path()).unwrap()).unwrap();
+    assert_eq!(saved["spaces"][0]["token"], credential);
+    assert_eq!(
+        saved["spaces"][0]["computer"],
+        "01890a5d-ac96-774b-bcce-b302099a8057"
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_pairing_token_drops_the_pending_pairing() {
+    let (url, bodies, server) = fake_pair_token_space(vec![401, 400]).await;
+    let directory = tempfile::tempdir().unwrap();
+    let machine = MachineEnv::under(
+        &directory.path().join("space"),
+        &directory.path().join("machine"),
+    );
+    let token = fake_pairing_token(3);
+
+    for code in [401, 400] {
+        let output = computer_command_with_stdin(
+            &machine,
+            None,
+            &[
+                "computer",
+                "pair",
+                "--space",
+                &url,
+                "--connect-stdin",
+                "--yes",
+            ],
+            &format!("{token}\n"),
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success(),
+            "HTTP {code} must fail the pairing"
+        );
+        assert!(
+            stderr.contains(&format!("HTTP {code}")),
+            "the refusal names the status:\nstdout: {stdout}\nstderr: {stderr}"
+        );
+        assert!(
+            stderr.contains("generate a new token") && stderr.contains("pair-token"),
+            "the refusal points at generating a new token:\n{stderr}"
+        );
+        for reflected in [token.as_str(), "rejected"] {
+            assert!(
+                !stdout.contains(reflected) && !stderr.contains(reflected),
+                "the refusal reflected {reflected:?}:\nstdout: {stdout}\nstderr: {stderr}"
+            );
+        }
+        assert!(
+            !machine.computer_home.join("pending_pair.json").exists(),
+            "HTTP {code} drops the pending pairing"
+        );
+        assert!(
+            !machine.config_path().exists(),
+            "a refused pairing saves no Computer"
+        );
+    }
+    server.abort();
+    assert_eq!(bodies.lock().unwrap().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_malformed_pairing_token_is_refused_before_any_request() {
+    let (url, bodies, server) = fake_pair_token_space(vec![200]).await;
+    let directory = tempfile::tempdir().unwrap();
+    let machine = MachineEnv::under(
+        &directory.path().join("space"),
+        &directory.path().join("machine"),
+    );
+    let pasted = "not-a-real-pairing-token";
+    let output = computer_command_with_stdin(
+        &machine,
+        None,
+        &[
+            "computer",
+            "pair",
+            "--space",
+            &url,
+            "--connect-stdin",
+            "--yes",
+        ],
+        &format!("{pasted}\n"),
+    );
+    server.abort();
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(
+        stderr.contains("not usable") && stderr.contains("pair-token"),
+        "the refusal names the token shape:\n{stderr}"
+    );
+    assert!(
+        !stdout.contains(pasted) && !stderr.contains(pasted),
+        "the error echoed the pasted token:\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        bodies.lock().unwrap().is_empty(),
+        "no request carried a malformed token"
+    );
+    assert!(!machine.computer_home.join("pending_pair.json").exists());
+    assert!(!machine.config_path().exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn computer_pair_connect_stdin_refuses_empty_or_missing_input() {
+    let (url, bodies, server) = fake_pair_token_space(vec![200]).await;
+    let directory = tempfile::tempdir().unwrap();
+    let machine = MachineEnv::under(
+        &directory.path().join("space"),
+        &directory.path().join("machine"),
+    );
+    let arguments = [
+        "computer",
+        "pair",
+        "--space",
+        &url,
+        "--connect-stdin",
+        "--yes",
+    ];
+
+    // EOF before a line arrives.
+    let missing = computer_command_with_stdin(&machine, None, &arguments, "");
+    let stderr = String::from_utf8_lossy(&missing.stderr);
+    assert!(!missing.status.success());
+    assert!(
+        stderr.contains("no pairing token was provided"),
+        "the missing input is named:\n{stderr}"
+    );
+
+    // A blank line carries no token.
+    let empty = computer_command_with_stdin(&machine, None, &arguments, "   \r\n");
+    let stderr = String::from_utf8_lossy(&empty.stderr);
+    assert!(!empty.status.success());
+    assert!(
+        stderr.contains("the pairing token is empty"),
+        "the empty token is named:\n{stderr}"
+    );
+
+    server.abort();
+    assert!(bodies.lock().unwrap().is_empty());
+    assert!(!machine.computer_home.join("pending_pair.json").exists());
+    assert!(!machine.config_path().exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn computer_pair_connect_requires_a_terminal_and_names_connect_stdin() {
+    let (url, bodies, server) = fake_pair_token_space(vec![200]).await;
+    let directory = tempfile::tempdir().unwrap();
+    let machine = MachineEnv::under(
+        &directory.path().join("space"),
+        &directory.path().join("machine"),
+    );
+    // Standard input is a pipe, not a terminal, so the hidden prompt cannot be
+    // shown; the error names the piped alternative.
+    let output = computer_command_with_stdin(
+        &machine,
+        None,
+        &["computer", "pair", "--space", &url, "--connect", "--yes"],
+        "",
+    );
+    server.abort();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(
+        stderr.contains("--connect-stdin"),
+        "the refusal names --connect-stdin:\n{stderr}"
+    );
+    assert!(bodies.lock().unwrap().is_empty());
+    assert!(!machine.computer_home.join("pending_pair.json").exists());
+    assert!(!machine.config_path().exists());
+}
+
+#[test]
+fn computer_pair_token_needs_a_signed_in_space() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = MachineEnv::under(
+        &directory.path().join("space"),
+        &directory.path().join("machine"),
+    );
+    let mut command = Command::new(BIN);
+    command
+        .args(["computer", "pair-token"])
+        .env_remove("NEHA_CREDENTIAL")
+        .env_remove("NEHA_TARGET");
+    machine.apply(&mut command);
+    let output = command.output().expect("neha computer runs");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "pair-token needs a signed-in Space:\nstdout: {stdout}"
+    );
+    assert!(
+        stderr.contains("not signed in") && stderr.contains("neha login"),
+        "the error says how to sign in:\n{stderr}"
+    );
+    assert!(stdout.is_empty(), "no token was printed: {stdout}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pairing_token_from_a_real_space_pairs_and_comes_online() {
+    if !local_computer_ready() {
+        return;
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = directory.path().join("session").join("credential.json");
+    let (server, url) = space_with_admin(directory.path(), None);
+
+    // A signed-in Admin mints a one-time token; the JSON and the text form
+    // both carry it with its ten-minute single-use warning.
+    let issued = run(
+        &home,
+        &credential,
+        &["computer", "pair-token", "--name", "Lab", "--json"],
+    );
+    let issued: serde_json::Value = serde_json::from_str(&issued).unwrap();
+    let token = issued["token"].as_str().expect("a token").to_owned();
+    assert_eq!(token.len(), 43);
+    assert_eq!(issued["expires_in"], 600);
+    let shown = run(
+        &home,
+        &credential,
+        &["computer", "pair-token", "--name", "Lab"],
+    );
+    assert!(shown.contains("10 minutes"), "{shown}");
+    assert!(shown.contains("works once"), "{shown}");
+    assert!(
+        shown.contains("neha computer pair --connect --space "),
+        "{shown}"
+    );
+    assert!(shown.contains(&url), "{shown}");
+
+    // Another machine has no saved session; it pairs with only the token on
+    // its standard input.
+    let machine = MachineEnv::under(&home, &directory.path().join("machine"));
+    let output = computer_command_with_stdin(
+        &machine,
+        None,
+        &[
+            "computer",
+            "pair",
+            "--space",
+            &url,
+            "--connect-stdin",
+            "--yes",
+        ],
+        &format!("{token}\n"),
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "pairing failed:\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        !stdout.contains(&token) && !stderr.contains(&token),
+        "the pairing token was echoed:\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    let computer = first_word(&field(&stdout, "Paired Computer "));
+    assert!(
+        !machine.computer_home.join("pending_pair.json").exists(),
+        "the pending pairing is cleaned after success"
+    );
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(machine.config_path()).unwrap()).unwrap();
+    assert_eq!(saved["spaces"][0]["computer"], computer.as_str());
+    assert_eq!(saved["spaces"][0]["space_url"], url);
+    assert_eq!(saved["spaces"][0]["token"].as_str().map(str::len), Some(43));
+
+    // The Space records the new Local Computer under the preset name.
+    let listing = run(&home, &credential, &["computer", "list"]);
+    assert!(
+        listing.lines().any(|line| {
+            line.starts_with(&format!("{computer}  "))
+                && line.contains("  Lab  ")
+                && line.contains("  local  ")
+        }),
+        "computer list shows the new Local Computer: {listing}"
+    );
+
+    // The daemon the User starts serves the new pairing and brings it online.
+    let mut daemon = ComputerDaemon::spawn(&machine, &credential, &["computer", "run"]);
+    daemon.expect_line(&format!("Computer {computer} is running for {url}."));
+    let listed = wait_for_computer_online(&home, &credential, &computer);
+    assert!(
+        listed.lines().any(|line| {
+            line.starts_with(&format!("{computer}  ")) && line.contains("  online  ")
+        }),
+        "{listed}"
+    );
+
+    // A spent token cannot pair a second machine; that machine saves nothing
+    // and keeps no pending exchange.
+    let other = MachineEnv::under(&home, &directory.path().join("other"));
+    let refused = computer_command_with_stdin(
+        &other,
+        None,
+        &[
+            "computer",
+            "pair",
+            "--space",
+            &url,
+            "--connect-stdin",
+            "--yes",
+        ],
+        &format!("{token}\n"),
+    );
+    let refused_stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success(), "a spent token must not pair");
+    assert!(
+        refused_stderr.contains("HTTP 401") && refused_stderr.contains("generate a new token"),
+        "a spent token tells the User to mint a new one:\n{refused_stderr}"
+    );
+    assert!(!other.config_path().exists());
+    assert!(!other.computer_home.join("pending_pair.json").exists());
+
+    drop(daemon);
+    drop(server);
+}

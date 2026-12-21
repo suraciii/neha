@@ -434,71 +434,6 @@ async function refreshPairing(binaryPath, computerHome, key, spaceUrl) {
 }
 
 /**
- * Finds the one old loopback Local Space record this start may migrate.
- *
- * `expectedWorkspaces` may name more than one legacy default: an older
- * Desktop saved its Local Space under `userData/workspace`, while a current
- * one names `~/.neha/local`. A record is only a candidate when its saved
- * Workspace is one of these.
- * @param {string} binaryPath
- * @param {string} configFile
- * @param {string} spaceUrl
- * @param {unknown} expectedWorkspaces
- */
-function migrationCandidate(binaryPath, configFile, spaceUrl, expectedWorkspaces) {
-  const canonical = spaceKey(spaceUrl);
-  if (canonical === null || !/^http:\/\/neha-[0-9a-f]{16}\.localhost$/.test(canonical)) return null;
-  const pairings = readPairings(binaryPath, configFile);
-  if (pairings.spaces.some((saved) => saved.space_key === canonical)) return null;
-  const workspaces = new Set(
-    (Array.isArray(expectedWorkspaces) ? expectedWorkspaces : [expectedWorkspaces])
-      .filter((value) => typeof value === "string" && value !== "")
-      .map((value) => resolvedPath(value)),
-  );
-  if (workspaces.size === 0) return null;
-  const candidates = pairings.spaces.filter((saved) => {
-    let host;
-    try {
-      host = new URL(saved.space_url).hostname;
-    } catch {
-      return false;
-    }
-    return isLoopbackHostname(host) && workspaces.has(resolvedPath(saved.workspace));
-  });
-  if (candidates.length !== 1) return null;
-  return {
-    spaceKey: canonical,
-    spaceUrl: new URL(spaceUrl).origin,
-    fromKey: candidates[0].space_key,
-    workspace: candidates[0].workspace,
-  };
-}
-
-/** Moves one old loopback record through the CLI's locked writer.
- * @param {string} binaryPath
- * @param {string} computerHome
- * @param {{ spaceKey: string, spaceUrl: string, fromKey: string, workspace: string }} migration
- */
-async function migratePairing(binaryPath, computerHome, migration) {
-  const result = await runPairingCommand(binaryPath, computerHome, [
-    "computer",
-    "pairings",
-    "apply",
-    "--operation",
-    "migrate",
-    "--space",
-    migration.spaceKey,
-    "--space-url",
-    migration.spaceUrl,
-    "--from-key",
-    migration.fromKey,
-    "--workspace",
-    migration.workspace,
-  ]);
-  return result.body?.changed === true;
-}
-
-/**
  * Forgets one Space's pairing through the CLI's locked writer, and says
  * whether a record was removed.
  *
@@ -1015,8 +950,6 @@ module.exports = {
   localComputerId,
   localComputerStatus,
   machineName,
-  migratePairing,
-  migrationCandidate,
   prefetchPairings,
   pairingWorkspace,
   pathsOverlap,

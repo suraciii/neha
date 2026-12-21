@@ -43,17 +43,6 @@ export function hostedWorkerState(
   return "awake";
 }
 
-// Worker phase for a Space Admin inventory row (always worker-backed Hosted).
-export function adminHostedWorkerState(computer: {
-  online: boolean;
-  asleep: boolean;
-  starting: boolean;
-  restoring?: boolean;
-  start_failed?: boolean;
-}): HostedWorkerState {
-  return hostedWorkerState({ ...computer, kind: "hosted" }, true) ?? "awake";
-}
-
 // Localized label for a worker-backed Hosted Computer's phase.
 export function hostedWorkerStateLabel(state: HostedWorkerState): string {
   if (state === "restoring") return t("computer.state.restoring");

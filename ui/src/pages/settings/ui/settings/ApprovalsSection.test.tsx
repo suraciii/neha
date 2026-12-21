@@ -585,8 +585,6 @@ describe("ApprovalsSection exceptions", () => {
     expect(within(never).getByText("Scout")).toBeTruthy();
     expect(within(never).getByText("Made by Grace")).toBeTruthy();
     expect(within(never).getByText("Target Computer removed · not in effect")).toBeTruthy();
-    expect(view.container.querySelector(".chip--allow")).toBeNull();
-    expect(view.container.querySelector(".chip--ask")).toBeNull();
 
     const remove = within(never).getByRole("button", {
       name: "Remove the rule for Shell command · git · Removed Computer",
@@ -610,14 +608,14 @@ describe("ApprovalsSection exceptions", () => {
     expect(within(never).queryByText("Removing…")).toBeNull();
   });
 
-  it("folds an old screen-rule family and reports a refused removal", async () => {
+  it("folds a screen-rule family and reports a refused removal", async () => {
     const onRemoveRules = vi.fn(async () => false);
     const view = renderSection({
       bots: [bot({ id: "b1", name: "Scout", computer: "p1" })],
       computers: [computer({ id: "p1", name: "Workstation" })],
       rules: [
-        rule({ rule: "r1", tool: "left_click", command_prefix: null }),
-        rule({ rule: "r2", tool: "double_click", command_prefix: null }),
+        rule({ rule: "r1", tool: "left_click", screen: true, command_prefix: null }),
+        rule({ rule: "r2", tool: "double_click", screen: true, command_prefix: null }),
       ],
       onRemoveRules,
     });

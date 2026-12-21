@@ -33,6 +33,7 @@ mod memory;
 mod operations;
 mod packages;
 mod page;
+mod pair_token;
 mod pairing;
 mod planning;
 mod primary_bot;
@@ -52,6 +53,7 @@ mod screen_viewing;
 mod skills;
 mod space_management;
 mod ssh_runs;
+mod ssh_upgrade;
 mod standing_work;
 mod startup;
 mod subagents;
@@ -986,6 +988,15 @@ async fn open_silent_socket(running: &Running, token: &str) -> Socket {
 }
 
 async fn open_socket_with(running: &Running, token: &str, capabilities: &[&str]) -> Socket {
+    open_socket_with_zone(running, token, capabilities, None).await
+}
+
+async fn open_socket_with_zone(
+    running: &Running,
+    token: &str,
+    capabilities: &[&str],
+    time_zone: Option<&str>,
+) -> Socket {
     let mut request = format!("ws://{}/api/socket", running.addr)
         .into_client_request()
         .unwrap();
@@ -1001,7 +1012,7 @@ async fn open_socket_with(running: &Running, token: &str, capabilities: &[&str])
                     .iter()
                     .map(|capability| (*capability).to_owned())
                     .collect(),
-                time_zone: None,
+                time_zone: time_zone.map(str::to_owned),
                 release: None,
             })
             .unwrap()
