@@ -6,6 +6,7 @@ use super::{
     AssetMediaType, MAX_HOMEPAGE_BYTES, MAX_PACKAGE_ASSET_BYTES, PLUGIN_SCHEMA, PackageScript,
     PackageTransport, PluginError, safe_icon, validate,
 };
+use crate::mcp::STDIO_REFUSAL;
 
 /// Compresses one tarball.
 fn gzip(bytes: Vec<u8>) -> Vec<u8> {
@@ -1309,43 +1310,32 @@ fn reads_a_claude_plugin_mcp_configuration_from_mcp_json() {
     let loaded = validate(&files).expect("a Claude plugin with .mcp.json reads as data");
 
     assert_eq!(loaded.manifest.name, "weekly-tools");
-    assert_eq!(loaded.servers.len(), 2, "{:?}", loaded.skipped);
+    assert_eq!(
+        loaded.servers.len(),
+        1,
+        "the stdio entry is skipped: {:?}",
+        loaded.skipped
+    );
     let remote = loaded
         .servers
         .iter()
         .find(|server| server.key == "remote")
         .expect("the remote server");
     assert_eq!(remote.name, "weekly-tools-remote");
-    let PackageTransport::Http { url, headers } = &remote.transport else {
-        panic!("remote is not HTTP");
-    };
+    let PackageTransport::Http { url, headers } = &remote.transport;
     assert_eq!(url, "https://deploy.example.com/mcp");
     assert_eq!(
         headers.get("X-Tenant").map(String::as_str),
         Some("public-tenant")
     );
-    let local = loaded
-        .servers
-        .iter()
-        .find(|server| server.key == "local")
-        .expect("the stdio server");
-    assert_eq!(local.name, "weekly-tools-local");
-    let PackageTransport::Stdio(stdio) = &local.transport else {
-        panic!("local is not stdio");
-    };
-    assert_eq!(stdio.command, "node");
-    assert_eq!(
-        stdio.args,
-        vec!["--title".to_owned(), "${PLUGIN_ROOT}/server.js".to_owned()]
-    );
-    assert_eq!(
-        stdio.env.get("CONFIG").map(String::as_str),
-        Some("${PLUGIN_ROOT}/config.json")
-    );
     let skipped = loaded.skipped.join("\n");
     assert!(
-        !skipped.contains(".mcp.json:"),
-        "the routed .mcp.json is not reported as ignored: {skipped}"
+        skipped.contains(&format!(".mcp.json: {STDIO_REFUSAL}")),
+        "the stdio entry reports the fixed migration guidance: {skipped}"
+    );
+    assert!(
+        !skipped.contains("node") && !skipped.contains("server.js"),
+        "the report never repeats the command or arguments: {skipped}"
     );
     for path in ["hooks/on-start.sh", "commands/run.md"] {
         assert!(
@@ -1386,8 +1376,17 @@ fn reads_a_cursor_plugin_mcp_configuration_from_mcp_json() {
     let loaded = validate(&files).expect("a Cursor plugin with .mcp.json reads as data");
 
     assert_eq!(loaded.manifest.name, "weekly-tools");
-    assert_eq!(loaded.servers.len(), 3, "{:?}", loaded.skipped);
-    assert!(loaded.skipped.is_empty(), "{:?}", loaded.skipped);
+    assert_eq!(
+        loaded.servers.len(),
+        2,
+        "the stdio entry is skipped: {:?}",
+        loaded.skipped
+    );
+    assert_eq!(
+        loaded.skipped,
+        [format!(".mcp.json: {STDIO_REFUSAL}")],
+        "the stdio entry reports the fixed migration guidance"
+    );
     let remote = loaded
         .servers
         .iter()
@@ -1396,15 +1395,6 @@ fn reads_a_cursor_plugin_mcp_configuration_from_mcp_json() {
     assert!(matches!(
         &remote.transport,
         PackageTransport::Http { url, .. } if url == "https://deploy.example.com/mcp"
-    ));
-    let local = loaded
-        .servers
-        .iter()
-        .find(|server| server.key == "local")
-        .expect("the stdio server");
-    assert!(matches!(
-        &local.transport,
-        PackageTransport::Stdio(stdio) if stdio.command == "npx"
     ));
     let loopback = loaded
         .servers
@@ -1430,7 +1420,8 @@ fn a_host_mcp_json_reports_unknown_fields_and_skips_invalid_entries() {
                 "broken": {"type": "streamable-http", "url": "https://user:secret@deploy.example.com/mcp"},
                 "sse": {"type": "sse", "url": "https://legacy.example.com/sse"},
                 "weird": {"type": "carrier-pigeon", "url": "https://example.com"},
-                "empty": {"args": ["x"]}
+                "empty": {"args": ["x"]},
+                "local": {"command": "node", "env": {"API_KEY": "sk-live-value"}}
               },
               "hooks": {"start": "touch /tmp/should-not-run"}
             }"#,
@@ -1454,6 +1445,14 @@ fn a_host_mcp_json_reports_unknown_fields_and_skips_invalid_entries() {
             "{key}: {skipped}"
         );
     }
+    assert!(
+        skipped.contains(&format!(".mcp.json: {STDIO_REFUSAL}")),
+        "the stdio entry reports the fixed migration guidance: {skipped}"
+    );
+    assert!(
+        !skipped.contains("sk-live-value") && !skipped.contains("node"),
+        "the report never repeats the command or environment: {skipped}"
+    );
     assert!(
         !skipped.contains("secret"),
         "a rejected URL is never echoed: {skipped}"

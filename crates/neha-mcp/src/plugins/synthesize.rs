@@ -425,13 +425,9 @@ mod tests {
         assert_eq!(package.servers[0].key, "mcp");
         assert_eq!(package.servers[0].name, "drawio-mcp");
         assert!(!package.servers[0].auth_required);
-        match &package.servers[0].transport {
-            PackageTransport::Http { url, headers } => {
-                assert_eq!(url, "https://mcp.draw.io/mcp");
-                assert_eq!(headers, &one.headers);
-            }
-            other => panic!("unexpected transport: {other:?}"),
-        }
+        let PackageTransport::Http { url, headers } = &package.servers[0].transport;
+        assert_eq!(url, "https://mcp.draw.io/mcp");
+        assert_eq!(headers, &one.headers);
         assert!(package.skipped.is_empty(), "{:?}", package.skipped);
     }
 

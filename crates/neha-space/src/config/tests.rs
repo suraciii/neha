@@ -2465,7 +2465,6 @@ fn deployment_plan_enforces_local_standalone_and_cluster_rules() {
     assert_eq!(local.database, DatabasePlan::Sqlite);
     assert!(local.kek.is_none());
     assert!(matches!(local.workers, WorkerPlan::LocalOnly));
-    assert!(local.policy.security.allow_stdio_mcp);
     assert!(!local.policy.security.require_email);
     assert_eq!(local.passivation_idle, DEFAULT_PASSIVATION_IDLE);
     assert_eq!(local.gateway_url.as_deref(), Some("https://gw.example"));
@@ -2506,7 +2505,6 @@ fn deployment_plan_enforces_local_standalone_and_cluster_rules() {
     assert!(standalone.workers.is_supervisor());
     assert!(standalone.containerized);
     assert_eq!(standalone.policy.max_spaces, Some(12));
-    assert!(!standalone.policy.security.allow_stdio_mcp);
     assert!(!standalone.policy.security.allow_private_endpoints);
     assert_eq!(
         standalone.policy.security.outbound_proxy.as_deref(),
@@ -2556,7 +2554,6 @@ fn deployment_plan_enforces_local_standalone_and_cluster_rules() {
     assert!(cluster.database.is_postgres());
     assert!(cluster.kek.is_some());
     assert!(cluster.workers.is_disabled());
-    assert!(!cluster.policy.security.allow_stdio_mcp);
 
     // Missing S3 in Cluster (space_resources=true) is refused.
     assert!(

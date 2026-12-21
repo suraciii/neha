@@ -460,7 +460,7 @@ export type AdminSpacesResponse = { spaces: Array<AdminSpaceView>, };
 /**
  * Read-only operational snapshot of the Deployment's effective configuration.
  */
-export type AdminSystemView = { version: string, schema_version: number, deployment_mode: DeploymentMode, address_mode: AddressMode, ux_mode: UxMode, domain: string, origin: string, database_backend: string, storage_backend: string, require_email: boolean, password_login: boolean, passkey_enabled: boolean, external_providers: Array<ExternalProviderView>, mail_configured: boolean, mail_transport: string | null, mail_from: string | null, workers_enabled: boolean, workers_always_on: boolean, allow_private_endpoints: boolean, allow_stdio_mcp: boolean, outbound_proxy_configured: boolean, max_spaces: number | null, };
+export type AdminSystemView = { version: string, schema_version: number, deployment_mode: DeploymentMode, address_mode: AddressMode, ux_mode: UxMode, domain: string, origin: string, database_backend: string, storage_backend: string, require_email: boolean, password_login: boolean, passkey_enabled: boolean, external_providers: Array<ExternalProviderView>, mail_configured: boolean, mail_transport: string | null, mail_from: string | null, workers_enabled: boolean, workers_always_on: boolean, allow_private_endpoints: boolean, outbound_proxy_configured: boolean, max_spaces: number | null, };
 
 /**
  * Request payload for updating one Deployment hosted Model.

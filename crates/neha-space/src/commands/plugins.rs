@@ -7,7 +7,7 @@
 //! should see; a command that is already recorded answers from its store.
 
 use std::collections::{BTreeMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
@@ -32,14 +32,12 @@ use crate::plugins::{
     InlineMcpPluginSpec, Package, PackageAsset, PackageServerView, PackageSkillView, PackageView,
     Source, decode_stored_archive, directory_source_identity, encode_stored_archive,
     extract_archive, extract_archive_subdir, fetch_archive, index_source_identity, neha_version,
-    normalize_plugin_name, package_executable_paths, parse_source, planned_package_root,
-    read_authorized_directory, read_installed_package, repository_subdir_source_identity,
-    synthesize_mcp_plugin, url_source_identity, validate,
+    normalize_plugin_name, parse_source, read_authorized_directory, read_installed_package,
+    repository_subdir_source_identity, synthesize_mcp_plugin, url_source_identity, validate,
 };
 use neha_blob::blobs::{Blobs, BlobsError};
 use neha_record::state::State;
 
-use super::mcp::recorded_working_directory;
 use super::{
     CommandContext, Outcome, append, append_with_secrets, json_error, recorded_outcome,
     replay_owned, store_error,
@@ -158,8 +156,7 @@ async fn import_legacy_package(
     if package.manifest.name != name {
         return Err(InstalledPackageError::Corrupt);
     }
-    let bytes = encode_stored_archive(&files, &package_executable_paths(&package.servers))
-        .map_err(|_| InstalledPackageError::Corrupt)?;
+    let bytes = encode_stored_archive(&files).map_err(|_| InstalledPackageError::Corrupt)?;
     blobs
         .put_plugin_archive(digest, &bytes)
         .await
@@ -224,20 +221,6 @@ pub(crate) async fn migrate_installed_packages(
             }
         }
     }
-}
-
-/// Refuses a package whose stdio servers this deployment cannot host.
-fn require_supported_stdio(package: &Package, allow_stdio: bool) -> Result<(), ApiError> {
-    if !allow_stdio
-        && package
-            .servers
-            .iter()
-            .any(|server| matches!(server.transport, crate::plugins::PackageTransport::Stdio(_)))
-    {
-        return Err(ApiError::invalid_argument(crate::mcp::STDIO_REFUSAL));
-    }
-
-    Ok(())
 }
 
 /// The most skipped lines one package report carries.
@@ -823,23 +806,14 @@ fn declared_servers(servers: &[crate::plugins::PackageServer]) -> Vec<PackageSer
     servers
         .iter()
         .map(|server| {
-            let mut row = PackageServerView {
+            let crate::plugins::PackageTransport::Http { url, .. } = &server.transport;
+            PackageServerView {
                 server: None,
                 name: server.name.clone(),
                 transport: "streamable-http".to_owned(),
-                url: None,
+                url: Some(url.clone()),
                 command: None,
-            };
-            match &server.transport {
-                crate::plugins::PackageTransport::Http { url, .. } => {
-                    row.url = Some(url.clone());
-                }
-                crate::plugins::PackageTransport::Stdio(stdio) => {
-                    row.transport = "stdio".to_owned();
-                    row.command = Some(stdio.command.clone());
-                }
             }
-            row
         })
         .collect()
 }
@@ -890,16 +864,13 @@ struct PackagePlan {
 ///
 /// The plan applies every check that needs the Space's current state: a server
 /// or skill name already taken, a header that could carry a credential, an
-/// address the record refuses, a stdio server this machine cannot sandbox, a
-/// working directory that leaves its root, and the Space's server limit. A
-/// preview shows the plan, and an install applies it again under the library
-/// lock, so both answer the same question against the state they read.
+/// address the record refuses, and the Space's server limit. A preview shows
+/// the plan, and an install applies it again under the library lock, so both
+/// answer the same question against the state they read.
 fn plan_package(
     state: &State,
     package: &Package,
     replaced: Option<&neha_record::state::PluginView>,
-    published_root: &Path,
-    published_data: &Path,
     mut skipped: Vec<String>,
 ) -> Result<PackagePlan, ApiError> {
     let belongs_to_replaced =
@@ -927,89 +898,44 @@ fn plan_package(
             ));
             continue;
         }
-        match &mut server.transport {
-            crate::plugins::PackageTransport::Http { url, headers } => {
-                // A header that could carry a credential keeps the whole server
-                // out of the record: the loader checks a header's shape, and
-                // the command decides which names the Space sends. The report
-                // names the header and never its value.
-                if let Some(header) = headers.keys().find_map(|name| {
-                    matches!(header_class(name), Some(HeaderClass::Credential))
-                        .then(|| name.clone())
-                }) {
-                    skipped.push(format!(
-                        "mcp.json: the server `{}` is skipped because it configures the `{header}` \
-                         header, which could carry a credential",
-                        server.key
-                    ));
-                    continue;
-                }
-                // The package schema admits addresses the record refuses, and a
-                // server the record cannot hold must not fail the whole package.
-                if !neha::record::McpServerAdded::valid_url(url) {
-                    skipped.push(format!(
-                        "mcp.json: the server `{}` names an address this Space cannot call: \
-                         {url}",
-                        server.key
-                    ));
-                    continue;
-                }
-                // A header the client owns is dropped with a report: the record
-                // holds visible data, and the client supplies this one itself.
-                let generated: Vec<String> = headers
-                    .keys()
-                    .filter(|name| matches!(header_class(name), Some(HeaderClass::Generated)))
-                    .cloned()
-                    .collect();
-                for header in generated {
-                    headers.remove(&header);
-                    skipped.push(format!(
-                        "mcp.json: the server `{}` drops the `{header}` header it configures, \
-                         because the Space sets that header itself",
-                        server.key
-                    ));
-                }
-            }
-            crate::plugins::PackageTransport::Stdio(stdio) => {
-                // The contract skips a stdio server a machine cannot sandbox
-                // rather than registering one that can never run. The install
-                // asks the smoke check, not the cheap one: a machine with
-                // bubblewrap installed can still refuse to start a sandboxed
-                // process. The same checks run at launch time as defense in
-                // depth.
-                if !crate::stdio::sandbox_smoke() {
-                    skipped.push(format!(
-                        "mcp.json: the server `{}` is skipped because this Space cannot sandbox \
-                         a stdio server",
-                        server.key
-                    ));
-                    continue;
-                }
-                // The loader keeps the working directory's symbolic
-                // expression; only these final roots say what a `..` or a
-                // second placeholder removes. Resolve the expression with the
-                // launch's own helper and skip only the server whose directory
-                // leaves the root it names.
-                if recorded_working_directory(stdio, published_root, published_data).is_err() {
-                    skipped.push(format!(
-                        "mcp.json: the server `{}` is skipped because its `cwd` leaves the \
-                         directory it is rooted at",
-                        server.key
-                    ));
-                    continue;
-                }
-                // The loader reads a launch configuration into the form the
-                // record keeps; the record is the last gate, and a server it
-                // cannot hold is skipped with a report like any other.
-                if let Err(reason) = stdio.validate() {
-                    skipped.push(format!(
-                        "mcp.json: the server `{}` has a launch configuration this Space cannot \
-                         hold: {reason}",
-                        server.key
-                    ));
-                    continue;
-                }
-            }
+        // A header that could carry a credential keeps the whole server out of
+        // the record: the loader checks a header's shape, and the command
+        // decides which names the Space sends. The report names the header and
+        // never its value.
+        let crate::plugins::PackageTransport::Http { url, headers } = &mut server.transport;
+        if let Some(header) = headers.keys().find_map(|name| {
+            matches!(header_class(name), Some(HeaderClass::Credential)).then(|| name.clone())
+        }) {
+            skipped.push(format!(
+                "mcp.json: the server `{}` is skipped because it configures the `{header}` header, \
+                 which could carry a credential",
+                server.key
+            ));
+            continue;
+        }
+        // The package schema admits addresses the record refuses, and a server
+        // the record cannot hold must not fail the whole package.
+        if !neha::record::McpServerAdded::valid_url(url) {
+            skipped.push(format!(
+                "mcp.json: the server `{}` names an address this Space cannot call: {url}",
+                server.key
+            ));
+            continue;
+        }
+        // A header the client owns is dropped with a report: the record holds
+        // visible data, and the client supplies this one itself.
+        let generated: Vec<String> = headers
+            .keys()
+            .filter(|name| matches!(header_class(name), Some(HeaderClass::Generated)))
+            .cloned()
+            .collect();
+        for header in generated {
+            headers.remove(&header);
+            skipped.push(format!(
+                "mcp.json: the server `{}` drops the `{header}` header it configures, because \
+                 the Space sets that header itself",
+                server.key
+            ));
         }
         server_names.insert(server.name.clone());
         servers.push(server);
@@ -1174,16 +1100,12 @@ pub(super) async fn plugin_preview_index(
     name: String,
 ) -> Result<Outcome, ApiError> {
     let read = read_index_package(context, &index, &name, None).await?;
-    require_supported_stdio(
-        &read.package,
-        context.config.policy.security.allow_stdio_mcp,
-    )?;
     // The fetch can outlive the role that admitted it. Only the current Admin
     // sees conflicts derived from the Space's private libraries.
     if still_administers(context, account)? {
         preview_read(context, read)
     } else {
-        preview_declared(read, context.config.policy.security.allow_stdio_mcp)
+        preview_declared(read)
     }
 }
 
@@ -1200,29 +1122,14 @@ fn preview_read(context: &CommandContext<'_>, read: ReadPackage) -> Result<Outco
 /// The plan is made against the state the preview reads; the install plans
 /// again against the state it writes to.
 fn planned_view(context: &CommandContext<'_>, read: ReadPackage) -> Result<PackageView, ApiError> {
-    require_supported_stdio(
-        &read.package,
-        context.config.policy.security.allow_stdio_mcp,
-    )?;
     let name = read.package.manifest.name.clone();
-    let published_root = planned_package_root();
-    let published_data = context
-        .local_plugins
-        .map_or_else(PathBuf::new, |local| local.plugin_data_dir(&name));
     let plan = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let replaced = state.plugins.iter().find(|view| view.name == name);
-        plan_package(
-            &state,
-            &read.package,
-            replaced,
-            &published_root,
-            &published_data,
-            read.skipped.clone(),
-        )?
+        plan_package(&state, &read.package, replaced, read.skipped.clone())?
     };
     let view = read.view(
         None,
@@ -1240,8 +1147,7 @@ fn planned_view(context: &CommandContext<'_>, read: ReadPackage) -> Result<Packa
 /// The full plan names conflicts with servers and skills the Space holds,
 /// including another User's private resources. A Member's read-only preview
 /// therefore states only the package's own contents and loader report.
-fn preview_declared(read: ReadPackage, allow_stdio: bool) -> Result<Outcome, ApiError> {
-    require_supported_stdio(&read.package, allow_stdio)?;
+fn preview_declared(read: ReadPackage) -> Result<Outcome, ApiError> {
     let view = read.view(
         None,
         None,
@@ -1818,59 +1724,27 @@ struct StoredSkillFiles {
 
 /// Writes one server's transport configuration into an event payload.
 fn put_server_configuration(server: &crate::plugins::PackageServer, data: &mut Value) {
-    match &server.transport {
-        crate::plugins::PackageTransport::Http { url, headers } => {
-            data["url"] = json!(url);
-            data["headers"] = json!(headers);
-        }
-        crate::plugins::PackageTransport::Stdio(stdio) => {
-            // The placeholders stay in the record: a launch expands them
-            // against the roots it resolves at that moment.
-            data["command"] = json!(stdio.command);
-            data["args"] = json!(stdio.args);
-            data["env"] = json!(stdio.env);
-            if let Some(cwd) = &stdio.cwd {
-                data["cwd"] = json!(cwd);
-            }
-            if stdio.data_cwd {
-                data["data_cwd"] = json!(true);
-            }
-        }
-    }
-}
-
-/// The transport a package server declares.
-fn server_transport(server: &crate::plugins::PackageServer) -> McpTransport {
-    match server.transport {
-        crate::plugins::PackageTransport::Http { .. } => McpTransport::StreamableHttp,
-        crate::plugins::PackageTransport::Stdio(_) => McpTransport::Stdio,
-    }
+    let crate::plugins::PackageTransport::Http { url, headers } = &server.transport;
+    data["url"] = json!(url);
+    data["headers"] = json!(headers);
 }
 
 /// Whether an update may reuse an existing server's identity.
 ///
-/// A different HTTP URL or stdio launch configuration is a different server:
-/// its credential and Approval Rules must not follow the new destination.
+/// A different HTTP URL is a different server: its credential and Approval
+/// Rules must not follow the new destination. A historical stdio server is
+/// never the same server as a package's Streamable HTTP server.
 fn server_matches(
     old: &neha_record::state::McpServerView,
     new: &crate::plugins::PackageServer,
 ) -> bool {
-    if old.name != new.name || old.transport() != server_transport(new) {
-        return false;
-    }
-    match &new.transport {
-        crate::plugins::PackageTransport::Http { url, .. } => old
+    let crate::plugins::PackageTransport::Http { url, .. } = &new.transport;
+    old.name == new.name
+        && old.transport() == McpTransport::StreamableHttp
+        && old
             .url
             .as_deref()
-            .is_some_and(|old_url| canonical_mcp_url(old_url) == canonical_mcp_url(url)),
-        crate::plugins::PackageTransport::Stdio(stdio) => {
-            old.command.as_deref() == Some(stdio.command.as_str())
-                && old.args == stdio.args
-                && old.env == stdio.env
-                && old.cwd == stdio.cwd
-                && old.data_cwd == stdio.data_cwd
-        }
-    }
+            .is_some_and(|old_url| canonical_mcp_url(old_url) == canonical_mcp_url(url))
 }
 
 /// The complete payload of a skill addition or update.
@@ -2100,7 +1974,7 @@ pub(super) async fn install_read(
     expected_digest: Option<String>,
     expected_installed_digest: Option<String>,
 ) -> Result<Outcome, ApiError> {
-    let prepared = prepare_install(context, read, expected_digest.as_deref())?;
+    let prepared = prepare_install(read, expected_digest.as_deref())?;
 
     // Role changes take their own lock; holding it from the check through the
     // append makes the role that admitted the command the role that writes it.
@@ -2191,18 +2065,11 @@ struct PreparedInstall {
 ///
 /// These are the checks that refuse before anything is written: a digest that
 /// differs from the one the caller reviewed, or a package outside the Neha
-/// versions it supports. The archive records executable bits for the package's
-/// declared stdio commands, independent of which components this Space later
-/// registers.
+/// versions it supports.
 fn prepare_install(
-    context: &CommandContext<'_>,
     read: ReadPackage,
     expected_digest: Option<&str>,
 ) -> Result<PreparedInstall, ApiError> {
-    require_supported_stdio(
-        &read.package,
-        context.config.policy.security.allow_stdio_mcp,
-    )?;
     // A caller that read the package first names the digest it showed, and a
     // directory source can change between the two reads. Refuse instead of
     // installing and recording bytes that are not the ones the caller showed.
@@ -2239,8 +2106,7 @@ fn prepare_install(
         skipped,
     } = read;
     let name = package.manifest.name.clone();
-    let archive = encode_stored_archive(&files, &package_executable_paths(&package.servers))
-        .map_err(plugin_error)?;
+    let archive = encode_stored_archive(&files).map_err(plugin_error)?;
     drop(files);
     Ok(PreparedInstall {
         source,
@@ -2283,13 +2149,6 @@ fn plan_install(
     prepared: &PreparedInstall,
     expected_installed_digest: Option<&str>,
 ) -> Result<InstallPlan, ApiError> {
-    // The loader keeps a stdio working directory symbolic. Validate it against
-    // the root shape a launch extracts under; the package name still names the
-    // persistent data directory.
-    let published_root = planned_package_root();
-    let published_data = context
-        .local_plugins
-        .map_or_else(PathBuf::new, |local| local.plugin_data_dir(&prepared.name));
     let (replaced, old_servers, old_skills, plan) = {
         let state = context
             .state
@@ -2335,8 +2194,6 @@ fn plan_install(
             &state,
             &prepared.package,
             replaced.as_ref(),
-            &published_root,
-            &published_data,
             prepared.skipped.clone(),
         )?;
         (replaced, old_servers, old_skills, plan)
@@ -2373,27 +2230,12 @@ struct PublishedPackage {
 ///
 /// The installed archive is durable before the record can name it; the
 /// content digest is the package file map's identity, so this named write
-/// deliberately does not use the content-addressed File `put` path. A stdio
-/// server keeps its installed dependencies and its state in the plugin's data
-/// directory, which must exist before the first launch and outlives every
-/// update; a package that brings no stdio server needs none.
+/// deliberately does not use the content-addressed File `put` path.
 async fn publish_package(
     context: &CommandContext<'_>,
     prepared: &PreparedInstall,
     plan: &InstallPlan,
 ) -> Result<PublishedPackage, ApiError> {
-    if plan.servers.iter().any(|server| {
-        matches!(
-            &server.transport,
-            crate::plugins::PackageTransport::Stdio(_)
-        )
-    }) {
-        let local = context
-            .local_plugins
-            .ok_or_else(|| ApiError::invalid_argument(crate::mcp::STDIO_REFUSAL))?;
-        std::fs::create_dir_all(local.plugin_data_dir(&prepared.name))
-            .map_err(|_| ApiError::internal("cannot create the package's data directory"))?;
-    }
     context
         .blobs
         .put_plugin_archive(&prepared.digest, &prepared.archive)
@@ -2698,18 +2540,13 @@ fn install_record(
         "commit": prepared.commit,
         "source": prepared.source,
         "servers": plan.servers.iter().zip(&events.server_ids).map(|(server, id)| {
-            let mut row = json!({"server": id, "name": server.name});
-            match &server.transport {
-                crate::plugins::PackageTransport::Http { url, .. } => {
-                    row["url"] = json!(url);
-                    row["transport"] = json!("streamable-http");
-                }
-                crate::plugins::PackageTransport::Stdio(stdio) => {
-                    row["command"] = json!(stdio.command);
-                    row["transport"] = json!("stdio");
-                }
-            }
-            row
+            let crate::plugins::PackageTransport::Http { url, .. } = &server.transport;
+            json!({
+                "server": id,
+                "name": server.name,
+                "url": url,
+                "transport": "streamable-http",
+            })
         }).collect::<Vec<_>>(),
         "skills": plan.skills.iter().zip(&events.skill_ids).map(|(skill, id)| json!({
             "skill": id,

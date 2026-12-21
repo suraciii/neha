@@ -504,7 +504,7 @@ An install writes the verified Plugin archive to `plugins/<digest>.tar.gz` befor
 
 Neha refuses a compressed Plugin archive larger than 64 MiB before it reads the object whole.
 
-A Local or non-containerized Standalone Space extracts a `stdio` server's Plugin into a temporary directory for that launch and removes it when the client exits. Multi-Space, containerized Standalone, and Cluster Spaces refuse `stdio` installation and launch.
+The Space no longer extracts a Plugin archive to launch a `stdio` server; the archive stays in the File store for detail reads and legacy import. A `stdio` entry in a new package is skipped with the fixed migration guidance instead of being installed. [MCP](mcp.md#plugin-servers) covers the guidance and historical rows.
 
 When an older Space starts, Neha imports a legacy installed Plugin directory when its archive object is absent. The legacy directory stays in place so a revert can still read it. Later reads use the File store object and never recreate a missing object.
 

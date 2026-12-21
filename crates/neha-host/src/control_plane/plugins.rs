@@ -66,15 +66,13 @@ impl PluginSources {
 /// Whether one Deployment may allow local directory prefixes in
 /// `plugins.sources`.
 ///
-/// A local path names a directory on the Space's machine, so only a Local
-/// deployment that also allows stdio MCP servers may list one. A Hosted or
-/// Cluster deployment would turn the source list into a way to probe its
-/// container filesystem.
-fn local_sources_allowed(
-    allow_stdio_mcp: bool,
-    deployment: neha::deployment::DeploymentMode,
-) -> bool {
-    allow_stdio_mcp && deployment == neha::deployment::DeploymentMode::Local
+/// A local path names a directory on the Space's machine. Reading a package
+/// directory only reads package data and executes nothing, so this stays a
+/// Local capability even though Space no longer runs stdio MCP servers. A
+/// Hosted or Cluster deployment would turn the source list into a way to probe
+/// its container filesystem.
+fn local_sources_allowed(deployment: neha::deployment::DeploymentMode) -> bool {
+    deployment == neha::deployment::DeploymentMode::Local
 }
 
 /// Checks the `plugins.sources` prefixes one Console save writes.
@@ -82,14 +80,12 @@ fn local_sources_allowed(
 /// A prefix with a scheme is validated with the same rule a Space applies to
 /// a repository source: HTTPS anywhere, or HTTP on a loopback address, with
 /// no user information, query, or fragment. A prefix without `://` names a
-/// local directory and is refused unless the deployment is Local and allows
-/// stdio MCP servers.
+/// local directory and is refused unless the deployment is Local.
 fn validate_source_prefixes(
     sources: &[String],
-    allow_stdio_mcp: bool,
     deployment: neha::deployment::DeploymentMode,
 ) -> Result<(), HostingError> {
-    let local_allowed = local_sources_allowed(allow_stdio_mcp, deployment);
+    let local_allowed = local_sources_allowed(deployment);
     for source in sources {
         if source.contains("://") {
             neha::config::parse_base(source).map_err(|reason| {
@@ -98,8 +94,7 @@ fn validate_source_prefixes(
         } else if !local_allowed {
             return Err(HostingError::Message(format!(
                 "plugins.sources entry `{source}` is a local directory path; only a Local \
-                 deployment with stdio MCP servers allowed may list one, so name a repository \
-                 URL prefix instead"
+                 deployment may list one, so name a repository URL prefix instead"
             )));
         }
     }
@@ -435,11 +430,7 @@ impl ControlPlane {
             allow_custom_mcp_urls: input.allow_custom_mcp_urls,
         })
         .map_err(|error| HostingError::Message(error.to_string()))?;
-        validate_source_prefixes(
-            &validated.sources,
-            self.policy.security.allow_stdio_mcp,
-            self.proxy.deployment(),
-        )?;
+        validate_source_prefixes(&validated.sources, self.proxy.deployment())?;
         let indexes = validated
             .indexes
             .iter()
@@ -919,7 +910,6 @@ mod tests {
                 "https://codeload.github.com/acme/".to_owned(),
                 "http://127.0.0.1:8080/plugins/".to_owned(),
             ],
-            false,
             DeploymentMode::Standalone,
         );
         assert!(hosted.is_ok(), "{hosted:?}");
@@ -934,9 +924,8 @@ mod tests {
             "https://example.com/plugins/?token=1",
             "https://example.com/plugins/#fragment",
         ] {
-            let error =
-                validate_source_prefixes(&[source.to_owned()], false, DeploymentMode::Standalone)
-                    .expect_err("a hosted deployment refuses this source");
+            let error = validate_source_prefixes(&[source.to_owned()], DeploymentMode::Standalone)
+                .expect_err("a hosted deployment refuses this source");
             assert!(
                 matches!(error, HostingError::Message(ref message) if message.contains("plugins.sources")),
                 "{source}: {error}"
@@ -945,20 +934,14 @@ mod tests {
     }
 
     #[test]
-    fn local_source_prefixes_need_a_local_deployment_with_stdio_mcp() {
+    fn local_source_prefixes_need_a_local_deployment() {
         let local = "/srv/neha-plugins/".to_owned();
         assert!(
-            validate_source_prefixes(std::slice::from_ref(&local), true, DeploymentMode::Local)
-                .is_ok()
+            validate_source_prefixes(std::slice::from_ref(&local), DeploymentMode::Local).is_ok()
         );
-        for (allow_stdio_mcp, deployment) in [
-            (true, DeploymentMode::Standalone),
-            (false, DeploymentMode::Local),
-            (true, DeploymentMode::Cluster),
-        ] {
-            let error =
-                validate_source_prefixes(std::slice::from_ref(&local), allow_stdio_mcp, deployment)
-                    .expect_err("a local directory prefix needs a Local deployment with stdio MCP");
+        for deployment in [DeploymentMode::Standalone, DeploymentMode::Cluster] {
+            let error = validate_source_prefixes(std::slice::from_ref(&local), deployment)
+                .expect_err("a local directory prefix needs a Local deployment");
             assert!(
                 matches!(error, HostingError::Message(ref message) if message.contains("local directory path")),
                 "{error}"

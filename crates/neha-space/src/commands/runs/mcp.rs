@@ -5,7 +5,6 @@
 //! block the server sent, and an accepted answer may stage its app as a Card.
 //! Every string passes the run's redaction rule before it enters the record.
 
-use crate::local::LocalPluginRoot;
 use crate::mcp::{McpCredentialError, ResolvedMcpCredential, refresh_after_rejection};
 use crate::secrets::Secrets;
 use neha_bot::run::{
@@ -19,8 +18,8 @@ use neha::vault::SecretString;
 use neha_computer::{ActionResult, ToolOutput};
 use serde_json::Value;
 
+use crate::commands::selected_mcp_credential;
 use crate::commands::{MCP_CREDENTIAL_REFUSAL, MCP_VAULT_REFUSAL};
-use crate::commands::{STDIO_CALL_TIMEOUT, StdioDeadline, selected_mcp_credential, stdio_spec};
 use crate::vault::SecretSet;
 use neha_record::conversation::drafts::{MessageDraft, file_added};
 
@@ -63,23 +62,6 @@ pub(crate) fn app_file_name(tool: &str) -> String {
     format!("{name}{SUFFIX}")
 }
 
-/// The client one accepted MCP answer's app is read from.
-///
-/// The app is read from the same client that made the call, whatever transport
-/// answered, so both transports stage a Card through one path and a stdio
-/// client is still alive when its app is read. A stdio client carries the one
-/// deadline its action started with, so the read cannot buy a second budget.
-pub(crate) enum McpCallClient {
-    /// A server the Space reached over Streamable HTTP.
-    Http(crate::mcp::McpClient),
-    /// A server the Space launched as a subprocess, with the deadline its call
-    /// and its app read share.
-    Stdio {
-        client: crate::stdio::StdioClient,
-        deadline: StdioDeadline,
-    },
-}
-
 /// The fixed sentence a refused MCP call gives the model.
 ///
 /// A 401 is the lazy-auth signal even when the handshake succeeded: name the
@@ -93,29 +75,6 @@ fn mcp_not_connected_message(name: &str, status: u16) -> String {
         )
     } else {
         format!("the MCP server {name:?} is not connected")
-    }
-}
-
-impl McpCallClient {
-    /// Reads one resource from the server that answered the call.
-    pub(crate) async fn read_resource(
-        &mut self,
-        uri: &str,
-    ) -> Result<crate::mcp::McpResource, String> {
-        match self {
-            Self::Http(client) => client
-                .read_resource(uri)
-                .await
-                .map_err(|error| error.to_string()),
-            // One action gets one budget: the read runs under the deadline the
-            // call already used, so a server cannot spend a second 30 seconds.
-            Self::Stdio { client, deadline } => {
-                match (*deadline).run(client.read_resource(uri)).await {
-                    Ok(result) => result.map_err(|error| error.to_string()),
-                    Err(_) => Err("the MCP server did not read its app in time".to_owned()),
-                }
-            }
-        }
     }
 }
 
@@ -199,9 +158,9 @@ impl RedactingRuntime<'_> {
         let Some(secrets) = self.secrets else {
             return ActionResult::failed("this runtime cannot read an MCP credential");
         };
-        // Each transport starts and uses its client in its own way; the answer
-        // both return is recorded by one path below, so a Card is staged the
-        // same way whichever server answered.
+        // A historical stdio server is refused with the fixed migration
+        // guidance; every reachable server is called over Streamable HTTP and
+        // its answer is recorded by one path below.
         let (answer, credential, mut client) = match server.transport() {
             McpTransport::StreamableHttp => {
                 // Only a successfully read `None` means no credential: a Vault
@@ -302,95 +261,12 @@ impl RedactingRuntime<'_> {
                         );
                     }
                 };
-                (answer, credential, McpCallClient::Http(client))
+                (answer, credential, client)
             }
+            // Space no longer runs a stdio server: a historical server is
+            // refused with the fixed migration guidance rather than launched.
             McpTransport::Stdio => {
-                // A stdio server may need a credential or may not: the process
-                // decides. A Vault credential is passed as the token when one
-                // exists, and the launch happens either way.
-                // The Package fetch and extraction share the action's budget
-                // with the process, handshake, call, and app read.
-                let deadline = StdioDeadline::after(STDIO_CALL_TIMEOUT);
-                let spec = match deadline
-                    .run(async {
-                        stdio_spec(
-                            self.state,
-                            self.local_plugins,
-                            self.blobs,
-                            self.security().allow_stdio_mcp,
-                            secrets,
-                            self.bot,
-                            self.acting,
-                            &server,
-                        )
-                        .await
-                    })
-                    .await
-                {
-                    Ok(Ok(spec)) => spec,
-                    Ok(Err(reason)) => {
-                        let error_secrets =
-                            self.mcp_error_secrets(Some(&server), None, &[], &selection.values);
-                        return self.refused(
-                            &error_secrets,
-                            format!(
-                                "the MCP server {:?} cannot be launched: {reason}",
-                                server.name
-                            ),
-                        );
-                    }
-                    Err(_) => {
-                        return ActionResult::failed(format!(
-                            "the MCP server {:?} did not answer {model_name:?}: the MCP server \
-                             did not answer in time",
-                            server.name
-                        ));
-                    }
-                };
-                let credential = ResolvedMcpCredential::static_token(spec.credential.clone());
-                let call = deadline
-                    .run(async {
-                        let mut client = crate::stdio::StdioClient::start(spec)
-                            .await
-                            .map_err(|error| error.to_string())?;
-                        client.open().await.map_err(|error| error.to_string())?;
-                        let answer = client
-                            .call(&identity, arguments.clone())
-                            .await
-                            .map_err(|error| error.to_string())?;
-
-                        Ok::<_, String>((client, answer))
-                    })
-                    .await;
-                match call {
-                    Ok(Ok((client, answer))) => (
-                        answer,
-                        credential,
-                        McpCallClient::Stdio { client, deadline },
-                    ),
-                    Ok(Err(error)) => {
-                        let error_secrets = self.mcp_error_secrets(
-                            Some(&server),
-                            credential.token(),
-                            credential.redactions(),
-                            &selection.values,
-                        );
-                        return self.refused(
-                            &error_secrets,
-                            format!(
-                                "the MCP server {:?} did not answer {model_name:?}: {error}",
-                                server.name
-                            ),
-                        );
-                    }
-                    Err(_) => {
-                        return ActionResult::failed(format!(
-                            "the MCP server {:?} did not answer {model_name:?}: the MCP server \
-                             did not answer in time",
-                            server.name
-                        ));
-                    }
-                }
+                return ActionResult::failed(crate::mcp::STDIO_REFUSAL);
             }
         };
         self.record_mcp_answer(
@@ -550,7 +426,7 @@ impl RedactingRuntime<'_> {
         credential: Option<&str>,
         redactions: &[String],
         vault_values: &[SecretString],
-        client: &mut McpCallClient,
+        client: &mut crate::mcp::McpClient,
     ) -> ActionResult {
         let (credential_secrets, vault_secrets, all_secrets) =
             self.mcp_answer_secrets(server, credential, redactions, vault_values);
@@ -702,7 +578,7 @@ impl RedactingRuntime<'_> {
         chat: Id,
         credential_secrets: &SecretSet,
         all_secrets: &SecretSet,
-        client: &mut McpCallClient,
+        client: &mut crate::mcp::McpClient,
     ) -> Option<String> {
         let declared = self.mcp.get(model_name)?;
         let uri = declared.ui_resource.clone()?;
@@ -889,11 +765,6 @@ pub(crate) type McpCredentialFuture<'a> = std::pin::Pin<
     >,
 >;
 
-/// The object-safe asynchronous stdio specification used by a Run.
-pub(crate) type StdioSpecFuture<'a> = std::pin::Pin<
-    Box<dyn std::future::Future<Output = Result<crate::stdio::StdioSpec, String>> + Send + 'a>,
->;
-
 /// The command-side MCP capabilities a run's tool offer needs.
 pub(crate) trait RunMcpCapabilities: Send + Sync {
     /// Returns the deployment's sign-in and egress policy.
@@ -912,17 +783,6 @@ pub(crate) trait RunMcpCapabilities: Send + Sync {
         server: Id,
         acting: Id,
     ) -> McpCredentialFuture<'a>;
-
-    /// Resolves one stdio server's launch specification.
-    fn stdio_spec<'a>(
-        &'a self,
-        state: neha_record::state::StateRef<'a>,
-        local_plugins: Option<&'a LocalPluginRoot>,
-        secrets: &'a Secrets,
-        bot: Id,
-        acting: Id,
-        server: &'a neha_record::state::McpServerView,
-    ) -> StdioSpecFuture<'a>;
 }
 
 /// The largest description and schema the Space accepts from one tool.
@@ -1044,16 +904,6 @@ async fn http_tools(
     client.tools().await
 }
 
-/// Classifies one stdio process or protocol failure for tool discovery.
-fn stdio_discovery_failure(error: crate::stdio::StdioError) -> McpDiscoveryFailure {
-    match error {
-        crate::stdio::StdioError::Unreachable(_) => McpDiscoveryFailure::Unreachable,
-        crate::stdio::StdioError::Unusable(_)
-        | crate::stdio::StdioError::SandboxUnavailable(_)
-        | crate::stdio::StdioError::Protocol(_) => McpDiscoveryFailure::Failed,
-    }
-}
-
 /// Whether one declaration is safe and valid for a run's Model request.
 ///
 /// Both a Run's tool offer and the command that shows a server's tools use this
@@ -1067,14 +917,10 @@ pub(crate) fn mcp_tool_fits_run(
     mcp_declaration_fits(tool) && !declaration_carries(tool, secrets)
 }
 
-/// Discovers one server's tools with the same transport, deadline, credential,
-/// and sandbox rules a Run uses.
-#[allow(clippy::too_many_arguments)]
+/// Discovers one server's tools with the same deadline and credential rules a
+/// Run uses.
 pub(crate) async fn discover_server_tools(
-    state: neha_record::state::StateRef<'_>,
-    local_plugins: Option<&LocalPluginRoot>,
     secrets: &Secrets,
-    bot: Id,
     acting: Id,
     server: &neha_record::state::McpServerView,
     capabilities: &dyn RunMcpCapabilities,
@@ -1159,37 +1005,10 @@ pub(crate) async fn discover_server_tools(
             };
             Ok(DiscoveredMcpTools { tools, credential })
         }
-        McpTransport::Stdio => {
-            // The Package fetch and extraction share the discovery budget with
-            // the process, handshake, and tool listing.
-            let listed = tokio::time::timeout(DISCOVERY_TIMEOUT, async {
-                let spec = capabilities
-                    .stdio_spec(state, local_plugins, secrets, bot, acting, server)
-                    .await
-                    .map_err(|reason| {
-                        if reason == crate::mcp::STDIO_REFUSAL {
-                            McpDiscoveryFailure::Refused(crate::mcp::STDIO_REFUSAL)
-                        } else {
-                            McpDiscoveryFailure::Failed
-                        }
-                    })?;
-                let credential =
-                    crate::mcp::ResolvedMcpCredential::static_token(spec.credential.clone());
-                let mut client = crate::stdio::StdioClient::start(spec)
-                    .await
-                    .map_err(stdio_discovery_failure)?;
-                client.open().await.map_err(stdio_discovery_failure)?;
-                let tools = client.tools().await.map_err(stdio_discovery_failure)?;
-                Ok::<_, McpDiscoveryFailure>((tools, credential))
-            })
-            .await;
-            let (tools, credential) = match listed {
-                Ok(Ok(result)) => result,
-                Ok(Err(error)) => return Err(error),
-                Err(_) => return Err(McpDiscoveryFailure::Unreachable),
-            };
-            Ok(DiscoveredMcpTools { tools, credential })
-        }
+        // Space no longer launches a stdio server: a historical server is
+        // refused with the fixed migration guidance, and a Run keeps the rest
+        // of its tools.
+        McpTransport::Stdio => Err(McpDiscoveryFailure::Refused(crate::mcp::STDIO_REFUSAL)),
     }
 }
 
@@ -1200,16 +1019,15 @@ pub(crate) async fn discover_server_tools(
 ///
 /// Discovery speaks to every enabled server the Bot may call, with the
 /// credential it finds. An HTTP server gets it as a bearer and the headers the
-/// package configures; a stdio server is started with the Vault's credential,
-/// when there is one, and the package's launch configuration. The headers are
-/// validated, non-secret package data, so they are sent whatever the credential
-/// is; the tools are still offered without one, so an anonymous server can be
-/// called, and a personal credential that cannot be read stops discovery
-/// instead of falling back to the Space's.
+/// package configures; a historical stdio server is refused with its fixed
+/// migration guidance and the rest stay usable. The headers are validated,
+/// non-secret package data, so they are sent whatever the credential is; the
+/// tools are still offered without one, so an anonymous server can be called,
+/// and a personal credential that cannot be read stops discovery instead of
+/// falling back to the Space's.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn discover_tools(
     state: neha_record::state::StateRef<'_>,
-    local_plugins: Option<&LocalPluginRoot>,
     store: &dyn neha_record_sql::store::RecordBackend,
     secrets: &Secrets,
     bot: Id,
@@ -1245,8 +1063,7 @@ pub(crate) async fn discover_tools(
     // Servers are discovered together, and each discovery gets one budget:
     // a server that pages or stalls cannot keep the Model waiting behind it.
     let discovered = futures_util::future::join_all(servers.into_iter().map(|server| async move {
-        let found =
-            discover_server_tools(state, local_plugins, secrets, bot, acting, &server, mcp).await;
+        let found = discover_server_tools(secrets, acting, &server, mcp).await;
         (server, found)
     }))
     .await;

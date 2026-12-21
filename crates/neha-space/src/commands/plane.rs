@@ -14,7 +14,7 @@ use crate::error::{ApiError, identity_error};
 use crate::fanout::FanoutRouter;
 use crate::identity::PairingAttempts;
 use crate::identity::{Account, Identity};
-use crate::local::{LocalPluginRoot, LocalSandboxRoot};
+use crate::local::LocalSandboxRoot;
 use crate::oauth::OAuthClient;
 use crate::package_index::PackageIndexCache;
 use crate::presence::Presence;
@@ -82,9 +82,6 @@ pub struct CommandPlane {
     /// The path root of a process-local Hosted Computer; absent when a
     /// Supervisor supplies the Workspaces or the deployment keeps none.
     pub(crate) local_hosted: Option<LocalSandboxRoot>,
-    /// The path root a `stdio` MCP server's data lives in; absent when this
-    /// deployment refuses `stdio` servers.
-    pub(crate) local_plugins: Option<LocalPluginRoot>,
     pub(crate) blobs: Arc<Blobs>,
     pub(crate) secrets: Arc<Secrets>,
     /// The Space's external chat channels, shared with the live server so a
@@ -278,7 +275,6 @@ impl CommandPlane {
             runtime: &self.runtime,
             config: &self.config,
             local_hosted: self.local_hosted.as_ref(),
-            local_plugins: self.local_plugins.as_ref(),
             blobs: &self.blobs,
             secrets: &self.secrets,
             channels: self.channels.as_deref(),

@@ -1226,19 +1226,6 @@ impl DeploymentRuntime {
         self.cp.config.root.join("spaces").join(id.to_string())
     }
 
-    /// The deployment-level roots a host-native `stdio` server must not read.
-    ///
-    /// Every Hosted Space home lives below the deployment root, and the
-    /// Control Plane's host key and databases live beside it under
-    /// `<root>/host`. A `stdio` server that may run in a non-containerized
-    /// Standalone Space is therefore fenced from the deployment root as well
-    /// as from its own Space home.
-    pub(super) fn stdio_private_roots(&self) -> neha_space::config::PrivateRoots {
-        let mut roots = vec![self.cp.config.root.clone()];
-        roots.extend(self.private_roots.roots().iter().cloned());
-        neha_space::config::PrivateRoots::resolved(roots, self.private_roots.is_complete())
-    }
-
     /// Creates or finishes the default Space for an Operator Account.
     pub(crate) async fn ensure_default_space(
         self: &Arc<Self>,

@@ -1,8 +1,8 @@
 //! OS process-isolation primitives shared by Neha's local runtimes.
 //!
-//! `neha-computer` runs a Computer's shells and managed sessions, and
-//! `neha-mcp` runs stdio MCP servers; both need the same platform calls to
-//! contain a process tree. This crate is their single home:
+//! `neha-computer` runs a Computer's shells and managed sessions; they need
+//! the same platform calls to contain a process tree. This crate is their
+//! single home:
 //!
 //! - [`sandbox`] owns the mount rules every Linux bubblewrap sandbox shares:
 //!   the host's resolver configuration must be visible inside the mount

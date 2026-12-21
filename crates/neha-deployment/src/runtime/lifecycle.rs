@@ -570,7 +570,6 @@ impl DeploymentRuntime {
             database_plan: Some(self.database_plan.clone()),
             clock: Arc::new(neha_record::clock::SystemClock),
             presence_clock: Box::new(neha_space::presence::SystemClock),
-            private_roots: self.stdio_private_roots(),
             delegated: Some(neha_space::server::DelegatedSpaceOptions {
                 authority: Arc::clone(self) as Arc<dyn SessionAuthority>,
                 directory: self.directory(),

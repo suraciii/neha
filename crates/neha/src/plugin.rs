@@ -15,11 +15,11 @@ pub struct PackageServerView {
     pub server: Option<Id>,
     /// The name the Space offers it under.
     pub name: String,
-    /// `streamable-http` or `stdio`.
+    /// `streamable-http`, or `stdio` for a historical server row.
     pub transport: String,
     /// The address a `streamable-http` server is reached at.
     pub url: Option<String>,
-    /// The executable a `stdio` server launches.
+    /// The executable a historical `stdio` server launched.
     pub command: Option<String>,
 }
 

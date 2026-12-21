@@ -1,8 +1,8 @@
 //! The mount rules every Linux bubblewrap sandbox shares.
 //!
-//! Two sandboxes mount a minimal, read-only root filesystem: a Hosted
-//! Computer's shell and a stdio MCP server. Both need the host's resolver
-//! configuration, and on a machine whose `/etc/resolv.conf` is a symlink —
+//! A Hosted Computer's sandbox mounts a minimal, read-only root filesystem. It
+//! needs the host's resolver configuration, and on a machine whose
+//! `/etc/resolv.conf` is a symlink —
 //! systemd-resolved, NetworkManager, resolvconf, NixOS — the file the symlink
 //! names is outside every system directory they mount. This module is the one
 //! authority for turning that layout into bubblewrap arguments: it resolves
