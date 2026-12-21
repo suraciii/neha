@@ -447,6 +447,18 @@ export default function SearchDialog(props: SearchDialogProps) {
     }
   }
 
+  function retry() {
+    if (answer() === null) {
+      search();
+    } else if (nextCursor() !== null) {
+      void loadMore();
+    } else if (answer()?.groups.some((group) => group.more) ?? false) {
+      void loadLegacyOlder();
+    } else {
+      search();
+    }
+  }
+
   function typeQuery(value: string) {
     setQuery(value);
     clearTimer();
@@ -858,10 +870,7 @@ export default function SearchDialog(props: SearchDialogProps) {
           {(said) => (
             <div class="search__state" role="alert">
               <p class="search__state-text">{said()}</p>
-              <Button
-                variant="quiet"
-                onClick={() => (answer() === null ? search() : void loadMore())}
-              >
+              <Button variant="quiet" onClick={retry}>
                 {t("search.retry")}
               </Button>
             </div>

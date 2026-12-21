@@ -165,6 +165,46 @@ describe("the command palette", () => {
     expect(screen.queryByRole("button", { name: "Show older results" })).toBeNull();
   });
 
+  it("retries the legacy older-results widening after a failure", async () => {
+    const legacy: SearchResults = {
+      groups: [
+        {
+          kind: "message",
+          more: true,
+          results: [{ id: "m1", title: "Budget report", snippet: "budget report" }],
+        },
+      ],
+    };
+    const wider: SearchResults = {
+      groups: [
+        {
+          kind: "message",
+          more: false,
+          results: [
+            { id: "m1", title: "Budget report", snippet: "budget report" },
+            { id: "m2", title: "Older budget", snippet: "older budget" },
+          ],
+        },
+      ],
+    };
+    const onSearch = vi
+      .fn<(query: string, filters: SearchFilters) => Promise<SearchResults>>()
+      .mockResolvedValueOnce(legacy)
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(wider);
+    const { type } = openSearch({ onSearch });
+    type("budget");
+    await vi.runAllTimersAsync();
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "Show older results" })));
+    await vi.advanceTimersByTimeAsync(0);
+
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "Try again" })));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onSearch).toHaveBeenCalledTimes(3);
+    expect(onSearch).toHaveBeenLastCalledWith("budget", expect.objectContaining({ older: true }));
+    expect(rowTexts()).toHaveLength(2);
+  });
+
   it("ignores a late answer that belongs to an earlier query", async () => {
     let finishForecast: (() => void) | undefined;
     const onSearch = vi
