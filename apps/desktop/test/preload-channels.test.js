@@ -215,6 +215,7 @@ test("the Space bridge maps each method to its own channel", async () => {
   assert.deepEqual(
     [...page.listeners.keys()],
     [
+      CHANNELS.notificationOpen,
       CHANNELS.localComputerCode,
       CHANNELS.localComputerState,
       CHANNELS.spaceOpenPhoneConnect,

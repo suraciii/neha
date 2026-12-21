@@ -127,7 +127,7 @@ pub(crate) async fn attention_list_command(
 /// Returns every request that waits for `account`, oldest first, using
 /// SQL-loaded pending Approval and Vault request rows instead of Hot
 /// `State::approvals` / `State::vault_requests`.
-fn waiting_items(
+pub(crate) fn waiting_items(
     state: &State,
     account: Id,
     pending_approvals: &[ApprovalView],

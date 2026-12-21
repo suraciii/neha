@@ -129,6 +129,7 @@ pub use startup::{
 };
 use viewer::screen;
 
+mod attention;
 mod auth;
 mod card_sandbox;
 mod client;
