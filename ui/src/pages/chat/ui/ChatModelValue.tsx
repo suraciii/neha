@@ -188,6 +188,17 @@ export default function ChatModelValue(props: {
           ? t("bot.model.personalDisabled.empty")
           : t("bot.model.ownerOnly");
 
+  // The button's visible text (or its sr-only replacement when compact) is
+  // exactly this pair, so folding the visible capsule on a phone must not
+  // shorten the accessible name.
+  const readOnlyName = () => {
+    const mark = currentAvailability();
+    if (mark === null) return value();
+    return `${value()} · ${
+      mark === "paused" ? t("settings.providers.paused") : t("model.disabled")
+    }`;
+  };
+
   // The value names the Provider only when another Provider offers a Model with
   // the same label, so a same-named Model never looks like this one.
   const labelOf = (model: Model | undefined, fallback: string) =>
@@ -280,12 +291,18 @@ export default function ChatModelValue(props: {
               aria-haspopup="dialog"
               aria-expanded={readOnlyOpen() ? "true" : "false"}
               aria-controls={readOnlyOpen() ? readOnlyPanelId : undefined}
-              title={compactReadOnly() ? `${value()} — ${readOnlyHint()}` : readOnlyHint()}
+              aria-label={readOnlyName()}
+              title={`${value()} — ${readOnlyHint()}`}
               onClick={() => setReadOnlyOpen((open) => !open)}
             >
               <Show
                 when={compactReadOnly()}
-                fallback={<span class="chat-model__value-text">{value()}</span>}
+                fallback={
+                  <>
+                    <Icon name="cpu" size="sm" class="chat-model__value-readonly-icon" />
+                    <span class="chat-model__value-text">{value()}</span>
+                  </>
+                }
               >
                 <Icon name="cpu" size="sm" />
                 <span class="sr-only">{value()}</span>
