@@ -615,6 +615,7 @@ async fn remove_group_member(
     if appended.existing {
         return recorded_outcome(context.store, command_id).await;
     }
+    super::runs::release_ended_executions(context, &appended.events);
     // Withdrawing a member's authority also ends the background processes it
     // started in this Group: they outlive their Run, so the Run cascade above
     // cannot reach them.
@@ -705,9 +706,7 @@ pub(crate) async fn group_delete(
     };
     let mut drafts = Vec::new();
     let mut confirmations = Vec::new();
-    let mut stopped_runs = Vec::new();
     for run in runs {
-        stopped_runs.push(run.id);
         let (mut ended, confirmation) = stop_end_events(context, &run).await?;
         confirmations.extend(crate::commands::maybe_settle_legacy_command(
             run.settles_command,
@@ -739,9 +738,7 @@ pub(crate) async fn group_delete(
     if appended.existing {
         return recorded_outcome(context.store, command_id).await;
     }
-    for run in stopped_runs {
-        context.runs.release_first_use_for_run(run);
-    }
+    super::runs::release_ended_executions(context, &appended.events);
     // Every background process in the deleted Group dies with it, including
     // the ones whose Runs already ended.
     if let Some(cleanup) = crate::commands::bots::background_cleanup(context) {
@@ -1539,6 +1536,7 @@ pub(crate) async fn group_grant_set(
     if appended.existing {
         return recorded_outcome(context.store, command_id).await;
     }
+    super::runs::release_ended_executions(context, &appended.events);
     // A Group that just became shared stops the background processes its Bots
     // kept on Granted Computers; Home Computer processes keep running.
     if !was_shared && {
@@ -1717,6 +1715,7 @@ async fn revoke_everyone(
     if appended.existing {
         return recorded_outcome(context.store, command_id).await;
     }
+    super::runs::release_ended_executions(context, &appended.events);
     // Revoking the Everyone Grant lowers every User who held only that role.
     // Their background processes in the Group end now, too; the Owner's and
     // explicitly retained Users' processes stay.

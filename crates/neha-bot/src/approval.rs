@@ -1162,11 +1162,6 @@ fn read_only_shell_segment(segment: &str, style: PathStyle) -> bool {
     };
     let command = command.as_str();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    // The `neha` CLI is never trusted as a whole: only its named read-only
-    // subcommands, with their exact arguments, classify as read-only.
-    if command == "neha" {
-        return read_only_neha_cli(&args);
-    }
     // Windows PowerShell's directory listing (including the `ls` alias) is
     // read-only with its safe parameters; `cmd.exe` switches and unknown
     // parameters stay refused.
@@ -1183,17 +1178,36 @@ fn read_only_shell_segment(segment: &str, style: PathStyle) -> bool {
         return cmdlet.arguments_are_read_only(&args);
     }
     if style == PathStyle::Windows {
+        // Native Windows executables parse `\"` through CRT
+        // `CommandLineToArgvW` as an escaped literal quote, whereas
+        // PowerShell and `cmd.exe` treat `\` as a path separator. Windows
+        // PowerShell 5.1 also collapses `""` inside a double-quoted argument
+        // into an unescaped literal `"` when forwarding to native binaries
+        // (turning `fd "a"" -x calc.exe ""b"` into `fd.exe "a" -x calc.exe "b"`).
+        // Refusing both sequences here closes those parser desyncs for `neha`
+        // and every native command while keeping PowerShell cmdlet paths like
+        // `Get-ChildItem "C:\Users\"` allowed above.
+        if segment.contains("\\\"") || segment.contains("\"\"") {
+            return false;
+        }
         // PowerShell parses single-dash words as parameter names on its
-        // cmdlets and aliases, and resolves `where` to `Where-Object`. Only
-        // the directory-listing branch above has a parameter allowlist, so
-        // every other PowerShell switch and `where` fail closed.
+        // cmdlets and aliases, `cmd.exe` utilities parse `/`-prefixed words as
+        // switches (for example `sort /o out.txt`), and PowerShell resolves
+        // `where` to `Where-Object`. Only the explicit PowerShell cmdlet
+        // allowlists above accept Windows switches, so every other single-dash
+        // switch, slash switch, and `where` fail closed.
         if command.eq_ignore_ascii_case("where")
             || args
                 .iter()
-                .any(|arg| arg.starts_with('-') && !arg.starts_with("--"))
+                .any(|arg| (arg.starts_with('-') && !arg.starts_with("--")) || arg.starts_with('/'))
         {
             return false;
         }
+    }
+    // The `neha` CLI is never trusted as a whole: only its named read-only
+    // subcommands, with their exact arguments, classify as read-only.
+    if command == "neha" {
+        return read_only_neha_cli(&args);
     }
     if !READ_ONLY_COMMANDS.contains(&command) {
         return false;
@@ -4622,6 +4636,21 @@ mod read_tests {
             r"env a=b\ calc.exe",
             r"Get-ChildItem C:\Users\ -OutFile out.txt",
             r#"fd "a\" -x calc.exe \"""#,
+            r#"fd "a \" " -x calc.exe ""#,
+            r#"fd "a\" " -x calc.exe ""#,
+            r#"rg "a \" " --pre=calc.exe . ""#,
+            r#"find "a \" " -delete ""#,
+            r#"git status "a \" " --output=pwn ""#,
+            r#"neha page show "a\"" --out=pwn ""#,
+            r#"fd "a"" -x calc.exe ""b""#,
+            r#"rg "a"" --pre=calc.exe . ""b""#,
+            r#"find "a"" -delete ""b""#,
+            r#"git diff "a"" --output=pwn ""b""#,
+            r#"sort "a"" /o out.txt ""b""#,
+            r#"neha page show "a"" --out=pwn ""b""#,
+            "neha page show /foo",
+            "sort /o out.txt",
+            "sort /O out.txt",
             r"Get-ChildItem C:\Users\ -OutVariable leaked",
             r"Get-ChildItem C:\Users\ -Wait",
             r"cat notes.txt -OutVariable leaked",

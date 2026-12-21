@@ -688,7 +688,7 @@ async fn fake_tool_provider() -> (String, tokio::task::JoinHandle<()>) {
     );
     let app = Router::new().route(
         "/v1/chat/completions",
-        post(move || async move {
+        post(move |_request: axum::body::Bytes| async move {
             Response::builder()
                 .header(CONTENT_TYPE, "text/event-stream")
                 .body(Body::from(body))
@@ -725,7 +725,7 @@ data: [DONE]\n\n";
     let requests = Arc::new(AtomicUsize::new(0));
     let app = Router::new().route(
         "/v1/chat/completions",
-        post(move || {
+        post(move |_request: axum::body::Bytes| {
             let requests = Arc::clone(&requests);
             async move {
                 let body = match requests.fetch_add(1, Ordering::SeqCst) {
@@ -768,7 +768,7 @@ data: [DONE]\n\n";
     let requests = Arc::new(AtomicUsize::new(0));
     let app = Router::new().route(
         "/v1/chat/completions",
-        post(move || {
+        post(move |_request: axum::body::Bytes| {
             let requests = Arc::clone(&requests);
             async move {
                 let body = match requests.fetch_add(1, Ordering::SeqCst) {
@@ -5653,7 +5653,7 @@ async fn fake_scripted_provider(replies: Vec<String>) -> (String, tokio::task::J
     let requests = Arc::new(AtomicUsize::new(0));
     let app = Router::new().route(
         "/v1/chat/completions",
-        post(move || {
+        post(move |_request: axum::body::Bytes| {
             let replies = Arc::clone(&replies);
             let requests = Arc::clone(&requests);
             async move {

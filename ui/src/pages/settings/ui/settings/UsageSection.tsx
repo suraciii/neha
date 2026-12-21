@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { UsagePeriod, UsageSummaryResult } from "@/shared/api";
 import { locale, type MessageKey, t } from "@/shared/i18n";
 import { dateTimeLabel } from "@/shared/lib/format";
@@ -113,9 +113,10 @@ export default function UsageSection(props: {
       props.onHead?.(value);
     },
   );
-  onCleanup(() => {
-    props.onHead?.(null);
-  });
+  createEffect(
+    () => props.onHead,
+    (onHead) => (onHead ? () => onHead(null) : undefined),
+  );
 
   // A read answers one query. Showing a summary from another scope or period
   // would label old numbers with the new choice, so only the matching answer

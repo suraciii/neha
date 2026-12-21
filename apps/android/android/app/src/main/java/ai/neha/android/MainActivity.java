@@ -1642,9 +1642,7 @@ public class MainActivity extends BridgeActivity {
                     return;
                 }
                 String named = DownloadName.fromContentDisposition(contentDisposition);
-                String fileName = named != null
-                    ? named
-                    : image.fallbackName(System.currentTimeMillis());
+                String fileName = image.fileNameFor(named, System.currentTimeMillis());
                 try {
                     saveImageToGallery(image, fileName);
                 } catch (IOException | RuntimeException failed) {

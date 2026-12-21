@@ -1053,10 +1053,22 @@ async fn an_oversized_live_event_is_reported_to_the_subscriber() {
         )
         .await
         .expect("the subscriber is never left waiting silently");
-        if let ServerFrame::ProtocolError { message, .. } = frame {
-            assert!(message.contains("larger than the frame limit"), "{message}");
-            reported = true;
-            break;
+        match frame {
+            ServerFrame::ProtocolError { message, .. } => {
+                assert!(message.contains("larger than the frame limit"), "{message}");
+                reported = true;
+                break;
+            }
+            ServerFrame::Event { event }
+                if event.kind == neha::record::EventKind::RunFinished
+                    && event.data["status"] == "failed" =>
+            {
+                panic!(
+                    "run failed before producing the oversized reply: {}",
+                    event.data
+                );
+            }
+            _ => {}
         }
     }
 

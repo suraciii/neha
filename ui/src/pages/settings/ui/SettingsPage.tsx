@@ -19,11 +19,12 @@ import type {
   Provider,
   User,
 } from "@/shared/api";
+import type { PushSyncCoordinator } from "@/shared/lib/browser";
 import { watchProcessChanges } from "@/shared/lib/computers";
 import { messageFor } from "@/shared/lib/errors";
 import type { SettingsSection } from "../model/route";
 import { createSettings } from "../model/settings";
-import type { SettingsState } from "../model/store";
+import type { SettingsState, SharedSettingsReads } from "../model/store";
 import SettingsDialog, {
   type SettingsDialogActions,
   type SettingsSectionHead,
@@ -42,6 +43,8 @@ export interface SettingsPageProps {
   shell: { providers: Provider[]; models: Model[] };
   setComputers: (computers: Computer[]) => void;
   readComputers: () => Promise<Computer[] | null>;
+  sharedReads?: SharedSettingsReads;
+  pushSync?: PushSyncCoordinator;
   setProvidersModels: (providers: Provider[], models: Model[]) => void;
   refreshVault: () => Promise<"ready" | "error" | "superseded">;
   computerEvents: Accessor<number>;
@@ -106,7 +109,7 @@ export default function SettingsPage(props: SettingsPageProps) {
   // in promises that may settle on the way out, so it reads this memo instead:
   // the last known Account stays readable while the dialog tears down.
   const account = createMemo(() => props.account());
-  const devicePush = createDevicePushSetting();
+  const devicePush = createDevicePushSetting({ sync: props.pushSync });
   onSettled(() => void devicePush.initialise());
   const settings = createSettings({
     commands,
@@ -128,6 +131,7 @@ export default function SettingsPage(props: SettingsPageProps) {
       );
     },
     readComputers: props.readComputers,
+    sharedReads: props.sharedReads,
     setProvidersModels: props.setProvidersModels,
     refreshVault: props.refreshVault,
     computerEvents: props.computerEvents,

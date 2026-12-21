@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
 import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
@@ -18,22 +18,18 @@ export default function RosterNewMenu(props: {
   onOpenChange?: (open: boolean) => void;
 }) {
   const [open, setOpen] = createSignal(false);
-  let reported = false;
   let trigger: HTMLButtonElement | undefined;
   const showsBotItem = () => props.canCreateBot || props.modelsLoaded === true;
   const hasActions = () => showsBotItem();
 
   createEffect(
-    () => open(),
-    (shown) => {
-      if (shown === reported) return;
-      reported = shown;
-      props.onOpenChange?.(shown);
+    () => ({ open: open(), onOpenChange: props.onOpenChange }),
+    ({ open: shown, onOpenChange }) => {
+      if (!shown || !onOpenChange) return;
+      onOpenChange(true);
+      return () => onOpenChange(false);
     },
   );
-  onCleanup(() => {
-    if (reported) props.onOpenChange?.(false);
-  });
 
   // The New action row can disappear while its menu is open: the form starts
   // naming, or the available actions change. The trigger unmounts with the

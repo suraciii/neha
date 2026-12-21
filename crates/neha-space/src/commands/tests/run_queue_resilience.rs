@@ -1129,3 +1129,201 @@ async fn a_failed_run_settles_its_scheduling_slot_so_the_board_claims_the_next_t
     );
     fixture.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_subagent_execution_still_enqueues_delivery_to_its_parent() {
+    let fixture = RunSpace::open().await;
+    // Complete one parent Run so the Chat has a settled parent message/Run.
+    let parent = fixture.send("start").await;
+    let parent_done = wait_run_terminal(&fixture.space, parent).await;
+    assert_eq!(parent_done.status, RunStatus::Succeeded);
+    let parent_message = parent_done.message;
+
+    // Queue a child Subagent Run and force its execution to fail with an Err
+    // after starting, exercising `settle_finished_run`'s Err branch.
+    let child = Id::new();
+    let subagent = Id::new();
+    fixture
+        .space
+        .plane
+        .runs
+        .fail_execution_after_start_for_test(fixture.bot, 1);
+    fixture
+        .space
+        .record(
+            Id::new(),
+            &format!("subagent-fail-delivery:{child}"),
+            vec![
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(fixture.bot),
+                    json!({
+                        "run": child,
+                        "chat": fixture.chat,
+                        "bot": fixture.bot,
+                        "command": child,
+                        "message": parent_message,
+                        "settles_command": false,
+                        "origin": "subagent",
+                        "subagent": subagent,
+                        "subagent_title": "Failing helper",
+                        "subagent_parent": parent,
+                        "input": "do work",
+                    }),
+                )
+                .acting(fixture.owner),
+            ],
+            json!({}),
+        )
+        .await;
+    fixture
+        .space
+        .plane
+        .runs
+        .enqueue_subagent_for_test(fixture.space.deps(), fixture.bot, subagent);
+
+    let child_done = wait_run_terminal(&fixture.space, child).await;
+    assert_eq!(child_done.status, RunStatus::Failed, "{child_done:?}");
+
+    // The failed Subagent must enqueue a `SubagentDelivery` Run so the idle
+    // parent Bot receives the failure instead of hanging silently.
+    let delivery_run = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let found = {
+                let state = fixture.space.plane.state.read().unwrap();
+                state
+                    .runs
+                    .values()
+                    .find(|run| {
+                        run.origin == neha::record::RunOrigin::SubagentDelivery
+                            && run.chat == fixture.chat
+                    })
+                    .map(|run| run.id)
+            };
+            if let Some(id) = found {
+                break id;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("a Subagent failing via Err enqueues its SubagentDelivery Run");
+    let delivered = wait_run_terminal(&fixture.space, delivery_run).await;
+    assert_eq!(delivered.status, RunStatus::Succeeded, "{delivered:?}");
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn subagent_stop_aborts_an_in_flight_subagent_stream() {
+    let (base_url, arrived, provider_requests, provider_task) =
+        stalling_then_answer_provider().await;
+    let fixture =
+        RunSpace::open_with_provider(base_url, Arc::clone(&provider_requests), provider_task).await;
+
+    // Seed a parent Message directly so the first provider call is the
+    // Subagent's stalling stream.
+    let parent_message = Id::new();
+    let parent_run = Id::new();
+    let child = Id::new();
+    let subagent = Id::new();
+    fixture
+        .space
+        .record(
+            Id::new(),
+            &format!("subagent-stop-abort:{child}"),
+            vec![
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(fixture.owner),
+                    json!({"message": parent_message, "chat": fixture.chat, "text": "go"}),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(fixture.bot),
+                    json!({
+                        "run": child,
+                        "chat": fixture.chat,
+                        "bot": fixture.bot,
+                        "command": child,
+                        "message": parent_message,
+                        "settles_command": false,
+                        "origin": "subagent",
+                        "subagent": subagent,
+                        "subagent_title": "Stalling helper",
+                        "subagent_parent": parent_run,
+                        "input": "slow",
+                    }),
+                )
+                .acting(fixture.owner),
+            ],
+            json!({}),
+        )
+        .await;
+    fixture
+        .space
+        .plane
+        .runs
+        .enqueue_subagent_for_test(fixture.space.deps(), fixture.bot, subagent);
+    tokio::time::timeout(Duration::from_secs(5), arrived.notified())
+        .await
+        .expect("the Subagent reaches the stalling Provider");
+
+    let mut owner = account(true);
+    owner.id = fixture.owner;
+    let stopped = crate::commands::subagents::stop(
+        &fixture.space.context(),
+        &owner,
+        Id::new(),
+        format!("subagent-stop:{subagent}"),
+        subagent,
+    )
+    .await
+    .expect("subagent_stop succeeds");
+    assert_eq!(stopped.result["status"], json!("cancelled"));
+    let ended = wait_run_terminal(&fixture.space, child).await;
+    assert_eq!(ended.status, RunStatus::Cancelled);
+
+    // Queue a second Run on the same Subagent lane: it starts immediately
+    // only if `subagent_stop` cancelled the in-flight stalling stream.
+    let next_child = Id::new();
+    fixture
+        .space
+        .record(
+            Id::new(),
+            &format!("subagent-stop-next:{next_child}"),
+            vec![
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(fixture.bot),
+                    json!({
+                        "run": next_child,
+                        "chat": fixture.chat,
+                        "bot": fixture.bot,
+                        "command": next_child,
+                        "message": parent_message,
+                        "settles_command": false,
+                        "origin": "subagent",
+                        "subagent": subagent,
+                        "subagent_title": "Stalling helper",
+                        "subagent_parent": parent_run,
+                        "input": "fast",
+                    }),
+                )
+                .acting(fixture.owner),
+            ],
+            json!({}),
+        )
+        .await;
+    fixture
+        .space
+        .plane
+        .runs
+        .enqueue_subagent_for_test(fixture.space.deps(), fixture.bot, subagent);
+    let next_done = wait_run_terminal(&fixture.space, next_child).await;
+    assert_eq!(
+        next_done.status,
+        RunStatus::Succeeded,
+        "the cancelled Subagent stream released its lane: {next_done:?}"
+    );
+    fixture.shutdown().await;
+}

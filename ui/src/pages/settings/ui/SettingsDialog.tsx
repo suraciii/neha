@@ -1071,7 +1071,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
             section={shown()}
             error={props.state.error}
             note={note()}
-            onClose={props.actions.onClose}
+            onClose={closeDialog}
           >
             <PreferencesSection
               shown={shown() === "preferences"}

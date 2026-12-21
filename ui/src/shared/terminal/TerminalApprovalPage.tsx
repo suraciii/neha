@@ -30,13 +30,7 @@ export interface TerminalApprovalPageProps {
 }
 
 type ApprovalState =
-  | "entry"
-  | "ready"
-  | "approving"
-  | "approved"
-  | "declining"
-  | "declined"
-  | "invalid";
+  "entry" | "ready" | "approving" | "approved" | "declining" | "declined" | "invalid";
 
 /** What the pending request revealed before anyone decided about it. */
 type PreviewState = "idle" | "checking" | "ready" | "failed";

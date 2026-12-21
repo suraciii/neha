@@ -151,13 +151,16 @@ class DeploymentLayoutTests(unittest.TestCase):
         stage_blocks = [block for block in stages if block.startswith("FROM ")]
         stage_headers = [block.splitlines()[0] for block in stage_blocks]
         self.assertEqual(len(stage_blocks), 9, stage_headers)
+        toolchain = tomllib.loads(
+            (REPO_ROOT / "rust-toolchain.toml").read_text(encoding="utf-8")
+        )["toolchain"]["channel"]
         self.assertEqual(
             stage_headers[:4],
             [
-                "FROM rust:1.99.0-bookworm AS rust-build-supervisor",
-                "FROM rust:1.99.0-bookworm AS rust-build-worker",
-                "FROM rust:1.99.0-bookworm AS rust-build-space",
-                "FROM rust:1.99.0-bookworm AS rust-build-relay",
+                f"FROM rust:{toolchain}-bookworm AS rust-build-supervisor",
+                f"FROM rust:{toolchain}-bookworm AS rust-build-worker",
+                f"FROM rust:{toolchain}-bookworm AS rust-build-space",
+                f"FROM rust:{toolchain}-bookworm AS rust-build-relay",
             ],
         )
         self.assertEqual(stage_headers[4], "FROM debian:bookworm-slim AS supervisor")
@@ -267,6 +270,16 @@ class DeploymentLayoutTests(unittest.TestCase):
         self.assertNotIn("/app/ui", relay_stage)
 
         k8s_supervisor = (ROOT / "k8s" / "supervisor.Dockerfile").read_text(encoding="utf-8")
+        k8s_stage_headers = [
+            line for line in k8s_supervisor.splitlines() if line.startswith("FROM ")
+        ]
+        self.assertEqual(
+            k8s_stage_headers,
+            [
+                f"FROM rust:{toolchain}-bookworm AS rust-build",
+                "FROM debian:bookworm-slim",
+            ],
+        )
         self.assertIn("ARG TARGETARCH", k8s_supervisor)
         self.assertIn("ARG CARGO_PROFILE=release", k8s_supervisor)
         k8s_mounts = cache_mounts(k8s_supervisor)

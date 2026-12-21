@@ -755,3 +755,177 @@ async fn a_plain_stream_error_that_is_not_too_long_ends_the_run_without_a_retry(
     provider_task.abort();
     running.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_proactive_compaction_followed_by_context_too_large_still_recovers() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let long_reply = "y".repeat(2_600);
+    let (base, provider_task, _gates, recorded) = gated_provider(vec![
+        // Seed turns 0 and 1.
+        text(&long_reply),
+        text(&long_reply),
+        // Turn 2 crosses the proactive threshold before the Run starts:
+        // flush + summary succeed, leaving a retained tail of Chat Messages.
+        text("[]"),
+        text("First proactive summary."),
+        // The main step after proactive compaction hits ContextTooLarge; the
+        // overflow slot must not be blocked by `bot_replied_since` against
+        // the just-written compaction whose seq sits past `cutoff`.
+        ScriptedReply::TooLarge,
+        text("[]"),
+        text("Second overflow summary."),
+        text("recovered after proactive and overflow"),
+    ])
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        provider_add_limits(base, 12_500, 100),
+    )
+    .await;
+    let created = command(&mut socket, Id::new(), bot_create()).await;
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+
+    for index in 0..2 {
+        let message = long_text(&format!("seed {index}: "), 4_000);
+        let result = send(&mut socket, chat, &message).await;
+        assert_eq!(result["status"], "succeeded", "{result}");
+    }
+    let third = send(&mut socket, chat, &long_text("final: ", 4_000)).await;
+    assert_eq!(third["status"], "succeeded", "{third}");
+    assert_eq!(third["text"], "recovered after proactive and overflow");
+
+    let requests = recorded.lock().unwrap().clone();
+    assert_eq!(
+        requests.len(),
+        8,
+        "2 seeds + proactive (flush+summary) + refused + overflow (flush+summary) + retried"
+    );
+    let retried = requests[7]["messages"].as_array().unwrap();
+    assert_eq!(
+        retried.len(),
+        3,
+        "overflow recovery trims the remaining tail down to summary + current turn: {retried:?}"
+    );
+    assert!(
+        retried[1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Second overflow summary."),
+        "the retried request carries the overflow summary: {retried:?}"
+    );
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mid_run_pressure_compaction_followed_by_context_too_large_still_recovers() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let seed_reply = "y".repeat(4_000);
+    let (base, provider_task, _gates, recorded) = gated_provider(vec![
+        // Seed turns 0 and 1 stay well below the 16,000-token pre-run
+        // threshold (20,000-token window, 100-token output).
+        text(&seed_reply),
+        text(&seed_reply),
+        // Turn 2 step 1 starts below the pre-run threshold and calls
+        // `read_history`, reporting anchored prompt usage near the threshold
+        // so step 2 crosses it mid-run (with only 1 tool result, so tool
+        // pruning keeps it raw and triggers mid-run `CompactionMode::Pressure`).
+        ScriptedReply::ToolWithUsage {
+            name: "read_history".to_owned(),
+            arguments: json!({}),
+            prompt: 15_900,
+            completion: 100,
+        },
+        // Mid-run Pressure compaction: flush + summary.
+        text("[]"),
+        text("Mid-run pressure summary."),
+        // Step 2 after mid-run Pressure hits ContextTooLarge; Overflow must
+        // advance past the already-drained history cursors and summarize the
+        // remaining Chat tail cleanly.
+        ScriptedReply::TooLarge,
+        text("[]"),
+        text("Mid-run overflow summary."),
+        text("recovered after mid-run pressure and overflow"),
+    ])
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        provider_add_limits(base, 20_000, 100),
+    )
+    .await;
+    let created = command(&mut socket, Id::new(), bot_create()).await;
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+
+    for index in 0..2 {
+        let message = long_text(&format!("midrun {index}: "), 4_000);
+        let result = send(&mut socket, chat, &message).await;
+        assert_eq!(result["status"], "succeeded", "{result}");
+    }
+    let third = send(&mut socket, chat, &long_text("midrun 2: ", 4_000)).await;
+    assert_eq!(third["status"], "succeeded", "{third}");
+    assert_eq!(
+        third["text"],
+        "recovered after mid-run pressure and overflow"
+    );
+
+    let requests = recorded.lock().unwrap().clone();
+    assert_eq!(
+        requests.len(),
+        9,
+        "2 seeds + step1 tool + pressure (flush+summary) + refused + overflow (flush+summary) + retried"
+    );
+    assert_ne!(
+        requests[2]["tool_choice"], "none",
+        "turn 2 step 1 ran without pre-run compaction: {}",
+        requests[2]
+    );
+    let after_pressure = requests[5]["messages"].as_array().unwrap();
+    assert!(
+        after_pressure[1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Mid-run pressure summary."),
+        "step 2 enters after mid-run pressure compaction: {after_pressure:?}"
+    );
+    assert!(
+        after_pressure
+            .iter()
+            .any(|message| message["role"] == "tool"),
+        "step 2 carries the read_history result: {after_pressure:?}"
+    );
+    let retried = requests[8]["messages"].as_array().unwrap();
+    assert!(
+        retried[1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Mid-run overflow summary."),
+        "the retried request carries the overflow summary: {retried:?}"
+    );
+    assert!(
+        retried[2]["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("midrun 2: "),
+        "overflow recovery keeps the current turn right after the summary: {retried:?}"
+    );
+    // The overflow cut must keep the in-run assistant tool-call + tool-result
+    // turns intact and never slice into them using stale pre-pressure cursors.
+    assert_eq!(
+        retried[3]["role"], "assistant",
+        "the in-run assistant tool call stays paired before its tool result: {retried:?}"
+    );
+    assert_eq!(
+        retried[4]["role"], "tool",
+        "the in-run tool result stays intact after mid-run pressure + overflow: {retried:?}"
+    );
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}

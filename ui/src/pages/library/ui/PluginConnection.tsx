@@ -458,6 +458,7 @@ export default function PluginConnection(props: PluginConnectionProps) {
                                 redirectCode = element;
                               }}
                               class="plugin-connections__oauth-uri mono"
+                              // biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard-selectable redirect URI also receives focus on clipboard copy fallback.
                               tabindex="0"
                               onClick={selectRedirect}
                               onKeyDown={(event) => {

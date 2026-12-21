@@ -24,6 +24,45 @@ const NO_TASK_CLAIM: &str =
 /// another claim of its Thread.
 const NOT_YOUR_LANE: &str = "This Subagent does not belong to the Run's Board Task claim.";
 
+/// Whether a parent Run carries watched human attendance that its derived
+/// Subagent turns may inherit.
+fn parent_is_attended(
+    state: &neha_record::state::State,
+    run: &neha_record::state::RunView,
+) -> bool {
+    match run.origin {
+        neha::record::RunOrigin::User => state.attended_runs.contains(&run.id),
+        neha::record::RunOrigin::BoardTask => true,
+        neha::record::RunOrigin::Subagent | neha::record::RunOrigin::SubagentDelivery => {
+            run.origin_attended
+        }
+        neha::record::RunOrigin::StandingWork | neha::record::RunOrigin::ProcessEvent => false,
+    }
+}
+
+/// Returns the Schedule Standing Work lineage a parent Run may pass to a
+/// derived Subagent turn. A Watcher, quiet check, or mismatched work never
+/// qualifies.
+fn schedule_origin_standing_work(
+    state: &neha_record::state::State,
+    run: &neha_record::state::RunView,
+) -> Option<Id> {
+    let id = run.origin_standing_work.or_else(|| {
+        (run.origin == neha::record::RunOrigin::StandingWork && !run.quiet)
+            .then_some(run.standing_work)
+            .flatten()
+    })?;
+    state
+        .standing_work
+        .get(&id)
+        .is_some_and(|work| {
+            matches!(work.trigger, neha::record::StandingTrigger::Schedule(_))
+                && work.bot == run.bot
+                && work.conversation == run.chat
+        })
+        .then_some(id)
+}
+
 impl RunRecorder<'_> {
     /// Spawns one Subagent and returns the answer the Model reads.
     pub(super) async fn spawn_subagent(
@@ -51,6 +90,11 @@ impl RunRecorder<'_> {
                     "A Subagent cannot spawn another Subagent.".to_owned(),
                 ));
             }
+            if run.origin == neha::record::RunOrigin::ProcessEvent {
+                return Ok(ToolOutput::full(
+                    "A background process wake cannot spawn a Subagent.".to_owned(),
+                ));
+            }
             (run.chat, state.run_thread(run))
         };
         let task = self
@@ -60,7 +104,7 @@ impl RunRecorder<'_> {
             .task_for_thread(chat, thread)
             .await
             .map_err(|error| LoopError::Record(error.to_string()))?;
-        let (chat, bot, message, session_time_zone, locale) = {
+        let (chat, bot, message, session_time_zone, locale, origin_standing_work) = {
             let state = self
                 .log
                 .state()
@@ -75,6 +119,11 @@ impl RunRecorder<'_> {
                     "A Subagent cannot spawn another Subagent.".to_owned(),
                 ));
             }
+            if run.origin == neha::record::RunOrigin::ProcessEvent {
+                return Ok(ToolOutput::full(
+                    "A background process wake cannot spawn a Subagent.".to_owned(),
+                ));
+            }
             // A Task's Run spawns Subagents only while it still carries the
             // Task's claim: a released or failed Task has no lane left to
             // deliver into, and an ordinary Run of the Thread may not derive
@@ -87,12 +136,14 @@ impl RunRecorder<'_> {
                     json!({"subagent": child.subagent, "status": child.status}).to_string(),
                 ));
             }
+            let origin_standing_work = schedule_origin_standing_work(&state, run);
             (
                 run.chat,
                 run.bot,
                 run.message,
                 run.session_time_zone.clone(),
                 run.locale.clone(),
+                origin_standing_work,
             )
         };
         if let Some(child) = self
@@ -117,6 +168,7 @@ impl RunRecorder<'_> {
             subagent,
             title: title.to_owned(),
             parent,
+            origin_standing_work,
             input: prompt.to_owned(),
         });
         let data =
@@ -210,6 +262,11 @@ impl RunRecorder<'_> {
                     "A Subagent cannot send to another Subagent.".to_owned(),
                 ));
             }
+            if run.origin == neha::record::RunOrigin::ProcessEvent {
+                return Ok(ToolOutput::full(
+                    "A background process wake cannot send to a Subagent.".to_owned(),
+                ));
+            }
             (run.chat, state.run_thread(run))
         };
         let task = self
@@ -219,7 +276,17 @@ impl RunRecorder<'_> {
             .task_for_thread(chat, run_thread)
             .await
             .map_err(|error| LoopError::Record(error.to_string()))?;
-        let (chat, bot, acting, thread, parent_time_zone, parent_locale) = {
+        let (
+            chat,
+            bot,
+            acting,
+            thread,
+            parent_message,
+            parent_attended,
+            parent_time_zone,
+            parent_locale,
+            origin_standing_work,
+        ) = {
             let state = self
                 .log
                 .state()
@@ -234,6 +301,11 @@ impl RunRecorder<'_> {
                     "A Subagent cannot send to another Subagent.".to_owned(),
                 ));
             }
+            if run.origin == neha::record::RunOrigin::ProcessEvent {
+                return Ok(ToolOutput::full(
+                    "A background process wake cannot send to a Subagent.".to_owned(),
+                ));
+            }
             if !state.may_derive_subagent_for_task(run, task.as_ref()) {
                 return Ok(ToolOutput::full(NO_TASK_CLAIM.to_owned()));
             }
@@ -242,13 +314,17 @@ impl RunRecorder<'_> {
                     json!({"subagent": subagent, "status": existing.status}).to_string(),
                 ));
             }
+            let origin_standing_work = schedule_origin_standing_work(&state, run);
             (
                 run.chat,
                 run.bot,
                 run.acting,
                 state.run_thread_id(run),
+                run.message,
+                parent_is_attended(&state, run),
                 run.session_time_zone.clone(),
                 run.locale.clone(),
+                origin_standing_work,
             )
         };
         if let Some(existing) = self
@@ -317,8 +393,16 @@ impl RunRecorder<'_> {
                 "No such Subagent belongs to this Conversation.".to_owned(),
             ));
         };
+        // Only an attended parent may keep the Subagent's existing anchor
+        // Message: an unattended parent (Watcher, Schedule, or Bot handoff)
+        // must anchor on its own Message so its delivery never inherits an
+        // earlier User Message as proof of watched attendance.
         let (anchor, title, session_time_zone) = (
-            latest.message,
+            if parent_attended {
+                latest.message
+            } else {
+                parent_message
+            },
             latest
                 .subagent_title
                 .clone()
@@ -335,6 +419,7 @@ impl RunRecorder<'_> {
             subagent,
             title,
             parent,
+            origin_standing_work,
             input: message.to_owned(),
         });
         let data =

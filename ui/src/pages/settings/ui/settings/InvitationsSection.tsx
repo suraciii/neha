@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createUniqueId, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createUniqueId, For, Show } from "solid-js";
 import { QrCode } from "@/shared/account";
 import type {
   CreatedSpaceInvitation,
@@ -413,9 +413,10 @@ export default function InvitationsSection(
       props.onHead?.(value);
     },
   );
-  onCleanup(() => {
-    props.onHead?.(null);
-  });
+  createEffect(
+    () => props.onHead,
+    (onHead) => (onHead ? () => onHead(null) : undefined),
+  );
   createEffect(
     () => props.shown && !!props.onHead && page(),
     (open) => {
@@ -636,6 +637,7 @@ export default function InvitationsSection(
                             inviteCode = element;
                           }}
                           class="invite__link mono"
+                          // biome-ignore lint/a11y/noNoninteractiveTabindex: focusable invite link lets keyboard users select it and serves as the clipboard copy fallback.
                           tabindex="0"
                         >
                           {link()}

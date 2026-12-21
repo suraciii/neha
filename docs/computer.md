@@ -941,7 +941,7 @@ The machine ends the command it was running when the channel drops. macOS cleans
 
 ## Use an installed coding-agent CLI
 
-An installed coding agent is ordinary software on the Computer, like `git` or a compiler. A Local Computer runs it natively as your own user, so an installed `dsh`, `codex`, `claude`, `pi`, or `grok` CLI, your `git` checkout, toolchains, Keychain or file credentials, and proxy settings work as they do in your own terminal.
+An installed coding agent is ordinary software on the Computer, like `git` or a compiler. A Local Computer runs it natively as your own user, so an installed `dsh`, `pi`, `claude`, `codex`, `agy`, or `opencode` CLI, your `git` checkout, toolchains, Keychain or file credentials, and proxy settings work as they do in your own terminal.
 
 The Bot runs the CLI in its shell or through the `process_*` tools, the same way you would. When the CLI is not installed, the Bot installs it as a person would, or asks you to install it and sign in. A Hosted Computer runs only the tools its worker image or its working directory provides. Running a CLI needs no plugin; the optional built-in Coding plugin adds the `coding` Skill with installation, configuration, and usage guidance for these CLIs.
 

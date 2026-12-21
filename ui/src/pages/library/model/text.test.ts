@@ -25,9 +25,9 @@ describe("plugin text", () => {
     expect(packageDescription("email", "English manifest", "en-US")).toContain("mailbox");
     expect(packageDescription("fastmail", "English manifest", "zh-CN")).toContain("审阅");
     expect(packageDescription("gmail", "English manifest", "zh-CN")).toContain("收件箱");
-    expect(packageDescription("coding", "English manifest", "zh-CN")).toContain("dsh");
+    expect(packageDescription("coding", "English manifest", "zh-CN")).toContain("本机编程工具");
     expect(packageDescription("coding", "English manifest", "en-US")).toBe(
-      "Install, configure, and run local coding CLIs like dsh and pi",
+      "Read, edit, and verify software through local coding agents, or install and configure them",
     );
     expect(packageDescription("drawio", "English manifest", "zh-CN")).toContain("白板");
     expect(packageDescription("private-index", "English manifest", "zh-CN")).toBe(
@@ -95,7 +95,27 @@ describe("plugin text", () => {
       expect.arrayContaining(["email", "inbox", "imap", "smtp"]),
     );
     expect(packageKeywords("coding", "zh-CN")).toEqual(
-      expect.arrayContaining(["编程", "代码助手"]),
+      expect.arrayContaining([
+        "编程",
+        "代码助手",
+        "agy",
+        "Antigravity",
+        "OpenCode",
+        "Claude",
+        "Codex",
+      ]),
+    );
+    expect(packageKeywords("coding", "en-US")).toEqual(
+      expect.arrayContaining([
+        "coding",
+        "dsh",
+        "pi",
+        "claude",
+        "codex",
+        "agy",
+        "antigravity",
+        "opencode",
+      ]),
     );
     expect(packageKeywords("context7", "zh-CN")).toEqual(
       expect.arrayContaining(["开发文档", "库文档"]),

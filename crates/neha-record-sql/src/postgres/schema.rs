@@ -5370,6 +5370,46 @@ mod tests {
             );
         }
 
+        // ③b Calling the PL/pgSQL functions inside an owner transaction must
+        // restore `neha.cross_space_scan` on normal return and after a
+        // rolled-back savepoint so direct unscoped owner queries stay closed.
+        let mut owner_tx = owner.begin().await.unwrap();
+        let owner_due: Vec<String> =
+            sqlx::query_scalar("SELECT space_id::text FROM neha_due_wakeups(15)")
+                .fetch_all(&mut *owner_tx)
+                .await
+                .unwrap();
+        assert_eq!(owner_due, vec![space_a.to_string(), space_b.to_string()]);
+        let leaked_after_call: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_leases")
+            .fetch_one(&mut *owner_tx)
+            .await
+            .unwrap();
+        assert_eq!(
+            leaked_after_call, 0,
+            "owner transaction must not retain neha.cross_space_scan after normal return"
+        );
+        sqlx::query("SAVEPOINT sp_guc_test")
+            .execute(&mut *owner_tx)
+            .await
+            .unwrap();
+        let _ = sqlx::query("SELECT set_config('neha.cross_space_scan', '1', true), 1 / 0")
+            .execute(&mut *owner_tx)
+            .await
+            .expect_err("division by zero aborts the savepoint");
+        sqlx::query("ROLLBACK TO SAVEPOINT sp_guc_test")
+            .execute(&mut *owner_tx)
+            .await
+            .unwrap();
+        let leaked_after_savepoint: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_leases")
+            .fetch_one(&mut *owner_tx)
+            .await
+            .unwrap();
+        assert_eq!(
+            leaked_after_savepoint, 0,
+            "rolling back a savepoint must revert transaction-local neha.cross_space_scan"
+        );
+        owner_tx.rollback().await.unwrap();
+
         // ④ Reinstalling policies/functions and grants is idempotent and keeps
         // the owner policy identities intact.
         async fn cross_space_oids(pool: &sqlx::PgPool) -> (Vec<(String, i64)>, Vec<(String, i64)>) {

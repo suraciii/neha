@@ -239,15 +239,18 @@ static PACKAGES: LazyLock<[BuiltinPackage; 10]> = LazyLock::new(|| {
         ),
         package(
             "coding",
-            "1.0.0",
-            "Install, configure, and drive local coding agents like dsh and pi on your Computer.",
+            "1.1.0",
+            "Drive local coding agents (dsh, pi, Claude Code, Codex, Antigravity, OpenCode) to read, change, and verify software, and install or configure them on your Computer.",
             "development",
             &[
                 "coding",
                 "dsh",
                 "pi",
-                "codex",
                 "claude",
+                "codex",
+                "agy",
+                "antigravity",
+                "opencode",
                 "development",
                 "programming",
             ],
@@ -274,10 +277,20 @@ static PACKAGES: LazyLock<[BuiltinPackage; 10]> = LazyLock::new(|| {
                     include_bytes!("../data/plugins/coding/skills/coding/references/pi.md"),
                 ),
                 (
-                    "skills/coding/references/other-agents.md",
-                    include_bytes!(
-                        "../data/plugins/coding/skills/coding/references/other-agents.md"
-                    ),
+                    "skills/coding/references/claude.md",
+                    include_bytes!("../data/plugins/coding/skills/coding/references/claude.md"),
+                ),
+                (
+                    "skills/coding/references/codex.md",
+                    include_bytes!("../data/plugins/coding/skills/coding/references/codex.md"),
+                ),
+                (
+                    "skills/coding/references/agy.md",
+                    include_bytes!("../data/plugins/coding/skills/coding/references/agy.md"),
+                ),
+                (
+                    "skills/coding/references/opencode.md",
+                    include_bytes!("../data/plugins/coding/skills/coding/references/opencode.md"),
                 ),
             ],
         ),

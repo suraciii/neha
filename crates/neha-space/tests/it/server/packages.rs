@@ -1703,7 +1703,14 @@ async fn the_builtin_coding_package_is_a_pure_skill_enabled_for_one_bot() {
         std::str::from_utf8(&files["skills/coding/SKILL.md"]).expect("the Skill is text"),
     )
     .expect("the package's Skill parses");
-    let reference_names = ["dsh.md", "other-agents.md", "pi.md"];
+    let reference_names = [
+        "agy.md",
+        "claude.md",
+        "codex.md",
+        "dsh.md",
+        "opencode.md",
+        "pi.md",
+    ];
     let reference = |name: &str| -> String {
         let path = format!("skills/coding/references/{name}");
         std::str::from_utf8(&files[&path])
@@ -1715,9 +1722,12 @@ async fn the_builtin_coding_package_is_a_pure_skill_enabled_for_one_bot() {
         tool("skill", json!({"name": "coding"})),
         tool("skill", json!({"name": "coding", "reference": "dsh.md"})),
         tool("skill", json!({"name": "coding", "reference": "pi.md"})),
+        tool("skill", json!({"name": "coding", "reference": "claude.md"})),
+        tool("skill", json!({"name": "coding", "reference": "codex.md"})),
+        tool("skill", json!({"name": "coding", "reference": "agy.md"})),
         tool(
             "skill",
-            json!({"name": "coding", "reference": "other-agents.md"}),
+            json!({"name": "coding", "reference": "opencode.md"}),
         ),
         text("done"),
     ])
@@ -1738,7 +1748,16 @@ async fn the_builtin_coding_package_is_a_pure_skill_enabled_for_one_bot() {
         .find(|entry| entry["name"] == json!("coding"))
         .expect("Discover lists Coding");
     assert_eq!(entry["category"], json!("development"));
-    for keyword in ["coding", "dsh", "pi", "codex", "claude"] {
+    for keyword in [
+        "coding",
+        "dsh",
+        "pi",
+        "claude",
+        "codex",
+        "agy",
+        "antigravity",
+        "opencode",
+    ] {
         assert!(
             entry["keywords"]
                 .as_array()
@@ -1867,7 +1886,7 @@ async fn the_builtin_coding_package_is_a_pure_skill_enabled_for_one_bot() {
         let requests = recorded.lock().unwrap();
         assert_eq!(
             requests.len(),
-            5,
+            8,
             "one request per tool call and the final answer"
         );
         let names = tool_names(&requests[0]);
@@ -1921,7 +1940,14 @@ async fn the_builtin_coding_package_is_a_pure_skill_enabled_for_one_bot() {
             "loading the Skill body does not load its references"
         );
 
-        for (request, name) in [(2, "dsh.md"), (3, "pi.md"), (4, "other-agents.md")] {
+        for (request, name) in [
+            (2, "dsh.md"),
+            (3, "pi.md"),
+            (4, "claude.md"),
+            (5, "codex.md"),
+            (6, "agy.md"),
+            (7, "opencode.md"),
+        ] {
             assert_eq!(
                 last_tool_result(&requests[request]),
                 reference(name).as_str(),

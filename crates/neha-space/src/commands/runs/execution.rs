@@ -786,7 +786,7 @@ pub(crate) async fn finish_run(
         None,
     )
     .await;
-    offer_subagent_tools(&mut offered, pending.subagent);
+    offer_subagent_tools(&mut offered, pending.subagent, pending.origin);
     offer_multi_computer_tools(&mut offered, state, pending.run, pending.bot.id);
     let attempted = std::sync::Arc::new(AtomicBool::new(false));
     let log = RunLog {
@@ -1308,11 +1308,17 @@ pub(crate) fn existing_run_token(plane: &CommandPlane, run: Id) -> Option<String
 
 /// Adjusts one Run's tool offer for Subagents.
 ///
-/// A parent Run gets the three Subagent tools; a Board Task defers settlement
-/// until those Subagents finish and deliver. A Subagent Run gets the ordinary
-/// work tools without the ones that address the User, hold the desktop, or
-/// govern the Bot.
-pub(crate) fn offer_subagent_tools(offered: &mut OfferedTools, subagent: Option<Id>) {
+/// A parent Run gets the Subagent tools unless it is an unattended
+/// `ProcessEvent` wake: terminal output must not spawn background Subagents or
+/// launder itself into a watched delivery through the anchor User Message. A
+/// Board Task defers settlement until its Subagents finish and deliver. A
+/// Subagent Run gets the ordinary work tools without the ones that address the
+/// User, hold the desktop, or govern the Bot.
+pub(crate) fn offer_subagent_tools(
+    offered: &mut OfferedTools,
+    subagent: Option<Id>,
+    origin: neha::record::RunOrigin,
+) {
     if subagent.is_some() {
         // A Subagent never reaches the built-in `neha` group: its loader,
         // when it keeps one for an on-demand MCP catalog, reaches only MCP.
@@ -1333,7 +1339,7 @@ pub(crate) fn offer_subagent_tools(offered: &mut OfferedTools, subagent: Option<
                     && !neha_loop::tools::is_task(name)
             }
         });
-    } else {
+    } else if origin != neha::record::RunOrigin::ProcessEvent {
         offered.tools.extend(neha_loop::tools::subagent_specs());
     }
 }
@@ -1440,20 +1446,28 @@ mod tests {
         // whole session family, not only `shell`.
         for name in neha_loop::tools::PROCESS_NAMES {
             let mut tools = offered();
-            offer_subagent_tools(&mut tools, Some(Id::new()));
+            offer_subagent_tools(
+                &mut tools,
+                Some(Id::new()),
+                neha::record::RunOrigin::Subagent,
+            );
             assert!(
                 names(&tools).contains(name),
                 "{name} is offered to a Subagent"
             );
         }
         let mut parent = offered();
-        offer_subagent_tools(&mut parent, None);
+        offer_subagent_tools(&mut parent, None, neha::record::RunOrigin::User);
         assert!(
             names(&parent).contains(&neha_loop::tools::PRESENT_CARD),
             "a non-Subagent Run receives present_card"
         );
         let mut child = offered();
-        offer_subagent_tools(&mut child, Some(Id::new()));
+        offer_subagent_tools(
+            &mut child,
+            Some(Id::new()),
+            neha::record::RunOrigin::Subagent,
+        );
         assert!(
             !names(&child).contains(&neha_loop::tools::PRESENT_CARD),
             "a Subagent never receives present_card"
@@ -1463,7 +1477,11 @@ mod tests {
     #[test]
     fn a_subagent_reads_the_canvas_but_is_never_offered_the_edit() {
         let mut tools = offered();
-        offer_subagent_tools(&mut tools, Some(Id::new()));
+        offer_subagent_tools(
+            &mut tools,
+            Some(Id::new()),
+            neha::record::RunOrigin::Subagent,
+        );
 
         let names = names(&tools);
         assert!(
@@ -1498,7 +1516,11 @@ mod tests {
             description: "Search the docs.".to_owned(),
             parameters: serde_json::json!({"type": "object"}),
         });
-        offer_subagent_tools(&mut tools, Some(Id::new()));
+        offer_subagent_tools(
+            &mut tools,
+            Some(Id::new()),
+            neha::record::RunOrigin::Subagent,
+        );
 
         let names = names(&tools);
         assert!(
@@ -1516,7 +1538,11 @@ mod tests {
         let mut tools = offered();
         tools.mcp = McpCatalog::default().with_neha_group();
         tools.tools.push(neha_loop::tools::load_tools_spec());
-        offer_subagent_tools(&mut tools, Some(Id::new()));
+        offer_subagent_tools(
+            &mut tools,
+            Some(Id::new()),
+            neha::record::RunOrigin::Subagent,
+        );
 
         assert!(
             !tools.mcp.has_builtin(),
@@ -1542,13 +1568,28 @@ mod tests {
                 .iter()
                 .any(|spec| spec.name == tool.name)
         });
-        offer_subagent_tools(&mut tools, None);
+        offer_subagent_tools(&mut tools, None, neha::record::RunOrigin::BoardTask);
 
         let names = names(&tools);
         for spec in neha_loop::tools::subagent_specs() {
             assert!(
                 names.contains(&spec.name.as_str()),
                 "a Board Task Run is offered {}: {names:?}",
+                spec.name
+            );
+        }
+    }
+
+    #[test]
+    fn a_process_event_wake_is_never_offered_subagent_tools() {
+        let mut tools = offered();
+        offer_subagent_tools(&mut tools, None, neha::record::RunOrigin::ProcessEvent);
+
+        let names = names(&tools);
+        for spec in neha_loop::tools::subagent_specs() {
+            assert!(
+                !names.contains(&spec.name.as_str()),
+                "a ProcessEvent wake must not be offered {}: {names:?}",
                 spec.name
             );
         }

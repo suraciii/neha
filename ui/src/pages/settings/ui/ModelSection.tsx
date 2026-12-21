@@ -4,7 +4,7 @@
 // endpoint), and the catalog's own status stays one quiet footer line. Every
 // decision a reader makes here is a Model they can use, not a protocol field.
 import type { JSX } from "@solidjs/web";
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type {
   CatalogPreview,
   CatalogStatus,
@@ -241,9 +241,10 @@ export default function ModelSection(props: ModelSectionProps) {
       return () => release();
     },
   );
-  onCleanup(() => {
-    props.onHead?.(null);
-  });
+  createEffect(
+    () => props.onHead,
+    (onHead) => (onHead ? () => onHead(null) : undefined),
+  );
 
   const deploymentProviders = createMemo(() =>
     props.providers.filter((provider) => provider.scope === "deployment"),

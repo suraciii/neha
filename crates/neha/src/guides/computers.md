@@ -13,23 +13,23 @@ cannot read the User's files or installed software, or install system packages
 browser; a process-local one has neither. Pick it for general work,
 repositories, web tasks, and anything that must not touch the User's machine.
 
-**Local Computer**: a machine the User controls (a laptop, desktop, or dev
-server) that dials out to the Space, with no inbound port. After the owner
-consents, commands and file tools run natively as the machine's user, with no
-host sandbox, so installed coding agents (`codex`, `claude`, and the like) work
-there. Its owner sets the execution policy in **Settings → Personal → Personal
-Computers**; a newly paired machine starts at Ask first and asks once before a
-Bot runs there. Background terminals work on a Bot's Home Local Computer in a
-main Run, but not on a Granted Computer or from a Subagent. Pick it when the
-work needs that machine's files, tools, screen, or coding agents.
+**Local Computer**: a machine the User controls (laptop, desktop, or dev
+server) that dials out to the Space, with no inbound port. After owner consent,
+commands and file tools run natively as that user with no host sandbox, so
+installed coding agents (`dsh`, `pi`, `claude`, `codex`, `agy`, `opencode`)
+work there. Set its policy in **Settings → Personal → Personal Computers**
+(`Run directly`, `Ask once`, `Ask every time`; new machines start at
+`Ask once`). Background terminals work on a Home Local Computer (Run-bound in
+a Subagent) and on an eligible Granted Local Computer in the owner's solo
+private conversation. Pick it when work needs that machine's files, tools,
+screen, or coding agents.
 
-**SSH Computer**: a host the Space signs in to over SSH, to work in the
-remote account's files and tools. It has no `neha` CLI, no Vault shell
-injection, no background terminal (managed process sessions), no Screen, and
-no folder grants. A writable SSH Computer asks before every action that
-executes or writes; a read-only one refuses those and still reads and lists
-files. Pick it for a remote server the Space can reach over SSH without
-installing a daemon.
+**SSH Computer**: a host the Space signs in to over SSH to work in the remote
+account's files and tools. It has no `neha` CLI, no Vault shell injection,
+no background terminal (managed process sessions), no Screen, and no folder
+grants. Writable SSH defaults to `Ask every time` (or `Run directly`);
+read-only refuses execution and writes while still reading and listing files.
+Pick it for an SSH-reachable remote server without a daemon.
 
 ## Check the Space first
 

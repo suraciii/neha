@@ -30,11 +30,7 @@ type DirectoryChoice = "off" | "integrations_sh" | "mcp_registry";
 type OAuthAuthMethod = "none" | "client_secret_basic" | "client_secret_post";
 
 type PendingAction =
-  | "settings-save"
-  | "settings-reset"
-  | "client-save"
-  | "client-reset"
-  | "client-delete";
+  "settings-save" | "settings-reset" | "client-save" | "client-reset" | "client-delete";
 
 function directoryChoiceOf(value: string | null | undefined): DirectoryChoice {
   return value === "integrations_sh" || value === "mcp_registry" ? value : "off";
@@ -561,6 +557,7 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
       class="host__admin-stack"
       role="tabpanel"
       aria-labelledby="host-admin-tab-plugins"
+      // biome-ignore lint/a11y/noNoninteractiveTabindex: WAI-ARIA tabpanel starts one tab stop in so keyboard users can reach its content from the tab.
       tabindex={0}
     >
       <Show when={loading() && view() === null}>

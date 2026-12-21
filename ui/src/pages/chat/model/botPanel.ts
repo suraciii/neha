@@ -11,6 +11,9 @@ import type {
   ThinkingLevel,
 } from "@/shared/api";
 import { isCurrentComputer } from "@/shared/lib/computers";
+import { ruleTargets } from "@/shared/lib/tools";
+
+export { ruleTargets };
 
 // How much thought a Model can give, cheapest first.
 const LEVELS: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "max"];
@@ -114,25 +117,6 @@ export function inUse(models: Model[], model: string): Model | undefined {
 // - `stale`: the Computer was removed, lost its pairing, is no longer granted,
 //   or a Hosted Home does not run Computer actions.
 export type RuleTargetState = "loading" | "ready" | "stale";
-
-// The Computers a new rule may name: a Home that is not Hosted, and every
-// Computer Grant that still names a paired Computer. A Hosted Home runs
-// Computer tools only on its granted Computers, so it is not offered.
-export function ruleTargets(bot: Bot, computers: readonly Computer[]): Computer[] {
-  const known = new Map(computers.map((computer) => [computer.id, computer]));
-  const targets: Computer[] = [];
-  const home = known.get(bot.computer);
-  if (home !== undefined && home.kind !== "hosted" && isCurrentComputer(home)) {
-    targets.push(home);
-  }
-  for (const id of bot.granted_computers ?? []) {
-    const granted = known.get(id);
-    if (granted === undefined || granted.id === home?.id) continue;
-    if (granted.kind === "hosted" || !isCurrentComputer(granted)) continue;
-    targets.push(granted);
-  }
-  return targets;
-}
 
 // The Computer a fresh draft binds: the Home for a Local or SSH Home (even
 // while it is unpaired, so the form can say why), else the first grant.

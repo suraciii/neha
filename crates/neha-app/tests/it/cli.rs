@@ -871,7 +871,7 @@ async fn fake_provider() -> (String, tokio::task::JoinHandle<()>) {
     );
     let app = Router::new().route(
         "/v1/chat/completions",
-        post(move || async move {
+        post(move |_request: axum::body::Bytes| async move {
             Response::builder()
                 .header("content-type", "text/event-stream")
                 .body(axum::body::Body::from(body))
@@ -1020,7 +1020,7 @@ async fn scripted_provider() -> (String, Script, tokio::task::JoinHandle<()>) {
     let script_gate = gate.clone();
     let app = Router::new().route(
         "/v1/chat/completions",
-        post(move || {
+        post(move |_request: axum::body::Bytes| {
             let queued = Arc::clone(&queued);
             let requests = Arc::clone(&requests);
             let gate = gate.clone();

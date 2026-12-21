@@ -42,14 +42,7 @@ export type AdminAccount = AdminAccountView;
 export type AdminSpace = AdminSpaceView;
 
 export type AdminTab =
-  | "invitations"
-  | "access"
-  | "accounts"
-  | "spaces"
-  | "models"
-  | "plugins"
-  | "credits"
-  | "system";
+  "invitations" | "access" | "accounts" | "spaces" | "models" | "plugins" | "credits" | "system";
 
 // The Control Plane's Console capability shapes come from `@/generated/host`,
 // which `just wire-types` generates from the Rust DTOs. An N-1 Control Plane

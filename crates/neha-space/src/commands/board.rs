@@ -1218,6 +1218,7 @@ pub(super) async fn task_cancel(
         if appended.existing {
             return recorded_outcome(context.store, command_id).await;
         }
+        super::runs::release_ended_executions(context, &appended.events);
         return Ok(Outcome {
             committed: appended.events.last().map(|event| event.seq),
             result,
@@ -1818,9 +1819,7 @@ async fn stop_board_and_append(
     if appended.existing {
         return recorded_outcome(context.store, command_id).await;
     }
-    for run in runs {
-        context.runs.release_first_use_for_run(run.id);
-    }
+    super::runs::release_ended_executions(context, &appended.events);
     // An archived or deleted Board keeps no background process: its Thread is
     // no longer addressable, so a surviving process could never wake anyone.
     if let Some(cleanup) = crate::commands::bots::background_cleanup(context) {
@@ -2769,7 +2768,7 @@ pub(crate) async fn settle_from_bot(
             &pending_approvals,
         ));
     }
-    append(
+    let appended = append(
         store,
         command,
         format!("board.tool.settle:{command}"),
@@ -2778,6 +2777,9 @@ pub(crate) async fn settle_from_bot(
         None,
     )
     .await?;
+    if !appended.existing {
+        super::runs::release_ended_executions(&context, &appended.events);
+    }
     Ok(result)
 }
 
@@ -2995,7 +2997,7 @@ pub(crate) async fn delivery_decision_locked(
                 &pending_approvals,
             ));
         }
-        plane
+        let appended = plane
             .store
             .append(neha_record_sql::store::AppendRequest::new(
                 Id::new(),
@@ -3004,6 +3006,9 @@ pub(crate) async fn delivery_decision_locked(
             ))
             .await
             .map_err(store_error)?;
+        if !appended.existing {
+            super::runs::release_ended_runs(&plane.runs, &appended.events);
+        }
         return Ok(DeliveryDecision::Settled { chat: task.group });
     }
     Ok(DeliveryDecision::Continue { parent: binding })

@@ -1451,6 +1451,7 @@ pub(crate) async fn bot_delete_inner(
     }
     // Nothing was torn down before the append. A failed delete left the watch
     // and its control intact for a retry; a committed delete now ends both.
+    super::runs::release_ended_executions(context, &appended.events);
     let closed = context.screens.close_for_bot_locked(bot);
     for screen in &closed.sessions {
         if let Some(link) = context.links.link(screen.computer) {

@@ -17,7 +17,9 @@ use serde_json::json;
 
 use crate::commands::fixtures::{TestSpace, bot_view, call, run_view};
 use crate::commands::tests::test_support::{primary_bot_fixture, run_log_for};
-use neha_bot::run::journal::{ApprovalPlan, PromptParts, RunLog, plan_approval_bound};
+use neha_bot::run::journal::{
+    ApprovalPlan, PromptParts, RunLog, plan_approval_async, plan_approval_bound,
+};
 use neha_record::state::{AccessView, BotView, ChatView, RunStatus, RunView, StandingWorkView};
 
 struct Panel {
@@ -393,8 +395,66 @@ fn process_write_branch_matches_the_owner_schedule_rules() {
         assert!(card.auto_review);
         panel.set_mode(ApprovalMode::NeverAsk);
         assert!(matches!(
-            panel.plan(neha_loop::tools::PROCESS_WRITE, write),
+            panel.plan(neha_loop::tools::PROCESS_WRITE, write.clone()),
             ApprovalPlan::Allow(_)
+        ));
+
+        // Cross-run background `process_write` in an OwnerSchedule without a
+        // prior first-use consent must reach the scheduled Rule branch (never
+        // FirstUseLocal or whole-machine LocalComputer scope).
+        panel.make_owner_schedule(LocalExecutionPolicy::AskFirst);
+        panel.set_mode(ApprovalMode::Standard);
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state
+                .first_use_allowed
+                .remove(&(panel.bot.id, panel.bot.owner, panel.computer));
+            assert!(!state.local_run_allowed(panel.run.id));
+        }
+        panel
+            .space
+            .plane
+            .store
+            .insert_background_process(neha_record::store::background::BackgroundProcessRow {
+                computer_id: panel.computer,
+                session_id: "s1".to_owned(),
+                bot_id: panel.bot.id,
+                chat_id: panel.bot.chat,
+                thread_id: None,
+                origin_message_id: Id::new(),
+                acting_user_id: panel.bot.owner,
+                owner_key: "owner".to_owned(),
+                label: "dev".to_owned(),
+                command_summary: "sleep 60".to_owned(),
+                cwd: "/tmp".to_owned(),
+                pty: false,
+                notify_on_exit: true,
+                watch_id: None,
+                watch_idle_secs: None,
+                watch_max_secs: None,
+                consecutive_auto_wakes: 0,
+                status: neha_record::store::background::BackgroundProcessStatus::Running,
+                exit_code: None,
+                created_at: 0,
+                updated_at: 0,
+                exited_at: None,
+                expires_at: None,
+            })
+            .await
+            .expect("the background process row records");
+        let card =
+            match plan_approval_async(&panel.log(), &call(neha_loop::tools::PROCESS_WRITE, write))
+                .await
+                .expect("the async plan resolves")
+            {
+                ApprovalPlan::Wait(card) => card,
+                _ => panic!("cross-run schedule process_write without first-use must ask"),
+            };
+        assert_eq!(card.reason, ApprovalReason::Rule);
+        assert!(!card.auto_review);
+        assert!(!matches!(
+            card.lasting_scope,
+            Some(ApprovalScope::LocalComputer { .. })
         ));
     });
 }

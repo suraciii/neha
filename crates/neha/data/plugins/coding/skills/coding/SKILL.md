@@ -1,36 +1,50 @@
 ---
 name: coding
-description: Build, debug, or modify software with a local coding agent (dsh, pi, Codex, Claude Code), or install and configure one on the Computer.
+description: "Use whenever the task involves software, a codebase, or a coding agent (dsh, pi, Claude Code, Codex, Antigravity, OpenCode)—building, reading, reviewing, debugging, editing, or setup. Load before touching code: work through a coding agent rather than directly."
 ---
 
 # Coding
 
-## Choose or set up an agent
+## How you work
 
-- Target a Local or SSH Computer. A Worker-shaped Hosted Computer has a read-only root filesystem, so it is not an install target for local coding CLIs.
-- Probe what is already installed: `command -v dsh pi codex claude` on POSIX, `Get-Command` on Windows.
-- Follow an explicit User choice or a saved Memory preference. Otherwise reuse an already ready local agent, preferring `dsh` or `pi` when several are ready.
-- Before installing or configuring an agent, read its reference file below. Pick by the machine and provider: `dsh` for DeepSeek, `dsh web`, or workspace sandboxing with Node `^24.22.3 || >=26.13.1`; `pi` for multi-provider environment variables, browser OAuth login, or the managed installer with bundled Node.
-- Ask for explicit User confirmation before installing software, unless the User already asked to install that specific CLI. A Local Computer's `Allow` policy runs commands without an Approval card.
-- For CLI authentication, start the tool's native sign-in flow inside a PTY (`process_start(pty: true)`), or direct the User to update the local environment or config file directly.
-- After setup succeeds, save the User's preferred agent to Memory when that preference is likely to recur.
+- Drive a coding agent the way a human does: handle every code read, codebase investigation, review, edit, and code-level test through the coding agent rather than touching source code yourself.
+- Stay on the human side—align goals with the User, pass the product/Board/Memory context the coding agent needs, and reuse the same coding-agent session across analysis, implementation, and follow-up fixes.
+- Have the coding agent run its own build/test checks and return a clear outcome; focus your own verification on user-facing results and report in plain language.
 
-## Run in the background
+## 1. Ensure a ready agent
 
-- Work in the target repository or a clean project subfolder under the Bot's working folder.
-- Start every coding-agent run with `process_start(background: true, notify_on_exit: true, label: "<tool> · <short task>")`. Put session and resume flags in the position its reference gives (before `-p` for `pi` and `claude`; `codex exec resume <thread_id>` leading for `codex`) so the Background Processes panel identifies the tool and offers one-click session copy.
+Complete this setup gate before starting code work; skip straight to Step 2 once a chosen agent is installed and ready.
+
+- **Computer**: Target a Local Computer (Home, or Granted in the owner's solo private conversation). Hosted Workers have a read-only root filesystem and SSH Computers have no `process_*` sessions—if the current Computer cannot run local coding CLIs, help the User switch to or pair a Local Computer first.
+- **Detect**: Check what is already installed (`command -v dsh pi claude codex agy opencode` on POSIX; `Get-Command` on Windows). Honor an explicit User choice (including another installed CLI via its `--help`) or saved Memory preference; otherwise reuse an already ready agent, preferring `dsh` or `pi`.
+- **If none is installed**: Ask the User which coding agent they want to install—offer 2–3 clear choices suited to their setup (such as `pi` or `opencode` for multi-provider, `dsh` for DeepSeek/sandbox, or `claude`/`codex`/`agy` if they use those accounts). Confirm before installing unless they already asked for that CLI (`Run directly` executes without an Approval card), then load its reference and install it.
+- **If installed but not configured**: Check readiness using the tool's reference, then help the User finish setup:
+  - Guide the User to pick a model provider and authentication method.
+  - For browser/device OAuth sign-in, start the CLI's native login flow in a PTY (`process_start(pty: true)`) and pass the login link or code to the User.
+  - For API keys, collect them with `request_credential` (never ask for plaintext keys in Chat) and wire them into the CLI's environment or local config per its reference, or let the User configure local files directly.
+  - Re-check readiness before moving on, and save a recurring agent preference to Memory.
+
+## 2. Run the coding agent
+
+Load the chosen agent's reference before its first run in the conversation.
+
+- Work in the target repository, a clean subfolder under the Bot's working directory, or a `git worktree` for parallel tracks.
+- Start coding-agent runs with `process_start(background: true, notify_on_exit: true, label: "<tool> · <short task>")` (inside a Subagent, use Run-bound `process_start(background: false)` with `process_read(wait_for_exit: true)`).
+- Keep session and resume flags in the position the reference specifies (before `-p` for `pi`, `claude`, and `agy`; `codex exec resume <thread_id>` leading for `codex`; `-s`/`--session` on `opencode run`) so the Background Processes panel identifies the tool and offers one-click session copy.
 - Wait on exit or silence wakes rather than tight polling.
 
-## Verify before reporting
+## 3. Verify and deliver
 
-- Confirm the run truly finished: check structured JSON final status when a CLI exits `0` on model errors, then run the tests or inspect the built output.
-- Deliver concrete results matched to the depth the User wants: a summary, diffs, screenshots, or a saved Page.
-- Stay in the current Chat by default. Suggest a Board when the work spans several tracks or ongoing product iterations.
+- Confirm the run truly finished: check structured JSON final status when a CLI exits `0` on model errors, and confirm its build/test checks passed.
+- Deliver concrete outcomes matched to what the User wants (summary, screenshots, local preview URL, or a saved Page). Stay in Chat by default; suggest a Board for multi-track or ongoing work.
 
 ## References
 
 Load one with `skill(name: "coding", reference: "<file>")` before installing, configuring, or running that tool:
 
-- `dsh.md` — `dsh` install, headless credential and profile gotchas, `--profile headless --json`, `--session-id` resume, and `dsh web` handoff.
-- `pi.md` — `pi` install, `pi auth` check and login, `--session-id <id> -p --mode json`, resume, and `--export` HTML reports.
-- `other-agents.md` — readiness checks, headless commands, and gotchas for `codex` and `claude`.
+- `dsh.md` — DeepSeek / `dsh web` / workspace sandbox (Node `^24.22.3 || >=26.13.1`); install, headless credentials & provider patch, `--profile headless --json`, `--session-id` resume.
+- `pi.md` — multi-provider env vars, browser OAuth, or bundled-Node installer; install, `pi auth` check/login, `--session-id <id> -p --mode json`, resume, `--export` HTML reports.
+- `claude.md` — Anthropic Claude Code; native installer (no Node), `claude auth`, `-p --output-format json`, `--permission-mode`, `--session-id`/`--resume`.
+- `codex.md` — OpenAI Codex CLI; install, `codex login` (device auth / `--with-api-key`), `codex exec --json -s workspace-write`, `exec review`, `exec resume` limits.
+- `agy.md` — Google Antigravity CLI (`agy`); install, `agy login --status`/`--no-browser`, `-p --output-format json`, `--mode`/`--sandbox`, `--resume`.
+- `opencode.md` — open-source multi-provider OpenCode v2; install, `opencode auth`, `opencode run --standalone --format json --auto -s <id>`.

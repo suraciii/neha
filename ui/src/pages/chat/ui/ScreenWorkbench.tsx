@@ -1,4 +1,4 @@
-import { createEffect, onCleanup, Show } from "solid-js";
+import { createEffect, Show } from "solid-js";
 import type { Commands, FileSummary } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { createProcessList, type ProcessSessionItem } from "@/shared/lib/computers";
@@ -24,15 +24,15 @@ export function ScreenProcessList(props: {
     },
   );
   createEffect(
-    () => list.refresh,
-    (refresh) => {
-      props.onRefresh(refresh);
+    () => ({ refresh: list.refresh, onRefresh: props.onRefresh, onItems: props.onItems }),
+    ({ refresh, onRefresh, onItems }) => {
+      onRefresh(refresh);
+      return () => {
+        onRefresh(null);
+        onItems([]);
+      };
     },
   );
-  onCleanup(() => {
-    props.onRefresh(null);
-    props.onItems([]);
-  });
   return null;
 }
 
@@ -72,7 +72,6 @@ export default function ScreenWorkbench(props: {
               items={props.processItems}
               commands={commands()}
               onChanged={props.onRefreshProcesses}
-              resetKey={props.computer}
             />
           )}
         </Show>

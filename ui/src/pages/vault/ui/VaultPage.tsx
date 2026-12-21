@@ -4,7 +4,7 @@
 // themselves are the shell's shared read.
 import type { JSX } from "@solidjs/web";
 import type { Accessor } from "solid-js";
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type {
   Bot,
   Commands,
@@ -211,7 +211,10 @@ export default function VaultPage(props: VaultPageProps) {
       return () => release();
     },
   );
-  onCleanup(() => props.onHead?.(null));
+  createEffect(
+    () => props.onHead,
+    (onHead) => (onHead ? () => onHead(null) : undefined),
+  );
 
   function head(): VaultHead {
     const current = view();

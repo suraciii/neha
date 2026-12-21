@@ -184,6 +184,7 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
       id="host-admin-panel-models"
       role="tabpanel"
       aria-labelledby="host-admin-tab-models"
+      // biome-ignore lint/a11y/noNoninteractiveTabindex: WAI-ARIA tabpanel starts one tab stop in so keyboard users can reach its content from the tab.
       tabindex={0}
     >
       <section class="host__section" aria-labelledby="host-admin-models-title">

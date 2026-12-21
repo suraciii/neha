@@ -163,7 +163,7 @@ async fn fake_provider() -> (String, tokio::task::JoinHandle<()>) {
     );
     let app = Router::new().route(
         "/v1/chat/completions",
-        post(move || async move {
+        post(move |_request: axum::body::Bytes| async move {
             Response::builder()
                 .header(CONTENT_TYPE, "text/event-stream")
                 .body(Body::from(body))
@@ -1391,7 +1391,7 @@ async fn failing_provider() -> (String, tokio::task::JoinHandle<()>) {
 
     let app = Router::new().route(
         "/v1/chat/completions",
-        post(|| async { (axum::http::StatusCode::UNAUTHORIZED, "no") }),
+        post(|_request: axum::body::Bytes| async { (axum::http::StatusCode::UNAUTHORIZED, "no") }),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -1416,7 +1416,10 @@ async fn huge_provider() -> (String, tokio::task::JoinHandle<()>) {
     );
     let app = Router::new().route(
         "/v1/chat/completions",
-        post(move || {
+        // Drain the full request body before closing the connection; leaving
+        // unread request bytes in the loopback receive buffer causes Linux to
+        // emit TCP RST on close and abort the client's 1 MiB SSE read.
+        post(move |_request: axum::body::Bytes| {
             let body = body.clone();
             async move {
                 Response::builder()

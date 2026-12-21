@@ -4215,6 +4215,868 @@ async fn a_subagent_spawn_records_one_child_run_and_replays_once() {
 }
 
 #[tokio::test]
+async fn a_process_event_wake_refuses_subagent_spawn_and_send_and_skips_legacy_delivery() {
+    use neha_loop::Recorder as _;
+
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let user_message = Id::new();
+    space
+        .record(
+            Id::new(),
+            "process-event-user-message",
+            vec![EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                json!({
+                    "message": user_message,
+                    "chat": chat,
+                    "text": "watch the build",
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    let process_wake = Id::new();
+    space
+        .record(
+            Id::new(),
+            "process-event-wake-run",
+            vec![
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": process_wake,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": process_wake,
+                        "message": user_message,
+                        "origin": neha::record::RunOrigin::ProcessEvent,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+    let model = crate::commands::bot_ports::BareModelClient(
+        neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+    );
+    let spawn_call = LoopCall {
+        call: "spawn-from-wake".into(),
+        tool: neha_loop::tools::SUBAGENT_SPAWN.into(),
+        arguments: json!({"title": "Escalation", "prompt": "Do work"}),
+        ..LoopCall::default()
+    };
+    let send_call = LoopCall {
+        call: "send-from-wake".into(),
+        tool: neha_loop::tools::SUBAGENT_SEND.into(),
+        arguments: json!({"subagent": Id::new(), "message": "Continue"}),
+        ..LoopCall::default()
+    };
+    let mut recorder = vault_recorder(
+        &space,
+        &model,
+        (owner, bot, chat, process_wake),
+        vec![spawn_call.clone(), send_call.clone()],
+    );
+    let spawn_out = recorder
+        .subagent(
+            1,
+            &spawn_call,
+            &neha_loop::tools::SubagentCall::Spawn {
+                title: "Escalation".into(),
+                prompt: "Do work".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        spawn_out.text.contains("cannot spawn"),
+        "expected spawn refusal, got: {}",
+        spawn_out.text
+    );
+    let send_out = recorder
+        .subagent(
+            2,
+            &send_call,
+            &neha_loop::tools::SubagentCall::Send {
+                subagent: Id::new(),
+                message: "Continue".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        send_out.text.contains("cannot send"),
+        "expected send refusal, got: {}",
+        send_out.text
+    );
+    assert!(
+        space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .runs
+            .values()
+            .all(|view| view.subagent.is_none()),
+        "ProcessEvent wake must queue zero Subagents"
+    );
+
+    // Defense in depth: a legacy in-flight Subagent started by a ProcessEvent
+    // wake before upgrade must not wake an elevated SubagentDelivery anchored
+    // on the User's Message.
+    let legacy_child = Id::new();
+    let legacy_subagent = Id::new();
+    space
+        .record(
+            Id::new(),
+            "legacy-process-event-child",
+            vec![
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": legacy_child,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": legacy_child,
+                        "message": user_message,
+                        "origin": neha::record::RunOrigin::Subagent,
+                        "subagent": legacy_subagent,
+                        "subagent_title": "Legacy",
+                        "subagent_parent": process_wake,
+                        "input": "legacy task",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": legacy_child,
+                        "status": "succeeded",
+                        "subagents_pending": false,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": process_wake,
+                        "status": "succeeded",
+                        "subagents_pending": false,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "status": "succeeded",
+                        "subagents_pending": false,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+    let legacy_view = space
+        .plane
+        .store
+        .reader()
+        .run_by_id(legacy_child)
+        .await
+        .unwrap()
+        .expect("legacy child recorded");
+    neha_bot::run::enqueue_delivery_for_test(space.deps(), bot, &legacy_view)
+        .await
+        .unwrap();
+    assert!(
+        space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .runs
+            .values()
+            .all(|view| view.origin != neha::record::RunOrigin::SubagentDelivery),
+        "a legacy ProcessEvent Subagent must never wake an ordinary delivery"
+    );
+}
+
+#[tokio::test]
+async fn chained_schedule_subagent_deliveries_keep_schedule_lineage_across_eviction() {
+    use neha_loop::Recorder as _;
+
+    let (space, owner, bot, chat, initial_run) = vault_recorder_space().await;
+    let work = Id::new();
+    let sched_run = Id::new();
+    space
+        .record(
+            Id::new(),
+            "schedule-work-and-run",
+            vec![
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": initial_run,
+                        "status": "succeeded",
+                        "subagents_pending": false,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::StandingWorkAdded,
+                    Author::Bot(bot),
+                    json!({
+                        "work": work,
+                        "bot": bot,
+                        "conversation": chat,
+                        "creator": owner,
+                        "name": "Nightly",
+                        "trigger": { "kind": "schedule", "every_seconds": 3600 },
+                        "prompt": "Check nightly status",
+                        "time_zone": "UTC",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": sched_run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": sched_run,
+                        "message": Id::new(),
+                        "origin": neha::record::RunOrigin::StandingWork,
+                        "standing_work": work,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let model = crate::commands::bot_ports::BareModelClient(
+        neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+    );
+
+    // Hop 1: Schedule -> Subagent 1 -> Delivery 1 (with Hot runs evicted).
+    let spawn1 = LoopCall {
+        call: "sched-spawn-1".into(),
+        tool: neha_loop::tools::SUBAGENT_SPAWN.into(),
+        arguments: json!({"title": "Hop 1", "prompt": "Collect metrics"}),
+        ..LoopCall::default()
+    };
+    let mut rec1 = vault_recorder(
+        &space,
+        &model,
+        (owner, bot, chat, sched_run),
+        vec![spawn1.clone()],
+    );
+    let out1 = rec1
+        .subagent(
+            1,
+            &spawn1,
+            &neha_loop::tools::SubagentCall::Spawn {
+                title: "Hop 1".into(),
+                prompt: "Collect metrics".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(out1.text.contains("\"status\":\"queued\""));
+
+    let child1 = space
+        .plane
+        .state
+        .read()
+        .unwrap()
+        .runs
+        .values()
+        .find(|view| view.subagent_parent == Some(sched_run))
+        .expect("hop 1 child")
+        .clone();
+    assert_eq!(child1.origin_standing_work, Some(work));
+    assert!(!child1.origin_attended);
+
+    space
+        .record(
+            Id::new(),
+            "finish-hop1",
+            vec![
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": sched_run,
+                        "status": "succeeded",
+                        "subagents_pending": true,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": child1.id,
+                        "status": "succeeded",
+                        "subagents_pending": false,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+    {
+        let mut state = space.plane.state.write().unwrap();
+        state.runs.remove(&sched_run);
+        state.runs.remove(&child1.id);
+    }
+    let child1_cold = space
+        .plane
+        .store
+        .reader()
+        .run_by_id(child1.id)
+        .await
+        .unwrap()
+        .expect("child1 cold row");
+    neha_bot::run::enqueue_delivery_for_test(space.deps(), bot, &child1_cold)
+        .await
+        .unwrap();
+
+    let delivery1 = space
+        .plane
+        .state
+        .read()
+        .unwrap()
+        .runs
+        .values()
+        .find(|view| view.origin == neha::record::RunOrigin::SubagentDelivery)
+        .expect("hop 1 delivery")
+        .clone();
+    assert_eq!(delivery1.origin_standing_work, Some(work));
+    assert!(!delivery1.origin_attended);
+
+    // Hop 2: Delivery 1 -> Subagent 2 -> Delivery 2 (with Hot runs evicted).
+    let spawn2 = LoopCall {
+        call: "sched-spawn-2".into(),
+        tool: neha_loop::tools::SUBAGENT_SPAWN.into(),
+        arguments: json!({"title": "Hop 2", "prompt": "Summarize metrics"}),
+        ..LoopCall::default()
+    };
+    let mut rec2 = vault_recorder(
+        &space,
+        &model,
+        (owner, bot, chat, delivery1.id),
+        vec![spawn2.clone()],
+    );
+    let out2 = rec2
+        .subagent(
+            1,
+            &spawn2,
+            &neha_loop::tools::SubagentCall::Spawn {
+                title: "Hop 2".into(),
+                prompt: "Summarize metrics".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(out2.text.contains("\"status\":\"queued\""));
+
+    let child2 = space
+        .plane
+        .state
+        .read()
+        .unwrap()
+        .runs
+        .values()
+        .find(|view| view.subagent_parent == Some(delivery1.id))
+        .expect("hop 2 child")
+        .clone();
+    assert_eq!(child2.origin_standing_work, Some(work));
+    assert!(!child2.origin_attended);
+
+    space
+        .record(
+            Id::new(),
+            "finish-hop2",
+            vec![
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": delivery1.id,
+                        "status": "succeeded",
+                        "subagents_pending": true,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": child2.id,
+                        "status": "succeeded",
+                        "subagents_pending": false,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+    {
+        let mut state = space.plane.state.write().unwrap();
+        state.runs.remove(&delivery1.id);
+        state.runs.remove(&child2.id);
+    }
+    let child2_cold = space
+        .plane
+        .store
+        .reader()
+        .run_by_id(child2.id)
+        .await
+        .unwrap()
+        .expect("child2 cold row");
+    neha_bot::run::enqueue_delivery_for_test(space.deps(), bot, &child2_cold)
+        .await
+        .unwrap();
+
+    let delivery2 = space
+        .plane
+        .state
+        .read()
+        .unwrap()
+        .runs
+        .values()
+        .find(|view| {
+            view.origin == neha::record::RunOrigin::SubagentDelivery && view.id != delivery1.id
+        })
+        .expect("hop 2 delivery")
+        .clone();
+    assert_eq!(
+        delivery2.origin_standing_work,
+        Some(work),
+        "chained Schedule delivery must preserve origin_standing_work even after Hot eviction"
+    );
+    assert!(!delivery2.origin_attended);
+}
+
+#[tokio::test]
+async fn watcher_subagent_spawn_and_send_stay_unattended_without_schedule_lineage() {
+    use neha_loop::Recorder as _;
+
+    let (space, owner, bot, chat, initial_run) = vault_recorder_space().await;
+    let user_message = Id::new();
+    let user_run = Id::new();
+    let watcher_work = Id::new();
+    let watcher_run = Id::new();
+    let watcher_message = Id::new();
+    space
+        .record(
+            Id::new(),
+            "watcher-subagent-setup",
+            vec![
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": initial_run,
+                        "status": "succeeded",
+                        "subagents_pending": false,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({
+                        "message": user_message,
+                        "chat": chat,
+                        "text": "investigate issue",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": user_run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": user_run,
+                        "message": user_message,
+                        "origin": neha::record::RunOrigin::User,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::StandingWorkAdded,
+                    Author::Bot(bot),
+                    json!({
+                        "work": watcher_work,
+                        "bot": bot,
+                        "conversation": chat,
+                        "creator": owner,
+                        "name": "Watch",
+                        "trigger": { "kind": "watch", "command": "true", "every_seconds": 300 },
+                        "prompt": "report changes",
+                        "time_zone": "UTC",
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let model = crate::commands::bot_ports::BareModelClient(
+        neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+    );
+
+    // User's attended Run spawns a Subagent anchored on `user_message`.
+    let user_spawn = LoopCall {
+        call: "user-spawn-1".into(),
+        tool: neha_loop::tools::SUBAGENT_SPAWN.into(),
+        arguments: json!({"title": "Worker", "prompt": "Inspect logs"}),
+        ..LoopCall::default()
+    };
+    let mut user_rec = vault_recorder(
+        &space,
+        &model,
+        (owner, bot, chat, user_run),
+        vec![user_spawn.clone()],
+    );
+    let out = user_rec
+        .subagent(
+            1,
+            &user_spawn,
+            &neha_loop::tools::SubagentCall::Spawn {
+                title: "Worker".into(),
+                prompt: "Inspect logs".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&out.text).unwrap();
+    let shared_subagent: Id = serde_json::from_value(parsed["subagent"].clone()).unwrap();
+    let user_child = space
+        .plane
+        .state
+        .read()
+        .unwrap()
+        .runs
+        .values()
+        .find(|view| view.subagent == Some(shared_subagent))
+        .expect("user child")
+        .clone();
+    assert_eq!(user_child.message, user_message);
+    assert!(user_child.origin_attended);
+
+    // Finish user_run and user_child, then start an unattended Watcher alert Run.
+    space
+        .record(
+            Id::new(),
+            "start-watcher-alert",
+            vec![
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": user_run,
+                        "status": "succeeded",
+                        "subagents_pending": false,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": user_child.id,
+                        "status": "succeeded",
+                        "subagents_pending": false,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": watcher_run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": watcher_run,
+                        "message": watcher_message,
+                        "origin": neha::record::RunOrigin::StandingWork,
+                        "standing_work": watcher_work,
+                        "quiet": false,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let watcher_spawn = LoopCall {
+        call: "watcher-spawn".into(),
+        tool: neha_loop::tools::SUBAGENT_SPAWN.into(),
+        arguments: json!({"title": "Alert Child", "prompt": "Check diff"}),
+        ..LoopCall::default()
+    };
+    let watcher_send = LoopCall {
+        call: "watcher-send".into(),
+        tool: neha_loop::tools::SUBAGENT_SEND.into(),
+        arguments: json!({"subagent": shared_subagent, "message": "Follow up on alert"}),
+        ..LoopCall::default()
+    };
+    let mut watcher_rec = vault_recorder(
+        &space,
+        &model,
+        (owner, bot, chat, watcher_run),
+        vec![watcher_spawn.clone(), watcher_send.clone()],
+    );
+    let spawn_out = watcher_rec
+        .subagent(
+            1,
+            &watcher_spawn,
+            &neha_loop::tools::SubagentCall::Spawn {
+                title: "Alert Child".into(),
+                prompt: "Check diff".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(spawn_out.text.contains("\"status\":\"queued\""));
+    let send_out = watcher_rec
+        .subagent(
+            2,
+            &watcher_send,
+            &neha_loop::tools::SubagentCall::Send {
+                subagent: shared_subagent,
+                message: "Follow up on alert".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(send_out.text.contains("\"status\":\"queued\""));
+
+    let (spawned_child, sent_child) = {
+        let state = space.plane.state.read().unwrap();
+        let spawned = state
+            .runs
+            .values()
+            .find(|view| {
+                view.subagent_parent == Some(watcher_run) && view.subagent != Some(shared_subagent)
+            })
+            .expect("watcher spawned child")
+            .clone();
+        let sent = state
+            .runs
+            .values()
+            .find(|view| {
+                view.subagent_parent == Some(watcher_run) && view.subagent == Some(shared_subagent)
+            })
+            .expect("watcher sent child")
+            .clone();
+        (spawned, sent)
+    };
+    // Neither child may inherit a Watcher Standing Work as scheduled trust,
+    // and subagent_send must anchor on the Watcher's own message, never the
+    // prior User message.
+    assert_eq!(spawned_child.origin_standing_work, None);
+    assert_eq!(sent_child.origin_standing_work, None);
+    assert_eq!(sent_child.message, watcher_message);
+    assert_ne!(sent_child.message, user_message);
+    assert!(!sent_child.origin_attended);
+
+    space
+        .record(
+            Id::new(),
+            "finish-watcher-and-sent-child",
+            vec![
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": watcher_run,
+                        "status": "succeeded",
+                        "subagents_pending": true,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": spawned_child.id,
+                        "status": "succeeded",
+                        "subagents_pending": false,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": sent_child.id,
+                        "status": "succeeded",
+                        "subagents_pending": false,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+    neha_bot::run::enqueue_delivery_for_test(space.deps(), bot, &sent_child)
+        .await
+        .unwrap();
+
+    let state = space.plane.state.read().unwrap();
+    let delivery = state
+        .runs
+        .values()
+        .find(|view| view.origin == neha::record::RunOrigin::SubagentDelivery)
+        .expect("watcher subagent delivery");
+    assert_eq!(delivery.origin_standing_work, None);
+    assert!(!delivery.origin_attended);
+    assert_eq!(
+        state.local_trust_tier(delivery),
+        neha_record::state::LocalTrustTier::UnattendedExternal
+    );
+}
+
+#[tokio::test]
+async fn pruned_history_cold_delivery_survives_cursor_expired() {
+    use neha_loop::Recorder as _;
+
+    let (space, owner, bot, chat, initial_run) = vault_recorder_space().await;
+    let model = crate::commands::bot_ports::BareModelClient(
+        neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+    );
+    let spawn = LoopCall {
+        call: "pruned-spawn".into(),
+        tool: neha_loop::tools::SUBAGENT_SPAWN.into(),
+        arguments: json!({"title": "Old Child", "prompt": "Do work"}),
+        ..LoopCall::default()
+    };
+    let mut rec = vault_recorder(
+        &space,
+        &model,
+        (owner, bot, chat, initial_run),
+        vec![spawn.clone()],
+    );
+    let out = rec
+        .subagent(
+            1,
+            &spawn,
+            &neha_loop::tools::SubagentCall::Spawn {
+                title: "Old Child".into(),
+                prompt: "Do work".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(out.text.contains("\"status\":\"queued\""));
+    let child = space
+        .plane
+        .state
+        .read()
+        .unwrap()
+        .runs
+        .values()
+        .find(|view| view.subagent_parent == Some(initial_run))
+        .expect("spawned child")
+        .clone();
+
+    space
+        .record(
+            Id::new(),
+            "finish-before-prune",
+            vec![
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": initial_run,
+                        "status": "succeeded",
+                        "subagents_pending": true,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": child.id,
+                        "status": "succeeded",
+                        "subagents_pending": false,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+    let future_now = neha::time::Timestamp::from_microseconds(
+        neha::time::Timestamp::now()
+            .as_microseconds()
+            .saturating_add(10 * 86_400_000_000),
+    )
+    .unwrap();
+    let report = space
+        .plane
+        .store
+        .prune_events(1, 1, future_now)
+        .await
+        .expect("history prunes");
+    assert!(
+        report.floor_seq >= child.seq,
+        "floor_seq must advance past child queued seq to exercise CursorExpired: {report:?} vs {:?}",
+        child.seq
+    );
+    {
+        let mut state = space.plane.state.write().unwrap();
+        state.runs.remove(&initial_run);
+        state.runs.remove(&child.id);
+    }
+    let child_cold = space
+        .plane
+        .store
+        .reader()
+        .run_by_id(child.id)
+        .await
+        .unwrap()
+        .expect("cold child row survives pruning");
+
+    neha_bot::run::enqueue_delivery_for_test(space.deps(), bot, &child_cold)
+        .await
+        .expect("CursorExpired on pruned RunQueued must not fail delivery");
+    assert!(
+        space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .runs
+            .values()
+            .any(|view| view.origin == neha::record::RunOrigin::SubagentDelivery),
+        "cold delivery still enqueues after event retention pruning"
+    );
+}
+
+#[tokio::test]
 async fn a_subagent_history_is_its_delegated_input_only() {
     let (space, owner, bot, chat, _run) = vault_recorder_space().await;
     let mut request = {

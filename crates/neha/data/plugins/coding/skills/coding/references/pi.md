@@ -8,7 +8,7 @@ Install after User confirmation.
 
 - macOS and Linux (recommended; ships a private Node):
   `curl -fsSL https://pi.dev/install.sh | sh`
-  Installs to `~/.pi/agent/bin/pi`. On a Local Computer, `neha-computer` already probes `~/.pi/agent/bin`, so `neha computer run` needs no restart. On an SSH Computer, use the absolute path or add `~/.pi/agent/bin` to the PATH your shell uses.
+  Installs to `~/.pi/agent/bin/pi`. On a Local Computer, `neha-computer` already probes `~/.pi/agent/bin`, so `neha computer run` needs no restart.
 - Windows:
   `powershell -c "irm https://pi.dev/install.ps1 | iex"`
   The default `bash` tool needs Git for Windows. For native PowerShell, set `"defaultTools": ["read", "powershell", "edit", "write"]` in `~/.pi/agent/settings.json`, or pass `--tools +powershell,-bash`.
@@ -27,6 +27,8 @@ Pass `--provider` or `--model`. Exit `0` means ready, `1` not configured, and `2
 
 For interactive login, run `pi auth login <provider> --no-browser` in a PTY with `process_start(pty: true)`, then give the login link or device code to the User.
 
+For API-key setup, call `request_credential` with the matching provider entry name (for example `anthropic-api-key` → `ANTHROPIC_API_KEY`, `openai-api-key` → `OPENAI_API_KEY`, `deepseek-api-key` → `DEEPSEEK_API_KEY`), which Neha injects directly into `shell` and `process_start`. If the User grants an entry under another name, map the exact `env` variable reported by `request_credential`/`list_credentials` on launch (for example `ANTHROPIC_API_KEY="$<VAULT_ENV>" pi ...`) without printing the secret.
+
 ## Run and resume
 
 Choose a short safe session ID whose first and last characters are letters or digits, matching `^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$` and at most 128 characters, such as `pi-fix-auth`. `pi` creates that ID when it does not exist yet. Put `--session-id <id>` before `-p` so the Background Processes panel recognizes the tool and exposes `pi --session <id>` for any option combination:
@@ -41,4 +43,4 @@ With `--mode json`, `pi` still exits `0` when the assistant `stopReason` is `"er
 
 ## Export an HTML report
 
-`pi --export <path-to-jsonl> <out.html>` needs the real session file path, such as `~/.pi/agent/sessions/--<encoded-cwd>--/<timestamp>_<id>.jsonl`. A bare session ID fails with File not found. On a Local Computer the exported HTML can be delivered with `neha page save`; on an SSH Computer, return it through the available file transfer or attachment path.
+`pi --export <path-to-jsonl> <out.html>` needs the real session file path, such as `~/.pi/agent/sessions/--<encoded-cwd>--/<timestamp>_<id>.jsonl`. A bare session ID fails with File not found. Deliver the exported HTML with `neha page save`.

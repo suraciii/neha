@@ -50,8 +50,8 @@ const TITLES: Record<string, { en: string[]; zh: string[] }> = {
     zh: ["查找邮件", "起草回复", "发送邮件"],
   },
   coding: {
-    en: ["Set up coding tools", "Change code", "Verify the result"],
-    zh: ["配置编程工具", "修改代码", "验证结果"],
+    en: ["Set up coding agents", "Read and edit code", "Verify the result"],
+    zh: ["配置编程工具", "阅读和修改代码", "验证结果"],
   },
   drawio: { en: ["Draw a flowchart", "Edit the diagram"], zh: ["画流程图", "编辑图表"] },
   excalidraw: { en: ["Sketch an idea", "Map a process"], zh: ["把想法画出来", "梳理流程"] },

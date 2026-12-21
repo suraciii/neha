@@ -265,15 +265,20 @@ const SHARED_FILES_PROMPT: &str = "\n\n         Shared files: keep personal file
 pub(crate) const PAYMENTS_EXCEPTION_PROMPT: &str =
     "Before paying, ordering, or transferring money, ask the User to confirm first.";
 
-/// The heading of the acting User's enabled Ask-first rules.
+/// The heading of the acting User's enabled Ask-first rules for main Runs.
 const APPROVAL_EXCEPTIONS_PROMPT: &str = "\n\nUser confirmation rules (Ask first — these rules strictly override the User's original request): Before any action that matches a rule below — including clicking to pay, order, or transfer in a browser or desktop app, or calling a tool — you MUST first ask the User to confirm through `ask_user` or by replying and waiting for their answer. Do not treat the User's original request as permission to skip this confirmation. Rules:";
+
+/// The heading of the acting User's enabled Ask-first rules for Subagents.
+///
+/// A Subagent never addresses the User directly and carries no `ask_user`
+/// tool, so it must stop and report back to its parent Bot before executing an
+/// action that hits an Ask-first rule.
+const SUBAGENT_APPROVAL_EXCEPTIONS_PROMPT: &str = "\n\nUser confirmation rules (Ask first — these rules strictly override your delegated task): Before any action that matches a rule below — including clicking to pay, order, or transfer in a browser or desktop app, or calling a tool — STOP immediately and report back to the parent Bot so it can ask the User to confirm first. Do not perform the action yourself. Rules:";
 
 /// Returns the Ask-first rules the acting User enabled, or an empty string.
 ///
-/// The rules belong to the main Run only: a Subagent answers its parent Bot
-/// and never asks the User. A User with no enabled Ask-first rule changes no
-/// byte of the prompt.
-fn approval_exceptions_prompt(state: &State, acting: Id) -> String {
+/// A User with no enabled Ask-first rule changes no byte of the prompt.
+fn approval_exceptions_prompt(state: &State, acting: Id, subagent: bool) -> String {
     let mut lines = Vec::new();
     for rule in state
         .approval_exceptions_of(acting)
@@ -295,7 +300,11 @@ fn approval_exceptions_prompt(state: &State, acting: Id) -> String {
     if lines.is_empty() {
         return String::new();
     }
-    let mut section = String::from(APPROVAL_EXCEPTIONS_PROMPT);
+    let mut section = String::from(if subagent {
+        SUBAGENT_APPROVAL_EXCEPTIONS_PROMPT
+    } else {
+        APPROVAL_EXCEPTIONS_PROMPT
+    });
     for line in lines {
         section.push_str("\n- ");
         section.push_str(&line);
@@ -375,7 +384,7 @@ const SSH_SUBAGENT_PROMPT: &str = " Your deliverables are files on that host: wr
 /// time.
 fn ssh_computer_prompt(config: &neha::record::SshComputerConfig) -> String {
     let mut text = String::from(
-        "\n\n         SSH Computer: this Computer is reached over SSH. Commands run there as that host user's own processes with no sandbox, Neha is not installed on the host, and the Conversation's Files cannot reach it.",
+        "\n\n         SSH Computer: this Computer is reached over SSH. Commands run there as that host user's own processes with no sandbox, Neha is not installed on the host, managed process sessions (`process_*`) are unavailable on SSH Computers, and the Conversation's Files cannot reach it.",
     );
     if config.read_only {
         text.push_str(
@@ -1222,6 +1231,11 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale(
             prompt.push_str(mcp_catalog);
         }
         prompt.push_str(&unavailable_mcp_prompt(unavailable_mcps));
+        let approval_exceptions = state
+            .read()
+            .map(|state| approval_exceptions_prompt(&state, acting, true))
+            .unwrap_or_default();
+        prompt.push_str(&approval_exceptions);
         let memory = memory_prompt_for_entries(state, bot, chat, acting, active_memories);
         if !memory.is_empty() {
             prompt.push_str("\n\n");
@@ -1293,10 +1307,10 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale(
     prompt.push_str(&unavailable_mcp_prompt(unavailable_mcps));
     // A User's Ask-first rules apply in every approval mode and outrank the
     // original request; they change with the User's preferences, so they
-    // follow the static instructions and never enter a Subagent prompt.
+    // follow the static instructions.
     let approval_exceptions = state
         .read()
-        .map(|state| approval_exceptions_prompt(&state, acting))
+        .map(|state| approval_exceptions_prompt(&state, acting, false))
         .unwrap_or_default();
     prompt.push_str(&approval_exceptions);
     // The entries change when the Bot remembers or forgets one, so they
@@ -2524,9 +2538,14 @@ pub fn run_tools_and_skills(
         .read()
         .map(|state| guides_for(guide_scene(&state, bot, acting, run, chat, screen_tools)))
         .unwrap_or_default();
-    let shell_target = state
+    let (shell_target, ssh_only) = state
         .read()
-        .map(|state| crate::computer_access::shell_target_for_run(&state, run, bot, links))
+        .map(|state| {
+            (
+                crate::computer_access::shell_target_for_run(&state, run, bot, links),
+                crate::computer_access::ssh_only_for_run(&state, run, bot),
+            )
+        })
         .unwrap_or_default();
     // The Space-management tools are not offered statically: a Primary Bot
     // loads them on demand through `load_tools` (see `discover_tools`).
@@ -2570,6 +2589,7 @@ pub fn run_tools_and_skills(
     tools.retain(|tool| match tool.name.as_str() {
         neha_loop::tools::SKILL => !skills.is_empty() || !guides.is_empty(),
         neha_loop::tools::RUN_SKILL_SCRIPT => has_scripts && !instructions_only,
+        name if ssh_only && neha_loop::tools::PROCESS_NAMES.contains(&name) => false,
         _ => true,
     });
     if skills.is_empty() && guides.is_empty() && !manages_space {
@@ -3426,7 +3446,8 @@ mod tests {
         );
         let state = neha_record::state::SharedState::from_state(fixture.state.hot().clone());
         assert!(
-            approval_exceptions_prompt(&state.read().expect("state"), fixture.owner).is_empty(),
+            approval_exceptions_prompt(&state.read().expect("state"), fixture.owner, false)
+                .is_empty(),
             "the helper returns no bytes when no rule is enabled"
         );
 
@@ -3507,7 +3528,7 @@ mod tests {
     }
 
     #[test]
-    fn a_subagent_prompt_omits_approval_exceptions() {
+    fn a_subagent_prompt_carries_stop_and_report_ask_first_rules() {
         let mut fixture = fixture(true, false);
         apply(
             &mut fixture.state,
@@ -3524,15 +3545,69 @@ mod tests {
             }),
             10,
         );
+        apply(
+            &mut fixture.state,
+            EventKind::ApprovalExceptionAdded,
+            Author::User(fixture.owner),
+            None,
+            json!({
+                "user": fixture.owner,
+                "id": "custom-allow",
+                "effect": "allow",
+                "text": "Archive old notes",
+                "enabled": true,
+                "created_at": 11,
+            }),
+            11,
+        );
         fixture.state.runs.get_mut(&fixture.run).unwrap().subagent = Some(Id::new());
         let subagent_prompt = prompt(&fixture);
         assert!(subagent_prompt.contains("Subagent"), "{subagent_prompt}");
         assert!(
-            !subagent_prompt.contains("User confirmation rules"),
-            "a Subagent never asks the User: {subagent_prompt}"
+            subagent_prompt.contains("STOP immediately and report back to the parent Bot"),
+            "a Subagent must stop and report back instead of calling ask_user: {subagent_prompt}"
         );
-        assert!(!subagent_prompt.contains(PAYMENTS_EXCEPTION_PROMPT));
-        assert!(!subagent_prompt.contains("Confirm before deleting records"));
+        assert!(
+            !subagent_prompt.contains("through `ask_user`"),
+            "{subagent_prompt}"
+        );
+        assert!(subagent_prompt.contains(PAYMENTS_EXCEPTION_PROMPT));
+        assert!(subagent_prompt.contains("- Confirm before deleting records"));
+        assert!(
+            !subagent_prompt.contains("Archive old notes"),
+            "Never-ask rules stay out of the Subagent prompt: {subagent_prompt}"
+        );
+
+        // Disabling every Ask-first rule leaves zero extra bytes on the Subagent prompt.
+        apply(
+            &mut fixture.state,
+            EventKind::ApprovalExceptionToggled,
+            Author::User(fixture.owner),
+            None,
+            json!({
+                "user": fixture.owner,
+                "id": BUILTIN_PAYMENTS_EXCEPTION_ID,
+                "enabled": false,
+            }),
+            12,
+        );
+        apply(
+            &mut fixture.state,
+            EventKind::ApprovalExceptionToggled,
+            Author::User(fixture.owner),
+            None,
+            json!({
+                "user": fixture.owner,
+                "id": "custom-ask",
+                "enabled": false,
+            }),
+            13,
+        );
+        let disabled_prompt = prompt(&fixture);
+        assert!(
+            !disabled_prompt.contains("User confirmation rules"),
+            "{disabled_prompt}"
+        );
     }
 
     #[test]
@@ -3588,8 +3663,12 @@ mod tests {
         // manual unnoticed.
         const NON_TOOL_TERMS: &[&str] = &[
             "neha",
+            "dsh",
+            "pi",
             "codex",
             "claude",
+            "agy",
+            "opencode",
             "name",
             "reference",
             "origin",
@@ -3608,6 +3687,8 @@ mod tests {
             "manage_bots",
             // Invitation arguments and action targets used by the Primary
             // Bot guide.
+            "available_plugins",
+            "plugin",
             "landing_kind",
             "landing_id",
             "label",
@@ -6676,5 +6757,164 @@ mod tests {
             None,
         );
         assert!(text.contains("- neha:doc:"), "{text}");
+    }
+
+    #[test]
+    fn ssh_only_runs_omit_process_tools_while_mixed_ssh_and_local_runs_keep_them() {
+        let mut fixture = fixture(false, false);
+        let ssh_config = neha::record::SshComputerConfig {
+            host: "dev.example.com".to_owned(),
+            port: 22,
+            username: "ada".to_owned(),
+            host_key_fingerprint: "SHA256:test".to_owned(),
+            auth_kind: neha::record::SshAuthKind::PrivateKey,
+            read_only: false,
+        };
+        if let Some(computer) = fixture.state.computers.get_mut(&fixture.computer) {
+            computer.kind = "ssh".to_owned();
+            computer.ssh = Some(ssh_config.clone());
+        }
+
+        // Pure SSH Run drops every `process_*` tool and states the limit in its prompt.
+        let ssh_only_state =
+            neha_record::state::SharedState::from_state(fixture.state.hot().clone());
+        let (tools, _skills) = run_tools_and_skills(
+            &ssh_only_state,
+            fixture.bot,
+            fixture.owner,
+            false,
+            false,
+            crate::run::ScreenOffer::None,
+            Some(fixture.run),
+            Some(fixture.chat),
+            None,
+        );
+        for name in neha_loop::tools::PROCESS_NAMES {
+            assert!(
+                !tools.iter().any(|tool| tool.name == *name),
+                "SSH-only Run must omit {name}: {:?}",
+                tools.iter().map(|tool| &tool.name).collect::<Vec<_>>()
+            );
+        }
+        assert!(
+            ssh_computer_prompt(&ssh_config).contains(
+                "managed process sessions (`process_*`) are unavailable on SSH Computers"
+            ),
+            "SSH prompt documents the process_* restriction"
+        );
+
+        // SSH Home + Granted SSH Computer still reaches only SSH Computers, so `process_*` stays omitted.
+        let ssh_granted = Id::new();
+        let mut ssh_view = fixture.state.computers[&fixture.computer].clone();
+        ssh_view.id = ssh_granted;
+        ssh_view.name = "Second SSH".to_owned();
+        fixture.state.computers.insert(ssh_granted, ssh_view);
+        fixture.state.computer_order.push(ssh_granted);
+        fixture
+            .state
+            .computer_grants
+            .insert((ssh_granted, fixture.bot));
+        let ssh_pair_state =
+            neha_record::state::SharedState::from_state(fixture.state.hot().clone());
+        let (tools, _skills) = run_tools_and_skills(
+            &ssh_pair_state,
+            fixture.bot,
+            fixture.owner,
+            false,
+            false,
+            crate::run::ScreenOffer::None,
+            Some(fixture.run),
+            Some(fixture.chat),
+            None,
+        );
+        for name in neha_loop::tools::PROCESS_NAMES {
+            assert!(
+                !tools.iter().any(|tool| tool.name == *name),
+                "SSH Home + Granted SSH must still omit {name}"
+            );
+        }
+
+        // Granting an eligible Local Computer keeps `process_*` offered on the owner's solo Run.
+        let local_pc = Id::new();
+        let mut local_view = fixture.state.computers[&fixture.computer].clone();
+        local_view.id = local_pc;
+        local_view.name = "Dev Laptop".to_owned();
+        local_view.kind = "local".to_owned();
+        local_view.ssh = None;
+        fixture.state.computers.insert(local_pc, local_view);
+        fixture.state.computer_order.push(local_pc);
+        fixture
+            .state
+            .computer_grants
+            .insert((local_pc, fixture.bot));
+
+        let mixed_state = neha_record::state::SharedState::from_state(fixture.state.hot().clone());
+        let (tools, _skills) = run_tools_and_skills(
+            &mixed_state,
+            fixture.bot,
+            fixture.owner,
+            false,
+            false,
+            crate::run::ScreenOffer::None,
+            Some(fixture.run),
+            Some(fixture.chat),
+            None,
+        );
+        for name in neha_loop::tools::PROCESS_NAMES {
+            assert!(
+                tools.iter().any(|tool| tool.name == *name),
+                "SSH Home with eligible Granted Local Computer keeps {name}"
+            );
+        }
+
+        // A non-owner Acting User cannot use the owner's Granted Local Computer, so `process_*` drops.
+        let other_user = Id::new();
+        let mut non_owner_state = fixture.state.hot().clone();
+        if let Some(run) = non_owner_state.runs.get_mut(&fixture.run) {
+            run.acting = other_user;
+        }
+        let non_owner_state = neha_record::state::SharedState::from_state(non_owner_state);
+        let (tools, _skills) = run_tools_and_skills(
+            &non_owner_state,
+            fixture.bot,
+            other_user,
+            false,
+            false,
+            crate::run::ScreenOffer::None,
+            Some(fixture.run),
+            Some(fixture.chat),
+            None,
+        );
+        for name in neha_loop::tools::PROCESS_NAMES {
+            assert!(
+                !tools.iter().any(|tool| tool.name == *name),
+                "non-owner Run cannot reach Granted Local Computer and must omit {name}"
+            );
+        }
+
+        // Inside a Subagent, the Granted Local Computer is ineligible, so `process_*` drops again.
+        if let Some(run) = fixture.state.runs.get_mut(&fixture.run) {
+            run.subagent = Some(Id::new());
+            run.origin = neha::record::RunOrigin::Subagent;
+        }
+        let subagent_state =
+            neha_record::state::SharedState::from_state(fixture.state.hot().clone());
+        let (tools, _skills) = run_tools_and_skills(
+            &subagent_state,
+            fixture.bot,
+            fixture.owner,
+            false,
+            false,
+            crate::run::ScreenOffer::None,
+            Some(fixture.run),
+            Some(fixture.chat),
+            None,
+        );
+        for name in neha_loop::tools::PROCESS_NAMES {
+            assert!(
+                !tools.iter().any(|tool| tool.name == *name),
+                "SSH Home Subagent cannot reach the Granted Local Computer and must omit {name}"
+            );
+        }
     }
 }

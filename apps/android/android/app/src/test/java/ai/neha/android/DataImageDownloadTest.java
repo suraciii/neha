@@ -60,6 +60,35 @@ public class DataImageDownloadTest {
     }
 
     @Test
+    public void enforcesTheVerifiedExtensionOnCallerFileNames() {
+        DataImageDownload.Image png = DataImageDownload.decode(dataUrl("image/png", PNG));
+        assertEquals("qr.png", png.fileNameFor("qr.png", 99L));
+        assertEquals("QR.PNG", png.fileNameFor("QR.PNG", 99L));
+        assertEquals("foo.png", png.fileNameFor("foo.txt", 99L));
+        assertEquals("qrcode.png", png.fileNameFor("qrcode", 99L));
+        assertEquals("neha-image-99.png", png.fileNameFor(null, 99L));
+        assertEquals("neha-image-99.png", png.fileNameFor("", 99L));
+
+        DataImageDownload.Image jpeg = DataImageDownload.decode(dataUrl("image/jpeg", JPEG));
+        assertEquals("photo.jpeg", jpeg.fileNameFor("photo.jpeg", 42L));
+        assertEquals("photo.jpg", jpeg.fileNameFor("photo.png", 42L));
+
+        StringBuilder longStem = new StringBuilder();
+        for (int index = 0; index < 200; index++) longStem.append('a');
+        String capped = png.fileNameFor(longStem + ".txt", 1L);
+        assertTrue(capped.endsWith(".png"));
+        assertEquals(DownloadName.MAX_LENGTH, capped.length());
+
+        StringBuilder emojiStem = new StringBuilder();
+        for (int index = 0; index < DownloadName.MAX_LENGTH - 5; index++) emojiStem.append('a');
+        emojiStem.append("\uD83D\uDE00");
+        String cappedEmoji = png.fileNameFor(emojiStem.toString(), 1L);
+        assertTrue(cappedEmoji.endsWith(".png"));
+        assertEquals(DownloadName.MAX_LENGTH - 1, cappedEmoji.length());
+        assertTrue(!Character.isHighSurrogate(cappedEmoji.charAt(cappedEmoji.length() - 5)));
+    }
+
+    @Test
     public void rejectsEverythingOutsideTheWhitelist() {
         for (String mimeType : new String[] {
             "image/svg+xml",

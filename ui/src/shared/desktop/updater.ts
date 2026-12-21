@@ -1,14 +1,7 @@
 // The desktop shell's update bridge. Only the trusted launcher and Spaces
 // picker receive it; a Space page and the deployment root never do.
 export type DesktopUpdateStatus =
-  | "idle"
-  | "checking"
-  | "available"
-  | "downloading"
-  | "ready"
-  | "installing"
-  | "upToDate"
-  | "error";
+  "idle" | "checking" | "available" | "downloading" | "ready" | "installing" | "upToDate" | "error";
 
 export type DesktopUpdateReason =
   | "development"

@@ -201,7 +201,7 @@ final class DownloadName {
         return prefix(stem, MAX_LENGTH - extension.length()) + extension;
     }
 
-    private static String prefix(String value, int limit) {
+    static String prefix(String value, int limit) {
         if (limit <= 0) return "";
         if (value.length() <= limit) return value;
         int end = limit;

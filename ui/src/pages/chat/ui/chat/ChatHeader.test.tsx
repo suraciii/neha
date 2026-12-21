@@ -119,9 +119,6 @@ function header(
     processes?:
       | CommandResultMap["process_session_list"]["sessions"]
       | (() => CommandResultMap["process_session_list"]["sessions"]);
-    processSnapshot?:
-      | CommandResultMap["process_session_inspect"]
-      | (() => CommandResultMap["process_session_inspect"]);
   } = {},
 ) {
   const command = vi.fn(async (name: string, args?: { subagent?: string; session_id?: string }) => {
@@ -130,12 +127,6 @@ function header(
         sessions:
           typeof options.processes === "function" ? options.processes() : (options.processes ?? []),
       };
-    }
-    if (name === "process_session_inspect") {
-      if (!options.processSnapshot) throw new Error("no process snapshot fixture");
-      return typeof options.processSnapshot === "function"
-        ? options.processSnapshot()
-        : options.processSnapshot;
     }
     if (name === "process_session_stop") {
       return { session_id: args?.session_id ?? "", stopped: true };
@@ -917,33 +908,12 @@ describe("ChatHeader narrow controls", () => {
     expect(view.container.querySelector(".chat__group-more")).toBeNull();
   });
 
-  it("keeps the terminal dialog open when the last running process exits on a phone", async () => {
+  it("closes the phone processes panel when the last running process exits", async () => {
     phoneViewport();
     let sessions: CommandResultMap["process_session_list"]["sessions"] = [running];
-    let status: "running" | "exited" = "running";
-    let output = "$ bun dev\nready on :4000";
     const view = header({
       background: [],
       processes: () => sessions,
-      processSnapshot: () => ({
-        session_id: "s1",
-        computer: "p1",
-        bot: "b1",
-        status,
-        pty: true,
-        can_stop: status === "running",
-        label: "Dev server",
-        command: "bun dev",
-        cwd: "/workspace/neha/ui",
-        started_at: "2026-01-01T09:30:00.000Z",
-        screen: {
-          columns: 80,
-          rows: 24,
-          cursor_row: 1,
-          cursor_col: 0,
-          content: output,
-        },
-      }),
     });
 
     const more = await waitFor(() => element<HTMLButtonElement>(view.container, ".chat__more"));
@@ -957,38 +927,17 @@ describe("ChatHeader narrow controls", () => {
       if (!found) throw new Error("no background process panel");
       return found;
     });
-    flush(() => fireEvent.click(element<HTMLButtonElement>(panel, ".process-dialog-open")));
-    const dialog = await waitFor(() => {
-      const found = document.querySelector<HTMLElement>(".dialog");
-      if (!found) throw new Error("the terminal dialog did not open");
-      return found;
-    });
-    await waitFor(() =>
-      expect(dialog.querySelector(".process-dialog__screen")?.textContent).toContain(
-        "ready on :4000",
-      ),
-    );
+    expect(panel.textContent).toContain("Dev server");
+    expect(panel.querySelector(".process-expand")).toBeNull();
+    expect(panel.querySelector(".process-dialog-open")).toBeNull();
 
-    // The process ends while the dialog is open: the header loses its last
-    // running process and More trigger, but the phone pill stays mounted with
-    // the terminal dialog showing the exited status and the final read.
-    status = "exited";
-    output = "$ bun dev\nready on :4000\nfinal output";
+    // The last process ends: the panel closes and the More menu disappears.
     sessions = [{ ...running, status: "exited", exit_code: 0 }];
     view.commands.onBackgroundProcessesChanged?.("p1");
     await waitFor(() => {
-      expect(dialog.querySelector(".process-meta")?.textContent).toContain("Exited");
-      expect(dialog.querySelector(".process-dialog__screen")?.textContent).toContain(
-        "final output",
-      );
+      expect(document.querySelector(".chat__processes-panel")).toBeNull();
+      expect(view.container.querySelector(".chat__more")).toBeNull();
     });
-    expect(document.querySelector(".dialog")).toBe(dialog);
-    expect(view.container.querySelector(".chat__more")).toBeNull();
-    expect(document.querySelector(".chat__processes-panel")).toBeNull();
-
-    const close = document.querySelector<HTMLButtonElement>(".dialog__close");
-    if (!close) throw new Error("no dialog close");
-    flush(() => fireEvent.click(close));
-    await waitFor(() => expect(document.querySelector(".dialog")).toBeNull());
+    expect(view.command).not.toHaveBeenCalledWith("process_session_inspect", expect.anything());
   });
 });

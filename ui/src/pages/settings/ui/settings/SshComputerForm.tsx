@@ -200,7 +200,10 @@ export default function SshComputerForm(props: SshComputerFormProps) {
       props.onPendingChange?.(busy);
     },
   );
-  onCleanup(() => props.onPendingChange?.(false));
+  createEffect(
+    () => props.onPendingChange,
+    (onPendingChange) => (onPendingChange ? () => onPendingChange(false) : undefined),
+  );
   // Bumped whenever an input the probe depends on changes, and once per probe.
   // An answer that arrives for an older generation describes a form that no
   // longer exists, so it is dropped instead of marking the current one tested.

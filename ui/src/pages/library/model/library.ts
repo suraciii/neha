@@ -3,7 +3,7 @@
 // their connection controls start. The shell owns the route; this model owns
 // every read and write behind the page.
 import type { Accessor } from "solid-js";
-import { createEffect, createSignal, onCleanup } from "solid-js";
+import { createEffect, createSignal, onCleanup, onSettled } from "solid-js";
 import type {
   Bot,
   CommandArgs,
@@ -213,9 +213,12 @@ export function createLibrary(deps: LibraryDeps) {
     },
   );
 
+  onSettled(() => () => {
+    clearPendingPluginFocus();
+  });
+
   onCleanup(() => {
     disposed = true;
-    clearPendingPluginFocus();
     browseRefreshPending = false;
     initialRefreshPending = false;
     libraryRefreshInFlight = false;
@@ -225,7 +228,6 @@ export function createLibrary(deps: LibraryDeps) {
     for (const watch of signInWatches.values()) window.clearInterval(watch.timer);
     signInWatches.clear();
     signInAsking.clear();
-    setSignInFallback(null);
   });
 
   function beginLibraryWork() {

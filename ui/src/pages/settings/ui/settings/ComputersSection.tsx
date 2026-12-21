@@ -2,7 +2,7 @@
 // frame. This shell owns the list/detail/add navigation, the phone head, the
 // Escape layers, and the shared process-watch state; the Computer views own the
 // pages themselves, and the model and pairing modules own the derived state.
-import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, Show } from "solid-js";
 import type { Computer } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { openShortcutLayer } from "@/shared/lib/interaction";
@@ -307,9 +307,10 @@ export default function ComputersSection(props: ComputersSectionProps) {
       props.onHead?.(value);
     },
   );
-  onCleanup(() => {
-    props.onHead?.(null);
-  });
+  createEffect(
+    () => props.onHead,
+    (onHead) => (onHead ? () => onHead(null) : undefined),
+  );
 
   function focusAddBack() {
     queueMicrotask(() => {

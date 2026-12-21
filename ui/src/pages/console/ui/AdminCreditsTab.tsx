@@ -116,6 +116,7 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
       id="host-admin-panel-credits"
       role="tabpanel"
       aria-labelledby="host-admin-tab-credits"
+      // biome-ignore lint/a11y/noNoninteractiveTabindex: WAI-ARIA tabpanel starts one tab stop in so keyboard users can reach its content from the tab.
       tabindex={0}
     >
       <section class="host__section" aria-labelledby="host-admin-credits-title">

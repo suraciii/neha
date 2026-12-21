@@ -349,14 +349,20 @@ pub(crate) async fn run_stop(
 /// on its own. Besides the Run the User named, a stop ends its live
 /// descendants and every claim participant the Board reactor finishes in the
 /// same batch, so every `RunFinished` the batch wrote is read.
-fn release_ended_executions(context: &CommandContext<'_>, events: &[Event]) {
+pub(crate) fn release_ended_executions(context: &CommandContext<'_>, events: &[Event]) {
+    release_ended_runs(context.runs, events);
+}
+
+/// Cancels and releases first-use claims for every `RunFinished` event written
+/// in a committed batch directly against a [`neha_bot::run::RunQueue`].
+pub(crate) fn release_ended_runs(runs: &neha_bot::run::RunQueue, events: &[Event]) {
     for ended in events
         .iter()
         .filter(|event| event.kind == EventKind::RunFinished)
         .filter_map(|event| serde_json::from_value::<Id>(event.data["run"].clone()).ok())
     {
-        context.runs.cancel_run(ended);
-        context.runs.release_first_use_for_run(ended);
+        runs.cancel_run(ended);
+        runs.release_first_use_for_run(ended);
     }
 }
 

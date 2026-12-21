@@ -5,6 +5,7 @@ import type { Bot, OutgoingDraftValues, RecordEvent, RunWait } from "@/shared/ap
 import {
   approvalAudience,
   approvalRequested,
+  isAudienceApproval,
   readOutgoingDraftValues,
   viewCardSummary,
 } from "@/shared/lib/chat";
@@ -45,6 +46,23 @@ import {
   showCredential,
   showQuestion,
 } from "./store";
+
+function approvalRunOf(
+  host: RecordHost,
+  approvalId: string,
+  conversation?: string | null,
+): string | null {
+  const pendingRun = host.chat.pending[approvalId]?.run;
+  if (pendingRun) return pendingRun;
+  const buckets = conversation
+    ? [host.chat.groupApprovals[conversation] ?? []]
+    : Object.values(host.chat.groupApprovals);
+  for (const cards of buckets) {
+    const match = cards.find((card) => card.approval === approvalId);
+    if (match && !isAudienceApproval(match) && match.run) return match.run;
+  }
+  return null;
+}
 
 export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
   if (host.notifications.applyEvent(event)) return;
@@ -870,7 +888,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
         ? event.data.conversation
         : null;
     if (!id) return;
-    const waitedRun = run ?? host.chat.pending[id]?.run ?? null;
+    const waitedRun = run ?? approvalRunOf(host, id, conversation);
     host.forgetAnswerable("approvals", id);
     host.attention.noteApprovalEvent(id, { seq: event.seq, expired: true });
     expireApproval(host.setChatState, id, event.seq);
@@ -878,13 +896,13 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     forgetAttention(host.setChatState, id);
     // An expired approval no longer holds its Run: the record resumes the Run
     // with the action skipped, so a Subagent's line follows it back to work.
-    if (run) host.background.setBackgroundStatus(run, "running");
+    if (waitedRun) host.background.setBackgroundStatus(waitedRun, "running");
     const targetChat =
       conversation ??
       (chat && (host.isGroupConversation(chat) || host.isBoardConversation(chat))
         ? chat
-        : run
-          ? host.registry.chatOf(run)
+        : waitedRun
+          ? host.registry.chatOf(waitedRun)
           : undefined);
     const group = targetChat && host.isGroupConversation(targetChat) ? targetChat : null;
     const board = targetChat && host.isBoardConversation(targetChat) ? targetChat : null;
@@ -1022,14 +1040,37 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
       host.attention.applyApprovalEvents();
     }
     if (approval && conversation && typeof audience?.decided === "boolean") {
-      host.groups.answerGroupApproval(approval, audience.decided, decidedOutgoingDraft);
+      // Another Group member's decision arrives as an audience-shaped event
+      // with `run` stripped on the wire. Look up the acting user's local
+      // Approval card before answering it so their followed Run still resumes
+      // and resets its wait timer instead of sticking in "waiting".
+      const waitedRun = run ?? approvalRunOf(host, approval, conversation);
+      if (waitedRun && host.chat.pending[approval]) {
+        host.attention.applyDecision(
+          approval,
+          waitedRun,
+          audience.decided,
+          event.seq,
+          lasting,
+          decidedOutgoingDraft,
+        );
+      } else {
+        host.groups.answerGroupApproval(approval, audience.decided, decidedOutgoingDraft);
+        if (waitedRun && host.run.isFollowing(waitedRun)) host.run.resumeRun(waitedRun);
+      }
+      if (waitedRun) {
+        host.background.setBackgroundStatus(waitedRun, "running");
+        if (!host.run.isQuiet(waitedRun) && !host.registry.isSubagent(waitedRun)) {
+          host.background.holdChatRun(conversation, waitedRun, "running");
+        }
+      }
+      forgetAttention(host.setChatState, approval);
       if (host.isBoardConversation(conversation)) {
         host.setBoardContentEvents((count) => count + 1);
       } else {
         void host.groups.refreshGroups();
         if (host.activeId() === conversation) host.scheduler.queueRefresh();
       }
-      if (run && host.run.isFollowing(run)) host.run.resumeRun(run);
       return;
     }
     const decidedTarget =

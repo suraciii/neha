@@ -2257,6 +2257,10 @@ async fn wake_round_and_worker_cleanup_retry_fall_back_without_poisoning_the_sca
 
     // 3. The Worker cleanup retry also falls back to the per-Space lookup when
     // the additive scan function is missing.
+    sqlx::query("DROP FUNCTION neha_pending_worker_cleanups()")
+        .execute(&fixture.admin)
+        .await
+        .expect("the additive Worker cleanup function is dropped");
     let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&fixture.pool, space_b)
         .await
         .unwrap();

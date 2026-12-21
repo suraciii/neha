@@ -32,7 +32,7 @@ Close the panel whenever you like. The Screen may stay up for up to a minute aft
 
 ## Screen workbench
 
-While you watch a live Screen, a compact button in the Screen header opens a workbench that switches between **Screen**, **Processes**, and **Chat files** on a phone and on a wide screen; it appears only when Processes or Chat files have content. The Screen stays live behind them. **Processes** shows the same read-only terminal snapshots and Stop authority as the Computer panel, and **Chat files** lists the Chat's Files, not the Computer's working directory. A fresh panel shows the Screen, a tab whose content disappears returns to it, and Escape or the workbench button returns to the Screen before the next Escape closes the full-screen panel. The workbench button and its views are hidden while you hold control.
+While you watch a live Screen, a compact button in the Screen header opens a workbench that switches between **Screen**, **Processes**, and **Chat files** on a phone and on a wide screen; it appears only when Processes or Chat files have content. The Screen stays live behind them. **Processes** shows the same compact background process list (status, copyable working directory and session/resume info, and Stop authority) as the Computer panel, and **Chat files** lists the Chat's Files, not the Computer's working directory. A fresh panel shows the Screen, a tab whose content disappears returns to it, and Escape or the workbench button returns to the Screen before the next Escape closes the full-screen panel. The workbench button and its views are hidden while you hold control.
 
 ## Take control
 

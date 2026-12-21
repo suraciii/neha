@@ -119,8 +119,7 @@ export type ScreenFrame =
 // reconnect at a lower setting. The frame is additive: an older client
 // ignores it like any other frame it does not know.
 export type ScreenFlow =
-  | { action: "lower_quality"; quality: number }
-  | { action: "reconnect"; code: string | null };
+  { action: "lower_quality"; quality: number } | { action: "reconnect"; code: string | null };
 
 // One connection to a screen: the picture and the control protocol share it.
 // The transport keeps the text frames to itself, so the frame buffer client

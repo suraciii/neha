@@ -746,15 +746,12 @@ export default function ChatHeader(props: ChatHeaderProps) {
           }
         />
       </Show>
-      {/* The pill stays mounted while a wide terminal dialog is open, even
-          after the last process ends, so the reader can finish reading it.
-          On a phone it stays mounted too: the pill hides its own trigger and
-          popover when no process is running, while the menu item is gated by
-          the running list above. */}
+      {/* The pill hides its trigger and popover when no process is running,
+          while the phone overflow menu item is gated by the running list
+          above. */}
       <Show when={!phone()}>
         <BackgroundProcessPill
           items={runningProcessesHere()}
-          allItems={processList.items()}
           resetKey={props.conversationId}
           commands={props.commands}
           onOpen={processList.refresh}
@@ -768,7 +765,6 @@ export default function ChatHeader(props: ChatHeaderProps) {
           open={phoneProcessesOpen()}
           onOpenChange={(open) => setPhoneProcessesOpen(open)}
           items={runningProcessesHere()}
-          allItems={processList.items()}
           resetKey={props.conversationId}
           commands={props.commands}
           onOpen={processList.refresh}

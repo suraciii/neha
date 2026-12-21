@@ -441,32 +441,36 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       props.commands.connectionRevision?.();
       return props.commands.supportsOutgoingDraftEdits?.() ?? false;
     };
-    if (isAudienceApproval(approval)) {
-      return (
-        <GroupApprovalCard
-          approval={approval}
-          botName={bot()?.name ?? t("group.member")}
-          botPicture={bot()?.picture ?? undefined}
-          waitingName={props.identity.userNameOf(approval.waiting_on)}
-          draftEditable={draftEditable()}
-        />
-      );
-    }
     return (
-      <ApprovalCard
-        approval={approval}
-        computer={props.computer}
-        computers={props.computers}
-        homeComputer={props.bot?.computer ?? null}
-        botName={bot()?.name ?? props.status.botName()}
-        botPicture={bot()?.picture ?? props.bot?.picture ?? undefined}
-        group={!soloGroup() && !!props.group}
-        pending={false}
-        readOnly={unavailable()}
-        draftEditable={draftEditable()}
-        onOpenApprovalsSettings={props.onOpenApprovalsSettings}
-        onDecide={props.onDecide}
-      />
+      <Show
+        when={isAudienceApproval(approval) ? (approval as ApprovalAudienceView) : null}
+        fallback={
+          <ApprovalCard
+            approval={approval as Approval}
+            computer={props.computer}
+            computers={props.computers}
+            homeComputer={props.bot?.computer ?? null}
+            botName={bot()?.name ?? props.status.botName()}
+            botPicture={bot()?.picture ?? props.bot?.picture ?? undefined}
+            group={!soloGroup() && !!props.group}
+            pending={false}
+            readOnly={unavailable()}
+            draftEditable={draftEditable()}
+            onOpenApprovalsSettings={props.onOpenApprovalsSettings}
+            onDecide={props.onDecide}
+          />
+        }
+      >
+        {(card) => (
+          <GroupApprovalCard
+            approval={card()}
+            botName={bot()?.name ?? t("group.member")}
+            botPicture={bot()?.picture ?? undefined}
+            waitingName={props.identity.userNameOf(card().waiting_on)}
+            draftEditable={draftEditable()}
+          />
+        )}
+      </Show>
     );
   }
 
@@ -569,7 +573,11 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   }
 
   function renderTimelineCard(item: TimelineCard) {
-    return isCredentialRequest(item) ? credentialCard(item) : endedApproval(item);
+    return (
+      <Show when={isCredentialRequest(item)} fallback={endedApproval(item as GroupApproval)}>
+        {credentialCard(item as VaultRequest)}
+      </Show>
+    );
   }
 
   // Answered Approval Cards and Credential Cards keep their chronological

@@ -1,0 +1,600 @@
+@layer pages {
+  /* The shared Model value and its chooser: one quiet line in the Chat composer
+     beside the draft and on the Bot page's settings. The chooser is one column
+     — the Models this Bot can use, grouped by Provider, then a separate switch
+     that follows the Space default and the current Model's thinking levels.
+     Only the results scroll; the setting rows at the foot stay reachable. */
+
+  .bot-model {
+    display: block;
+    min-width: 0;
+  }
+
+  .bot-model__trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 100%;
+    min-height: var(--h-ctl-sm);
+    padding: 2px 0;
+    border-radius: var(--r-sm);
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    text-align: start;
+    transition:
+      color var(--dur-fast) var(--ease-soft),
+      background-color var(--dur-fast) var(--ease-soft);
+  }
+
+  .bot-model__trigger > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .bot-model__trigger:hover:not(:disabled) {
+    color: var(--ink);
+  }
+
+  .bot-model__trigger:disabled {
+    color: var(--ink-4);
+  }
+
+  .bot-model__trigger .icon {
+    flex: none;
+    color: var(--ink-4);
+  }
+
+  /* The unavailable Model still has another one the reader can choose: the
+     capsule becomes the one action, in the danger ink, and names only what to
+     do. Every warning about the old Model lives in the chooser's own state. */
+
+  .bot-model__trigger--choose {
+    color: var(--danger);
+  }
+
+  .bot-model__trigger--choose .icon {
+    color: var(--danger);
+  }
+
+  /* The composer's capsule is a quiet ghost control, not a second field: it
+     keeps the input's focus ring and carries only the Model and its level. */
+
+  .bot-model__trigger--capsule {
+    gap: var(--sp-1);
+    min-height: var(--h-ctl-md);
+    padding: 0 var(--sp-2);
+    border-radius: var(--r-pill);
+    background: transparent;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      border-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
+  }
+
+  .bot-model__trigger--capsule:hover:not(:disabled) {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .bot-model__trigger--capsule .icon {
+    width: 12px;
+    height: 12px;
+  }
+
+  /* A Bot still on an available Space default wears only the Model glyph: the
+     inherited pair is readable in the trigger's name and title, and the same
+     glyph opens the chooser. It keeps the control's 36px (40px on a phone)
+     square so the composer's other round controls stay on one line. */
+
+  .bot-model__trigger--compact {
+    justify-content: center;
+    gap: 0;
+    width: var(--h-ctl-md);
+    padding: 0;
+  }
+
+  .bot-model__trigger--compact > span,
+  .bot-model__trigger--compact > .icon:last-child {
+    display: none;
+  }
+
+  .bot-model__compact-icon {
+    display: none;
+  }
+
+  .bot-model__trigger--compact .bot-model__compact-icon {
+    display: block;
+    width: 18px;
+    height: 18px;
+  }
+
+  /* The chooser is one portaled popover over the composer: a light column
+     without a scrim, a title, a close cross, or a Done step. Its width is the
+     phone measure, wider on desktop and widest when it carries search. */
+
+  .bot-model__picker {
+    display: flex;
+    flex-direction: column;
+    width: min(304px, calc(100vw - 24px));
+    padding: 0;
+    overflow: hidden;
+  }
+
+  @media (max-width: 900px) {
+    .bot-model__picker {
+      width: min(280px, calc(100vw - 24px));
+    }
+  }
+
+  .bot-model__picker--many {
+    width: min(336px, calc(100vw - 24px));
+  }
+
+  /* The panel's available viewport height comes from the Popover; the body
+     caps itself to it so the results give up height first and the rows at the
+     foot never leave the panel. */
+
+  .bot-model__body {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    max-height: min(460px, var(--popover-available-height, calc(100vh - 48px)));
+    padding: var(--inset-menu);
+    outline: none;
+  }
+
+  .bot-model__search-row {
+    display: flex;
+    flex: none;
+    align-items: center;
+    padding: var(--sp-2);
+  }
+
+  .bot-model__search {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .bot-model__results {
+    display: flex;
+    flex: 0 1 auto;
+    flex-direction: column;
+    min-height: 0;
+    max-height: calc(5 * var(--h-ctl-md) + var(--sp-3));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    /* The row's focus ring spreads 3.5px past its box; four pixels around the
+       results keep the scrolling list from clipping it on any edge. */
+    padding: var(--sp-1);
+    scroll-padding-block: var(--sp-1);
+  }
+
+  @media (max-width: 900px) {
+    .bot-model__results {
+      max-height: calc(5 * var(--h-ctl-lg) + var(--sp-3));
+    }
+  }
+
+  .bot-model__list {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .bot-model__group {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .bot-model__row {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    width: 100%;
+    min-height: var(--h-ctl-md);
+    padding: var(--sp-1) var(--sp-3);
+    border-radius: var(--r-sm);
+    color: var(--ink);
+    font-size: var(--text-md);
+    line-height: 20px;
+    text-align: start;
+    transition: background-color var(--dur-fast) var(--ease-soft);
+  }
+
+  @media (max-width: 900px) {
+    .bot-model__row {
+      min-height: var(--h-ctl-lg);
+    }
+  }
+
+  .bot-model__row:hover {
+    background: var(--ink-hover-soft);
+  }
+
+  @media (forced-colors: none) {
+    .bot-model__row:has(.bot-model__radio:focus-visible) {
+      box-shadow: var(--focus-ring);
+    }
+  }
+
+  @media (forced-colors: active) {
+    .bot-model__row:has(.bot-model__radio:focus-visible) {
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
+    }
+  }
+
+  .bot-model__text {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+  }
+
+  .bot-model__name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .bot-model__source {
+    display: block;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-weight: 400;
+    line-height: 20px;
+  }
+
+  .bot-model__default {
+    flex: none;
+    margin-left: auto;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-weight: 400;
+    line-height: 20px;
+    white-space: nowrap;
+  }
+
+  .bot-model__check {
+    display: inline-grid;
+    flex: none;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    color: var(--ink);
+  }
+
+  .bot-model__check .icon {
+    width: 20px;
+    height: 20px;
+    stroke-width: 2;
+  }
+
+  .bot-model__row--level {
+    padding-inline: var(--sp-4) var(--sp-3);
+  }
+
+  .bot-model__no-match {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--gap-detail);
+    padding: var(--sp-3) var(--sp-2);
+  }
+
+  .bot-model__no-match-text {
+    margin: 0;
+    color: var(--ink-4);
+    font-size: var(--text-md);
+    line-height: 1.45;
+  }
+
+  .bot-model__sep {
+    flex: none;
+    height: 1px;
+    margin: var(--gap-detail) 0;
+    border: 0;
+    background: var(--line);
+  }
+
+  .bot-model__prefs {
+    display: grid;
+    flex: none;
+    gap: 0;
+  }
+
+  /* The follow switch and the thinking row are immediate settings, not list
+     options: the icon leads, the label names the setting, and the switch or
+     the value sits at the trailing edge. */
+
+  .bot-model__setting {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-height: var(--h-ctl-md);
+    padding: 0 var(--sp-3);
+    border-radius: var(--r-sm);
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    cursor: pointer;
+    transition: background-color var(--dur-fast) var(--ease-soft);
+  }
+
+  .bot-model__setting:hover {
+    background: var(--ink-hover-soft);
+  }
+
+  .bot-model__setting > .icon {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    color: var(--ink-3);
+  }
+
+  .bot-model__setting-label {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .bot-model__setting .switch {
+    margin-inline-end: -3px;
+  }
+
+  .bot-model__setting:has(.switch__input:focus-visible) {
+    background: var(--ink-hover-soft);
+  }
+
+  @media (max-width: 900px) {
+    .bot-model__setting {
+      min-height: var(--h-ctl-lg);
+    }
+  }
+
+  .bot-model__muted {
+    flex: none;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 20px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .bot-model__think {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    width: 100%;
+    min-height: var(--h-ctl-md);
+    padding: 0 var(--sp-3);
+    border-radius: var(--r-sm);
+    color: var(--ink);
+    font-size: var(--text-md);
+    text-align: start;
+    transition: background-color var(--dur-fast) var(--ease-soft);
+  }
+
+  .bot-model__think:hover {
+    background: var(--ink-hover-soft);
+  }
+
+  @media (forced-colors: none) {
+    .bot-model__think:focus-visible {
+      box-shadow: var(--focus-ring);
+    }
+  }
+
+  @media (forced-colors: active) {
+    .bot-model__think:focus-visible {
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
+    }
+  }
+
+  .bot-model__think > .icon:first-child {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    margin-left: -4px;
+    color: var(--ink-3);
+  }
+
+  .bot-model__think > .icon:last-child {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    color: var(--ink-4);
+  }
+
+  @media (max-width: 900px) {
+    .bot-model__think {
+      min-height: var(--h-ctl-lg);
+    }
+  }
+
+  .bot-model__thinking {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .bot-model__thinking-head {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-height: var(--h-ctl-md);
+    padding: 0 var(--sp-3);
+    color: var(--ink-2);
+    font-size: var(--text-md);
+  }
+
+  .bot-model__thinking-head > .icon {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    margin-left: -4px;
+    color: var(--ink-3);
+  }
+
+  @media (max-width: 900px) {
+    .bot-model__thinking-head {
+      min-height: var(--h-ctl-lg);
+    }
+  }
+
+  .bot-model__segmented {
+    display: flex;
+    width: calc(100% - var(--sp-6));
+    margin: var(--sp-1) var(--sp-3) var(--sp-3);
+  }
+
+  .bot-model__segmented .segmented__item {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    padding: 0 var(--sp-2);
+    font-size: var(--text-sm);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* One layer down: the back row names the level list and the Model it
+     belongs to; the levels and the follow switch are the same surface. */
+
+  .bot-model__back {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    width: 100%;
+    min-height: var(--h-ctl-md);
+    padding: 0 var(--sp-2);
+    border-radius: var(--r-sm);
+    color: var(--ink);
+    font-size: var(--text-md);
+    text-align: start;
+    transition: background-color var(--dur-fast) var(--ease-soft);
+  }
+
+  .bot-model__back:hover {
+    background: var(--ink-hover-soft);
+  }
+
+  @media (forced-colors: none) {
+    .bot-model__back:focus-visible {
+      box-shadow: var(--focus-ring);
+    }
+  }
+
+  @media (forced-colors: active) {
+    .bot-model__back:focus-visible {
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
+    }
+  }
+
+  @media (max-width: 900px) {
+    .bot-model__back {
+      min-height: var(--h-ctl-lg);
+    }
+  }
+
+  .bot-model__back > .icon {
+    flex: none;
+    width: 20px;
+    height: 20px;
+    color: var(--ink-3);
+  }
+
+  .bot-model__back-title {
+    font-weight: 500;
+  }
+
+  .bot-model__back-model {
+    min-width: 0;
+    margin-left: auto;
+    overflow: hidden;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-weight: 400;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* An empty chooser names the state and the one exit that fits the reader;
+     a search with no match names that separately and offers to clear it. */
+
+  .bot-model__empty {
+    display: flex;
+    flex-direction: column;
+    align-items: start;
+    gap: var(--gap-cluster);
+    padding: var(--sp-4);
+  }
+
+  .bot-model__empty-text {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
+  .bot-model__empty-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--gap-cluster);
+  }
+
+  .bot-model__warn {
+    display: flex;
+    align-items: start;
+    gap: var(--gap-cluster);
+    width: 100%;
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--r-sm);
+    background: var(--attention-soft);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+  }
+
+  .bot-model__warn .icon {
+    flex: none;
+    margin-top: 1px;
+  }
+
+  @media (max-width: 560px) {
+    /* Only an inherited default or single usable Model collapses to the
+       compact glyph on a phone. A chosen overridden Model keeps its truncated
+       name so it never reads as the same bare CPU icon as the default. */
+    .bot-model__trigger--capsule.bot-model__trigger--compact {
+      justify-content: center;
+      width: var(--h-ctl-md);
+      padding: 0;
+    }
+    /* The one action an unavailable Model makes stays a worded capsule on a
+       phone: the reader must see what the press will do. */
+    .bot-model__trigger--capsule.bot-model__trigger--choose {
+      justify-content: center;
+      width: auto;
+      padding: 0 var(--sp-2);
+    }
+    .bot-model__trigger--capsule.bot-model__trigger--choose > span {
+      display: inline;
+    }
+    .bot-model__trigger--capsule.bot-model__trigger--choose > .icon:last-child {
+      display: block;
+    }
+  }
+}

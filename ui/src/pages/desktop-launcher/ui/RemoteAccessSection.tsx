@@ -42,12 +42,7 @@ const RELAY_PROBE_REASON_KEY: Record<RelayProbeReason, MessageKey> = {
 };
 
 type RelayPanelState =
-  | "stopped"
-  | "connected"
-  | "connecting"
-  | "disconnected"
-  | "auth_failed"
-  | "pending";
+  "stopped" | "connected" | "connecting" | "disconnected" | "auth_failed" | "pending";
 
 type RelayProbeViewState = "probing" | "ok" | "failed";
 

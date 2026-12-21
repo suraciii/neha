@@ -7,7 +7,7 @@
 # target whose feature set differs recompiles only the units that differ),
 # while a single `--target worker` or `--target relay` build skips the rest of
 # the workspace.
-FROM rust:1.99.0-bookworm AS rust-build-supervisor
+FROM rust:1.100.1-bookworm AS rust-build-supervisor
 ARG TARGETARCH
 ARG CARGO_PROFILE=release
 WORKDIR /src
@@ -24,7 +24,7 @@ RUN --mount=type=cache,id=neha-cargo-registry-${TARGETARCH},target=/usr/local/ca
     mkdir -p /out; \
     cp "/src/target/${profile_dir}/neha-supervisor-docker" /out/neha-supervisor-docker
 
-FROM rust:1.99.0-bookworm AS rust-build-worker
+FROM rust:1.100.1-bookworm AS rust-build-worker
 ARG TARGETARCH
 ARG CARGO_PROFILE=release
 WORKDIR /src
@@ -42,7 +42,7 @@ RUN --mount=type=cache,id=neha-cargo-registry-${TARGETARCH},target=/usr/local/ca
     mkdir -p /out; \
     cp "/src/target/${profile_dir}/neha-worker" /out/neha-worker
 
-FROM rust:1.99.0-bookworm AS rust-build-space
+FROM rust:1.100.1-bookworm AS rust-build-space
 ARG TARGETARCH
 ARG CARGO_PROFILE=release
 WORKDIR /src
@@ -60,7 +60,7 @@ RUN --mount=type=cache,id=neha-cargo-registry-${TARGETARCH},target=/usr/local/ca
     mkdir -p /out; \
     cp "/src/target/${profile_dir}/neha" /out/neha
 
-FROM rust:1.99.0-bookworm AS rust-build-relay
+FROM rust:1.100.1-bookworm AS rust-build-relay
 ARG TARGETARCH
 ARG CARGO_PROFILE=release
 WORKDIR /src

@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import Avatar from "@/shared/ui/Avatar";
 import Icon from "@/shared/ui/Icon";
@@ -21,22 +21,18 @@ export default function RosterAccountMenu(props: {
   onOpenChange?: (open: boolean) => void;
 }) {
   const [open, setOpen] = createSignal(false);
-  let reported = false;
   let trigger: HTMLButtonElement | undefined;
 
   // The roster counts its resident menus, so an open one is reported as it
   // changes and cleared when the row goes away.
   createEffect(
-    () => open(),
-    (shown) => {
-      if (shown === reported) return;
-      reported = shown;
-      props.onOpenChange?.(shown);
+    () => ({ open: open(), onOpenChange: props.onOpenChange }),
+    ({ open: shown, onOpenChange }) => {
+      if (!shown || !onOpenChange) return;
+      onOpenChange(true);
+      return () => onOpenChange(false);
     },
   );
-  onCleanup(() => {
-    if (reported) props.onOpenChange?.(false);
-  });
 
   return (
     <div class="roster__account-wrap">

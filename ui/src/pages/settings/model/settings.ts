@@ -15,7 +15,6 @@ import type {
   ComputerSshUpdate,
   CreatedSpaceInvitation,
   DepartureImpact,
-  DeploymentConfig,
   InFlightMode,
   LocalExecutionPolicy,
   MemberQuotaMode,
@@ -29,9 +28,7 @@ import type {
   ProviderTestResult,
   Rule,
   ScreenGeometry,
-  SpaceBootstrap,
   SpaceMember,
-  SpaceSettings,
   SshProbeResult,
   UsagePeriod,
   User,
@@ -40,10 +37,9 @@ import {
   ApiError,
   api,
   type Commands,
-  deploymentFromSpaceBootstrap,
-  deploymentFromSpaceSettings,
   isLocalDeployment,
   ProtocolError,
+  resolveDeployment,
 } from "@/shared/api";
 import { isInvalidArgument, providerWriteError, type WriteOutcome } from "@/shared/lib/errors";
 import { uuidv7 } from "@/shared/lib/primitives";
@@ -58,11 +54,7 @@ import {
 import { effectiveSettingsSection, type SettingsSection } from "./route";
 import { createPreferencesSection } from "./sections/preferences";
 import { createSessionSection } from "./sections/session";
-import type { SettingsState } from "./store";
-
-// Space policy fields the Space-origin bootstrap may carry while an older
-// Control Plane config answer omits them.
-type DeploymentPolicy = { allow_private_endpoints?: boolean; direct_invitations?: boolean };
+import type { SettingsState, SharedSettingsReads } from "./store";
 
 // What the shell hands the page: its transport, the settings store it shares
 // with the shell's Bot panel, the account and the shell lists the handlers
@@ -82,6 +74,9 @@ export interface SettingsDeps {
   // The shell's shared reader owns the Chat write and returns null when a newer
   // read replaced this one. Tests and standalone callers may omit it.
   readComputers?: () => Promise<Computer[] | null>;
+  // The shell's shared Space-wide readers so record events and Settings share
+  // one monotonic counter per read family. Standalone callers may omit them.
+  sharedReads?: SharedSettingsReads;
   setProvidersModels: (providers: Provider[], models: Model[]) => void;
   refreshVault: () => Promise<"ready" | "error" | "superseded">;
   computerEvents: Accessor<number>;
@@ -154,7 +149,9 @@ export function createSettings(deps: SettingsDeps) {
   let peopleRequest = 0;
   let providersRequest = 0;
   let policiesRequest = 0;
+  let desktopCapabilityRequest = 0;
   let invitationsRequest = 0;
+  let defaultThinkingRequest = 0;
   let invitationWriteRequest = 0;
   let rulesRequest = 0;
   // A batch of removals raises a rule event for every rule it removes. While
@@ -172,13 +169,20 @@ export function createSettings(deps: SettingsDeps) {
     peopleRequest += 1;
     providersRequest += 1;
     policiesRequest += 1;
+    desktopCapabilityRequest += 1;
     invitationsRequest += 1;
+    defaultThinkingRequest += 1;
     invitationWriteRequest += 1;
     rulesRequest += 1;
     myUsageRequest += 1;
     spaceUsageRequest += 1;
     spaceQuotaRequest += 1;
   });
+
+  function invalidateInvitations(): void {
+    invitationsRequest += 1;
+    deps.sharedReads?.invalidateInvitations();
+  }
 
   // The bill belongs to one account and one set of permissions. A same-period
   // retry may keep its figures, but a different account or role must never
@@ -253,46 +257,8 @@ export function createSettings(deps: SettingsDeps) {
     }
   }
 
-  async function resolveDeployment(
-    space: SpaceSettings,
-  ): Promise<DeploymentConfig & DeploymentPolicy> {
-    let bootstrap: SpaceBootstrap | null = null;
-    try {
-      bootstrap = await api.spaceBootstrap();
-    } catch (reason) {
-      if (!(reason instanceof ApiError) || (reason.status !== 404 && reason.status !== 503)) {
-        throw reason;
-      }
-    }
-    if (bootstrap !== null && bootstrap.address_mode === "subdomain") {
-      const derived = deploymentFromSpaceBootstrap(bootstrap, location.origin);
-      return space.space_name ? { ...derived, space_name: space.space_name } : derived;
-    }
-    const bootstrapPolicy = bootstrap as (SpaceBootstrap & DeploymentPolicy) | null;
-    try {
-      const config = await api.deploymentConfig();
-      // The SingleOrigin host answer predates these Space policy fields; the
-      // bootstrap read above is the one that carries their effective values.
-      const policy: DeploymentPolicy = {};
-      if (bootstrapPolicy?.allow_private_endpoints !== undefined) {
-        policy.allow_private_endpoints = bootstrapPolicy.allow_private_endpoints;
-      }
-      if (bootstrapPolicy?.direct_invitations !== undefined) {
-        policy.direct_invitations = bootstrapPolicy.direct_invitations;
-      }
-      const resolved = Object.keys(policy).length === 0 ? config : { ...config, ...policy };
-      // The Space's own settings answer names it even when the deployment
-      // config came from a host that did not repeat the name.
-      return space.space_name ? { ...resolved, space_name: space.space_name } : resolved;
-    } catch (reason) {
-      if (bootstrap === null && reason instanceof ApiError && reason.status === 404) {
-        return deploymentFromSpaceSettings(space, location.origin);
-      }
-      throw reason;
-    }
-  }
-
   async function refreshSpacePolicies(): Promise<boolean> {
+    if (deps.sharedReads) return await deps.sharedReads.refreshSpacePolicies();
     const request = ++policiesRequest;
     patch({ policiesStatus: "loading" });
     try {
@@ -333,6 +299,10 @@ export function createSettings(deps: SettingsDeps) {
   // Invitations belong to this Space in every Deployment. A Member has no
   // invitation list, so the section stays idle for that reader.
   async function refreshInvitations(): Promise<void> {
+    if (deps.sharedReads) {
+      await deps.sharedReads.refreshInvitations();
+      return;
+    }
     const request = ++invitationsRequest;
     // A personal Local Space has no invitation page; a caller that reaches this
     // read anyway must not ask the hidden endpoint.
@@ -469,7 +439,7 @@ export function createSettings(deps: SettingsDeps) {
         is_admin: isAdmin,
       });
       if (!isAdmin) {
-        invitationsRequest += 1;
+        invalidateInvitations();
         patch({
           adminComputers: [],
           invitations: [],
@@ -484,11 +454,20 @@ export function createSettings(deps: SettingsDeps) {
     const me = account();
     const self = me ? users.find((known) => known.id === me.id) : undefined;
     if (me && self) {
+      const isAdmin = self.role === "owner" || self.role === "admin";
       setAccount({
         ...me,
         role: self.role,
-        is_admin: self.role === "owner" || self.role === "admin",
+        is_admin: isAdmin,
       });
+      if (!isAdmin && me.is_admin) {
+        invalidateInvitations();
+        patch({
+          adminComputers: [],
+          invitations: [],
+          invitationsStatus: "idle",
+        });
+      }
     }
     setState((draft) => {
       draft.users = users;
@@ -521,12 +500,20 @@ export function createSettings(deps: SettingsDeps) {
   // Members owns a Retry for its list alone. It must not turn that retry into
   // a policy or invitation read, nor publish those companion failures globally.
   async function refreshUsers(): Promise<void> {
+    if (deps.sharedReads) {
+      await deps.sharedReads.refreshUsers();
+      return;
+    }
     const request = ++peopleRequest;
     patch({ usersStatus: "loading" });
     await readUsers(request);
   }
 
   async function refreshPeople(readPolicies = true): Promise<void> {
+    if (deps.sharedReads) {
+      await deps.sharedReads.refreshPeople(readPolicies);
+      return;
+    }
     const request = ++peopleRequest;
     patch({ usersStatus: "loading" });
     const readDeployment = readPolicies && untrack(() => state.deployment) === null;
@@ -570,6 +557,10 @@ export function createSettings(deps: SettingsDeps) {
   });
 
   async function refreshProviders(): Promise<void> {
+    if (deps.sharedReads) {
+      await deps.sharedReads.refreshProviders();
+      return;
+    }
     const request = ++providersRequest;
     patch({ providersStatus: "loading" });
     try {
@@ -593,8 +584,11 @@ export function createSettings(deps: SettingsDeps) {
   // The level a Bot that follows the Space default runs at. A default Model
   // change or a Provider refresh can move it; a failed read keeps the last
   // answer and never makes the Model section look broken.
-  let defaultThinkingRequest = 0;
   async function refreshDefaultThinking(): Promise<void> {
+    if (deps.sharedReads) {
+      await deps.sharedReads.refreshDefaultThinking();
+      return;
+    }
     const request = ++defaultThinkingRequest;
     try {
       const space = await commands.command("space_settings");
@@ -1203,8 +1197,14 @@ export function createSettings(deps: SettingsDeps) {
   // A create or delete changes the quota; a failed read keeps the last answer,
   // because the command itself already succeeded.
   async function refreshDesktopCapability(): Promise<void> {
+    if (deps.sharedReads) {
+      await deps.sharedReads.refreshDesktopCapability();
+      return;
+    }
+    const request = ++desktopCapabilityRequest;
     try {
       const capabilities = await commands.command("computer_capabilities");
+      if (request !== desktopCapabilityRequest) return;
       patch({ computersCapability: capabilities });
     } catch {
       // The list still shows; the next settings read tries again.

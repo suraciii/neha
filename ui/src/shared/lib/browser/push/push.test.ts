@@ -1,7 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { api } from "@/shared/api";
 import type { PushEnvironment } from "./push";
-import { isAndroidWebView, isIos, pushCapability, urlBase64ToUint8Array } from "./push";
+import {
+  createPushSyncCoordinator,
+  isAndroidWebView,
+  isIos,
+  pushCapability,
+  urlBase64ToUint8Array,
+} from "./push";
 
 function environment(overrides: Partial<PushEnvironment> = {}): PushEnvironment {
   return {
@@ -80,5 +87,79 @@ describe("push capability", () => {
   it("decodes the VAPID key", () => {
     const bytes = urlBase64ToUint8Array("AQID");
     expect([...bytes]).toEqual([1, 2, 3]);
+  });
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+describe("push sync coordinator", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: undefined });
+  });
+
+  function stubBrowser(endpoint = "https://push.example.com/device") {
+    const subscription = {
+      endpoint,
+      toJSON: () => ({ endpoint, keys: { p256dh: "p256dh", auth: "auth" } }),
+      unsubscribe: vi.fn(async () => true),
+    } as unknown as PushSubscription;
+    const registration = {
+      pushManager: { getSubscription: vi.fn(async () => subscription) },
+    } as unknown as ServiceWorkerRegistration;
+    Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true,
+      value: { ready: Promise.resolve(registration) },
+    });
+    vi.stubGlobal("Notification", { permission: "granted", requestPermission: vi.fn() });
+    return { subscription };
+  }
+
+  it("skips a duplicate subscribe POST on Settings open and re-posts on forced retry", async () => {
+    stubBrowser();
+    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", space_muted: false });
+    const subscribe = vi.spyOn(api, "subscribePush").mockResolvedValue({ subscribed: true });
+    const coordinator = createPushSyncCoordinator();
+
+    await coordinator.syncExisting(environment());
+    expect(subscribe).toHaveBeenCalledTimes(1);
+
+    await expect(coordinator.repostExisting()).resolves.toBe(true);
+    expect(subscribe).toHaveBeenCalledTimes(1);
+
+    await expect(coordinator.repostExisting({ force: true })).resolves.toBe(true);
+    expect(subscribe).toHaveBeenCalledTimes(2);
+
+    const change = coordinator.beginChange();
+    coordinator.markSynced(change, "https://push.example.com/device");
+    await expect(coordinator.repostExisting()).resolves.toBe(true);
+    expect(subscribe).toHaveBeenCalledTimes(2);
+
+    coordinator.reset();
+    coordinator.markSynced(change, "https://push.example.com/device");
+    await expect(coordinator.repostExisting()).resolves.toBe(true);
+    expect(subscribe).toHaveBeenCalledTimes(3);
+  });
+
+  it("aborts an in-flight startup sync when the user changes the push setting", async () => {
+    stubBrowser();
+    const status = deferred<{ key: string; space_muted: boolean }>();
+    vi.spyOn(api, "pushStatus").mockReturnValueOnce(status.promise);
+    const subscribe = vi.spyOn(api, "subscribePush").mockResolvedValue({ subscribed: true });
+    const coordinator = createPushSyncCoordinator();
+
+    const startupSync = coordinator.syncExisting(environment());
+    coordinator.beginChange();
+    status.resolve({ key: "BOr", space_muted: false });
+    await startupSync;
+
+    expect(subscribe).not.toHaveBeenCalled();
   });
 });
