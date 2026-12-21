@@ -161,9 +161,9 @@ Set `MESSAGE_ID` to the Group Message you want to reply to.
 List Files, search one Group, or set a Bot's response mode with:
 
 ```bash
-target/debug/neha chat files --group "$GROUP_ID"
-target/debug/neha search "launch" --group "$GROUP_ID"
-target/debug/neha bot response "$BOT_ID" all
+neha chat files --group "$GROUP_ID"
+neha search "launch" --group "$GROUP_ID"
+neha bot set "$BOT_ID" --response-mode all
 ```
 
 A Group send follows every Run it starts. Without a terminal, a waiting Approval prints all Run ids and waiting Approval ids, then exits while the Runs continue. With a terminal, the Acting User handles each waiting Approval in turn.
