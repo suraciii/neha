@@ -91,7 +91,7 @@ tower = "0.5"
 url = "2.5"
 uuid = "1"
 windows-sys = "0.61"
-x11rb = { version = "0.13", features = ["xtest"] }
+x11rb = { version = "0.14", features = ["xtest"] }
 reqwest = { version = "0.13", default-features = false }
 rustix = { version = "1", features = ["fs"] }
 serde = "1"
