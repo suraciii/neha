@@ -91,6 +91,7 @@ use neha_record::state::State as SpaceState;
 use neha_record_sql::store::StoreError;
 pub(crate) use origin::{OriginKind, ResolvedOrigin};
 pub(crate) use origin::{browser_origin, request_origin, resolve, resolve_headers};
+use pair_token::{PairTokens, computer_pair_token_create, computer_pair_token_redeem};
 #[cfg(any(test, feature = "test-support"))]
 use pairing::MAX_PAIRING_FIELD_BYTES;
 #[cfg(test)]
@@ -114,6 +115,7 @@ pub(crate) use socket::project_event;
 use socket::socket;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use socket::{StreamError, Visibility, catch_up};
+use ssh_upgrade::{SshUpgrades, computer_ssh_upgrade, computer_ssh_upgrade_status};
 #[doc(hidden)]
 pub use startup::{DelegatedSpaceOptions, SpaceOptions};
 #[cfg(feature = "test-support")]
@@ -141,6 +143,7 @@ mod files;
 mod guard;
 mod models;
 mod origin;
+mod pair_token;
 mod pairing;
 mod proxy;
 mod public_pages;
@@ -148,6 +151,7 @@ mod push;
 mod sessions;
 mod sign_in;
 mod socket;
+mod ssh_upgrade;
 mod startup;
 mod viewer;
 mod voice;
@@ -212,6 +216,12 @@ pub struct SpaceServer {
     /// Bounds anonymous pairing database work so a flood cannot queue ahead
     /// of signed-in callers for the record's connections.
     pub(crate) pair_work: tokio::sync::Semaphore,
+    /// One-way pairing tokens, stored by digest in memory for ten minutes.
+    pub(crate) pair_tokens: PairTokens,
+    /// Serializes token redemption so one token cannot mint two Computers.
+    pub(crate) pair_redeem: tokio::sync::Mutex<()>,
+    /// In-flight and recently finished SSH-to-Local upgrade jobs.
+    pub(crate) ssh_upgrades: SshUpgrades,
     /// Bounds concurrent subscription catch-up / lag-recovery DB reads so a
     /// burst of lagging sockets cannot saturate the Record pool.
     pub(crate) catchup_work: tokio::sync::Semaphore,
@@ -1591,6 +1601,11 @@ pub mod test_support {
     /// Returns whether the runtime stopped accepting work.
     pub fn is_closed_for_test(server: &SpaceServer) -> bool {
         server.is_closed()
+    }
+
+    /// Returns how many SSH upgrade jobs are still running.
+    pub fn ssh_upgrades_running_for_test(server: &SpaceServer) -> usize {
+        server.ssh_upgrades.running_count()
     }
 
     /// Writes the passivation snapshot, verifies the wakeup index, and releases the lease.

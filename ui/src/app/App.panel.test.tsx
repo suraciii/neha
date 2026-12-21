@@ -526,7 +526,6 @@ describe("the Bot details panel", () => {
     expect(panelText(view, "Memory")).toContain("Guidelines");
     expect(panelText(view, "Memory")).toContain("Owner");
     expect(panelText(view, "Memory")).not.toContain(" / 4000");
-    expect(view.container.querySelector(".memory__capacity")).toBeNull();
   });
 });
 

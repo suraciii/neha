@@ -2215,6 +2215,48 @@
     height: var(--h-ctl-lg);
   }
 
+  /* A read-only shared Bot keeps its chosen Model visible on wide screens.
+     The icon is only the phone fold of the same value; the full pair stays
+     in the button's accessible name and title. */
+  .chat-model__value-readonly-icon {
+    display: none;
+  }
+
+  @media (max-width: 560px) {
+    /* With the voice microphone in the same row, a shared Bot's explicit
+       read-only Model would leave the phone field no more room than an
+       owner's capsule: fold it to the same 40/44px glyph. */
+    .composer .chat-model__value--readonly:not(.chat-model__value--compact) {
+      justify-content: center;
+      width: var(--h-ctl-md);
+      padding-inline: 0;
+    }
+    .chat--single .composer .chat-model__value--readonly:not(.chat-model__value--compact) {
+      width: var(--h-ctl-lg);
+    }
+    .composer .chat-model__value--readonly:not(.chat-model__value--compact) .chat-model__value-text,
+    .composer .chat-model__value--readonly:not(.chat-model__value--compact) .chat-model__mark {
+      display: none;
+    }
+    .composer
+      .chat-model__value--readonly:not(.chat-model__value--compact)
+      .chat-model__value-readonly-icon {
+      display: block;
+      width: 18px;
+      height: 18px;
+    }
+    /* An idle phone composer is one line: when the row is crowded by the
+       Model, +, Send, and voice microphone, the short ask placeholder clips
+       instead of wrapping and stretching the pill. Blocked and waiting
+       sentences keep their wrapping, and typing clears :placeholder-shown so
+       a multi-line draft still grows as before. */
+    .composer--idle .composer__input:placeholder-shown {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  }
+
   .chat-model__value--compact .icon {
     width: 18px;
     height: 18px;
@@ -3097,12 +3139,8 @@
   }
 
   @media (max-width: 560px) {
-    /* The phone's header keeps the reference's floating shapes, but on the
-     phone band every control sits at the 40px touch floor instead of the
-     tablet's 44px: three 44px circles were the loudest thing above the
-     stream, and the round IconButtons that inherit the tablet's 44px
-     (Back and the Group menu) step down with the rest of the
-     row. The picture steps down too, and the title keeps the same type. */
+    /* The Bot identity floats alone. Back and More keep their full touch
+       targets without painting two more surfaces beside the title. */
     .chat__head {
       flex-wrap: nowrap;
       min-height: 56px;
@@ -3110,15 +3148,35 @@
       padding: 6px var(--chat-gutter) 4px;
     }
 
-    .chat__back,
+    .chat__head--group .chat__back,
     .chat__group-more {
       width: var(--h-ctl-md);
       height: var(--h-ctl-md);
     }
 
-    .chat__more {
-      width: var(--h-ctl-md);
-      height: var(--h-ctl-md);
+    .chat--single .chat__head {
+      padding: var(--sp-1) var(--sp-2);
+    }
+
+    /* Match Back even when More is absent. If off-screen audio adds a
+       second action, reserve that same space on both sides of the title. */
+    .chat__head--quiet .chat__tools {
+      min-width: var(--h-ctl-lg);
+      gap: var(--gap-detail);
+    }
+
+    .chat__head--quiet:has(.chat__audio-pause + .chat__more-wrap) .chat__back {
+      margin-inline-end: calc(var(--h-ctl-lg) + var(--gap-detail));
+    }
+
+    .chat--single .chat__back .icon {
+      width: 24px;
+      height: 24px;
+    }
+
+    .chat__more .icon {
+      width: 20px;
+      height: 20px;
     }
 
     .chat__identity {
@@ -3138,6 +3196,13 @@
       min-height: var(--h-ctl-md);
       gap: 6px;
       padding: 0 12px 0 5px;
+    }
+
+    .chat__head--quiet .chat__name {
+      /* Balance the 28px picture and 15px chevron around the name. */
+      justify-content: center;
+      padding-inline: 6px 19px;
+      min-height: var(--h-ctl-lg);
     }
 
     /* A Group's description lives in its members and details surfaces on a
@@ -3228,8 +3293,96 @@
       display: none;
     }
 
-    .chat__bubble {
-      max-width: min(86%, 520px);
+    .chat--single .chat__body:has(> .created-bot) {
+      gap: var(--gap-cluster);
+    }
+
+    .chat--single .composer__attach {
+      background-color: transparent;
+    }
+
+    .chat--single .composer__attach .icon,
+    .chat--single .composer__mic .icon,
+    .chat--single .composer__send:not(.composer__send--word) .icon {
+      width: 20px;
+      height: 20px;
+    }
+
+    .chat--single .btn.composer__send:not(.composer__send--word) {
+      padding: var(--sp-1);
+    }
+
+    .chat--single .btn.composer__send:not(.composer__send--word):disabled {
+      background: transparent;
+      opacity: 0.55;
+    }
+
+    /* Keep the empty composer on one line. Give the draft its own line as
+       soon as it competes with the tools, without remounting the textarea. */
+    .chat--single .composer__pill {
+      grid-template-columns: auto minmax(0, 1fr) auto auto;
+    }
+
+    .chat--single
+      .composer__pill:has(
+        .composer__input:not(:placeholder-shown),
+        .composer__send--word,
+        .bot-model__trigger--choose
+      ) {
+      --draft-inset: var(--sp-3);
+      display: grid;
+      border-radius: var(--r-sheet);
+    }
+
+    .chat--single .composer__field {
+      display: contents;
+    }
+
+    .chat--single .composer__input {
+      grid-column: 1 / -1;
+      grid-row: 1;
+      min-width: 5em;
+      padding-inline: var(--draft-inset, 2px);
+    }
+
+    /* A long Bot name shouldn't grow an empty draft into multiple lines. */
+    .chat--single .composer__input:placeholder-shown {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .chat--single .chat-model {
+      grid-column: 2;
+      justify-self: start;
+      min-width: var(--h-ctl-lg);
+      max-width: 100%;
+    }
+
+    .chat--single .composer .bot-model__trigger--capsule:not(.bot-model__trigger--compact) {
+      font-size: var(--text-md);
+      padding-inline: var(--sp-1);
+    }
+
+    .chat--single .composer__mic {
+      grid-column: 3;
+    }
+
+    .chat--single .composer__send {
+      grid-column: 4;
+    }
+  }
+
+  /* At 320px a named Model and the microphone would leave only one or
+     two letters of the Model name. The default glyph still fits inline. */
+  @media (max-width: 360px) {
+    .chat--single
+      .composer__pill:has(.chat-model):not(
+        :has(.bot-model__trigger--compact, .chat-model__value--compact)
+      ) {
+      --draft-inset: var(--sp-3);
+      display: grid;
+      border-radius: var(--r-sheet);
     }
   }
 
@@ -3409,10 +3562,6 @@
     width: 100%;
     min-width: 0;
     text-align: start;
-  }
-
-  .chat-onboarding__flow .provider-key-field + .field__hint {
-    display: block;
   }
 
   .chat-onboarding__personal-hint {

@@ -6,7 +6,6 @@ const settingsGrants: Record<SettingsGrantsKey, string> = {
   "settingsGrants.home": "在此运行的 Bot",
   "settingsGrants.granted": "额外授权",
   // 让所有者名下的另一个 Bot 使用这台本地电脑。
-  "settingsGrants.grant.open": "授权另一个 Bot",
   "settingsGrants.grant.choose": "选择要允许的 Bot",
   "settingsGrants.grant.label": "允许 {name} 使用 {computer}",
   "settingsGrants.grant.done": "已授权 Bot",

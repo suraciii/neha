@@ -5,7 +5,6 @@ const settingsGrants = {
   "settingsGrants.home": "Bots running here",
   "settingsGrants.granted": "Also allowed here",
   // Letting another of the owner's Bots use this Local Computer.
-  "settingsGrants.grant.open": "Allow another Bot",
   "settingsGrants.grant.choose": "Choose a Bot to allow",
   "settingsGrants.grant.label": "Allow {name} to use {computer}",
   "settingsGrants.grant.done": "Bot granted access",

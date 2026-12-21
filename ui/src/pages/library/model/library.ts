@@ -887,7 +887,7 @@ export function createLibrary(deps: LibraryDeps) {
     return installed;
   }
 
-  // PR3 installs a same-name package as a lossless update. The directory entry
+  // Installing a same-name package updates it losslessly. The directory entry
   // supplies the index and name; a fresh preview pins the new digest and source.
   async function updateEntry(entry: IndexEntryView): Promise<PackageView | null> {
     if (!isAdmin() || libraryBusy() || !loaded.packages) return null;

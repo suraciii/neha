@@ -420,12 +420,6 @@ const console = {
   "console.space_members.impact_title": "Removing this member will affect:",
   "console.spaces.empty": "No Space yet. Create one to get started.",
   "console.spaces.emptyJoin": "No Space yet. Open Invitations to join with an invitation link.",
-  "console.spaces.joinAction": "Continue",
-  "console.spaces.joinHint":
-    "Paste a Space invitation link to join a team, or an Account invitation to unlock creating Spaces.",
-  "console.spaces.joinLabel": "Invitation link",
-  "console.spaces.joinPlaceholder": "Paste the link you were sent",
-  "console.spaces.joinTitle": "Join a Space",
   "console.spaces.open": "Open",
   "console.spaces.paused": "Paused",
   "console.spaces.quota": "{used} of {total} Spaces",

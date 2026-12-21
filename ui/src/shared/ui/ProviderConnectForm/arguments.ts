@@ -2,7 +2,6 @@
 // model and the Chat runtime build commands from these mappings, so they live
 // apart from the form's views and state.
 import type {
-  CatalogPreview,
   CatalogVendor,
   CommandArgs,
   ModelDeclaration,
@@ -13,11 +12,6 @@ import type {
   ProviderTestResult,
   ThinkingLevel,
 } from "@/shared/api";
-import { POPULAR_VENDOR_ORDER } from "@/shared/lib/domain";
-
-// Kept exported from the form for existing callers; the order itself lives
-// with the locale-aware vendor mapping in shared/domain.
-export { POPULAR_VENDOR_ORDER };
 
 export interface ProviderPreviewInput {
   vendor?: string;
@@ -80,8 +74,6 @@ export interface CustomProviderInput {
   discover?: boolean;
   enabledModels?: string[];
   defaultModel?: string | null;
-  // Legacy subset filter that imports only the chosen names.
-  selectedModels?: string[];
   personal?: boolean;
 }
 
@@ -102,15 +94,8 @@ export function customProviderArguments(input: CustomProviderInput): ProviderAdd
     args.discover = true;
     if (input.enabledModels && input.enabledModels.length > 0) {
       args.enabled_models = input.enabledModels;
-    } else if (input.selectedModels && input.selectedModels.length > 0) {
-      args.selected_models = input.selectedModels;
     }
     if (!input.personal && input.defaultModel) args.default_model = input.defaultModel;
-    return args;
-  }
-  if (input.selectedModels && input.selectedModels.length > 0) {
-    args.discover = true;
-    args.selected_models = input.selectedModels;
     return args;
   }
   const overrides = input.overrides ?? {};
@@ -134,8 +119,6 @@ export interface ProviderConnectFormProps {
   // The Space's own words for a failed write, when the surface above the form
   // already knows them. The form shows them instead of a generic sentence.
   failure?: string | null;
-  /** Retained for legacy callers; live vendor previews use `onPreviewProvider`. */
-  onPreviewCatalog?: (vendor: string, protocol: ProviderProtocol | null) => Promise<CatalogPreview>;
   onPreviewProvider?: (input: ProviderPreviewInput) => Promise<ProviderPreviewResult>;
   // Probes the draft before it spends a key on a connection. The answer is
   // structured, so an unsupported /models endpoint is a non-blocking warning.

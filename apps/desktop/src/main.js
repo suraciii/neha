@@ -36,7 +36,6 @@ const selection = require("./selection");
 const { probe, request: sendSpaceRequest, send } = require("./probe");
 const { parseSpaceTitle } = require("./title");
 const { parseStartupLine, startupUrl } = require("./startup");
-const { archiveLegacyHome, hasLegacyLayout } = require("./data-layout");
 const {
   ACTION_TARGET,
   CREDENTIAL_REJECTED,
@@ -48,8 +47,6 @@ const {
   localComputerId,
   localComputerStatus,
   machineName,
-  migratePairing,
-  migrationCandidate,
   prefetchPairings,
   pairingWorkspace,
   pathsOverlap,
@@ -230,8 +227,6 @@ const lib = {
   parseSpaceTitle,
   parseStartupLine,
   startupUrl,
-  archiveLegacyHome,
-  hasLegacyLayout,
   applyPairing,
   findPairing,
   localComputerId,
@@ -241,8 +236,6 @@ const lib = {
   localComputerConnectFailure,
   CREDENTIAL_REJECTED,
   machineName,
-  migratePairing,
-  migrationCandidate,
   prefetchPairings,
   pairingWorkspace,
   pathsOverlap,

@@ -153,7 +153,6 @@ type MessageTimelineProps = Pick<
   | "onRecheckWorkspace"
   | "onConnectVendor"
   | "onConnectProvider"
-  | "onPreviewCatalog"
   | "onPreviewProvider"
   | "onTestProvider"
   | "conversationId"
@@ -1535,7 +1534,6 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                 onRecheckWorkspace={props.onRecheckWorkspace}
                 onConnectVendor={props.onConnectVendor}
                 onProvider={props.onConnectProvider}
-                onPreviewCatalog={props.onPreviewCatalog}
                 onPreviewProvider={props.onPreviewProvider}
                 onTestProvider={props.onTestProvider}
                 onOpenModelsSettings={props.onOpenModelsSettings}
@@ -2109,7 +2107,6 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               onRecheckWorkspace={props.onRecheckWorkspace}
               onConnectVendor={props.onConnectVendor}
               onProvider={props.onConnectProvider}
-              onPreviewCatalog={props.onPreviewCatalog}
               onPreviewProvider={props.onPreviewProvider}
               onTestProvider={props.onTestProvider}
               onOpenModelsSettings={props.onOpenModelsSettings}

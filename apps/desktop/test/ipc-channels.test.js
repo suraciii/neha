@@ -45,20 +45,20 @@ test("every IPC channel is named once and the preload names exactly those", () =
   assert.deepEqual([...used].sort(), [...declared].sort());
 });
 
-test("the main process registers and sends only declared channels", () => {
-  const declared = new Set(Object.values(CHANNELS));
+test("the main process uses every declared channel and nothing else", () => {
+  const declared = Object.keys(CHANNELS).sort();
   const used = new Set();
-  for (const name of ["ipc.js", "windows.js", "computer.js", "main.js"]) {
+  for (const name of fs.readdirSync(source)) {
+    if (!name.endsWith(".js") || name.startsWith("preload") || name === "ipc-channels.js") continue;
     const text = fs.readFileSync(path.join(source, name), "utf8");
-    for (const match of text.matchAll(/"(?:desktop|updater):[a-z-]+"/g)) {
-      used.add(match[0].slice(1, -1));
+    assert.deepEqual(
+      [...text.matchAll(/"(?:desktop|updater):[a-z-]+"/g)].map((match) => match[0]),
+      [],
+      `${name} names channels through CHANNELS`,
+    );
+    for (const match of text.matchAll(/CHANNELS\.([A-Za-z0-9_]+)/g)) {
+      used.add(match[1]);
     }
   }
-  assert.deepEqual([...used], [], "main-process code names channels through CHANNELS");
-  assert.ok(
-    [...declared].every(
-      (channel) =>
-        CHANNELS[Object.keys(CHANNELS).find((key) => CHANNELS[key] === channel)] === channel,
-    ),
-  );
+  assert.deepEqual([...used].sort(), declared);
 });

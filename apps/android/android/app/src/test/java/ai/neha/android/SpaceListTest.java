@@ -107,14 +107,6 @@ public class SpaceListTest {
     }
 
     @Test
-    public void legacyOriginMigratesToANormalizedActiveSpace() {
-        SpaceList list = SpaceList.fromLegacy("HTTPS://SPACE.Example.COM:443/invite#secret");
-        assertEquals(Collections.singletonList("https://space.example.com"), list.origins());
-        assertEquals("https://space.example.com", list.activeOrigin());
-        assertTrue(SpaceList.fromLegacy("not an address").origins().isEmpty());
-    }
-
-    @Test
     public void listStopsAtTwentyButCanReactivateTheExactSavedOrigin() {
         SpaceList list = new SpaceList();
         for (int index = 0; index < SpaceList.MAX_SPACES; index++) {
@@ -263,7 +255,7 @@ public class SpaceListTest {
         assertEquals(Collections.singletonList("https://space.example.com"), restored.origins());
         assertEquals("https://space.example.com", restored.activeOrigin());
         assertNull(restored.addressModeOf("https://space.example.com"));
-        assertNull(restored.rootOriginOf("https://space.example.com"));
+        assertNull(restored.bootstrapOf("https://space.example.com"));
     }
 
     @Test
@@ -272,30 +264,43 @@ public class SpaceListTest {
         list.add("https://acme.example.com");
         list.add("https://solo.example.com");
         list.add("https://unknown.example.com");
-        assertTrue(list.setMetadata("https://acme.example.com", "subdomain", "https://example.com"));
-        assertTrue(list.setMetadata("https://solo.example.com", "single_origin", null));
+        assertTrue(
+            list.setBootstrap(
+                "https://acme.example.com",
+                SpaceBootstrap.of("https://acme.example.com", "subdomain", "https://example.com")
+            )
+        );
+        assertTrue(
+            list.setBootstrap(
+                "https://solo.example.com",
+                SpaceBootstrap.of("https://solo.example.com", "single_origin", null)
+            )
+        );
 
         SpaceList restored = SpaceList.fromJson(list.toJson());
         assertEquals("subdomain", restored.addressModeOf("https://acme.example.com"));
-        assertEquals("https://example.com", restored.rootOriginOf("https://acme.example.com"));
+        assertEquals(
+            "https://example.com",
+            restored.bootstrapOf("https://acme.example.com").rootOrigin()
+        );
         assertEquals("single_origin", restored.addressModeOf("https://solo.example.com"));
-        assertNull(restored.rootOriginOf("https://solo.example.com"));
+        assertNull(restored.bootstrapOf("https://solo.example.com").rootOrigin());
         assertNull(restored.addressModeOf("https://unknown.example.com"));
-        assertNull(restored.rootOriginOf("https://unknown.example.com"));
+        assertNull(restored.bootstrapOf("https://unknown.example.com"));
 
         assertTrue(restored.forget("https://acme.example.com"));
         assertTrue(restored.add("https://acme.example.com"));
         assertNull(restored.addressModeOf("https://acme.example.com"));
-        assertNull(restored.rootOriginOf("https://acme.example.com"));
+        assertNull(restored.bootstrapOf("https://acme.example.com"));
     }
 
     @Test
     public void metadataRejectsSpoofedRootOriginOnWriteAndLoad() {
         SpaceList list = new SpaceList();
         list.add("https://acme.example.com");
-        assertFalse(list.setMetadata("https://acme.example.com", "subdomain", "https://evil.com"));
+        assertNull(SpaceBootstrap.of("https://acme.example.com", "subdomain", "https://evil.com"));
         assertNull(list.addressModeOf("https://acme.example.com"));
-        assertNull(list.rootOriginOf("https://acme.example.com"));
+        assertNull(list.bootstrapOf("https://acme.example.com"));
 
         SpaceList restored = SpaceList.fromJson(
             "{\"origins\":[\"https://acme.example.com\"],\"active\":\"https://acme.example.com\"," +
@@ -304,18 +309,23 @@ public class SpaceListTest {
         );
         assertEquals(Collections.singletonList("https://acme.example.com"), restored.origins());
         assertNull(restored.addressModeOf("https://acme.example.com"));
-        assertNull(restored.rootOriginOf("https://acme.example.com"));
+        assertNull(restored.bootstrapOf("https://acme.example.com"));
     }
 
     @Test
     public void canonicalLocalRedirectMigratesSingleOriginMetadata() {
         SpaceList list = new SpaceList();
         list.add("http://127.0.0.1:7612");
-        assertTrue(list.setMetadata("http://127.0.0.1:7612", "single_origin", null));
+        assertTrue(
+            list.setBootstrap(
+                "http://127.0.0.1:7612",
+                SpaceBootstrap.of("http://127.0.0.1:7612", "single_origin", null)
+            )
+        );
 
         assertTrue(list.replace("http://127.0.0.1:7612", "http://neha-abc123.localhost:7612"));
         assertEquals("single_origin", list.addressModeOf("http://neha-abc123.localhost:7612"));
-        assertNull(list.rootOriginOf("http://neha-abc123.localhost:7612"));
+        assertNull(list.bootstrapOf("http://neha-abc123.localhost:7612").rootOrigin());
         assertNull(list.addressModeOf("http://127.0.0.1:7612"));
     }
 }

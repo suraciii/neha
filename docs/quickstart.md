@@ -254,7 +254,7 @@ The Bot works in its own folder on the machine, `~/.neha/local/<bot-folder>` for
 
 ## Manage a Bot in the browser
 
-Choose **Search** or **+** at the top of the roster to find a conversation or create a Bot, Group, or Board. Your name at the bottom opens the account menu and **Settings**. **Workspace** beside it opens one menu: **Boards**, **All Tasks**, **Automations**, and **Plugins**.
+Choose **Search** or **+** at the top of the roster to find a conversation or create a Bot, Group, or Board. Your name at the bottom opens the account menu and **Settings**. Open **Workspace** for **Boards**, **All Tasks**, **Automations**, and **Plugins**. On a phone, tap the stacked layers icon at the bottom right.
 
 Choose a Bot to open its Chat. Your Primary Bot sits at the top of the roster as a larger avatar, without a star. While you’re in a different Chat on a computer, hover over the Primary Bot or focus it with the keyboard to preview its latest message without switching Chats. Press Escape to dismiss the preview.
 

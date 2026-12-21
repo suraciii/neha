@@ -27,6 +27,10 @@ describe("plugin text", () => {
     expect(packageDescription("email", "English manifest", "en-US")).toContain("mailbox");
     expect(packageDescription("fastmail", "English manifest", "zh-CN")).toContain("审阅");
     expect(packageDescription("gmail", "English manifest", "zh-CN")).toContain("收件箱");
+    expect(packageDescription("github", "English manifest", "en-US")).toBe(
+      "Triage GitHub issues, pull requests, and reviews",
+    );
+    expect(packageDescription("github", "English manifest", "zh-CN")).toContain("拉取请求");
     expect(packageDescription("coding", "English manifest", "zh-CN")).toContain("本机编程工具");
     expect(packageDescription("coding", "English manifest", "en-US")).toBe(
       "Read, edit, and verify software through local coding agents, or install and configure them",
@@ -51,6 +55,7 @@ describe("plugin text", () => {
         "excalidraw",
         "fastmail",
         "gmail",
+        "github",
         "linear",
         "notion",
         "office",
@@ -63,6 +68,7 @@ describe("plugin text", () => {
       "Excalidraw",
       "Fastmail",
       "Gmail",
+      "GitHub",
       "Linear",
       "Notion",
       "Office",
@@ -100,6 +106,12 @@ describe("plugin text", () => {
     );
     expect(packageKeywords("gmail", "zh-CN")).toEqual(
       expect.arrayContaining(["邮箱", "邮件", "收件箱"]),
+    );
+    expect(packageKeywords("github", "zh-CN")).toEqual(
+      expect.arrayContaining(["议题", "拉取请求", "代码评审"]),
+    );
+    expect(packageKeywords("github", "en-US")).toEqual(
+      expect.arrayContaining(["github", "issues", "pull-requests", "reviews"]),
     );
     expect(packageKeywords("email", "zh-CN")).toEqual(
       expect.arrayContaining(["邮箱", "邮件", "收件箱", "IMAP", "发信"]),

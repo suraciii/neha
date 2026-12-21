@@ -7,7 +7,6 @@ import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type {
   CatalogModelMatch,
-  CatalogPreview,
   CatalogStatus,
   CatalogVendor,
   Model,
@@ -125,7 +124,6 @@ export interface ModelSectionProps {
   onDefault: (model: string) => Promise<boolean>;
   onSet: (model: string, overrides: ModelOverrides) => Promise<boolean>;
   onReset: (model: string, fields: ModelOverrideField[]) => Promise<boolean>;
-  onPreviewCatalog: (vendor: string, protocol: ProviderProtocol | null) => Promise<CatalogPreview>;
   onSearchCatalog?: (query: string, protocol: ProviderProtocol) => Promise<CatalogModelMatch[]>;
   onPreviewProvider: (input: ProviderPreviewInput) => Promise<ProviderPreviewResult>;
 }
@@ -663,7 +661,6 @@ export default function ModelSection(props: ModelSectionProps) {
                 initialMode="catalog"
                 onConnect={connect}
                 onProvider={connectCustom}
-                onPreviewCatalog={props.onPreviewCatalog}
                 onPreviewProvider={props.onPreviewProvider}
                 onTestProvider={props.onTestProvider}
                 onCancel={closeAdd}

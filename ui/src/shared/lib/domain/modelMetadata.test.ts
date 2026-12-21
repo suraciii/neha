@@ -1,12 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Model, ModelOverrides } from "@/shared/api";
-import {
-  badgeSource,
-  deprecated,
-  fieldSource,
-  metadataUnavailable,
-  modelFieldSource,
-} from "./modelMetadata";
+import { deprecated, fieldSource, metadataUnavailable, modelFieldSource } from "./modelMetadata";
 
 const base: Model = {
   id: "m1",
@@ -36,21 +30,6 @@ describe("Model metadata sources", () => {
     expect(fieldSource({ kind: "discovered" }, null, "max_output")).toBe("discovered");
     expect(fieldSource({ kind: "discovered" }, null, "reads_images")).toBe("fallback");
     expect(fieldSource({ kind: "discovered" }, null, "thinking")).toBe("fallback");
-  });
-
-  it("shows a custom Model badge until its last override is reset", () => {
-    const model = {
-      ...base,
-      source: { kind: "catalog", vendor: "openai", model: "atlas" } as const,
-    };
-    expect(badgeSource(model)).toBe("catalog");
-    expect(badgeSource({ ...model, overrides: { tools: true } })).toBe("custom");
-    expect(badgeSource({ ...model, overrides: { tools: null } })).toBe("catalog");
-    // Pausing a Model is the row's switch, not a metadata customization: it
-    // must not leave the "reset to defaults" action armed forever.
-    expect(badgeSource({ ...model, overrides: { enabled: false } })).toBe("catalog");
-    expect(badgeSource({ ...model, overrides: { enabled: true } })).toBe("catalog");
-    expect(badgeSource({ ...model, source: { kind: "legacy" } })).toBe("custom");
   });
 
   it("uses the recorded source of each field", () => {

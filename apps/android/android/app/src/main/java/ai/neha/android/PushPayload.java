@@ -126,10 +126,6 @@ final class PushPayload {
         return raw;
     }
 
-    static boolean isValidRelativeUrl(String raw) {
-        return parseRelativeUrl(raw) != null;
-    }
-
     /**
      * Combines a stored Space origin with a validated relative notification path.
      * Returns {@code null} if either argument is invalid.

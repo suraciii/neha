@@ -67,17 +67,6 @@ export function modelFieldSource(
   return fieldSource(sourceOf(model, vendor), model.overrides, field);
 }
 
-// A Model with any sparse choice wears the custom mark; resetting its last
-// choice restores the mark of the metadata it inherits.
-export function badgeSource(
-  model: Pick<Model, "name" | "source" | "overrides">,
-  vendor?: string | null,
-): FieldSource {
-  if (hasOverrides(model.overrides)) return "custom";
-  const source = sourceOf(model, vendor);
-  return source.kind === "legacy" ? "custom" : source.kind;
-}
-
 export function metadataUnavailable(
   model: Pick<Model, "name" | "source" | "metadata_unavailable">,
   vendor?: string | null,

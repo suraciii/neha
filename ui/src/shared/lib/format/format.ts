@@ -167,10 +167,6 @@ export function dayLabel(
   }).format(date);
 }
 
-export function firstName(name: string): string {
-  return name.trim().split(/\s+/)[0] ?? name;
-}
-
 // Collapses a Message's Markdown source into one clean plain-text line for
 // compact roster previews without mutating the recorded source text.
 export function plainPreview(text: string): string {

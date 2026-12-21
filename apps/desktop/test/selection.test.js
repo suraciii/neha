@@ -24,7 +24,6 @@ const {
   needsSpaceRestart,
   normalizeRemoteUrl,
   normalizedRoot,
-  probeUrl,
   isSpaceCookie,
   isHostCookie,
   isConsolePath,
@@ -38,7 +37,6 @@ const {
   rootNavigationAllowed,
   rootReturnAllowed,
   rename,
-  remoteLocalComputer,
   serialize,
   setLocale,
   setRemoteBootstrap,
@@ -628,11 +626,6 @@ test("a hand-edited Remote Access record never reaches a start with bad values",
   });
 });
 
-test("probes a localhost Space through loopback", () => {
-  assert.equal(probeUrl("http://neha-abc.localhost:7337"), "http://127.0.0.1:7337/");
-  assert.equal(probeUrl("https://space.example.com"), "https://space.example.com/");
-});
-
 test("clears a Space cookie but never the deployment root cookie", () => {
   for (const name of ["neha_session_abc", "neha_space_abc", "__Host-neha_space_abc"]) {
     assert.equal(isSpaceCookie(name), true, name);
@@ -1037,7 +1030,7 @@ test("isSpaceToRootTarget allows only clean root-origin Console and auth entry t
 
 test("savedRootFor returns a root only for verified subdomain remotes, never by DNS guessing", () => {
   let model = withLocal(emptyModel(), { localComputer: false });
-  // Pre-PR5 3-label remote without addressMode has no guessed root.
+  // A 3-label remote without saved bootstrap metadata has no guessed root.
   model = withRemote(model, "https://acme.example.com/");
   assert.equal(savedRootFor(model, "https://acme.example.com"), null);
   assert.equal(savedRootFor(model, LOCAL_KEY), null);
@@ -1059,7 +1052,7 @@ test("savedRootFor returns a root only for verified subdomain remotes, never by 
   });
   assert.equal(savedRootFor(model, "https://team.example.com"), "https://example.com");
 
-  // Lazy bootstrap update populates a pre-PR5 entry in place.
+  // A bootstrap update fills an entry that has no saved metadata in place.
   model = setRemoteBootstrap(model, "https://acme.example.com", {
     addressMode: "subdomain",
     rootOrigin: "https://example.com",
@@ -1216,9 +1209,9 @@ test("writes back the shape it read", () => {
 
 test("a Space keeps whether this machine is paired as its Local Computer", () => {
   let model = withRemote(emptyModel(), "https://acme.example/");
-  assert.equal(remoteLocalComputer(model, "https://acme.example"), false);
+  assert.equal(model.remotes[0].localComputer, undefined);
   model = setRemoteLocalComputer(model, "https://acme.example", true);
-  assert.equal(remoteLocalComputer(model, "https://acme.example"), true);
+  assert.equal(model.remotes[0].localComputer, true);
   const body = serialize(model);
   assert.equal(body.remotes[0].localComputer, true);
   assert.equal(readModel(body).remotes[0].localComputer, true);

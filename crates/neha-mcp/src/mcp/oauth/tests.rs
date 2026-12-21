@@ -1607,6 +1607,12 @@ async fn an_authorization_server_without_dynamic_registration_is_refused() {
             .contains("does not support dynamic registration"),
         "{error}"
     );
+    assert!(
+        error
+            .to_string()
+            .contains("configure an OAuth client or connect with a personal access token"),
+        "{error}"
+    );
 }
 
 #[tokio::test]

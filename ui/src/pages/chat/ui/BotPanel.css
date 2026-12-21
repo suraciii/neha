@@ -24,12 +24,6 @@
     font-weight: 600;
   }
 
-  .memory__capacity {
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    font-variant-numeric: tabular-nums;
-  }
-
   /* One scope of a kind, titled with both so the two groupings read together. */
 
   .memory__scope {
@@ -1245,23 +1239,5 @@
       padding: 13px 14px;
       gap: 4px;
     }
-  }
-}
-
-/* A Bot's rule effect: an automatic allow carries the selected fill, while a
-   rule that asks keeps the quiet outline. The primitives layer stays so the
-   shared chip base still sits earlier in the cascade. */
-@layer primitives {
-  .chip--allow {
-    border-color: var(--line-strong);
-    background: var(--accent-soft);
-    color: var(--ink);
-    font-weight: 500;
-  }
-
-  .chip--ask {
-    border-color: var(--line-strong);
-    background: transparent;
-    color: var(--ink-2);
   }
 }

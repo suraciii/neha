@@ -6,6 +6,7 @@
 
 use std::io::{IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use clap::{Args, Subcommand};
@@ -19,11 +20,36 @@ use neha_space::commands::responses::SshProbeResult;
 
 use crate::cli::account::read_secret_input;
 use crate::cli::escape_text;
+use crate::cli::resolve::confirm_destructive;
 use crate::client;
 use crate::client::Credential;
 
 /// The port an SSH host is reached on when the target names none.
 const DEFAULT_PORT: u16 = 22;
+/// How often the CLI asks the Space how an upgrade is doing.
+const UPGRADE_POLL: Duration = Duration::from_secs(1);
+/// How long the CLI waits for one upgrade job to answer.
+const UPGRADE_WAIT: Duration = Duration::from_secs(330);
+/// The steps an upgrade reports, in order, with what each one does.
+const UPGRADE_STEPS: [(&str, &str); 5] = [
+    (
+        "probe",
+        "Check that the server runs Linux on x86_64 or aarch64 and read its home directory.",
+    ),
+    (
+        "download",
+        "Download the release archive for this Space's version, verify its SHA-256, and extract it.",
+    ),
+    (
+        "install",
+        "Install the binary to ~/.local/bin/neha without root.",
+    ),
+    (
+        "pair",
+        "Pair the server with this Space and install its user service.",
+    ),
+    ("wait", "Wait for the new Local Computer to come online."),
+];
 
 /// The `neha computer ssh` commands.
 #[derive(Subcommand)]
@@ -47,6 +73,13 @@ pub(in crate::cli) enum SshCommand {
     /// host or port also needs --fingerprint, because the new host key must
     /// be confirmed.
     Update(UpdateArgs),
+    /// Upgrade an SSH Computer to a Local Computer.
+    ///
+    /// The Space checks the server runs Linux on x86_64 or aarch64, downloads
+    /// and verifies the Neha release for this Space's version, installs it to
+    /// ~/.local/bin/neha, pairs the server with a one-time pairing token, and
+    /// installs its user service. The original SSH Computer is kept.
+    Upgrade(UpgradeArgs),
 }
 
 /// The arguments of `neha computer ssh probe`.
@@ -155,6 +188,20 @@ pub(in crate::cli) struct UpdateArgs {
     fingerprint: Option<String>,
 }
 
+/// The arguments of `neha computer ssh upgrade`.
+#[derive(Args)]
+pub(in crate::cli) struct UpgradeArgs {
+    /// The SSH Computer identifier.
+    computer: Id,
+    /// Upgrade without asking for confirmation.
+    #[arg(long)]
+    yes: bool,
+    /// Download releases from this base URL instead of the official GitHub
+    /// release for this Space's version.
+    #[arg(long, value_name = "URL")]
+    release_base: Option<String>,
+}
+
 /// Where a probe or an add reads its credential.
 #[derive(Args)]
 pub(in crate::cli) struct CredentialArgs {
@@ -210,6 +257,7 @@ pub(super) async fn run(command: SshCommand) -> Result<()> {
         SshCommand::Probe(args) => probe(args).await,
         SshCommand::Add(args) => add(args).await,
         SshCommand::Update(args) => update(args).await,
+        SshCommand::Upgrade(args) => upgrade(args).await,
     }
 }
 
@@ -416,6 +464,141 @@ async fn update(args: UpdateArgs) -> Result<()> {
         view.id,
         escape_text(&view.name)
     );
+    Ok(())
+}
+
+/// Upgrades one SSH Computer to a Local Computer through the Space.
+///
+/// The command asks for confirmation first (unless `--yes` or stdin is not a
+/// terminal, where it refuses instead of acting), starts the Space's
+/// background job, and polls it until the new Local Computer is online. A
+/// failure prints the failed step, the scrubbed reason, and the Space's manual
+/// fallback command.
+async fn upgrade(args: UpgradeArgs) -> Result<()> {
+    let credential = Credential::load()?;
+    let UpgradeArgs {
+        computer,
+        yes,
+        release_base,
+    } = args;
+    let computers: Vec<ComputerView> =
+        client::command_typed(&credential, CommandCall::ComputerList).await?;
+    let view = computers
+        .into_iter()
+        .find(|view| view.id == computer)
+        .with_context(|| format!("no Computer {computer} belongs to you"))?;
+    if view.kind != "ssh" {
+        bail!(
+            "Computer {computer} is a {} Computer; only an SSH Computer can be upgraded to a Local Computer",
+            escape_text(&view.kind)
+        );
+    }
+    if view.ssh.as_ref().is_some_and(|ssh| ssh.read_only) {
+        bail!(
+            "SSH Computer {computer} is read-only, so it cannot be upgraded to a Local Computer; turn read-only off first"
+        );
+    }
+    if let Some(base) = release_base.as_deref() {
+        validate_release_base(base)?;
+    }
+    let label = format!("{} ({computer})", escape_text(&view.name));
+    if !yes {
+        if !std::io::stdin().is_terminal() {
+            bail!(
+                "stdin is not a terminal: pass --yes to upgrade SSH Computer {computer} without a prompt"
+            );
+        }
+        print_upgrade_plan(&label, release_base.as_deref());
+        confirm_destructive(
+            false,
+            &format!("Upgrade SSH Computer {label} to a Local Computer?"),
+        )?;
+    }
+    let job = client::ssh_upgrade::start(&credential, computer, release_base.as_deref()).await?;
+    println!("Upgrade job {job} started for SSH Computer {computer}.");
+    let deadline = tokio::time::Instant::now() + UPGRADE_WAIT;
+    let mut printed: Vec<String> = Vec::new();
+    loop {
+        let status = client::ssh_upgrade::status(&credential, computer, job).await?;
+        // A poll can land after several steps already finished; print each
+        // step once, in order, so the progress never skips one.
+        for step in &status.completed {
+            if !printed.contains(step) {
+                println!("Step: {}", escape_text(step));
+                printed.push(step.clone());
+            }
+        }
+        if status.step != "done" && !printed.contains(&status.step) {
+            println!("Step: {}", escape_text(&status.step));
+            printed.push(status.step.clone());
+        }
+        match status.state.as_str() {
+            "succeeded" => {
+                let local = status
+                    .computer
+                    .map_or_else(|| "the new Local Computer".to_owned(), |id| id.to_string());
+                println!("Upgraded to Local Computer {local}.");
+                println!(
+                    "The SSH Computer {computer} is kept; remove it yourself once the new Computer works."
+                );
+                return Ok(());
+            }
+            "failed" => {
+                let step = escape_text(&status.step);
+                let error = escape_text(status.error.as_deref().unwrap_or("the upgrade failed"));
+                eprintln!("The upgrade failed at step {step}: {error}");
+                if let Some(manual) = status.manual_command.as_deref() {
+                    eprintln!("{manual}");
+                }
+                bail!("SSH Computer {computer} was not upgraded");
+            }
+            _ => {}
+        }
+        if tokio::time::Instant::now() >= deadline {
+            bail!(
+                "the upgrade job did not finish within {}s; run `neha computer list` to check for a new Local Computer, or retry",
+                UPGRADE_WAIT.as_secs()
+            );
+        }
+        tokio::time::sleep(UPGRADE_POLL).await;
+    }
+}
+
+/// Prints what an upgrade will do before asking for confirmation.
+fn print_upgrade_plan(label: &str, release_base: Option<&str>) {
+    println!("Upgrade SSH Computer {label} to a Local Computer.");
+    println!("The Space will:");
+    for (index, (_, description)) in UPGRADE_STEPS.iter().enumerate() {
+        println!("  {}. {description}", index + 1);
+    }
+    match release_base {
+        Some(base) => println!("Releases are downloaded from {}.", escape_text(base)),
+        None => println!(
+            "The release is downloaded from the official GitHub release for this Space's version."
+        ),
+    }
+    println!("The SSH Computer is kept; remove it yourself once the new Local Computer works.");
+}
+
+/// Checks a `--release-base` value's shape before the Space is asked to use it.
+fn validate_release_base(value: &str) -> Result<()> {
+    let trimmed = value.trim();
+    let Some(url) = reqwest::Url::parse(trimmed).ok() else {
+        bail!("--release-base must be an http or https URL");
+    };
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || trimmed.chars().any(char::is_control)
+        || trimmed.chars().any(char::is_whitespace)
+    {
+        bail!(
+            "--release-base must be an http or https URL with no user name, password, query, or fragment"
+        );
+    }
     Ok(())
 }
 
@@ -851,7 +1034,9 @@ mod tests {
     use neha::surface::SshAuthInput;
 
     use super::super::ComputerCommand;
-    use super::{ReadOnly, SshCommand, key_is_encrypted, parse_target, probe_command};
+    use super::{
+        ReadOnly, SshCommand, key_is_encrypted, parse_target, probe_command, validate_release_base,
+    };
     use crate::cli::{Cli, Top};
 
     /// Parses one command line and returns its `computer` command.
@@ -1118,6 +1303,70 @@ mod tests {
         assert_eq!(probe.username, "ada");
         assert_eq!(probe.computer, None);
         assert_eq!(probe.host_key_fingerprint.as_deref(), Some("SHA256:pinned"));
+    }
+
+    #[test]
+    fn the_upgrade_command_parses_its_options() {
+        let computer = Id::new();
+        let id = computer.to_string();
+        let ComputerCommand::Ssh { command } =
+            parsed(&["neha", "computer", "ssh", "upgrade", id.as_str()])
+        else {
+            panic!("expected computer ssh");
+        };
+        let SshCommand::Upgrade(args) = command else {
+            panic!("expected ssh upgrade");
+        };
+        assert_eq!(args.computer, computer);
+        assert!(!args.yes);
+        assert_eq!(args.release_base, None);
+
+        let ComputerCommand::Ssh { command } = parsed(&[
+            "neha",
+            "computer",
+            "ssh",
+            "upgrade",
+            id.as_str(),
+            "--yes",
+            "--release-base",
+            "https://mirror.example.com/neha/releases",
+        ]) else {
+            panic!("expected computer ssh");
+        };
+        let SshCommand::Upgrade(args) = command else {
+            panic!("expected ssh upgrade");
+        };
+        assert!(args.yes);
+        assert_eq!(
+            args.release_base.as_deref(),
+            Some("https://mirror.example.com/neha/releases")
+        );
+
+        // The identifier is required and must be a Computer id.
+        assert!(
+            Cli::try_parse_from(["neha", "computer", "ssh", "upgrade"]).is_err(),
+            "the upgrade names its Computer"
+        );
+    }
+
+    #[test]
+    fn an_upgrade_release_base_is_an_http_or_https_url_without_credentials() {
+        assert!(validate_release_base("https://mirror.example.com/neha/releases").is_ok());
+        assert!(validate_release_base("http://127.0.0.1:8080/releases").is_ok());
+        for bad in [
+            "",
+            "ftp://mirror.example.com/neha",
+            "file:///tmp/releases",
+            "https://user:secret@mirror.example.com/neha",
+            "https://mirror.example.com/neha?token=x",
+            "https://mirror.example.com/neha#frag",
+        ] {
+            assert!(validate_release_base(bad).is_err(), "{bad:?} was accepted");
+        }
+        let error = validate_release_base("https://user:secret@mirror.example.com/neha")
+            .unwrap_err()
+            .to_string();
+        assert!(!error.contains("secret"), "{error}");
     }
 
     #[test]

@@ -23,34 +23,22 @@ export type SettingsSection =
   | "computers"
   | "space-computers"
   | "space-labs"
-  // Retired as a pane: never a navigation row. The name survives so a
-  // historical ActionTarget, Card link, or phone history entry that names
-  // General still resolves to the pane that owns its content now.
-  | "general"
   | "vault"
   | "members"
-  | "invitations"
   | "notifications"
   | "channels"
   | "account";
 
-// A phone can keep a section name written by an older client. Read the name it
-// means now rather than leaving the pane on a section this build removed.
 export function normalizeSettingsSection(value: unknown): SettingsSection | null {
-  if (value === "appearance" || value === "sending") return "preferences";
-  if (value === "catalog") return "models";
-  if (value === "personal-models") return "personal-models";
-  if (value === "invitations") return "members";
-  if (value === "devices") return "account";
   return value === "preferences" ||
     value === "approvals" ||
     value === "usage" ||
     value === "models" ||
+    value === "personal-models" ||
     value === "space-usage" ||
     value === "computers" ||
     value === "space-computers" ||
     value === "space-labs" ||
-    value === "general" ||
     value === "vault" ||
     value === "members" ||
     value === "notifications" ||
@@ -62,15 +50,9 @@ export function normalizeSettingsSection(value: unknown): SettingsSection | null
 
 // The sections a personal Local Space folds away: it has no Space-level
 // governance pages, so every one of them lands on Preferences. A historical
-// Local Space with more Members and every Hosted Deployment keep them. General
-// is folded everywhere: its Space name and member governance live in Members,
-// its model policies in Models, and its Automations pause on the Automations
-// page, so a legacy General address lands on Members outside a personal Local
-// Space and on Preferences inside one.
+// Local Space with more Members and every Hosted Deployment keep them.
 const SOLO_LOCAL_FOLDED_SECTIONS: ReadonlySet<SettingsSection> = new Set([
-  "general",
   "members",
-  "invitations",
   "space-usage",
   "space-computers",
   "space-labs",
@@ -86,9 +68,7 @@ export function effectiveSettingsSection(
 ): SettingsSection | null {
   if (section === null) return null;
   if (soloLocal) return SOLO_LOCAL_FOLDED_SECTIONS.has(section) ? "preferences" : section;
-  // Invitations and the retired General pane live inside Members everywhere
-  // else, so a legacy anchor keeps landing on the pane that now owns it.
-  return section === "invitations" || section === "general" ? "members" : section;
+  return section;
 }
 
 // A one-shot request from a navigation target to open the Computers section's

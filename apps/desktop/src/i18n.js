@@ -3,8 +3,6 @@
 // happens at the menu/tray boundary here so logic never branches on translated
 // words.
 
-const SUPPORTED_LOCALES = Object.freeze(["en-US", "zh-CN"]);
-
 // The mainland and Chinese-region time zones whose readers expect Chinese on
 // a first open, even when the OS reports only a neutral locale tag or none.
 const CHINESE_TIME_ZONES = Object.freeze([
@@ -314,15 +312,11 @@ const MESSAGES = Object.freeze({
     updateRestart: (/** @type {string} */ version) => `Restart to Update to v${version}`,
     updateReleaseNotes: "Release Notes",
     updateNotNow: "Not now",
-    // Native dialogs the shell shows itself: archiving old data, updates, quit,
+    // Native dialogs the shell shows itself: updates, quit,
     // Remote Access port collisions, Local Computer pairing, and app links.
     cancel: "Cancel",
     ok: "OK",
     open: "Open",
-    continueLabel: "Continue",
-    archiveTitle: "Old local data was not archived",
-    archiveMessage:
-      "Old local data could not be archived. Neha will continue, but the Local Computer may need to be paired again.",
     updateFailedTitle: "Neha update failed",
     updateFailedMessage: "The update could not be completed. Try again.",
     releaseNotesFailedTitle: "Release notes could not be opened",
@@ -454,9 +448,6 @@ const MESSAGES = Object.freeze({
     cancel: "取消",
     ok: "好",
     open: "打开",
-    continueLabel: "继续",
-    archiveTitle: "旧本地数据未能归档",
-    archiveMessage: "旧本地数据未能归档。Neha 会继续运行，但本地电脑可能需要重新配对。",
     updateFailedTitle: "Neha 更新失败",
     updateFailedMessage: "更新未能完成。请重试。",
     releaseNotesFailedTitle: "无法打开更新日志",
@@ -541,7 +532,6 @@ function messages(locale) {
 
 module.exports = {
   CHINESE_TIME_ZONES,
-  SUPPORTED_LOCALES,
   detectSystemTimeZone,
   formatComputerStatus,
   matchSupportedLocale,

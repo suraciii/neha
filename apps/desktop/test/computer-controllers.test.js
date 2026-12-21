@@ -947,29 +947,6 @@ test("a Local Space pairing follows the new port without pairing again", async (
   );
 });
 
-test("an old loopback pairing starts this Local Space without pairing twice", async (t) => {
-  const spawned = fakeSpawn();
-  closeAll(t, spawned);
-  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
-  const origin = "http://neha-0123456789abcdef.localhost:7444";
-  pair(main.home, "http://127.0.0.1:7337", "p-local", path.join(main.home, "workspace"));
-  vm.runInContext(
-    `localOrigin = ${JSON.stringify(origin)}; model.local = { localComputer: true };`,
-    main.context,
-  );
-  main.context.__signal = new AbortController().signal;
-  await vm.runInContext(
-    `startLocalComputer(computerController("local"), ${JSON.stringify(origin)}, { value: "cookie" }, __signal)`,
-    main.context,
-  );
-  const saved = read(path.join(main.home, "computer", "computer.json")).spaces[0];
-  assert.equal(saved.space_key, "http://neha-0123456789abcdef.localhost");
-  assert.equal(saved.space_url, origin);
-  assert.equal(saved.computer, computerId("p-local"));
-  assert.equal(spawned.calls.length, 1);
-  assert.equal(cliArgs(spawned.calls[0])[1], "run");
-});
-
 test("a pairing for another Space is not treated as this Local Space's", async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);

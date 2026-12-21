@@ -9,7 +9,6 @@ import type {
   ToolAction,
   Usage,
 } from "@/shared/api";
-import { toolDisplayName } from "@/shared/lib/tools";
 
 // Where the followed Run is: in the queue, working, or waiting for an approval.
 export type RunStep = "queued" | "running" | "waiting";
@@ -172,28 +171,6 @@ export function planProgress(plan: readonly PlanEntry[]): PlanProgress {
     done: plan.filter((entry) => entry.state === "done").length,
     total: plan.length,
   };
-}
-
-// The tools a Run used, each named once, in the order it used them.
-export function usedTools(actions: readonly ToolAction[]): string {
-  const names: string[] = [];
-  for (const action of actions) {
-    const name = toolDisplayName(action.tool, action.server != null);
-    if (!names.includes(name)) names.push(name);
-  }
-  return names.join(", ");
-}
-
-// The tool the Run works with now: the newest action still running. An action
-// that already ended names no current work.
-export function runningTool(actions: readonly ToolAction[]): string | null {
-  for (let index = actions.length - 1; index >= 0; index -= 1) {
-    const action = actions[index];
-    if (action?.status === "running") {
-      return toolDisplayName(action.tool, action.server != null);
-    }
-  }
-  return null;
 }
 
 // Why a Run failed: its own reason, else the last action that failed.

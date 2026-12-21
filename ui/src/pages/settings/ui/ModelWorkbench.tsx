@@ -118,8 +118,8 @@ export default function ModelWorkbench(
   props: ModelSectionProps & {
     allowPersonalProviders: boolean;
     memberCount: number;
-    // A legacy "Personal Models" anchor landed on this workbench with that scope
-    // already selected; a current route passes nothing.
+    // A direct link to Personal Models opens this workbench with the Personal
+    // scope already selected; a current route passes nothing.
     initialScope?: "space" | "personal";
     // The Space policy read's own state, so the personal Provider switch
     // shows confirmed values and offers the Retry for a refused read.
@@ -248,7 +248,6 @@ export default function ModelWorkbench(
           onDefault={props.onDefault}
           onSet={props.onSet}
           onReset={props.onReset}
-          onPreviewCatalog={props.onPreviewCatalog}
           onSearchCatalog={props.onSearchCatalog}
           onPreviewProvider={props.onPreviewProvider}
           onTestProvider={props.onTestProvider}
@@ -281,7 +280,6 @@ export default function ModelWorkbench(
           onRemove={props.onRemove}
           onSet={props.onSet}
           onReset={props.onReset}
-          onPreviewCatalog={props.onPreviewCatalog}
           onSearchCatalog={props.onSearchCatalog}
           onPreviewProvider={props.onPreviewProvider}
           onTestProvider={props.onTestProvider}

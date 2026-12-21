@@ -58,10 +58,6 @@ final class OidcHandoff {
             return code;
         }
 
-        String formattedCode() {
-            return formatDeviceCode(code);
-        }
-
         int expiresInSecs() {
             return expiresInSecs;
         }

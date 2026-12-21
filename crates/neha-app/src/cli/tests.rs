@@ -4691,6 +4691,172 @@ fn computer_pair_parses_install_service_flag() {
 }
 
 #[test]
+fn computer_pair_parses_the_token_inputs_and_refuses_their_combination() {
+    let Top::Computer {
+        command:
+            super::computer::ComputerCommand::Pair {
+                space,
+                pairing_code,
+                connect,
+                connect_stdin,
+                ticket_file,
+                workspace,
+                yes,
+                install_service,
+            },
+    } = parse(&[
+        "computer",
+        "pair",
+        "--space",
+        "https://neha.example.com",
+        "--connect",
+        "--workspace",
+        "/workspaces/neha",
+        "--yes",
+        "--install-service",
+    ])
+    else {
+        panic!("expected computer pair --connect");
+    };
+    assert_eq!(space.as_deref(), Some("https://neha.example.com"));
+    assert!(connect);
+    assert!(!connect_stdin);
+    assert!(!pairing_code);
+    assert!(ticket_file.is_none());
+    assert_eq!(
+        workspace.as_deref(),
+        Some(std::path::Path::new("/workspaces/neha"))
+    );
+    assert!(yes);
+    assert!(install_service);
+
+    let Top::Computer {
+        command:
+            super::computer::ComputerCommand::Pair {
+                connect,
+                connect_stdin,
+                workspace,
+                yes,
+                ..
+            },
+    } = parse(&[
+        "computer",
+        "pair",
+        "--space",
+        "https://neha.example.com",
+        "--connect-stdin",
+        "--yes",
+    ])
+    else {
+        panic!("expected computer pair --connect-stdin");
+    };
+    assert!(!connect);
+    assert!(connect_stdin);
+    assert!(workspace.is_none());
+    assert!(yes);
+
+    // Each token input is exclusive with the other and with the older inputs.
+    for conflicting in [
+        &[
+            "computer",
+            "pair",
+            "--space",
+            "https://neha.example.com",
+            "--connect",
+            "--connect-stdin",
+        ][..],
+        &[
+            "computer",
+            "pair",
+            "--space",
+            "https://neha.example.com",
+            "--connect",
+            "--pairing-code",
+        ][..],
+        &[
+            "computer",
+            "pair",
+            "--space",
+            "https://neha.example.com",
+            "--connect-stdin",
+            "--pairing-code",
+        ][..],
+        &[
+            "computer",
+            "pair",
+            "--space",
+            "https://neha.example.com",
+            "--connect",
+            "--ticket-file",
+            "/tmp/ticket",
+        ][..],
+        &[
+            "computer",
+            "pair",
+            "--space",
+            "https://neha.example.com",
+            "--connect-stdin",
+            "--ticket-file",
+            "/tmp/ticket",
+        ][..],
+    ] {
+        assert!(
+            Cli::try_parse_from(std::iter::once("neha").chain(conflicting.iter().copied()))
+                .is_err(),
+            "{conflicting:?} must be refused"
+        );
+    }
+}
+
+#[test]
+fn computer_pair_token_parses_name_and_json() {
+    let Top::Computer {
+        command: super::computer::ComputerCommand::PairToken { name, json },
+    } = parse(&["computer", "pair-token", "--name", "Ada's laptop", "--json"])
+    else {
+        panic!("expected computer pair-token");
+    };
+    assert_eq!(name.as_deref(), Some("Ada's laptop"));
+    assert!(json);
+
+    let Top::Computer {
+        command: super::computer::ComputerCommand::PairToken { name, json },
+    } = parse(&["computer", "pair-token"])
+    else {
+        panic!("expected computer pair-token");
+    };
+    assert!(name.is_none());
+    assert!(!json);
+}
+
+#[test]
+fn a_plaintext_pairing_token_flag_is_refused_without_echoing_it() {
+    const SECRET: &str = "SECRET-PAIRING-TOKEN-MUST-NOT-APPEAR";
+    for arguments in [
+        &["computer", "pair", "--token", SECRET][..],
+        &[
+            "computer",
+            "pair",
+            "--space",
+            "https://neha.example.com",
+            "--token",
+            SECRET,
+        ][..],
+        &["computer", "pair-token", "--token", SECRET][..],
+    ] {
+        let error = Cli::try_parse_from(std::iter::once("neha").chain(arguments.iter().copied()))
+            .err()
+            .unwrap_or_else(|| panic!("{arguments:?} must refuse a plaintext token"))
+            .to_string();
+        assert!(error.contains("--token"), "{error}");
+        assert!(
+            !error.contains(SECRET),
+            "the parse error echoed the secret value: {error}"
+        );
+    }
+}
+
+#[test]
 fn track5c_p1_p2_and_ergonomics_commands_parse_and_hide_retired() {
     use clap::CommandFactory as _;
 

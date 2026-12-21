@@ -16,23 +16,25 @@ Font License, Version 1.1. The full license text is in `OFL.txt`.
   that covers the client's Chinese catalog and date labels. It was rebuilt with
   fontTools 4.61.1 from the 842 code points of the upstream bundled subset
   (`origin/main@169744494:ui/public/fonts/NotoSansSC-subset.woff2`) plus the
-  current Chinese catalog: 860 code points, no previous code point dropped. It
-  holds 1,558 glyphs (the upstream 1,517 plus 41 for the 18 added characters;
+  current Chinese catalog: 865 code points, no previous code point dropped. It
+  holds 1,569 glyphs (the upstream 1,517 plus 52 for the 23 added characters;
   none removed) and keeps every GSUB feature (`aalt`, `ccmp`, `dlig`, `fwid`,
   `hwid`, `locl`, `pwid`, `vert`, `vrt2`) and GPOS feature (`halt`, `kern`,
   `palt`, `vhal`, `vpal`) the upstream subset carried. All its tables (CFF,
   OS/2, name, vertical metrics) stay as the upstream subset had them; its name
   table matches the upstream subset's `Noto Sans CJK SC` names. The WOFF2 is
-  263,268 bytes with CFF outlines from the installed TTC face above. The face
+  265,004 bytes with CFF outlines from the installed TTC face above. The face
   remains under the SIL Open Font License 1.1 in `OFL.txt`.
 
   It is reproducible with fontTools 4.61.1 from the upstream 842-code-point
-  subset plus every non-ASCII character in `ui/src/shared/i18n/messages/zh`:
+  subset plus every non-ASCII character in `ui/src/shared/i18n/messages/zh`
+  and `ui/src/shared/lib/domain`:
   take `origin/main@169744494:ui/public/fonts/NotoSansSC-subset.woff2`, add
   U+514B `克`、U+56CA `囊`、U+64CE `擎`、U+6697 `暗`、U+6846 `框`、U+6DF7 `混`、
   U+6E29 `温`、U+6ED1 `滑`、U+80F6 `胶`、U+87BA `螺`、U+9760 `靠`、U+9EA6 `麦`、
-  U+6717 `朗`、U+7E41 `繁`、U+81F4 `致`、U+6302 `挂`、U+76D8 `盘`、
-  U+94AE `钮` and the rest of the current Chinese catalog, and subset the SC face at index 2
+  U+6717 `朗`、U+7E41 `繁`、U+81F4 `致`、U+62C9 `拉`、U+8BC4 `评`、U+96C6 `集`、
+  U+80CC `背`、U+666F `景`、U+6302 `挂`、U+76D8 `盘`、U+94AE `钮` and the rest
+  of the current Chinese catalog, and subset the SC face at index 2
   with `--layout-features='*' --name-IDs='*' --flavor=woff2`.
 
 The Space serves these files from its own origin. The client does not request

@@ -196,9 +196,3 @@ export function readConsoleAddress(): ConsoleAddress {
   }
   return { section: null, adminTab: null, canonical: null };
 }
-
-/** The Console section a bare `/console` or `/` opens. */
-export function ownsBareConsolePath(): boolean {
-  const path = trimmedPath();
-  return path === "/" || path === "/console";
-}

@@ -33,6 +33,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 mod device_code;
+pub mod ssh_upgrade;
 pub(crate) use device_code::PollBudget;
 pub use device_code::{
     DeviceLoginPoll, PairingPoll, StartedDeviceLogin, StartedPairing, poll_device_login,
@@ -837,6 +838,184 @@ fn pair_url(space_url: &str) -> String {
 /// the Workspace root it serves.
 fn pair_body(ticket: &str, name: &str, workspace: &str) -> Value {
     serde_json::json!({"ticket": ticket, "name": name, "workspace": workspace})
+}
+
+/// A one-time pairing token a signed-in Space minted for another machine.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PairToken {
+    /// The secret the other machine pastes; it is shown once.
+    pub token: String,
+    /// How many seconds the token stays usable.
+    pub expires_in: u64,
+}
+
+impl std::fmt::Debug for PairToken {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PairToken")
+            .field("token", &"<redacted>")
+            .field("expires_in", &self.expires_in)
+            .finish()
+    }
+}
+
+/// The Space refused a pairing token, so it can never be used again.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PairTokenRefused {
+    /// The HTTP status the Space answered.
+    pub status: u16,
+    /// A local sentence; the Space's own answer is never reflected.
+    pub reason: &'static str,
+}
+
+impl std::fmt::Display for PairTokenRefused {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "the Space refused the pairing token (HTTP {}): {}",
+            self.status, self.reason
+        )
+    }
+}
+
+impl std::error::Error for PairTokenRefused {}
+
+/// Asks a signed-in Space for a one-time pairing token.
+///
+/// The token is minted for the User the saved session belongs to; the machine
+/// that redeems it sends its own name only through the redemption request.
+pub async fn create_pair_token(credential: &Credential, name: Option<&str>) -> Result<PairToken> {
+    let response = device_code::pairing_client(&credential.url)?
+        .post(format!(
+            "{}/api/computers/pair-token",
+            credential.url.trim_end_matches('/')
+        ))
+        .bearer_auth(&credential.token)
+        .json(&serde_json::json!({"name": name}))
+        .send()
+        .await
+        .context(space_unreachable(credential))?;
+    let status = response.status();
+    if !status.is_success() {
+        let message = match status {
+            reqwest::StatusCode::UNAUTHORIZED => SESSION_ENDED.to_owned(),
+            reqwest::StatusCode::BAD_REQUEST => {
+                "the Space refused the pairing token request (HTTP 400); check --name".to_owned()
+            }
+            _ if status.is_server_error() => format!(
+                "the Space failed to create a pairing token (HTTP {})",
+                status.as_u16()
+            ),
+            _ => format!(
+                "the Space refused to create a pairing token (HTTP {})",
+                status.as_u16()
+            ),
+        };
+        bail!(message);
+    }
+    let body: Value = response
+        .json()
+        .await
+        .context("the Space did not answer with JSON")?;
+    let token = text_field(&body, "token")?;
+    if !is_pairing_token(&token) {
+        bail!("the Space answered with an unusable pairing token");
+    }
+    let expires_in = body["expires_in"].as_u64().unwrap_or(600).clamp(1, 3600);
+
+    Ok(PairToken { token, expires_in })
+}
+
+/// Redeems a one-time pairing token for this machine's Computer and credential.
+///
+/// The machine sends the credential it generated; the Space stores only its
+/// digest, so a retry with the same `request_id` and `credential` finds the
+/// Computer the first attempt recorded instead of creating a second one. A
+/// refusal is [`PairTokenRefused`] because the token cannot be used again;
+/// every other error is transient and the same request may be retried.
+pub async fn redeem_pair_token(
+    space_url: &str,
+    token: &str,
+    request_id: &str,
+    credential: &str,
+    name: &str,
+    workspace: &str,
+) -> Result<PairedComputer> {
+    let response = device_code::pairing_client(space_url)?
+        .post(format!(
+            "{}/api/computer/pair-token",
+            space_url.trim_end_matches('/')
+        ))
+        .json(&serde_json::json!({
+            "token": token,
+            "request_id": request_id,
+            "credential": credential,
+            "name": name,
+            "workspace": workspace,
+        }))
+        .send()
+        .await
+        .context(SPACE_UNREACHABLE)?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(pair_token_failure(status));
+    }
+    let body: Value = response
+        .json()
+        .await
+        .context("the Space did not answer with JSON")?;
+
+    Ok(PairedComputer {
+        computer: device_code::pairing_computer(&text_field(&body, "computer")?)?,
+        credential: credential.to_owned(),
+    })
+}
+
+/// Classifies a failed pairing-token redemption without reflecting its body.
+///
+/// A 400 or 401 means the token is spent or not usable, so retrying it can
+/// never succeed; a rate limit, a busy Space, a server error, or a lost
+/// connection leaves the exchange alive for a retry with the same request.
+fn pair_token_failure(status: reqwest::StatusCode) -> anyhow::Error {
+    let refused = |reason: &'static str| {
+        anyhow::Error::new(PairTokenRefused {
+            status: status.as_u16(),
+            reason,
+        })
+    };
+    match status {
+        reqwest::StatusCode::UNAUTHORIZED => {
+            refused("the pairing token is not valid or has expired")
+        }
+        reqwest::StatusCode::BAD_REQUEST => refused("the pairing request is not usable"),
+        reqwest::StatusCode::FORBIDDEN => refused("the Space refused the pairing"),
+        reqwest::StatusCode::TOO_MANY_REQUESTS => {
+            anyhow::anyhow!("the Space is limiting pairing attempts; wait a minute and try again")
+        }
+        reqwest::StatusCode::SERVICE_UNAVAILABLE => {
+            anyhow::anyhow!("the Space is busy with pairing; try again")
+        }
+        _ if status.is_server_error() => anyhow::anyhow!(
+            "the Space failed the pairing request (HTTP {})",
+            status.as_u16()
+        ),
+        _ if status.is_redirection() => {
+            refused("the Space answered with a redirect, which pairing refuses")
+        }
+        _ => refused("the Space refused the pairing request"),
+    }
+}
+
+/// Whether a value has the shape of a one-time pairing token this Space issues.
+///
+/// The Space mints 32 random bytes as URL-safe base64 without padding, 43
+/// characters; checking the shape refuses a paste that lost part of the token
+/// before any request carries it.
+pub(crate) fn is_pairing_token(value: &str) -> bool {
+    value.len() == 43
+        && URL_SAFE_NO_PAD
+            .decode(value)
+            .is_ok_and(|bytes| bytes.len() == 32)
 }
 
 /// Reads a string field out of a Space's answer.
@@ -2216,5 +2395,207 @@ mod tests {
                 "{payload}: {error}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_pair_token_create_sends_the_session_and_parses_the_token() {
+        use std::sync::{Arc, Mutex};
+
+        use axum::extract::Json;
+        use axum::http::HeaderMap;
+        use axum::routing::post;
+        use base64::Engine as _;
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+        use super::{Credential, SignedIn, create_pair_token};
+
+        let token = URL_SAFE_NO_PAD.encode([5_u8; 32]);
+        let captured = Arc::new(Mutex::new(None::<(Option<String>, serde_json::Value)>));
+        let recorder = Arc::clone(&captured);
+        let served_token = token.clone();
+        let app = axum::Router::new().route(
+            "/api/computers/pair-token",
+            post(
+                move |headers: HeaderMap, Json(body): Json<serde_json::Value>| {
+                    let recorder = Arc::clone(&recorder);
+                    let served_token = served_token.clone();
+                    async move {
+                        let authorization = headers
+                            .get("authorization")
+                            .and_then(|value| value.to_str().ok())
+                            .map(str::to_owned);
+                        *recorder.lock().unwrap() = Some((authorization, body));
+                        Json(serde_json::json!({
+                            "token": served_token,
+                            "expires_in": 600,
+                        }))
+                    }
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let credential = Credential {
+            url: url.clone(),
+            token: "session-token".to_owned(),
+            account: SignedIn {
+                id: neha::id::Id::new(),
+                display_name: "Ada".to_owned(),
+                is_admin: true,
+                role: None,
+            },
+            space_id: None,
+            address: None,
+        };
+
+        let issued = create_pair_token(&credential, Some("Lab")).await.unwrap();
+        server.abort();
+
+        assert_eq!(issued.token, token);
+        assert_eq!(issued.expires_in, 600);
+        let (authorization, body) = captured
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("the create request was received");
+        assert_eq!(authorization.as_deref(), Some("Bearer session-token"));
+        assert_eq!(body, serde_json::json!({"name": "Lab"}));
+    }
+
+    #[tokio::test]
+    async fn a_pair_token_redemption_maps_refusals_and_keeps_transients_retryable() {
+        use std::sync::atomic::{AtomicU16, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        use axum::Json;
+        use axum::extract::Json as AxumJson;
+        use axum::http::StatusCode;
+        use axum::routing::post;
+        use base64::Engine as _;
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+        use super::{PairTokenRefused, redeem_pair_token};
+
+        let token = URL_SAFE_NO_PAD.encode([6_u8; 32]);
+        let credential = URL_SAFE_NO_PAD.encode([7_u8; 32]);
+        let computer = "01890a5d-ac96-774b-bcce-b302099a8057";
+        let answer = Arc::new(AtomicU16::new(200));
+        let captured = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+        let recorder = Arc::clone(&captured);
+        let status = Arc::clone(&answer);
+        let app = axum::Router::new().route(
+            "/api/computer/pair-token",
+            post(move |AxumJson(body): AxumJson<serde_json::Value>| {
+                let recorder = Arc::clone(&recorder);
+                let status = Arc::clone(&status);
+                async move {
+                    let code = StatusCode::from_u16(status.load(Ordering::SeqCst)).unwrap();
+                    // The error body reflects the secret, as a careless
+                    // Space might; the client must never show it.
+                    let reflected = format!("rejected {}", body["token"]);
+                    recorder.lock().unwrap().push(body);
+                    let answer = serde_json::json!({
+                        "message": reflected,
+                        "computer": computer,
+                    });
+                    (code, Json(answer))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let paired = redeem_pair_token(
+            &url,
+            &token,
+            "request-1",
+            &credential,
+            "Lab",
+            "/workspaces/a",
+        )
+        .await
+        .unwrap();
+        assert_eq!(paired.computer, computer);
+        assert_eq!(paired.credential, credential);
+        let first = captured.lock().unwrap()[0].clone();
+        assert_eq!(
+            first,
+            serde_json::json!({
+                "token": token,
+                "request_id": "request-1",
+                "credential": credential,
+                "name": "Lab",
+                "workspace": "/workspaces/a",
+            })
+        );
+
+        // A refused token cannot be retried: the error is the typed refusal
+        // and never reflects the Space's body.
+        for (code, reason) in [
+            (401, "not valid or has expired"),
+            (400, "not usable"),
+            (403, "refused"),
+        ] {
+            answer.store(code, Ordering::SeqCst);
+            let error = redeem_pair_token(
+                &url,
+                &token,
+                "request-1",
+                &credential,
+                "Lab",
+                "/workspaces/a",
+            )
+            .await
+            .unwrap_err();
+            let refusal = error
+                .downcast_ref::<PairTokenRefused>()
+                .unwrap_or_else(|| panic!("HTTP {code} must be a refusal: {error:#}"));
+            assert_eq!(refusal.status, code);
+            assert!(refusal.reason.contains(reason), "{}", refusal.reason);
+            let shown = format!("{error:#}");
+            assert!(shown.contains(&format!("HTTP {code}")), "{shown}");
+            assert!(
+                !shown.contains(&token)
+                    && !shown.contains(&credential)
+                    && !shown.contains(computer),
+                "the refusal reflected the Space's body: {shown}"
+            );
+        }
+
+        // A rate limit, a busy Space, and a server error stay retryable.
+        for (code, reason) in [
+            (429, "limiting pairing attempts"),
+            (503, "busy"),
+            (500, "failed the pairing request"),
+        ] {
+            answer.store(code, Ordering::SeqCst);
+            let error = redeem_pair_token(
+                &url,
+                &token,
+                "request-1",
+                &credential,
+                "Lab",
+                "/workspaces/a",
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                error.downcast_ref::<PairTokenRefused>().is_none(),
+                "HTTP {code} must stay retryable: {error:#}"
+            );
+            let shown = format!("{error:#}");
+            assert!(shown.contains(reason), "{shown}");
+            assert!(
+                !shown.contains(&token) && !shown.contains(&credential),
+                "the error reflected the Space's body: {shown}"
+            );
+        }
+        server.abort();
     }
 }
