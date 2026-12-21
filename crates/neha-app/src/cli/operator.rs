@@ -744,7 +744,6 @@ async fn operator_system(credential: HostCredential, json_out: bool) -> Result<(
     println!("Workers enabled: {}", sys.workers_enabled);
     println!("Workers always on: {}", sys.workers_always_on);
     println!("Allow private endpoints: {}", sys.allow_private_endpoints);
-    println!("Allow stdio MCP: {}", sys.allow_stdio_mcp);
     println!(
         "Outbound proxy configured: {}",
         sys.outbound_proxy_configured
