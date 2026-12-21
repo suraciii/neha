@@ -33,6 +33,10 @@ use neha_record_sql::store::Store;
 /// How long one Hosted Compute session runs before its next ledger slice.
 pub use neha_supervisor_client::DEFAULT_COMPUTE_SETTLE_INTERVAL as DEFAULT_SETTLE_INTERVAL;
 
+/// Bounded pause before the single shutdown retry when a pending billing flush
+/// hits a transient policy or store failure.
+const SHUTDOWN_FLUSH_RETRY_DELAY: Duration = Duration::from_millis(25);
+
 /// The monotonic time source a [`ComputeMeter`] bills elapsed time from.
 ///
 /// Billing elapsed time must never follow the wall clock: an NTP step during
@@ -677,6 +681,37 @@ impl ComputeMeter {
         }
         self.flush_pending_final().await;
         self.flush_pending_local().await;
+        let (retry_final, retry_local) = self.pending_queue_non_empty();
+        if retry_final || retry_local {
+            tokio::time::sleep(SHUTDOWN_FLUSH_RETRY_DELAY).await;
+            if retry_final {
+                self.flush_pending_final().await;
+            }
+            if retry_local {
+                self.flush_pending_local().await;
+            }
+        }
+        let (
+            pending_final_slices,
+            pending_final_seconds,
+            pending_local_slices,
+            pending_local_seconds,
+        ) = self.pending_queue_summary();
+        let dropped_slices = pending_final_slices + pending_local_slices;
+        if dropped_slices > 0 {
+            let unbilled_seconds = pending_final_seconds.saturating_add(pending_local_seconds);
+            tracing::error!(
+                target: "neha::compute",
+                event = "compute.shutdown_slices_dropped",
+                dropped_slices,
+                unbilled_seconds,
+                pending_final_slices,
+                pending_final_seconds,
+                pending_local_slices,
+                pending_local_seconds,
+                "dropping unwritten Hosted Compute billing slices at shutdown after retry"
+            );
+        }
         {
             let mut sessions = self
                 .sessions
@@ -1136,6 +1171,46 @@ impl ComputeMeter {
         }
     }
 
+    /// Returns whether either pending shutdown queue still holds unwritten slices.
+    fn pending_queue_non_empty(&self) -> (bool, bool) {
+        let has_final = !self
+            .pending_final
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty();
+        let has_local = !self
+            .pending_local
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty();
+        (has_final, has_local)
+    }
+
+    /// Summarizes remaining unwritten slices and total unbilled seconds per queue.
+    fn pending_queue_summary(&self) -> (usize, u64, usize, u64) {
+        let (final_slices, final_seconds) = {
+            let pending = self
+                .pending_final
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let seconds = pending.iter().fold(0_u64, |acc, entry| {
+                acc.saturating_add(entry.duration_seconds)
+            });
+            (pending.len(), seconds)
+        };
+        let (local_slices, local_seconds) = {
+            let pending = self
+                .pending_local
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let seconds = pending
+                .iter()
+                .fold(0_u64, |acc, row| acc.saturating_add(row.duration_seconds));
+            (pending.len(), seconds)
+        };
+        (final_slices, final_seconds, local_slices, local_seconds)
+    }
+
     /// The identifier the idempotency key names; Space-scoped billing uses `space`.
     fn space_key(&self) -> String {
         if self.delegated.is_none() {
@@ -1229,6 +1304,8 @@ mod tests {
         rate: u64,
         paused: bool,
         policy_ok: AtomicBool,
+        /// Optional countdown of transient `compute_policy` failures before succeeding.
+        fail_policy_calls: std::sync::atomic::AtomicUsize,
         exhausted: AtomicBool,
         suspended: AtomicBool,
         debit_ok: AtomicBool,
@@ -1272,6 +1349,15 @@ mod tests {
         }
 
         fn compute_policy(&self, _space_id: Id) -> BoxFuture<'_, Result<ComputePolicy, String>> {
+            let remaining = self.fail_policy_calls.load(Ordering::SeqCst);
+            if remaining > 0
+                && self
+                    .fail_policy_calls
+                    .compare_exchange(remaining, remaining - 1, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+            {
+                return Box::pin(async { Err("transient host db outage".to_owned()) });
+            }
             if !self.policy_ok.load(Ordering::SeqCst) {
                 return Box::pin(async { Err("host db unreachable".to_owned()) });
             }
@@ -1355,6 +1441,7 @@ mod tests {
             rate: 60_000,
             paused: false,
             policy_ok: AtomicBool::new(true),
+            fail_policy_calls: std::sync::atomic::AtomicUsize::new(0),
             exhausted: AtomicBool::new(false),
             suspended: AtomicBool::new(false),
             debit_ok: AtomicBool::new(true),
@@ -1707,6 +1794,7 @@ mod tests {
             rate: 60_000,
             paused: true,
             policy_ok: AtomicBool::new(true),
+            fail_policy_calls: std::sync::atomic::AtomicUsize::new(0),
             exhausted: AtomicBool::new(false),
             suspended: AtomicBool::new(false),
             debit_ok: AtomicBool::new(true),
@@ -1827,6 +1915,7 @@ mod tests {
             rate: 0,
             paused: false,
             policy_ok: AtomicBool::new(true),
+            fail_policy_calls: std::sync::atomic::AtomicUsize::new(0),
             exhausted: AtomicBool::new(false),
             suspended: AtomicBool::new(false),
             debit_ok: AtomicBool::new(true),
@@ -2243,6 +2332,140 @@ mod tests {
             "a handshake already waiting on the policy must observe the fence"
         );
         assert!(meter.awake_since(computer).is_none());
+    }
+
+    #[tokio::test]
+    async fn flush_all_retries_transient_failure_and_logs_error_when_slices_drop() {
+        use tracing::Subscriber;
+        use tracing::field::{Field, Visit};
+        use tracing::instrument::WithSubscriber as _;
+        use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
+
+        #[derive(Clone, Default)]
+        struct CapturedEvents(Arc<Mutex<Vec<Vec<String>>>>);
+        struct FieldCollector(Vec<String>);
+        impl Visit for FieldCollector {
+            fn record_str(&mut self, field: &Field, value: &str) {
+                self.0.push(format!("{}={value}", field.name()));
+            }
+            fn record_u64(&mut self, field: &Field, value: u64) {
+                self.0.push(format!("{}={value}", field.name()));
+            }
+            fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+                self.0.push(format!("{}={value:?}", field.name()));
+            }
+        }
+        impl<S: Subscriber> Layer<S> for CapturedEvents {
+            fn on_event(&self, event: &tracing::Event<'_>, _context: Context<'_, S>) {
+                let mut record =
+                    FieldCollector(vec![format!("level={}", event.metadata().level())]);
+                event.record(&mut record);
+                self.0.lock().unwrap().push(record.0);
+            }
+        }
+
+        // 1. Transient failure: fails on_connected policy read (rate_known=false),
+        //    settle_session, and the first flush_pending_final, then succeeds on the
+        //    single bounded retry in flush_all without emitting drop telemetry.
+        let (_dir, store, state, delegated, clock) = fixture().await;
+        let space_id = delegated.space_id;
+        delegated.fail_policy_calls.store(3, Ordering::SeqCst);
+        let meter = ComputeMeter::with_clock(
+            store.backend(),
+            state,
+            Some(space_id),
+            Some(delegated.clone() as Arc<dyn DelegatedModels>),
+            None,
+            ComputePolicy::free(),
+            Duration::from_secs(3_600),
+            Arc::clone(&clock) as Arc<dyn MeterClock>,
+        );
+        let recovered = Id::new();
+        meter
+            .on_connected(
+                recovered,
+                Id::new(),
+                "Recovered Computer".to_owned(),
+                true,
+                || true,
+            )
+            .await
+            .expect("session opens during transient outage");
+        advance(&clock, 60);
+
+        let transient_events = CapturedEvents::default();
+        let subscriber = tracing_subscriber::registry().with(transient_events.clone());
+        meter.flush_all().with_subscriber(subscriber).await;
+
+        let rows = store.compute_usage_records(None, None).await.unwrap();
+        assert_eq!(rows.len(), 1, "single retry persists the transient slice");
+        assert_eq!(rows[0].duration_seconds, 60);
+        assert_eq!(rows[0].cost_micro_usd, 1_000);
+        assert!(
+            !transient_events
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|fields| fields
+                    .iter()
+                    .any(|f| f == "event=compute.shutdown_slices_dropped")),
+            "recovered retry must not log dropped shutdown slices"
+        );
+
+        // 2. Persistent failure: two sessions remain unwritten after retry and
+        //    emit structured ERROR telemetry reporting count and unbilled seconds.
+        let (_dir2, store2, state2, delegated2, clock2) = fixture().await;
+        let space_id2 = delegated2.space_id;
+        delegated2.policy_ok.store(false, Ordering::SeqCst);
+        let meter2 = ComputeMeter::with_clock(
+            store2.backend(),
+            state2,
+            Some(space_id2),
+            Some(delegated2 as Arc<dyn DelegatedModels>),
+            None,
+            ComputePolicy::free(),
+            Duration::from_secs(3_600),
+            Arc::clone(&clock2) as Arc<dyn MeterClock>,
+        );
+        let first = Id::new();
+        let second = Id::new();
+        meter2
+            .on_connected(first, Id::new(), "First".to_owned(), true, || true)
+            .await
+            .expect("first session opens");
+        advance(&clock2, 30);
+        meter2
+            .on_connected(second, Id::new(), "Second".to_owned(), false, || true)
+            .await
+            .expect("second session opens");
+        advance(&clock2, 45);
+
+        let drop_events = CapturedEvents::default();
+        let subscriber2 = tracing_subscriber::registry().with(drop_events.clone());
+        meter2.flush_all().with_subscriber(subscriber2).await;
+
+        assert!(
+            store2
+                .compute_usage_records(None, None)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let events = drop_events.0.lock().unwrap();
+        assert!(
+            events.iter().any(|fields| {
+                fields.iter().any(|f| f == "level=ERROR")
+                    && fields
+                        .iter()
+                        .any(|f| f == "event=compute.shutdown_slices_dropped")
+                    && fields.iter().any(|f| f == "dropped_slices=2")
+                    && fields.iter().any(|f| f == "unbilled_seconds=120")
+                    && fields.iter().any(|f| f == "pending_final_slices=2")
+                    && fields.iter().any(|f| f == "pending_final_seconds=120")
+            }),
+            "shutdown must log structured ERROR drop telemetry with exact counts: {events:?}"
+        );
     }
 }
 
