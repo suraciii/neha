@@ -1300,6 +1300,13 @@ impl ReadBackend for ProjectedStore {
     ) -> BoxFuture<'_, Result<Option<TaskCreatedOrigin>, StoreError>> {
         self.inner.record.task_created_origin(_task)
     }
+    fn last_run_locale(
+        &self,
+        chat: Id,
+        acting: Id,
+    ) -> BoxFuture<'_, Result<Option<String>, StoreError>> {
+        self.inner.record.last_run_locale(chat, acting)
+    }
     fn projection_read(
         &self,
         _request: read::ReadRequest,

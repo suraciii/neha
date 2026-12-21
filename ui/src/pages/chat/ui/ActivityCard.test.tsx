@@ -74,6 +74,8 @@ interface RenderOptions {
   showBot?: boolean;
   onOpenRun?: (run: string, trigger: HTMLElement, focusAction?: string) => void;
   onOpenSettingsModels?: () => void;
+  onContinue?: () => unknown;
+  continueDisabled?: boolean;
   files?: Record<string, FileSummary>;
   computers?: Computer[];
   computerNames?: Record<string, string>;
@@ -100,6 +102,8 @@ function renderCard(activityValue: RunActivity, options: RenderOptions = {}) {
       showBot={options.showBot}
       onOpenRun={options.onOpenRun}
       onOpenSettingsModels={options.onOpenSettingsModels}
+      onContinue={options.onContinue}
+      continueDisabled={options.continueDisabled}
       computers={options.computers}
       computerNames={options.computerNames}
       homeComputer={options.homeComputer}
@@ -421,8 +425,30 @@ describe("ActivityCard localized L0 phrases", () => {
         actions: [toolAction({ tool: "shell", status: "succeeded", summary: "正在检查部署配置" })],
       }),
     );
-    expect(titleOf(planned.view)).toBe(
-      t("chat.activity.planDoing", { title: "整理结果", done: 0, total: 1 }),
+    expect(titleOf(planned.view)).toBe(t("chat.activity.afterAction", { summary: "检查部署配置" }));
+
+    const plannedNoActions = renderCard(
+      activity({
+        plan: [
+          { title: "检查已有中间文件", state: "doing" },
+          { title: "生成教案", state: "pending" },
+        ],
+      }),
+    );
+    expect(titleOf(plannedNoActions.view)).toBe("检查已有中间文件");
+    expect(titleOf(plannedNoActions.view)).not.toContain("0/2");
+
+    const plannedProgress = renderCard(
+      activity({
+        plan: [
+          { title: "检查已有中间文件", state: "done" },
+          { title: "生成教案", state: "doing" },
+        ],
+        actions: [toolAction({ tool: "shell", status: "succeeded", summary: "正在检查部署配置" })],
+      }),
+    );
+    expect(titleOf(plannedProgress.view)).toBe(
+      t("chat.activity.planDoing", { title: "生成教案", done: 1, total: 2 }),
     );
 
     const processStart = renderCard(
@@ -1570,5 +1596,48 @@ describe("ActivityCard failure codes", () => {
     expect(view.container.querySelector(".activity__reason")?.textContent).toBe(
       t("chat.activity.reason", { reason: t("chat.failure.truncated") }),
     );
+  });
+
+  it("offers a Continue shortcut on failed Runs except when this local Computer is offline", async () => {
+    useLocale("zh-CN");
+    let resolveContinue: (() => void) | undefined;
+    const onContinue = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveContinue = resolve;
+        }),
+    );
+    const { view } = renderCard(
+      activity({
+        error: "I could not answer: the Provider cut the reply at its output limit",
+        errorCode: "truncated",
+      }),
+      { failed: true, expanded: true, onContinue },
+    );
+    const button = view.getByRole("button", { name: "继续" }) as HTMLButtonElement;
+    flush(() => fireEvent.click(button));
+    expect(button.disabled).toBe(true);
+    // A second rapid click while the first continue send is in flight is ignored.
+    flush(() => fireEvent.click(button));
+    expect(onContinue).toHaveBeenCalledTimes(1);
+    resolveContinue?.();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(button.disabled).toBe(false);
+
+    const offline = renderCard(
+      activity({
+        error: "Computer mac is offline, so nothing can run there now.",
+      }),
+      {
+        failed: true,
+        expanded: true,
+        onContinue,
+        homeComputer: "p1",
+        thisComputerOffline: true,
+        thisComputerId: "p1",
+      },
+    );
+    expect(offline.view.queryByRole("button", { name: "继续" })).toBeNull();
   });
 });

@@ -203,6 +203,13 @@ impl ReadBackend for SqliteReader {
     ) -> BoxFuture<'_, Result<Option<neha_record::store::TaskCreatedOrigin>, StoreError>> {
         Box::pin(read_task_created_origin(&self.pool, task))
     }
+    fn last_run_locale(
+        &self,
+        chat: Id,
+        acting: Id,
+    ) -> BoxFuture<'_, Result<Option<String>, StoreError>> {
+        Box::pin(read_last_run_locale(&self.pool, chat, acting))
+    }
 
     fn projection_read(
         &self,
@@ -246,6 +253,13 @@ impl ReadBackend for SqliteStore {
         task: Id,
     ) -> BoxFuture<'_, Result<Option<neha_record::store::TaskCreatedOrigin>, StoreError>> {
         Box::pin(read_task_created_origin(&self.reader, task))
+    }
+    fn last_run_locale(
+        &self,
+        chat: Id,
+        acting: Id,
+    ) -> BoxFuture<'_, Result<Option<String>, StoreError>> {
+        Box::pin(read_last_run_locale(&self.reader, chat, acting))
     }
 
     fn projection_read(
@@ -1578,6 +1592,17 @@ async fn read_task_created_origin(
 ) -> Result<Option<neha_record::store::TaskCreatedOrigin>, StoreError> {
     let mut read = DbRead::acquire_sqlite(pool).await.map_err(sql_error)?;
     reads::read_task_created_origin(&mut read.exec(), task)
+        .await
+        .map_err(StoreError::from)
+}
+
+async fn read_last_run_locale(
+    pool: &SqlitePool,
+    chat: Id,
+    acting: Id,
+) -> Result<Option<String>, StoreError> {
+    let mut read = DbRead::acquire_sqlite(pool).await.map_err(sql_error)?;
+    reads::read_last_run_locale(&mut read.exec(), chat, acting)
         .await
         .map_err(StoreError::from)
 }

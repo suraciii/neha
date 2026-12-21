@@ -1891,7 +1891,7 @@ describe("ChatView", () => {
       usage: null,
     };
     const working = view({ busy: true, status: "working", activity });
-    const focus = working.getByText("整理马克思政治经济学知识 · 0/1");
+    const focus = working.getByText("整理马克思政治经济学知识");
     expect(focus.closest(".chat__stream")).toBeNull();
     expect(focus.closest(".chat__live")).toBeTruthy();
     const disclosure = element<HTMLButtonElement>(working.container, ".activity__head");
@@ -1905,6 +1905,53 @@ describe("ChatView", () => {
     expect(panel).toBeTruthy();
     expect(panel?.textContent).toContain("整理马克思政治经济学知识");
     expect(working.queryByRole("dialog", { name: "Run details" })).toBeNull();
+  });
+
+  it("gates the failed-Run Continue shortcut on writability and model readiness", () => {
+    const failedActivity: RunActivity = {
+      run: "r-fail",
+      bot: "b1",
+      step: 2,
+      actions: [],
+      plan: [],
+      files: [],
+      error: "I could not answer: the Provider cut the reply at its output limit",
+      errorCode: "truncated",
+      usage: null,
+    };
+    const onSend = vi.fn(async () => "sent" as const);
+    const ready = view({
+      status: "failed",
+      activity: failedActivity,
+      onSend,
+    });
+    const continueBtn = ready.getByRole("button", { name: "Continue" });
+    flush(() => fireEvent.click(continueBtn));
+    expect(onSend).toHaveBeenCalledWith("Continue", []);
+
+    const modelBlocked = view({
+      status: "failed",
+      activity: failedActivity,
+      models: [],
+      onSend,
+    });
+    expect(modelBlocked.queryByRole("button", { name: "Continue" })).toBeNull();
+
+    const unavailable = view({
+      status: "failed",
+      activity: failedActivity,
+      chat: {
+        id: "c1",
+        bot: "b1",
+        owner: "u1",
+        status: "failed",
+        active_run: null,
+        plan: null,
+        bot_usable: false,
+      },
+      onSend,
+    });
+    expect(unavailable.queryByRole("button", { name: "Continue" })).toBeNull();
   });
 
   it("keeps a burst of turns under one centred time group", () => {

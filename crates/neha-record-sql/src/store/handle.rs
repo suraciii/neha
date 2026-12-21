@@ -498,6 +498,13 @@ impl ReadBackend for Store {
     ) -> BoxFuture<'_, Result<Option<neha_record::store::TaskCreatedOrigin>, StoreError>> {
         self.backend.task_created_origin(task)
     }
+    fn last_run_locale(
+        &self,
+        chat: Id,
+        acting: Id,
+    ) -> BoxFuture<'_, Result<Option<String>, StoreError>> {
+        self.backend.last_run_locale(chat, acting)
+    }
     fn projection_read(
         &self,
         request: read::ReadRequest,

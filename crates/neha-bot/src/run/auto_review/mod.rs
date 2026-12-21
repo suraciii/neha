@@ -94,6 +94,17 @@ covers. \
 Answer with one line of JSON and nothing else: \
 {\"decision\":\"allow\"|\"ask\",\"reason\":\"one short sentence\"}.";
 
+/// Returns the system prompt for Auto review, aligning the short `reason`
+/// sentence with the Run's normalized UI locale when recorded.
+fn review_system_prompt(locale: Option<&str>) -> std::borrow::Cow<'static, str> {
+    match crate::run::admission::normalize_locale(locale) {
+        Some(tag) => std::borrow::Cow::Owned(format!(
+            "{SYSTEM_PROMPT} Write the \"reason\" field in {tag} (the user's language) by default."
+        )),
+        None => std::borrow::Cow::Borrowed(SYSTEM_PROMPT),
+    }
+}
+
 /// The acting User's enabled approval exceptions one review request carries.
 #[derive(Default)]
 struct ReviewExceptions {
@@ -355,11 +366,13 @@ pub async fn review_call(
     let wants_targets = may_name_a_target(tool, server)
         && run_external_tainted(log.store(), log.state(), log.run).await;
     let arguments = serde_json::to_string(&masked).unwrap_or_else(|_| arguments.to_string());
-    // The acting User's own exceptions reach the reviewer only after the same
-    // Vault scrub as every other text. A poisoned state fails closed, as the
-    // context read above does.
-    let exceptions_body = match log.state().read() {
-        Ok(state) => review_exceptions_body(&review_exceptions(&state, log.acting)),
+    // The acting User's own exceptions and recorded UI locale reach the
+    // reviewer from state; a poisoned state fails closed.
+    let (exceptions_body, run_locale) = match log.state().read() {
+        Ok(state) => (
+            review_exceptions_body(&review_exceptions(&state, log.acting)),
+            state.runs.get(&log.run).and_then(|run| run.locale.clone()),
+        ),
         Err(_) => return Ok(ReviewDecision::Error),
     };
     // One Vault read scrubs every text the reviewer may see. The arguments
@@ -459,9 +472,10 @@ pub async fn review_call(
             Ok(())
         }
     };
+    let system_prompt = review_system_prompt(run_locale.as_deref());
     let call = deps.model.review_chat(
         target,
-        SYSTEM_PROMPT,
+        &system_prompt,
         &request,
         MAX_REVIEW_OUTPUT,
         &draining,
@@ -2640,6 +2654,26 @@ mod tests {
             "space_read_board",
             &json!({"board": board, "page": Id::new()})
         ));
+    }
+
+    #[test]
+    fn review_system_prompt_aligns_reason_language_to_normalized_locale() {
+        assert_eq!(
+            super::review_system_prompt(None).as_ref(),
+            super::SYSTEM_PROMPT
+        );
+        assert_eq!(
+            super::review_system_prompt(Some("invalid-locale")).as_ref(),
+            super::SYSTEM_PROMPT
+        );
+        let zh = super::review_system_prompt(Some("zh"));
+        assert!(zh.starts_with(super::SYSTEM_PROMPT));
+        assert!(
+            zh.contains("Write the \"reason\" field in zh-CN"),
+            "normalized zh-CN guides the reviewer reason language: {zh}"
+        );
+        let en = super::review_system_prompt(Some("en-GB"));
+        assert!(en.contains("Write the \"reason\" field in en-US"));
     }
 }
 

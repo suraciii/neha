@@ -61,7 +61,10 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
     (props.approval as { review_unavailable?: unknown }).review_unavailable === true;
   const tool = () => toolDisplayName(props.approval.tool, external());
   const summary = () =>
-    actionSummary(props.approval.tool, props.approval.summary ?? "", external());
+    actionSummary(props.approval.tool, props.approval.summary ?? "", external(), {
+      cwd: props.approval.cwd || null,
+      stripCwd: true,
+    });
   // A Group member reads the same Bot note and high-risk rule as the Acting
   // User's Card; an audience projection without a trustworthy intent is high
   // risk and keeps the real command visible.

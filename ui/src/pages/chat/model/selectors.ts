@@ -385,7 +385,9 @@ export function createChatSelectors({
         conversationId: approval.chat,
         bot: approval.bot,
         botName: botNameOf(approval.bot),
-        detail: actionDetail(approval.tool, approval.summary, Boolean(approval.server)),
+        detail: actionDetail(approval.tool, approval.summary, Boolean(approval.server), {
+          cwd: approval.cwd || null,
+        }),
         waitingOn: approval.acting ?? mine,
       });
     }
@@ -404,7 +406,9 @@ export function createChatSelectors({
           conversationId,
           bot: card.bot ?? null,
           botName: botNameOf(card.bot ?? null),
-          detail: actionDetail(card.tool, card.summary ?? "", Boolean(card.server)),
+          detail: actionDetail(card.tool, card.summary ?? "", Boolean(card.server), {
+            cwd: card.cwd || null,
+          }),
           waitingOn: isAudienceApproval(card) ? card.waiting_on : (card.acting ?? mine),
         });
       }
