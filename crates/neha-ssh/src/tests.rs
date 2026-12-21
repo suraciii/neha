@@ -19,7 +19,9 @@ use russh::keys::{Algorithm, PrivateKey};
 use crate::{SshCredentialStore, SshSecret};
 
 use super::exec::{kill_channel_for_test, test_cleanup::CleanupStall};
-use super::mock::test_support::{ChannelRefusal, MockHooks, MockSshServer, StallGate};
+use super::mock::test_support::{
+    ChannelRefusal, ExecAnswer, ExecHook, MockHooks, MockSshServer, StallGate,
+};
 use super::pool::{
     CHANGED_AFTER_START, CHANGED_WHILE_REACHING, MAX_CHANNELS, MAX_CONNECTION_AGE,
     pause_before_publish_for_test,
@@ -2062,6 +2064,132 @@ fn only_running_or_writing_tools_are_refused_on_a_read_only_computer() {
     for tool in ["read_file", "list_files", "transfer_file"] {
         assert_eq!(read_only_refusal(tool), None, "{tool}");
     }
+    let upgrade = read_only_refusal("ssh_upgrade").expect("ssh_upgrade");
+    assert!(upgrade.contains("read-only"), "{upgrade}");
+}
+
+#[tokio::test]
+async fn exec_once_runs_one_command_with_stdin_and_the_mock_home() {
+    let fixture = Fixture::new(true).await;
+    let server = MockSshServer::start().await;
+    let target = fixture.target(&server, false, "").await;
+    let generation = fixture.pool.generation(target.computer);
+    let result = fixture
+        .pool
+        .exec_once(
+            &target,
+            generation,
+            "printf '%s' \"$HOME\"; cat; printf 'err' >&2".to_owned(),
+            b"from-stdin".to_vec(),
+            Duration::from_secs(10),
+        )
+        .await;
+
+    assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
+    let shell = result.output.shell.expect("a returned shell is structured");
+    assert_eq!(
+        shell.stdout,
+        format!("{}from-stdin", server.root().display()),
+        "the remote shell sees the mock root as HOME and receives stdin"
+    );
+    assert_eq!(shell.exit_code, Some(0));
+    assert!(
+        result.output.text.contains("stderr:\nerr"),
+        "{}",
+        result.output.text
+    );
+    assert_eq!(fixture.pool.status(target.computer), SshStatus::Connected);
+}
+
+#[tokio::test]
+async fn exec_once_refuses_a_read_only_computer_without_dialing() {
+    let fixture = Fixture::new(true).await;
+    let server = MockSshServer::start().await;
+    let target = fixture.target(&server, true, "").await;
+    let generation = fixture.pool.generation(target.computer);
+    let result = fixture
+        .pool
+        .exec_once(
+            &target,
+            generation,
+            "printf no".to_owned(),
+            Vec::new(),
+            Duration::from_secs(5),
+        )
+        .await;
+
+    assert_eq!(result.status, ActionStatus::Failed);
+    assert!(
+        result
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("read-only"),
+        "{result:?}"
+    );
+    assert_eq!(server.connections(), 0, "a read-only refusal never dials");
+}
+
+#[tokio::test]
+async fn an_exec_hook_answers_a_matching_command_and_others_run_through_the_shell() {
+    let hook: ExecHook = Arc::new(|command| match command.trim() {
+        "uname -s" => Some(ExecAnswer::ok("Darwin\n")),
+        "uname -m" => Some(ExecAnswer::failed(3, "uname is broken\n")),
+        _ => None,
+    });
+    let server = MockSshServer::start_with(MockHooks {
+        exec_hook: Some(hook),
+        ..MockHooks::default()
+    })
+    .await;
+    let fixture = Fixture::new(true).await;
+    let target = fixture.target(&server, false, "").await;
+    let generation = fixture.pool.generation(target.computer);
+    let answered = fixture
+        .pool
+        .exec_once(
+            &target,
+            generation,
+            "uname -s".to_owned(),
+            Vec::new(),
+            Duration::from_secs(10),
+        )
+        .await;
+    assert_eq!(answered.status, ActionStatus::Succeeded, "{answered:?}");
+    assert_eq!(answered.output.text, "exit code: 0\nstdout:\nDarwin\n\n");
+
+    let refused = fixture
+        .pool
+        .exec_once(
+            &target,
+            generation,
+            "uname -m".to_owned(),
+            Vec::new(),
+            Duration::from_secs(10),
+        )
+        .await;
+    assert_eq!(refused.status, ActionStatus::Failed, "{refused:?}");
+    assert!(
+        refused.output.text.contains("uname is broken"),
+        "{}",
+        refused.output.text
+    );
+
+    // A command the hook does not match still runs through the local shell.
+    let real = fixture
+        .pool
+        .exec_once(
+            &target,
+            generation,
+            "printf real".to_owned(),
+            Vec::new(),
+            Duration::from_secs(10),
+        )
+        .await;
+    assert_eq!(real.status, ActionStatus::Succeeded, "{real:?}");
+    assert_eq!(real.output.text, "exit code: 0\nstdout:\nreal\n");
+    let commands = server.commands();
+    assert_eq!(commands, ["uname -s", "uname -m", "printf real"]);
 }
 
 #[tokio::test]

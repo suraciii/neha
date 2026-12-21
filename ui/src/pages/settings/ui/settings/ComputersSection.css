@@ -1153,4 +1153,155 @@
   .computers-add__hint-link:hover {
     color: var(--ink);
   }
+
+  .computers-add__token-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  /* The 8-character code flow sits behind its own fold; the token flow above
+     it is the default way to add another computer. */
+  .computers-add__code {
+    border-top: 1px solid var(--line);
+    padding-top: var(--sp-1);
+  }
+
+  .computers-add__code > .disclosure__content {
+    display: grid;
+    gap: var(--sp-3);
+    min-width: 0;
+  }
+
+  /* An SSH Computer's upgrade entry, its confirmation card, and the steps the
+     Space reports while the machine is being upgraded. */
+  .computer-ssh-upgrade {
+    display: grid;
+    gap: var(--sp-2);
+    min-width: 0;
+    padding-top: var(--sp-3);
+    border-top: 1px solid var(--line);
+  }
+
+  .computer-ssh-upgrade__title {
+    margin: 0;
+    font-size: var(--text-md);
+    font-weight: 600;
+    line-height: 1.35;
+  }
+
+  .computer-ssh-upgrade__hint {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+
+  .computer-ssh-upgrade__steps {
+    display: grid;
+    gap: var(--sp-2);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .computer-ssh-upgrade__step {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
+  .computer-ssh-upgrade__step.is-done,
+  .computer-ssh-upgrade__step.is-current {
+    color: var(--ink);
+  }
+
+  .computer-ssh-upgrade__step.is-failed {
+    color: var(--danger);
+  }
+
+  .computer-ssh-upgrade__mark {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    color: var(--ink-3);
+  }
+
+  .computer-ssh-upgrade__step.is-done .computer-ssh-upgrade__mark {
+    color: var(--success);
+  }
+
+  .computer-ssh-upgrade__step.is-failed .computer-ssh-upgrade__mark {
+    color: var(--danger);
+  }
+
+  .computer-ssh-upgrade__label {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .computer-ssh-upgrade__dot {
+    width: 6px;
+    height: 6px;
+    border-radius: var(--r-pill);
+    background: var(--line-strong);
+  }
+
+  .computer-ssh-upgrade__problem {
+    display: grid;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .computer-ssh-upgrade__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .computer-ssh-upgrade__actions--confirm {
+    justify-content: space-between;
+  }
+
+  .computer-ssh-upgrade__confirm {
+    display: grid;
+    gap: var(--sp-3);
+    min-width: 0;
+    margin: 0;
+    padding: var(--sp-3);
+    border: 1px solid var(--line);
+    border-radius: var(--r-sm);
+    background: var(--sunken);
+  }
+
+  .computer-ssh-upgrade__confirm-title {
+    float: inline-start;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    color: var(--ink);
+    font-size: var(--text-sm);
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+
+  .computer-ssh-upgrade__source > .disclosure__content {
+    padding: var(--sp-1) 0 0;
+  }
+
+  .computer-ssh-upgrade__source-body {
+    display: grid;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
 }

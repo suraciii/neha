@@ -6,12 +6,14 @@ import type {
   Computer,
   ComputerMcpConfigResult,
   ComputerMcpServerConfig,
+  ComputerPairToken,
   ComputerSshCreate,
   ComputerSshProbe,
   ComputerSshUpdate,
   LocalExecutionPolicy,
   ScreenGeometry,
   SshProbeResult,
+  SshUpgradeJob,
 } from "@/shared/api";
 import type { WriteOutcome } from "@/shared/lib/errors";
 import type { DesktopCapability, SettingsReadStatus } from "../../../model/store";
@@ -139,6 +141,12 @@ export interface ComputersSectionProps extends SectionProps {
   onProbeSsh: (input: ComputerSshProbe) => Promise<SshProbeResult | null>;
   onCreateSsh: (input: ComputerSshCreate) => Promise<boolean>;
   onUpdateSsh: (input: ComputerSshUpdate) => Promise<boolean>;
+  /** Mints a one-time pairing token for another computer, or null on refusal. */
+  onCreatePairToken: () => Promise<ComputerPairToken | null>;
+  /** Starts an SSH Computer's upgrade after confirmation; answers the job id. */
+  onStartSshUpgrade: (computer: string, releaseBase?: string) => Promise<string | null>;
+  /** Reads one SSH upgrade job's progress; null when it cannot be read. */
+  onSshUpgradeStatus: (computer: string, job: string) => Promise<SshUpgradeJob | null>;
 }
 
 // What the extracted Computer views share: the section's props and state, the

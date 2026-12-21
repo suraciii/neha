@@ -934,6 +934,39 @@ export interface PushSubscriptionBody {
   keys: { p256dh: string; auth: string };
 }
 
+// The one-time pairing token a signed-in User mints for adding another
+// Computer. The Space answers the token once and keeps only its digest.
+export interface ComputerPairToken {
+  token: string;
+  expires_in: number;
+}
+
+// The steps one SSH Computer upgrade reports, in the order it runs them.
+export type SshUpgradeStep = "probe" | "download" | "install" | "pair" | "wait" | "done";
+
+// One SSH upgrade job as the Space reports it while the client polls. The
+// fields after `completed` are absent while the upgrade runs and on success.
+export interface SshUpgradeJob {
+  state: "running" | "succeeded" | "failed";
+  step: SshUpgradeStep;
+  completed: SshUpgradeStep[];
+  computer?: string | null;
+  error?: string | null;
+  manual_command?: string | null;
+}
+
+// What starts an SSH upgrade. The Space refuses a request without explicit
+// confirmation, so the caller always names it.
+export interface SshUpgradeRequest {
+  confirm: boolean;
+  release_base?: string;
+}
+
+// The job an SSH upgrade start answers; the client polls this id.
+export interface SshUpgradeStarted {
+  job: string;
+}
+
 // One Chat channel as `/api/channels` lists it. The Space's Rust definition is
 // the authority; the generated types keep the client's shapes aligned.
 export type {

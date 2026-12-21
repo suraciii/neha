@@ -1,13 +1,14 @@
 // The Add Computer page: choose how to connect, then the one form that choice
 // needs. The section owns which stage is open and its head and Escape layers;
 // this view owns the draft forms and the pairing and create submissions.
-import { Show } from "solid-js";
+import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import type { Computer } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { formatHourlyRate } from "@/shared/lib/usage";
 import Button from "@/shared/ui/Button";
 import CommandSnippet from "@/shared/ui/CommandSnippet";
 import CopyButton from "@/shared/ui/CopyButton";
+import Disclosure from "@/shared/ui/Disclosure";
 import { Field, Input } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
@@ -30,8 +31,58 @@ export default function ComputerAddView(props: { ctx: ComputersViewContext }) {
     setComputerSharing,
     pairingCode,
     setPairingCode,
+    pairToken,
+    setPairToken,
   } = state;
   const { computeSupported, computeRate, desktopQuotaFull } = model;
+  const [generatingToken, setGeneratingToken] = createSignal(false);
+  const [tokenError, setTokenError] = createSignal(false);
+  // Generation answers belong to the pair stage that asked for them. Leaving
+  // the stage or the page bumps this number, so a slow answer is dropped
+  // instead of writing a token the User already left back into section state.
+  let generation = 0;
+  let disposed = false;
+  onCleanup(() => {
+    disposed = true;
+    generation += 1;
+  });
+  createEffect(
+    () => addStage(),
+    (stage) => {
+      if (stage === "pair") return;
+      generation += 1;
+      setGeneratingToken(false);
+      setTokenError(false);
+    },
+  );
+
+  const tokenMinutes = () => {
+    const current = pairToken();
+    return current === null ? 10 : Math.max(1, Math.round(current.expires_in / 60));
+  };
+
+  // The one-time token is minted on demand for this Space. A refusal shows
+  // beside the button; a new token replaces the one on screen.
+  async function generatePairToken() {
+    if (sectionProps.busy || generatingToken()) return;
+    sectionProps.onNote(null);
+    setTokenError(false);
+    setGeneratingToken(true);
+    const run = ++generation;
+    try {
+      const created = await sectionProps.onCreatePairToken();
+      if (disposed || run !== generation || addStage() !== "pair") return;
+      if (created === null) {
+        setTokenError(true);
+        return;
+      }
+      setPairToken(created);
+    } catch {
+      if (!disposed && run === generation && addStage() === "pair") setTokenError(true);
+    } finally {
+      if (!disposed && run === generation) setGeneratingToken(false);
+    }
+  }
 
   // The pair's Next step, shared by the add form and an offline Local
   // Computer's detail page. The commands stay code literals, never catalog
@@ -194,10 +245,48 @@ export default function ComputerAddView(props: { ctx: ComputersViewContext }) {
             void addComputer();
           }}
         >
-          <CommandSnippet
-            command={`neha computer pair --space ${location.origin}`}
-            description="settings.computers.pair.commandHint"
-          />
+          <p class="field__hint">{t("settings.computers.pair.token.intro")}</p>
+          <div class="computers-add__token-actions">
+            <Button
+              variant="primary"
+              loading={generatingToken()}
+              disabled={sectionProps.busy}
+              onClick={() => void generatePairToken()}
+            >
+              {pairToken() === null
+                ? t("settings.computers.pair.token.generate")
+                : t("settings.computers.pair.token.regenerate")}
+            </Button>
+          </div>
+          <Show when={tokenError()}>
+            <span class="field__error" role="alert">
+              {t("settings.computers.pair.token.error")}
+            </span>
+          </Show>
+          <Show when={pairToken()}>
+            {(current) => (
+              <>
+                <div class="computers-add__address">
+                  <span class="field__label">{t("settings.computers.pair.token.label")}</span>
+                  <code class="mono computers-add__address-value">{current().token}</code>
+                  <CopyButton
+                    value={current().token}
+                    label={t("settings.computers.pair.token.copy")}
+                    copiedLabel={t("settings.computers.pair.token.copied")}
+                    failedLabel={t("settings.computers.pair.token.copyFailed")}
+                  />
+                </div>
+                <p class="field__hint">
+                  {t("settings.computers.pair.token.expiry", { minutes: tokenMinutes() })}
+                </p>
+                <CommandSnippet
+                  command={`neha computer pair --connect --space ${location.origin}`}
+                  description="settings.computers.pair.token.commandHint"
+                />
+                <p class="field__hint">{t("settings.computers.pair.token.after")}</p>
+              </>
+            )}
+          </Show>
           <p class="field__hint">
             {t("settings.computers.pair.linuxOneStep.before")}{" "}
             <code class="mono">--install-service</code>{" "}
@@ -212,40 +301,47 @@ export default function ComputerAddView(props: { ctx: ComputersViewContext }) {
               {t("settings.computers.pair.installCli")}
             </a>
           </p>
-          <div class="computers-add__address">
-            <span class="field__label">{t("settings.computers.pair.address")}</span>
-            <code class="mono computers-add__address-value">{location.origin}</code>
-            <CopyButton
-              value={location.origin}
-              label={t("settings.computers.pair.copyAddress")}
-              copiedLabel={t("settings.computers.pair.addressCopied")}
-              failedLabel={t("settings.computers.pair.addressCopyFailed")}
-            />
-          </div>
           <p class="field__hint">{onlineCommands(t("settings.computers.pair.next.before"))}</p>
-          <div class="settings-inline-add">
-            <Field label={t("settings.computers.add.code")} forId="computer-pairing-code">
-              <Input
-                id="computer-pairing-code"
-                class="mono"
-                name="pairing_code"
-                autocomplete="off"
-                spellcheck={false}
-                maxlength={16}
-                placeholder={t("settings.computers.add.placeholder")}
-                value={pairingCode()}
-                onInput={(event) => setPairingCode(event.currentTarget.value)}
+          <Disclosure class="computers-add__code" title={t("settings.computers.pair.code.title")}>
+            <p class="field__hint">{t("settings.computers.pair.code.hint")}</p>
+            <CommandSnippet
+              command={`neha computer pair --space ${location.origin}`}
+              description="settings.computers.pair.commandHint"
+            />
+            <div class="computers-add__address">
+              <span class="field__label">{t("settings.computers.pair.address")}</span>
+              <code class="mono computers-add__address-value">{location.origin}</code>
+              <CopyButton
+                value={location.origin}
+                label={t("settings.computers.pair.copyAddress")}
+                copiedLabel={t("settings.computers.pair.addressCopied")}
+                failedLabel={t("settings.computers.pair.addressCopyFailed")}
               />
-            </Field>
-            <Button
-              variant="primary"
-              type="submit"
-              disabled={sectionProps.busy || pairingCode().trim() === ""}
-            >
-              {sectionProps.busy ? t("common.working") : t("settings.computers.add.action")}
-              <Icon name="arrow-right" size="sm" />
-            </Button>
-          </div>
+            </div>
+            <div class="settings-inline-add">
+              <Field label={t("settings.computers.add.code")} forId="computer-pairing-code">
+                <Input
+                  id="computer-pairing-code"
+                  class="mono"
+                  name="pairing_code"
+                  autocomplete="off"
+                  spellcheck={false}
+                  maxlength={16}
+                  placeholder={t("settings.computers.add.placeholder")}
+                  value={pairingCode()}
+                  onInput={(event) => setPairingCode(event.currentTarget.value)}
+                />
+              </Field>
+              <Button
+                variant="primary"
+                type="submit"
+                disabled={sectionProps.busy || pairingCode().trim() === ""}
+              >
+                {sectionProps.busy ? t("common.working") : t("settings.computers.add.action")}
+                <Icon name="arrow-right" size="sm" />
+              </Button>
+            </div>
+          </Disclosure>
         </form>
       </Show>
 

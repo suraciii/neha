@@ -2385,6 +2385,22 @@ const app: Record<AppKey, string> = {
   "settings.computers.pair.next.after": "即可上线。",
   "settings.computers.pair.next.before": "配对后，在目标机器上运行",
   "settings.computers.pair.next.linux": "（Linux），或",
+  "settings.computers.pair.code.hint":
+    "在要添加的机器上运行下面的命令取得配对码，再把配对码填在这里。",
+  "settings.computers.pair.code.title": "使用 8 位配对码",
+  "settings.computers.pair.token.after": "配对完成后，新电脑会出现在列表中。",
+  "settings.computers.pair.token.commandHint":
+    "在要添加的电脑或服务器上运行此命令，按提示粘贴口令。",
+  "settings.computers.pair.token.copied": "配对口令已复制",
+  "settings.computers.pair.token.copy": "复制配对口令",
+  "settings.computers.pair.token.copyFailed": "配对口令没有复制成功，请手动选择复制。",
+  "settings.computers.pair.token.error": "配对口令没有生成成功，请重试。",
+  "settings.computers.pair.token.expiry": "此配对口令仅可使用一次，{minutes} 分钟后过期。",
+  "settings.computers.pair.token.generate": "生成配对口令",
+  "settings.computers.pair.token.intro":
+    "生成一次性配对口令，在要添加的电脑或服务器上运行命令，按提示粘贴口令。",
+  "settings.computers.pair.token.label": "配对口令",
+  "settings.computers.pair.token.regenerate": "重新生成口令",
   "settings.computers.policy.allow": "允许直接执行",
   "settings.computers.policy.allow.hint":
     "在你的私聊和个人群组中直接执行；开启自动审批时，读过外部内容后的变更仍会交由模型判断。",
@@ -2499,6 +2515,36 @@ const app: Record<AppKey, string> = {
   "settings.computers.ssh.test.failed": "SSH 连接测试失败",
   "settings.computers.ssh.title": "通过 SSH 连接一台机器",
   "settings.computers.ssh.updated": "已更新 SSH 电脑",
+  "settings.computers.ssh.upgrade.action": "升级为本地电脑",
+  "settings.computers.ssh.upgrade.confirm": "把这台 SSH 电脑升级为本地电脑？",
+  "settings.computers.ssh.upgrade.confirmAction": "开始升级",
+  "settings.computers.ssh.upgrade.confirmDetail":
+    "Neha 会检查系统、下载并校验 Neha、安装、配对这台机器，再等待它上线。原 SSH 电脑会保留在列表中，不再需要时请自行移除。",
+  "settings.computers.ssh.upgrade.done":
+    "这台机器现在是本地电脑。原 SSH 电脑会保留在列表中，不再需要时请自行移除。",
+  "settings.computers.ssh.upgrade.error.failed": "升级没有完成，原 SSH 电脑保持不变。",
+  "settings.computers.ssh.upgrade.error.missing":
+    "升级已完成，但没有找到新的本地电脑。请查看电脑列表。",
+  "settings.computers.ssh.upgrade.error.start": "升级没有启动成功，请重试。",
+  "settings.computers.ssh.upgrade.error.status": "没读到升级状态。请查看电脑列表确认是否已完成。",
+  "settings.computers.ssh.upgrade.hint":
+    "在这台机器上安装 Neha 并配对为本地电脑，它的 Bot 就能使用后台终端和工作目录。升级前会先确认机器运行的是 Linux，原 SSH 电脑会保留在列表中。",
+  "settings.computers.ssh.upgrade.manualHint": "如果想手动完成，请在这台机器上运行以下命令：",
+  "settings.computers.ssh.upgrade.progress": "升级进度",
+  "settings.computers.ssh.upgrade.readOnly":
+    "这台 SSH 电脑是只读的，无法升级。请先编辑连接并关闭只读。",
+  "settings.computers.ssh.upgrade.source.hint":
+    "留空会从 Neha 的官方下载地址获取。只有机器需要从你自己的内网镜像下载时才填写。",
+  "settings.computers.ssh.upgrade.source.label": "镜像地址",
+  "settings.computers.ssh.upgrade.source.placeholder": "https://downloads.example.com/neha",
+  "settings.computers.ssh.upgrade.source.title": "下载来源（可选）",
+  "settings.computers.ssh.upgrade.step.download": "下载并校验 Neha",
+  "settings.computers.ssh.upgrade.step.install": "安装 Neha",
+  "settings.computers.ssh.upgrade.step.pair": "配对这台机器",
+  "settings.computers.ssh.upgrade.step.probe": "检查系统",
+  "settings.computers.ssh.upgrade.step.wait": "等待上线",
+  "settings.computers.ssh.upgrade.title": "升级这台 SSH 电脑",
+  "settings.computers.ssh.upgrade.working": "正在升级这台机器…",
   "settings.computers.ssh.username": "用户名",
   "settings.computers.ssh.workspace": "默认远端目录（可选）",
   "settings.computers.ssh.workspace.hint": "必须是从根目录写起的绝对路径；留空则使用登录目录。",

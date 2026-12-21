@@ -32,10 +32,14 @@ import type {
   ChannelSummary,
   ChannelSyncMode,
   ChannelsResponse,
+  ComputerPairToken,
   FileSummary,
   PushStatus,
   PushSubscriptionBody,
   SpaceSettings,
+  SshUpgradeJob,
+  SshUpgradeRequest,
+  SshUpgradeStarted,
   TelegramAuthStarted,
 } from "../wire";
 
@@ -848,6 +852,26 @@ export const api = {
       method: "PUT",
       body: JSON.stringify({ locale }),
     }),
+  // One-way pairing: a signed-in User mints a ten-minute token here, and the
+  // machine that redeems it becomes a Local Computer without a second approval.
+  // The answer carries the token once; the Space keeps only its digest.
+  createComputerPairToken: () =>
+    apiRequest<ComputerPairToken>("/api/computers/pair-token", {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
+  // Upgrading an SSH Computer: the confirmation is part of the request body,
+  // and the Space runs the work in the background while the client polls the
+  // job it answers.
+  startSshUpgrade: (computer: string, request: SshUpgradeRequest) =>
+    apiRequest<SshUpgradeStarted>(`/api/computers/${encodeURIComponent(computer)}/ssh-upgrade`, {
+      method: "POST",
+      body: JSON.stringify(request),
+    }),
+  sshUpgradeJob: (computer: string, job: string) =>
+    apiRequest<SshUpgradeJob>(
+      `/api/computers/${encodeURIComponent(computer)}/ssh-upgrade/${encodeURIComponent(job)}`,
+    ),
 };
 
 // Space policy fields the Space-origin bootstrap may carry while an older

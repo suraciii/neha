@@ -90,6 +90,9 @@ pub mod test_support {
     /// Hooks that let a test steer what the mock server does.
     #[derive(Clone, Default)]
     pub struct MockHooks {
+        /// Answers a command with canned output instead of running it through
+        /// the local `sh`; a command the hook refuses falls back to the shell.
+        pub exec_hook: Option<ExecHook>,
         /// Holds password authentication until the gate is released.
         pub auth_gate: Option<Arc<StallGate>>,
         /// Holds the `none` authentication a probe's first step sends.
@@ -128,6 +131,41 @@ pub mod test_support {
         /// directory.
         pub fail_sftp_realpath: bool,
     }
+
+    /// A canned answer the mock server gives in place of running a command.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct ExecAnswer {
+        /// Text written to the command's standard output.
+        pub stdout: String,
+        /// Text written to the command's standard error.
+        pub stderr: String,
+        /// The exit status the command reports.
+        pub exit_code: u32,
+    }
+
+    impl ExecAnswer {
+        /// An answer that exited successfully with the given output.
+        pub fn ok(stdout: impl Into<String>) -> Self {
+            Self {
+                stdout: stdout.into(),
+                stderr: String::new(),
+                exit_code: 0,
+            }
+        }
+
+        /// An answer that failed with the given code and standard error.
+        pub fn failed(exit_code: u32, stderr: impl Into<String>) -> Self {
+            Self {
+                stdout: String::new(),
+                stderr: stderr.into(),
+                exit_code,
+            }
+        }
+    }
+
+    /// Returns a canned answer for one command string, or `None` to let the
+    /// command run through the local shell as usual.
+    pub type ExecHook = Arc<dyn Fn(&str) -> Option<ExecAnswer> + Send + Sync>;
 
     /// One session channel open the mock server refuses.
     #[derive(Clone)]
@@ -261,6 +299,7 @@ pub mod test_support {
         authentications: Arc<AtomicU64>,
         passwords: Arc<std::sync::Mutex<Vec<String>>>,
         signals: Arc<std::sync::Mutex<Vec<(String, std::time::Instant)>>>,
+        executed: Arc<std::sync::Mutex<Vec<String>>>,
         commands: Arc<CommandRegistry>,
         _root: tempfile::TempDir,
     }
@@ -293,6 +332,7 @@ pub mod test_support {
             let authentications = Arc::new(AtomicU64::new(0));
             let passwords = Arc::new(std::sync::Mutex::new(Vec::new()));
             let signals = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let executed = Arc::new(std::sync::Mutex::new(Vec::new()));
             let commands: Arc<CommandRegistry> = Arc::new(CommandRegistry::default());
             let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
             let server_root = root_path.clone();
@@ -300,6 +340,7 @@ pub mod test_support {
             let server_authentications = Arc::clone(&authentications);
             let server_passwords = Arc::clone(&passwords);
             let server_signals = Arc::clone(&signals);
+            let server_executed = Arc::clone(&executed);
             let server_commands = Arc::clone(&commands);
             let server_password = password.clone();
             let join = tokio::spawn(async move {
@@ -321,6 +362,7 @@ pub mod test_support {
                     authentications: server_authentications,
                     passwords: server_passwords,
                     signals: server_signals,
+                    executed: server_executed,
                     commands: server_commands,
                     hooks,
                 };
@@ -342,6 +384,7 @@ pub mod test_support {
                 authentications,
                 passwords,
                 signals,
+                executed,
                 commands,
             }
         }
@@ -406,6 +449,14 @@ pub mod test_support {
                 .collect()
         }
 
+        /// Every exec command string the server ran, in arrival order.
+        pub fn commands(&self) -> Vec<String> {
+            self.executed
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .clone()
+        }
+
         /// The signals and the instant each arrived.
         pub async fn signal_times(&self) -> Vec<(String, std::time::Instant)> {
             self.signals
@@ -431,6 +482,7 @@ pub mod test_support {
         authentications: Arc<AtomicU64>,
         passwords: Arc<std::sync::Mutex<Vec<String>>>,
         signals: Arc<std::sync::Mutex<Vec<(String, std::time::Instant)>>>,
+        executed: Arc<std::sync::Mutex<Vec<String>>>,
         commands: Arc<CommandRegistry>,
         hooks: MockHooks,
     }
@@ -448,6 +500,7 @@ pub mod test_support {
                 authentications: Arc::clone(&self.authentications),
                 passwords: Arc::clone(&self.passwords),
                 signals: Arc::clone(&self.signals),
+                executed: Arc::clone(&self.executed),
                 commands: Arc::clone(&self.commands),
                 command_ids: HashMap::new(),
                 hooks: self.hooks.clone(),
@@ -465,6 +518,7 @@ pub mod test_support {
         /// credential reached which host.
         passwords: Arc<std::sync::Mutex<Vec<String>>>,
         signals: Arc<std::sync::Mutex<Vec<(String, std::time::Instant)>>>,
+        executed: Arc<std::sync::Mutex<Vec<String>>>,
         commands: Arc<CommandRegistry>,
         command_ids: HashMap<ChannelId, u64>,
         hooks: MockHooks,
@@ -553,6 +607,10 @@ pub mod test_support {
             session: &mut Session,
         ) -> Result<(), Self::Error> {
             let command = String::from_utf8_lossy(data).into_owned();
+            self.executed
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .push(command.clone());
             let channel = self.channels.lock().await.remove(&channel_id);
             let Some(channel) = channel else {
                 session.channel_failure(channel_id)?;
@@ -561,6 +619,27 @@ pub mod test_support {
             if command.trim() == "!disconnect" {
                 session.channel_success(channel_id)?;
                 session.disconnect(Disconnect::ByApplication, "", "")?;
+                return Ok(());
+            }
+            if let Some(answer) = self
+                .hooks
+                .exec_hook
+                .as_ref()
+                .and_then(|hook| hook(&command))
+            {
+                session.channel_success(channel_id)?;
+                tokio::spawn(async move {
+                    if !answer.stdout.is_empty() {
+                        let _ = channel.data_bytes(answer.stdout.into_bytes()).await;
+                    }
+                    if !answer.stderr.is_empty() {
+                        let _ = channel
+                            .extended_data_bytes(1, answer.stderr.into_bytes())
+                            .await;
+                    }
+                    let _ = channel.exit_status(answer.exit_code).await;
+                    let _ = channel.close().await;
+                });
                 return Ok(());
             }
             let command_id = NEXT_COMMAND_ID.fetch_add(1, Ordering::Relaxed);
@@ -690,7 +769,12 @@ pub mod test_support {
         shell
             .arg("-c")
             .arg(&command)
-            .current_dir(root)
+            .current_dir(&root)
+            // The remote login's home is the mock root, so a command that
+            // reads `$HOME` or writes `~/.config` stays inside the test's
+            // temporary directory instead of this machine user's home.
+            .env("HOME", &root)
+            .env("XDG_CONFIG_HOME", root.join(".config"))
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
