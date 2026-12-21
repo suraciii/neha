@@ -286,9 +286,9 @@ const destructiveCases: Array<{
   },
   {
     name: "Hosted reset",
-    trigger: "Reset Workspace",
+    trigger: "Reset working directory",
     confirm: "Reset Work?",
-    hint: "This clears every Bot's directory in this Computer's Workspace. Each Bot keeps its memory and Chats.",
+    hint: "This clears every Bot's directory in this Computer's working directory. Each Bot keeps its memory and Chats.",
     command: "onReset",
     via: "menu",
     computers: [makeComputer()],
@@ -308,7 +308,7 @@ const destructiveCases: Array<{
     name: "owner Hosted Computer Stop",
     trigger: "Stop",
     confirm: "Stop Work?",
-    hint: "Stops this Hosted Computer only when no run is active and no one is viewing its screen. Its files and Workspace stay saved.",
+    hint: "Stops this Hosted Computer only when no run is active and no one is viewing its screen. Its files and working directory stay saved.",
     command: "onStop",
     via: "menu",
     computers: [makeComputer()],
@@ -442,7 +442,7 @@ describe("ComputersSection confirmations", () => {
     });
     const row = view.container.querySelector<HTMLElement>(".computers-row");
     if (!row) throw new Error("no restoring Computer row");
-    expect(row.textContent).toContain("Restoring workspace");
+    expect(row.textContent).toContain("Restoring working directory");
     expect(row.querySelector(".computer-state")?.className).toContain("is-wait");
     expect(row.textContent).not.toContain("Asleep");
 
@@ -503,6 +503,29 @@ describe("ComputersSection confirmations", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]?.textContent).toContain("Work");
     expect(rows[0]?.querySelector(".computers-row__name")?.textContent).toBe("Work");
+  });
+
+  it("shows each Computer's kind and sharing state on its list row", () => {
+    const view = renderSection({
+      computers: [
+        makeComputer({
+          id: "hosted",
+          kind: "hosted",
+          name: "Space Computer",
+          space: true,
+          sharing: "shared",
+        }),
+        makeComputer({ id: "local", kind: "local", name: "Laptop", sharing: "exclusive" }),
+        sshComputer({ id: "ssh", name: "Build", sharing: "shared" }),
+      ],
+    });
+    const meta = (id: string) =>
+      view.container.querySelector<HTMLElement>(
+        `.computers-row[data-computer="${id}"] .computers-row__meta`,
+      )?.textContent;
+    expect(meta("hosted")).toBe("Hosted Computer · My Bots share it");
+    expect(meta("local")).toBe("Local Computer · One Bot only");
+    expect(meta("ssh")).toBe("SSH Computer · My Bots share it");
   });
 
   it("keeps a Local default Computer listed but not removable", () => {
@@ -919,7 +942,7 @@ describe("ComputersSection confirmations", () => {
     const onNote = vi.fn();
     const view = renderSection({ computers: [makeComputer()], onReset, onNote });
     rowMenu(view, "Work");
-    const trigger = menuItem(view, "Reset Workspace Work");
+    const trigger = menuItem(view, "Reset working directory Work");
 
     press(trigger);
     press(view.getByRole("button", { name: "Reset Work?" }));
@@ -2062,8 +2085,8 @@ describe("ComputersSection SSH Computers", () => {
     // The default directory is a detail, not a first-screen line, and a
     // Computer without one shows no blank Workspace row.
     expect(build.textContent).toContain("/srv/app");
-    expect(quiet.textContent).not.toContain("Workspace");
-    expect(view.queryByRole("button", { name: "Reset Workspace Quiet" })).toBeNull();
+    expect(quiet.textContent).not.toContain("Working directory");
+    expect(view.queryByRole("button", { name: "Reset working directory Quiet" })).toBeNull();
   });
 
   it("offers Delete with the sealed-key confirmation and notes the SSH removal", async () => {
@@ -2075,7 +2098,9 @@ describe("ComputersSection SSH Computers", () => {
     const menu = document.querySelector<HTMLElement>(".action-menu");
     if (!menu) throw new Error("no SSH actions menu");
     expect(within(menu).getByRole("menuitem", { name: "Edit connection Build" })).toBeTruthy();
-    expect(within(menu).queryByRole("menuitem", { name: "Reset Workspace Build" })).toBeNull();
+    expect(
+      within(menu).queryByRole("menuitem", { name: "Reset working directory Build" }),
+    ).toBeNull();
 
     closeShortcutLayer();
     press(view.getByRole("button", { name: "Delete Build" }));
@@ -2812,7 +2837,7 @@ describe("ComputersSection pages", () => {
     const view = renderSection({ computers: [makeComputer()] });
     openDetail(view, "Work");
     rowMenu(view, "Work");
-    press(menuItem(view, "Reset Workspace Work"));
+    press(menuItem(view, "Reset working directory Work"));
     expect(view.container.querySelector(".inline-confirm")).toBeTruthy();
 
     backToList(view);
@@ -2866,7 +2891,7 @@ describe("ComputersSection background processes", () => {
 
     onRunningProcesses.mockResolvedValueOnce(1);
     rowMenu(view, "Work");
-    press(menuItem(view, "Reset Workspace Work"));
+    press(menuItem(view, "Reset working directory Work"));
     await waitFor(() =>
       expect(
         view.getByRole("button", { name: "Reset Work and 1 background process?" }),
@@ -3349,19 +3374,21 @@ describe("ComputersSection working directory", () => {
     const otherOwner = renderSection({
       computers: [localComputer({ owner: "u2" })],
     });
-    expect(within(openDetail(otherOwner, "Work")).queryByText("Working directory")).toBeNull();
+    expect(
+      within(openDetail(otherOwner, "Work")).queryByRole("heading", { name: "Working directory" }),
+    ).toBeNull();
     cleanup();
 
     const hosted = renderSection({ computers: [makeComputer()] });
     const hostedDetail = openDetail(hosted, "Work");
     expect(hostedDetail.querySelector('input[name="computer_workspace"]')).toBeNull();
-    expect(within(hostedDetail).queryByText("Working directory")).toBeNull();
+    expect(within(hostedDetail).queryByRole("heading", { name: "Working directory" })).toBeNull();
     cleanup();
 
     const ssh = renderSection({ computers: [sshComputer()] });
     const sshDetail = openDetail(ssh, "Build");
     expect(sshDetail.querySelector('input[name="computer_workspace"]')).toBeNull();
-    expect(within(sshDetail).queryByText("Working directory")).toBeNull();
+    expect(within(sshDetail).queryByRole("heading", { name: "Working directory" })).toBeNull();
   });
 
   function mountChange(detail: HTMLElement) {

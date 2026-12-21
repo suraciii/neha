@@ -144,6 +144,27 @@ export function firingFromEvent(
   return { scheduled_at: data.scheduled_at, fired_at: event.at, outcome };
 }
 
+// A compact status line for the surfaces that preview a Bot's Automations
+// instead of managing them: how many are active, paused, failing, or done.
+export function standingSummary(rows: readonly StandingWorkView[]): string {
+  let active = 0;
+  let paused = 0;
+  let failed = 0;
+  let done = 0;
+  for (const work of rows) {
+    if (work.done) done += 1;
+    else if (work.paused) paused += 1;
+    else if (work.failures > 0) failed += 1;
+    else active += 1;
+  }
+  const parts: string[] = [];
+  if (active > 0) parts.push(t("bot.standing.preview.active", { count: active }));
+  if (paused > 0) parts.push(t("bot.standing.preview.paused", { count: paused }));
+  if (failed > 0) parts.push(t("bot.standing.preview.failed", { count: failed }));
+  if (done > 0) parts.push(t("bot.standing.preview.done", { count: done }));
+  return parts.join(" · ");
+}
+
 export function standingFailure(reason: unknown): string {
   if (reason instanceof ProtocolError && reason.code === "forbidden") {
     return t("bot.standing.error.forbidden");

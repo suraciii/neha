@@ -504,24 +504,24 @@ describe("App management", () => {
     space.computer.kind = "hosted";
     const view = await openBots();
     await openBotTab(view, "computer");
-    await waitFor(() => expect(button(view, "Reset Workspace")).toBeTruthy());
+    await waitFor(() => expect(button(view, "Reset working directory")).toBeTruthy());
 
     // A Hosted Computer takes no granted folder and no full access: its
     // Workspace is the only place it works.
     expect(anyPanelText(view, "What it may do")).toContain(
-      "A Hosted Computer works only in its Workspace",
+      "A Hosted Computer works only in its working directory",
     );
     expect(view.baseElement.querySelector('[name="full_access"]')).toBeNull();
     expect(view.baseElement.querySelector('[name="grant_path"]')).toBeNull();
 
-    press(view, "Reset Workspace");
+    press(view, "Reset working directory");
     expect(space.resets).toHaveLength(0);
     await waitFor(() =>
-      expect(button(view, "Reset Workspace").className).toContain("btn--primary"),
+      expect(button(view, "Reset working directory").className).toContain("btn--primary"),
     );
     expect(element(view, ".inline-confirm--neutral")).toBeTruthy();
 
-    press(view, "Reset Workspace");
+    press(view, "Reset working directory");
     await waitFor(() => expect(space.resets).toEqual(["p1"]));
   });
 
@@ -2088,14 +2088,14 @@ describe("App management", () => {
     await waitFor(() => expect(rowValue(view, "Computer", "Kind")).toBe("Hosted Computer"));
     // The Space Computer names itself apart from a created Hosted Computer.
     expect(rowValue(view, "Computer", "Default Computer")).toBe("Yes");
-    expect(view.baseElement.textContent).not.toContain("Reset Workspace");
+    expect(view.baseElement.textContent).not.toContain("Reset working directory");
     cleanup();
 
     // The same record marked as a created Hosted Computer does offer the Reset.
     space.hostedComputer.space = false;
     const created = await openBots();
     await openBotTab(created, "computer");
-    await waitFor(() => expect(button(created, "Reset Workspace")).toBeTruthy());
+    await waitFor(() => expect(button(created, "Reset working directory")).toBeTruthy());
   });
 
   it("lists every current Computer and opens the machine a reader names", async () => {
@@ -2126,7 +2126,7 @@ describe("App management", () => {
     expect(detail().textContent).toContain("My Bots share it");
     expect(detail().textContent).toContain("Online");
     expect(detail().textContent).toContain("Scout");
-    expect(detail().textContent).toContain("Only its Workspace");
+    expect(detail().textContent).toContain("Only its working directory");
 
     flush(() => fireEvent.click(element(view, ".dialog__head .settings__back")));
     await waitFor(() => expect(view.baseElement.querySelector(".computers-detail")).toBeNull());

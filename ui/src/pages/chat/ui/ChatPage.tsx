@@ -101,11 +101,7 @@ export default function ChatPage(props: ChatPageProps) {
     muted: notificationMuted,
     setMuted: onNotificationMute,
   } = page.notifications;
-  const {
-    preview: previewStandingWork,
-    load: onStandingLoad,
-    pause: onStandingPause,
-  } = page.standing;
+  const { preview: previewStandingWork, load: onStandingLoad } = page.standing;
   const {
     busy: providerBusy,
     connectVendor: onConnectVendor,
@@ -143,9 +139,11 @@ export default function ChatPage(props: ChatPageProps) {
     onOpenModelsSettings,
     onOpenPersonalModelsSettings,
     onOpenApprovalsSettings,
+    onAutomations,
     onOpenComputers,
     peopleEvents,
     onOpenAction,
+    onGroupSettings,
     groupMembersRequest,
     clearGroupMembersRequest,
   } = props.shell.navigate;
@@ -601,6 +599,7 @@ export default function ChatPage(props: ChatPageProps) {
                 peopleEvents={peopleEvents()}
                 allowPersonalProviders={chat.spacePolicy.allowPersonalProviders ?? undefined}
                 onOpenAction={onOpenAction}
+                onGroupSettings={onGroupSettings}
                 onOpenBotMemory={(botId) => openBotSettings(botId, "memory")}
                 onOpenBotModel={(botId) => openBotSettings(botId, "info")}
                 groupMembersRequest={groupMembersRequest()}
@@ -822,7 +821,7 @@ export default function ChatPage(props: ChatPageProps) {
                 get standing() {
                   return chat.standing;
                 },
-                onPause: onStandingPause,
+                onManage: onAutomations,
                 onLoad: () => onStandingLoad(bot().id),
                 onCreate: createSchedule,
                 onBot: (tab) => openBotPanel(bot(), tab),

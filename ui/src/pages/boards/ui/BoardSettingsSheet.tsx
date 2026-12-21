@@ -19,10 +19,11 @@ import { freshRequestId } from "@/shared/lib/primitives";
 import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
-import Checkbox from "@/shared/ui/Checkbox";
 import DialogShell from "@/shared/ui/DialogShell";
+import Disclosure from "@/shared/ui/Disclosure";
 import { Field, Input, Select } from "@/shared/ui/Field";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import Switch from "@/shared/ui/Switch";
 import TabBar from "@/shared/ui/TabBar";
 import { boardCommandError } from "../model/errors";
 
@@ -133,6 +134,12 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
           .board()
           .members.some((member) => member.member.kind === "bot" && member.member.id === known.id),
     );
+  // The Bots the advanced claiming switch can speak for: every Bot already on
+  // the Board, plus a claimant the record still names without a Grant.
+  const boardBots = () => {
+    const ids = new Set([...memberIds(), ...claimants()]);
+    return props.bots.filter((known) => ids.has(known.id));
+  };
   // A Local Bot joining a Board with other people or Everyone access gets one
   // gentle note. A Bot member, a chosen claimant, or a Bot about to be granted
   // counts as involved.
@@ -222,11 +229,12 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
     }
   }
 
-  function toggleClaimant(id: string): void {
+  function setClaiming(id: string, on: boolean): void {
     if (archived() || partialGrants().includes(id)) return;
-    setClaimants((known) =>
-      known.includes(id) ? known.filter((candidate) => candidate !== id) : [...known, id],
-    );
+    setClaimants((known) => {
+      if (on) return known.includes(id) ? known : [...known, id];
+      return known.filter((candidate) => candidate !== id);
+    });
   }
 
   async function save(event: SubmitEvent): Promise<void> {
@@ -418,7 +426,12 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
     ).then((saved) => {
       if (!saved) return;
       if (kind === "user") setAddUser("");
-      else setAddBot("");
+      else {
+        setAddBot("");
+        // A Bot joining the Board claims ready Tasks by default, the same as
+        // one chosen in the Board form; the Advanced switch turns it off.
+        setClaimants((known) => (known.includes(id) ? known : [...known, id]));
+      }
     });
   }
 
@@ -681,40 +694,39 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
               onInput={(event) => setDescription(event.currentTarget.value)}
             />
           </Field>
-          <fieldset class="board-settings__choices">
-            <legend class="field__label">{t("boards.claimants")}</legend>
-            <span class="field__hint">{t("boards.claimantsHint")}</span>
-            <For each={props.bots}>
-              {(bot) => {
-                const pending = () => partialGrants().includes(bot.id);
-                const member = () => memberIds().includes(bot.id);
-                return (
-                  <Checkbox
-                    class="board-settings__choice"
-                    checked={claimants().includes(bot.id) || pending()}
-                    disabled={busy() || archived() || pending()}
-                    onChange={() => toggleClaimant(bot.id)}
-                  >
-                    <span>
-                      {botLabel(bot)}
-                      <Show when={member() && !pending()}>
-                        <span class="field__hint"> {t("boards.claimantsGrantedHint")}</span>
-                      </Show>
-                      <Show when={!member() && !pending() && claimants().includes(bot.id)}>
-                        <span class="field__hint">
-                          {" "}
-                          {t("boards.claimantsGrantHint", { name: botLabel(bot) })}
-                        </span>
-                      </Show>
-                    </span>
-                  </Checkbox>
-                );
-              }}
-            </For>
-            <Show when={archived()}>
-              <span class="field__hint">{t("boards.archivedManage")}</span>
-            </Show>
-          </fieldset>
+          {/* A Bot on the Board claims ready Tasks unless its switch is turned
+              off here; the Board form's single Bot list always starts with
+              claiming on. */}
+          <Show when={boardBots().length > 0}>
+            <Disclosure class="board-settings__advanced" title={t("boards.advanced.title")}>
+              <span class="field__hint">{t("boards.advanced.claimantsHint")}</span>
+              <fieldset class="board-settings__choices">
+                <legend class="field__label">{t("boards.advanced.claimants")}</legend>
+                <For each={boardBots()}>
+                  {(bot) => {
+                    const pending = () => partialGrants().includes(bot.id);
+                    return (
+                      <div class="board-settings__choice">
+                        <span class="board-settings__who">{botLabel(bot)}</span>
+                        <Switch
+                          class="board-settings__claim-switch"
+                          checked={claimants().includes(bot.id) || pending()}
+                          disabled={busy() || archived() || pending()}
+                          ariaLabel={t("boards.advanced.claimFor", { name: botLabel(bot) })}
+                          onChange={(on) => setClaiming(bot.id, on)}
+                        >
+                          {t("boards.advanced.claim")}
+                        </Switch>
+                      </div>
+                    );
+                  }}
+                </For>
+                <Show when={archived()}>
+                  <span class="field__hint">{t("boards.archivedManage")}</span>
+                </Show>
+              </fieldset>
+            </Disclosure>
+          </Show>
           <Field label={t("boards.tags")}>
             <Input
               name="settings_tags"

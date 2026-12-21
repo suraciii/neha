@@ -1,8 +1,10 @@
 @layer pages {
   /* Standing Work stays in the panel's row language: hairlines and quiet
-   controls, with no card inside the details surface. */
+     status marks, with no card inside the details surface. */
 
   .standing-work {
+    display: grid;
+    gap: var(--sp-3);
     min-width: 0;
   }
 
@@ -11,53 +13,50 @@
   }
 
   .standing-work__run-paused {
-    margin: 0 0 var(--sp-3);
+    margin: 0;
     color: var(--ink-4);
     font-size: var(--text-sm);
     line-height: 1.5;
   }
 
-  .standing-work__rows {
+  .standing-work__summary {
+    margin: 0;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+
+  .standing-work__preview {
     display: grid;
-    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border-top: 1px solid var(--line-soft);
+    list-style: none;
   }
 
-  .standing-work__row {
-    display: grid;
-    gap: var(--sp-3);
-    min-width: 0;
-    padding: var(--sp-5) 0;
-  }
-
-  .standing-work__row + .standing-work__row {
-    border-top: 1px solid var(--line);
-  }
-
-  .standing-work__head {
+  .standing-work__preview-row {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
-    gap: var(--sp-2) var(--sp-3);
+    gap: var(--sp-3);
     min-width: 0;
+    padding: var(--sp-2) 0;
   }
 
-  .standing-work__head h3 {
+  .standing-work__preview-row + .standing-work__preview-row {
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .standing-work__preview-name {
+    flex: 1;
     min-width: 0;
-    margin: 0;
-    font-size: var(--text-md);
-    font-weight: 600;
     overflow-wrap: anywhere;
+    font-size: var(--text-md);
   }
 
-  .standing-work__status,
-  .standing-work__outcome {
+  .standing-work__status {
     width: fit-content;
-    line-height: 1.35;
-  }
-
-  .standing-work__switch {
     flex: none;
-    margin-inline-start: auto;
+    line-height: 1.35;
   }
 
   .standing-work__status--failed {
@@ -65,60 +64,9 @@
     color: var(--danger);
   }
 
-  .standing-work__status--done,
-  .standing-work__outcome--checked {
+  .standing-work__status--done {
     border-color: var(--line-strong);
     color: var(--success);
-  }
-
-  .standing-work__outcome--started {
-    border-color: var(--line-strong);
-    color: var(--ink-2);
-  }
-
-  .standing-work__creator,
-  .standing-work__muted,
-  .standing-work__hint,
-  .standing-work__failure {
-    margin: 0;
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    line-height: 1.5;
-  }
-
-  .standing-work__failure {
-    color: var(--danger);
-  }
-
-  .standing-work__facts {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--sp-3) var(--sp-5);
-    margin: 0;
-  }
-
-  .standing-work__facts > div {
-    min-width: 0;
-  }
-
-  .standing-work__facts dt {
-    margin-bottom: 3px;
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    font-weight: 500;
-  }
-
-  .standing-work__facts dd {
-    margin: 0;
-    color: var(--ink-2);
-    font-size: var(--text-md);
-    line-height: 1.5;
-    overflow-wrap: anywhere;
-  }
-
-  .standing-work__facts code {
-    font-family: var(--font-mono);
-    font-size: var(--text-sm);
   }
 
   .standing-work__actions {
@@ -127,95 +75,7 @@
     gap: var(--sp-2);
   }
 
-  .standing-work__history {
-    display: grid;
-    gap: var(--sp-3);
-    margin-top: var(--sp-1);
-    padding-top: var(--sp-4);
-    border-top: 1px solid var(--line-soft);
-  }
-
-  .standing-work__history-head {
-    display: flex;
-    align-items: baseline;
-    flex-wrap: wrap;
-    gap: var(--sp-2);
-  }
-
-  .standing-work__history-head h4 {
-    margin: 0;
-    font-size: var(--text-md);
-    font-weight: 600;
-  }
-
-  .standing-work__count {
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-  }
-
-  .standing-work__firings {
-    display: grid;
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
-
-  .standing-work__firing {
-    display: grid;
-    gap: var(--sp-1);
-    padding: var(--sp-3) 0;
-  }
-
-  .standing-work__firing + .standing-work__firing {
-    border-top: 1px solid var(--line-soft);
-  }
-
-  .standing-work__firing-head {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: var(--sp-2) var(--sp-3);
-  }
-
-  .standing-work__firing time {
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-  }
-
-  .standing-work__run-result {
-    margin: 0;
-    color: var(--ink-2);
-    font-size: var(--text-sm);
-  }
-
-  .standing-work__error {
-    margin: 0;
-    color: var(--danger);
-    font-size: var(--text-sm);
-    line-height: 1.5;
-    overflow-wrap: anywhere;
-  }
-
-  .standing-work__history-error {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: var(--sp-3);
-  }
-
-  .standing-work__history-error p {
-    margin: 0;
-    color: var(--danger);
-    font-size: var(--text-sm);
-  }
-
   .standing-work__empty {
     padding-top: var(--sp-2);
-  }
-
-  @media (max-width: 560px) {
-    .standing-work__facts {
-      grid-template-columns: minmax(0, 1fr);
-    }
   }
 }

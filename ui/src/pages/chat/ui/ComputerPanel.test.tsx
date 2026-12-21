@@ -216,9 +216,9 @@ function scheduleProps(standing: Partial<StandingWorkState> = {}): SidebarSchedu
       historyErrors: {},
       ...standing,
     },
-    onPause: vi.fn(),
     onLoad: vi.fn(),
     onCreate: vi.fn(),
+    onManage: vi.fn(),
     onBot: vi.fn(),
   };
 }
@@ -581,7 +581,7 @@ describe("ComputerPanel activity and details", () => {
       "The local screen is unavailable.",
     );
     // The details the row leads to keep the record.
-    expect(element(idle.container, ".computer__facts").textContent).toContain("Workspace");
+    expect(element(idle.container, ".computer__facts").textContent).toContain("Working directory");
 
     // A live Run adds the work row above the same machine row.
     const working = view({}, null, bot, { status: "working", activity: activityAt("p1") });
@@ -652,7 +652,7 @@ describe("ComputerPanel activity and details", () => {
     expect(view().container.querySelector(".computer__schedule")).toBeNull();
   });
 
-  it("hands the schedule the Bot owner and reader so a member cannot pause", () => {
+  it("opens Automations from the schedule preview's manage entry", () => {
     const work: StandingWorkView = {
       work: "w1",
       bot: "b1",
@@ -668,15 +668,20 @@ describe("ComputerPanel activity and details", () => {
       failures: 0,
       seq: "1",
     };
-    // bot.owner is u1; the row omits can_manage as a read-only member's does.
-    const panel = view({}, null, bot, {
-      accountId: "u2",
-      schedule: scheduleProps({ rows: [work] }),
-    });
-    expect(
-      panel.container.querySelector<HTMLInputElement>(".computer__schedule input[role='switch']")
-        ?.disabled,
-    ).toBe(true);
+    // The panel's preview never offers per-row pause; it hands the reader to
+    // the one Automations management page.
+    const schedule = scheduleProps({ rows: [work] });
+    const panel = view({}, null, bot, { accountId: "u2", schedule });
+    expect(panel.container.querySelector(".computer__schedule input[role='switch']")).toBeNull();
+    expect(panel.container.querySelector(".computer__schedule-summary")?.textContent).toBe(
+      "1 active",
+    );
+    const manage = [...panel.container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (candidate) => candidate.textContent?.trim() === "Manage in Automations",
+    );
+    if (!manage) throw new Error("no Manage in Automations action");
+    fireEvent.click(manage);
+    expect(schedule.onManage).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the record facts and Workspace folded in the shared disclosure", () => {
@@ -684,7 +689,7 @@ describe("ComputerPanel activity and details", () => {
     const details = element<HTMLDetailsElement>(panel.container, "details.computer__more");
     expect(details.open).toBe(false);
     expect(element(details, "summary").textContent).toContain("Details");
-    expect(element(details, ".computer__facts").textContent).toContain("Workspace");
+    expect(element(details, ".computer__facts").textContent).toContain("Working directory");
     expect(element(details, ".computer__copy")).toBeTruthy();
     // The row above the fold already names the machine and its real state.
     expect(element(panel.container, ".computer__machine-state").textContent).toContain("Online");
@@ -862,7 +867,7 @@ describe("ComputerPanel activity and details", () => {
     expect(panel.container.querySelector(".computer__targets")).toBeNull();
   });
 
-  it("offers Manage memory after the schedule when the schedule lists tasks", () => {
+  it("offers Manage memory beside the schedule preview for every schedule read", () => {
     const work: StandingWorkView = {
       work: "w1",
       bot: "b1",
@@ -887,9 +892,9 @@ describe("ComputerPanel activity and details", () => {
     fireEvent.click(memory);
     expect(schedule.onBot).toHaveBeenCalledWith("memory");
 
-    // An empty schedule already offers the same entry, so the panel adds none.
+    // The preview no longer carries Manage memory, so the panel always adds it.
     const empty = view({}, null, bot, { schedule: scheduleProps() });
-    expect(empty.container.querySelector(".computer__memory")).toBeNull();
+    expect(empty.container.querySelector(".computer__memory")).toBeTruthy();
     expect(empty.container.textContent).toContain("Manage memory");
   });
 
@@ -940,7 +945,9 @@ describe("ComputerPanel activity and details", () => {
     const copy = element<HTMLButtonElement>(panel.container, ".computer__copy");
     fireEvent.click(copy);
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("/work"));
-    await waitFor(() => expect(copy.getAttribute("aria-label")).toBe("Workspace path copied"));
+    await waitFor(() =>
+      expect(copy.getAttribute("aria-label")).toBe("Working directory path copied"),
+    );
   });
 });
 
@@ -1845,7 +1852,7 @@ describe("ComputerPanel background processes", () => {
       ),
     );
     expect(panel.container.textContent).toContain(
-      "The Hosted Computer sleeps, 2 background processes end, and its files and Workspace stay saved.",
+      "The Hosted Computer sleeps, 2 background processes end, and its files and working directory stay saved.",
     );
   });
 

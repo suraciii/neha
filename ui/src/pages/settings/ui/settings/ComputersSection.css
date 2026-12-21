@@ -912,6 +912,14 @@
     overflow-wrap: anywhere;
   }
 
+  .computers-row__meta {
+    min-width: 0;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+
   .computers-row__chevron {
     color: var(--ink-4);
   }

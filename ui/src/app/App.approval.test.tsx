@@ -321,7 +321,7 @@ describe("App with approvals", () => {
     ]);
     // The Space said nothing about the scope, so the page names what it can see.
     expect(element(view, ".approval__scope").textContent).toBe(
-      "Always allow covers: files in the Workspace root",
+      "Always allow covers: files in the working directory root",
     );
   });
 
@@ -364,7 +364,7 @@ describe("App with approvals", () => {
     await waitFor(() => expect(view.container.querySelectorAll(".approval")).toHaveLength(1));
 
     expect(element(view, ".approval__scope").textContent).toBe(
-      "Always allow covers: files in the Workspace root",
+      "Always allow covers: files in the working directory root",
     );
     expect(buttons(view).map((button) => button.textContent)).toContain("Always allow");
   });

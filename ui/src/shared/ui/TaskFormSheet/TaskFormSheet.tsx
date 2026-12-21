@@ -44,7 +44,10 @@ interface TaskFormSheetProps {
   account?: Account;
   // Visible Boards so promotion targets an active standalone Board the User may post to.
   boards?: BoardView[];
-  onCreateBoard?: () => void;
+  // Opens the New Board form for this Task form. The form itself stays
+  // mounted while the Board form covers it, so the answer names the Board it
+  // created (`null` when the reader cancelled) and the form selects it.
+  onCreateBoard?: (onFinished: (created: string | null) => void) => void;
   task?: TaskView;
   rootMessage?: Message;
   tasks: TaskView[];
@@ -82,6 +85,7 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [titleError, setTitleError] = createSignal<string | null>(null);
+  const [creatingBoard, setCreatingBoard] = createSignal(false);
   let textInput: HTMLTextAreaElement | undefined;
   let boardSelect: HTMLSelectElement | undefined;
   let tagsInput: HTMLInputElement | undefined;
@@ -224,6 +228,17 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
     );
   }
 
+  // The New Board form covers this one. Returning after it closes keeps every
+  // field the reader filled, and selects the Board just created.
+  function requestBoard() {
+    if (creatingBoard() || !props.onCreateBoard) return;
+    setCreatingBoard(true);
+    props.onCreateBoard((created) => {
+      setCreatingBoard(false);
+      if (created !== null) setSelectedBoardId(created);
+    });
+  }
+
   async function submit(event: SubmitEvent) {
     event.preventDefault();
     if (busy()) return;
@@ -309,155 +324,150 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
           : t("task.save");
 
   return (
-    <DialogShell
-      title={title()}
-      closeLabel={t("task.create.close")}
-      size="md"
-      class="task-form"
-      busy={busy()}
-      onClose={props.onClose}
-      onSubmit={(event) => void submit(event)}
-      footer={{
-        cancel: { label: t("common.cancel"), onClick: props.onClose, disabled: busy() },
-        confirm: {
-          label: confirmLabel(),
-          disabled: busy() || (chooseBoard() && selectedBoard() === null),
-        },
-      }}
-    >
-      <Show when={props.mode === "create"} fallback={<p class="task-form__root">{rootText()}</p>}>
-        <label class="field">
-          <span class="field__label">{t("task.create.name")}</span>
-          <textarea
-            class="input task-form__text"
-            ref={textInput}
-            name="task_text"
-            rows={4}
-            value={text()}
-            placeholder={t("task.create.nameHint")}
-            aria-invalid={titleError() === null ? "false" : "true"}
-            aria-describedby={titleError() === null ? undefined : "task-form-error"}
-            onInput={(event) => {
-              setTitleError(null);
-              setText(event.currentTarget.value);
-            }}
-          />
-          <Show when={titleError()}>
-            {(said) => (
-              <p class="field__error" id="task-form-error" role="alert">
-                {said()}
-              </p>
-            )}
-          </Show>
-        </label>
-      </Show>
-      <Show when={props.mode !== "create"}>
-        <p class="field__hint">{t("task.create.rootHint")}</p>
-      </Show>
-      <Show
-        when={!chooseBoard() || writableBoards().length > 0}
-        fallback={
-          <div class="task-form__empty" role="status">
-            <p class="task-form__empty-title">
-              {overviewCreate() ? t("task.create.noBoard") : t("task.promote.empty")}
-            </p>
-            <p class="field__hint">
-              {overviewCreate() ? t("task.create.noBoardHint") : t("task.promote.emptyHint")}
-            </p>
-            <Show when={props.onCreateBoard}>
-              <Button
-                variant="quiet"
-                type="button"
-                onClick={() => {
-                  props.onClose();
-                  props.onCreateBoard?.();
-                }}
-              >
-                {t("boards.new")}
-              </Button>
-            </Show>
-          </div>
-        }
+    <Show when={!creatingBoard()}>
+      <DialogShell
+        title={title()}
+        closeLabel={t("task.create.close")}
+        size="md"
+        class="task-form"
+        busy={busy()}
+        onClose={props.onClose}
+        onSubmit={(event) => void submit(event)}
+        footer={{
+          cancel: { label: t("common.cancel"), onClick: props.onClose, disabled: busy() },
+          confirm: {
+            label: confirmLabel(),
+            disabled: busy() || (chooseBoard() && selectedBoard() === null),
+          },
+        }}
       >
-        <Show when={chooseBoard()}>
+        <Show when={props.mode === "create"} fallback={<p class="task-form__root">{rootText()}</p>}>
           <label class="field">
-            <span class="field__label">
-              {overviewCreate() ? t("task.create.board") : t("task.promote.board")}
-            </span>
-            <select
-              class="input"
-              ref={boardSelect}
-              name="task_board"
-              required
-              value={selectedBoardId()}
-              onChange={(event) => setSelectedBoardId(event.currentTarget.value)}
-            >
-              <Show when={overviewCreate()}>
-                <option value="" disabled>
-                  {t("task.create.chooseBoard")}
-                </option>
-              </Show>
-              <For each={writableBoards()}>
-                {(board) => <option value={board.board}>{board.name}</option>}
-              </For>
-            </select>
+            <span class="field__label">{t("task.create.name")}</span>
+            <textarea
+              class="input task-form__text"
+              ref={textInput}
+              name="task_text"
+              rows={4}
+              value={text()}
+              placeholder={t("task.create.nameHint")}
+              aria-invalid={titleError() === null ? "false" : "true"}
+              aria-describedby={titleError() === null ? undefined : "task-form-error"}
+              onInput={(event) => {
+                setTitleError(null);
+                setText(event.currentTarget.value);
+              }}
+            />
+            <Show when={titleError()}>
+              {(said) => (
+                <p class="field__error" id="task-form-error" role="alert">
+                  {said()}
+                </p>
+              )}
+            </Show>
           </label>
         </Show>
-        <label class="field">
-          <span class="field__label">{t("task.create.assignee")}</span>
-          <select
-            class="input"
-            name="task_assignee"
-            value={assignee()}
-            onChange={(event) => setAssignee(event.currentTarget.value)}
-          >
-            <option value="">{t("task.unassigned")}</option>
-            <For each={bots()}>{(bot) => <option value={bot.id}>{botLabel(bot)}</option>}</For>
-          </select>
-        </label>
-        <label class="field">
-          <span class="field__label">{t("task.tags")}</span>
-          <input
-            class="input"
-            ref={tagsInput}
-            name="task_tags"
-            type="text"
-            list="task-form-tags"
-            value={tags()}
-            placeholder={t("task.create.tagsHint")}
-            onInput={(event) => setTags(event.currentTarget.value)}
-          />
-          <datalist id="task-form-tags">
-            <For each={tagSuggestions()}>{(tag) => <option value={tag} />}</For>
-          </datalist>
-        </label>
-        <Show when={needsTasks().length > 0}>
-          <fieldset class="task-form__needs">
-            <legend class="field__label">{t("task.needs")}</legend>
-            <For each={needsTasks()}>
-              {(task) => (
-                <Checkbox
-                  class="task-form__choice"
-                  checked={needs().includes(task.task)}
-                  onChange={() => toggleNeed(task.task)}
-                >
-                  <span class="task-form__need-title">{titleOf(task, needTitles())}</span>
-                  <span class="task-form__need-state">
-                    {t(`task.state.${task.state}` as MessageKey)}
-                  </span>
-                </Checkbox>
-              )}
-            </For>
-          </fieldset>
+        <Show when={props.mode !== "create"}>
+          <p class="field__hint">{t("task.create.rootHint")}</p>
         </Show>
-      </Show>
-      <Show when={error()}>
-        {(said) => (
-          <p class="field__error" role="alert">
-            {said()}
-          </p>
-        )}
-      </Show>
-    </DialogShell>
+        <Show
+          when={!chooseBoard() || writableBoards().length > 0}
+          fallback={
+            <div class="task-form__empty" role="status">
+              <p class="task-form__empty-title">
+                {overviewCreate() ? t("task.create.noBoard") : t("task.promote.empty")}
+              </p>
+              <p class="field__hint">
+                {overviewCreate() ? t("task.create.noBoardHint") : t("task.promote.emptyHint")}
+              </p>
+              <Show when={props.onCreateBoard}>
+                <Button variant="quiet" type="button" onClick={requestBoard}>
+                  {t("boards.new")}
+                </Button>
+              </Show>
+            </div>
+          }
+        >
+          <Show when={chooseBoard()}>
+            <label class="field">
+              <span class="field__label">
+                {overviewCreate() ? t("task.create.board") : t("task.promote.board")}
+              </span>
+              <select
+                class="input"
+                ref={boardSelect}
+                name="task_board"
+                required
+                value={selectedBoardId()}
+                onChange={(event) => setSelectedBoardId(event.currentTarget.value)}
+              >
+                <Show when={overviewCreate()}>
+                  <option value="" disabled>
+                    {t("task.create.chooseBoard")}
+                  </option>
+                </Show>
+                <For each={writableBoards()}>
+                  {(board) => <option value={board.board}>{board.name}</option>}
+                </For>
+              </select>
+            </label>
+          </Show>
+          <label class="field">
+            <span class="field__label">{t("task.create.assignee")}</span>
+            <select
+              class="input"
+              name="task_assignee"
+              value={assignee()}
+              onChange={(event) => setAssignee(event.currentTarget.value)}
+            >
+              <option value="">{t("task.unassigned")}</option>
+              <For each={bots()}>{(bot) => <option value={bot.id}>{botLabel(bot)}</option>}</For>
+            </select>
+          </label>
+          <label class="field">
+            <span class="field__label">{t("task.tags")}</span>
+            <input
+              class="input"
+              ref={tagsInput}
+              name="task_tags"
+              type="text"
+              list="task-form-tags"
+              value={tags()}
+              placeholder={t("task.create.tagsHint")}
+              onInput={(event) => setTags(event.currentTarget.value)}
+            />
+            <datalist id="task-form-tags">
+              <For each={tagSuggestions()}>{(tag) => <option value={tag} />}</For>
+            </datalist>
+          </label>
+          <Show when={needsTasks().length > 0}>
+            <fieldset class="task-form__needs">
+              <legend class="field__label">{t("task.needs")}</legend>
+              <For each={needsTasks()}>
+                {(task) => (
+                  <Checkbox
+                    class="task-form__choice"
+                    checked={needs().includes(task.task)}
+                    onChange={() => toggleNeed(task.task)}
+                  >
+                    <span class="task-form__need-title">{titleOf(task, needTitles())}</span>
+                    <span class="task-form__need-state">
+                      {t(`task.state.${task.state}` as MessageKey)}
+                    </span>
+                  </Checkbox>
+                )}
+              </For>
+            </fieldset>
+          </Show>
+        </Show>
+        <Show when={error()}>
+          {(said) => (
+            <p class="field__error" role="alert">
+              {said()}
+            </p>
+          )}
+        </Show>
+      </DialogShell>
+    </Show>
   );
 }

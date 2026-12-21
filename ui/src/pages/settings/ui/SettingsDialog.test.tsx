@@ -786,7 +786,7 @@ describe("SettingsDialog section boundaries", () => {
     flush(() =>
       fireEvent.click(element(view.baseElement, '.computers-detail [aria-haspopup="menu"]')),
     );
-    fireEvent.click(screen.getByRole("menuitem", { name: /Reset Workspace/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Reset working directory/ }));
     flush();
     expect(button(view.baseElement, "Reset Nova's Computer?")).toBeTruthy();
 
