@@ -3,8 +3,8 @@
 ## Sub-features
 
 - `groups-threads`: Creating a Group (`New` -> **New Group**), addressing Bots (`--bot` / `--all-bots`), and replying inside Threads (`--reply-to`).
-- `boards`: Creating a Board with claimant Bots and tag filters, attaching/detaching it on a Group, and browsing **Boards** / **All tasks**.
-- `task-lifecycle`: Creating or promoting a Group Thread root to a Task, updating tags/needs/assignee, canceling, and reopening.
+- `boards`: Creating a standalone Board with Bot Grants, claimant Bots, and tag filters, and browsing **Boards** / **All tasks**.
+- `task-lifecycle`: Creating or promoting a Group Thread root to a Task (in-place in a plain Group requires an assignee Bot), updating tags/needs/assignee, atomic Bot `task_plan` batches, canceling, and reopening.
 - `subagent-settlement`: Holding a claimed Task open until active Subagent children, human waits, and undelivered results settle through `SubagentDelivery` Runs.
 
 ## How to get to it (user POV)
@@ -19,8 +19,8 @@
 - A Space Owner or Admin on a multi-member Space sees **Copy invite link (outside colleagues)** in **Board settings** (for a Board they manage) and in the **Group members** sheet (for a Group they manage); it creates a link that lands the new Member on that Board or Group after joining.
 - CLI entry points:
   - `neha chat send --group <id> [--bot <name> | --all-bots] [--reply-to <msg>] "<text>"`
-  - `neha board create <name> [--bot <name>] [--tag <tag>]`, `neha board list`, `neha board attach <group> <board>`, `neha board detach <group>`
-  - `neha task create --group <id> "<text>" [--bot <name>] [--tag <tag>] [--needs <task>]`, `neha task promote <message>`, `neha task list [--group <id> | --board <id>]`, `neha task cancel <id>`, `neha task reopen <id>`
+  - `neha board create <name> [--bot <name>] [--claimant <name>] [--tag <tag>]`, `neha board list`, `neha board show <id>`, `neha board update <id>`
+  - `neha task create --board <id> "<text>" [--bot <name>] [--tag <tag>] [--needs <task>]` (or `--group <id> --bot <name>` for a plain Group), `neha task promote <message>`, `neha task list [--group <id> | --board <id>]`, `neha task cancel <id>`, `neha task reopen <id>`
 
 ## Driving it with control-neha
 
