@@ -27,12 +27,59 @@
     color: var(--ink-3);
   }
 
-  /* What leaves Neha for WeChat is its own group under the connection rows. */
+  /* What leaves Neha for a channel is its own group under the connection rows. */
 
   .channels-section .settings-group {
     margin-top: var(--sp-6);
     padding-top: var(--sp-5);
     border-top: 1px solid var(--line);
+  }
+
+  .channels-telegram__form {
+    display: grid;
+    gap: var(--sp-3);
+    width: 100%;
+  }
+
+  .channels-telegram__controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+    width: 100%;
+  }
+
+  .channels-telegram__controls .password-input {
+    flex: 1 1 220px;
+    min-width: 0;
+  }
+
+  .channels-telegram__actions {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+
+  .channels-telegram__link-row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-2);
+    max-width: 100%;
+    padding: var(--sp-2) var(--sp-3);
+    border: 1px solid var(--line);
+    border-radius: var(--r-sm);
+    background: var(--sunken);
+  }
+
+  .channels-telegram__link {
+    min-width: 0;
+    color: var(--ink);
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    text-decoration: underline;
+    overflow-wrap: anywhere;
   }
 
   .channels-scan {

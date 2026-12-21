@@ -2188,8 +2188,17 @@ const app = {
     "Replies in WeChat, and sends scheduled work, waiting cards, and long computer runs when you are away.",
   "settings.channels.sync.wechat": "WeChat only",
   "settings.channels.sync.wechat.note": "Only replies in WeChat. Nothing else is sent.",
+  "settings.channels.sync.telegram.title": "What gets sent to Telegram",
+  "settings.channels.sync.telegram.privacy":
+    "Messages and files pass through Telegram servers. Vault keys are never entered or sent over Telegram.",
+  "settings.channels.sync.telegram.smart.note":
+    "Replies in Telegram, and sends scheduled work, waiting cards, and long computer runs when you are away.",
+  "settings.channels.sync.telegram.only": "Telegram only",
+  "settings.channels.sync.telegram.only.note": "Only replies in Telegram. Nothing else is sent.",
   "settings.channels.target.chosen": "Talking to: {name}",
   "settings.channels.target.follow": "Follow the Primary Bot again",
+  "settings.channels.target.followOption": "Follow Primary Bot (default)",
+  "settings.channels.target.followOptionNamed": "Follow Primary Bot · {name}",
   "settings.channels.target.following": "Talking to: Primary Bot · {name}",
   "settings.channels.target.gone": "Talking to: a Bot that is gone",
   "settings.channels.target.gone.note":
@@ -2198,8 +2207,41 @@ const app = {
   "settings.channels.target.missing": "Talking to: your Primary Bot",
   "settings.channels.target.missing.note":
     "WeChat follows your built-in Primary Bot as soon as it is ready.",
-  "settings.channels.target.note": "Messages from WeChat go to this Bot.",
+  "settings.channels.target.note": "Messages from this channel go to this Bot.",
   "settings.channels.target.none": "No Bot selected",
+  "settings.channels.target.selectLabel": "Target Bot for {channel}",
+  "settings.channels.telegram.connect": "Connect Telegram",
+  "settings.channels.telegram.connecting": "Verifying token…",
+  "settings.channels.telegram.disabled": "Telegram is not enabled for this Space.",
+  "settings.channels.telegram.disconnect.hint":
+    "Disconnect Telegram? Messages from Telegram stop arriving, and the bot token is removed.",
+  "settings.channels.telegram.error.connect":
+    "The Telegram bot token could not be verified. Check the token and try again.",
+  "settings.channels.telegram.error.disconnect": "Telegram could not be disconnected. Try again.",
+  "settings.channels.telegram.error.poll":
+    "Pairing status could not be checked. Keep this page open and try again.",
+  "settings.channels.telegram.intro":
+    "Message your Bot 1:1 in Telegram with inline buttons for approvals and questions.",
+  "settings.channels.telegram.name": "Telegram",
+  "settings.channels.telegram.nameWithHandle": "Telegram (@{username})",
+  "settings.channels.telegram.pair.cancel": "Cancel",
+  "settings.channels.telegram.pair.copied": "Pairing link copied",
+  "settings.channels.telegram.pair.copy": "Copy pairing link",
+  "settings.channels.telegram.pair.copyFailed": "Could not copy pairing link",
+  "settings.channels.telegram.pair.expired": "The pairing link expired. Start pairing again.",
+  "settings.channels.telegram.pair.instructions":
+    "Open the one-time link below in Telegram and tap Start in your private chat with @{username}. Group chats are ignored.",
+  "settings.channels.telegram.pair.open": "Open in Telegram",
+  "settings.channels.telegram.pair.qr": "Telegram pairing QR code",
+  "settings.channels.telegram.pair.title": "Pair Telegram",
+  "settings.channels.telegram.pair.waiting": "Waiting for private chat confirmation…",
+  "settings.channels.telegram.reconnect": "Change token",
+  "settings.channels.telegram.steps":
+    "Create a bot in @BotFather, paste its token below, then open the one-time link to lock pairing to your private chat.",
+  "settings.channels.telegram.token.hide": "Hide bot token",
+  "settings.channels.telegram.token.label": "Bot token",
+  "settings.channels.telegram.token.placeholder": "Paste BotFather token",
+  "settings.channels.telegram.token.show": "Show bot token",
   "settings.channels.weixin.intro":
     "Message your Bot, send and receive files, and answer approvals directly in WeChat.",
   "settings.channels.weixin.name": "WeChat (ClawBot)",

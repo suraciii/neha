@@ -17,6 +17,8 @@ use std::time::Duration;
 #[cfg(feature = "postgres")]
 use neha::cluster::CLUSTER_LEASE_TTL_SECS;
 use neha::id::Id;
+use neha_channel::ChannelKind;
+use neha_channel::telegram::{MediaGroupBuffer, TelegramClient, TelegramConfig};
 use neha_channel::types::{InboundMessage, MediaKind};
 use neha_channel::weixin::{WeixinClient, WeixinConfig};
 use sha1::{Digest as _, Sha1};
@@ -30,8 +32,9 @@ use neha_host::HostingError;
 use neha_record_sql::store::InboundClaim;
 use neha_space::channel::offline::{OfflineBackend, OfflineSpace};
 use neha_space::channel::{
-    ChannelInbound, InboundFile, POLLER_LEASE_US, STATUS_ACTIVE, STATUS_PAUSED,
-    STATUS_REAUTH_REQUIRED, now_micros, reconcile_interval, secret_name,
+    ChannelCallback, ChannelInbound, InboundFile, POLLER_LEASE_US, STATUS_ACTIVE, STATUS_PAUSED,
+    STATUS_REAUTH_REQUIRED, now_micros, reconcile_interval, secret_name_for,
+    telegram_enabled_from_env,
 };
 use neha_space::home::Home;
 
@@ -73,7 +76,9 @@ pub(crate) fn spawn(
     // offline database on every five-second pass. The channel integration test
     // turns the manager on explicitly for its own deployment.
     #[cfg(any(test, feature = "test-support"))]
-    if !TEST_MANAGER.load(std::sync::atomic::Ordering::SeqCst) {
+    if !TEST_MANAGER.load(std::sync::atomic::Ordering::SeqCst)
+        && std::env::var("NEHA_TEST_CHANNEL_MANAGER").as_deref() != Ok("1")
+    {
         return tokio::spawn(async {});
     }
     tokio::spawn(async move {
@@ -160,8 +165,10 @@ struct PollTask {
 
 /// What one reconciliation pass wants one connection to do.
 struct DesiredPoll {
+    kind: ChannelKind,
     generation: i64,
     pod_id: String,
+    external_user_id: String,
     base_url: String,
     token: String,
     cursor: String,
@@ -189,6 +196,16 @@ fn poll_task_matches(task: &PollTask, generation: i64, pod_id: &str) -> bool {
     task.generation == generation && task.pod_id == pod_id
 }
 
+fn kind_enabled(hosting: &DeploymentRuntime, kind: ChannelKind) -> bool {
+    match kind {
+        ChannelKind::Weixin => hosting.feature_flags.is_enabled(
+            neha::flags::FeatureFlag::ChannelWeixin,
+            neha::flags::LabsOverride::default(),
+        ),
+        ChannelKind::Telegram => telegram_enabled_from_env(),
+    }
+}
+
 /// The deployment-wide reconciliation state.
 struct Manager {
     hosting: Weak<DeploymentRuntime>,
@@ -206,11 +223,9 @@ impl Manager {
         // no longer acknowledge, and a draining Pod hands its connections to
         // the next Owner instead of keeping them until the process exits.
         let fenced_or_draining = hosting.cluster_fenced_or_draining();
-        let weixin_enabled = hosting.feature_flags.is_enabled(
-            neha::flags::FeatureFlag::ChannelWeixin,
-            neha::flags::LabsOverride::default(),
-        );
-        if !weixin_enabled || !hosting.placement.hosts_spaces() || fenced_or_draining {
+        let any_enabled = kind_enabled(hosting, ChannelKind::Weixin)
+            || kind_enabled(hosting, ChannelKind::Telegram);
+        if !any_enabled || !hosting.placement.hosts_spaces() || fenced_or_draining {
             let current_pod_id = pod_id(hosting);
             let draining = pod_is_draining(hosting);
             self.stop_all().await;
@@ -337,6 +352,12 @@ impl Manager {
                         _ => continue,
                     }
                 }
+                let Some(kind) = ChannelKind::parse(&row.channel_kind) else {
+                    continue;
+                };
+                if !kind_enabled(hosting, kind) {
+                    continue;
+                }
                 if !pollable(&row.status, row.paused_until, now) {
                     continue;
                 }
@@ -357,7 +378,7 @@ impl Manager {
                 }
                 match tokio::time::timeout(
                     neha_host::types::BACKGROUND_STEP_TIMEOUT,
-                    offline.secret(&secret_name(row.id)),
+                    offline.secret(&secret_name_for(kind.as_str(), row.id)),
                 )
                 .await
                 {
@@ -365,8 +386,10 @@ impl Manager {
                         desired.insert(
                             (space.id, row.id),
                             DesiredPoll {
+                                kind,
                                 generation: row.token_generation,
                                 pod_id: pod_id.clone(),
+                                external_user_id: row.external_user_id,
                                 base_url: row.base_url,
                                 token,
                                 cursor: row.sync_cursor,
@@ -444,8 +467,10 @@ impl Manager {
             let spec = PollSpec {
                 space: key.0,
                 connection: key.1,
+                kind: next.kind,
                 generation: next.generation,
                 pod_id: next.pod_id.clone(),
+                external_user_id: next.external_user_id,
                 base_url: next.base_url,
                 token: next.token,
                 cursor: next.cursor,
@@ -659,9 +684,15 @@ impl Manager {
                     continue;
                 }
             };
+            let Some(kind) = ChannelKind::parse(&row.channel_kind) else {
+                continue;
+            };
+            if !kind_enabled(hosting, kind) {
+                continue;
+            }
             match tokio::time::timeout(
                 neha_host::types::BACKGROUND_STEP_TIMEOUT,
-                offline.secret(&secret_name(connection)),
+                offline.secret(&secret_name_for(kind.as_str(), connection)),
             )
             .await
             {
@@ -669,8 +700,10 @@ impl Manager {
                     desired.insert(
                         (space, connection),
                         DesiredPoll {
+                            kind,
                             generation: row.token_generation,
                             pod_id: pod_id.clone(),
+                            external_user_id: row.external_user_id,
                             base_url: row.base_url,
                             token,
                             cursor: row.sync_cursor,
@@ -990,7 +1023,9 @@ impl Manager {
 struct PollSpec {
     space: Id,
     connection: Id,
+    kind: ChannelKind,
     generation: i64,
+    external_user_id: String,
     base_url: String,
     token: String,
     cursor: String,
@@ -999,6 +1034,13 @@ struct PollSpec {
     hosting: Weak<DeploymentRuntime>,
     pod_id: String,
 }
+
+/// How long the Telegram poller buffers `media_group_id` updates before
+/// flushing them as a single multi-file inbound message.
+const TELEGRAM_MEDIA_GROUP_WINDOW_MS: u64 = 500;
+
+/// Telegram Bot API long-poll timeout in seconds.
+const TELEGRAM_LONGPOLL_SECS: u64 = 30;
 
 /// Runs one poll-task store step under the shared background bound so a
 /// stalled database cannot wedge a poll task or its lease handoff.
@@ -1012,15 +1054,28 @@ async fn store_step<T>(
 }
 
 /// Long-polls one connection until it disappears or this Pod loses its lease.
-async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
-    let config = WeixinConfig {
+async fn run_poll(spec: PollSpec, cancel: watch::Receiver<bool>) {
+    match spec.kind {
+        ChannelKind::Weixin => run_weixin_poll(spec, cancel).await,
+        ChannelKind::Telegram => run_telegram_poll(spec, cancel).await,
+    }
+}
+
+/// Long-polls one Telegram Bot API connection using `getUpdates`.
+///
+/// Strictly drops every non-private chat and every `from.id != external_user_id`,
+/// buffers `media_group_id` albums for ~500ms (up to 10 files), and forwards
+/// normalized messages and `callback_query` presses through the same receipt +
+/// lease pipeline as WeChat.
+async fn run_telegram_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
+    let config = TelegramConfig {
         api_base: Some(spec.base_url.clone()),
-        cdn_base: None,
-        bot_token: Some(spec.token.clone()),
-        channel_version: env!("CARGO_PKG_VERSION").to_owned(),
-        bot_agent: "Neha".to_owned(),
+        bot_token: spec.token.clone(),
     };
-    let http = match neha_space::channel::http::build_http_client(&spec.security) {
+    let http = match neha_space::channel::http::build_http_client_for(
+        ChannelKind::Telegram,
+        &spec.security,
+    ) {
         Ok(http) => http,
         Err(error) => {
             tracing::warn!(
@@ -1029,12 +1084,422 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
                 space = %spec.space,
                 connection = %spec.connection,
                 error = %error,
-                "the channel egress pool could not be built; the connection is paused"
+                "the Telegram egress pool could not be built; the connection is paused"
             );
             let _ = pause_connection(&spec, "the channel egress pool is unavailable").await;
             return;
         }
     };
+    #[cfg(any(test, feature = "test-support"))]
+    let built = TelegramClient::with_loopback(config, http);
+    #[cfg(not(any(test, feature = "test-support")))]
+    let built = TelegramClient::with_http(config, http);
+    let client = match built {
+        Ok(client) => client,
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::channel",
+                event = "channel.manager.client_failed",
+                space = %spec.space,
+                connection = %spec.connection,
+                error_kind = channel_error_kind(&error),
+                "a Telegram poller could not build its client; the connection is paused"
+            );
+            let _ = pause_connection(&spec, "the channel client could not be built").await;
+            return;
+        }
+    };
+    if !poll_allowed(&spec).await {
+        return;
+    }
+    match store_step(spec.offline.claim_generation(
+        spec.connection,
+        spec.generation,
+        &spec.pod_id,
+        POLLER_LEASE_US,
+    ))
+    .await
+    {
+        Ok(true) => {}
+        Ok(false) | Err(_) => return,
+    }
+    let mut poll_offset: Option<i64> = spec.cursor.trim().parse::<i64>().ok();
+    let mut persisted_offset: Option<i64> = poll_offset;
+    let mut media_groups = MediaGroupBuffer::default();
+    let mut pending_delivery: std::collections::VecDeque<InboundMessage> =
+        std::collections::VecDeque::new();
+    let mut failures = 0_usize;
+    let mut claim = tokio::time::interval(CLAIM_INTERVAL);
+    claim.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+    loop {
+        if !poll_allowed(&spec).await {
+            return;
+        }
+        // Drain any already-buffered inbound messages before polling Telegram
+        // again so a transient delivery error never drops a flushed album.
+        if !pending_delivery.is_empty() {
+            let mut delivered = true;
+            while let Some(message) = pending_delivery.front().cloned() {
+                if *cancel.borrow() || !poll_allowed(&spec).await {
+                    return;
+                }
+                match store_step(spec.offline.claim_generation(
+                    spec.connection,
+                    spec.generation,
+                    &spec.pod_id,
+                    POLLER_LEASE_US,
+                ))
+                .await
+                {
+                    Ok(true) => {}
+                    Ok(false) | Err(_) => return,
+                }
+                let Some(inbound) = inbound_from_message(spec.connection, message) else {
+                    pending_delivery.pop_front();
+                    continue;
+                };
+                if deliver_one_inbound(&spec, &mut cancel, inbound).await {
+                    pending_delivery.pop_front();
+                } else {
+                    delivered = false;
+                    break;
+                }
+            }
+            if !delivered {
+                failures = failures.saturating_add(1);
+                let seconds = BACKOFF_SECONDS[failures.min(BACKOFF_SECONDS.len() - 1)];
+                if !wait_with_lease(&mut spec, &mut cancel, jitter(seconds)).await {
+                    return;
+                }
+                continue;
+            }
+            failures = 0;
+            if media_groups.is_empty()
+                && let Some(next_val) = poll_offset
+                && poll_offset != persisted_offset
+            {
+                let cursor_str = next_val.to_string();
+                match store_step(spec.offline.set_cursor(
+                    spec.connection,
+                    spec.generation,
+                    &spec.pod_id,
+                    &cursor_str,
+                ))
+                .await
+                {
+                    Ok(true) => {
+                        persisted_offset = Some(next_val);
+                        spec.cursor = cursor_str;
+                    }
+                    Ok(false) => return,
+                    Err(_) => {
+                        failures = failures.saturating_add(1);
+                        let seconds = BACKOFF_SECONDS[failures.min(BACKOFF_SECONDS.len() - 1)];
+                        if !wait_with_lease(&mut spec, &mut cancel, jitter(seconds)).await {
+                            return;
+                        }
+                        continue;
+                    }
+                }
+            }
+        }
+
+        // When media groups are buffered, use a short poll timeout so the 500ms
+        // album collection window flushes promptly even if no further updates
+        // arrive.
+        let poll_timeout_secs = if media_groups.is_empty() {
+            TELEGRAM_LONGPOLL_SECS
+        } else {
+            0
+        };
+        if !media_groups.is_empty() {
+            tokio::select! {
+                _ = cancel.changed() => return,
+                _ = tokio::time::sleep(Duration::from_millis(TELEGRAM_MEDIA_GROUP_WINDOW_MS)) => {}
+            }
+        }
+        let poll = client.get_updates(
+            poll_offset,
+            poll_timeout_secs,
+            &["message", "callback_query"],
+        );
+        tokio::pin!(poll);
+        let outcome = loop {
+            tokio::select! {
+                _ = cancel.changed() => return,
+                _ = claim.tick() => {
+                    if !poll_allowed(&spec).await {
+                        return;
+                    }
+                    match store_step(
+                        spec.offline.claim_generation(
+                            spec.connection,
+                            spec.generation,
+                            &spec.pod_id,
+                            POLLER_LEASE_US,
+                        ),
+                    )
+                    .await
+                    {
+                        Ok(true) => {}
+                        Ok(false) | Err(_) => return,
+                    }
+                }
+                result = &mut poll => break result,
+            }
+        };
+        match outcome {
+            Ok(updates) => {
+                failures = 0;
+                let now_ms = u64::try_from(now_micros().max(0)).unwrap_or(0) / 1000;
+                for update in updates {
+                    let candidate = update.update_id.saturating_add(1);
+                    poll_offset = Some(poll_offset.map_or(candidate, |cur| cur.max(candidate)));
+                    let Some(message) = update.message else {
+                        continue;
+                    };
+                    // Strictly accept only the paired 1:1 user.
+                    if message.sender_id != spec.external_user_id {
+                        continue;
+                    }
+                    if let Some(group_id) = update.media_group_id {
+                        if let Some(full) =
+                            media_groups.push(update.chat_id, group_id, message, now_ms)
+                        {
+                            pending_delivery.push_back(full);
+                        }
+                    } else {
+                        // A non-album message flushes any buffered album first to
+                        // preserve conversation order.
+                        pending_delivery.extend(media_groups.drain_all());
+                        pending_delivery.push_back(message);
+                    }
+                }
+                pending_delivery
+                    .extend(media_groups.flush_due(now_ms, TELEGRAM_MEDIA_GROUP_WINDOW_MS));
+
+                let mut delivered = true;
+                while let Some(message) = pending_delivery.front().cloned() {
+                    if *cancel.borrow() || !poll_allowed(&spec).await {
+                        return;
+                    }
+                    match store_step(spec.offline.claim_generation(
+                        spec.connection,
+                        spec.generation,
+                        &spec.pod_id,
+                        POLLER_LEASE_US,
+                    ))
+                    .await
+                    {
+                        Ok(true) => {}
+                        Ok(false) | Err(_) => return,
+                    }
+                    let Some(inbound) = inbound_from_message(spec.connection, message) else {
+                        pending_delivery.pop_front();
+                        continue;
+                    };
+                    if deliver_one_inbound(&spec, &mut cancel, inbound).await {
+                        pending_delivery.pop_front();
+                    } else {
+                        delivered = false;
+                        break;
+                    }
+                }
+                if !delivered {
+                    failures = failures.saturating_add(1);
+                    let seconds = BACKOFF_SECONDS[failures.min(BACKOFF_SECONDS.len() - 1)];
+                    if !wait_with_lease(&mut spec, &mut cancel, jitter(seconds)).await {
+                        return;
+                    }
+                    continue;
+                }
+                // Only advance the persisted cursor once every buffered album
+                // and pending message has been delivered durably.
+                if media_groups.is_empty()
+                    && pending_delivery.is_empty()
+                    && let Some(next_val) = poll_offset
+                    && poll_offset != persisted_offset
+                {
+                    let cursor_str = next_val.to_string();
+                    match store_step(spec.offline.set_cursor(
+                        spec.connection,
+                        spec.generation,
+                        &spec.pod_id,
+                        &cursor_str,
+                    ))
+                    .await
+                    {
+                        Ok(true) => {
+                            persisted_offset = Some(next_val);
+                            spec.cursor = cursor_str;
+                        }
+                        Ok(false) => return,
+                        Err(_) => {
+                            failures = failures.saturating_add(1);
+                            let seconds = BACKOFF_SECONDS[failures.min(BACKOFF_SECONDS.len() - 1)];
+                            if !wait_with_lease(&mut spec, &mut cancel, jitter(seconds)).await {
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+            Err(error) => match poll_failure(&error) {
+                PollFailure::Stale => {
+                    let _ = mark_reauth(&spec).await;
+                    return;
+                }
+                PollFailure::RateLimited => {
+                    if !wait_with_lease(&mut spec, &mut cancel, RATE_LIMIT_PAUSE).await {
+                        return;
+                    }
+                }
+                PollFailure::Other => {
+                    if matches!(&error, neha_channel::ChannelError::Protocol(msg) if msg.contains("conflict"))
+                    {
+                        let _ = client.delete_webhook(false).await;
+                    }
+                    let seconds = BACKOFF_SECONDS[failures.min(BACKOFF_SECONDS.len() - 1)];
+                    failures = failures.saturating_add(1);
+                    if !wait_with_lease(&mut spec, &mut cancel, jitter(seconds)).await {
+                        return;
+                    }
+                }
+            },
+        }
+    }
+}
+
+/// Claims, routes, and finalizes one inbound message for a poll task.
+/// Returns `true` if delivery settled cleanly (or was already finalized),
+/// `false` if the page should be retried later.
+async fn deliver_one_inbound(
+    spec: &PollSpec,
+    cancel: &mut watch::Receiver<bool>,
+    inbound: ChannelInbound,
+) -> bool {
+    match store_step(
+        spec.offline
+            .begin_inbound(spec.connection, &inbound.message_id),
+    )
+    .await
+    {
+        Ok(InboundClaim::Claimed) => {}
+        Ok(InboundClaim::InflightPending) | Err(_) => return false,
+        Ok(InboundClaim::Finalized) => return true,
+    }
+    let Some(hosting) = spec.hosting.upgrade() else {
+        let _ = store_step(
+            spec.offline
+                .unmark_inbound(spec.connection, &inbound.message_id),
+        )
+        .await;
+        return false;
+    };
+    let route = hosting.route_channel_inbound(spec.space, inbound.clone());
+    tokio::pin!(route);
+    let mut renew = tokio::time::interval(CLAIM_INTERVAL);
+    let mut route_started = false;
+    let routed = loop {
+        tokio::select! {
+            _ = cancel.changed() => break None,
+            _ = renew.tick() => {
+                if hosting.cluster_fenced_or_draining() || pod_id(&hosting) != spec.pod_id {
+                    break None;
+                }
+                match store_step(spec.offline.claim_generation(
+                    spec.connection,
+                    spec.generation,
+                    &spec.pod_id,
+                    POLLER_LEASE_US,
+                ))
+                .await
+                {
+                    Ok(true) => {}
+                    Ok(false) | Err(_) => break None,
+                }
+            }
+            routed = async {
+                route_started = true;
+                (&mut route).await
+            } => break Some(routed),
+        }
+    };
+    let routed = match routed {
+        Some(routed) => routed,
+        None if !route_started => {
+            let _ = store_step(
+                spec.offline
+                    .unmark_inbound(spec.connection, &inbound.message_id),
+            )
+            .await;
+            return false;
+        }
+        None => match tokio::time::timeout(Duration::from_millis(1_500), &mut route).await {
+            Ok(routed) => routed,
+            Err(_) => return false,
+        },
+    };
+    match routed {
+        Ok(()) => {
+            let _ = store_step(spec.offline.mark_inbound(
+                spec.connection,
+                &inbound.message_id,
+                "routed",
+            ))
+            .await;
+            true
+        }
+        Err(error) => {
+            if route_outcome_permanent(&error) {
+                let _ = store_step(spec.offline.mark_inbound(
+                    spec.connection,
+                    &inbound.message_id,
+                    "dropped",
+                ))
+                .await;
+                true
+            } else if route_outcome_unknown(&error) {
+                false
+            } else {
+                let _ = store_step(
+                    spec.offline
+                        .unmark_inbound(spec.connection, &inbound.message_id),
+                )
+                .await;
+                false
+            }
+        }
+    }
+}
+
+/// Long-polls one WeChat connection until it disappears or this Pod loses its lease.
+async fn run_weixin_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
+    let config = WeixinConfig {
+        api_base: Some(spec.base_url.clone()),
+        cdn_base: None,
+        bot_token: Some(spec.token.clone()),
+        channel_version: env!("CARGO_PKG_VERSION").to_owned(),
+        bot_agent: "Neha".to_owned(),
+    };
+    let http =
+        match neha_space::channel::http::build_http_client_for(ChannelKind::Weixin, &spec.security)
+        {
+            Ok(http) => http,
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::channel",
+                    event = "channel.manager.http_unavailable",
+                    space = %spec.space,
+                    connection = %spec.connection,
+                    error = %error,
+                    "the channel egress pool could not be built; the connection is paused"
+                );
+                let _ = pause_connection(&spec, "the channel egress pool is unavailable").await;
+                return;
+            }
+        };
     #[cfg(any(test, feature = "test-support"))]
     let built = WeixinClient::with_loopback(config, http);
     #[cfg(not(any(test, feature = "test-support")))]
@@ -1699,6 +2164,12 @@ fn inbound_from_message(connection: Id, message: InboundMessage) -> Option<Chann
         quoted_text: message.quoted_text,
         context_token,
         received_at_ms: i64::try_from(message.received_at_ms).unwrap_or(i64::MAX),
+        callback: message.callback.map(|cb| ChannelCallback {
+            callback_query_id: cb.callback_query_id,
+            data: cb.data,
+            external_message_id: cb.external_message_id,
+        }),
+        language_code: message.language_code,
     })
 }
 
@@ -1710,6 +2181,7 @@ fn inbound_file(media: neha_channel::InboundMedia) -> InboundFile {
         url: media.url,
         key: media.aes_key,
         size: media.plain_size,
+        duration_secs: media.duration_secs,
     }
 }
 
@@ -2915,6 +3387,8 @@ mod tests {
                     quoted_text: None,
                     context_token: "context-recovered".to_owned(),
                     received_at_ms: 1_700_000_000_000,
+                    callback: None,
+                    language_code: None,
                 },
             )
             .await
@@ -3081,7 +3555,9 @@ mod tests {
         let spec = PollSpec {
             space: space.id,
             connection,
+            kind: neha_channel::ChannelKind::Weixin,
             generation: 1,
+            external_user_id: "user@external.example".to_owned(),
             base_url,
             token: "mock-bot-token".to_owned(),
             cursor: "cursor-0".to_owned(),
@@ -3207,7 +3683,9 @@ mod tests {
         let mut spec = PollSpec {
             space: Id::new(),
             connection: Id::new(),
+            kind: neha_channel::ChannelKind::Weixin,
             generation: 1,
+            external_user_id: "user@external.example".to_owned(),
             base_url: String::new(),
             token: String::new(),
             cursor: String::new(),

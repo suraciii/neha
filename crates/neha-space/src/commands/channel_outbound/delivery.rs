@@ -130,13 +130,23 @@ pub(crate) enum WaitingCard {
         detail: Option<String>,
     },
     /// A credential request; the User answers in the Neha client.
-    Credential { label: String, purpose: String },
+    Credential {
+        tag: Option<String>,
+        label: String,
+        purpose: String,
+    },
     /// The Bot asks the User to take the screen.
-    Takeover { text: String },
+    Takeover { tag: Option<String>, text: String },
 }
 
-/// Renders one waiting card as the plain text WeChat shows.
+/// Renders one waiting card in Chinese (legacy helper preserved for tests).
+#[cfg(test)]
 pub(crate) fn waiting_text(card: &WaitingCard) -> String {
+    waiting_text_for(card, ChannelLocale::Zh)
+}
+
+/// Renders one waiting card as plain text in `locale`.
+pub(crate) fn waiting_text_for(card: &WaitingCard, locale: ChannelLocale) -> String {
     match card {
         WaitingCard::Approval {
             source,
@@ -151,60 +161,102 @@ pub(crate) fn waiting_text(card: &WaitingCard) -> String {
             cross_bot,
             shared,
         } => {
-            let mut out = format!("[{source}] 审批请求 ({tag})");
+            let mut out = match locale {
+                ChannelLocale::Zh => format!("[{source}] 审批请求 ({tag})"),
+                ChannelLocale::En => format!("[{source}] Approval request ({tag})"),
+            };
             if !tool.trim().is_empty() {
-                out.push_str(&format!("\n工具：{}", tool.trim()));
+                match locale {
+                    ChannelLocale::Zh => out.push_str(&format!("\n工具：{}", tool.trim())),
+                    ChannelLocale::En => out.push_str(&format!("\nTool: {}", tool.trim())),
+                }
             }
             if !summary.trim().is_empty() {
-                out.push_str(&format!("\n内容：{}", summary.trim()));
+                match locale {
+                    ChannelLocale::Zh => out.push_str(&format!("\n内容：{}", summary.trim())),
+                    ChannelLocale::En => out.push_str(&format!("\nAction: {}", summary.trim())),
+                }
             }
             if let Some(cwd) = cwd.as_deref().map(str::trim).filter(|cwd| !cwd.is_empty()) {
-                out.push_str(&format!("\n运行于 {cwd}"));
+                match locale {
+                    ChannelLocale::Zh => out.push_str(&format!("\n运行于 {cwd}")),
+                    ChannelLocale::En => out.push_str(&format!("\nDirectory: {cwd}")),
+                }
             }
             if !cautions.is_empty() {
+                let sep = match locale {
+                    ChannelLocale::Zh => "；",
+                    ChannelLocale::En => "; ",
+                };
                 let labels = cautions
                     .iter()
-                    .map(|caution| caution_text(*caution))
+                    .map(|caution| copy::caution_text(locale, *caution))
                     .collect::<Vec<_>>()
-                    .join("；");
-                out.push_str(&format!("\n注意：{labels}"));
+                    .join(sep);
+                match locale {
+                    ChannelLocale::Zh => out.push_str(&format!("\n注意：{labels}")),
+                    ChannelLocale::En => out.push_str(&format!("\nCaution: {labels}")),
+                }
             }
             if *shared {
-                // A Group or Board card never invites a bare number or a
-                // Chat-wide allow-all, and never offers a lasting rule.
-                out.push_str(&format!(
-                    "\n请带编号回复：1 {tag} 允许一次、0 {tag} 拒绝；用 /status 查看全部待处理。"
-                ));
+                match locale {
+                    ChannelLocale::Zh => out.push_str(&format!(
+                        "\n请带编号回复：1 {tag} 允许一次、0 {tag} 拒绝；用 /status 查看全部待处理。"
+                    )),
+                    ChannelLocale::En => out.push_str(&format!(
+                        "\nReply with tag: 1 {tag} allow once, 0 {tag} deny. Send /status to list all."
+                    )),
+                }
             } else if *cross_bot || !*single {
-                // A bare number or 全部允许 would be read against the current
-                // target Bot, not this card's Bot; the tag is the only safe
-                // address. A mixed waiting set is the same: do not let a bare
-                // number answer a Question while this Approval waits.
                 let lasting = lasting_scope
                     .as_deref()
-                    .map(|scope| format!("、2 {tag} 总是允许（涵盖：{scope}）"))
+                    .map(|scope| match locale {
+                        ChannelLocale::Zh => format!("、2 {tag} 总是允许（涵盖：{scope}）"),
+                        ChannelLocale::En => format!(", 2 {tag} always allow ({scope})"),
+                    })
                     .unwrap_or_default();
                 if *cross_bot {
-                    out.push_str(&format!(
-                        "\n这张卡来自另一个 Bot，请带编号回复：1 {tag} 允许一次{lasting}、0 {tag} 拒绝。不要使用 全部允许。"
-                    ));
+                    match locale {
+                        ChannelLocale::Zh => out.push_str(&format!(
+                            "\n这张卡来自另一个 Bot，请带编号回复：1 {tag} 允许一次{lasting}、0 {tag} 拒绝。不要使用 全部允许。"
+                        )),
+                        ChannelLocale::En => out.push_str(&format!(
+                            "\nFrom another Bot. Reply with tag: 1 {tag} allow once{lasting}, 0 {tag} deny. Do not use allow all."
+                        )),
+                    }
                 } else if *pending > 1 {
-                    out.push_str(&format!(
-                        "\n本 Chat 有 {pending} 条待批操作。请带编号回复：1 {tag} 允许一次{lasting}、0 {tag} 拒绝；或回复 全部允许 一次性允许全部。"
-                    ));
+                    match locale {
+                        ChannelLocale::Zh => out.push_str(&format!(
+                            "\n本 Chat 有 {pending} 条待批操作。请带编号回复：1 {tag} 允许一次{lasting}、0 {tag} 拒绝；或回复 全部允许 一次性允许全部。"
+                        )),
+                        ChannelLocale::En => out.push_str(&format!(
+                            "\n{pending} approvals pending in this Chat. Reply: 1 {tag} allow once{lasting}, 0 {tag} deny, or allow all."
+                        )),
+                    }
                 } else {
-                    out.push_str(&format!(
-                        "\n本 Chat 还有其它待处理事项。请带编号回复：1 {tag} 允许一次{lasting}、0 {tag} 拒绝；用 /status 查看全部待处理。"
-                    ));
+                    match locale {
+                        ChannelLocale::Zh => out.push_str(&format!(
+                            "\n本 Chat 还有其它待处理事项。请带编号回复：1 {tag} 允许一次{lasting}、0 {tag} 拒绝；用 /status 查看全部待处理。"
+                        )),
+                        ChannelLocale::En => out.push_str(&format!(
+                            "\nOther items are pending in this Chat. Reply: 1 {tag} allow once{lasting}, 0 {tag} deny. Send /status to list all."
+                        )),
+                    }
                 }
             } else if let Some(scope) = lasting_scope {
-                out.push_str(&format!(
-                    "\n回复 1 允许一次、2 总是允许（涵盖：{scope}）、0 拒绝。"
-                ));
+                match locale {
+                    ChannelLocale::Zh => out.push_str(&format!(
+                        "\n回复 1 允许一次、2 总是允许（涵盖：{scope}）、0 拒绝。"
+                    )),
+                    ChannelLocale::En => out.push_str(&format!(
+                        "\nReply 1 allow once, 2 always allow ({scope}), 0 deny."
+                    )),
+                }
             } else {
-                // The approval cannot become a lasting rule, so option 2 is
-                // never offered.
-                out.push_str("\n回复 1 允许一次、0 拒绝。");
+                match locale {
+                    ChannelLocale::Zh => out.push_str("\n回复 1 允许一次、0 拒绝。"),
+                    ChannelLocale::En => out.push_str("\nReply 1 allow once, 0 deny."),
+                }
             }
             out
         }
@@ -217,11 +269,17 @@ pub(crate) fn waiting_text(card: &WaitingCard) -> String {
         } => {
             let mut out = String::new();
             if let Some(tag) = tag {
-                out.push_str(&format!("[{source}] 提问 ({tag})\n"));
+                match locale {
+                    ChannelLocale::Zh => out.push_str(&format!("[{source}] 提问 ({tag})\n")),
+                    ChannelLocale::En => out.push_str(&format!("[{source}] Question ({tag})\n")),
+                }
             }
             if options.is_empty() {
                 if tag.is_none() {
-                    out.push_str("提问\n");
+                    match locale {
+                        ChannelLocale::Zh => out.push_str("提问\n"),
+                        ChannelLocale::En => out.push_str("Question\n"),
+                    }
                 }
                 out.push_str(text.trim());
                 if let Some(detail) = detail
@@ -229,17 +287,36 @@ pub(crate) fn waiting_text(card: &WaitingCard) -> String {
                     .map(str::trim)
                     .filter(|text| !text.is_empty())
                 {
-                    out.push_str(&format!("\n说明：{detail}"));
+                    match locale {
+                        ChannelLocale::Zh => out.push_str(&format!("\n说明：{detail}")),
+                        ChannelLocale::En => out.push_str(&format!("\nDetail: {detail}")),
+                    }
                 }
-                match tag {
-                    Some(tag) => out.push_str(&format!("\n回复回答内容 {tag}；/skip {tag} 跳过。")),
-                    None => out.push_str("\n回复文字；/skip 跳过。"),
+                match (locale, tag) {
+                    (ChannelLocale::Zh, Some(tag)) => {
+                        out.push_str(&format!("\n回复回答内容 {tag}；/skip {tag} 跳过。"))
+                    }
+                    (ChannelLocale::Zh, None) => out.push_str("\n回复文字；/skip 跳过。"),
+                    (ChannelLocale::En, Some(tag)) => {
+                        out.push_str(&format!("\nReply <answer> {tag}, or /skip {tag} to skip."))
+                    }
+                    (ChannelLocale::En, None) => out.push_str("\nReply with text, or /skip."),
                 }
             } else {
                 if tag.is_none() {
-                    out.push_str(&format!("提问（{} 个选项）\n", options.len()));
+                    match locale {
+                        ChannelLocale::Zh => {
+                            out.push_str(&format!("提问（{} 个选项）\n", options.len()))
+                        }
+                        ChannelLocale::En => {
+                            out.push_str(&format!("Question ({} options)\n", options.len()))
+                        }
+                    }
                 } else {
-                    out.push_str(&format!("{} 个选项\n", options.len()));
+                    match locale {
+                        ChannelLocale::Zh => out.push_str(&format!("{} 个选项\n", options.len())),
+                        ChannelLocale::En => out.push_str(&format!("{} options\n", options.len())),
+                    }
                 }
                 out.push_str(text.trim());
                 if let Some(detail) = detail
@@ -247,41 +324,92 @@ pub(crate) fn waiting_text(card: &WaitingCard) -> String {
                     .map(str::trim)
                     .filter(|text| !text.is_empty())
                 {
-                    out.push_str(&format!("\n说明：{detail}"));
+                    match locale {
+                        ChannelLocale::Zh => out.push_str(&format!("\n说明：{detail}")),
+                        ChannelLocale::En => out.push_str(&format!("\nDetail: {detail}")),
+                    }
                 }
                 out.push('\n');
                 for (index, option) in options.iter().enumerate() {
                     out.push_str(&format!("{}. {option}\n", index + 1));
                 }
-                match tag {
-                    Some(tag) => {
+                match (locale, tag) {
+                    (ChannelLocale::Zh, Some(tag)) => {
                         out.push_str(&format!("回复编号或回答内容 {tag}；/skip {tag} 跳过。"))
                     }
-                    None => out.push_str("回复编号或文字；/skip 跳过。"),
+                    (ChannelLocale::Zh, None) => out.push_str("回复编号或文字；/skip 跳过。"),
+                    (ChannelLocale::En, Some(tag)) => out.push_str(&format!(
+                        "Reply <number or text> {tag}, or /skip {tag} to skip."
+                    )),
+                    (ChannelLocale::En, None) => {
+                        out.push_str("Reply with option number or text, or /skip.")
+                    }
                 }
             }
             out
         }
-        WaitingCard::Credential { label, purpose } => {
+        WaitingCard::Credential {
+            tag,
+            label,
+            purpose,
+        } => {
             let label = label.trim();
             let purpose = purpose.trim();
-            let mut out = if label.is_empty() {
-                "凭据请求".to_owned()
-            } else {
-                format!("凭据请求：{label}")
+            let tag_suffix = tag
+                .as_deref()
+                .map(|t| format!(" ({t})"))
+                .unwrap_or_default();
+            let mut out = match (locale, label.is_empty()) {
+                (ChannelLocale::Zh, true) => format!("凭据请求{tag_suffix}"),
+                (ChannelLocale::Zh, false) => format!("凭据请求{tag_suffix}：{label}"),
+                (ChannelLocale::En, true) => format!("Credential request{tag_suffix}"),
+                (ChannelLocale::En, false) => format!("Credential request{tag_suffix}: {label}"),
             };
             if !purpose.is_empty() {
-                out.push_str(&format!("（{purpose}）"));
+                match locale {
+                    ChannelLocale::Zh => out.push_str(&format!("（{purpose}）")),
+                    ChannelLocale::En => out.push_str(&format!(" ({purpose})")),
+                }
             }
-            out.push_str("\n请打开 Neha 客户端安全填写；回复 0 拒绝。");
+            match (locale, tag.as_deref()) {
+                (ChannelLocale::Zh, Some(t)) => {
+                    out.push_str(&format!("\n请打开 Neha 客户端安全填写；回复 0 {t} 拒绝。"))
+                }
+                (ChannelLocale::Zh, None) => {
+                    out.push_str("\n请打开 Neha 客户端安全填写；回复 0 拒绝。")
+                }
+                (ChannelLocale::En, Some(t)) => out.push_str(&format!(
+                    "\nEnter securely in the Neha client, or reply 0 {t} to decline."
+                )),
+                (ChannelLocale::En, None) => {
+                    out.push_str("\nEnter securely in the Neha client, or reply 0 to decline.")
+                }
+            }
             out
         }
-        WaitingCard::Takeover { text } => {
+        WaitingCard::Takeover { tag, text } => {
             let text = text.trim();
-            if text.is_empty() {
-                "请求接管运行：回复 0 暂不。".to_owned()
-            } else {
-                format!("请求接管运行：{text}\n回复 0 暂不。")
+            let tag_suffix = tag
+                .as_deref()
+                .map(|t| format!(" ({t})"))
+                .unwrap_or_default();
+            let decline_hint = match (locale, tag.as_deref()) {
+                (ChannelLocale::Zh, Some(t)) => format!("回复 0 {t} 暂不。"),
+                (ChannelLocale::Zh, None) => "回复 0 暂不。".to_owned(),
+                (ChannelLocale::En, Some(t)) => format!("Reply 0 {t} to decline."),
+                (ChannelLocale::En, None) => "Reply 0 to decline.".to_owned(),
+            };
+            match (locale, text.is_empty()) {
+                (ChannelLocale::Zh, true) => format!("请求接管运行{tag_suffix}：{decline_hint}"),
+                (ChannelLocale::Zh, false) => {
+                    format!("请求接管运行{tag_suffix}：{text}\n{decline_hint}")
+                }
+                (ChannelLocale::En, true) => {
+                    format!("Takeover request{tag_suffix}: {decline_hint}")
+                }
+                (ChannelLocale::En, false) => {
+                    format!("Takeover request{tag_suffix}: {text}\n{decline_hint}")
+                }
             }
         }
     }
@@ -306,15 +434,17 @@ pub(crate) enum BatchCard {
         text: String,
         cross_bot: bool,
     },
-    /// A credential request (Chat only).
+    /// A credential request (Chat only), carrying its deterministic `#V<8hex>` tag.
     Credential {
         source: String,
+        tag: String,
         label: String,
         cross_bot: bool,
     },
-    /// A takeover request (Chat only).
+    /// A takeover request (Chat only), carrying its deterministic `#T<8hex>` tag.
     Takeover {
         source: String,
+        tag: String,
         text: String,
         cross_bot: bool,
     },
@@ -341,22 +471,31 @@ pub(crate) fn short_field(text: &str, limit: usize) -> Option<String> {
     }
 }
 
-/// Renders several blocking cards that arrived in one connection's four-second
-/// window as one WeChat message.
+#[cfg(test)]
 pub(crate) fn batch_waiting_text(cards: &[BatchCard]) -> String {
+    batch_waiting_text_for(cards, ChannelLocale::Zh)
+}
+
+/// Renders several blocking cards that arrived in one connection's four-second
+/// window as one plain-text message in `locale`, attaching `#A`/`#Q`/`#V`/`#T`
+/// tags so no card ever hits a bare-reply deadlock.
+pub(crate) fn batch_waiting_text_for(cards: &[BatchCard], locale: ChannelLocale) -> String {
     let total = cards.len();
-    // One burst must stay one WeChat message: list the first cards and point
-    // the User at /status for the rest instead of paginating a flood.
     let cards = &cards[..total.min(MAX_MERGED_WAITING_CARDS)];
-    let mut out = if total > cards.len() {
-        format!("有 {total} 条待处理请求（先列前 {} 条）：", cards.len())
-    } else {
-        format!("有 {total} 条待处理请求：")
+    let mut out = match (locale, total > cards.len()) {
+        (ChannelLocale::Zh, true) => {
+            format!("有 {total} 条待处理请求（先列前 {} 条）：", cards.len())
+        }
+        (ChannelLocale::Zh, false) => format!("有 {total} 条待处理请求："),
+        (ChannelLocale::En, true) => {
+            format!("{total} pending requests (showing first {}):", cards.len())
+        }
+        (ChannelLocale::En, false) => format!("{total} pending requests:"),
     };
     let mut approvals = Vec::new();
     let mut questions = Vec::new();
-    let mut credential = false;
-    let mut takeover = false;
+    let mut credentials = Vec::new();
+    let mut takeovers = Vec::new();
     for card in cards {
         match card {
             BatchCard::Approval {
@@ -370,23 +509,42 @@ pub(crate) fn batch_waiting_text(cards: &[BatchCard]) -> String {
                 approvals.push(tag.clone());
                 let tool = short_field(tool, BATCH_TOOL_LIMIT).unwrap_or_default();
                 let summary = short_field(summary, BATCH_SUMMARY_LIMIT).unwrap_or_default();
-                let mut line = format!("[{source}] 审批 ({tag})");
+                let mut line = match locale {
+                    ChannelLocale::Zh => format!("[{source}] 审批 ({tag})"),
+                    ChannelLocale::En => format!("[{source}] Approval ({tag})"),
+                };
                 if !tool.is_empty() {
-                    line.push_str(&format!(" 工具：{tool}"));
+                    match locale {
+                        ChannelLocale::Zh => line.push_str(&format!(" 工具：{tool}")),
+                        ChannelLocale::En => line.push_str(&format!(" Tool: {tool}")),
+                    }
                 }
                 if !summary.is_empty() {
-                    line.push_str(&format!(" 摘要：{summary}"));
+                    match locale {
+                        ChannelLocale::Zh => line.push_str(&format!(" 摘要：{summary}")),
+                        ChannelLocale::En => line.push_str(&format!(" Summary: {summary}")),
+                    }
                 }
                 if !cautions.is_empty() {
+                    let sep = match locale {
+                        ChannelLocale::Zh => "、",
+                        ChannelLocale::En => ", ",
+                    };
                     let labels = cautions
                         .iter()
-                        .map(|caution| caution_short(*caution))
+                        .map(|caution| copy::caution_short(locale, *caution))
                         .collect::<Vec<_>>()
-                        .join("、");
-                    line.push_str(&format!(" 注意：{labels}"));
+                        .join(sep);
+                    match locale {
+                        ChannelLocale::Zh => line.push_str(&format!(" 注意：{labels}")),
+                        ChannelLocale::En => line.push_str(&format!(" Caution: {labels}")),
+                    }
                 }
                 if *cross_bot {
-                    line.push_str("（来自另一个 Bot，请带编号回复）");
+                    match locale {
+                        ChannelLocale::Zh => line.push_str("（来自另一个 Bot，请带编号回复）"),
+                        ChannelLocale::En => line.push_str(" (another Bot; include tag)"),
+                    }
                 }
                 out.push('\n');
                 out.push_str(&line);
@@ -400,12 +558,20 @@ pub(crate) fn batch_waiting_text(cards: &[BatchCard]) -> String {
                 questions.push(tag.clone());
                 out.push('\n');
                 if *cross_bot {
-                    out.push_str(&format!(
-                        "[{source}] 提问 ({tag}) 请在 Neha 客户端查看并回答"
-                    ));
+                    match locale {
+                        ChannelLocale::Zh => out.push_str(&format!(
+                            "[{source}] 提问 ({tag}) 请在 Neha 客户端查看并回答"
+                        )),
+                        ChannelLocale::En => out.push_str(&format!(
+                            "[{source}] Question ({tag}) Open Neha to view and answer"
+                        )),
+                    }
                 } else {
                     let text = short_field(text, BATCH_SUMMARY_LIMIT).unwrap_or_default();
-                    out.push_str(&format!("[{source}] 提问 ({tag})"));
+                    match locale {
+                        ChannelLocale::Zh => out.push_str(&format!("[{source}] 提问 ({tag})")),
+                        ChannelLocale::En => out.push_str(&format!("[{source}] Question ({tag})")),
+                    }
                     if !text.is_empty() {
                         out.push_str(&format!(" {text}"));
                     }
@@ -413,35 +579,65 @@ pub(crate) fn batch_waiting_text(cards: &[BatchCard]) -> String {
             }
             BatchCard::Credential {
                 source,
+                tag,
                 label,
                 cross_bot,
             } => {
-                credential |= !*cross_bot;
+                credentials.push(tag.clone());
                 out.push('\n');
                 if *cross_bot {
-                    out.push_str(&format!("[{source}] 凭据请求 请在 Neha 客户端查看并填写"));
+                    match locale {
+                        ChannelLocale::Zh => out.push_str(&format!(
+                            "[{source}] 凭据请求 ({tag}) 请在 Neha 客户端查看并填写"
+                        )),
+                        ChannelLocale::En => out.push_str(&format!(
+                            "[{source}] Credential ({tag}) Open Neha to enter securely"
+                        )),
+                    }
                 } else {
                     let label = short_field(label, BATCH_SUMMARY_LIMIT).unwrap_or_default();
-                    out.push_str(&format!("[{source}] 凭据请求"));
+                    match locale {
+                        ChannelLocale::Zh => out.push_str(&format!("[{source}] 凭据请求 ({tag})")),
+                        ChannelLocale::En => {
+                            out.push_str(&format!("[{source}] Credential ({tag})"))
+                        }
+                    }
                     if !label.is_empty() {
-                        out.push_str(&format!("：{label}"));
+                        match locale {
+                            ChannelLocale::Zh => out.push_str(&format!("：{label}")),
+                            ChannelLocale::En => out.push_str(&format!(": {label}")),
+                        }
                     }
                 }
             }
             BatchCard::Takeover {
                 source,
+                tag,
                 text,
                 cross_bot,
             } => {
-                takeover |= !*cross_bot;
+                takeovers.push(tag.clone());
                 out.push('\n');
                 if *cross_bot {
-                    out.push_str(&format!("[{source}] 接管请求 请在 Neha 客户端查看并处理"));
+                    match locale {
+                        ChannelLocale::Zh => out.push_str(&format!(
+                            "[{source}] 接管请求 ({tag}) 请在 Neha 客户端查看并处理"
+                        )),
+                        ChannelLocale::En => out.push_str(&format!(
+                            "[{source}] Takeover ({tag}) Open Neha to take over"
+                        )),
+                    }
                 } else {
                     let text = short_field(text, BATCH_SUMMARY_LIMIT).unwrap_or_default();
-                    out.push_str(&format!("[{source}] 接管请求"));
+                    match locale {
+                        ChannelLocale::Zh => out.push_str(&format!("[{source}] 接管请求 ({tag})")),
+                        ChannelLocale::En => out.push_str(&format!("[{source}] Takeover ({tag})")),
+                    }
                     if !text.is_empty() {
-                        out.push_str(&format!("：{text}"));
+                        match locale {
+                            ChannelLocale::Zh => out.push_str(&format!("：{text}")),
+                            ChannelLocale::En => out.push_str(&format!(": {text}")),
+                        }
                     }
                 }
             }
@@ -449,90 +645,80 @@ pub(crate) fn batch_waiting_text(cards: &[BatchCard]) -> String {
     }
     let mut guide = Vec::new();
     for tag in approvals {
-        guide.push(format!("审批：1 {tag} 允许一次，0 {tag} 拒绝"));
+        match locale {
+            ChannelLocale::Zh => guide.push(format!("审批：1 {tag} 允许一次，0 {tag} 拒绝")),
+            ChannelLocale::En => guide.push(format!("Approval: 1 {tag} allow once, 0 {tag} deny")),
+        }
     }
     for tag in questions {
-        guide.push(format!("提问：回答内容 {tag}，或 /skip {tag} 跳过"));
+        match locale {
+            ChannelLocale::Zh => guide.push(format!("提问：回答内容 {tag}，或 /skip {tag} 跳过")),
+            ChannelLocale::En => {
+                guide.push(format!("Question: <answer> {tag}, or /skip {tag} to skip"))
+            }
+        }
     }
-    if credential {
-        guide.push("凭据：请打开 Neha 客户端填写；回复 0 拒绝".to_owned());
+    for tag in credentials {
+        match locale {
+            ChannelLocale::Zh => {
+                guide.push(format!("凭据：请打开 Neha 客户端填写；回复 0 {tag} 拒绝"))
+            }
+            ChannelLocale::En => guide.push(format!(
+                "Credential: enter in Neha, or reply 0 {tag} to decline"
+            )),
+        }
     }
-    if takeover {
-        guide.push("接管：回复 0 暂不".to_owned());
+    for tag in takeovers {
+        match locale {
+            ChannelLocale::Zh => guide.push(format!("接管：回复 0 {tag} 暂不")),
+            ChannelLocale::En => guide.push(format!("Takeover: reply 0 {tag} to decline")),
+        }
     }
     if !guide.is_empty() {
-        out.push_str("\n回复指引：");
+        match locale {
+            ChannelLocale::Zh => out.push_str("\n回复指引："),
+            ChannelLocale::En => out.push_str("\nHow to reply:"),
+        }
         for line in guide {
             out.push('\n');
             out.push_str(&line);
         }
     }
     if total > cards.len() {
-        out.push_str(&format!(
-            "\n另有 {} 项待处理，请发送 /status 查看。",
-            total - cards.len()
-        ));
+        match locale {
+            ChannelLocale::Zh => out.push_str(&format!(
+                "\n另有 {} 项待处理，请发送 /status 查看。",
+                total - cards.len()
+            )),
+            ChannelLocale::En => out.push_str(&format!(
+                "\n{} more pending; send /status to view all.",
+                total - cards.len()
+            )),
+        }
     }
     out
 }
 
-/// Words one approval caution as the User reads it, mirroring the client.
+/// Words the reach of an "always allow" in Chinese (legacy test helper).
+#[cfg(test)]
+pub(crate) fn scope_text(scope: &neha::record::ApprovalScope) -> String {
+    copy::scope_text(ChannelLocale::Zh, scope)
+}
+
+/// Words one approval caution in Chinese (legacy test helper).
+#[cfg(test)]
 pub(super) fn caution_text(caution: Caution) -> &'static str {
-    match caution {
-        Caution::NotUndoable => "此操作无法撤销",
-        Caution::ChangesSecurity => "这会更改登录或安全设置",
-        Caution::SharesData => "这会把数据发到这个聊天之外",
-    }
+    copy::caution_text(ChannelLocale::Zh, caution)
 }
 
-/// The compact caution marker a merged batch line carries.
-fn caution_short(caution: Caution) -> &'static str {
-    match caution {
-        Caution::NotUndoable => "不可撤销",
-        Caution::ChangesSecurity => "更改安全设置",
-        Caution::SharesData => "数据外发",
-    }
-}
-
-/// Words the reach of an "always allow" as the User reads it, mirroring the
-/// client's `approval.scope.*` copy.
-pub(crate) fn scope_text(scope: &ApprovalScope) -> String {
-    match scope {
-        ApprovalScope::Shell { prefix } => format!("以“{prefix}”开头的 shell 命令"),
-        ApprovalScope::Files { path } => format!("“{path}”下的文件"),
-        ApprovalScope::Root {} => "Workspace 根目录下的文件".to_owned(),
-        ApprovalScope::Tool { tool } => format!("{tool} 这个工具的所有动作"),
-        ApprovalScope::Script { skill, script } => {
-            format!("技能“{skill}”的脚本“{script}”")
-        }
-        ApprovalScope::Server { server } => {
-            format!("MCP 服务器 {server} 的这个工具（适用于你所有启用它的 Bot）")
-        }
-        ApprovalScope::Screen {} => "这个 Bot 屏幕上的所有动作".to_owned(),
-        ApprovalScope::LocalComputer { .. } => "你在这台本地电脑上的所有 Bot".to_owned(),
-        ApprovalScope::AppControl { .. } => "这台本地电脑的应用控制".to_owned(),
-        ApprovalScope::Grant { folder } => format!("写入 {folder}"),
-        ApprovalScope::ReadGrant { folder } => format!("读取 {folder} 下的文件"),
-        ApprovalScope::Legacy(said) => said.clone(),
-    }
-}
-
-/// Returns the lasting reach one Approval offers, when it may offer one.
-///
-/// An approval supports a lasting answer only when it recorded a legal scope
-/// and the reader-safe copy of it; a card written before either existed, and a
-/// Space management action whose current policy allows itself once, offer
-/// none, so the card never shows option 2 for them.
-pub(crate) fn lasting_scope_text(data: &ApprovalRequested) -> Option<String> {
-    // Both the recorded scope and its reader-safe copy must exist: an answer
-    // that lasted would be refused without either.
+/// Returns the structured lasting scope one Approval offers, when it may offer one.
+pub(crate) fn lasting_scope_display_for(
+    data: &ApprovalRequested,
+) -> Option<neha::record::ApprovalScope> {
     data.lasting_scope.as_ref()?;
     let display = data.lasting_scope_display.as_ref()?;
     data.path_style?;
     if data.reason == ApprovalReason::SpaceManagement {
-        // The card's arguments are decoded exactly as the write would decode
-        // them; a representation today's policy refuses offers no lasting
-        // answer.
         let offers = neha_loop::tools::space_management_call(&data.tool, &data.arguments)
             .ok()
             .and_then(|call| neha_loop::tools::space_management_lasting_scope(&call))
@@ -541,29 +727,15 @@ pub(crate) fn lasting_scope_text(data: &ApprovalRequested) -> Option<String> {
             return None;
         }
     }
-    Some(scope_text(display))
+    Some(display.clone())
 }
 
 /// Summarises an outgoing draft for a plain-text channel card.
-pub(crate) fn outgoing_draft_text(draft: &neha::record::OutgoingDraft) -> String {
-    let values = &draft.values;
-    let mut out = format!("外发草稿（{}）", one_line(&draft.source));
-    out.push_str(&format!("\n收件人：{}", one_line(&values.to)));
-    if let Some(subject) = values
-        .subject
-        .as_deref()
-        .map(one_line)
-        .filter(|s| !s.is_empty())
-    {
-        out.push_str(&format!("\n主题：{}", truncate_chars(&subject, 200)));
-    }
-    if !values.body.trim().is_empty() {
-        out.push_str(&format!(
-            "\n正文：{}",
-            truncate_chars(&one_line(&values.body), 300)
-        ));
-    }
-    out
+pub(crate) fn outgoing_draft_text_for(
+    draft: &neha::record::OutgoingDraft,
+    locale: ChannelLocale,
+) -> String {
+    copy::outgoing_draft_text(locale, draft, one_line, truncate_chars)
 }
 
 /// Truncates one approval summary to the length a channel card carries.
@@ -571,10 +743,15 @@ pub(crate) fn truncate_summary(summary: &str) -> String {
     summary.chars().take(SUMMARY_TEXT_LIMIT).collect()
 }
 
-/// Truncates one failure text to the length a channel message carries.
+#[cfg(test)]
 pub(crate) fn truncate_error(error: &str) -> String {
+    truncate_error_for(error, ChannelLocale::Zh)
+}
+
+/// Truncates one failure text to the length a channel message carries.
+pub(crate) fn truncate_error_for(error: &str, locale: ChannelLocale) -> String {
     if error.trim().is_empty() {
-        return "未知原因".to_owned();
+        return copy::unknown_reason(locale).to_owned();
     }
     error.chars().take(ERROR_TEXT_LIMIT).collect()
 }

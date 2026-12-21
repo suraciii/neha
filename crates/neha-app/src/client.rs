@@ -21,7 +21,7 @@ use neha::surface::{
     VAULT_SECURE_FORMS_CAPABILITY,
 };
 use neha_space::channel::api::{
-    ChannelAuthPoll, ChannelAuthStarted, ChannelSummary, ChannelsResponse,
+    ChannelAuthPoll, ChannelAuthStarted, ChannelSummary, ChannelsResponse, TelegramAuthStarted,
 };
 use neha_space::commands::responses::RunShowResult;
 use serde::de::DeserializeOwned;
@@ -481,16 +481,67 @@ pub async fn channel_auth_poll(credential: &Credential, auth: Id) -> Result<Chan
         .context("the Space's channel login state is not JSON")
 }
 
+#[derive(Serialize)]
+struct TelegramAuthStartBody<'a> {
+    bot_token: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_bot_id: Option<Id>,
+}
+
+/// Starts one Telegram pairing session and returns the one-time deep link.
+pub async fn channel_telegram_auth_start(
+    credential: &Credential,
+    bot_token: &str,
+    target_bot: Option<Id>,
+) -> Result<TelegramAuthStarted> {
+    let url = credential.url.trim_end_matches('/');
+    let response = channel_client(url, CHANNEL_REQUEST_TIMEOUT)?
+        .post(format!("{url}/api/channels/telegram/auth/start"))
+        .bearer_auth(&credential.token)
+        .json(&TelegramAuthStartBody {
+            bot_token,
+            target_bot_id: target_bot,
+        })
+        .send()
+        .await
+        .context(space_unreachable(credential))?;
+    accepted_session(response)
+        .await?
+        .json()
+        .await
+        .context("the Space's Telegram pairing response is not JSON")
+}
+
+/// Polls one Telegram pairing session.
+pub async fn channel_telegram_auth_poll(
+    credential: &Credential,
+    auth: Id,
+) -> Result<ChannelAuthPoll> {
+    let url = credential.url.trim_end_matches('/');
+    let response = channel_client(url, CHANNEL_POLL_TIMEOUT)?
+        .get(format!("{url}/api/channels/telegram/auth/{auth}"))
+        .bearer_auth(&credential.token)
+        .send()
+        .await
+        .context(space_unreachable(credential))?;
+    accepted_session(response)
+        .await?
+        .json()
+        .await
+        .context("the Space's Telegram pairing state is not JSON")
+}
+
 /// Changes one connection's target Bot, its sync mode, or both.
 pub async fn channel_patch(
     credential: &Credential,
+    kind: &str,
     target_bot: Option<Id>,
     follow_primary: Option<bool>,
     sync_mode: Option<&str>,
 ) -> Result<ChannelSummary> {
     let url = credential.url.trim_end_matches('/');
     let response = channel_client(url, CHANNEL_REQUEST_TIMEOUT)?
-        .patch(format!("{url}/api/channels/{CHANNEL_WEIXIN}"))
+        .patch(format!("{url}/api/channels/{kind}"))
         .bearer_auth(&credential.token)
         .json(&ChannelPatchBody {
             target_bot_id: target_bot,
@@ -507,11 +558,11 @@ pub async fn channel_patch(
         .context("the Space's channel connection is not JSON")
 }
 
-/// Disconnects the signed-in User's channel and forgets its credentials.
-pub async fn channel_disconnect(credential: &Credential) -> Result<()> {
+/// Disconnects one of the signed-in User's channels and forgets its credentials.
+pub async fn channel_disconnect(credential: &Credential, kind: &str) -> Result<()> {
     let url = credential.url.trim_end_matches('/');
     let response = channel_client(url, CHANNEL_REQUEST_TIMEOUT)?
-        .delete(format!("{url}/api/channels/{CHANNEL_WEIXIN}"))
+        .delete(format!("{url}/api/channels/{kind}"))
         .bearer_auth(&credential.token)
         .send()
         .await

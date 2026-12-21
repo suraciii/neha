@@ -15,24 +15,27 @@ use std::time::Duration;
 
 use neha::id::Id;
 use neha::record::{
-    ACTION_CARD_KIND, ActionCardInput, ActionTarget, ApprovalReason, ApprovalRequested,
-    ApprovalScope, Author, BoardOpen, Caution, Event, EventKind, GroupOpen, INVITATION_CARD_KIND,
-    InvitationCardReference, NotificationScope, PAGE_CARD_KIND, PageCardReference, PluginsTab,
-    QuestionRequested, RunFinished, RunOrigin, RunStatus, RunWaitReason, RunWaiting,
-    SettingsSection, StandingTrigger, TaskState, TaskStateChanged, VIEW_CARD_KIND, VaultRequested,
-    ViewCardInput,
+    ACTION_CARD_KIND, APP_CARD_KIND, ActionCardInput, ActionTarget, ApprovalReason,
+    ApprovalRequested, Author, Caution, Event, EventKind, INVITATION_CARD_KIND,
+    InvitationCardReference, MAX_MESSAGE_FILES, NotificationScope, PAGE_CARD_KIND,
+    PageCardReference, QuestionRequested, RunFinished, RunOrigin, RunStatus, RunWaitReason,
+    RunWaiting, StandingTrigger, TaskState, TaskStateChanged, VIEW_CARD_KIND, VaultRequested,
+    ViewCardInput, ViewCardNode,
 };
 use neha::seq::Seq;
 use neha::time::Timestamp;
-use neha_channel::{ChannelError, MediaKind, OutboundMedia};
+use neha_channel::telegram::{InlineButton, InlineKeyboard};
+use neha_channel::{ChannelError, ChannelKind, MediaKind, OutboundMedia};
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::task::JoinHandle;
 
 use crate::assist_llm::{AssistKind, AssistPrompt};
-use crate::channel::batch::{TerminalBatch, WaitingBatch, question_tag};
+use crate::channel::batch::{TerminalBatch, WaitingBatch, question_tag, takeover_tag, vault_tag};
+use crate::channel::copy::{self, ChannelLocale};
 use crate::channel::service::{ChannelConnection, ChannelStatus, SyncMode};
 use crate::channel::{
-    DeliveredCard, DeliveredCardKind, LONG_RUN_US, PROACTIVE_WINDOW_US, TYPING_INTERVAL, now_micros,
+    DeliveredCard, DeliveredCardKind, LONG_RUN_US, PROACTIVE_WINDOW_US, TELEGRAM_TYPING_INTERVAL,
+    TYPING_INTERVAL, now_micros,
 };
 use crate::error::ApiError;
 use crate::presence::NoticeKind;
@@ -63,16 +66,16 @@ pub(crate) use self::outbound::send_text;
 pub(crate) use self::waiting::{container_source, takeover_wait_pending};
 
 use self::delivery::{
-    BatchCard, Delivery, DeliveryInput, DeliveryKind, WaitingCard, batch_waiting_text,
-    delivery_decision, lasting_scope_text, one_line, outgoing_draft_text, truncate_chars,
-    truncate_error, truncate_summary, typing_due, waiting_text,
+    BatchCard, Delivery, DeliveryInput, DeliveryKind, WaitingCard, batch_waiting_text_for,
+    delivery_decision, lasting_scope_display_for, one_line, outgoing_draft_text_for,
+    truncate_chars, truncate_error_for, truncate_summary, typing_due, waiting_text_for,
 };
 use self::keepalive::{TypingState, keepalive_tick, typing_tick};
 use self::media::{
-    FinishedRunCards, action_delivery_text, deep_link_origin, deliver_file, deliver_invitation,
-    deliver_page, finished_run_cards, skip_reason,
+    AppCardSummary, FinishedRunCards, action_delivery_text_for, deep_link_origin, deliver_file,
+    deliver_invitation, deliver_page, finished_run_cards, skip_reason, view_card_is_interactive,
 };
-use self::outbound::send_text_inner;
+use self::outbound::{send_telegram_card_inner, send_text_inner};
 #[cfg(feature = "test-support")]
 use self::run_result::finished_run;
 use self::run_result::{
@@ -86,8 +89,10 @@ use self::waiting::{
     WaitingEntry, deliver_waiting_connection_waited, enqueue_waiting, flush_waiting,
 };
 
-/// The largest File body one channel message carries.
+/// The largest File body one WeChat channel message carries.
 const MAX_MEDIA_BYTES: u64 = 32 * 1024 * 1024;
+/// The largest File body one Telegram Bot API upload carries.
+const MAX_TELEGRAM_MEDIA_BYTES: u64 = 50 * 1024 * 1024;
 
 /// The longest failure excerpt a channel message carries.
 const ERROR_TEXT_LIMIT: usize = 500;
@@ -146,10 +151,8 @@ const KEEPALIVE_REMIND_MIN_US: i64 = 90 * 60 * 1_000_000;
 /// How long before the window closes a reminder stops being due.
 const KEEPALIVE_REMIND_MAX_US: i64 = 150 * 60 * 1_000_000;
 
-/// The one calm reminder a nearly expired 24-hour window sends.
+/// The one calm reminder a nearly expired 24-hour window sends (Chinese default,
+/// retained for tests).
+#[cfg(test)]
 pub(crate) const KEEPALIVE_TEXT: &str =
     "微信主动推送窗口约 2 小时后到期；回复任意消息即可再延长 24 小时。";
-
-/// The static prompt prefix for a merged Board Task result summary.
-const TERMINAL_ASSIST_SYSTEM: &str =
-    "用中文 1-2 句人话汇报这些看板任务结果，无 Markdown、无内部黑话、不编造。";

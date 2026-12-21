@@ -5,5 +5,5 @@
 //! the app tier.
 
 pub use neha_space_api::channel::{
-    ChannelAuthPoll, ChannelAuthStarted, ChannelSummary, ChannelsResponse,
+    ChannelAuthPoll, ChannelAuthStarted, ChannelSummary, ChannelsResponse, TelegramAuthStarted,
 };

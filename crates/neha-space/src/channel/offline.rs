@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use neha::id::Id;
 
-use super::secret_name;
+use super::{secret_name, secret_name_for};
 
 use crate::config::DeploymentMode;
 use crate::home::Home;
@@ -621,17 +621,32 @@ impl OfflineSpace {
     pub async fn delete_connection_with_secret(&self, id: Id) -> Result<(), String> {
         match &self.inner {
             Inner::Missing => Ok(()),
-            Inner::Sqlite(store) => store
-                .delete_channel_connection_with_secret(id, secret_name(id))
-                .await
-                .map_err(|error| error.to_string()),
+            Inner::Sqlite(store) => {
+                let name = match store.channel_connection(id).await {
+                    Ok(Some(row)) => secret_name_for(&row.channel_kind, id),
+                    _ => secret_name(id),
+                };
+                store
+                    .delete_channel_connection_with_secret(id, name)
+                    .await
+                    .map_err(|error| error.to_string())
+            }
             #[cfg(feature = "postgres")]
             Inner::Postgres { pool, space } => {
                 in_space_tx(pool, *space, async |tx| {
+                    let name = match neha_record_sql::store::channel::channel_connection(
+                        &mut tx.exec(),
+                        id,
+                    )
+                    .await
+                    {
+                        Ok(Some(row)) => secret_name_for(&row.channel_kind, id),
+                        _ => secret_name(id),
+                    };
                     neha_record_sql::store::channel::delete_channel_connection_with_secret(
                         &mut tx.exec(),
                         id,
-                        &secret_name(id),
+                        &name,
                     )
                     .await
                     .map_err(|error| error.to_string())

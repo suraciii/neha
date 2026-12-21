@@ -303,14 +303,15 @@ export default function BotPanel(props: BotPanelProps) {
         .channels()
         .then((answer) => {
           if (check !== channelCheck) return;
-          setChannelState(
-            answer.enabled
-              ? (answer.channels.find(
-                  (channel) =>
-                    channel.connected && channel.kind === "weixin" && channel.target_bot_id === bot,
-                ) ?? null)
-              : null,
+          const matching = answer.enabled
+            ? answer.channels.filter(
+                (channel) => channel.connected && channel.target_bot_id === bot,
+              )
+            : [];
+          const attention = matching.find(
+            (channel) => channel.status === "reauth_required" || channel.status === "paused",
           );
+          setChannelState(attention ?? matching[0] ?? null);
         })
         .catch(() => {
           if (check === channelCheck) setChannelState(null);

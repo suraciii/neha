@@ -36,6 +36,7 @@ import type {
   PushStatus,
   PushSubscriptionBody,
   SpaceSettings,
+  TelegramAuthStarted,
 } from "../wire";
 
 export type { AddressMode, DeploymentMode, UxMode } from "@/generated/deployment";
@@ -702,6 +703,13 @@ export const api = {
     }),
   pollChannelAuth: (authId: string) =>
     apiRequest<ChannelAuthPoll>(`/api/channels/weixin/auth/${encodeURIComponent(authId)}`),
+  startTelegramAuth: (body: { bot_token: string; target_bot_id?: string }) =>
+    apiRequest<TelegramAuthStarted>("/api/channels/telegram/auth/start", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  pollTelegramAuth: (authId: string) =>
+    apiRequest<ChannelAuthPoll>(`/api/channels/telegram/auth/${encodeURIComponent(authId)}`),
   patchChannel: (
     kind: string,
     body: { target_bot_id?: string; sync_mode?: ChannelSyncMode; follow_primary?: boolean },

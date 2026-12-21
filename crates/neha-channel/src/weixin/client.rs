@@ -781,6 +781,8 @@ impl WeixinClient {
             files,
             quoted_text,
             received_at_ms,
+            callback: None,
+            language_code: None,
         })
     }
 
@@ -794,6 +796,7 @@ impl WeixinClient {
             aes_key: media_key(image.media.as_ref(), image.aeskey.as_deref()),
             encrypted_size: image.mid_size,
             plain_size: None,
+            duration_secs: None,
         })
     }
 
@@ -808,6 +811,7 @@ impl WeixinClient {
             aes_key: media_key(voice.media.as_ref(), None),
             encrypted_size: None,
             plain_size: None,
+            duration_secs: None,
         })
     }
 
@@ -822,6 +826,7 @@ impl WeixinClient {
             aes_key: media_key(file.media.as_ref(), None),
             encrypted_size: None,
             plain_size: file.len,
+            duration_secs: None,
         })
     }
 
@@ -836,6 +841,7 @@ impl WeixinClient {
             aes_key: media_key(video.media.as_ref(), None),
             encrypted_size: video.video_size,
             plain_size: None,
+            duration_secs: None,
         })
     }
 

@@ -797,4 +797,125 @@ describe("the WeChat channel section", () => {
     await waitFor(() => expect(disconnect).toHaveBeenCalledWith("weixin"));
     await waitFor(() => expect(view.getByRole("button", { name: "Connect WeChat" })).toBeTruthy());
   });
+
+  it("pairs Telegram with a BotFather token, confirms on poll, and supports cancellation", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(api, "channels").mockResolvedValue({
+        enabled: true,
+        enabled_kinds: ["weixin", "telegram"],
+        channels: [],
+      });
+      const start = vi.spyOn(api, "startTelegramAuth").mockResolvedValue({
+        auth_id: "tg-auth-1",
+        bot_username: "neha_helper_bot",
+        deep_link: "https://t.me/neha_helper_bot?start=neha_abc123",
+        pairing_code: "neha_abc123",
+        expires_in: 300,
+      });
+      const poll = vi
+        .spyOn(api, "pollTelegramAuth")
+        .mockResolvedValueOnce({ status: "wait", connection: null })
+        .mockResolvedValueOnce({
+          status: "confirmed",
+          connection: connected({
+            kind: "telegram",
+            external_bot_username: "neha_helper_bot",
+          }),
+        });
+      const view = renderSection();
+      await vi.advanceTimersByTimeAsync(0);
+
+      const input = view.getByLabelText("Bot token") as HTMLInputElement;
+      const submit = view.getByRole("button", { name: "Connect Telegram" });
+      expect(submit.hasAttribute("disabled")).toBe(true);
+
+      fireEvent.input(input, { target: { value: "123456:TEST-TOKEN" } });
+      await vi.advanceTimersByTimeAsync(0);
+      flush();
+      expect(submit.hasAttribute("disabled")).toBe(false);
+
+      fireEvent.click(submit);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(start).toHaveBeenCalledWith({ bot_token: "123456:TEST-TOKEN" });
+      expect(document.body.textContent).toContain("@neha_helper_bot");
+      expect(document.body.textContent).toContain("https://t.me/neha_helper_bot?start=neha_abc123");
+
+      // First poll: still waiting
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(poll).toHaveBeenCalledWith("tg-auth-1");
+      expect(document.body.textContent).toContain("Waiting for private chat confirmation…");
+
+      // Second poll: confirmed
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(view.getByText("Telegram (@neha_helper_bot)")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("lets WeChat and Telegram coexist with independent target Bot Select pickers", async () => {
+    const wx = connected({ kind: "weixin", target_bot_id: "b1", target_bot_name: "Scout" });
+    const tg = connected({
+      kind: "telegram",
+      target_bot_id: "b2",
+      target_bot_name: "Writer",
+      target_follows_primary: false,
+      external_bot_username: "neha_writer_bot",
+    });
+    vi.spyOn(api, "channels").mockResolvedValue({
+      enabled: true,
+      enabled_kinds: ["weixin", "telegram"],
+      channels: [wx, tg],
+    });
+    const patch = vi.spyOn(api, "patchChannel").mockImplementation(async (kind, body) => {
+      if (kind === "weixin") {
+        return {
+          ...wx,
+          target_bot_id: body.target_bot_id ?? "b1",
+          target_bot_name: body.target_bot_id === "b2" ? "Writer" : "Scout",
+          target_follows_primary: body.follow_primary === true,
+        };
+      }
+      return {
+        ...tg,
+        target_bot_id: body.follow_primary ? "b1" : (body.target_bot_id ?? "b2"),
+        target_bot_name: body.follow_primary ? "Scout" : "Writer",
+        target_follows_primary: body.follow_primary === true,
+        sync_mode: body.sync_mode ?? tg.sync_mode,
+      };
+    });
+    const bots = [
+      { id: "b1", name: "Scout", primary: true },
+      { id: "b2", name: "Writer", primary: false },
+    ] as unknown as import("@/shared/api").Bot[];
+
+    const view = render(() => <ChannelsSection shown bots={bots} />);
+    await waitFor(() => expect(view.getByText("WeChat (ClawBot)")).toBeTruthy());
+    expect(view.getByText("Telegram (@neha_writer_bot)")).toBeTruthy();
+
+    const wxSelect = view.getByLabelText("Target Bot for WeChat (ClawBot)") as HTMLSelectElement;
+    expect(wxSelect.value).toBe("__follow__");
+    fireEvent.change(wxSelect, { target: { value: "b2" } });
+    await waitFor(() => expect(patch).toHaveBeenCalledWith("weixin", { target_bot_id: "b2" }));
+
+    await waitFor(() =>
+      expect((view.getByLabelText("Target Bot for Telegram") as HTMLSelectElement).disabled).toBe(
+        false,
+      ),
+    );
+    const tgSelect = view.getByLabelText("Target Bot for Telegram") as HTMLSelectElement;
+    expect(tgSelect.value).toBe("b2");
+    fireEvent.change(tgSelect, { target: { value: "__follow__" } });
+    await waitFor(() => expect(patch).toHaveBeenCalledWith("telegram", { follow_primary: true }));
+
+    // Switching Telegram sync mode sends channel_only
+    await waitFor(() =>
+      expect((view.getByLabelText(/Telegram only/) as HTMLInputElement).disabled).toBe(false),
+    );
+    fireEvent.click(view.getByLabelText(/Telegram only/));
+    await waitFor(() =>
+      expect(patch).toHaveBeenCalledWith("telegram", { sync_mode: "channel_only" }),
+    );
+  });
 });

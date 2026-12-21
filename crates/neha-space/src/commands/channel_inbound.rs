@@ -12,13 +12,20 @@
 use std::sync::Arc;
 
 use neha::id::Id;
-use neha::record::{Author, QuestionDecision, RunStatus};
+use neha::record::{Author, MAX_MESSAGE_FILES, QuestionDecision, RunStatus};
 use neha::surface::{CommandCall, FileSummary, MessageSend, MessageSendResult};
-use neha_channel::{InboundMedia, MediaKind};
+use neha_channel::telegram::{InlineKeyboard, parse_file_url};
+use neha_channel::{ChannelKind, InboundMedia, MediaKind};
 
 use super::channel_outbound as outbound;
-use crate::channel::{ChannelConnection, ChannelInbound, ChannelStatus};
-use crate::channel::{DeliveredCard, DeliveredCardKind};
+use crate::channel::batch::{
+    parse_takeover_tag_token, parse_vault_tag_token, short_id_hex, takeover_tag, vault_tag,
+};
+use crate::channel::copy::{self, ChannelLocale};
+use crate::channel::{
+    ChannelCallback, ChannelConnection, ChannelInbound, ChannelStatus, DeliveredCard,
+    DeliveredCardKind,
+};
 use crate::commands::{FileUpload, Outcome};
 use crate::error::ApiError;
 use crate::identity::{Account, Session};
@@ -27,26 +34,7 @@ use neha_record::state::waits::{ActiveWait, WaitSlots};
 use neha_record::state::{ChatStatus, ContainerKind, State, StateAccess};
 
 /// The most Files one inbound message may hand to the Space.
-const MAX_FILES: usize = 4;
-
-/// The guidance when the bound account has no target Bot.
-const NO_TARGET_BOT: &str = "还没有可用的 Bot。创建或启用 Bot 后，这里会自动跟随你的主 Bot。";
-/// The guidance when the chosen Bot can no longer be used by this User.
-const TARGET_BOT_UNAVAILABLE: &str = "当前目标 Bot 暂时不可用，请确认 Bot 已创建并启用。";
-
-/// The short help a User reads when they send `/help`.
-const HELP: &str = "你可以这样回复：
-1 #A<n>：允许该操作（同意 / 可以 / 好 也可以）
-2 #A<n>：总是允许该操作
-0 #A<n>：拒绝该操作（不用 / 取消 也可以）
-<回答> #Q<编号>：回答指定提问；/skip #Q<编号> 跳过
-全部允许：允许当前对话中所有待批操作
-直接回复编号或文字：回答提问
-/skip：跳过当前提问
-/stop：停止正在运行的任务
-/status：查看 Bot、Chat 与待处理事项
-发送图片、文件或语音：保存到 Chat
-任务完成后 24 小时内，我会把结果推送到这里。";
+const MAX_FILES: usize = MAX_MESSAGE_FILES;
 
 /// The kind of answer a tagged control text carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,6 +71,16 @@ pub(crate) enum ControlText {
         /// The option number, `/skip`/`跳过`, or answer text before the tag.
         answer: String,
     },
+    /// A decline addressed to one Vault credential request by `#V<8hex>`.
+    TaggedVaultDecline {
+        /// The lowercase hex tag without the `#V` prefix.
+        tag: String,
+    },
+    /// A decline addressed to one Takeover request by `#T<8hex>`.
+    TaggedTakeoverDecline {
+        /// The lowercase hex tag without the `#T` prefix.
+        tag: String,
+    },
     /// `全部允许` / `allow all`
     AllowAll,
     /// `/skip` / `跳过`
@@ -109,22 +107,22 @@ enum Pending {
     Vault { request: Id },
 }
 
-/// What a bare reply (one without an `#A`/`#Q` tag) may answer right now.
+/// What a bare reply (one without an `#A`/`#Q`/`#V`/`#T` tag) may answer right now.
 #[derive(Debug)]
 enum BareReply {
     /// No delivered waiting card is still pending for this connection.
     None,
-    /// Exactly one delivered card waits, but outside the target Chat: a bare
+    /// Exactly one delivered card waits, in another Bot's private Chat: a bare
     /// reply is an ordinary Chat message and never settles it.
     CrossContainer,
+    /// Exactly one delivered card waits in a Board or Group while the target
+    /// Chat has nothing pending: a bare reply settles it.
+    SharedContainer(Pending),
     /// Exactly one delivered card waits in the target Chat.
     TargetChat(Pending),
     /// Two or more delivered cards still wait: only a numbered tag is safe.
     Ambiguous,
 }
-
-/// The guidance when several delivered cards compete for one bare reply.
-const AMBIGUOUS_REPLY: &str = "当前有多条待处理请求，请带编号回复：审批用 1 #A<n> 允许、0 #A<n> 拒绝；提问用 回答内容 #Q<编号> 或 /skip #Q<编号>。用 /status 查看全部待处理。";
 
 /// How one inbound message's text may be read.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -141,8 +139,8 @@ struct ChatAttention {
     chat_status: ChatStatus,
     approvals: Vec<(Id, String)>,
     questions: Vec<(Id, String)>,
-    takeovers: Vec<(Id, Option<String>)>,
-    vaults: Vec<String>,
+    takeovers: Vec<(Id, Option<Id>, Option<String>)>,
+    vaults: Vec<(Id, String)>,
     other_approvals: Vec<(Id, Id, Id, Id, String)>,
     other_questions: Vec<(Id, Id, Id, Id, String)>,
 }
@@ -192,18 +190,25 @@ pub async fn handle(server: &Arc<SpaceServer>, inbound: ChannelInbound) -> Resul
             crate::channel::now_micros(),
         )
         .await?;
+    server
+        .channels
+        .record_inbound_language(connection.id, inbound.language_code.as_deref());
     // The reply needs the context this message just recorded, so read the
     // connection state back after the write instead of answering with the
     // pre-message snapshot.
     if let Some(updated) = server.channels.connection(connection.id) {
         connection = updated;
     }
+    let locale = server.channels.locale_for(&connection, None);
     let account = server.plane.acting_account(connection.user_id)?;
     let now = crate::channel::now_micros();
     let session = Session {
         id: Id::new(),
         kind: "channel".to_owned(),
-        name: "WeChat".to_owned(),
+        name: match connection.kind {
+            ChannelKind::Weixin => "WeChat".to_owned(),
+            ChannelKind::Telegram => "Telegram".to_owned(),
+        },
         created_at: now,
         last_seen: now,
         credential_source: None,
@@ -212,10 +217,24 @@ pub async fn handle(server: &Arc<SpaceServer>, inbound: ChannelInbound) -> Resul
         target: "neha::channel",
         event = "channel.inbound.received",
         connection = %connection.id,
+        kind = connection.kind.as_str(),
         message = %inbound.message_id,
         files = inbound.files.len(),
+        has_callback = inbound.callback.is_some(),
         "a channel message entered the Space"
     );
+    if let Some(callback) = inbound.callback.as_ref() {
+        return handle_callback(
+            server,
+            &connection,
+            &account,
+            &session,
+            &inbound,
+            callback,
+            locale,
+        )
+        .await;
+    }
     let target_bot = {
         let state = server
             .state
@@ -224,17 +243,27 @@ pub async fn handle(server: &Arc<SpaceServer>, inbound: ChannelInbound) -> Resul
         connection.target_bot(&state)
     };
     let Some(bot) = target_bot else {
-        reply(server, &connection, NO_TARGET_BOT).await;
+        reply(server, &connection, copy::no_target_bot(locale)).await;
         return Ok(());
     };
     let Some(chat) = (match chat_for(server, bot, account.id) {
         Some(chat) => Some(chat),
         None => open_chat(server, &connection, &account, &session, &inbound, bot).await,
     }) else {
-        reply(server, &connection, TARGET_BOT_UNAVAILABLE).await;
+        reply(server, &connection, copy::target_bot_unavailable(locale)).await;
         return Ok(());
     };
-    dispatch(server, &connection, &account, &session, &inbound, bot, chat).await
+    dispatch(
+        server,
+        &connection,
+        &account,
+        &session,
+        &inbound,
+        bot,
+        chat,
+        locale,
+    )
+    .await
 }
 
 /// Parses one inbound text into the action a User asked for.
@@ -255,6 +284,12 @@ pub(crate) fn classify_text(text: &str) -> ControlText {
     }
     if let Some((kind, tag)) = parse_tagged(text) {
         return ControlText::Tagged { kind, tag };
+    }
+    if let Some(tag) = parse_tagged_vault_decline(text) {
+        return ControlText::TaggedVaultDecline { tag };
+    }
+    if let Some(tag) = parse_tagged_takeover_decline(text) {
+        return ControlText::TaggedTakeoverDecline { tag };
     }
     if let Some((tag, answer)) = parse_tagged_question(text) {
         return ControlText::TaggedQuestion { tag, answer };
@@ -315,6 +350,44 @@ fn parse_tagged_question(text: &str) -> Option<(String, String)> {
     let tag = crate::channel::batch::parse_question_tag_token(tag_token)?;
     let answer = tokens.next()?.trim();
     (!answer.is_empty()).then(|| (tag, answer.to_owned()))
+}
+
+/// Parses `0 #V<8hex>`, `#V<8hex> 0`, `拒绝 #V<8hex>`, or `#V<8hex> decline`.
+fn parse_tagged_vault_decline(text: &str) -> Option<String> {
+    let tokens: Vec<&str> = text.split_whitespace().collect();
+    if tokens.len() != 2 {
+        return None;
+    }
+    if let Some(tag) = parse_vault_tag_token(tokens[1])
+        && declines_vault(tokens[0])
+    {
+        return Some(tag);
+    }
+    if let Some(tag) = parse_vault_tag_token(tokens[0])
+        && declines_vault(tokens[1])
+    {
+        return Some(tag);
+    }
+    None
+}
+
+/// Parses `0 #T<8hex>`, `#T<8hex> 0`, `暂不 #T<8hex>`, or `#T<8hex> skip`.
+fn parse_tagged_takeover_decline(text: &str) -> Option<String> {
+    let tokens: Vec<&str> = text.split_whitespace().collect();
+    if tokens.len() != 2 {
+        return None;
+    }
+    if let Some(tag) = parse_takeover_tag_token(tokens[1])
+        && declines_takeover(tokens[0])
+    {
+        return Some(tag);
+    }
+    if let Some(tag) = parse_takeover_tag_token(tokens[0])
+        && declines_takeover(tokens[1])
+    {
+        return Some(tag);
+    }
+    None
 }
 
 /// Derives the deterministic id of one action on one inbound message.
@@ -425,7 +498,272 @@ async fn open_chat(
     chat_for(server, bot, account.id)
 }
 
+/// Handles one Telegram Inline Keyboard `callback_query`: immediately
+/// acknowledges the button spinner, executes the decision idempotently, and
+/// edits the original Telegram message in place to clear its keyboard.
+#[allow(clippy::too_many_arguments)]
+async fn handle_callback(
+    server: &Arc<SpaceServer>,
+    connection: &ChannelConnection,
+    account: &Account,
+    session: &Session,
+    inbound: &ChannelInbound,
+    callback: &ChannelCallback,
+    locale: ChannelLocale,
+) -> Result<(), ApiError> {
+    let client = match server.channels.telegram_client(connection) {
+        Ok(client) => client,
+        Err(_) => return Ok(()),
+    };
+    let parsed = parse_callback_data(&callback.data);
+    let (outcome_text, clear_keyboard): (String, bool) = match parsed {
+        Some(CallbackAction::Approval { approval, kind }) => {
+            if !approval_pending(server, approval).await {
+                (copy::callback_already_settled(locale).to_owned(), true)
+            } else if kind == TagKind::Always && !approval_supports_lasting(server, approval).await
+            {
+                // Keep the still-valid Allow Once / Deny buttons intact.
+                (copy::approval_lasting_unsupported(locale).to_owned(), false)
+            } else {
+                let (allow, lasting, action, done_msg): (bool, bool, &[u8], &str) = match kind {
+                    TagKind::Allow => (
+                        true,
+                        false,
+                        b"cb-approval-allow",
+                        copy::approval_allowed(locale),
+                    ),
+                    TagKind::Always => (
+                        true,
+                        true,
+                        b"cb-approval-always",
+                        copy::approval_always_allowed(locale),
+                    ),
+                    TagKind::Deny => (
+                        false,
+                        false,
+                        b"cb-approval-deny",
+                        copy::approval_denied(locale),
+                    ),
+                };
+                match execute(
+                    server,
+                    account,
+                    session,
+                    inbound,
+                    action,
+                    CommandCall::ApprovalDecide {
+                        approval,
+                        allow,
+                        lasting,
+                        outgoing_draft: None,
+                    },
+                )
+                .await
+                {
+                    Ok(_) => (done_msg.to_owned(), true),
+                    Err(error) => (copy::action_not_completed(locale, &error), false),
+                }
+            }
+        }
+        Some(CallbackAction::QuestionOption { question, index }) => {
+            let option_text = server.state.read().ok().and_then(|state| {
+                let view = state.questions.get(&question)?;
+                if !view.pending() || state.question_refusal(view, account.id).is_some() {
+                    return None;
+                }
+                let run = state.runs.get(&view.run)?;
+                if run.status != RunStatus::Waiting || run.question != Some(view.question) {
+                    return None;
+                }
+                view.input
+                    .options
+                    .as_ref()
+                    .and_then(|opts| opts.get(index))
+                    .cloned()
+            });
+            match option_text {
+                Some(text) => match execute(
+                    server,
+                    account,
+                    session,
+                    inbound,
+                    b"cb-question-answer",
+                    CommandCall::QuestionDecide {
+                        question,
+                        decision: QuestionDecision::Answered {
+                            text: text.clone(),
+                            option: Some(index),
+                        },
+                    },
+                )
+                .await
+                {
+                    Ok(_) => (
+                        format!("{} ({text})", copy::question_choice_submitted(locale)),
+                        true,
+                    ),
+                    Err(error) => (copy::action_not_completed(locale, &error), false),
+                },
+                None => (copy::callback_already_settled(locale).to_owned(), true),
+            }
+        }
+        Some(CallbackAction::QuestionSkip { question }) => {
+            let pending = server.state.read().ok().is_some_and(|state| {
+                state.questions.get(&question).is_some_and(|view| {
+                    view.pending()
+                        && state.question_refusal(view, account.id).is_none()
+                        && state.runs.get(&view.run).is_some_and(|run| {
+                            run.status == RunStatus::Waiting && run.question == Some(view.question)
+                        })
+                })
+            });
+            if !pending {
+                (copy::callback_already_settled(locale).to_owned(), true)
+            } else {
+                match execute(
+                    server,
+                    account,
+                    session,
+                    inbound,
+                    b"cb-question-skip",
+                    CommandCall::QuestionDecide {
+                        question,
+                        decision: QuestionDecision::Skipped,
+                    },
+                )
+                .await
+                {
+                    Ok(_) => (copy::question_skipped(locale).to_owned(), true),
+                    Err(error) => (copy::action_not_completed(locale, &error), false),
+                }
+            }
+        }
+        Some(CallbackAction::TakeoverDecline { request }) => {
+            let run_id = server.state.read().ok().and_then(|state| {
+                state
+                    .runs
+                    .values()
+                    .find(|run| {
+                        run.waiting.as_ref().is_some_and(|w| {
+                            outbound::takeover_wait_pending(w) && w.request == Some(request)
+                        }) && state.takeover_refusal(run, account.id).is_none()
+                    })
+                    .map(|run| run.id)
+            });
+            match run_id {
+                Some(run) => match execute(
+                    server,
+                    account,
+                    session,
+                    inbound,
+                    b"cb-takeover-decline",
+                    CommandCall::TakeoverDecide {
+                        run,
+                        request,
+                        take_control: false,
+                    },
+                )
+                .await
+                {
+                    Ok(_) => (copy::takeover_declined(locale).to_owned(), true),
+                    Err(error) => (copy::action_not_completed(locale, &error), false),
+                },
+                None => (copy::callback_already_settled(locale).to_owned(), true),
+            }
+        }
+        Some(CallbackAction::VaultDecline { request }) => {
+            let pending = server
+                .store
+                .reader()
+                .vault_request(request)
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|view| view.pending() && view.acting == account.id);
+            if !pending {
+                (copy::callback_already_settled(locale).to_owned(), true)
+            } else {
+                match execute(
+                    server,
+                    account,
+                    session,
+                    inbound,
+                    b"cb-vault-decline",
+                    CommandCall::VaultDecline { request },
+                )
+                .await
+                {
+                    Ok(_) => (copy::vault_declined(locale).to_owned(), true),
+                    Err(error) => (copy::action_not_completed(locale, &error), false),
+                }
+            }
+        }
+        None => (copy::callback_already_settled(locale).to_owned(), true),
+    };
+
+    let _ = client
+        .answer_callback_query(&callback.callback_query_id, Some(&outcome_text))
+        .await;
+    if clear_keyboard && let Ok(message_id) = callback.external_message_id.parse::<i64>() {
+        let _ = client
+            .edit_message_text(
+                &connection.external_user_id,
+                message_id,
+                &outcome_text,
+                Some(&InlineKeyboard::empty()),
+            )
+            .await;
+    }
+    Ok(())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum CallbackAction {
+    Approval { approval: Id, kind: TagKind },
+    QuestionOption { question: Id, index: usize },
+    QuestionSkip { question: Id },
+    TakeoverDecline { request: Id },
+    VaultDecline { request: Id },
+}
+
+fn parse_callback_data(data: &str) -> Option<CallbackAction> {
+    let mut parts = data.split(':');
+    let prefix = parts.next()?;
+    let id_str = parts.next()?;
+    let action = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let id: Id = id_str.parse().ok()?;
+    match (prefix, action) {
+        ("a", "1") => Some(CallbackAction::Approval {
+            approval: id,
+            kind: TagKind::Allow,
+        }),
+        ("a", "2") => Some(CallbackAction::Approval {
+            approval: id,
+            kind: TagKind::Always,
+        }),
+        ("a", "0") => Some(CallbackAction::Approval {
+            approval: id,
+            kind: TagKind::Deny,
+        }),
+        ("q", "s") => Some(CallbackAction::QuestionSkip { question: id }),
+        ("q", idx) => {
+            let index = idx.parse::<usize>().ok()?;
+            Some(CallbackAction::QuestionOption {
+                question: id,
+                index,
+            })
+        }
+        ("t", "0") => Some(CallbackAction::TakeoverDecline { request: id }),
+        ("v", "0") => Some(CallbackAction::VaultDecline { request: id }),
+        _ => None,
+    }
+}
+
 /// Routes one inbound message that passed the connection checks.
+#[allow(clippy::too_many_arguments)]
 async fn dispatch(
     server: &Arc<SpaceServer>,
     connection: &ChannelConnection,
@@ -434,42 +772,66 @@ async fn dispatch(
     inbound: &ChannelInbound,
     bot: Id,
     chat: Id,
+    locale: ChannelLocale,
 ) -> Result<(), ApiError> {
     let text = inbound.text.as_deref().unwrap_or_default().trim();
     let control = match read_inbound(inbound) {
         Reading::Caption => {
-            // A caption never answers anything: matching its text would both
-            // misread the User and drop the Files it belongs to.
-            return send_message(server, connection, account, session, inbound, chat, text).await;
+            return send_message(
+                server, connection, account, session, inbound, chat, text, locale,
+            )
+            .await;
         }
         Reading::Text(control) => control,
     };
     match &control {
         ControlText::Stop => {
-            return stop_run(server, connection, account, session, inbound, chat).await;
+            return stop_run(server, connection, account, session, inbound, chat, locale).await;
         }
         ControlText::Status => {
-            match status_summary(server, connection, account.id, chat, bot).await {
+            match status_summary(server, connection, account.id, chat, bot, locale).await {
                 Ok(summary) => reply(server, connection, &summary).await,
-                Err(error) => reply(server, connection, &format!("状态读取失败：{error}")).await,
+                Err(error) => {
+                    reply(
+                        server,
+                        connection,
+                        &copy::status_read_failed(locale, &error),
+                    )
+                    .await
+                }
             }
             return Ok(());
         }
         ControlText::Help => {
-            reply(server, connection, HELP).await;
+            reply(server, connection, copy::help_text(locale, connection.kind)).await;
             return Ok(());
         }
         ControlText::Tagged { kind, tag } => {
-            return decide_tagged(server, connection, account, session, inbound, *kind, *tag).await;
+            return decide_tagged(
+                server, connection, account, session, inbound, *kind, *tag, locale,
+            )
+            .await;
         }
         ControlText::TaggedQuestion { tag, answer } => {
             return answer_tagged_question(
-                server, connection, account, session, inbound, tag, answer,
+                server, connection, account, session, inbound, tag, answer, locale,
+            )
+            .await;
+        }
+        ControlText::TaggedVaultDecline { tag } => {
+            return decline_tagged_vault(
+                server, connection, account, session, inbound, tag, locale,
+            )
+            .await;
+        }
+        ControlText::TaggedTakeoverDecline { tag } => {
+            return decline_tagged_takeover(
+                server, connection, account, session, inbound, tag, locale,
             )
             .await;
         }
         ControlText::AllowAll => {
-            return allow_all(server, connection, account, session, inbound, chat).await;
+            return allow_all(server, connection, account, session, inbound, chat, locale).await;
         }
         ControlText::Skip | ControlText::Number(_) | ControlText::Text => {}
     }
@@ -477,12 +839,12 @@ async fn dispatch(
         match bare_reply(server, connection, account.id, chat).await {
             BareReply::None | BareReply::CrossContainer => {}
             BareReply::Ambiguous => {
-                reply(server, connection, AMBIGUOUS_REPLY).await;
+                reply(server, connection, copy::ambiguous_reply(locale)).await;
                 return Ok(());
             }
-            BareReply::TargetChat(pending) => {
+            BareReply::TargetChat(pending) | BareReply::SharedContainer(pending) => {
                 if settle_pending(
-                    server, connection, account, session, inbound, pending, text, &control,
+                    server, connection, account, session, inbound, pending, text, &control, locale,
                 )
                 .await?
                 {
@@ -491,14 +853,147 @@ async fn dispatch(
             }
         }
     }
-    send_message(server, connection, account, session, inbound, chat, text).await
+    send_message(
+        server, connection, account, session, inbound, chat, text, locale,
+    )
+    .await
+}
+
+/// Declines one Vault credential request addressed by `#V<8hex>`.
+#[allow(clippy::too_many_arguments)]
+async fn decline_tagged_vault(
+    server: &Arc<SpaceServer>,
+    connection: &ChannelConnection,
+    account: &Account,
+    session: &Session,
+    inbound: &ChannelInbound,
+    tag: &str,
+    locale: ChannelLocale,
+) -> Result<(), ApiError> {
+    let tag_text = format!("#V{tag}");
+    let pending = server
+        .store
+        .reader()
+        .pending_vault_requests(Some(account.id), None, false)
+        .await
+        .map_err(crate::commands::store_error)?;
+    let mut matched = None;
+    let mut known_settled = false;
+    {
+        let state = server
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        for view in &pending {
+            if short_id_hex(view.request) != tag {
+                continue;
+            }
+            if state.credential_refusal(view, account.id).is_some() {
+                continue;
+            }
+            if !view.pending()
+                || state.runs.get(&view.run).and_then(|run| run.active_wait())
+                    != Some(ActiveWait::VaultRequest(view.request))
+            {
+                known_settled = true;
+                continue;
+            }
+            matched = Some(view.request);
+            break;
+        }
+    }
+    let Some(request) = matched else {
+        let msg = if known_settled {
+            copy::vault_tag_handled(locale, &tag_text)
+        } else {
+            copy::vault_tag_missing(locale, &tag_text)
+        };
+        reply(server, connection, &msg).await;
+        return Ok(());
+    };
+    finish(
+        server,
+        connection,
+        account,
+        session,
+        inbound,
+        b"vault-decline",
+        CommandCall::VaultDecline { request },
+        copy::vault_declined(locale),
+        locale,
+    )
+    .await
+}
+
+/// Declines one Takeover request addressed by `#T<8hex>`.
+#[allow(clippy::too_many_arguments)]
+async fn decline_tagged_takeover(
+    server: &Arc<SpaceServer>,
+    connection: &ChannelConnection,
+    account: &Account,
+    session: &Session,
+    inbound: &ChannelInbound,
+    tag: &str,
+    locale: ChannelLocale,
+) -> Result<(), ApiError> {
+    let tag_text = format!("#T{tag}");
+    let (matched, known_settled) = {
+        let state = server
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let mut found = None;
+        let mut settled = false;
+        for run in state.runs.values() {
+            let Some(waiting) = &run.waiting else {
+                continue;
+            };
+            let Some(request) = waiting.request else {
+                continue;
+            };
+            if short_id_hex(request) != tag {
+                continue;
+            }
+            if state.takeover_refusal(run, account.id).is_some() {
+                continue;
+            }
+            if outbound::takeover_wait_pending(waiting) {
+                found = Some((run.id, request));
+                break;
+            } else {
+                settled = true;
+            }
+        }
+        (found, settled)
+    };
+    let Some((run, request)) = matched else {
+        let msg = if known_settled {
+            copy::takeover_tag_handled(locale, &tag_text)
+        } else {
+            copy::takeover_tag_missing(locale, &tag_text)
+        };
+        reply(server, connection, &msg).await;
+        return Ok(());
+    };
+    finish(
+        server,
+        connection,
+        account,
+        session,
+        inbound,
+        b"takeover-decline",
+        CommandCall::TakeoverDecide {
+            run,
+            request,
+            take_control: false,
+        },
+        copy::takeover_declined(locale),
+        locale,
+    )
+    .await
 }
 
 /// Answers one `#Q<8hex>` tagged reply.
-///
-/// The scan covers every container the account may answer in. No match, a
-/// handled/expired Question, or an ambiguous tag answers with a short notice
-/// and never becomes an ordinary Message.
 #[allow(clippy::too_many_arguments)]
 async fn answer_tagged_question(
     server: &Arc<SpaceServer>,
@@ -508,6 +1003,7 @@ async fn answer_tagged_question(
     inbound: &ChannelInbound,
     tag: &str,
     answer: &str,
+    locale: ChannelLocale,
 ) -> Result<(), ApiError> {
     let tag_text = format!("#Q{tag}");
     let found = {
@@ -523,7 +1019,7 @@ async fn answer_tagged_question(
             reply(
                 server,
                 connection,
-                &format!("{tag_text} 对应的提问已处理或已失效。"),
+                &copy::question_tag_handled(locale, &tag_text),
             )
             .await;
             return Ok(());
@@ -532,7 +1028,7 @@ async fn answer_tagged_question(
             reply(
                 server,
                 connection,
-                &format!("没有找到 {tag_text} 对应的待回答提问。"),
+                &copy::question_tag_missing(locale, &tag_text),
             )
             .await;
             return Ok(());
@@ -541,7 +1037,7 @@ async fn answer_tagged_question(
             reply(
                 server,
                 connection,
-                &format!("没有找到 {tag_text} 对应的唯一待回答提问。"),
+                &copy::question_tag_conflict(locale, &tag_text),
             )
             .await;
             return Ok(());
@@ -572,6 +1068,7 @@ async fn answer_tagged_question(
         options.as_deref(),
         answer,
         &reply_control,
+        locale,
     )
     .await
 }
@@ -635,6 +1132,7 @@ async fn settle_pending(
     pending: Pending,
     text: &str,
     control: &ControlText,
+    locale: ChannelLocale,
 ) -> Result<bool, ApiError> {
     match pending {
         Pending::Approval { approval } => {
@@ -642,7 +1140,7 @@ async fn settle_pending(
                 return Ok(false);
             };
             decide_approval(
-                server, connection, account, session, inbound, approval, kind,
+                server, connection, account, session, inbound, approval, kind, locale,
             )
             .await?;
             Ok(true)
@@ -658,6 +1156,7 @@ async fn settle_pending(
                 options.as_deref(),
                 text,
                 control,
+                locale,
             )
             .await?;
             Ok(true)
@@ -679,7 +1178,8 @@ async fn settle_pending(
                 inbound,
                 b"takeover-decline",
                 call,
-                "已回复不需要你接管屏幕，任务会继续。",
+                copy::takeover_declined(locale),
+                locale,
             )
             .await?;
             Ok(true)
@@ -697,7 +1197,8 @@ async fn settle_pending(
                 inbound,
                 b"vault-decline",
                 call,
-                "已拒绝该凭据请求。",
+                copy::vault_declined(locale),
+                locale,
             )
             .await?;
             Ok(true)
@@ -713,9 +1214,10 @@ async fn stop_run(
     session: &Session,
     inbound: &ChannelInbound,
     chat: Id,
+    locale: ChannelLocale,
 ) -> Result<(), ApiError> {
     let Some(run) = active_run(server, chat) else {
-        reply(server, connection, "当前没有运行中的任务。").await;
+        reply(server, connection, copy::no_running_task(locale)).await;
         return Ok(());
     };
     finish(
@@ -726,7 +1228,8 @@ async fn stop_run(
         inbound,
         b"run-stop",
         CommandCall::RunStop { run },
-        "已停止正在运行的任务。",
+        copy::task_stopped(locale),
+        locale,
     )
     .await
 }
@@ -742,11 +1245,17 @@ async fn finish(
     action: &[u8],
     call: CommandCall,
     confirmation: &str,
+    locale: ChannelLocale,
 ) -> Result<(), ApiError> {
     match execute(server, account, session, inbound, action, call).await {
         Ok(_) => reply(server, connection, confirmation).await,
         Err(error) => {
-            reply(server, connection, &format!("操作未完成：{error}")).await;
+            reply(
+                server,
+                connection,
+                &copy::action_not_completed(locale, &error),
+            )
+            .await;
         }
     }
     Ok(())
@@ -762,6 +1271,7 @@ async fn decide_tagged(
     inbound: &ChannelInbound,
     kind: TagKind,
     tag: u64,
+    locale: ChannelLocale,
 ) -> Result<(), ApiError> {
     let tag_text = format!("#A{tag}");
     let Some(approval) = server
@@ -772,7 +1282,7 @@ async fn decide_tagged(
         reply(
             server,
             connection,
-            &format!("没有找到 {tag_text} 对应的待批操作。"),
+            &copy::approval_tag_missing(locale, &tag_text),
         )
         .await;
         return Ok(());
@@ -781,13 +1291,13 @@ async fn decide_tagged(
         reply(
             server,
             connection,
-            &format!("{tag_text} 对应的操作已处理或已失效。"),
+            &copy::approval_tag_handled(locale, &tag_text),
         )
         .await;
         return Ok(());
     }
     decide_approval(
-        server, connection, account, session, inbound, approval, kind,
+        server, connection, account, session, inbound, approval, kind, locale,
     )
     .await
 }
@@ -826,6 +1336,7 @@ async fn approval_supports_lasting(server: &SpaceServer, approval: Id) -> bool {
 }
 
 /// Answers one Approval.
+#[allow(clippy::too_many_arguments)]
 async fn decide_approval(
     server: &Arc<SpaceServer>,
     connection: &ChannelConnection,
@@ -834,17 +1345,33 @@ async fn decide_approval(
     inbound: &ChannelInbound,
     approval: Id,
     kind: TagKind,
+    locale: ChannelLocale,
 ) -> Result<(), ApiError> {
     let (allow, lasting, action, confirmation): (bool, bool, &[u8], &str) = match kind {
-        TagKind::Allow => (true, false, b"approval-allow", "已允许该操作。"),
-        TagKind::Always => (true, true, b"approval-allow-lasting", "已总是允许该操作。"),
-        TagKind::Deny => (false, false, b"approval-deny", "已拒绝该操作。"),
+        TagKind::Allow => (
+            true,
+            false,
+            b"approval-allow",
+            copy::approval_allowed(locale),
+        ),
+        TagKind::Always => (
+            true,
+            true,
+            b"approval-allow-lasting",
+            copy::approval_always_allowed(locale),
+        ),
+        TagKind::Deny => (
+            false,
+            false,
+            b"approval-deny",
+            copy::approval_denied(locale),
+        ),
     };
     if lasting && !approval_supports_lasting(server, approval).await {
         reply(
             server,
             connection,
-            "当前操作不支持「总是允许」，请回复 1 允许或 0 拒绝。",
+            copy::approval_lasting_unsupported(locale),
         )
         .await;
         return Ok(());
@@ -864,6 +1391,7 @@ async fn decide_approval(
         action,
         call,
         confirmation,
+        locale,
     )
     .await
 }
@@ -1051,6 +1579,14 @@ fn delivered_bare_reply(
     let (container, chat, item) = pending.pop().expect("one pending");
     let reply = if container == Some(ContainerKind::Chat) && chat == target_chat {
         BareReply::TargetChat(item)
+    } else if matches!(container, Some(ContainerKind::Board | ContainerKind::Group))
+        && matches!(item, Pending::Approval { .. } | Pending::Question { .. })
+    {
+        // When the target 1:1 Chat has nothing pending and exactly one
+        // delivered Board/Group card is waiting across the Space, a bare reply
+        // settles it directly (aligned with docs/channels.md). Another Bot's
+        // private Chat never takes a bare reply.
+        BareReply::SharedContainer(item)
     } else {
         BareReply::CrossContainer
     };
@@ -1058,10 +1594,7 @@ fn delivered_bare_reply(
 }
 
 /// Answers every pending Approval in this Chat with Allow once.
-///
-/// Each Approval gets its own command id, so a retried message replays one
-/// command per card instead of conflating them, and no card becomes a lasting
-/// rule.
+#[allow(clippy::too_many_arguments)]
 async fn allow_all(
     server: &Arc<SpaceServer>,
     connection: &ChannelConnection,
@@ -1069,6 +1602,7 @@ async fn allow_all(
     session: &Session,
     inbound: &ChannelInbound,
     chat: Id,
+    locale: ChannelLocale,
 ) -> Result<(), ApiError> {
     let mut waiting = server
         .store
@@ -1095,14 +1629,9 @@ async fn allow_all(
     let approvals: Vec<Id> = waiting.into_iter().map(|view| view.approval).collect();
     if approvals.is_empty() {
         if drafts > 0 {
-            reply(
-                server,
-                connection,
-                "当前有待发送的外发草稿，请按卡片编号回复 1 发送原稿或 0 拒绝。",
-            )
-            .await;
+            reply(server, connection, copy::allow_all_drafts_only(locale)).await;
         } else {
-            reply(server, connection, "当前没有待批操作。").await;
+            reply(server, connection, copy::allow_all_none(locale)).await;
         }
         return Ok(());
     }
@@ -1130,14 +1659,7 @@ async fn allow_all(
             }
         }
     }
-    let mut text = if failed == 0 {
-        format!("已一次性允许 {allowed} 项待批操作。")
-    } else {
-        format!("已一次性允许 {allowed} 项待批操作，{failed} 项未能完成。")
-    };
-    if drafts > 0 {
-        text.push_str(&format!("另有 {drafts} 份外发草稿需按编号逐条确认。"));
-    }
+    let text = copy::allow_all_result(locale, allowed, failed, drafts);
     reply(server, connection, &text).await;
     Ok(())
 }
@@ -1199,12 +1721,13 @@ async fn answer_question(
     options: Option<&[String]>,
     text: &str,
     control: &ControlText,
+    locale: ChannelLocale,
 ) -> Result<(), ApiError> {
     let (decision, action, confirmation): (QuestionDecision, &[u8], &str) = match control {
         ControlText::Skip => (
             QuestionDecision::Skipped,
             b"question-skip",
-            "已跳过该问题。",
+            copy::question_skipped(locale),
         ),
         ControlText::Number(number)
             if *number >= 1
@@ -1221,7 +1744,7 @@ async fn answer_question(
                     option: Some(index),
                 },
                 b"question-answer",
-                "已提交你的选择。",
+                copy::question_choice_submitted(locale),
             )
         }
         _ => (
@@ -1230,7 +1753,7 @@ async fn answer_question(
                 option: None,
             },
             b"question-answer",
-            "已提交你的回答。",
+            copy::question_answer_submitted(locale),
         ),
     };
     let call = CommandCall::QuestionDecide { question, decision };
@@ -1243,6 +1766,7 @@ async fn answer_question(
         action,
         call,
         confirmation,
+        locale,
     )
     .await
 }
@@ -1273,6 +1797,7 @@ async fn status_summary(
     account: Id,
     chat: Id,
     bot: Id,
+    locale: ChannelLocale,
 ) -> Result<String, ApiError> {
     let all_pending_approvals = server
         .store
@@ -1295,7 +1820,10 @@ async fn status_summary(
             .bots
             .get(&bot)
             .map(|bot| bot.name.clone())
-            .unwrap_or_else(|| "未知 Bot".to_owned());
+            .unwrap_or_else(|| match locale {
+                ChannelLocale::Zh => "未知 Bot".to_owned(),
+                ChannelLocale::En => "Unknown Bot".to_owned(),
+            });
         let chat_status = state
             .chats
             .get(&chat)
@@ -1344,6 +1872,7 @@ async fn status_summary(
             .map(|view| {
                 (
                     view.id,
+                    view.waiting.as_ref().and_then(|waiting| waiting.request),
                     view.waiting
                         .as_ref()
                         .and_then(|waiting| waiting.text.clone())
@@ -1360,7 +1889,7 @@ async fn status_summary(
                     && !view.expired
                     && !view.answered
             })
-            .map(|view| short(&view.label, 60))
+            .map(|view| (view.request, short(&view.label, 60)))
             .collect();
         let mut other_approvals: Vec<(neha::seq::Seq, Id, Id, Id, Id, String)> = Vec::new();
         for view in &all_pending_approvals {
@@ -1433,15 +1962,32 @@ async fn status_summary(
         }
     };
     let mut lines = Vec::new();
-    lines.push(format!("目标 Bot：{}", attention.bot_name));
-    lines.push(format!(
-        "Chat 状态：{}",
-        chat_status_label(attention.chat_status)
-    ));
+    match locale {
+        ChannelLocale::Zh => {
+            lines.push(format!("目标 Bot：{}", attention.bot_name));
+            lines.push(format!(
+                "Chat 状态：{}",
+                copy::chat_status_label(locale, attention.chat_status)
+            ));
+        }
+        ChannelLocale::En => {
+            lines.push(format!("Target Bot: {}", attention.bot_name));
+            lines.push(format!(
+                "Chat status: {}",
+                copy::chat_status_label(locale, attention.chat_status)
+            ));
+        }
+    }
     if attention.approvals.is_empty() {
-        lines.push("待批操作：无".to_owned());
+        lines.push(match locale {
+            ChannelLocale::Zh => "待批操作：无".to_owned(),
+            ChannelLocale::En => "Pending approvals: none".to_owned(),
+        });
     } else {
-        lines.push(format!("待批操作：{} 个", attention.approvals.len()));
+        lines.push(match locale {
+            ChannelLocale::Zh => format!("待批操作：{} 个", attention.approvals.len()),
+            ChannelLocale::En => format!("Pending approvals: {}", attention.approvals.len()),
+        });
         for (approval, summary) in &attention.approvals {
             let tag = server
                 .channels
@@ -1452,32 +1998,49 @@ async fn status_summary(
         }
     }
     if attention.questions.is_empty() {
-        lines.push("待回答提问：无".to_owned());
+        lines.push(match locale {
+            ChannelLocale::Zh => "待回答提问：无".to_owned(),
+            ChannelLocale::En => "Pending questions: none".to_owned(),
+        });
     } else {
-        lines.push(format!("待回答提问：{} 个", attention.questions.len()));
+        lines.push(match locale {
+            ChannelLocale::Zh => format!("待回答提问：{} 个", attention.questions.len()),
+            ChannelLocale::En => format!("Pending questions: {}", attention.questions.len()),
+        });
         for (index, (question, text)) in attention.questions.iter().enumerate() {
             let tag = crate::channel::batch::question_tag(*question);
             lines.push(format!("{}. {tag} {text}", index + 1));
         }
     }
     if !attention.takeovers.is_empty() {
-        lines.push(format!("等待你接管屏幕：{} 个", attention.takeovers.len()));
-        for (run, text) in &attention.takeovers {
+        lines.push(match locale {
+            ChannelLocale::Zh => format!("等待你接管屏幕：{} 个", attention.takeovers.len()),
+            ChannelLocale::En => format!("Pending takeovers: {}", attention.takeovers.len()),
+        });
+        for (run, request, text) in &attention.takeovers {
+            let tag_prefix = request.map(takeover_tag).unwrap_or_else(|| run.to_string());
             match text {
-                Some(text) if !text.is_empty() => lines.push(format!("{run} {text}")),
-                _ => lines.push(format!("{run}")),
+                Some(text) if !text.is_empty() => lines.push(format!("{tag_prefix} {text}")),
+                _ => lines.push(tag_prefix),
             }
         }
     }
     if !attention.vaults.is_empty() {
-        lines.push(format!("待填写凭据：{} 个", attention.vaults.len()));
-        for vault in &attention.vaults {
-            lines.push(vault.clone());
+        lines.push(match locale {
+            ChannelLocale::Zh => format!("待填写凭据：{} 个", attention.vaults.len()),
+            ChannelLocale::En => format!("Pending credentials: {}", attention.vaults.len()),
+        });
+        for (request, label) in &attention.vaults {
+            let tag = vault_tag(*request);
+            lines.push(format!("{tag} {label}"));
         }
     }
     let other_total = attention.other_approvals.len() + attention.other_questions.len();
     if other_total > 0 {
-        lines.push(format!("其它待处理：{other_total} 个"));
+        lines.push(match locale {
+            ChannelLocale::Zh => format!("其它待处理：{other_total} 个"),
+            ChannelLocale::En => format!("Other pending items: {other_total}"),
+        });
         for (approval, other_chat, run, other_bot, summary) in &attention.other_approvals {
             let tag = server
                 .channels
@@ -1496,16 +2059,6 @@ async fn status_summary(
     Ok(lines.join("\n"))
 }
 
-/// Returns the Chinese label of one Chat state.
-fn chat_status_label(status: ChatStatus) -> &'static str {
-    match status {
-        ChatStatus::Idle => "空闲",
-        ChatStatus::Working => "运行中",
-        ChatStatus::Waiting => "等待你处理",
-        ChatStatus::Failed => "上次运行失败",
-    }
-}
-
 /// Truncates one line of user-facing text.
 fn short(text: &str, limit: usize) -> String {
     let mut characters = text.chars();
@@ -1517,7 +2070,9 @@ fn short(text: &str, limit: usize) -> String {
     }
 }
 
-/// Downloads the inbound Files, records them, and sends them with the text.
+/// Downloads the inbound Files, records them, and sends them in a single
+/// `MessageSend` carrying up to `MAX_MESSAGE_FILES` attachments.
+#[allow(clippy::too_many_arguments)]
 async fn send_message(
     server: &Arc<SpaceServer>,
     connection: &ChannelConnection,
@@ -1526,6 +2081,7 @@ async fn send_message(
     inbound: &ChannelInbound,
     chat: Id,
     text: &str,
+    locale: ChannelLocale,
 ) -> Result<(), ApiError> {
     let mut files = Vec::new();
     if !inbound.files.is_empty() {
@@ -1533,10 +2089,15 @@ async fn send_message(
         if let Err(error) =
             crate::commands::admit_write_gate(&context, account.id, true, true).await
         {
-            reply(server, connection, &format!("文件接收失败：{error}")).await;
+            reply(
+                server,
+                connection,
+                &copy::file_receive_failed(locale, Some(&error)),
+            )
+            .await;
             return Ok(());
         }
-        files = download_files(server, connection, account, inbound, chat).await;
+        files = download_files(server, connection, account, inbound, chat, locale).await;
     }
     let mut body = text.to_owned();
     if let Some(quoted) = inbound
@@ -1545,59 +2106,25 @@ async fn send_message(
         .map(str::trim)
         .filter(|quoted| !quoted.is_empty())
     {
-        body = format!("> 引用：{quoted}\n\n{body}");
+        body = copy::quote_prefix(locale, quoted, &body);
     }
-    let mut sent = 0_usize;
-    if !files.is_empty() {
-        let first = files[0];
-        send_one(
-            server,
-            connection,
-            account,
-            session,
-            inbound,
-            chat,
-            body,
-            Some(first),
-            b"send",
-        )
-        .await?;
-        sent += 1;
-        for (index, file) in files.iter().skip(1).enumerate() {
-            let action = format!("send-file-{}", index + 2);
-            send_one(
-                server,
-                connection,
-                account,
-                session,
-                inbound,
-                chat,
-                String::new(),
-                Some(*file),
-                action.as_bytes(),
-            )
-            .await?;
-            sent += 1;
-        }
-    } else if !body.trim().is_empty() {
-        send_one(
-            server, connection, account, session, inbound, chat, body, None, b"send",
-        )
-        .await?;
-        sent += 1;
-    }
-    if sent == 0 {
+    if files.is_empty() && body.trim().is_empty() {
         return Ok(());
     }
+    send_one(
+        server, connection, account, session, inbound, chat, body, files, b"send", locale,
+    )
+    .await?;
     if inbound
         .text
         .as_deref()
         .unwrap_or_default()
         .trim()
         .is_empty()
-        && inbound.files.iter().any(|file| file.kind == "voice")
+        && let Some(voice) = inbound.files.iter().find(|file| file.kind == "voice")
     {
-        reply(server, connection, "（语音消息，已保存为文件）").await;
+        let echo = copy::voice_saved_echo(locale, connection.kind, voice.duration_secs);
+        reply(server, connection, &echo).await;
     }
     Ok(())
 }
@@ -1609,32 +2136,43 @@ async fn download_files(
     account: &Account,
     inbound: &ChannelInbound,
     chat: Id,
+    locale: ChannelLocale,
 ) -> Vec<Id> {
-    let client = match server.channels.client(connection) {
-        Ok(client) => client,
-        Err(error) => {
-            tracing::warn!(
-                target: "neha::channel",
-                event = "channel.client_unavailable",
-                connection = %connection.id,
-                error = %error,
-                "the channel client could not be built for an inbound File"
-            );
-            reply(server, connection, "文件接收失败。").await;
-            return Vec::new();
-        }
-    };
     let mut files = Vec::new();
     for (index, file) in inbound.files.iter().take(MAX_FILES).enumerate() {
-        let media = InboundMedia {
-            kind: media_kind(&file.kind),
-            name: file.name.clone(),
-            url: file.url.clone(),
-            aes_key: file.key,
-            encrypted_size: None,
-            plain_size: file.size,
+        let kind = media_kind(&file.kind);
+        let downloaded = match connection.kind {
+            ChannelKind::Weixin => {
+                let Ok(client) = server.channels.client(connection) else {
+                    reply(server, connection, &copy::file_receive_failed(locale, None)).await;
+                    return files;
+                };
+                let media = InboundMedia {
+                    kind,
+                    name: file.name.clone(),
+                    url: file.url.clone(),
+                    aes_key: file.key,
+                    encrypted_size: None,
+                    plain_size: file.size,
+                    duration_secs: file.duration_secs,
+                };
+                client.download(&media).await
+            }
+            ChannelKind::Telegram => {
+                let Ok(client) = server.channels.telegram_client(connection) else {
+                    reply(server, connection, &copy::file_receive_failed(locale, None)).await;
+                    return files;
+                };
+                let Some(file_id) = parse_file_url(&file.url) else {
+                    reply(server, connection, &copy::file_receive_failed(locale, None)).await;
+                    continue;
+                };
+                client
+                    .download_file(file_id, kind, file.name.clone(), file.size)
+                    .await
+            }
         };
-        let downloaded = match client.download(&media).await {
+        let downloaded = match downloaded {
             Ok(downloaded) => downloaded,
             Err(error) => {
                 tracing::warn!(
@@ -1644,7 +2182,7 @@ async fn download_files(
                     error = %error,
                     "an inbound File could not be downloaded"
                 );
-                reply(server, connection, "文件接收失败。").await;
+                reply(server, connection, &copy::file_receive_failed(locale, None)).await;
                 continue;
             }
         };
@@ -1652,7 +2190,7 @@ async fn download_files(
             .name
             .clone()
             .or(downloaded.name.clone())
-            .unwrap_or_else(|| default_file_name(&file.kind, index + 1));
+            .unwrap_or_else(|| default_file_name(&file.kind, connection.kind, index + 1));
         let upload = FileUpload {
             name,
             media_type: downloaded.media_type.clone(),
@@ -1669,7 +2207,7 @@ async fn download_files(
         {
             Ok(prepared) => prepared,
             Err(error) => {
-                reply(server, connection, &format!("文件保存失败：{error}")).await;
+                reply(server, connection, &copy::file_save_failed(locale, &error)).await;
                 continue;
             }
         };
@@ -1685,7 +2223,7 @@ async fn download_files(
         {
             Ok(outcome) => outcome,
             Err(error) => {
-                reply(server, connection, &format!("文件保存失败：{error}")).await;
+                reply(server, connection, &copy::file_save_failed(locale, &error)).await;
                 continue;
             }
         };
@@ -1714,14 +2252,16 @@ async fn send_one(
     inbound: &ChannelInbound,
     chat: Id,
     text: String,
-    file: Option<Id>,
+    files: Vec<Id>,
     action: &[u8],
+    locale: ChannelLocale,
 ) -> Result<(), ApiError> {
+    let first = files.first().copied();
     let call = CommandCall::MessageSend(MessageSend {
         chat,
         text,
-        files: file.into_iter().collect(),
-        file,
+        files,
+        file: first,
         cwd: None,
         cwd_writable: None,
         mentions: Vec::new(),
@@ -1729,7 +2269,7 @@ async fn send_one(
         reply_to: None,
         in_flight_mode: None,
         app_context: Vec::new(),
-        locale: None,
+        locale: Some(locale.bcp47().to_owned()),
     });
     match execute(server, account, session, inbound, action, call).await {
         Ok(_) => {
@@ -1740,8 +2280,6 @@ async fn send_one(
                 message = %inbound.message_id,
                 "a channel message was recorded"
             );
-            // The User just wrote, so the indicator must appear at once rather
-            // than on the next heartbeat. It never blocks the delivery.
             outbound::trigger_typing(server, connection);
             Ok(())
         }
@@ -1754,9 +2292,12 @@ async fn send_one(
                 error = %error,
                 "a channel message could not be recorded"
             );
-            reply(server, connection, &format!("消息发送失败：{error}")).await;
-            // A storage or availability failure is retryable; a rejected
-            // command is not, so only the former fails the delivery.
+            reply(
+                server,
+                connection,
+                &copy::message_send_failed(locale, &error),
+            )
+            .await;
             if matches!(
                 error.code(),
                 neha::error::ErrorCode::Internal | neha::error::ErrorCode::Unavailable
@@ -1798,11 +2339,12 @@ fn media_kind(kind: &str) -> MediaKind {
 }
 
 /// Returns the File name used when the protocol carried none.
-fn default_file_name(kind: &str, index: usize) -> String {
-    let extension = match kind {
-        "image" => "jpg",
-        "voice" => "silk",
-        "video" => "mp4",
+fn default_file_name(kind: &str, channel_kind: ChannelKind, index: usize) -> String {
+    let extension = match (kind, channel_kind) {
+        ("image", _) => "jpg",
+        ("voice", ChannelKind::Telegram) => "ogg",
+        ("voice", ChannelKind::Weixin) => "silk",
+        ("video", _) => "mp4",
         _ => "bin",
     };
     format!("{kind}-{index}.{extension}")
@@ -1824,6 +2366,8 @@ mod tests {
             quoted_text: None,
             context_token: "context".to_owned(),
             received_at_ms: 1_700_000_000_000,
+            callback: None,
+            language_code: None,
         }
     }
 
@@ -1834,6 +2378,7 @@ mod tests {
             url: "https://cdn.example/1".to_owned(),
             key: None,
             size: None,
+            duration_secs: None,
         }
     }
 
@@ -2459,14 +3004,15 @@ mod tests {
     }
 
     fn settles_bare(reply: &BareReply) -> bool {
-        matches!(reply, BareReply::TargetChat(_))
+        matches!(
+            reply,
+            BareReply::TargetChat(_) | BareReply::SharedContainer(_)
+        )
     }
 
     #[test]
-    fn a_shared_question_never_swallows_an_ordinary_private_chat_message() {
+    fn a_sole_delivered_shared_question_settles_bare_when_target_chat_is_clear() {
         let (mut state, owner, _other, bot, chat, _run, chat_question) = chat_question_state();
-        // The target Chat has no waiting item; only a shared Board Question
-        // waits. Removing the chat's own question keeps the setup focused.
         state.questions.remove(&chat_question);
         if let Some(run) = state.runs.values_mut().next() {
             run.status = RunStatus::Succeeded;
@@ -2482,23 +3028,21 @@ mod tests {
         assert!(matches!(reply, BareReply::None));
         assert!(!settles_bare(&reply));
 
-        // Delivered shared Question: still never bare-answerable and never
-        // swallows the private Chat message.
+        // Delivered sole shared Question while target Chat is clear: settles
+        // directly, aligned with docs/channels.md.
         let shared = [card(DeliveredCardKind::Question, board_question)];
         let (reply, live) = delivered_bare_reply(&state, owner, chat, &shared, &approvals, &vaults);
         assert!(
-            matches!(reply, BareReply::CrossContainer),
-            "a shared Board Question must not become a bare Chat answer: {reply:?}"
+            matches!(reply, BareReply::SharedContainer(Pending::Question { question, .. }) if question == board_question),
+            "sole delivered Board Question should settle bare when Chat has nothing pending: {reply:?}"
         );
-        assert!(!settles_bare(&reply));
+        assert!(settles_bare(&reply));
         assert_eq!(live, shared, "the live delivered card stays tracked");
     }
 
     #[test]
     fn an_unseen_approval_is_never_approved_by_a_bare_yes() {
         let (mut state, owner, _other, bot, chat, _run, _question) = chat_question_state();
-        // Drop the chat's Question and keep only a shared Board Approval that
-        // never reached this connection.
         state.questions.clear();
         for run in state.runs.values_mut() {
             run.status = RunStatus::Succeeded;
@@ -2516,10 +3060,81 @@ mod tests {
         let delivered = [card(DeliveredCardKind::Approval, approval.approval)];
         let (reply, _) = delivered_bare_reply(&state, owner, chat, &delivered, &approvals, &vaults);
         assert!(
-            matches!(reply, BareReply::CrossContainer),
-            "even a delivered Board Approval needs its #A tag: {reply:?}"
+            matches!(reply, BareReply::SharedContainer(Pending::Approval { approval: id }) if id == approval.approval),
+            "sole delivered Board Approval settles bare when Chat is clear: {reply:?}"
         );
-        assert!(!settles_bare(&reply));
+        assert!(settles_bare(&reply));
+    }
+
+    #[test]
+    fn vault_and_takeover_tags_and_telegram_callbacks_parse() {
+        assert_eq!(
+            classify_text("0 #V1a2b3c4d"),
+            ControlText::TaggedVaultDecline {
+                tag: "1a2b3c4d".to_owned()
+            }
+        );
+        assert_eq!(
+            classify_text("#v1A2B3C4D 0"),
+            ControlText::TaggedVaultDecline {
+                tag: "1a2b3c4d".to_owned()
+            }
+        );
+        assert_eq!(
+            classify_text("#Tdeadbeef 0"),
+            ControlText::TaggedTakeoverDecline {
+                tag: "deadbeef".to_owned()
+            }
+        );
+        assert_eq!(
+            classify_text("暂不 #tDEADBEEF"),
+            ControlText::TaggedTakeoverDecline {
+                tag: "deadbeef".to_owned()
+            }
+        );
+
+        let id = Id::new();
+        assert_eq!(
+            parse_callback_data(&format!("a:{id}:1")),
+            Some(CallbackAction::Approval {
+                approval: id,
+                kind: TagKind::Allow,
+            })
+        );
+        assert_eq!(
+            parse_callback_data(&format!("a:{id}:2")),
+            Some(CallbackAction::Approval {
+                approval: id,
+                kind: TagKind::Always,
+            })
+        );
+        assert_eq!(
+            parse_callback_data(&format!("a:{id}:0")),
+            Some(CallbackAction::Approval {
+                approval: id,
+                kind: TagKind::Deny,
+            })
+        );
+        assert_eq!(
+            parse_callback_data(&format!("q:{id}:2")),
+            Some(CallbackAction::QuestionOption {
+                question: id,
+                index: 2,
+            })
+        );
+        assert_eq!(
+            parse_callback_data(&format!("q:{id}:s")),
+            Some(CallbackAction::QuestionSkip { question: id })
+        );
+        assert_eq!(
+            parse_callback_data(&format!("t:{id}:0")),
+            Some(CallbackAction::TakeoverDecline { request: id })
+        );
+        assert_eq!(
+            parse_callback_data(&format!("v:{id}:0")),
+            Some(CallbackAction::VaultDecline { request: id })
+        );
+        assert_eq!(parse_callback_data("invalid"), None);
     }
 
     #[test]

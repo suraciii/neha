@@ -36,7 +36,8 @@ pub(super) enum PendingCard {
         summary: String,
         cwd: Option<String>,
         cautions: Vec<Caution>,
-        lasting_scope: Option<String>,
+        lasting_scope: Option<neha::record::ApprovalScope>,
+        outgoing_draft: Option<Box<neha::record::OutgoingDraft>>,
     },
     Question {
         question: Id,
@@ -70,6 +71,7 @@ pub(super) struct ReadyWaiting {
     pub(super) user: Id,
     pub(super) container: ContainerKind,
     pub(super) source: String,
+    pub(super) run_locale: Option<String>,
     pub(super) muted: bool,
     pub(super) cross_bot: bool,
     pub(super) approval_tag: Option<String>,
@@ -533,7 +535,9 @@ async fn deliver_waiting_connection_mode(
             continue;
         }
         if origin == Some(connection.id) {
-            if connection.last_context_token.trim().is_empty() {
+            if connection.kind == ChannelKind::Weixin
+                && connection.last_context_token.trim().is_empty()
+            {
                 tracing::warn!(
                     target: "neha::channel",
                     event = "channel.delivery_skipped",
@@ -673,7 +677,7 @@ async fn deliver_waiting_task(
         // opened; every rendered card uses the live cross-Bot answer.
         entry.cross_bot = cross_bot;
         if origin == Some(current.id) {
-            if current.last_context_token.trim().is_empty() {
+            if current.kind == ChannelKind::Weixin && current.last_context_token.trim().is_empty() {
                 continue;
             }
             live.push(entry);
@@ -699,10 +703,40 @@ async fn deliver_waiting_task(
     if live.is_empty() {
         return;
     }
+    let run_locale = live.iter().find_map(|entry| entry.run_locale.as_deref());
+    let locale = server.channels.locale_for(&current, run_locale);
+    if current.kind == ChannelKind::Telegram {
+        let origin_url = deep_link_origin(&server);
+        let mut sent_cards = Vec::new();
+        for entry in &live {
+            let (mut text, keyboard) =
+                telegram_waiting_card(&server, entry, origin_url.as_deref(), locale).await;
+            if let Some(origin) = origin_url.as_deref()
+                && !keyboard.rows.iter().flatten().any(|b| b.url.is_some())
+            {
+                text.push('\n');
+                text.push_str(origin);
+            }
+            match send_telegram_card_inner(&server, &current, &text, &keyboard).await {
+                Ok(_) => sent_cards.push(delivered_card_for(entry)),
+                Err(error) => tracing::warn!(
+                    target: "neha::channel",
+                    event = "channel.delivery_failed",
+                    notice = "waiting",
+                    error = %error,
+                    "a Telegram waiting card could not be sent"
+                ),
+            }
+        }
+        if !sent_cards.is_empty() {
+            server.channels.record_delivered(current.id, &sent_cards);
+        }
+        return;
+    }
     let mut text = if live.len() == 1 {
-        single_waiting_text(&server, &live[0]).await
+        single_waiting_text(&server, &live[0], locale).await
     } else {
-        merged_waiting_text(&live)
+        merged_waiting_text(&live, locale)
     };
     if let Some(origin) = deep_link_origin(&server) {
         text.push('\n');
@@ -710,9 +744,6 @@ async fn deliver_waiting_task(
     }
     match send_text_inner(&server, &current, &text).await {
         Ok(()) => {
-            // Only cards that actually left this process count as
-            // delivered; a bare reply never answers a card that is still
-            // waiting out its four-second window.
             let delivered: Vec<DeliveredCard> = live.iter().map(delivered_card_for).collect();
             server.channels.record_delivered(current.id, &delivered);
             tracing::debug!(
@@ -730,6 +761,219 @@ async fn deliver_waiting_task(
             "a waiting card could not be sent"
         ),
     }
+}
+
+/// Renders one waiting card plus its native Telegram Inline Keyboard.
+async fn telegram_waiting_card(
+    server: &SpaceServer,
+    card: &ReadyWaiting,
+    origin: Option<&str>,
+    locale: ChannelLocale,
+) -> (String, InlineKeyboard) {
+    let shared = card.container != ContainerKind::Chat;
+    let mut rows: Vec<Vec<InlineButton>> = Vec::new();
+    let text = match &card.card {
+        PendingCard::Approval {
+            approval,
+            tool,
+            summary,
+            cwd,
+            cautions,
+            lasting_scope,
+            outgoing_draft,
+        } => {
+            let tag = card
+                .approval_tag
+                .clone()
+                .unwrap_or_else(|| "#A?".to_owned());
+            let mut out = match locale {
+                ChannelLocale::Zh => format!("[{}] 审批请求 ({tag})", card.source),
+                ChannelLocale::En => format!("[{}] Approval request ({tag})", card.source),
+            };
+            if !tool.trim().is_empty() {
+                match locale {
+                    ChannelLocale::Zh => out.push_str(&format!("\n工具：{}", tool.trim())),
+                    ChannelLocale::En => out.push_str(&format!("\nTool: {}", tool.trim())),
+                }
+            }
+            let summary_text = match outgoing_draft {
+                Some(draft) => format!(
+                    "{}\n{}",
+                    summary.trim(),
+                    outgoing_draft_text_for(draft, locale)
+                ),
+                None => summary.trim().to_owned(),
+            };
+            if !summary_text.is_empty() {
+                match locale {
+                    ChannelLocale::Zh => out.push_str(&format!("\n内容：{summary_text}")),
+                    ChannelLocale::En => out.push_str(&format!("\nAction: {summary_text}")),
+                }
+            }
+            if let Some(cwd) = cwd.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+                match locale {
+                    ChannelLocale::Zh => out.push_str(&format!("\n运行于 {cwd}")),
+                    ChannelLocale::En => out.push_str(&format!("\nDirectory: {cwd}")),
+                }
+            }
+            if !cautions.is_empty() {
+                let sep = if locale == ChannelLocale::Zh {
+                    "；"
+                } else {
+                    "; "
+                };
+                let labels = cautions
+                    .iter()
+                    .map(|c| copy::caution_text(locale, *c))
+                    .collect::<Vec<_>>()
+                    .join(sep);
+                match locale {
+                    ChannelLocale::Zh => out.push_str(&format!("\n注意：{labels}")),
+                    ChannelLocale::En => out.push_str(&format!("\nCaution: {labels}")),
+                }
+            }
+            if let Some(scope) = lasting_scope.as_ref().filter(|_| !shared) {
+                let scope_label = copy::scope_text(locale, scope);
+                match locale {
+                    ChannelLocale::Zh => out.push_str(&format!("\n总是允许涵盖：{scope_label}")),
+                    ChannelLocale::En => {
+                        out.push_str(&format!("\nAlways allow scope: {scope_label}"))
+                    }
+                }
+            }
+            let mut action_row = vec![InlineButton::callback(
+                copy::button_allow_once(locale),
+                format!("a:{approval}:1"),
+            )];
+            if lasting_scope.is_some() && !shared {
+                action_row.push(InlineButton::callback(
+                    copy::button_always_allow(locale),
+                    format!("a:{approval}:2"),
+                ));
+            }
+            action_row.push(InlineButton::callback(
+                copy::button_deny(locale),
+                format!("a:{approval}:0"),
+            ));
+            rows.push(action_row);
+            out
+        }
+        PendingCard::Question {
+            question,
+            text,
+            options,
+            detail,
+        } => {
+            let tag = question_tag(*question);
+            let mut out = match locale {
+                ChannelLocale::Zh => format!("[{}] 提问 ({tag})\n{}", card.source, text.trim()),
+                ChannelLocale::En => format!("[{}] Question ({tag})\n{}", card.source, text.trim()),
+            };
+            if let Some(detail) = detail.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                match locale {
+                    ChannelLocale::Zh => out.push_str(&format!("\n说明：{detail}")),
+                    ChannelLocale::En => out.push_str(&format!("\nDetail: {detail}")),
+                }
+            }
+            if options.is_empty() {
+                match locale {
+                    ChannelLocale::Zh => {
+                        out.push_str(&format!("\n请直接回复文字，或回复 回答内容 {tag}。"))
+                    }
+                    ChannelLocale::En => {
+                        out.push_str(&format!("\nReply with text, or <answer> {tag}."))
+                    }
+                }
+            } else {
+                for (index, option) in options.iter().enumerate() {
+                    let label = short_field(option, 40).unwrap_or_else(|| format!("{}", index + 1));
+                    rows.push(vec![InlineButton::callback(
+                        format!("{}. {label}", index + 1),
+                        format!("q:{question}:{index}"),
+                    )]);
+                }
+            }
+            rows.push(vec![InlineButton::callback(
+                copy::button_skip(locale),
+                format!("q:{question}:s"),
+            )]);
+            out
+        }
+        PendingCard::Credential {
+            request,
+            label,
+            purpose,
+        } => {
+            let vtag = vault_tag(*request);
+            let label = label.trim();
+            let purpose = purpose.trim();
+            let mut out = match (locale, label.is_empty()) {
+                (ChannelLocale::Zh, true) => format!("凭据请求 ({vtag})"),
+                (ChannelLocale::Zh, false) => format!("凭据请求 ({vtag})：{label}"),
+                (ChannelLocale::En, true) => format!("Credential request ({vtag})"),
+                (ChannelLocale::En, false) => format!("Credential request ({vtag}): {label}"),
+            };
+            if !purpose.is_empty() {
+                match locale {
+                    ChannelLocale::Zh => out.push_str(&format!("（{purpose}）")),
+                    ChannelLocale::En => out.push_str(&format!(" ({purpose})")),
+                }
+            }
+            match locale {
+                ChannelLocale::Zh => {
+                    out.push_str("\n为保障安全，请仅在 Neha 客户端填写密钥，切勿在此聊天中发送明文密钥。")
+                }
+                ChannelLocale::En => out.push_str(
+                    "\nFor security, enter secrets only in the Neha client. Never type secrets in Telegram.",
+                ),
+            }
+            let mut row = Vec::new();
+            if let Some(origin) = origin {
+                row.push(InlineButton::url(
+                    copy::button_open_vault(locale),
+                    origin.trim_end_matches('/'),
+                ));
+            }
+            row.push(InlineButton::callback(
+                copy::button_deny(locale),
+                format!("v:{request}:0"),
+            ));
+            rows.push(row);
+            out
+        }
+        PendingCard::Takeover { request, text } => {
+            let ttag = takeover_tag(*request);
+            let text = text.trim();
+            let out = match (locale, text.is_empty()) {
+                (ChannelLocale::Zh, true) => format!("请求接管屏幕 ({ttag})"),
+                (ChannelLocale::Zh, false) => format!("请求接管屏幕 ({ttag})：{text}"),
+                (ChannelLocale::En, true) => format!("Screen takeover request ({ttag})"),
+                (ChannelLocale::En, false) => format!("Screen takeover request ({ttag}): {text}"),
+            };
+            let mut row = Vec::new();
+            if let Some(origin) = origin {
+                row.push(InlineButton::url(
+                    copy::button_open_takeover(locale),
+                    origin.trim_end_matches('/'),
+                ));
+            }
+            row.push(InlineButton::callback(
+                copy::button_decline(locale),
+                format!("t:{request}:0"),
+            ));
+            rows.push(row);
+            out
+        }
+    };
+    let text = if card.cross_bot && !matches!(card.card, PendingCard::Approval { .. }) {
+        format!(
+            "{}{text}",
+            cross_bot_prefix(bot_display_name(server, card.bot).as_deref())
+        )
+    } else {
+        text
+    };
+    (text, InlineKeyboard { rows })
 }
 
 /// Resolves one buffered card against current state and the connection's
@@ -768,6 +1012,7 @@ pub(super) fn ready_waiting(
         PendingCard::Approval {
             approval,
             lasting_scope,
+            outgoing_draft,
             ..
         } => {
             let view = facts
@@ -789,6 +1034,7 @@ pub(super) fn ready_waiting(
                 } else {
                     None
                 },
+                outgoing_draft: outgoing_draft.clone(),
             }
         }
         PendingCard::Question { question, .. } => {
@@ -834,6 +1080,10 @@ pub(super) fn ready_waiting(
             }
         }
     };
+    let run_locale = state
+        .runs
+        .get(&payload.run)
+        .and_then(|run| run.locale.clone());
     Some(ReadyWaiting {
         run: payload.run,
         chat: payload.chat,
@@ -841,6 +1091,7 @@ pub(super) fn ready_waiting(
         user,
         container,
         source: payload.source.clone(),
+        run_locale,
         muted,
         cross_bot,
         approval_tag: None,
@@ -871,7 +1122,11 @@ fn delivered_card_for(card: &ReadyWaiting) -> DeliveredCard {
 }
 
 /// Renders one card that arrived alone in a connection's batch.
-async fn single_waiting_text(server: &SpaceServer, card: &ReadyWaiting) -> String {
+async fn single_waiting_text(
+    server: &SpaceServer,
+    card: &ReadyWaiting,
+    locale: ChannelLocale,
+) -> String {
     let shared = card.container != ContainerKind::Chat;
     let cross_bot = card.cross_bot;
     let mut text = match &card.card {
@@ -881,26 +1136,40 @@ async fn single_waiting_text(server: &SpaceServer, card: &ReadyWaiting) -> Strin
             cwd,
             cautions,
             lasting_scope,
+            outgoing_draft,
             ..
         } => {
             let pending = pending_approvals_in_chat(server, card.chat).await;
             let single = !shared && !cross_bot && waiting_total(server, card.chat).await == 1;
-            waiting_text(&WaitingCard::Approval {
-                source: card.source.clone(),
-                tag: card
-                    .approval_tag
-                    .clone()
-                    .unwrap_or_else(|| "#A?".to_owned()),
-                tool: tool.clone(),
-                summary: summary.clone(),
-                cwd: cwd.clone(),
-                cautions: cautions.clone(),
-                lasting_scope: lasting_scope.clone(),
-                pending,
-                single,
-                cross_bot,
-                shared,
-            })
+            let localized_summary = match outgoing_draft {
+                Some(draft) => format!(
+                    "{}\n{}",
+                    summary.trim(),
+                    outgoing_draft_text_for(draft, locale)
+                ),
+                None => summary.clone(),
+            };
+            waiting_text_for(
+                &WaitingCard::Approval {
+                    source: card.source.clone(),
+                    tag: card
+                        .approval_tag
+                        .clone()
+                        .unwrap_or_else(|| "#A?".to_owned()),
+                    tool: tool.clone(),
+                    summary: localized_summary,
+                    cwd: cwd.clone(),
+                    cautions: cautions.clone(),
+                    lasting_scope: lasting_scope
+                        .as_ref()
+                        .map(|scope| copy::scope_text(locale, scope)),
+                    pending,
+                    single,
+                    cross_bot,
+                    shared,
+                },
+                locale,
+            )
         }
         PendingCard::Question {
             question,
@@ -910,43 +1179,79 @@ async fn single_waiting_text(server: &SpaceServer, card: &ReadyWaiting) -> Strin
         } => {
             if cross_bot {
                 let tag = question_tag(*question);
-                format!(
-                    "有一条待处理请求，请在 Neha 客户端查看并回答。提问编号 {tag}；也可回复 回答内容 {tag} 或 /skip {tag}。"
-                )
+                match locale {
+                    ChannelLocale::Zh => format!(
+                        "有一条待处理请求，请在 Neha 客户端查看并回答。提问编号 {tag}；也可回复 回答内容 {tag} 或 /skip {tag}。"
+                    ),
+                    ChannelLocale::En => format!(
+                        "A question is waiting in Neha ({tag}). Reply <answer> {tag} or /skip {tag}."
+                    ),
+                }
             } else {
-                // A Question is bare-answerable only when it is the Chat's only
-                // waiting item; with another card waiting, tag it like a list.
                 let tag = (shared || cross_bot || waiting_total(server, card.chat).await > 1)
                     .then(|| question_tag(*question));
-                waiting_text(&WaitingCard::Question {
-                    source: card.source.clone(),
-                    tag,
-                    text: text.clone(),
-                    options: options.clone(),
-                    detail: detail.clone(),
-                })
+                waiting_text_for(
+                    &WaitingCard::Question {
+                        source: card.source.clone(),
+                        tag,
+                        text: text.clone(),
+                        options: options.clone(),
+                        detail: detail.clone(),
+                    },
+                    locale,
+                )
             }
         }
-        PendingCard::Credential { label, purpose, .. } => {
+        PendingCard::Credential {
+            request,
+            label,
+            purpose,
+        } => {
+            let vtag = vault_tag(*request);
             if cross_bot {
-                "有一条待处理请求，请在 Neha 客户端查看并回答。".to_owned()
+                match locale {
+                    ChannelLocale::Zh => format!(
+                        "有一条待处理凭据请求 ({vtag})，请在 Neha 客户端查看并填写；回复 0 {vtag} 拒绝。"
+                    ),
+                    ChannelLocale::En => format!(
+                        "A credential request ({vtag}) is waiting in Neha; reply 0 {vtag} to decline."
+                    ),
+                }
             } else {
-                waiting_text(&WaitingCard::Credential {
-                    label: label.clone(),
-                    purpose: purpose.clone(),
-                })
+                let tag = (waiting_total(server, card.chat).await > 1).then_some(vtag);
+                waiting_text_for(
+                    &WaitingCard::Credential {
+                        tag,
+                        label: label.clone(),
+                        purpose: purpose.clone(),
+                    },
+                    locale,
+                )
             }
         }
-        PendingCard::Takeover { text, .. } => {
+        PendingCard::Takeover { request, text } => {
+            let ttag = takeover_tag(*request);
             if cross_bot {
-                "有一条待处理请求，请在 Neha 客户端查看并回答。".to_owned()
+                match locale {
+                    ChannelLocale::Zh => format!(
+                        "有一条待处理接管请求 ({ttag})，请在 Neha 客户端查看；回复 0 {ttag} 暂不。"
+                    ),
+                    ChannelLocale::En => format!(
+                        "A takeover request ({ttag}) is waiting in Neha; reply 0 {ttag} to decline."
+                    ),
+                }
             } else {
-                waiting_text(&WaitingCard::Takeover { text: text.clone() })
+                let tag = (waiting_total(server, card.chat).await > 1).then_some(ttag);
+                waiting_text_for(
+                    &WaitingCard::Takeover {
+                        tag,
+                        text: text.clone(),
+                    },
+                    locale,
+                )
             }
         }
     };
-    // An Approval names its Bot in the title; the other cards do not, so a
-    // reply that switched its target Bot still says which Bot is waiting.
     if cross_bot && !matches!(card.card, PendingCard::Approval { .. }) {
         text = format!(
             "{}{text}",
@@ -957,7 +1262,7 @@ async fn single_waiting_text(server: &SpaceServer, card: &ReadyWaiting) -> Strin
 }
 
 /// Renders several cards from one connection's four-second window.
-fn merged_waiting_text(cards: &[ReadyWaiting]) -> String {
+fn merged_waiting_text(cards: &[ReadyWaiting], locale: ChannelLocale) -> String {
     let batch = cards
         .iter()
         .map(|card| match &card.card {
@@ -983,19 +1288,21 @@ fn merged_waiting_text(cards: &[ReadyWaiting]) -> String {
                 text: text.clone(),
                 cross_bot: card.cross_bot,
             },
-            PendingCard::Credential { label, .. } => BatchCard::Credential {
+            PendingCard::Credential { request, label, .. } => BatchCard::Credential {
                 source: card.source.clone(),
+                tag: vault_tag(*request),
                 label: label.clone(),
                 cross_bot: card.cross_bot,
             },
-            PendingCard::Takeover { text, .. } => BatchCard::Takeover {
+            PendingCard::Takeover { request, text } => BatchCard::Takeover {
                 source: card.source.clone(),
+                tag: takeover_tag(*request),
                 text: text.clone(),
                 cross_bot: card.cross_bot,
             },
         })
         .collect::<Vec<_>>();
-    batch_waiting_text(&batch)
+    batch_waiting_text_for(&batch, locale)
 }
 
 /// A short reason for one skipped waiting delivery, for the log only.
@@ -1105,12 +1412,8 @@ async fn waiting_payload(server: &SpaceServer, event: &Event) -> Option<WaitingP
             let lasting_scope = data
                 .outgoing_draft
                 .is_none()
-                .then(|| lasting_scope_text(&data))
+                .then(|| lasting_scope_display_for(&data))
                 .flatten();
-            let summary = match &data.outgoing_draft {
-                Some(draft) => format!("{}\n{}", data.summary.trim(), outgoing_draft_text(draft)),
-                None => data.summary,
-            };
             Some(WaitingPayload {
                 run: data.run,
                 chat: data.chat,
@@ -1120,10 +1423,11 @@ async fn waiting_payload(server: &SpaceServer, event: &Event) -> Option<WaitingP
                 card: PendingCard::Approval {
                     approval: data.approval,
                     tool: data.tool,
-                    summary,
+                    summary: data.summary,
                     cwd: data.cwd,
                     cautions: data.cautions,
                     lasting_scope,
+                    outgoing_draft: data.outgoing_draft.map(Box::new),
                 },
             })
         }
