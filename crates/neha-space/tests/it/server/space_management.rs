@@ -482,7 +482,15 @@ async fn the_owner_gets_the_management_offer_and_reads_metadata_without_approval
     }
     assert!(action_output(&events, run, SPACE_LIST_COMPUTERS).contains("computers"));
     assert!(action_output(&events, run, SPACE_LIST_GROUPS).contains("groups"));
-    assert!(action_output(&events, run, SPACE_LIST_CAPABILITIES).contains("models"));
+    let capabilities: Value =
+        serde_json::from_str(&action_output(&events, run, SPACE_LIST_CAPABILITIES)).unwrap();
+    assert!(capabilities.get("models").is_some());
+    assert!(
+        capabilities["available_plugins"]
+            .as_array()
+            .is_some_and(|plugins| plugins.iter().any(|plugin| plugin["name"] == "coding")),
+        "space_list_capabilities surfaces uninstalled official plugins: {capabilities}"
+    );
     fixture.shutdown().await;
 }
 

@@ -61,11 +61,13 @@ const TOOLCHAIN_ROOTS: &[&str] = &[
     ".bun/bin",
     ".pi/agent/bin",
     ".pi/agent/install",
+    ".opencode/bin",
 ];
 
 /// The home-relative `bin` directories whose direct file symlinks may point at
 /// a tool runtime installed elsewhere under the same home.
-const TOOLCHAIN_BIN_ROOTS: &[&str] = &[".local/bin", ".cargo/bin", ".pi/agent/bin"];
+const TOOLCHAIN_BIN_ROOTS: &[&str] =
+    &[".local/bin", ".cargo/bin", ".pi/agent/bin", ".opencode/bin"];
 
 /// The Desktop-managed `uv`, appended after the inherited PATH so a user's own
 /// `uv` still wins. The isolated office environment under
@@ -298,6 +300,7 @@ mod tests {
             ".nvm/versions/node/v20.1.0/bin",
             ".mise/installs/node/20/bin",
             ".pi/agent/bin",
+            ".opencode/bin",
             ".local/bin",
             ".hermes/node/bin",
             ".hermes/node/lib/node_modules/npm/bin",
@@ -321,6 +324,7 @@ mod tests {
             ".nvm/versions/node/v20.1.0/bin",
             ".mise/installs/node/20/bin",
             ".pi/agent/bin",
+            ".opencode/bin",
             ".local/bin",
             ".hermes/node/bin",
         ] {

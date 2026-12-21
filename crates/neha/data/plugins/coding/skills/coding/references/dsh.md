@@ -15,6 +15,8 @@ Read this before installing, configuring, or running `dsh`.
 - It ignores `$DSH_HOME/.credentials.yaml` and the account login saved by `dsh web` or Desktop.
 - It reads the API key from the launch environment, then `<cwd>/.env`, then `$DSH_HOME/.env`, in that order.
 - An exported empty `DEEPSEEK_API_KEY=""` shadows `.env`; `unset` it first.
+- Readiness check (read-only): check whether `DEEPSEEK_API_KEY` (or the configured provider key) is non-empty in the environment, `<cwd>/.env`, or `$DSH_HOME/.env`, or whether `$DSH_HOME/profiles/headless/cordis.patch.yml` re-enables saved credentials.
+- When collecting an API key via `request_credential`, request the matching Vault entry name (for example `deepseek-api-key`, which Neha injects directly as `DEEPSEEK_API_KEY` into `shell` and `process_start`). If the User grants an entry under another name, map the exact `env` variable reported by `request_credential`/`list_credentials` on launch (for example `DEEPSEEK_API_KEY="$<VAULT_ENV>"`) without printing the secret; let the User edit `$DSH_HOME/.env` directly if they want a local file instead.
 - To let headless reuse GUI-saved credentials, set `disabled: false` for `credentials`, `authorization`, and `deepseek-account` in `$DSH_HOME/profiles/headless/cordis.patch.yml` (or pass `--patch`).
 
 `dsh web` Settings → Models writes `$DSH_HOME/profiles/web/cordis.patch.yml`, and headless does not read that file.

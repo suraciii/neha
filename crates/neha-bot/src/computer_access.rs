@@ -151,6 +151,39 @@ pub fn shell_target_for_run(
     }
 }
 
+/// Returns whether every Computer this Run may reach is an SSH Computer.
+///
+/// An SSH Computer keeps no managed process sessions (`process_*`), so a Run
+/// that can reach only SSH Computers drops those tools from its offer instead
+/// of advertising commands that will always refuse. A Run that can also reach
+/// a Hosted or Local Computer (as its Home or via an eligible Computer Grant)
+/// keeps the family.
+#[must_use]
+pub fn ssh_only_for_run(state: &State, run: Option<Id>, bot: Id) -> bool {
+    let Some(bot_view) = state.bots.get(&bot) else {
+        return false;
+    };
+    let run_view = run.and_then(|id| state.runs.get(&id));
+    let home = run_view
+        .map(|run_view| home_computer(run_view, bot_view))
+        .unwrap_or(bot_view.computer);
+    let is_ssh = |id: Id| {
+        state
+            .computers
+            .get(&id)
+            .is_some_and(|view| view.kind == "ssh")
+    };
+    if !is_ssh(home) {
+        return false;
+    }
+    let Some(run_view) = run_view else {
+        return true;
+    };
+    eligible_granted_computers(state, run_view, bot_view)
+        .into_iter()
+        .all(is_ssh)
+}
+
 /// How a Run reaches one Computer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ComputerUseKind {

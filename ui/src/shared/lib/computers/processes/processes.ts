@@ -16,7 +16,6 @@ import { t } from "@/shared/i18n";
 import { durationLabel } from "@/shared/lib/format";
 
 export type ProcessSessionItem = CommandResultMap["process_session_list"]["sessions"][number];
-export type ProcessSessionSnapshot = CommandResultMap["process_session_inspect"];
 
 // How many ended sessions the Activity panel keeps beside the running ones.
 // The Space records every session a Computer ran; a long-lived machine would
@@ -126,11 +125,11 @@ export function processDetail(item: ProcessSessionItem, now: number): string | n
 // flag or resume position and must survive a strict allowlist, because the
 // reader can copy the resume command straight into a shell.
 export interface CodingAgentMeta {
-  /** Display label rendered in `<Badge tone="subtle">`: "dsh" | "pi" | "Codex" | "Claude" */
+  /** Display label rendered in `<Badge tone="subtle">`: "dsh" | "pi" | "Codex" | "Claude" | "Antigravity" | "OpenCode" */
   tool: string;
   /** Safe allowlisted session identifier extracted from explicit CLI flags, if present */
   sessionId: string | null;
-  /** Copy text for the session action: dsh -> sessionId; pi/codex/claude -> safe resume command */
+  /** Copy text for the session action: dsh -> sessionId; other coding agents -> safe resume command */
   copyValue: string | null;
   /** Whether copyValue is a resume command vs bare session ID (selects aria-label) */
   copyKind: "session" | "resume" | null;
@@ -392,9 +391,21 @@ export function detectCodingAgent(item: ProcessSessionItem): CodingAgentMeta | n
       break;
     case "claude":
       tool = "Claude";
-      collected = flagValue(args, ["--resume", "--session-id"]);
+      collected = flagValue(args, ["--resume", "-r", "--session-id"]);
       copyKind = "resume";
       copyValueOf = (id) => `claude --resume ${id}`;
+      break;
+    case "agy":
+      tool = "Antigravity";
+      collected = flagValue(args, ["--resume", "--conversation", "-r"]);
+      copyKind = "resume";
+      copyValueOf = (id) => `agy --resume ${id}`;
+      break;
+    case "opencode":
+      tool = "OpenCode";
+      collected = flagValue(args, ["--session", "-s"]);
+      copyKind = "resume";
+      copyValueOf = (id) => `opencode -s ${id}`;
       break;
     default:
       return null;
