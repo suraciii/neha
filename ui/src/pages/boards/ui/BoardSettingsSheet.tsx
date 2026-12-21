@@ -214,6 +214,7 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
   // not create a second invitation.
   const [inviting, setInviting] = createSignal(false);
   const [inviteError, setInviteError] = createSignal<string | null>(null);
+  let sheetRoot: HTMLDivElement | undefined;
   let pendingInviteUrl: string | null = null;
   const inviteCopy = createCopyFeedback();
   // Outside-Space invitations are created by a Space Owner or Admin, and only
@@ -528,8 +529,17 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
 
   // After a row disappears the keyboard lands on the nearest remaining Grant
   // control, or on the dialog's Close when the list is empty.
-  function focusAfterRevoke(): HTMLElement | null {
-    const dialog = document.querySelector<HTMLElement>(".board-settings");
+  function focusAfterRevoke(key?: string): HTMLElement | null {
+    const dialog = sheetRoot?.isConnected ? sheetRoot : null;
+    if (key !== undefined) {
+      const ownRow = [...(dialog?.querySelectorAll<HTMLElement>("[data-grant-row]") ?? [])].find(
+        (row) => row.dataset.grantRow === key,
+      );
+      const own = ownRow?.querySelector<HTMLElement>(
+        "[data-board-role]:not([hidden]), .board-settings__role, .board-settings__remove:not([hidden])",
+      );
+      if (own?.isConnected && !(own as HTMLButtonElement).disabled) return own;
+    }
     const groups = [
       "[data-board-role]:not([hidden]), .board-settings__remove:not([hidden])",
       ".board-settings__role, .board-settings__add select, .board-settings__add button",
@@ -607,7 +617,7 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
     const name = t("boards.grants.everyone");
     const role = () => props.board().everyone;
     return (
-      <div class="board-settings__grant board-settings__grant--everyone">
+      <div class="board-settings__grant board-settings__grant--everyone" data-grant-row="everyone">
         <span class="board-settings__everyone-mark" aria-hidden="true">
           <Icon name="globe" size="sm" />
         </span>
@@ -618,7 +628,7 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
         >
           <Show
             when={!archived()}
-            fallback={<Show when={role()}>{(held) => <Badge>{roleLabel(held())}</Badge>}</Show>}
+            fallback={<Badge>{role() ? roleLabel(role()) : t("boards.grants.noneRole")}</Badge>}
           >
             <Select
               class="board-settings__role"
@@ -647,7 +657,7 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
               hiddenTrigger
               disabled={busy()}
               working={busy()}
-              fallback={() => focusAfterRevoke()}
+              fallback={() => focusAfterRevoke("everyone")}
               onArm={() => setRevokeArmed("everyone")}
               onCancel={() =>
                 setRevokeArmed((current) => (current === "everyone" ? null : current))
@@ -665,7 +675,7 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
               disabled={busy()}
               working={busy()}
               actionClass="board-settings__remove"
-              fallback={() => focusAfterRevoke()}
+              fallback={() => focusAfterRevoke("everyone")}
               onArm={() => setRevokeArmed("everyone")}
               onCancel={() =>
                 setRevokeArmed((current) => (current === "everyone" ? null : current))
@@ -684,7 +694,7 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
     const personal = () => member.role ?? null;
     const effective = () => effectiveRole(personal(), props.board().everyone);
     return (
-      <div class="board-settings__grant">
+      <div class="board-settings__grant" data-grant-row={key()}>
         <Avatar name={userName(id())} small />
         <span class="board-settings__person">
           <span class="board-settings__who">{userName(id())}</span>
@@ -719,7 +729,7 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
             hiddenTrigger
             disabled={busy()}
             working={busy()}
-            fallback={() => focusAfterRevoke()}
+            fallback={() => focusAfterRevoke(key())}
             onArm={() => setRevokeArmed(key())}
             onCancel={() => setRevokeArmed((current) => (current === key() ? null : current))}
             onConfirm={() => revoke({ kind: "user", id: id() })}
@@ -734,7 +744,7 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
     const key = () => `bot:${id()}`;
     const known = () => props.bots.find((bot) => bot.id === id());
     return (
-      <div class="board-settings__grant">
+      <div class="board-settings__grant" data-grant-row={key()}>
         <Show
           when={known()}
           fallback={
@@ -761,7 +771,7 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
             disabled={busy()}
             working={busy()}
             actionClass="board-settings__remove"
-            fallback={() => focusAfterRevoke()}
+            fallback={() => focusAfterRevoke(key())}
             onArm={() => setRevokeArmed(key())}
             onCancel={() => setRevokeArmed((current) => (current === key() ? null : current))}
             onConfirm={() => revoke({ kind: "bot", id: id() })}
@@ -879,6 +889,9 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
       size="md"
       class="board-settings"
       busy={busy()}
+      panelRef={(element) => {
+        sheetRoot = element;
+      }}
       onClose={requestClose}
       onEscape={() => {
         if (closeArmed()) {

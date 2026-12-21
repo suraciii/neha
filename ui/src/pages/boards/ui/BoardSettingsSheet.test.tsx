@@ -1165,4 +1165,97 @@ describe("BoardSettingsSheet", () => {
     await waitFor(() => expect(document.querySelector(".inline-confirm")).toBeNull());
     expect(everyone.value).toBe("post");
   });
+
+  it("returns focus to the third row's role trigger after cancelling or escaping its removal", async () => {
+    const muse: User = { id: "u4", display_name: "Muse" } as User;
+    renderSheet(
+      boardOf({
+        members: [
+          { member: { kind: "user", id: "u2" }, role: "read" },
+          { member: { kind: "user", id: "u3" }, role: "post" },
+          { member: { kind: "user", id: "u4" }, role: "manage" },
+        ],
+      }),
+      {
+        initialTab: "share",
+        users: [{ id: "u1", display_name: "Ada" } as User, grace, linus, muse],
+      },
+    );
+    const row = [...document.querySelectorAll<HTMLElement>(".board-settings__grant")].find(
+      (known) => known.textContent?.includes("Muse"),
+    )!;
+    const trigger = within(row).getByRole<HTMLButtonElement>("button", {
+      name: t("boards.grants.roleFor", { name: "Muse" }),
+    });
+    const openRemoval = async () => {
+      flush(() => fireEvent.click(trigger));
+      const remove = await waitFor(() =>
+        within(document.body).getByRole("menuitem", { name: t("grants.roleMenu.remove") }),
+      );
+      flush(() => fireEvent.click(remove));
+      await waitFor(() => expect(row.querySelector(".inline-confirm")).toBeTruthy());
+    };
+    await openRemoval();
+    const cancel = [...row.querySelectorAll<HTMLButtonElement>(".inline-confirm button")].find(
+      (button) => button.textContent?.trim() === t("common.cancel"),
+    )!;
+    flush(() => fireEvent.click(cancel));
+    await waitFor(() => expect(row.querySelector(".inline-confirm")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    expect(row.textContent).toContain(t("group.role.manage"));
+
+    await openRemoval();
+    const cancelButton = row.querySelector<HTMLButtonElement>(".inline-confirm button")!;
+    await waitFor(() => expect(document.activeElement).toBe(cancelButton));
+    flush(() => fireEvent.keyDown(cancelButton, { key: "Escape" }));
+    await waitFor(() => expect(row.querySelector(".inline-confirm")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+
+  it("shows no access for Everyone on an archived Board without an Everyone Grant", () => {
+    renderSheet(boardOf({ archived: true }), { initialTab: "share" });
+    const row = [...document.querySelectorAll<HTMLElement>(".board-settings__grant")].find(
+      (known) => known.textContent?.includes(t("boards.grants.everyone")),
+    );
+    if (!row) throw new Error("no Everyone row");
+    expect(row.textContent).toContain(t("boards.grants.noneRole"));
+    expect(row.querySelector(".board-settings__remove")).toBeNull();
+    expect(within(row).queryByRole("combobox")).toBeNull();
+  });
+
+  it("keeps the row and shows the refusal when a role write is rejected", async () => {
+    const { command } = renderSheet(
+      boardOf({ members: [{ member: { kind: "user", id: "u2" }, role: "read" }] }),
+      { initialTab: "share", users: [grace] },
+    );
+    command.mockImplementation(async (name: string) => {
+      if (name === "board_grant_set") {
+        throw new ProtocolError("forbidden", "only a Board manager may change the Board");
+      }
+      return {};
+    });
+    const row = [...document.querySelectorAll<HTMLElement>(".board-settings__grant")].find(
+      (known) => known.textContent?.includes("Grace"),
+    )!;
+    const trigger = within(row).getByRole<HTMLButtonElement>("button", {
+      name: t("boards.grants.roleFor", { name: "Grace" }),
+    });
+    flush(() => fireEvent.click(trigger));
+    const manage = await waitFor(() =>
+      within(document.body).getByRole("menuitem", {
+        name: new RegExp(`^${t("group.role.manage")}`),
+      }),
+    );
+    flush(() => fireEvent.click(manage));
+    await waitFor(() =>
+      expect(document.querySelector(".board-settings [role=alert]")?.textContent).toContain(
+        t("boards.error.forbidden"),
+      ),
+    );
+    expect(row.isConnected).toBe(true);
+    expect(row.textContent).toContain(t("group.role.read"));
+    expect(trigger.isConnected).toBe(true);
+    await waitFor(() => expect(trigger.disabled).toBe(false));
+    expect(command).toHaveBeenCalledTimes(1);
+  });
 });

@@ -171,6 +171,7 @@ export default function GroupMembers(props: GroupMembersProps) {
   // One row asks for confirmation at a time; Cancel or a successful revoke
   // closes it, so a late answer never opens another row's confirmation.
   const [revokeArmed, setRevokeArmed] = createSignal<string | null>(null);
+  let sheetRoot: HTMLDivElement | undefined;
   const inviteCopy = createCopyFeedback();
 
   const userName = (id: string) =>
@@ -347,8 +348,17 @@ export default function GroupMembers(props: GroupMembersProps) {
 
   // After a row disappears the keyboard lands on the nearest remaining member
   // control, or on the dialog's Close when nothing else is left.
-  function focusAfterRevoke(): HTMLElement | null {
-    const dialog = document.querySelector<HTMLElement>(".group-sheet");
+  function focusAfterRevoke(key?: string): HTMLElement | null {
+    const dialog = sheetRoot?.isConnected ? sheetRoot : null;
+    if (key !== undefined) {
+      const ownRow = [...(dialog?.querySelectorAll<HTMLElement>("[data-member-row]") ?? [])].find(
+        (row) => row.dataset.memberRow === key,
+      );
+      const own = ownRow?.querySelector<HTMLElement>(
+        "[data-group-role]:not([hidden]), .group-members__role-select, .group-members__remove:not([hidden])",
+      );
+      if (own?.isConnected && !(own as HTMLButtonElement).disabled) return own;
+    }
     const groups = [
       "[data-group-role]:not([hidden]), .group-members__remove:not([hidden])",
       ".group-members__add select, .group-members__add button, .group-members__make-public, .dialog__close",
@@ -388,7 +398,7 @@ export default function GroupMembers(props: GroupMembersProps) {
     const personal = () => known.role ?? null;
     const effective = () => effectiveRole(personal(), props.group.everyone);
     return (
-      <div class="group-members__row">
+      <div class="group-members__row" data-member-row={key()}>
         <Avatar name={userName(id())} small />
         <span class="group-members__name">
           <span>{userName(id())}</span>
@@ -423,7 +433,7 @@ export default function GroupMembers(props: GroupMembersProps) {
               hiddenTrigger
               disabled={busy()}
               working={busy()}
-              fallback={() => focusAfterRevoke()}
+              fallback={() => focusAfterRevoke(key())}
               onArm={() => setRevokeArmed(key())}
               onCancel={() => setRevokeArmed((current) => (current === key() ? null : current))}
               onConfirm={() => revokeUserRow(known, key())}
@@ -440,7 +450,7 @@ export default function GroupMembers(props: GroupMembersProps) {
     const visibleBot = () => botOf(id());
     const removableByRemove = () => props.soloLocal === true || !canManage();
     return (
-      <div class="group-members__row">
+      <div class="group-members__row" data-member-row={key()}>
         <Show
           when={visibleBot()}
           keyed
@@ -516,7 +526,7 @@ export default function GroupMembers(props: GroupMembersProps) {
             disabled={busy()}
             working={busy()}
             actionClass="group-members__remove"
-            fallback={() => focusAfterRevoke()}
+            fallback={() => focusAfterRevoke(key())}
             onArm={() => setRevokeArmed(key())}
             onCancel={() => setRevokeArmed((current) => (current === key() ? null : current))}
             onConfirm={() => revokeBotRow(known, key())}
@@ -533,6 +543,9 @@ export default function GroupMembers(props: GroupMembersProps) {
       size="md"
       class="group-sheet"
       busy={busy()}
+      panelRef={(element) => {
+        sheetRoot = element;
+      }}
       onClose={props.onClose}
     >
       <div class="group-sheet__form">
@@ -568,7 +581,10 @@ export default function GroupMembers(props: GroupMembersProps) {
                 <h3 class="group-sheet__legend" id="group-members-everyone">
                   {t("group.members.everyone")}
                 </h3>
-                <div class="group-members__row group-members__row--everyone">
+                <div
+                  class="group-members__row group-members__row--everyone"
+                  data-member-row="everyone"
+                >
                   <span class="group-members__everyone" aria-hidden="true">
                     <Icon name="globe" size="sm" />
                   </span>
@@ -602,7 +618,7 @@ export default function GroupMembers(props: GroupMembersProps) {
                       disabled={busy()}
                       working={busy()}
                       actionClass="group-members__remove"
-                      fallback={() => focusAfterRevoke()}
+                      fallback={() => focusAfterRevoke("everyone")}
                       onArm={() => setRevokeArmed("everyone")}
                       onCancel={() =>
                         setRevokeArmed((current) => (current === "everyone" ? null : current))

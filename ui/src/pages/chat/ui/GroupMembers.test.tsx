@@ -690,6 +690,9 @@ describe("GroupMembers", () => {
     const shared = renderMembers();
     const sharedSection = document.getElementById("group-members-bots")?.closest("section");
     expect(sharedSection?.textContent).toContain(t("group.members.addedBy", { name: "Ada" }));
+    expect(sharedSection?.textContent).toContain(
+      t("group.members.addedBy", { name: t("grants.you", { name: "Ada" }) }),
+    );
     expect(sharedSection?.textContent).toContain(t("group.role.post"));
     expect(sharedSection?.textContent).toContain(t("group.members.revoke"));
     expect(sharedSection?.textContent).not.toContain(t("common.remove"));
@@ -1234,5 +1237,85 @@ describe("GroupMembers", () => {
     expect(document.body.textContent).toContain(
       t("grants.add.userPreview", { name: "Linus", container: t("grants.container.group") }),
     );
+  });
+
+  it("returns focus to the third row's role trigger after cancelling its removal", async () => {
+    const muse: User = { id: "u4", display_name: "Muse" } as User;
+    const group: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Design",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "manage" },
+        { member: { kind: "user", id: "u2" }, role: "read" },
+        { member: { kind: "user", id: "u3" }, role: "post" },
+        { member: { kind: "user", id: "u4" }, role: "manage" },
+      ],
+      status: "idle",
+      active_runs: [],
+    } as Group;
+    renderLiveMembers(group, { users: [users[0]!, grace, linus, muse] });
+    const row = [...document.querySelectorAll<HTMLElement>(".group-members__row")].find((known) =>
+      known.textContent?.includes("Muse"),
+    )!;
+    const trigger = within(row).getByRole<HTMLButtonElement>("button", {
+      name: t("group.members.roleFor", { name: "Muse" }),
+    });
+    flush(() => fireEvent.click(trigger));
+    const remove = await waitFor(() =>
+      within(document.body).getByRole("menuitem", { name: t("grants.roleMenu.remove") }),
+    );
+    flush(() => fireEvent.click(remove));
+    await waitFor(() => expect(row.querySelector(".inline-confirm")).toBeTruthy());
+    const cancel = [...row.querySelectorAll<HTMLButtonElement>(".inline-confirm button")].find(
+      (button) => button.textContent?.trim() === t("common.cancel"),
+    )!;
+    flush(() => fireEvent.click(cancel));
+    await waitFor(() => expect(row.querySelector(".inline-confirm")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    expect(row.textContent).toContain(t("group.role.manage"));
+  });
+
+  it("keeps the row and shows a refused role change", async () => {
+    const group: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Design",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "manage" },
+        { member: { kind: "user", id: "u2" }, role: "read" },
+      ],
+      status: "idle",
+      active_runs: [],
+    } as Group;
+    const { onChangeGrant } = renderLiveMembers(group, {
+      users: [users[0]!, grace],
+      onChangeGrant: async () => "Only a Group manager sets a role.",
+    });
+    const row = [...document.querySelectorAll<HTMLElement>(".group-members__row")].find((known) =>
+      known.textContent?.includes("Grace"),
+    )!;
+    const trigger = within(row).getByRole<HTMLButtonElement>("button", {
+      name: t("group.members.roleFor", { name: "Grace" }),
+    });
+    flush(() => fireEvent.click(trigger));
+    const manage = await waitFor(() =>
+      within(document.body).getByRole("menuitem", {
+        name: new RegExp(`^${t("group.role.manage")}`),
+      }),
+    );
+    flush(() => fireEvent.click(manage));
+    await waitFor(() =>
+      expect(document.querySelector(".group-sheet [role=alert]")?.textContent).toBe(
+        "Only a Group manager sets a role.",
+      ),
+    );
+    expect(row.isConnected).toBe(true);
+    expect(row.textContent).toContain(t("group.role.read"));
+    expect(trigger.isConnected).toBe(true);
+    await waitFor(() => expect(trigger.disabled).toBe(false));
+    expect(onChangeGrant).toHaveBeenCalledTimes(1);
   });
 });
