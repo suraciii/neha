@@ -813,6 +813,26 @@ async fn fixture() -> Fixture {
         }),
     );
     fixture.push_row(
+        "labs_overrides",
+        json!({
+            "scope": "space",
+            "user_id": "",
+            "flag_key": "retired_space_lab",
+            "enabled": 1,
+            "updated_seq": 7_i64,
+        }),
+    );
+    fixture.push_row(
+        "labs_overrides",
+        json!({
+            "scope": "user",
+            "user_id": ids.owner.to_string(),
+            "flag_key": "retired_user_lab",
+            "enabled": 0,
+            "updated_seq": 8_i64,
+        }),
+    );
+    fixture.push_row(
         "accounts",
         json!({
             "id": ids.owner.to_string(),
@@ -1136,7 +1156,7 @@ async fn import_sqlite_archive_round_trip_sanitizes_and_verifies() {
     );
     assert_eq!(
         meta.get("min_reader_version").map(String::as_str),
-        Some("59")
+        Some("60")
     );
     assert_eq!(
         meta.get("space_scope").map(String::as_str),
@@ -1223,6 +1243,32 @@ async fn import_sqlite_archive_round_trip_sanitizes_and_verifies() {
             1,
             1_700_000_000_000_001_i64,
         )]
+    );
+    let labs: Vec<(String, String, String, i64, i64)> = sqlx::query_as(
+        "SELECT scope, user_id, flag_key, enabled, updated_seq FROM labs_overrides \
+         ORDER BY scope ASC, user_id ASC, flag_key ASC",
+    )
+    .fetch_all(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(
+        labs,
+        vec![
+            (
+                "space".to_owned(),
+                String::new(),
+                "retired_space_lab".to_owned(),
+                1,
+                7,
+            ),
+            (
+                "user".to_owned(),
+                fixture.ids.owner.to_string(),
+                "retired_user_lab".to_owned(),
+                0,
+                8,
+            ),
+        ]
     );
 
     let identities: Vec<(String, String, String)> =
@@ -2322,6 +2368,32 @@ mod postgres {
                 1,
                 1_700_000_000_000_001_i64,
             )]
+        );
+        let labs: Vec<(String, String, String, i64, i64)> = sqlx::query_as(
+            "SELECT scope, user_id, flag_key, enabled::BIGINT, updated_seq FROM labs_overrides \
+             ORDER BY scope ASC, user_id ASC, flag_key ASC",
+        )
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(
+            labs,
+            vec![
+                (
+                    "space".to_owned(),
+                    String::new(),
+                    "retired_space_lab".to_owned(),
+                    1,
+                    7,
+                ),
+                (
+                    "user".to_owned(),
+                    fixture.ids.owner.to_string(),
+                    "retired_user_lab".to_owned(),
+                    0,
+                    8,
+                ),
+            ]
         );
         for table in [
             "space_secrets",

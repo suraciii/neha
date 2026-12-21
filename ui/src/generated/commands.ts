@@ -1810,6 +1810,20 @@ locked_off: boolean,
 reason: FlagReason, };
 
 /**
+ * The public answer of `labs_set`: the updated experimental feature view plus
+ * the deployment ruleset revision it was evaluated against.
+ */
+export type LabsSetResult = {
+/**
+ * Deployment ruleset revision at the time of the write.
+ */
+revision: number,
+/**
+ * Updated view of the modified experimental feature.
+ */
+lab: LabFlagView, };
+
+/**
  * The caller's pin choice for one Library item.
  */
 export type LibraryPinSetResult = {
@@ -4763,6 +4777,7 @@ export type CommandResultMap = {
   space_settings: SpaceSettings;
   space_info: SpaceInfoResult;
   feature_flags: FeatureFlagsResult;
+  labs_set: LabsSetResult;
   space_update: SpaceUpdateResult;
   space_quotas_update: SpaceQuotasUpdateResult;
   user_set_role: UserRoleResult;

@@ -1793,6 +1793,16 @@ pub struct ApprovalExceptionView {
     pub created_at: i64,
 }
 
+/// One persisted experimental (`Labs`) override row in Space state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LabsOverrideRecord {
+    /// Whether the override explicitly enables (`true`) or disables (`false`)
+    /// the flag. Resets delete the row instead of storing a tombstone.
+    pub enabled: bool,
+    /// Record sequence number of the last `neha.labs.set` event that wrote this row.
+    pub updated_seq: i64,
+}
+
 /// One entry of a Bot's memory.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "state.ts")]

@@ -23,6 +23,7 @@ Contracts live in [../specs/](../specs/). Domain terms live in [../CONTEXT.md](.
 - [Operate a Neha Cluster](cluster.md) — run the Kubernetes Gateway, Host, Space, and Supervisor roles; roll out schema changes; run more than one compute pool; drain nodes; monitor leases; archive silent Workspaces; and back up PostgreSQL and S3.
 - [Notifications](notifications.md) — enable Web Push on a phone or desktop, read why a client cannot subscribe, use the desktop app's native notices, and mute a Bot, Group, or Space.
 - [Chat channels](channels.md) — Connect a WeChat (ClawBot) account to a Space.
+- [Feature toggles and experimental features](features.md) — configure Deployment flags, manage experimental features in Settings, and use `neha feature`.
 - [Computers](computer.md) — the Default Computer a new Bot starts on, extra Hosted Computers and their sharing, adding an SSH Computer, pairing the machine that runs the Space, the Local Computer's working directory and Workspace layout, and the Local Computer's execution policy.
 - [Let a Bot work on its Computer](tools.md) — the shell and file tools, the Bot's directory inside its Workspace, and their limits.
 - [Watch and control a Bot's Screen](screen.md) — watch or take control of a Local or Hosted Computer's Screen, follow the Bot's current action, use touch or a trackpad, and switch between the Screen, Processes, and Chat files views.

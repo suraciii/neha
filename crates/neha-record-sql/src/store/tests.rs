@@ -1050,6 +1050,16 @@ fn draft(kind: EventKind) -> EventDraft {
             }),
         )
         .acting(user),
+        EventKind::LabsFlagSet => EventDraft::new(
+            kind,
+            Author::User(user),
+            serde_json::json!({
+                "scope": "user",
+                "user": user,
+                "key": "test_user_lab",
+                "enabled": true,
+            }),
+        ),
     }
 }
 

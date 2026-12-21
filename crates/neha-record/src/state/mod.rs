@@ -117,6 +117,7 @@ pub mod access;
 pub mod approval_exceptions;
 pub mod approvals;
 pub mod board;
+pub mod labs;
 pub mod overlay;
 pub use approvals::{ApprovalRefusal, GroupApprovalFacts, LocalTrustTier};
 pub use board::forms_cycle;
@@ -1052,6 +1053,10 @@ pub struct State {
     /// disabled override, so an absent row always reads the default.
     #[serde(default)]
     pub approval_exceptions: HashMap<(Id, String), ApprovalExceptionView>,
+    /// Persisted experimental (`Labs`) overrides keyed by `(scope, user_id, flag_key)`.
+    /// `user_id` is `None` for Space scope and `Some(user)` for User scope.
+    #[serde(default)]
+    pub labs_overrides: HashMap<(neha::flags::LabsScope, Option<Id>, String), LabsOverrideRecord>,
     /// The Bot each User opens first, when they chose one.
     pub primary_bots: HashMap<Id, Id>,
     /// The Users whose entry point was already written, so the Space offers a
@@ -1872,6 +1877,7 @@ pub fn apply_event<S: StateAccess, C: ColdAccess>(
             EventData::ApprovalExceptionToggled(data) => {
                 approval_exceptions::apply_toggled(state, event, data)?
             }
+            EventData::LabsFlagSet(data) => labs::apply_set(state, event, data)?,
             EventData::UserPrimaryBotSet(data) => {
                 let Author::User(author) = event.author else {
                     return Err("a Primary Bot is chosen by a User".to_owned());

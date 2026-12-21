@@ -216,6 +216,11 @@ export function createNotificationsSectionState() {
   return { busy, setBusy, error, setError };
 }
 
+export function createLabsSectionState() {
+  const [armedDisable, setArmedDisable] = createSignal<string | null>(null);
+  return { armedDisable, setArmedDisable };
+}
+
 export function createSettingsSectionState() {
   return {
     account: createAccountSectionState(),
@@ -225,6 +230,7 @@ export function createSettingsSectionState() {
     invitations: createInvitationsSectionState(),
     members: createMembersSectionState(),
     notifications: createNotificationsSectionState(),
+    labs: createLabsSectionState(),
   };
 }
 
@@ -247,4 +253,5 @@ export function disarmSettingsConfirmations(state: ReturnType<typeof createSetti
   state.members.setRemoveImpact(null);
   state.members.setArmedLeave(false);
   state.members.setLeaveImpact(null);
+  state.labs.setArmedDisable(null);
 }

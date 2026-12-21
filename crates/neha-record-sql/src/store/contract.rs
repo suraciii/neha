@@ -4514,6 +4514,176 @@ async fn bot_deletion_keeps_read_only_page_archives<F: ContractFixture>() {
     );
 }
 
+async fn labs_override_rows(fixture: &ContractStores) -> Vec<(String, String, String, i64)> {
+    let metadata = fixture.store.projection_metadata().await.unwrap();
+    let Some(hot) = metadata.hot_projections else {
+        return Vec::new();
+    };
+    let mut rows: Vec<_> = hot
+        .labs_overrides
+        .into_iter()
+        .map(|row| (row.scope, row.user_id, row.flag_key, row.enabled))
+        .collect();
+    rows.sort();
+    rows
+}
+
+async fn labs_overrides_follow_events_and_user_removal<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let owner = Id::new();
+    let member = Id::new();
+    assert!(
+        labs_override_rows(&fixture).await.is_empty(),
+        "a fresh Space starts without labs overrides"
+    );
+    fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "labs:seed",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(member),
+                    json!({"display_name": "Grace", "is_admin": false}),
+                ),
+                EventDraft::new(
+                    EventKind::LabsFlagSet,
+                    Author::User(owner),
+                    json!({
+                        "key": "retired_space_flag",
+                        "scope": "space",
+                        "enabled": true,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::LabsFlagSet,
+                    Author::User(owner),
+                    json!({
+                        "key": "test_user_lab",
+                        "scope": "user",
+                        "user": owner,
+                        "enabled": true,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::LabsFlagSet,
+                    Author::User(member),
+                    json!({
+                        "key": "test_user_lab",
+                        "scope": "user",
+                        "user": member,
+                        "enabled": false,
+                    }),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    fixture.rebuild_projections().await;
+    let mut expected_seeded = vec![
+        (
+            "space".to_owned(),
+            String::new(),
+            "retired_space_flag".to_owned(),
+            1,
+        ),
+        (
+            "user".to_owned(),
+            owner.to_string(),
+            "test_user_lab".to_owned(),
+            1,
+        ),
+        (
+            "user".to_owned(),
+            member.to_string(),
+            "test_user_lab".to_owned(),
+            0,
+        ),
+    ];
+    expected_seeded.sort();
+    assert_eq!(labs_override_rows(&fixture).await, expected_seeded);
+
+    // Updating and resetting overrides updates/deletes rows on both backends.
+    fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "labs:update-and-reset",
+            vec![
+                EventDraft::new(
+                    EventKind::LabsFlagSet,
+                    Author::User(owner),
+                    json!({
+                        "key": "retired_space_flag",
+                        "scope": "space",
+                        "enabled": false,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::LabsFlagSet,
+                    Author::User(owner),
+                    json!({
+                        "key": "test_user_lab",
+                        "scope": "user",
+                        "user": owner,
+                        "enabled": null,
+                    }),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    fixture.rebuild_projections().await;
+    let mut expected_updated = vec![
+        (
+            "space".to_owned(),
+            String::new(),
+            "retired_space_flag".to_owned(),
+            0,
+        ),
+        (
+            "user".to_owned(),
+            member.to_string(),
+            "test_user_lab".to_owned(),
+            0,
+        ),
+    ];
+    expected_updated.sort();
+    assert_eq!(labs_override_rows(&fixture).await, expected_updated);
+
+    // Removing a User deletes their User-scoped overrides while leaving Space
+    // overrides intact.
+    fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "labs:remove-member",
+            vec![EventDraft::new(
+                EventKind::UserRemoved,
+                Author::User(member),
+                json!({"user": member, "owner": owner}),
+            )],
+        ))
+        .await
+        .unwrap();
+    fixture.rebuild_projections().await;
+    assert_eq!(
+        labs_override_rows(&fixture).await,
+        vec![(
+            "space".to_owned(),
+            String::new(),
+            "retired_space_flag".to_owned(),
+            0,
+        )]
+    );
+}
+
 async fn approval_exception_rows(
     fixture: &ContractStores,
 ) -> Vec<(String, String, String, String, i64, i64)> {
@@ -11426,6 +11596,7 @@ macro_rules! contract_tests {
 
             contract_case!(library_pins_round_trip_cap_and_scope_isolation);
             contract_case!(approval_exceptions_follow_events_and_user_removal);
+            contract_case!(labs_overrides_follow_events_and_user_removal);
 
             contract_case!(search_pages_matches_titles_case_insensitively);
 

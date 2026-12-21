@@ -69,6 +69,12 @@
     margin-top: var(--sp-1);
   }
 
+  .settings-labs__actions {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: var(--sp-1);
+  }
+
   .settings-fold__summary {
     display: flex;
     align-items: center;

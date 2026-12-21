@@ -886,6 +886,7 @@ fn negotiate_hello(
             neha::surface::OUTGOING_DRAFT_CAPABILITY.to_owned(),
             STANDING_WORK_WORKDAYS_CAPABILITY.to_owned(),
             neha::surface::FEATURE_FLAGS_CAPABILITY.to_owned(),
+            neha::surface::LABS_CAPABILITY.to_owned(),
         ],
         release,
     })
@@ -1540,8 +1541,9 @@ mod tests {
                 neha::surface::OUTGOING_DRAFT_CAPABILITY.to_owned(),
                 STANDING_WORK_WORKDAYS_CAPABILITY.to_owned(),
                 neha::surface::FEATURE_FLAGS_CAPABILITY.to_owned(),
+                neha::surface::LABS_CAPABILITY.to_owned(),
             ],
-            "the hello keeps the protocol-43 capabilities, adds workdays and feature_flags, and advertises no direct staging"
+            "the hello keeps the protocol-44 capabilities, adds workdays, feature_flags, and labs, and advertises no direct staging"
         );
         assert!(
             capabilities.contains(&STANDING_WORK_WORKDAYS_CAPABILITY.to_owned()),

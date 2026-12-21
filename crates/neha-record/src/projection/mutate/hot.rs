@@ -13,10 +13,10 @@ use crate::entities::dto::{
 use crate::projection::{
     ActiveRunEntryRow, ActiveRunRow, ApprovalExceptionRow, ApprovalRuleRow, BoardGrantRow,
     BoardRow, BotRow, ChatRow, ComputerGrantRow, ComputerRow, FirstUseConsentRow, GroupMemberRow,
-    GroupRow, McpRow, ModelRow, NotificationMuteRow, OwnerComputerConsentRow, PluginRow,
-    ProjectionBase, ProjectionKey, ProjectionMaterializeError, ProjectionMutation, ProjectionRow,
-    ProjectionRowKey, ProjectionTable, ProviderRow, RunScope, ScreenGenerationRow, ScreenMoveRow,
-    ScriptRunConsentRow, SkillRow, SpaceSettingsRow, SpaceUserRow, StandingWorkRow,
+    GroupRow, LabsOverrideRow, McpRow, ModelRow, NotificationMuteRow, OwnerComputerConsentRow,
+    PluginRow, ProjectionBase, ProjectionKey, ProjectionMaterializeError, ProjectionMutation,
+    ProjectionRow, ProjectionRowKey, ProjectionTable, ProviderRow, RunScope, ScreenGenerationRow,
+    ScreenMoveRow, ScriptRunConsentRow, SkillRow, SpaceSettingsRow, SpaceUserRow, StandingWorkRow,
     UserPreferenceRow, VaultEntryRow, encode_sorted_json,
 };
 use crate::state::{
@@ -568,6 +568,23 @@ fn collect_config_entities(
                 output.delete(ProjectionMutation::ApprovalExceptionDelete {
                     user_id: *user,
                     id: id.clone(),
+                });
+            }
+        }
+    }
+    for ((scope, user, flag_key), change) in &delta.labs_overrides.changes {
+        match change {
+            Change::Upsert(touch) => {
+                output.upsert(
+                    &LabsOverrideRow::from_record(*scope, *user, flag_key, touch.value),
+                    false,
+                )?;
+            }
+            Change::Delete { .. } | Change::Evict(_) => {
+                output.delete(ProjectionMutation::LabsOverrideDelete {
+                    scope: *scope,
+                    user_id: *user,
+                    flag_key: flag_key.clone(),
                 });
             }
         }

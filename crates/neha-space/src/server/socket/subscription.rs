@@ -1198,6 +1198,7 @@ mod tests {
         [
             neha::surface::APPROVAL_MODE_CAPABILITY,
             neha::surface::APPROVAL_EXCEPTIONS_CAPABILITY,
+            neha::surface::LABS_CAPABILITY,
             neha::surface::BOT_INSTRUCTIONS_CAPABILITY,
             neha::surface::BOT_MANAGEMENT_CAPABILITY,
             neha::surface::BOT_PICTURE_CAPABILITY,
@@ -1366,6 +1367,7 @@ mod tests {
             EventKind::ApprovalExceptionAdded,
             EventKind::ApprovalExceptionRemoved,
             EventKind::ApprovalExceptionToggled,
+            EventKind::LabsFlagSet,
         ]
     }
 

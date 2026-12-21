@@ -334,6 +334,9 @@ impl EventKind {
             Self::ApprovalExceptionAdded
             | Self::ApprovalExceptionRemoved
             | Self::ApprovalExceptionToggled => EventClass::Presentation,
+            // Experimental (Labs) toggles opt Users or Spaces into additive
+            // features; an older reader skips them safely and keeps defaults.
+            Self::LabsFlagSet => EventClass::Presentation,
         }
     }
 }
@@ -1003,6 +1006,11 @@ impl EventKind {
                 data.validate()?;
                 EventData::ApprovalExceptionToggled(data)
             }
+            Self::LabsFlagSet => {
+                let data: LabsFlagSet = decode(data)?;
+                data.validate()?;
+                EventData::LabsFlagSet(data)
+            }
         };
 
         Ok(decoded)
@@ -1119,7 +1127,8 @@ impl EventKind {
             }
             Self::ApprovalExceptionAdded
             | Self::ApprovalExceptionRemoved
-            | Self::ApprovalExceptionToggled => {
+            | Self::ApprovalExceptionToggled
+            | Self::LabsFlagSet => {
                 if !matches!(author, Author::User(_)) || acting.is_some() {
                     return Err(EventDataError::Author);
                 }
@@ -1351,6 +1360,23 @@ impl EventDraft {
                 let data: ApprovalExceptionToggled = decode(&self.data)?;
                 if self.author != Author::User(data.user) {
                     return Err(EventDataError::Author);
+                }
+            }
+            EventKind::LabsFlagSet => {
+                let data: LabsFlagSet = decode(&self.data)?;
+                match data.scope {
+                    crate::flags::LabsScope::User => {
+                        if data.user.map(Author::User) != Some(self.author) {
+                            return Err(EventDataError::Author);
+                        }
+                    }
+                    crate::flags::LabsScope::Space => {
+                        if data.user.is_some() {
+                            return Err(EventDataError::Data(
+                                "a Space-scoped Labs event must not name a user".to_owned(),
+                            ));
+                        }
+                    }
                 }
             }
             // An OAuth client change is the configuring account's own act: no
@@ -2640,6 +2666,52 @@ impl ApprovalExceptionToggled {
             ));
         }
         Ok(())
+    }
+}
+
+/// The data of `neha.labs.set`.
+///
+/// Records a User-scoped or Space-scoped experimental feature override, or a
+/// reset (`enabled: None`) back to the deployment base rule.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct LabsFlagSet {
+    /// Whether this override applies to one User or the whole Space.
+    pub scope: crate::flags::LabsScope,
+    /// The target User when `scope == LabsScope::User`; absent for Space scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub user: Option<Id>,
+    /// Canonical `snake_case` flag key (retired keys stay replay-tolerant).
+    pub key: String,
+    /// `Some(true)` = opt in, `Some(false)` = explicit opt out, `None` = reset
+    /// to inherit the deployment base rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub enabled: Option<bool>,
+}
+
+impl LabsFlagSet {
+    /// Validates the key syntax and scope/user pairing without rejecting
+    /// retired flag keys that no longer appear in [`crate::flags::FeatureFlag::ALL`].
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        if !crate::flags::is_valid_flag_key(&self.key) {
+            return Err(EventDataError::Data(
+                "a Labs event needs a valid snake_case flag key".to_owned(),
+            ));
+        }
+        match (self.scope, self.user) {
+            (crate::flags::LabsScope::User, Some(_)) | (crate::flags::LabsScope::Space, None) => {
+                Ok(())
+            }
+            (crate::flags::LabsScope::User, None) => Err(EventDataError::Data(
+                "a User-scoped Labs event must name its user".to_owned(),
+            )),
+            (crate::flags::LabsScope::Space, Some(_)) => Err(EventDataError::Data(
+                "a Space-scoped Labs event must not name a user".to_owned(),
+            )),
+        }
     }
 }
 

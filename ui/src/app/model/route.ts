@@ -35,6 +35,7 @@ import { spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import type { BoardFocus, BoardFocusRequest } from "@/shared/lib/domain";
 import { compareBotIds } from "@/shared/lib/domain";
+import { isFeatureEnabled } from "@/shared/lib/flags";
 import {
   closeShortcutLayer,
   openShortcutLayer,
@@ -143,6 +144,18 @@ export interface RouteDeps {
   // Space folds its Space-level governance sections into Preferences.
   soloLocal: () => boolean;
   ready: () => boolean;
+  // Evaluated feature flags and an optional view -> flag-key gate table.
+  // Any view whose flag turns off unwinds back to `chats` via
+  // `history.replaceState` so Android/browser history never strands the user.
+  featureFlags?: () => Readonly<Record<string, boolean>>;
+  viewFeatureFlags?: Readonly<Partial<Record<ShellView, string>>>;
+  // Whether the initial feature-flag snapshot has completed (or been skipped
+  // on an N-1 Space). Unwind effects wait for this so deep-links and reloads
+  // never prematurely unwind before `feature_flags` resolves.
+  flagsLoaded?: () => boolean;
+  // Whether the Space currently exposes any localized Space-scoped Labs so
+  // an open `/settings/space-labs` section unwinds cleanly when all retire.
+  hasVisibleSpaceLabs?: () => boolean;
 }
 
 type ChatShortcutRow = { bot: Bot; chat?: never } | { bot?: never; chat: Chat };
@@ -681,15 +694,18 @@ export function createRoute(deps: RouteDeps) {
 
   // A section the open Settings dialog effectively shows whenever the posture
   // changes under it (a live Member change can shrink a shared Local Space back
-  // to a personal one). The URL follows in place, replacing the current entry
-  // rather than pushing a new step. The dialog's chosen section moves too, so
-  // the same effective section reaches the Settings model's reads.
+  // to a personal one, or the last Space Lab can disappear). The URL follows in
+  // place, replacing the current entry rather than pushing a new step.
   createEffect(
     () => {
       if (!settingsOpen()) return null;
       const chosen = settingsSection();
       if (chosen === null) return null;
-      const effective = effectiveSettingsSection(chosen, soloLocal());
+      let effective = effectiveSettingsSection(chosen, soloLocal());
+      if (effective === "space-labs" && deps.hasVisibleSpaceLabs && !deps.hasVisibleSpaceLabs()) {
+        if (deps.flagsLoaded && !deps.flagsLoaded()) return null;
+        effective = "preferences";
+      }
       if (effective === null || effective === chosen) return null;
       return { effective, current: screen(), mobile: isMobile() };
     },
@@ -700,6 +716,40 @@ export function createRoute(deps: RouteDeps) {
       const next: Screen = { ...current, section: effective };
       if (atSettingsAddress()) history.replaceState(next, "", settingsAddress(effective));
       else if (mobile) history.replaceState(next, "");
+    },
+  );
+
+  // If the active main view is gated by a feature flag that turns off live,
+  // unwind in place back to Chats via `history.replaceState` so browser Back
+  // and Android `ROOT_STATE_JS` never land on a hidden surface. Never alter
+  // the URL here: when Settings is open at `/settings/<section>`, only
+  // `closeSettings()` / `leaveSettingsTo()` owns returning the URL to `/`.
+  createEffect(
+    () => {
+      const gates = deps.viewFeatureFlags;
+      const flags = deps.featureFlags?.();
+      if (!gates || !flags) return null;
+      if (deps.flagsLoaded && !deps.flagsLoaded()) return null;
+      const currentView = view();
+      const gateKey = gates[currentView];
+      if (!gateKey || isFeatureEnabled(flags, gateKey)) return null;
+      return { current: screen() };
+    },
+    (pending) => {
+      if (pending === null) return;
+      noteNavigation();
+      clearStrayPage();
+      setView("chats");
+      setBoard(null);
+      setBoardReveal(null);
+      setBoardFocus(null);
+      const next: Screen = {
+        ...pending.current,
+        view: "chats",
+        board: null,
+        bot: null,
+      };
+      history.replaceState(next, "");
     },
   );
 

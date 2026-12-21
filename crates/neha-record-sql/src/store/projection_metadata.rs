@@ -16,11 +16,11 @@ use crate::db::DbExec;
 use crate::projection::{
     ActiveRunEntryRow, ActiveRunRow, ApprovalExceptionRow, ApprovalRuleRow, BoardGrantRow,
     BoardRow, BotRow, ChatRow, ComputerGrantRow, ComputerRow, FirstUseConsentRow, GroupMemberRow,
-    GroupRow, HotProjectionRows, HydratedProjectionTrust, McpRow, ModelRow, NotificationMuteRow,
-    OwnerComputerConsentRow, PluginRow, ProjectionMetadata, ProjectionMutation, ProjectionTable,
-    ProviderRow, QuestionRow, ScreenGenerationRow, ScreenMoveRow, ScriptRunConsentRow, SkillRow,
-    SpaceSettingsRow, SpaceUserRow, StandingWorkRow, StoredActiveRunChildrenRow,
-    StoredVaultRunGrantRow, UserPreferenceRow, VaultEntryRow, writer,
+    GroupRow, HotProjectionRows, HydratedProjectionTrust, LabsOverrideRow, McpRow, ModelRow,
+    NotificationMuteRow, OwnerComputerConsentRow, PluginRow, ProjectionMetadata,
+    ProjectionMutation, ProjectionTable, ProviderRow, QuestionRow, ScreenGenerationRow,
+    ScreenMoveRow, ScriptRunConsentRow, SkillRow, SpaceSettingsRow, SpaceUserRow, StandingWorkRow,
+    StoredActiveRunChildrenRow, StoredVaultRunGrantRow, UserPreferenceRow, VaultEntryRow, writer,
 };
 use neha_record::commit::CommitPlan;
 use neha_record::state::{State, WakeupState};
@@ -241,12 +241,13 @@ pub async fn verify_space_record(exec: &mut DbExec<'_>) -> Result<SpaceVerifyRep
 pub async fn load_hot_projection_rows(
     exec: &mut DbExec<'_>,
 ) -> Result<HotProjectionRows, StoreError> {
-    load_hot_projection_rows_inner(exec, false).await
+    load_hot_projection_rows_inner(exec, false, false).await
 }
 
 async fn load_hot_projection_rows_inner(
     exec: &mut DbExec<'_>,
     skip_approval_exceptions: bool,
+    skip_labs_overrides: bool,
 ) -> Result<HotProjectionRows, StoreError> {
     let mut rows = HotProjectionRows::default();
     Box::pin(load_hot_run_children(exec, &mut rows)).await?;
@@ -256,6 +257,7 @@ async fn load_hot_projection_rows_inner(
         exec,
         &mut rows,
         skip_approval_exceptions,
+        skip_labs_overrides,
     ))
     .await?;
     Box::pin(load_hot_active_run_entities(exec, &mut rows)).await?;
@@ -910,6 +912,7 @@ async fn load_hot_pref_and_consent_entities(
     exec: &mut DbExec<'_>,
     rows: &mut HotProjectionRows,
     skip_approval_exceptions: bool,
+    skip_labs_overrides: bool,
 ) -> Result<(), StoreError> {
     let mut user_prefs_q = exec.sql();
     user_prefs_q
@@ -1063,6 +1066,28 @@ async fn load_hot_pref_and_consent_entities(
             })
             .collect::<Result<Vec<_>, sqlx::Error>>()?
     };
+    let labs_overrides = if skip_labs_overrides {
+        Vec::new()
+    } else {
+        let mut labs_q = exec.sql();
+        labs_q
+            .push("SELECT scope, user_id, flag_key, enabled, updated_seq FROM labs_overrides")
+            .where_space_only()
+            .push(" ORDER BY scope ASC, user_id ASC, flag_key ASC");
+        exec.fetch_all(labs_q)
+            .await?
+            .into_iter()
+            .map(|row| {
+                Ok(LabsOverrideRow {
+                    scope: row.get_str("scope")?,
+                    user_id: row.get_str("user_id")?,
+                    flag_key: row.get_str("flag_key")?,
+                    enabled: row.get_int("enabled")?,
+                    updated_seq: row.get_i64("updated_seq")?,
+                })
+            })
+            .collect::<Result<Vec<_>, sqlx::Error>>()?
+    };
     rows.user_preferences = user_preferences;
     rows.notification_mutes = notification_mutes;
     rows.first_use_consents = first_use_consents;
@@ -1071,6 +1096,7 @@ async fn load_hot_pref_and_consent_entities(
     rows.screen_generations = screen_generations;
     rows.screen_moves = screen_moves;
     rows.approval_exceptions = approval_exceptions;
+    rows.labs_overrides = labs_overrides;
     Ok(())
 }
 
@@ -1174,22 +1200,31 @@ async fn load_hot_active_run_entities(
 pub async fn read_projection_metadata(
     exec: &mut DbExec<'_>,
 ) -> Result<ProjectionMetadata, StoreError> {
-    read_projection_metadata_inner(exec, false).await
+    read_projection_metadata_inner(exec, false, false).await
 }
 
 /// Reads projection metadata for a stopped schema 58 source that predates the
-/// schema 59 `approval_exceptions` projection table. The missing table is
-/// treated as an empty projection: the core-table check tolerates it and Hot
-/// hydration sees no rows.
+/// schema 59 `approval_exceptions` and schema 60 `labs_overrides` tables.
 pub async fn read_projection_metadata_allowing_missing_v59(
     exec: &mut DbExec<'_>,
 ) -> Result<ProjectionMetadata, StoreError> {
-    read_projection_metadata_inner(exec, true).await
+    read_projection_metadata_inner(exec, true, true).await
+}
+
+/// Reads projection metadata for a stopped schema 59 source that predates the
+/// schema 60 `labs_overrides` projection table. The missing table is treated as
+/// an empty projection: the core-table check tolerates it and Hot hydration
+/// sees no rows.
+pub async fn read_projection_metadata_allowing_missing_v60(
+    exec: &mut DbExec<'_>,
+) -> Result<ProjectionMetadata, StoreError> {
+    read_projection_metadata_inner(exec, false, true).await
 }
 
 async fn read_projection_metadata_inner(
     exec: &mut DbExec<'_>,
     allow_missing_approval_exceptions: bool,
+    allow_missing_labs_overrides: bool,
 ) -> Result<ProjectionMetadata, StoreError> {
     let last_seq = auxiliary::read_last_seq(exec).await?;
 
@@ -1260,6 +1295,7 @@ async fn read_projection_metadata_inner(
     if let Some(missing) = ProjectionTable::missing_core(|name| {
         tables.contains(name)
             || (allow_missing_approval_exceptions && name == "approval_exceptions")
+            || (allow_missing_labs_overrides && name == "labs_overrides")
     }) {
         return Err(corrupt(format!(
             "the projection table {missing} is missing; this Space must be restored or rebuilt"
@@ -1283,10 +1319,12 @@ async fn read_projection_metadata_inner(
 
     if metadata.needs_hot_projections(crate::schema::build_schema_version()) {
         let skip_approval_exceptions = !tables.contains("approval_exceptions");
+        let skip_labs_overrides = !tables.contains("labs_overrides");
         metadata.hot_projections = Some(
             Box::pin(load_hot_projection_rows_inner(
                 exec,
                 skip_approval_exceptions,
+                skip_labs_overrides,
             ))
             .await?,
         );

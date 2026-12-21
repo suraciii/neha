@@ -1499,20 +1499,33 @@ pub(crate) fn check_feature_flags_capability(
     command: &CommandCall,
     capabilities: &[String],
 ) -> Result<()> {
-    if !matches!(command, CommandCall::FeatureFlags) {
-        return Ok(());
+    match command {
+        CommandCall::FeatureFlags => {
+            if capabilities
+                .iter()
+                .any(|capability| capability == neha::surface::FEATURE_FLAGS_CAPABILITY)
+            {
+                return Ok(());
+            }
+            bail!("this Space does not support feature flags yet; upgrade the Space and try again")
+        }
+        CommandCall::LabsSet(_) => {
+            if capabilities
+                .iter()
+                .any(|capability| capability == neha::surface::LABS_CAPABILITY)
+            {
+                return Ok(());
+            }
+            bail!(
+                "this Space does not support changing experimental features yet; upgrade the Space and try again"
+            )
+        }
+        _ => Ok(()),
     }
-    if capabilities
-        .iter()
-        .any(|capability| capability == neha::surface::FEATURE_FLAGS_CAPABILITY)
-    {
-        return Ok(());
-    }
-    bail!("this Space does not support feature flags yet; upgrade the Space and try again")
 }
 
 /// Runs one command on an open connection and returns its declared result type.
-async fn command_on_typed<T: DeserializeOwned>(
+pub(crate) async fn command_on_typed<T: DeserializeOwned>(
     socket: &mut Socket,
     command: CommandCall,
 ) -> Result<T> {
@@ -1695,7 +1708,9 @@ async fn connect(credential: &Credential) -> Result<Socket> {
         .map(|(socket, _)| socket)
 }
 
-async fn connect_with_capabilities(credential: &Credential) -> Result<(Socket, Vec<String>)> {
+pub(crate) async fn connect_with_capabilities(
+    credential: &Credential,
+) -> Result<(Socket, Vec<String>)> {
     let url = socket_url(&credential.url);
     let mut request = format!("{url}/api/socket")
         .into_client_request()
@@ -1843,6 +1858,7 @@ fn hello_capabilities() -> Vec<String> {
         neha::surface::STANDING_WORK_WORKDAYS_CAPABILITY.to_owned(),
         NOTIFICATION_MUTE_CAPABILITY.to_owned(),
         APPROVAL_EXCEPTIONS_CAPABILITY.to_owned(),
+        neha::surface::LABS_CAPABILITY.to_owned(),
     ]
 }
 
@@ -1959,6 +1975,27 @@ mod tests {
         super::check_feature_flags_capability(
             &neha::surface::CommandCall::FeatureFlags,
             &[neha::surface::FEATURE_FLAGS_CAPABILITY.to_owned()],
+        )
+        .unwrap();
+        let labs_missing = super::check_feature_flags_capability(
+            &neha::surface::CommandCall::LabsSet(neha::surface::LabsSet {
+                key: "demo".to_owned(),
+                enabled: Some(true),
+            }),
+            &[neha::surface::FEATURE_FLAGS_CAPABILITY.to_owned()],
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            labs_missing.contains("does not support changing experimental features"),
+            "{labs_missing}"
+        );
+        super::check_feature_flags_capability(
+            &neha::surface::CommandCall::LabsSet(neha::surface::LabsSet {
+                key: "demo".to_owned(),
+                enabled: Some(true),
+            }),
+            &[neha::surface::LABS_CAPABILITY.to_owned()],
         )
         .unwrap();
     }
