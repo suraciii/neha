@@ -778,8 +778,9 @@ one of these paths instead:
    Use `https://open.larksuite.com` as `LARK_DOMAIN` for Lark international,
    and narrow `LARK_TOOLS` to the APIs the Bot needs (the tool supports
    presets and `-t` tool lists in its documentation). `neha computer mcp add`
-   writes the command and args for you; add `env` entries by editing
-   `mcp.json` directly, because no CLI flag accepts environment values.
+   writes the command and args for you; add `env` entries on the
+   Computer's Settings page or by editing `mcp.json` directly, because no CLI
+   flag accepts environment values.
    [Computers](computer.md#computer-local-mcp-servers) covers the file path,
    CLI, and timeouts. Only the Computer's owner can see and call its
    Computer-local servers, and they never receive a Space Vault credential.

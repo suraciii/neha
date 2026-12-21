@@ -6,9 +6,9 @@ the Streamable HTTP transport of the Model Context Protocol and launches no
 Space sends the request, records the answer as the action's result, and keeps
 the credential in its own Vault.
 
-Computer-local MCP servers are separate: a Computer's owner configures them on
-that machine, and a Bot reaches them over the Computer's channel without any
-Space Vault credential. [Computers](computer.md#computer-local-mcp-servers)
+Computer-local MCP servers are separate: a Computer's owner configures them
+from that Computer's Settings page or on the machine itself, and a Bot reaches
+them over the Computer's channel without any Space Vault credential. [Computers](computer.md#computer-local-mcp-servers)
 covers their configuration, CLI, and ready-to-copy templates.
 
 ## Connect a server
