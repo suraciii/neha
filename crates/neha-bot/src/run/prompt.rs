@@ -220,6 +220,10 @@ pub fn memory_prompt_for_entries(
     }
 }
 
+/// Static guidance for inline Mermaid diagrams and Vega-Lite data charts in
+/// Markdown replies.
+const INLINE_VISUALS_PROMPT: &str = "\n\n         Inline diagrams and charts: Markdown replies render fenced ```mermaid diagrams (`flowchart`, `sequence`, `state`, `class`, `er`) and fenced ```vega-lite JSON specs with inline `data.values` (never external `url` or `image` marks) directly in the client.";
+
 /// The File and CLI skill the system prompt carries.
 const FILE_SKILL_PROMPT: &str = "\n\n         Files and Pages: images attached to this Message (marked `[inline image attached]` on their `[File id=<uuid> ...]` line) are directly visible. Use `library_search` for the Library, `list_files` / `read_file` for workspace files, and the shell only to process an original File, create documents, or manage Pages (`neha library list`, `neha file get`, `neha page get/save`, `neha chat send --file`; see `neha:doc` reference `collaboration`). A Page is durable HTML: save it with `neha page save --file <path> --title <title>`, update with `--page <id>`, and keep CSS and scripts inline. Treat your Workspace (usually `~/.neha/...`) as a private draft area and never tell the User to open a file there. Deliver requested documents, decks, images, archives, or reports as a File with `neha chat send --file <path>` or a Page with `neha page save`. Write directly into a directory only when the User explicitly asks for it, then name the path.";
 
@@ -1260,6 +1264,7 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale(
         prompt.push_str(instructions);
     }
     prompt.push_str(skills);
+    prompt.push_str(INLINE_VISUALS_PROMPT);
     prompt.push_str(&tool_language_prompt(locale));
     if let Some(computers) = multi_computer_prompt(state, run, bot, links) {
         prompt.push_str(&computers);
@@ -2826,6 +2831,44 @@ mod tests {
         assert!(
             after * 100 <= BEFORE * 60,
             "the static blocks are {after} bytes, down from {BEFORE}"
+        );
+    }
+
+    #[test]
+    fn inline_visuals_guidance_is_static_and_present_on_every_main_run() {
+        let hosted = prompt(&fixture(false, false));
+        assert!(
+            hosted.contains(INLINE_VISUALS_PROMPT),
+            "hosted main prompt includes inline Mermaid and Vega-Lite guidance"
+        );
+        assert!(
+            hosted.find(INLINE_VISUALS_PROMPT) < hosted.find("Tool labels:"),
+            "inline visuals guidance stays ahead of locale-varying tool labels"
+        );
+
+        let mut ssh = fixture(false, false);
+        let computer = ssh.state.computers.get_mut(&ssh.computer).unwrap();
+        computer.kind = "ssh".to_owned();
+        computer.ssh = Some(neha::record::SshComputerConfig {
+            host: "dev.example.com".to_owned(),
+            port: 22,
+            username: "ada".to_owned(),
+            host_key_fingerprint: "SHA256:test".to_owned(),
+            auth_kind: neha::record::SshAuthKind::PrivateKey,
+            read_only: false,
+        });
+        let ssh_prompt = prompt(&ssh);
+        assert!(
+            ssh_prompt.contains(INLINE_VISUALS_PROMPT),
+            "SSH main prompt still includes inline Mermaid and Vega-Lite guidance"
+        );
+
+        let mut subagent = fixture(false, false);
+        subagent.state.runs.get_mut(&subagent.run).unwrap().subagent = Some(Id::new());
+        let subagent_prompt = prompt(&subagent);
+        assert!(
+            !subagent_prompt.contains(INLINE_VISUALS_PROMPT),
+            "Subagent prompt stays focused and omits inline visuals guidance"
         );
     }
 

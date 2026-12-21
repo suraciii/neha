@@ -1,9 +1,13 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { setTheme } from "@/shared/lib/interaction";
 import Markdown from "./Markdown";
 import { MARKDOWN_TEXT_LIMIT } from "./parse";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  setTheme("light");
+});
 
 function view(text: string) {
   return render(() => <Markdown text={text} />);
@@ -169,5 +173,155 @@ echo hi
     const screen = view(`${"> ".repeat(60)}deep`);
     expect(screen.container.querySelector(".chat__text--markdown")).toBeNull();
     expect(screen.container.querySelector(".chat__text")?.textContent).toContain("deep");
+  });
+
+  it("renders a fenced mermaid diagram as a sanitized SVG image, toggles source, and follows theme", async () => {
+    const screen = view(
+      "```mermaid\ngraph LR\n  A[Send data: JSON] --> B[Set online = true]\n  style A fill:url('https://evil.example/a)b')\n```",
+    );
+
+    const img = await waitFor(() => {
+      const node = screen.container.querySelector<HTMLImageElement>(
+        '.md-visual[data-visual="mermaid"] .md-visual__img',
+      );
+      expect(node).toBeTruthy();
+      return node as HTMLImageElement;
+    });
+
+    const lightSrc = img.getAttribute("src") ?? "";
+    expect(lightSrc.startsWith("data:image/svg+xml;charset=utf-8,")).toBe(true);
+    expect(img.getAttribute("alt")).toBe("");
+    const decodedLight = decodeURIComponent(
+      lightSrc.slice("data:image/svg+xml;charset=utf-8,".length),
+    );
+    expect(decodedLight).not.toContain("fonts.googleapis.com");
+    expect(decodedLight).not.toContain("display=swap");
+    expect(decodedLight).not.toContain("500;600");
+    expect(decodedLight).not.toContain("evil.example");
+    expect(decodedLight).not.toContain("<script");
+    expect(decodedLight).toContain("Send data: JSON");
+    expect(decodedLight).toContain("Set online = true");
+
+    // Toggle to source view and back while keeping the stage mounted and updating aria-pressed.
+    const toggle = screen.container.querySelector<HTMLButtonElement>(".md-visual__toggle");
+    const stage = screen.container.querySelector<HTMLElement>(".md-visual__stage");
+    const title = screen.container.querySelector<HTMLElement>(".md-visual__title");
+    if (!toggle || !stage || !title) throw new Error("missing visual chrome");
+    expect(stage.getAttribute("aria-labelledby")).toBe(title.id);
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(toggle);
+    await waitFor(() => expect(stage.hidden).toBe(true));
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.container.querySelector(".md-visual__source")?.textContent).toContain(
+      "A[Send data: JSON] --> B[Set online = true]",
+    );
+    fireEvent.click(toggle);
+    await waitFor(() => expect(stage.hidden).toBe(false));
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+
+    // Refused clipboard while viewing visual reveals the selectable source fallback.
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: vi.fn().mockRejectedValue(new Error("denied")) },
+    });
+    const copy = screen.container.querySelector<HTMLButtonElement>(".md-code__copy");
+    if (!copy) throw new Error("missing copy control");
+    fireEvent.click(copy);
+    await waitFor(() => expect(stage.hidden).toBe(true));
+    expect(screen.container.querySelector(".md-visual__source")).toBeTruthy();
+    fireEvent.click(toggle);
+    await waitFor(() => expect(stage.hidden).toBe(false));
+    Reflect.deleteProperty(navigator, "clipboard");
+
+    // Switching theme updates the diagram colors in place.
+    setTheme("dark");
+    await waitFor(() => {
+      const nextImg = screen.container.querySelector<HTMLImageElement>(".md-visual__img");
+      expect(nextImg?.getAttribute("src")).not.toBe(lightSrc);
+    });
+  });
+
+  it("falls back to a code block for unsupported or malformed mermaid fences", async () => {
+    const screen = view(
+      "```mermaid\ngantt\n  title Roadmap\n  section A\n  Task :a1, 2026-01-01, 5d\n```",
+    );
+    // Give the lazy renderer a tick to settle and confirm fallback stays a code block.
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(screen.container.querySelector(".md-visual")).toBeNull();
+    expect(screen.container.querySelector(".md-code")?.textContent).toContain("title Roadmap");
+  });
+
+  it("renders a fenced vega-lite spec via AST interpreter into SVG, lifts title, and toggles source", async () => {
+    const spec = JSON.stringify({
+      title: "Monthly Revenue",
+      data: {
+        values: [
+          { month: "Jan", revenue: 120 },
+          { month: "Feb", revenue: 185 },
+          { month: "Mar", revenue: 210 },
+        ],
+      },
+      mark: "bar",
+      encoding: {
+        x: { field: "month", type: "nominal" },
+        y: { field: "revenue", type: "quantitative" },
+      },
+    });
+    const screen = view(`\`\`\`vega-lite\n${spec}\n\`\`\``);
+
+    const svg = await waitFor(() => {
+      const node = screen.container.querySelector<SVGSVGElement>(
+        '.md-visual[data-visual="vega-lite"] .md-visual__chart svg',
+      );
+      expect(node).toBeTruthy();
+      expect(node?.querySelectorAll("path, rect").length).toBeGreaterThan(0);
+      return node as SVGSVGElement;
+    });
+
+    expect(screen.container.querySelector(".md-visual__title")?.textContent).toBe(
+      "Monthly Revenue",
+    );
+    expect(svg.querySelectorAll("path, rect").length).toBeGreaterThan(0);
+
+    const toggle = screen.container.querySelector<HTMLButtonElement>(".md-visual__toggle");
+    if (!toggle) throw new Error("missing toggle");
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(screen.container.querySelector(".md-visual__source")?.textContent).toContain(
+        "Monthly Revenue",
+      ),
+    );
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(screen.container.querySelector<HTMLElement>(".md-visual__stage")?.hidden).toBe(false),
+    );
+
+    // Rapid theme flips must not let an earlier canceled mount wipe out the active SVG.
+    setTheme("dark");
+    setTheme("light");
+    setTheme("dark");
+    await waitFor(() => {
+      const darkSvg = screen.container.querySelector<SVGSVGElement>(".md-visual__chart svg");
+      expect(darkSvg?.innerHTML).toContain("#f5f5f5");
+      expect(screen.container.querySelectorAll(".md-visual__chart svg")).toHaveLength(1);
+    });
+  });
+
+  it("falls back to a code block when a vega-lite fence is malformed, requests an external URL, or attempts DOM binding", () => {
+    const blocked = view(
+      '```vega-lite\n{"data":{"url":"https://evil.example/data.json"},"mark":"bar"}\n```',
+    );
+    expect(blocked.container.querySelector(".md-visual")).toBeNull();
+    expect(blocked.container.querySelector(".md-code")?.textContent).toContain("evil.example");
+
+    const bindAttempt = view(
+      '```vega-lite\n{"data":{"values":[{"a":1,"b":2}]},"params":[{"name":"p","bind":{"input":"text","element":"body"}}],"mark":"bar"}\n```',
+    );
+    expect(bindAttempt.container.querySelector(".md-visual")).toBeNull();
+    expect(bindAttempt.container.querySelector(".md-code")).toBeTruthy();
+
+    const invalid = view("```vegalite\n{not valid json\n```");
+    expect(invalid.container.querySelector(".md-visual")).toBeNull();
+    expect(invalid.container.querySelector(".md-code")?.textContent).toContain("{not valid json");
   });
 });
