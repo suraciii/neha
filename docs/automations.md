@@ -29,21 +29,13 @@ The default Watcher interval is 15 minutes.
 
 ## Manage Automations
 
-Choose **Workspace → Automations** beside your name in the roster to see every Automation you can read, grouped by Bot. The top of the page states whether Automations are running, and an Admin or the Owner gets **Pause all Automations** there; while the Space is paused the page says so and offers **Resume all Automations** instead. A row names the Automation, when it runs, its next run, and its state. Its creator and the Bot's owner also get Pause or Resume and Run now; another reader sees a read-only row. Open Bot is on every row. The view follows the record, so a paused Automation, a one-time Automation that has run, and a Space whose Automations are paused each say so.
+Choose **Workspace → Automations** beside your name in the roster: it is the one management center for every Automation you can read, grouped by Bot. **Filter by Bot** narrows the list to one Bot and **All Bots** clears the filter. The top of the page states whether Automations are running, and an Admin or the Owner gets **Pause all Automations** there; while the Space is paused the page says so and offers **Resume all Automations** instead. A row names the Automation, when it runs, its next run, and its state. **Open Bot** is on every row and opens that Bot's settings on its Automations preview. The view follows the record, so a paused Automation, a one-time Automation that has run, and a Space whose Automations are paused each say so.
 
-On the **Activity** tab, the Chat overview shows the Bot's Automations when the Bot has any, with an add action beside the heading. Each row shows its name, when it runs, and its next run. Only its creator and the Bot's owner can pause or resume it with the switch; another reader sees the switch disabled. The add action writes an opening into the Chat's message box and keeps the text already there; you finish it and send it, and Neha sends nothing for you. With no Automations, the tab offers a new Automation and a shortcut to Memory.
+The creator and the Bot's owner manage a row; anyone else reads it. Its switch pauses or resumes it, **Run now** performs one Firing immediately (off while the Automation or the whole Space is paused), and the row's menu holds **History**, **Ask Bot to change**, and **Delete**. **History** expands the recent Firings under the row with the outcomes below, **Ask Bot to change** opens the Bot's Chat with "Change the automation “{name}”: " already in the message box, and **Delete** asks for confirmation and cannot be undone.
 
-Open the Bot's settings and choose **Advanced settings → Automations** for the full controls and history. Each row shows:
+**New Automation** at the top of the page picks a Bot and opens its Chat with "Set up a schedule to " in the message box; text already there stays above it. The page has no create or edit form, and Neha sends nothing for you: creating or changing an Automation stays a conversation with the Bot, and you finish and send the request.
 
-- the Automation's name;
-- **When to run**, written in words;
-- the next run time;
-- its state;
-- its recent 20 Firings.
-
-The creator and the Bot's owner can pause or resume it, run it now, or delete it. **Edit** opens your Chat with the Bot; ask for the change there. The page has no create or edit form.
-
-**Run now** performs one Firing immediately. A Schedule starts its work; a Watcher runs one check and starts work only if its fingerprint changes. The Firing uses the request time and follows the same limits.
+Elsewhere, Automations only preview. The Chat sidebar's **Scheduled tasks** card shows a count by state ("{count} active", "paused", "failing", "completed") with **Manage in Automations**; its **New scheduled task** action writes the same opening into the message box, and with no Automations the card reads **Suggestions** and offers that shortcut. The Bot settings page's **Automations** row opens a preview with the same count and each Automation's name and state, plus **Manage in Automations**. Both show the Space-paused note while Automations are paused. A Schedule starts its work; a Watcher runs one check and starts work only if its fingerprint changes. The Firing uses the request time and follows the same limits.
 
 A Firing is one due occurrence. Its history shows what happened:
 
