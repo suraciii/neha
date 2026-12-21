@@ -382,8 +382,22 @@ fn clip_tool_result(message: &mut Message) -> bool {
 }
 
 /// Returns the candidate projection with its estimate under `anchor`.
+///
+/// Any old tool result the anchored request already sent as a placeholder or a
+/// clipped body returns to that exact form before estimating, so a later step
+/// keeps the warm KV-cache prefix and reuses the Provider's anchored count
+/// even when the unanchored heuristic falls below the pruning threshold.
 fn projection_of(messages: &[Message], tools: &[ToolSpec], anchor: Option<&Anchor>) -> Projection {
-    let projection = messages.to_vec();
+    let mut projection = messages.to_vec();
+    if anchor.is_some() {
+        for index in old_tool_result_indices(&projection) {
+            if anchored_placeholder(anchor, &projection, index) {
+                replace_tool_result(&mut projection[index]);
+            } else if anchored_clipped(anchor, &projection, index) {
+                clip_tool_result(&mut projection[index]);
+            }
+        }
+    }
     let estimate = estimate_projection(&projection, tools, anchor);
 
     Projection {
@@ -432,19 +446,27 @@ fn anchored_placeholder(anchor: Option<&Anchor>, messages: &[Message], index: us
     })
 }
 
+/// Whether the anchored request sent a head/tail-clipped body for `index`.
+fn anchored_clipped(anchor: Option<&Anchor>, messages: &[Message], index: usize) -> bool {
+    anchor.is_some_and(|anchor| {
+        anchor.prefix.get(index).is_some_and(|sent| {
+            let mut clipped = messages[index].clone();
+            clip_tool_result(&mut clipped) && *sent == fingerprinted(&clipped)
+        })
+    })
+}
+
 /// Prunes old tool results without a Model call until the projection fits
 /// `threshold` or no old result remains.
 ///
-/// The newest [`KEPT_TOOL_RESULTS`] results stay raw. A result the anchored
-/// request already sent as a placeholder returns to that placeholder first,
-/// so a later step never re-inflates it to a clipped body: the restored
-/// prefix is the one the Provider counted, and its KV cache still covers it.
-/// Older results longer than the clip threshold then lose their middle,
-/// keeping a head and a tail; when the projection still reaches `threshold`,
-/// old results become placeholders, oldest first, until it fits or none
-/// remain. Each replacement re-estimates against the anchor, so an edit
-/// inside the anchored prefix restarts the count and one after it keeps the
-/// Provider's count.
+/// The newest [`KEPT_TOOL_RESULTS`] results stay raw. Any result the anchored
+/// request already sent as a placeholder or clipped body was already restored
+/// by [`projection_of`]. Remaining old results longer than the clip threshold
+/// lose their middle, keeping a head and a tail; when the projection still
+/// reaches `threshold`, old results become placeholders, oldest first, until
+/// it fits or none remain. Each replacement re-estimates against the anchor,
+/// so an edit inside the anchored prefix restarts the count and one after it
+/// keeps the Provider's count.
 fn prune_tool_results_until(
     mut projection: Projection,
     tools: &[ToolSpec],
@@ -457,19 +479,6 @@ fn prune_tool_results_until(
     let old = old_tool_result_indices(&projection.messages);
     if old.is_empty() {
         return projection;
-    }
-    let mut restored = false;
-    for &index in &old {
-        if anchored_placeholder(anchor, &projection.messages, index) {
-            replace_tool_result(&mut projection.messages[index]);
-            restored = true;
-        }
-    }
-    if restored {
-        projection.estimate = estimate_projection(&projection.messages, tools, anchor);
-        if projection.estimate < threshold {
-            return projection;
-        }
     }
     let mut clipped = false;
     for &index in &old {
@@ -516,10 +525,12 @@ pub(super) fn project(
 
 /// Projects one request at its pressure point and its hard input budget.
 ///
-/// When the estimate reaches the window's pressure threshold, old
-/// tool results are pruned without a Model call first: the newest
-/// [`KEPT_TOOL_RESULTS`] stay raw, a result the anchored request sent as a
-/// placeholder returns to it, longer old results lose their middle, and
+/// Any old tool result the anchored request already sent as a placeholder or
+/// clipped body is restored up front by [`projection_of`] so the warm KV-cache
+/// prefix and anchored token count stay intact even below the threshold. When
+/// the estimate reaches the window's pressure threshold, remaining old tool
+/// results are pruned without a Model call first: the newest
+/// [`KEPT_TOOL_RESULTS`] stay raw, longer old results lose their middle, and
 /// when the projection still reaches the threshold the old results become
 /// placeholders. A projection that still reaches the threshold is left for the
 /// loop to summarize; one that does not is sent without a summary. The hard
@@ -1109,6 +1120,83 @@ mod tests {
             estimate_tokens(&projection.messages, &tools),
             "counting the restored placeholder from zero would hide the step"
         );
+    }
+
+    #[test]
+    fn a_second_step_under_the_heuristic_threshold_still_keeps_anchored_pruned_results() {
+        // Step 1 sent a small-text result (for example, a screenshot whose
+        // image tokens are invisible to the text heuristic) as a placeholder
+        // because the Provider's real token count exceeded the threshold. On
+        // Step 2, the raw unanchored heuristic sits well below the threshold;
+        // `project_for_request` must still restore the anchored placeholder
+        // before deciding whether to prune, keeping the warm KV prefix and the
+        // Provider's real anchored count.
+        let tools = probe_tools();
+        let mut raw = vec![Message::system("system"), Message::user("go")];
+        for (id, content) in [
+            ("call-a", "A".repeat(400)),
+            ("call-b", "B".repeat(40)),
+            ("call-c", "C".repeat(40)),
+            ("call-d", "D".repeat(40)),
+        ] {
+            raw.push(Message::assistant_with_calls(
+                None,
+                vec![call(id, "shell", json!({}))],
+            ));
+            raw.push(Message::tool_result(id, content));
+        }
+        let mut step1_sent = raw.clone();
+        super::replace_tool_result(&mut step1_sent[3]);
+        let anchor = Anchor {
+            tokens: 8_000,
+            prefix: step1_sent.iter().map(fingerprinted).collect(),
+        };
+        let mut step2 = raw.clone();
+        step2.push(Message::assistant_with_calls(
+            None,
+            vec![call("call-e", "shell", json!({}))],
+        ));
+        step2.push(Message::tool_result("call-e", "ok"));
+        assert!(
+            estimate_tokens(&step2, &tools) < context_threshold(11_000, 1_000).unwrap(),
+            "the unanchored text heuristic stays far below the threshold"
+        );
+        let projection = project_for_request(&step2, &tools, Some(&anchor), 11_000, 1_000);
+        assert_eq!(
+            fingerprinted(&projection.messages[3]),
+            anchor.prefix[3],
+            "the placeholder stays pruned instead of re-expanding to raw text"
+        );
+        assert!(
+            projection.estimate >= 8_000,
+            "the Provider's anchored count is preserved: {}",
+            projection.estimate
+        );
+
+        // The same applies when Step 1 clipped a long old result to head+tail
+        // instead of replacing it with a placeholder.
+        let mut clipped_raw = raw;
+        clipped_raw[3] = Message::tool_result("call-a", "A".repeat(9_000));
+        let mut clipped_sent = clipped_raw.clone();
+        assert!(super::clip_tool_result(&mut clipped_sent[3]));
+        let clipped_anchor = Anchor {
+            tokens: 8_000,
+            prefix: clipped_sent.iter().map(fingerprinted).collect(),
+        };
+        let mut clipped_step2 = clipped_raw;
+        clipped_step2.push(Message::assistant_with_calls(
+            None,
+            vec![call("call-e", "shell", json!({}))],
+        ));
+        clipped_step2.push(Message::tool_result("call-e", "ok"));
+        let clipped_projection =
+            project_for_request(&clipped_step2, &tools, Some(&clipped_anchor), 11_000, 1_000);
+        assert_eq!(
+            fingerprinted(&clipped_projection.messages[3]),
+            clipped_anchor.prefix[3],
+            "the clipped result stays clipped instead of re-expanding to 9,000 chars"
+        );
+        assert!(clipped_projection.estimate >= 8_000);
     }
 
     #[test]

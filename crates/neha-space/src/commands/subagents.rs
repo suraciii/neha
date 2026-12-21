@@ -259,7 +259,6 @@ pub(crate) async fn stop(
     };
     let result: serde_json::Value = serde_json::from_str(&stopped.answer).map_err(json_error)?;
     let recorded_fingerprint = fingerprint.clone();
-    let stopped_runs = stopped.runs;
     let appended = append(
         context.store,
         command_id,
@@ -275,9 +274,7 @@ pub(crate) async fn stop(
             .ok_or_else(|| ApiError::internal("a replayed stop lost its command"))?;
         return existing_outcome(context.store, command_id, record).await;
     }
-    for run in stopped_runs {
-        context.runs.release_first_use_for_run(run);
-    }
+    super::runs::release_ended_executions(context, &appended.events);
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
         result,

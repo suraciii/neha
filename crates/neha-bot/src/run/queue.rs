@@ -3243,6 +3243,18 @@ impl PumpTurn<'_> {
                 // the queue move on to the work behind it.
                 let recorded =
                     fail_execution_error_retrying(deps, run, &error, self.stop, self.wake).await;
+                if recorded
+                    && lane != Lane::Main
+                    && let Err(delivery_error) = enqueue_delivery(deps, bot, run).await
+                {
+                    tracing::warn!(
+                        target: "neha::runs",
+                        event = "subagent.delivery.fail",
+                        run_id = %run.id,
+                        error = %delivery_error,
+                        "a failed Subagent could not wake its parent"
+                    );
+                }
                 if lane != Lane::Main {
                     // This lane gave up its execution place whether or not
                     // the failure reached the record: the parent that waits

@@ -898,7 +898,7 @@ describe("the runtime's restored failure class", () => {
 });
 
 describe("the runtime's resumed waits", () => {
-  async function waitingFixture() {
+  async function waitingFixture(extraState: Partial<ReturnType<typeof emptyChatState>> = {}) {
     const live = {
       id: "h1",
       owner: "u1",
@@ -912,6 +912,7 @@ describe("the runtime's resumed waits", () => {
         chats: [live],
         activeChat: live,
         runs: { h1: { active: { r1: "running" }, last: null } },
+        ...extraState,
       },
     });
     await fixture.value.selectChat(live);
@@ -956,18 +957,84 @@ describe("the runtime's resumed waits", () => {
     expect(fixture.value.shownActivity()?.run).toBe("r1");
   });
 
-  it("resumes a followed Run when a Group audience decides its Approval", async () => {
-    const fixture = await waitingFixture();
+  it("resumes a followed Run when another Group member decides its Approval without run on the wire", async () => {
+    // The acting user holds the full Approval card locally (with `run: "r1"`).
+    // When another Group member decides it, the server's audience projection
+    // strips `run` and sends `{ approval, conversation, decided }`.
+    const fixture = await waitingFixture({
+      pending: {
+        a1: {
+          approval: "a1",
+          run: "r1",
+          chat: "g1",
+          bot: "b1",
+          acting: "u1",
+          action: "act-1",
+          step: 1,
+          index: 0,
+          call: "c1",
+          tool: "shell",
+          summary: "ls",
+          arguments: {},
+          reason: "rule",
+          decided: null,
+          expired: false,
+          expires_at: null,
+          seq: "6",
+        },
+      },
+    });
     fixture
       .record()
       .handleRecordEvent(
-        event(
-          "neha.approval.decided",
-          { approval: "a1", run: "r1", conversation: "g1", decided: true, allow: true },
-          "7",
-        ),
+        event("neha.approval.decided", { approval: "a1", conversation: "g1", decided: true }, "7"),
       );
     flush();
-    expect(fixture.value.shownActivity()?.run).toBe("r1");
+    const resumed = fixture.value.shownActivity();
+    expect(resumed?.run).toBe("r1");
+    expect(Date.parse(resumed?.startedAt ?? "")).toBeGreaterThan(
+      Date.parse("2026-01-01T00:00:00.000Z"),
+    );
+    expect(fixture.chatState.pending.a1).toBeUndefined();
+    expect(fixture.chatState.approvalDecisions.a1?.decided).toBe(true);
+  });
+
+  it("resumes a followed Run when a Group Approval expires without run on the wire", async () => {
+    const fixture = await waitingFixture({
+      groupApprovals: {
+        g1: [
+          {
+            approval: "a2",
+            run: "r1",
+            chat: "g1",
+            bot: "b1",
+            acting: "u1",
+            action: "act-2",
+            step: 1,
+            index: 0,
+            call: "c2",
+            tool: "shell",
+            summary: "ls",
+            arguments: {},
+            reason: "rule",
+            decided: null,
+            expired: false,
+            expires_at: null,
+            seq: "6",
+          },
+        ],
+      },
+    });
+    fixture
+      .record()
+      .handleRecordEvent(
+        event("neha.approval.expired", { approval: "a2", conversation: "g1" }, "7"),
+      );
+    flush();
+    const resumed = fixture.value.shownActivity();
+    expect(resumed?.run).toBe("r1");
+    expect(Date.parse(resumed?.startedAt ?? "")).toBeGreaterThan(
+      Date.parse("2026-01-01T00:00:00.000Z"),
+    );
   });
 });
