@@ -29,12 +29,24 @@ import type {
   User,
   VaultEntry,
 } from "@/shared/api";
+import {
+  type AttentionGroups,
+  EMPTY_ATTENTION_GROUPS,
+  projectAttentionGroups,
+} from "@/shared/lib/domain";
 import type { ActionTarget } from "@/shared/lib/navigation";
 import type { ProviderPreviewInput } from "@/shared/ui/ProviderConnectForm";
 import type { GroupMembersRequest } from "./groupView";
 import type { BotPanelEntry } from "./panels";
 import type { ChatRuntime } from "./runtime";
 import type { ChatSetter, ChatState, DigestCardState } from "./store";
+
+// The digest card reads the one action projection the shell already built for
+// the roster and the waiting sheet, carried beside the card state so the page
+// keeps the same object and the same counts everywhere.
+export interface DigestCardView extends DigestCardState {
+  attention: AttentionGroups;
+}
 
 // The thread a Search result or a Board opens inside its Group.
 export interface ChatThreadRequest {
@@ -200,7 +212,7 @@ export interface ChatPageSurface {
   };
 
   digest: {
-    card: Accessor<DigestCardState | null>;
+    card: Accessor<DigestCardView | null>;
     outcomes: Accessor<BoardTaskOutcome[]>;
     toggle: () => void;
     dismiss: () => void;
@@ -267,6 +279,11 @@ export interface ChatPageDeps {
   inFlightMode: Accessor<InFlightMode>;
   vaultEntries: Accessor<VaultEntry[]>;
   boards: Accessor<BoardView[]>;
+  // The signed-in Account, for the digest projection when the shell did not
+  // hand its shared projection down.
+  account?: Accessor<Account | null>;
+  // The shell's one action projection for the roster, sheet, and digest.
+  attentionGroups?: Accessor<AttentionGroups>;
   taskEvents: Accessor<number>;
   threadRequest: Accessor<ChatThreadRequest | null>;
   providerBusy: Accessor<boolean>;
@@ -339,7 +356,23 @@ export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
       finishRetire: runtime.finishChatRetire,
     },
     digest: {
-      card: () => deps.chat.digest,
+      card: () => {
+        const current = deps.chat.digest;
+        if (current === null) return null;
+        const account = deps.account?.() ?? null;
+        const attention =
+          deps.attentionGroups?.() ??
+          (account === null
+            ? EMPTY_ATTENTION_GROUPS
+            : projectAttentionGroups({
+                entries: runtime.attentionEntries(),
+                outcomes: deps.chat.recentOutcomes,
+                boards: deps.boards(),
+                groups: deps.chat.groups,
+                account,
+              }));
+        return { ...current, attention };
+      },
       outcomes: () => deps.chat.recentOutcomes,
       toggle: () => runtime.digestToggleCollapsed(),
       dismiss: () => runtime.digestDismiss(),

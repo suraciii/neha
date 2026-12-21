@@ -605,7 +605,6 @@ export default function ChatPage(props: ChatPageProps) {
                 groupMembersRequest={groupMembersRequest()}
                 onClearGroupMembersRequest={clearGroupMembersRequest}
                 digest={!group() && pane.id === primaryChat() ? digest.card() : null}
-                digestOutcomes={digest.outcomes()}
                 onDigestToggle={digest.toggle}
                 onDigestDismiss={digest.dismiss}
                 onDigestOpenSheet={() => props.shell.navigate.onOpenAttentionSheet()}

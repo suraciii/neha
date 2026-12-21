@@ -30,7 +30,12 @@ import { isGroup } from "@/shared/api";
 import { spaceInitial, spacePageBridge } from "@/shared/desktop";
 import { locale, t } from "@/shared/i18n";
 import { botStateOf } from "@/shared/lib/bots";
-import { canManageGroup, compareBotIds } from "@/shared/lib/domain";
+import {
+  type AttentionGroups,
+  canManageGroup,
+  compareBotIds,
+  projectAttentionGroups,
+} from "@/shared/lib/domain";
 import { failureCodeOf, failureKey } from "@/shared/lib/errors";
 import { plainPreview, timeOfDay } from "@/shared/lib/format";
 import { botModelReadiness } from "@/shared/lib/models";
@@ -103,6 +108,10 @@ interface RosterProps {
   attention: AttentionEntry[];
   // How many recent unread Board Task outcomes the SPACE named for the User.
   attentionOutcomeCount?: number;
+  // The one shared action projection for the roster entry, the waiting sheet,
+  // and the Primary Bot's digest card. When a caller only supplies the older
+  // attention lists, the roster derives the same counts itself.
+  attentionGroups?: AttentionGroups;
   // Whether the workspace's lists read at all, so an empty roster never claims
   // the Space has no Bots.
   workspaceFailed: boolean;
@@ -223,6 +232,80 @@ export default function Roster(props: RosterProps) {
   let peekHideTimer: ReturnType<typeof setTimeout> | undefined;
   let suppressPeekFocus = false;
   let list: HTMLDivElement | undefined;
+  // One entry, three real counts: each group's own number, with the next
+  // action as a quiet secondary hint. A mixed total never stands in for
+  // waiting requests.
+  const attentionCounts = () => {
+    const groups = props.attentionGroups;
+    if (groups !== undefined) return groups.counts;
+    const projected = projectAttentionGroups({
+      entries: props.attention,
+      outcomes: [],
+      boards: [...(props.boards ?? []), ...(props.archivedBoards ?? [])],
+      groups: props.groups ?? [],
+      account: props.account,
+    });
+    return {
+      waiting: projected.counts.waiting,
+      retryable: projected.counts.retryable,
+      progress: projected.counts.progress,
+      done: projected.counts.done + (props.attentionOutcomeCount ?? 0),
+    };
+  };
+  const attentionSummary = () => {
+    const { waiting, retryable, progress, done } = attentionCounts();
+    const progressLabel = (count: number) =>
+      t(count === 1 ? "attention.count.progress.one" : "attention.count.progress.other", { count });
+    if (waiting > 0) {
+      return {
+        primary: t("attention.roster.waiting", { count: waiting }),
+        hint:
+          retryable > 0
+            ? t("attention.roster.retryable", { count: retryable })
+            : done > 0
+              ? t("attention.count.done", { count: done })
+              : progress > 0
+                ? progressLabel(progress)
+                : null,
+        badge: waiting,
+      };
+    }
+    if (retryable > 0) {
+      return {
+        primary: t("attention.roster.retryable", { count: retryable }),
+        hint:
+          done > 0
+            ? t("attention.count.done", { count: done })
+            : progress > 0
+              ? progressLabel(progress)
+              : null,
+        badge: retryable,
+      };
+    }
+    if (done > 0) {
+      return {
+        primary: t("attention.roster.done"),
+        hint: progress > 0 ? progressLabel(progress) : null,
+        badge: done,
+      };
+    }
+    if (progress > 0) {
+      return {
+        primary: t("attention.roster.progress"),
+        hint: null,
+        badge: progress,
+      };
+    }
+    return null;
+  };
+  const attentionLabel = () => {
+    const summary = attentionSummary();
+    if (summary === null) return undefined;
+    const parts = [summary.primary];
+    if (summary.hint !== null) parts.push(summary.hint);
+    if (!summary.primary.includes(String(summary.badge))) parts.push(String(summary.badge));
+    return parts.join(", ");
+  };
   // The resident menus own their own open state, but the peek must wait while
   // any of them owns the keyboard. The count lets one menu close without
   // clearing a menu another one still has open.
@@ -810,24 +893,26 @@ export default function Roster(props: RosterProps) {
             />
           </Show>
           <div class="roster__entries">
-            <Show when={props.attention.length + (props.attentionOutcomeCount ?? 0) > 0}>
-              <button
-                class="roster__board-requests"
-                type="button"
-                data-board-requests
-                data-attention-bar
-                onClick={() => (props.onOpenAttention ?? props.onBoardRequests)?.()}
-              >
-                <Icon name="inbox" size="sm" />
-                <span>
-                  {props.attention.length > 0 ? t("attention.bar") : t("attention.bar.recent")}
-                </span>
-                <span class="roster__board-requests-count">
-                  {props.attention.length > 0
-                    ? props.attention.length + (props.attentionOutcomeCount ?? 0)
-                    : (props.attentionOutcomeCount ?? 0)}
-                </span>
-              </button>
+            <Show when={attentionSummary()}>
+              {(summary) => (
+                <button
+                  class="roster__board-requests"
+                  type="button"
+                  data-board-requests
+                  data-attention-bar
+                  aria-label={attentionLabel()}
+                  onClick={() => (props.onOpenAttention ?? props.onBoardRequests)?.()}
+                >
+                  <Icon name="inbox" size="sm" />
+                  <span class="roster__board-requests-copy">
+                    <span class="roster__board-requests-main">{summary().primary}</span>
+                    <Show when={summary().hint}>
+                      <span class="roster__board-requests-hint">{summary().hint}</span>
+                    </Show>
+                  </span>
+                  <span class="roster__board-requests-count">{summary().badge}</span>
+                </button>
+              )}
             </Show>
             <Show
               when={props.bots.length > 0}

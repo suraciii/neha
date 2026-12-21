@@ -1,5 +1,6 @@
 import {
   createEffect,
+  createMemo,
   createSignal,
   createStore,
   createTrackedEffect,
@@ -65,6 +66,7 @@ import {
   DeleteBotDialog,
   emptyChatState,
   RunDetailsView,
+  requestPageOpen,
   setDraft,
 } from "@/pages/chat";
 import { clearPendingPluginFocus, LibraryPage } from "@/pages/library";
@@ -91,7 +93,13 @@ import {
   lastKnownDeploymentMode,
   takeBrowserConnectHint,
 } from "@/shared/lib/browser";
-import { isSoloOwnerBoard, isSoloOwnerContainer } from "@/shared/lib/domain";
+import {
+  type AttentionGroups,
+  EMPTY_ATTENTION_GROUPS,
+  isSoloOwnerBoard,
+  isSoloOwnerContainer,
+  projectAttentionGroups,
+} from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { modelSourceLabel } from "@/shared/lib/models";
 import { createHistoryDialog, parseActionDsl, parseLandingQuery } from "@/shared/lib/navigation";
@@ -596,6 +604,20 @@ export default function App() {
     openTakeover,
     selectGroup,
   } = chatRuntime;
+
+  // One projection feeds the roster entry, the waiting sheet, and the Primary
+  // Bot's digest card, so all three render the same counts for the same data.
+  const attentionGroups = createMemo<AttentionGroups>(() => {
+    const account = shellState.account;
+    if (account === null) return EMPTY_ATTENTION_GROUPS;
+    return projectAttentionGroups({
+      entries: attentionEntries(),
+      outcomes: chatState.recentOutcomes,
+      boards: allBoards(),
+      groups: chatState.groups,
+      account,
+    });
+  });
 
   // The desktop shell's native notification opens the Conversation it names,
   // at the Message when the payload names one. A browser has no such bridge.
@@ -1176,6 +1198,8 @@ export default function App() {
     inFlightMode: () => settingsState.inFlightMode,
     vaultEntries: () => settingsState.vault,
     boards: () => [...boards.active(), ...boards.archived()],
+    account: () => shellState.account,
+    attentionGroups: () => attentionGroups(),
     taskEvents: route.taskEvents,
     threadRequest: route.threadRequest,
     providerBusy,
@@ -1379,7 +1403,7 @@ export default function App() {
                           groupWaitingOn={groupWaitingOn}
                           unread={chatState.unread}
                           attention={attentionEntries()}
-                          attentionOutcomeCount={chatState.recentOutcomes.length}
+                          attentionGroups={attentionGroups()}
                           onOpenAttention={() => boardInbox.show()}
                           libraryOpen={libraryView()}
                           boards={boards.active()}
@@ -1482,8 +1506,9 @@ export default function App() {
                           <BoardRequestsSheet
                             entries={attentionEntries()}
                             outcomes={chatState.recentOutcomes}
-                            boards={boards.active()}
+                            boards={allBoards()}
                             groups={chatState.groups}
+                            attentionGroups={attentionGroups()}
                             users={chatState.users}
                             bots={chatState.bots}
                             computers={chatState.computers}
@@ -1539,6 +1564,30 @@ export default function App() {
                                 },
                                 snapshot,
                               );
+                            }}
+                            onOpenPage={(page, outcome) => {
+                              boardInbox.dismiss();
+                              if (chatState.groups.some((group) => group.id === outcome.board)) {
+                                requestPageOpen(outcome.board, page);
+                                setView("chats");
+                                remember({
+                                  chat: outcome.board,
+                                  view: "chats",
+                                  settings: false,
+                                  search: false,
+                                  section: null,
+                                  bot: null,
+                                });
+                                const group = chatState.groups.find(
+                                  (known) => known.id === outcome.board,
+                                );
+                                if (group) void selectGroup(group);
+                                return;
+                              }
+                              openBoard(outcome.board, {
+                                replace: true,
+                                focus: { tab: "library", page },
+                              });
                             }}
                             onChanged={() => refreshAttention()}
                             onMarkSeen={() => void digestAck()}

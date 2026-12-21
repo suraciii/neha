@@ -14,7 +14,7 @@ import type {
   PageView,
   QuestionView,
 } from "@/shared/api";
-import { setLocale } from "@/shared/i18n";
+import { setLocale, t } from "@/shared/i18n";
 import { pageOf, space } from "@/test/fakeSpace";
 import {
   element,
@@ -261,10 +261,14 @@ describe("the Space-wide waiting sheet", () => {
     space.recentOutcomes = [outcome({ task: "t1" })];
     const view = await openChat();
 
-    // The compact bar counts every waiting request and every unread outcome.
+    // The compact bar names the waiting requests, never a mixed total that
+    // could pass for more requests waiting.
     await waitFor(() =>
-      expect(view.baseElement.querySelector("[data-attention-bar]")?.textContent).toContain("4"),
+      expect(view.baseElement.querySelector("[data-attention-bar]")?.textContent).toContain(
+        "3 waiting for you",
+      ),
     );
+    expect(view.baseElement.querySelector("[data-attention-bar]")?.textContent).not.toContain("4");
     flush(() => fireEvent.click(element(view, "[data-attention-bar]")));
     await waitFor(() => expect(element(view, ".board-requests-sheet")).toBeTruthy());
     for (const key of ["q-chat", "q-group", "q-board"]) {
@@ -792,12 +796,12 @@ describe("the Primary Bot digest card", () => {
     const cards = view.baseElement.querySelectorAll("[data-digest-card]");
     expect(cards).toHaveLength(1);
     expect(cards[0]?.textContent).toContain("Two tasks finished while you were away.");
-    expect(cards[0]?.textContent).toContain("View 2 updates");
+    expect(cards[0]?.textContent).toContain("2 completed");
     expect(framesNamed("digest_snapshot")).toHaveLength(1);
     expect(framesNamed("digest_snapshot")[0]?.args).toEqual({ locale: "en-US" });
     // With nothing waiting, the roster bar names the recent updates instead
     // of claiming something waits for the User.
-    expect(element(view, "[data-attention-bar]").textContent).toContain("Recent updates");
+    expect(element(view, "[data-attention-bar]").textContent).toContain("Recent completions");
     // The card is not a Chat Message; the stream stays empty.
     expect(view.baseElement.querySelectorAll(".chat__stream .chat-row")).toHaveLength(0);
 
@@ -809,6 +813,8 @@ describe("the Primary Bot digest card", () => {
     flush(() => fireEvent.click(fold));
     expect(view.baseElement.querySelector(".digest-card__body")).toBeTruthy();
     expect(view.baseElement.querySelector<HTMLElement>(".digest-card__body")?.hidden).toBe(true);
+    expect(view.baseElement.querySelector(".digest-card__count")?.textContent).toBe("2 completed");
+    expect(framesNamed("digest_ack")).toHaveLength(0);
 
     // Dismissing removes the card and marks the backlog seen.
     flush(() =>
@@ -1049,6 +1055,7 @@ describe("the Primary Bot digest card", () => {
     await waitFor(() =>
       expect(view.baseElement.querySelector(".chat__name--group")?.textContent).toContain("Launch"),
     );
+    expect(framesNamed("digest_ack")).toHaveLength(0);
     expect(history.state?.nehaBoardInbox).not.toBe(true);
     expect(history.state?.chat).toBe("g1");
     history.back();
@@ -1100,7 +1107,7 @@ describe("the Primary Bot digest card", () => {
     away();
     const view = await openChat();
     await waitFor(() => expect(element(view, "[data-digest-card]")).toBeTruthy());
-    expect(element(view, "[data-digest-card]").textContent).toContain("查看 2 项结果");
+    expect(element(view, "[data-digest-card]").textContent).toContain("2 项已完成");
     expect(element(view, "[data-attention-bar]").textContent).toContain("近期完成");
     expect(framesNamed("digest_snapshot")[0]?.args).toEqual({ locale: "zh-CN" });
   });
@@ -1129,10 +1136,307 @@ describe("the Primary Bot digest card", () => {
     await waitFor(() =>
       expect(view.baseElement.querySelector("[data-digest-fingerprint=fp-wait]")).toBeTruthy(),
     );
-    expect(element(view, "[data-digest-card]").textContent).toContain("Handle 2 items");
-    expect(element(view, "[data-attention-bar]").textContent).toContain("Waiting for you");
+    expect(element(view, "[data-digest-card]").textContent).toContain("1 waiting for you");
+    expect(element(view, "[data-attention-bar]").textContent).toContain("1 waiting for you");
     // The digest card's own button opens the same waiting sheet.
     flush(() => fireEvent.click(element(view, "[data-digest-open]")));
     await waitFor(() => expect(element(view, ".board-requests-sheet")).toBeTruthy());
+  });
+});
+
+describe("the shared waiting and progress counts", () => {
+  beforeEach(() => {
+    localStorage.removeItem(LAST_ACTIVE_KEY);
+  });
+
+  it("shows one set of real counts in the roster, sheet, and digest", async () => {
+    flush(() => setLocale("zh-CN"));
+    space.boards = [boardFixture()];
+    space.questions = [question("q-wait", "h1")];
+    space.approvals = [approval()];
+    space.recentOutcomes = [
+      outcome({
+        task: "t-done-1",
+        title: "Three files",
+        seq: "10",
+        files: [
+          { id: "f1", name: "one.pdf" },
+          { id: "f2", name: "two.pdf" },
+          { id: "f3", name: "three.pdf" },
+        ],
+        pages: [{ id: "pg1", title: "Plan" }],
+      }),
+      outcome({ task: "t-done-2", title: "Second", seq: "11" }),
+      outcome({
+        task: "t-fail",
+        title: "Transcribe",
+        seq: "12",
+        state: "failed",
+        result_hint: "连接中断",
+      }),
+    ];
+    space.digestSnapshot = {
+      summary: "两项等你回应，一项可重试，两项已完成。",
+      summary_source: "model",
+      fingerprint: "fp-w1",
+    };
+    away();
+    const view = await openChat();
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-digest-fingerprint=fp-w1]")).toBeTruthy(),
+    );
+
+    const bar = element(view, "[data-attention-bar]");
+    expect(bar.textContent).toContain("2 件等你回应");
+    expect(bar.textContent).toContain("1 项可重试");
+    expect(bar.textContent).not.toContain("5");
+
+    const card = element(view, "[data-digest-card]");
+    expect(card.textContent).toContain("2 件等你回应");
+    expect(card.textContent).toContain("1 项可重试");
+    expect(card.textContent).toContain("2 项已完成");
+    expect(card.textContent).toContain("three.pdf");
+    expect(
+      [...card.querySelectorAll("[data-digest-group]")].map((node) =>
+        node.getAttribute("data-digest-group"),
+      ),
+    ).toEqual(["waiting", "retryable", "done"]);
+    flush(() => fireEvent.click(element(view, ".digest-card__fold")));
+    expect(element(view, ".digest-card__count").textContent).toBe("2 件等你回应");
+    expect(element(view, ".digest-card__count").textContent).not.toContain("5");
+
+    flush(() => fireEvent.click(bar));
+    await waitFor(() => expect(element(view, ".board-requests-sheet")).toBeTruthy());
+    const sheet = element(view, ".board-requests-sheet");
+    expect(sheet.querySelector(".board-requests-sheet__bucket--waiting")?.textContent).toContain(
+      "2",
+    );
+    expect(sheet.querySelector(".board-requests-sheet__bucket--retry")?.textContent).toContain("1");
+    expect(sheet.querySelector(".board-requests-sheet__bucket--done")?.textContent).toContain("2");
+    expect(sheet.querySelectorAll("[data-completed-task]")).toHaveLength(2);
+    expect(sheet.querySelector('[data-completed-task="t-done-1"]')?.textContent).toContain(
+      "one.pdf",
+    );
+    // A mixed failed and completed batch uses the one watermark only through
+    // closing the sheet, never a group-level Mark seen.
+    expect(sheet.querySelector("[data-mark-seen]")).toBeNull();
+    expect(framesNamed("digest_snapshot")).toHaveLength(1);
+  });
+
+  it("never presents a failed Task's Files as completed deliverables", async () => {
+    space.boards = [boardFixture()];
+    space.recentOutcomes = [
+      outcome({ task: "t-done", title: "Finished", seq: "10" }),
+      outcome({
+        task: "t-fail",
+        title: "Failed",
+        state: "failed",
+        seq: "11",
+        files: [{ id: "failed-file", name: "not-delivered.pdf" }],
+      }),
+    ];
+    space.digestSnapshot = {
+      summary: "One finished and one failed.",
+      summary_source: "model",
+      fingerprint: "fp-failed-files",
+    };
+    away();
+    const view = await openChat();
+    await waitFor(() =>
+      expect(
+        view.baseElement.querySelector("[data-digest-fingerprint=fp-failed-files]"),
+      ).toBeTruthy(),
+    );
+    const card = element(view, "[data-digest-card]");
+    expect(card.textContent).toContain("1 completed");
+    expect(card.textContent).toContain("1 to retry");
+    expect(card.textContent).not.toContain("not-delivered.pdf");
+    expect(view.baseElement.querySelector("[data-digest-file=failed-file]")).toBeNull();
+    // The digest's only direct materials come from completed Tasks.
+    expect(view.baseElement.querySelector("[data-digest-file]")).toBeNull();
+  });
+
+  it("opens a completed Page from the sheet in its Board Library without acknowledging", async () => {
+    space.boards = [boardFixture()];
+    space.pages = [pageOf({ id: "pg1", chat: "board1", title: "Launch Report", owner: "u1" })];
+    space.recentOutcomes = [
+      outcome({
+        task: "t-done",
+        title: "Finished",
+        seq: "10",
+        pages: [{ id: "pg1", title: "Launch Report" }],
+      }),
+    ];
+    const view = await openChat();
+    await waitFor(() => expect(element(view, "[data-attention-bar]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-attention-bar]")));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-outcome-page=pg1]")).toBeTruthy(),
+    );
+    flush(() => fireEvent.click(element(view, "[data-outcome-page=pg1]")));
+    await waitFor(() => expect(view.baseElement.querySelector(".page-viewer")).toBeTruthy());
+    expect(framesNamed("digest_ack")).toHaveLength(0);
+    expect(view.baseElement.querySelector(".board-requests-sheet")).toBeNull();
+  });
+
+  it("names retryable work without requests and shows only real group copy", async () => {
+    space.boards = [boardFixture()];
+    space.recentOutcomes = [
+      outcome({ task: "t-fail", title: "Retry me", state: "failed", result_hint: "Lost link" }),
+    ];
+    const view = await openChat();
+    await waitFor(() =>
+      expect(element(view, "[data-attention-bar]").textContent).toContain("1 to retry"),
+    );
+    expect(element(view, "[data-attention-bar]").textContent).not.toContain("waiting");
+    flush(() => fireEvent.click(element(view, "[data-attention-bar]")));
+    await waitFor(() => expect(element(view, ".board-requests-sheet")).toBeTruthy());
+    expect(element(view, ".board-requests-sheet").textContent).toContain("Retry me");
+    expect(
+      element(view, ".board-requests-sheet").querySelector(
+        ".board-requests-sheet__bucket--waiting",
+      ),
+    ).toBeNull();
+  });
+
+  it("keeps completed deliverables after the last question is answered and sends no chat message", async () => {
+    space.boards = [boardFixture()];
+    space.questions = [question("q-wait", "h1")];
+    space.recentOutcomes = [
+      outcome({
+        task: "t-kept",
+        title: "Finished deck",
+        files: [{ id: "f1", name: "deck.pdf" }],
+      }),
+    ];
+    const view = await openChat();
+    await waitFor(() => expect(element(view, "[data-attention-bar]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-attention-bar]")));
+    const row = await waitFor(() => item(view, "q-wait"));
+    const messagesBefore = framesNamed("message_send").length;
+    flush(() => fireEvent.click(optionIn(row)));
+    flush(() => fireEvent.click(buttonIn(row, "Send")));
+    await waitFor(() => expect(framesNamed("question_decide")).toHaveLength(1));
+    expect(framesNamed("message_send")).toHaveLength(messagesBefore);
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[data-settled-item="q-wait"]')).toBeTruthy(),
+    );
+    expect(view.baseElement.querySelector('[data-completed-task="t-kept"]')).toBeTruthy();
+    expect(view.baseElement.querySelector(".board-requests-sheet")).toBeTruthy();
+  });
+
+  it("recomputes retry eligibility when authority is revoked while the sheet is open", async () => {
+    space.boards = [boardFixture()];
+    space.recentOutcomes = [
+      outcome({ task: "t-fail", title: "Transcribe", state: "failed", result_hint: "Lost link" }),
+    ];
+    const view = await openChat();
+    await waitFor(() => expect(element(view, "[data-attention-bar]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-attention-bar]")));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-retry-task=t-fail]")).toBeTruthy(),
+    );
+
+    space.boards = [
+      boardFixture({
+        owner: "u2",
+        members: [{ member: { kind: "user", id: "u1" }, role: "read" }],
+      }),
+    ];
+    record("neha.board.grant_revoked", {
+      board: "board1",
+      principal: { kind: "user", id: "u1" },
+    });
+    await waitFor(() => {
+      expect(view.baseElement.querySelector("[data-retry-task=t-fail]")).toBeNull();
+      expect(
+        view.baseElement.querySelector(".board-requests-sheet__bucket--progress")?.textContent,
+      ).toContain("Transcribe");
+    });
+    expect(view.baseElement.querySelector(".board-requests-sheet__bucket--retry")).toBeNull();
+    expect(view.baseElement.querySelector(".board-requests-sheet__bucket--done")).toBeNull();
+  });
+
+  it("marks only the shown batch on close and leaves a later unread result", async () => {
+    space.boards = [boardFixture()];
+    space.recentOutcomes = [
+      outcome({ task: "t-fail", title: "Failed", state: "failed", seq: "9" }),
+      outcome({ task: "t-done", title: "Shown", seq: "10" }),
+    ];
+    const view = await openChat();
+    await waitFor(() => expect(element(view, "[data-attention-bar]")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, "[data-attention-bar]")));
+    await waitFor(() => expect(element(view, ".board-requests-sheet")).toBeTruthy());
+    expect(view.baseElement.querySelector("[data-mark-seen]")).toBeNull();
+
+    // A newer result arrives after the sheet was opened. The close marks only
+    // the shown batch through the single highest shown cursor.
+    space.recentOutcomes = [
+      outcome({ task: "t-fail", title: "Failed", state: "failed", seq: "9" }),
+      outcome({ task: "t-done", title: "Shown", seq: "10" }),
+      outcome({ task: "t-later", title: "Later", seq: "11" }),
+    ];
+    flush(() => fireEvent.click(element(view, ".dialog__close")));
+    await waitFor(() => expect(framesNamed("digest_ack")).toHaveLength(1));
+    expect(framesNamed("digest_ack")[0]?.args).toEqual({ up_to_seq: "10" });
+    expect(space.recentOutcomes.map((row) => row.seq)).toEqual(["11"]);
+  });
+
+  it("uses the singular progress label for one read-only failure", async () => {
+    space.boards = [boardFixture({ archived: true })];
+    space.recentOutcomes = [
+      outcome({ task: "t-done", title: "Done", seq: "10" }),
+      outcome({
+        task: "t-progress-1",
+        title: "Stuck",
+        state: "failed",
+        seq: "11",
+        result_hint: "Lost link",
+      }),
+    ];
+    space.digestSnapshot = {
+      summary: "One progress update.",
+      summary_source: "model",
+      fingerprint: "fp-progress-1",
+    };
+    away();
+    const view = await openChat();
+    await waitFor(() =>
+      expect(
+        view.baseElement.querySelector("[data-digest-fingerprint=fp-progress-1]"),
+      ).toBeTruthy(),
+    );
+    expect(element(view, ".roster__board-requests-hint").textContent).toBe("1 progress update");
+    expect(
+      element(view, ".digest-card__group-row--progress .digest-card__group-title").textContent,
+    ).toBe("1 progress update");
+    expect(element(view, "[data-attention-bar]").textContent).not.toContain("1 progress updates");
+  });
+
+  it("uses the plural progress label and keeps both Chinese forms correct", async () => {
+    space.boards = [boardFixture({ archived: true })];
+    space.recentOutcomes = [
+      outcome({ task: "t-done", title: "Done", seq: "10" }),
+      outcome({ task: "t-progress-1", title: "Stuck one", state: "failed", seq: "11" }),
+      outcome({ task: "t-progress-2", title: "Stuck two", state: "failed", seq: "12" }),
+    ];
+    space.digestSnapshot = {
+      summary: "Two progress updates.",
+      summary_source: "model",
+      fingerprint: "fp-progress-2",
+    };
+    away();
+    const view = await openChat();
+    await waitFor(() =>
+      expect(
+        view.baseElement.querySelector("[data-digest-fingerprint=fp-progress-2]"),
+      ).toBeTruthy(),
+    );
+    expect(element(view, ".roster__board-requests-hint").textContent).toBe("2 progress updates");
+    expect(
+      element(view, ".digest-card__group-row--progress .digest-card__group-title").textContent,
+    ).toBe("2 progress updates");
+    expect(t("attention.count.progress.one", { count: 1 }, "zh-CN")).toBe("1 项进展");
+    expect(t("attention.count.progress.other", { count: 2 }, "zh-CN")).toBe("2 项进展");
   });
 });

@@ -37,10 +37,14 @@
   }
 
   .digest-card__count {
-    flex: none;
+    flex: 0 1 auto;
+    min-width: 0;
     color: var(--ink-3);
     font-size: var(--text-sm);
     font-variant-numeric: tabular-nums;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .digest-card__fold,
@@ -67,6 +71,100 @@
     font-size: var(--text-md);
     line-height: 1.55;
     overflow-wrap: anywhere;
+  }
+
+  /* Waiting, retryable, progress, and completed sections in one flat card.
+     Each group row is its own button; the completed block keeps the File and
+     Page operations on their own entries. */
+  .digest-card__group-row {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    width: 100%;
+    min-width: 0;
+    padding: var(--sp-2) 0;
+    border: 0;
+    border-top: 1px solid var(--line-soft);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .digest-card__group-row:hover {
+    color: var(--ink);
+  }
+
+  .digest-card__group-row:focus-visible {
+    outline: none;
+    border-radius: var(--r-sm);
+    box-shadow: var(--focus-ring);
+  }
+
+  .digest-card__group-row > .icon {
+    flex: none;
+    color: var(--ink-3);
+  }
+
+  .digest-card__group-copy {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .digest-card__group-title {
+    min-width: 0;
+    color: var(--ink);
+    font-size: var(--text-md);
+    font-weight: 600;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+
+  .digest-card__group-row--waiting .digest-card__group-title {
+    flex: 1;
+    font-size: var(--text-lg);
+  }
+
+  .digest-card__group-row--waiting .digest-card__group-chevron {
+    margin-left: auto;
+  }
+
+  .digest-card__group-hint {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+
+  .digest-card__group-chevron {
+    flex: none;
+    color: var(--ink-3);
+  }
+
+  .digest-card__group--done {
+    display: flex;
+    flex-direction: column;
+    gap: var(--gap-cluster);
+    min-width: 0;
+    padding-top: var(--sp-2);
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .digest-card__group-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
+  .digest-card__group-all {
+    flex: none;
+    padding-inline: var(--sp-1);
   }
 
   .digest-card__deliverables {
