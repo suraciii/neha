@@ -200,12 +200,29 @@ async fn a_local_space_exports_a_verified_redacted_archive_and_selects_its_space
         .into_owned();
     run(&home, &credential, &["bot", "delete", &old_bot, "--yes"]);
 
-    // While the Space runs, the offline CLI export refuses before writing.
+    // While the Space runs, the default online CLI export succeeds over HTTP,
+    // even when NEHA_HOME is set in the environment.
+    let online_archive = directory.path().join("online-export.tar.gz");
+    let online_out = run(
+        &home,
+        &credential,
+        &["space", "export", "--to", online_archive.to_str().unwrap()],
+    );
+    assert!(online_out.contains("online-export.tar.gz"), "{online_out}");
+    assert!(online_archive.is_file());
+
+    // While the Space runs, the explicit --offline CLI export refuses before writing.
     let refused_path = directory.path().join("while-running.tar.gz");
     let refused = cli(
         &home,
         &credential,
-        &["space", "export", "--to", refused_path.to_str().unwrap()],
+        &[
+            "space",
+            "export",
+            "--offline",
+            "--to",
+            refused_path.to_str().unwrap(),
+        ],
     );
     assert!(!refused.status.success(), "{refused:?}");
     let stderr = String::from_utf8_lossy(&refused.stderr);
@@ -214,8 +231,8 @@ async fn a_local_space_exports_a_verified_redacted_archive_and_selects_its_space
     assert!(!refused_path.exists(), "a refused export writes nothing");
 
     drop(server);
-    // A second Space beside the real one requires --space; naming the real
-    // Space still exports it.
+    // A second Space beside the real one requires --space in offline mode;
+    // naming the real Space still exports it.
     let other = Id::new();
     let other_db = home
         .join("spaces")
@@ -228,7 +245,13 @@ async fn a_local_space_exports_a_verified_redacted_archive_and_selects_its_space
     let ambiguous = cli(
         &home,
         &credential,
-        &["space", "export", "--to", archive.to_str().unwrap()],
+        &[
+            "space",
+            "export",
+            "--offline",
+            "--to",
+            archive.to_str().unwrap(),
+        ],
     );
     assert!(!ambiguous.status.success(), "{ambiguous:?}");
     assert!(

@@ -1,6 +1,7 @@
 //! The `neha mcp` command family.
 
 use std::io::IsTerminal as _;
+use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
@@ -16,6 +17,7 @@ use neha_space::oauth::CLIENT_METADATA_ORIGIN_REQUIRED;
 
 use super::escape_text;
 use super::operator::OAuthClientAuthMethod;
+use super::resolve::{confirm_destructive, read_secret, resolve_mcp};
 use crate::client::{self, Credential};
 
 use sign_in::{SIGN_IN_TIMEOUT, SignInReceiver, mcp_sign_in_start};
@@ -52,30 +54,43 @@ pub(super) enum McpCommand {
         scope: Option<McpScope>,
     },
     /// List the MCP servers you may see.
-    List,
+    List {
+        /// Print the MCP server list as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// List the tools one visible MCP server offers with your credential.
     Tools {
-        /// The server identifier.
-        server: Id,
+        /// The server identifier or exact name.
+        server: String,
         /// Print the answer as JSON.
         #[arg(long)]
         json: bool,
     },
-    /// Attach your credential to an existing MCP server.
+    /// Attach your personal credential to an existing MCP server.
     ///
-    /// The credential comes from NEHA_MCP_TOKEN, or from a hidden terminal
-    /// prompt when stdin is a terminal; it is never an argument.
+    /// Reads the token from `--token-stdin`, `--token-file`, `NEHA_MCP_TOKEN`,
+    /// or a hidden terminal prompt; it is never an argument.
     Connect {
-        /// The server identifier.
-        server: Id,
+        /// The server identifier or exact name.
+        server: String,
+        /// Read the personal token from stdin.
+        #[arg(long, conflicts_with = "token_file")]
+        token_stdin: bool,
+        /// Read the personal token from a file.
+        #[arg(long, value_name = "PATH", conflicts_with = "token_stdin")]
+        token_file: Option<PathBuf>,
         /// Print the answer as JSON.
         #[arg(long)]
         json: bool,
     },
     /// Disconnect an MCP server.
     Remove {
-        /// The server identifier.
-        server: Id,
+        /// The server identifier or exact name.
+        server: String,
+        /// Remove without asking for confirmation.
+        #[arg(long)]
+        yes: bool,
     },
     /// Manage the OAuth client a remote MCP server signs in with.
     ///
@@ -94,8 +109,11 @@ pub(super) enum OAuthCommand {
     /// Show the OAuth client a server would sign in with, and the Redirect URI
     /// to register at its provider.
     Show {
-        /// The server identifier.
-        server: Id,
+        /// The server identifier or exact name.
+        server: String,
+        /// Print the OAuth info as JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Configure the OAuth client a server signs in with.
     ///
@@ -105,8 +123,8 @@ pub(super) enum OAuthCommand {
     /// without reading or asking for a secret. Only the Admin, or the owner of
     /// a personal server, may configure it.
     Set {
-        /// The server identifier.
-        server: Id,
+        /// The server identifier or exact name.
+        server: String,
         /// The client identifier the authorization server issued.
         #[arg(long)]
         client_id: String,
@@ -125,8 +143,8 @@ pub(super) enum OAuthCommand {
     },
     /// Remove a server's configured OAuth client and its secret.
     Clear {
-        /// The server identifier.
-        server: Id,
+        /// The server identifier or exact name.
+        server: String,
     },
 }
 
@@ -230,14 +248,19 @@ pub(super) async fn run(command: McpCommand) -> Result<()> {
                 }
             }
         }
-        McpCommand::List => {
+        McpCommand::List { json } => {
             let list: Vec<McpServer> =
                 client::command_typed(&credential, CommandCall::McpList).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&list)?);
+                return Ok(());
+            }
             for row in mcp_rows(&list) {
                 println!("{row}");
             }
         }
         McpCommand::Tools { server, json } => {
+            let server = resolve_mcp(&credential, &server).await?;
             let result: McpToolsResult =
                 client::command_typed(&credential, CommandCall::McpTools { server }).await?;
             if json {
@@ -248,11 +271,19 @@ pub(super) async fn run(command: McpCommand) -> Result<()> {
                 }
             }
         }
-        McpCommand::Connect { server, json } => {
-            let token = match mcp_credential() {
-                Some(token) => token,
-                None => read_mcp_credential()?,
-            };
+        McpCommand::Connect {
+            server,
+            token_stdin,
+            token_file,
+            json,
+        } => {
+            let server = resolve_mcp(&credential, &server).await?;
+            let token = read_secret(
+                "MCP token",
+                "NEHA_MCP_TOKEN",
+                token_stdin,
+                token_file.as_deref(),
+            )?;
             let result: McpConnectResult = client::command_typed(
                 &credential,
                 CommandCall::McpConnect {
@@ -267,7 +298,9 @@ pub(super) async fn run(command: McpCommand) -> Result<()> {
                 println!("{}", mcp_connect_line(&result));
             }
         }
-        McpCommand::Remove { server } => {
+        McpCommand::Remove { server, yes } => {
+            let server = resolve_mcp(&credential, &server).await?;
+            confirm_destructive(yes, &format!("Remove MCP server {server}?"))?;
             let result: McpRemoveResult =
                 client::command_typed(&credential, CommandCall::McpRemove { server }).await?;
             for line in mcp_remove_lines(&result) {
@@ -275,10 +308,15 @@ pub(super) async fn run(command: McpCommand) -> Result<()> {
             }
         }
         McpCommand::OAuth { command } => match command {
-            OAuthCommand::Show { server } => {
+            OAuthCommand::Show { server, json } => {
+                let server = resolve_mcp(&credential, &server).await?;
                 let result: McpOAuthInfoResult =
                     client::command_typed(&credential, CommandCall::McpOAuthInfo { server })
                         .await?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&result)?);
+                    return Ok(());
+                }
                 for line in mcp_oauth_show_lines(&result) {
                     println!("{line}");
                 }
@@ -290,6 +328,7 @@ pub(super) async fn run(command: McpCommand) -> Result<()> {
                 auth_method,
                 send_resource,
             } => {
+                let server = resolve_mcp(&credential, &server).await?;
                 let client_secret = oauth_client_secret_for(auth_method, mcp_oauth_client_secret)?;
                 let result: McpOAuthClientResult = client::command_typed(
                     &credential,
@@ -308,6 +347,7 @@ pub(super) async fn run(command: McpCommand) -> Result<()> {
                 }
             }
             OAuthCommand::Clear { server } => {
+                let server = resolve_mcp(&credential, &server).await?;
                 let result: McpOAuthClientResult =
                     client::command_typed(&credential, CommandCall::McpOAuthClientClear { server })
                         .await?;
@@ -1111,15 +1151,19 @@ mod tests {
         assert!(matches!(
             parse(&["mcp", "list"]),
             Top::Mcp {
-                command: McpCommand::List
+                command: McpCommand::List { json: false }
             }
         ));
         let server = Id::new();
         let server_text = server.to_string();
         match parse(&["mcp", "remove", server_text.as_str()]) {
             Top::Mcp {
-                command: McpCommand::Remove { server: shown },
-            } => assert_eq!(shown, server),
+                command:
+                    McpCommand::Remove {
+                        server: shown,
+                        yes: false,
+                    },
+            } => assert_eq!(shown, server_text),
             _ => panic!("mcp remove did not parse"),
         }
         match parse(&[
@@ -1664,9 +1708,13 @@ mod tests {
             Top::Mcp {
                 command:
                     McpCommand::OAuth {
-                        command: OAuthCommand::Show { server: shown },
+                        command:
+                            OAuthCommand::Show {
+                                server: shown,
+                                json: false,
+                            },
                     },
-            } => assert_eq!(shown, server),
+            } => assert_eq!(shown, server_text),
             _ => panic!("mcp oauth show did not parse"),
         }
         match parse(&[
@@ -1692,7 +1740,7 @@ mod tests {
                             },
                     },
             } => {
-                assert_eq!(shown, server);
+                assert_eq!(shown, server_text);
                 assert_eq!(client_id, "client.example.com");
                 assert_eq!(scopes.as_deref(), Some("mail.readonly"));
                 assert_eq!(auth_method, None);
@@ -1722,7 +1770,7 @@ mod tests {
                     McpCommand::OAuth {
                         command: OAuthCommand::Clear { server: shown },
                     },
-            } => assert_eq!(shown, server),
+            } => assert_eq!(shown, server_text),
             _ => panic!("mcp oauth clear did not parse"),
         }
 

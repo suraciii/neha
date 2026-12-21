@@ -9,6 +9,7 @@ use neha_space::commands::responses::{
     NotificationListResult, NotificationMuteEntry, NotificationMuteResult,
 };
 
+use super::resolve::resolve_bot;
 use crate::client::{self, Credential};
 
 #[derive(Subcommand)]
@@ -49,9 +50,9 @@ pub(super) struct NotificationTargetArgs {
     /// Apply to the whole Space.
     #[arg(long)]
     space: bool,
-    /// Apply to one Bot.
-    #[arg(long, value_name = "BOT_ID")]
-    bot: Option<Id>,
+    /// Apply to one Bot (id or exact name).
+    #[arg(long, value_name = "BOT")]
+    bot: Option<String>,
     /// Apply to one Group.
     #[arg(long, value_name = "GROUP_ID")]
     group: Option<Id>,
@@ -61,10 +62,13 @@ pub(super) struct NotificationTargetArgs {
 }
 
 impl NotificationTargetArgs {
-    fn into_scope(self) -> Result<NotificationScope> {
+    async fn into_scope(self, credential: &Credential) -> Result<NotificationScope> {
         match (self.space, self.bot, self.group, self.board) {
             (true, None, None, None) => Ok(NotificationScope::Space),
-            (false, Some(bot), None, None) => Ok(NotificationScope::Bot { bot }),
+            (false, Some(bot), None, None) => {
+                let bot = resolve_bot(credential, &bot).await?;
+                Ok(NotificationScope::Bot { bot })
+            }
             (false, None, Some(group), None) => Ok(NotificationScope::Group { group }),
             (false, None, None, Some(board)) => Ok(NotificationScope::Board { board }),
             _ => bail!("choose exactly one of --space, --bot, --group, or --board"),
@@ -87,7 +91,7 @@ pub(super) async fn run(command: NotificationCommand) -> Result<()> {
             }
         }
         NotificationCommand::Mute { target, json } => {
-            let scope = target.into_scope()?;
+            let scope = target.into_scope(&credential).await?;
             let result: NotificationMuteResult = client::command_typed(
                 &credential,
                 CommandCall::NotificationMute { scope, muted: true },
@@ -100,7 +104,7 @@ pub(super) async fn run(command: NotificationCommand) -> Result<()> {
             }
         }
         NotificationCommand::Unmute { target, json } => {
-            let scope = target.into_scope()?;
+            let scope = target.into_scope(&credential).await?;
             let result: NotificationMuteResult = client::command_typed(
                 &credential,
                 CommandCall::NotificationMute {

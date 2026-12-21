@@ -3,7 +3,7 @@
 use std::io::{BufRead, IsTerminal as _, Write};
 use std::path::{Path, PathBuf};
 
-use crate::host::{self, HostCredential, InvitationLanding, InvitationLandingKind};
+use crate::host::{self, HostCredential};
 use anyhow::{Context as _, Result, bail, ensure};
 use clap::Subcommand;
 use neha::id::Id;
@@ -13,7 +13,6 @@ use neha_space::commands::responses::{
     ComputerCapability, PreferenceListResult, SpaceInfoResult, SpaceQuotasUpdateResult,
     SpaceReviewModelSetResult, SpaceSettings, SpaceUpdateResult,
 };
-use neha_space::server::SpaceDirectoryInvitation;
 use neha_space::transfer::{SpaceExportMeta, export_sqlite_snapshot};
 use sqlx::Connection as _;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
@@ -23,7 +22,11 @@ use crate::client::{self, Credential};
 #[derive(Subcommand)]
 pub(super) enum SpaceCommand {
     /// List the Deployment's Spaces and mark the selected one.
-    List,
+    List {
+        /// Print the Space list as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Create a Space and make its owner Membership.
     Create {
         /// The name people read.
@@ -66,19 +69,22 @@ pub(super) enum SpaceCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Make an invitation link for the selected Space; the link appears once.
+    /// Make an invitation link (or direct email invite) for the selected Space; a link appears once.
     Invite {
         /// Land the new Member on this Board, which you manage;
         /// `neha board list` prints identifiers.
-        #[arg(long, value_name = "ID", conflicts_with = "group")]
+        #[arg(long, value_name = "ID", conflicts_with_all = ["group", "to"])]
         board: Option<Id>,
         /// Land the new Member on this Group, which you manage.
-        #[arg(long, value_name = "ID")]
+        #[arg(long, value_name = "ID", conflicts_with = "to")]
         group: Option<Id>,
         /// A short label naming who the invitation is for, shown by
         /// `neha invitation list`.
-        #[arg(long)]
+        #[arg(long, visible_alias = "for")]
         label: Option<String>,
+        /// Send a one-Account invitation to this email address (Hosted deployments only).
+        #[arg(long, value_name = "EMAIL", conflicts_with_all = ["board", "group", "max_uses"])]
+        to: Option<String>,
         /// Maximum Accounts this link may admit.
         #[arg(
             long,
@@ -86,17 +92,28 @@ pub(super) enum SpaceCommand {
             value_parser = clap::value_parser!(u32).range(1..=10)
         )]
         max_uses: u32,
+        /// Print the invitation metadata as JSON.
+        #[arg(long)]
+        json: bool,
     },
-    /// Export this Local Space's data and Files to a portable archive.
+    /// Export the Space's data and Files to a portable `.tar.gz` archive.
+    ///
+    /// By default, downloads a live export from the selected Space over HTTP.
+    /// Pass `--offline` (or `--data <ROOT>`) to export a stopped Local Space
+    /// directly from disk.
     Export {
         /// Where to write the `.tar.gz` archive.
         #[arg(long, value_name = "PATH")]
         to: PathBuf,
-        /// The Space id when the Local deployment holds more than one Space.
+        /// Export a stopped Local Space directly from disk instead of calling
+        /// the running Space's `/api/space/export` endpoint.
+        #[arg(long)]
+        offline: bool,
+        /// The Space id when an offline Local deployment holds more than one Space.
         #[arg(long, value_name = "ID")]
         space: Option<Id>,
-        /// The deployment's data root; defaults to NEHA_HOME.
-        #[arg(long, value_name = "ROOT", env = "NEHA_HOME")]
+        /// The Local deployment's data root for offline export (defaults to NEHA_HOME when `--offline` is set).
+        #[arg(long, value_name = "ROOT")]
         data: Option<PathBuf>,
     },
     /// Show the Space's policy: personal Models, paused Automations, and
@@ -176,7 +193,7 @@ pub(super) enum SpaceReviewModelCommand {
 
 pub(super) async fn run(command: SpaceCommand) -> Result<()> {
     match command {
-        SpaceCommand::List => list().await,
+        SpaceCommand::List { json } => list(json).await,
         SpaceCommand::Create { name, address } => create(&name, address.as_deref()).await,
         SpaceCommand::Use { space } => open(&space).await,
         SpaceCommand::Rename { space, name } => rename(&space, &name).await,
@@ -187,9 +204,34 @@ pub(super) async fn run(command: SpaceCommand) -> Result<()> {
             board,
             group,
             label,
+            to,
             max_uses,
-        } => invite(board, group, label.as_deref(), max_uses).await,
-        SpaceCommand::Export { to, space, data } => export_space(&to, space, data.as_deref()).await,
+            json,
+        } => {
+            super::account::create_space_invitation_cmd(
+                label.as_deref(),
+                to.as_deref(),
+                board,
+                group,
+                max_uses,
+                json,
+            )
+            .await
+        }
+        SpaceCommand::Export {
+            to,
+            offline,
+            space,
+            data,
+        } => {
+            if offline || data.is_some() {
+                let resolved_data =
+                    data.or_else(|| std::env::var_os("NEHA_HOME").map(PathBuf::from));
+                export_space(&to, space, resolved_data.as_deref()).await
+            } else {
+                export_space_online(&to).await
+            }
+        }
         SpaceCommand::Settings { command } => settings(command).await,
         SpaceCommand::Quotas { command } => quotas(command).await,
         SpaceCommand::ReviewModel { command } => review_model(command).await,
@@ -395,6 +437,14 @@ struct LocalSpaceTarget {
     address: String,
 }
 
+/// Streams a live Space export over HTTP to a portable archive.
+async fn export_space_online(to: &Path) -> Result<()> {
+    let credential = Credential::load()?;
+    client::export_space(&credential, to).await?;
+    println!("Exported Space to {}.", to.display());
+    Ok(())
+}
+
 /// Exports one stopped Local Space to a verified archive.
 async fn export_space(to: &Path, space: Option<Id>, data: Option<&Path>) -> Result<()> {
     let root = data
@@ -545,106 +595,11 @@ fn ensure_export_stopped(target: &LocalSpaceTarget) -> Result<()> {
         .map_err(|error| anyhow::anyhow!("cannot check whether the Space is running: {error}"))?;
     if running {
         bail!(
-            "Space {} is running; stop the Space before running `neha space export`, or export from the desktop app while it runs",
+            "Space {} is running; stop the Space before running `neha space export --offline`, or run `neha space export --to <path>` without `--offline` to export online",
             target.space_id
         );
     }
     Ok(())
-}
-
-/// The longest label a Space invitation carries, in characters.
-const INVITATION_LABEL_MAX_CHARS: usize = 64;
-
-/// Makes one invitation link for the selected Space and prints it once.
-///
-/// A landing names the Board or Group the Space gives the new Member its
-/// least role on once it joins; the Space checks that target itself.
-async fn invite(
-    board: Option<Id>,
-    group: Option<Id>,
-    label: Option<&str>,
-    max_uses: u32,
-) -> Result<()> {
-    let landing = board
-        .map(|id| InvitationLanding {
-            kind: InvitationLandingKind::Board,
-            id,
-        })
-        .or(group.map(|id| InvitationLanding {
-            kind: InvitationLandingKind::Group,
-            id,
-        }));
-    let label = invitation_label(label)?;
-    let credential = Credential::load()?;
-    let (url, invitation) =
-        host::create_space_invitation(&credential, label, max_uses, None, landing)
-            .await
-            .map_err(invite_refusal)?;
-    let mut output = std::io::stdout().lock();
-    write_invitation_link(&mut output, url.as_deref(), &invitation, landing)
-}
-
-/// Trims an invitation label; a blank label means none.
-fn invitation_label(label: Option<&str>) -> Result<Option<&str>> {
-    let Some(label) = label.map(str::trim).filter(|label| !label.is_empty()) else {
-        return Ok(None);
-    };
-    if label.chars().count() > INVITATION_LABEL_MAX_CHARS {
-        bail!("--label is at most {INVITATION_LABEL_MAX_CHARS} characters");
-    }
-    Ok(Some(label))
-}
-
-/// Prints the link once, then what it admits.
-fn write_invitation_link(
-    output: &mut impl Write,
-    url: Option<&str>,
-    invitation: &SpaceDirectoryInvitation,
-    landing: Option<InvitationLanding>,
-) -> Result<()> {
-    match url {
-        Some(url) => writeln!(output, "Invitation: {url}")?,
-        None => writeln!(
-            output,
-            "The Space made the invitation without returning a link; run `neha invitation list` to see it."
-        )?,
-    }
-    let expires = neha::time::Timestamp::from_microseconds(invitation.expires_at)
-        .map_or_else(|| "unknown".to_owned(), |at| at.to_string());
-    writeln!(output, "Expires: {expires}")?;
-    let admits = match invitation.max_uses {
-        1 => "one Account".to_owned(),
-        max_uses => format!("up to {max_uses} Accounts"),
-    };
-    let lands = match landing.map(|landing| landing.kind) {
-        Some(InvitationLandingKind::Board) => " and lands on that Board",
-        Some(InvitationLandingKind::Group) => " and lands on that Group",
-        None => "",
-    };
-    writeln!(
-        output,
-        "The link admits {admits} as a Member{lands} and is shown only once."
-    )?;
-    Ok(())
-}
-
-/// Adds the cause a refused `space invite` most often has.
-fn invite_refusal(error: anyhow::Error) -> anyhow::Error {
-    let Some(refusal) = error.downcast_ref::<host::HostRefusal>() else {
-        return error;
-    };
-    match refusal.status() {
-        reqwest::StatusCode::NOT_FOUND => error.context(
-            "the Space answers not found when --board or --group names nothing you can read here, when your Account is not this Space's Owner or Admin, or when this Space has no invitation directory (run `neha whoami` for your role and `neha board list` or `neha group list` for identifiers)",
-        ),
-        reqwest::StatusCode::FORBIDDEN => {
-            error.context("the Board or Group must be one you manage in this Space")
-        }
-        reqwest::StatusCode::BAD_REQUEST => error.context(format!(
-            "check that --max-uses is 1 to 10 and --label is at most {INVITATION_LABEL_MAX_CHARS} characters"
-        )),
-        _ => error,
-    }
 }
 
 /// Shows the selected Space's name, origin, and Computer support.
@@ -698,13 +653,23 @@ fn write_space_info(output: &mut impl Write, info: &SpaceInfoResult) -> Result<(
     Ok(())
 }
 
-async fn list() -> Result<()> {
+async fn list(json: bool) -> Result<()> {
     let mut credential = HostCredential::load()?;
     let selected = credential.space_id.clone();
     match refresh_spaces(&mut credential).await {
         Ok(_) => {
             credential.save()?;
-            print_spaces(&credential.spaces, selected.as_deref());
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "selected": selected,
+                        "spaces": credential.spaces,
+                    }))?
+                );
+            } else {
+                print_spaces(&credential.spaces, selected.as_deref());
+            }
         }
         Err(error) if credential.spaces.is_empty() => return Err(error),
         Err(error)
@@ -716,7 +681,17 @@ async fn list() -> Result<()> {
         }
         Err(error) => {
             eprintln!("warning: the deployment's Spaces could not be listed: {error:#}");
-            print_spaces(&credential.spaces, selected.as_deref());
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "selected": selected,
+                        "spaces": credential.spaces,
+                    }))?
+                );
+            } else {
+                print_spaces(&credential.spaces, selected.as_deref());
+            }
         }
     }
     Ok(())
@@ -880,11 +855,11 @@ async fn leave(target: &str, yes: bool) -> Result<()> {
     );
     println!("Your access and sessions in that Space have ended; your other Spaces are unchanged.");
     if cleanup_pending {
-        println!("已离开，后台清理");
+        println!("Left the Space; resource cleanup will complete in the background.");
         return Ok(());
     }
     println!(
-        "Your Bots, Standing Work, Vault entries, personal MCP credentials, and Computers were cleaned up."
+        "Your Bots, Automations, Vault entries, personal MCP credentials, and Computers were cleaned up."
     );
     println!("Groups chose in-Group successors.");
     println!("Shared Pages moved to the Space Owner as read-only; private Pages were deleted.");
@@ -982,8 +957,8 @@ pub(super) fn write_departure_impact(
     write_departure_count(
         output,
         impact.affected_other_standing_work,
-        "Standing Work item other Members created on those Bots affected",
-        "Standing Work items other Members created on those Bots affected",
+        "Automation other Members created on those Bots affected",
+        "Automations other Members created on those Bots affected",
     )?;
     write_departure_count(
         output,
@@ -1034,7 +1009,7 @@ fn confirm_space_leave(
     )?;
     writeln!(
         output,
-        "Your access and sessions end immediately. Your Bots, Standing Work, Vault entries, personal MCP credentials, and Computers are cleaned up; Groups choose successors."
+        "Your access and sessions end immediately. Your Bots, Automations, Vault entries, personal MCP credentials, and Computers are cleaned up; Groups choose successors."
     )?;
     writeln!(
         output,
@@ -1117,21 +1092,17 @@ fn confirm_space_name(name: &str, space_name: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use clap::Parser as _;
-    use serde_json::json;
 
     use super::{
-        INVITATION_LABEL_MAX_CHARS, InvitationLanding, InvitationLandingKind, SpaceCommand,
-        SpaceQuotasCommand, SpaceReviewModelCommand, SpaceSettingsCommand, confirm_space_delete,
-        confirm_space_leave, confirm_space_name, invitation_label, invite_refusal,
-        write_invitation_link, write_review_model, write_space_info, write_space_quotas,
-        write_space_settings,
+        SpaceCommand, SpaceQuotasCommand, SpaceReviewModelCommand, SpaceSettingsCommand,
+        confirm_space_delete, confirm_space_leave, confirm_space_name, write_review_model,
+        write_space_info, write_space_quotas, write_space_settings,
     };
     use crate::cli::{Cli, Top};
     use neha_space::commands::responses::{
         ComputerCapability, EffectiveReviewModel, PreferenceListResult, ReviewModelSource,
         SpaceInfoComputers, SpaceInfoResult, SpaceInfoSsh,
     };
-    use neha_space::server::SpaceDirectoryInvitation;
 
     /// The name and address the confirmations read.
     const NAME: &str = "Work";
@@ -1189,30 +1160,44 @@ mod tests {
                         board,
                         group,
                         label,
+                        to,
                         max_uses,
+                        json,
                     },
             } = command
             else {
                 panic!("`neha space invite` is the Invite command");
             };
-            (board, group, label, max_uses)
+            (board, group, label, to, max_uses, json)
         };
         let board: neha::id::Id = BOARD.parse().unwrap();
         let group: neha::id::Id = GROUP.parse().unwrap();
         // Bare, the link admits one Account and lands on nothing.
-        assert_eq!(invite(&[]), (None, None, None, 1));
-        assert_eq!(invite(&["--board", BOARD]), (Some(board), None, None, 1));
+        assert_eq!(invite(&[]), (None, None, None, None, 1, false));
+        assert_eq!(
+            invite(&["--board", BOARD]),
+            (Some(board), None, None, None, 1, false)
+        );
         assert_eq!(
             invite(&["--group", GROUP, "--max-uses", "10", "--label", " Ada "]),
-            (None, Some(group), Some(" Ada ".to_owned()), 10)
+            (None, Some(group), Some(" Ada ".to_owned()), None, 10, false)
+        );
+        assert_eq!(
+            invite(&["--to", "ada@example.com", "--json"]),
+            (
+                None,
+                None,
+                None,
+                Some("ada@example.com".to_owned()),
+                1,
+                true
+            )
         );
         for refused in [
             vec!["--board", BOARD, "--group", GROUP],
-            vec!["--max-uses", "0"],
-            vec!["--max-uses", "11"],
+            vec!["--board", BOARD, "--to", "ada@example.com"],
             vec!["--board", "not-an-id"],
             vec!["--board", "01890A5D-AC96-774B-BCCE-B302099A805D"],
-            vec!["--to", "ada@example.com"],
         ] {
             let mut argv = vec!["neha", "space", "invite"];
             argv.extend(refused.iter().copied());
@@ -1221,128 +1206,6 @@ mod tests {
                 "{refused:?} must not parse"
             );
         }
-    }
-
-    #[test]
-    fn space_invite_trims_its_label_and_bounds_its_length() {
-        assert_eq!(invitation_label(None).unwrap(), None);
-        assert_eq!(invitation_label(Some("   ")).unwrap(), None);
-        assert_eq!(
-            invitation_label(Some(" Ada Lovelace ")).unwrap(),
-            Some("Ada Lovelace")
-        );
-        let longest = "a".repeat(INVITATION_LABEL_MAX_CHARS);
-        assert_eq!(
-            invitation_label(Some(longest.as_str())).unwrap(),
-            Some(longest.as_str())
-        );
-        let error = invitation_label(Some(&format!("{longest}b")))
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains("--label is at most 64 characters"),
-            "{error}"
-        );
-    }
-
-    #[test]
-    fn space_invite_refusal_names_the_likely_cause() {
-        use crate::host::HostRefusal;
-        use reqwest::StatusCode;
-
-        let explained = |status: StatusCode, code: &str| {
-            format!(
-                "{:#}",
-                invite_refusal(anyhow::Error::new(HostRefusal::for_test_code(
-                    status,
-                    code,
-                    "the Space's own sentence",
-                )))
-            )
-        };
-        let not_found = explained(StatusCode::NOT_FOUND, "not_found");
-        assert!(
-            not_found.contains("the Space's own sentence"),
-            "{not_found}"
-        );
-        assert!(
-            not_found.contains("names nothing you can read here")
-                && not_found.contains("not this Space's Owner or Admin")
-                && not_found.contains("no invitation directory"),
-            "{not_found}"
-        );
-        let forbidden = explained(StatusCode::FORBIDDEN, "forbidden");
-        assert!(forbidden.contains("one you manage"), "{forbidden}");
-        let invalid = explained(StatusCode::BAD_REQUEST, "invalid_argument");
-        assert!(invalid.contains("--max-uses is 1 to 10"), "{invalid}");
-        assert!(
-            invalid.contains("--label is at most 64 characters"),
-            "{invalid}"
-        );
-        // A refusal with no known cause keeps only the Space's sentence.
-        assert_eq!(
-            explained(StatusCode::CONFLICT, "invitation_not_pending"),
-            "the deployment refused (invitation_not_pending): the Space's own sentence"
-        );
-    }
-
-    #[test]
-    fn space_invite_prints_the_link_once_with_what_it_admits() {
-        let board = Some(InvitationLanding {
-            kind: InvitationLandingKind::Board,
-            id: BOARD.parse().unwrap(),
-        });
-        let invitation = |max_uses: u32| {
-            serde_json::from_value::<SpaceDirectoryInvitation>(json!({
-                "id": "01890a5d-ac96-774b-bcce-b302099a8061",
-                "created_at": 1,
-                "expires_at": 0,
-                "status": "pending",
-                "label": null,
-                "max_uses": max_uses,
-                "use_count": 0,
-                "kind": "link",
-                "landing_kind": "board",
-                "landing_id": BOARD,
-                "can_manage": true,
-            }))
-            .expect("an invitation")
-        };
-        let render = |url: Option<&str>, invitation: &SpaceDirectoryInvitation, landing| {
-            let mut output = Vec::new();
-            write_invitation_link(&mut output, url, invitation, landing).unwrap();
-            String::from_utf8(output).unwrap()
-        };
-        let link = "https://work.example.com/space-invite#one-time";
-        let text = render(Some(link), &invitation(1), board);
-        let lines = text.lines().collect::<Vec<_>>();
-        assert_eq!(lines.len(), 3, "{text}");
-        assert_eq!(
-            lines[0],
-            "Invitation: https://work.example.com/space-invite#one-time"
-        );
-        assert!(lines[1].starts_with("Expires: "), "{}", lines[1]);
-        assert_eq!(
-            lines[2],
-            "The link admits one Account as a Member and lands on that Board and is shown only once."
-        );
-        assert_eq!(text.matches("one-time").count(), 1, "the link prints once");
-        let group = Some(InvitationLanding {
-            kind: InvitationLandingKind::Group,
-            id: GROUP.parse().unwrap(),
-        });
-        let text = render(Some(link), &invitation(1), group);
-        assert!(text.contains("lands on that Group"), "{text}");
-        let text = render(Some(link), &invitation(3), None);
-        assert!(
-            text.ends_with(
-                "The link admits up to 3 Accounts as a Member and is shown only once.\n"
-            ),
-            "{text}"
-        );
-        let text = render(None, &invitation(1), None);
-        assert!(text.contains("without returning a link"), "{text}");
-        assert!(!text.contains("Invitation:"), "{text}");
     }
 
     fn info(
@@ -1475,7 +1338,7 @@ mod tests {
                 "Departure impact:\n",
                 "  Owned Bot: 1\n",
                 "  Shared Bots other Members use: 2\n",
-                "  Standing Work items other Members created on those Bots affected: 0\n",
+                "  Automations other Members created on those Bots affected: 0\n",
                 "  Shared Page to archive as read-only: 1\n",
                 "  Private Pages to delete: 3\n",
                 "  Group needing an in-Group successor: 1\n",
@@ -1528,28 +1391,46 @@ mod tests {
     use sqlx::Connection as _;
     use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 
-    fn space_export_command(arguments: &[&str]) -> (PathBuf, Option<Id>, Option<PathBuf>) {
+    fn space_export_command(arguments: &[&str]) -> (PathBuf, bool, Option<Id>, Option<PathBuf>) {
         let mut argv = vec!["neha", "space", "export"];
         argv.extend(arguments.iter().copied());
         let Top::Space {
-            command: SpaceCommand::Export { to, space, data },
+            command:
+                SpaceCommand::Export {
+                    to,
+                    offline,
+                    space,
+                    data,
+                },
         } = Cli::try_parse_from(argv).unwrap().command
         else {
             panic!("`neha space export` is the Export command");
         };
-        (to, space, data)
+        (to, offline, space, data)
     }
 
     #[test]
     fn space_export_parses_its_destination_and_optional_root_and_selection() {
         let id = Id::new();
-        let (to, space, data) =
-            space_export_command(&["--to", "space.tar.gz", "--data", "/tmp/neha-root"]);
+        let (to, offline, space, data) = space_export_command(&["--to", "space.tar.gz"]);
         assert_eq!(to, PathBuf::from("space.tar.gz"));
+        assert!(!offline);
+        assert_eq!(space, None);
+        assert_eq!(data, None);
+
+        let (to, offline, space, data) = space_export_command(&[
+            "--to",
+            "space.tar.gz",
+            "--offline",
+            "--data",
+            "/tmp/neha-root",
+        ]);
+        assert_eq!(to, PathBuf::from("space.tar.gz"));
+        assert!(offline);
         assert_eq!(space, None);
         assert_eq!(data, Some(PathBuf::from("/tmp/neha-root")));
 
-        let (_, space, _) = space_export_command(&[
+        let (_, _, space, _) = space_export_command(&[
             "--to",
             "out.tar.gz",
             "--space",

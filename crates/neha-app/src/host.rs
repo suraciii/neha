@@ -10,9 +10,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use neha_host::{
-    AcceptInvitationResponse, AdminAccountView, AdminAccountsResponse,
+    AcceptInvitationResponse, AdminAccountView, AdminAccountsResponse, AdminCatalogResponse,
     AdminCreditAdjustmentResponse, AdminCreditsOverview, AdminModelUpdatedResponse,
-    AdminModelsResponse, AdminProviderCreatedResponse, AdminProvidersResponse,
+    AdminModelsResponse, AdminPreviewModelsResponse, AdminProviderCreatedResponse,
+    AdminProviderTestResponse, AdminProviderUpdatedResponse, AdminProvidersResponse,
     AdminSpaceCreditDetail, AdminSpaceView, AdminSpacesResponse, AdminUsageSummary,
     AdmissionSettings, AuthenticatorSetup, BillingConfigResponse, ConnectPairResponse,
     ConnectPairState, CreatedInvitation, CreatedSpaceResponse, DeploymentConfig,
@@ -21,8 +22,8 @@ pub use neha_host::{
 };
 pub use neha_host_api::{
     AdminMcpOAuthClientInput, AdminMcpOAuthClientView, AdminPluginIndex, AdminPluginSettings,
-    AdminPluginSettingsView, ImportedSpace, ReceivedSpaceInvitationAccepted,
-    ReceivedSpaceInvitationsResponse,
+    AdminPluginSettingsView, AdminSystemView, ImportedSpace, PasskeyView,
+    ReceivedSpaceInvitationAccepted, ReceivedSpaceInvitationsResponse,
 };
 pub use neha_space::commands::plane::DepartureImpact;
 use neha_space::server::{
@@ -603,6 +604,146 @@ pub async fn login_totp(url: &str, challenge: &str, code: &str) -> Result<HostCr
     ))
 }
 
+/// Requests a one-time email login code for `email`.
+pub async fn request_email_otp(url: &str, email: &str) -> Result<()> {
+    let url = crate::computer::normalized_any_space_url(url)?;
+    let origin = origin(&url)?;
+    let response = client()
+        .post(format!("{url}/api/host/login/code/request"))
+        .header(ORIGIN, &origin)
+        .json(&serde_json::json!({ "email": email }))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response).await?;
+    Ok(())
+}
+
+/// Verifies an emailed login code; may return an Authenticator challenge.
+pub async fn verify_email_otp(
+    url: &str,
+    email: &str,
+    code: &str,
+    display_name: Option<&str>,
+) -> Result<LoginOutcome> {
+    #[derive(Serialize)]
+    struct ClientMeta {
+        kind: &'static str,
+        name: String,
+    }
+    #[derive(Serialize)]
+    struct VerifyEmailOtpRequest<'a> {
+        email: &'a str,
+        code: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        display_name: Option<&'a str>,
+        client: ClientMeta,
+    }
+
+    let url = crate::computer::normalized_any_space_url(url)?;
+    let origin = origin(&url)?;
+    let payload = VerifyEmailOtpRequest {
+        email,
+        code,
+        display_name,
+        client: ClientMeta {
+            kind: "cli",
+            name: crate::computer::cli_session_name(),
+        },
+    };
+    let response = client()
+        .post(format!("{url}/api/host/login/code/verify"))
+        .header(ORIGIN, &origin)
+        .json(&payload)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    let response = accepted(response).await?;
+    let cookie = response_cookie(&response, cookie_name(&url));
+    let body: Value = response
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")?;
+    let challenge: LoginChallenge = serde_json::from_value(body.clone())
+        .context("the deployment returned an invalid sign-in answer")?;
+    if challenge.totp_required {
+        return Ok(LoginOutcome::Authenticator {
+            challenge: challenge
+                .challenge
+                .context("the deployment asked for an Authenticator code but named no challenge")?,
+        });
+    }
+    Ok(LoginOutcome::SignedIn(credential_from_parts(
+        url.clone(),
+        cookie.context("the deployment did not set a sign-in cookie")?,
+        serde_json::from_value(body).context("the deployment returned an invalid Account")?,
+    )))
+}
+
+/// Registers a new Account on a Deployment with open registration.
+pub async fn register_open(
+    url: &str,
+    email: Option<&str>,
+    username: Option<&str>,
+    display_name: Option<&str>,
+    password: &str,
+    code: Option<&str>,
+) -> Result<HostCredential> {
+    #[derive(Serialize)]
+    struct ClientMeta {
+        kind: &'static str,
+        name: String,
+    }
+    #[derive(Serialize)]
+    struct RegisterOpenRequest<'a> {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        email: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        username: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        display_name: Option<&'a str>,
+        password: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        code: Option<&'a str>,
+        client: ClientMeta,
+    }
+
+    let url = crate::computer::normalized_any_space_url(url)?;
+    let origin = origin(&url)?;
+    let payload = RegisterOpenRequest {
+        email,
+        username,
+        display_name,
+        password,
+        code,
+        client: ClientMeta {
+            kind: "cli",
+            name: crate::computer::cli_session_name(),
+        },
+    };
+    let response = client()
+        .post(format!("{url}/api/host/register"))
+        .header(ORIGIN, &origin)
+        .json(&payload)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    let response = accepted(response).await?;
+    let cookie = response_cookie(&response, cookie_name(&url));
+    let account: HostAccount = response
+        .json()
+        .await
+        .context("the deployment did not return the Account")?;
+    Ok(credential_from_parts(
+        url.clone(),
+        cookie.context("the deployment did not set a sign-in cookie")?,
+        account,
+    ))
+}
+
 /// Creates the first Account and default Space from a setup link.
 pub async fn setup(
     url: &str,
@@ -821,6 +962,73 @@ pub async fn revoke_session(credential: &HostCredential, id: &str) -> Result<()>
     let id = path_segment(id)?;
     let response = client()
         .delete(format!("{}/api/host/sessions/{id}", credential.url))
+        .bearer_auth(&credential.token)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response).await?;
+    Ok(())
+}
+
+/// Revokes every Session belonging to the signed-in Account except this one.
+pub async fn revoke_other_sessions(credential: &HostCredential) -> Result<()> {
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .post(format!(
+            "{}/api/host/sessions/revoke-others",
+            credential.url
+        ))
+        .header(ORIGIN, origin)
+        .bearer_auth(&credential.token)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response).await?;
+    Ok(())
+}
+
+/// Lists the Passkeys registered on the signed-in Account.
+pub async fn passkeys(credential: &HostCredential) -> Result<Vec<PasskeyView>> {
+    let response = client()
+        .get(format!("{}/api/host/passkeys", credential.url))
+        .bearer_auth(&credential.token)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+/// Renames one Passkey belonging to the signed-in Account.
+pub async fn rename_passkey(credential: &HostCredential, id: &str, name: &str) -> Result<()> {
+    let id = path_segment(id)?;
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .patch(format!("{}/api/host/passkeys/{id}", credential.url))
+        .header(ORIGIN, origin)
+        .bearer_auth(&credential.token)
+        .json(&serde_json::json!({ "name": name }))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response).await?;
+    Ok(())
+}
+
+/// Removes one Passkey belonging to the signed-in Account.
+pub async fn remove_passkey(credential: &HostCredential, id: &str) -> Result<()> {
+    let id = path_segment(id)?;
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .delete(format!("{}/api/host/passkeys/{id}", credential.url))
+        .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
         .send()
         .await
@@ -1337,6 +1545,112 @@ pub async fn admin_add_provider(
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
         .json(body)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+/// Fetches the Operator's read-only Deployment system configuration snapshot.
+pub async fn admin_system(credential: &HostCredential) -> Result<AdminSystemView> {
+    let response = client()
+        .get(format!("{}/api/host/admin/system", credential.url))
+        .bearer_auth(&credential.token)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+/// Lists catalog vendors available for Deployment hosted Providers (Operator only).
+pub async fn admin_catalog(credential: &HostCredential) -> Result<AdminCatalogResponse> {
+    let response = client()
+        .get(format!("{}/api/host/admin/catalog", credential.url))
+        .bearer_auth(&credential.token)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+/// Previews the Models a Deployment Provider endpoint lists without saving it (Operator only).
+pub async fn admin_preview_provider(
+    credential: &HostCredential,
+    body: &Value,
+) -> Result<AdminPreviewModelsResponse> {
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .post(format!(
+            "{}/api/host/admin/providers/preview",
+            credential.url
+        ))
+        .header(ORIGIN, origin)
+        .bearer_auth(&credential.token)
+        .json(body)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+/// Updates one Deployment hosted Provider's label, base URL, API key, or enabled state (Operator only).
+pub async fn admin_update_provider(
+    credential: &HostCredential,
+    id: &str,
+    body: &Value,
+) -> Result<AdminProviderUpdatedResponse> {
+    let id = path_segment(id)?;
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .patch(format!("{}/api/host/admin/providers/{id}", credential.url))
+        .header(ORIGIN, origin)
+        .bearer_auth(&credential.token)
+        .json(body)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+/// Tests one Deployment hosted Provider's stored endpoint and sealed API key (Operator only).
+pub async fn admin_test_provider(
+    credential: &HostCredential,
+    id: &str,
+) -> Result<AdminProviderTestResponse> {
+    let id = path_segment(id)?;
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .post(format!(
+            "{}/api/host/admin/providers/{id}/test",
+            credential.url
+        ))
+        .header(ORIGIN, origin)
+        .bearer_auth(&credential.token)
         .send()
         .await
         .map_err(reqwest::Error::without_url)

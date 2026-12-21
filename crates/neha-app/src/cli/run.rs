@@ -12,7 +12,7 @@ use neha::surface::{
     TraceReasoning, TraceStep,
 };
 use neha::usage::Usage;
-use neha_space::commands::responses::{RunShowResult, RunStopResult};
+use neha_space::commands::responses::{RunShowResult, RunStopResult, TakeoverDecision};
 use serde_json::json;
 
 use super::standing_work::standing_local_time;
@@ -74,6 +74,63 @@ pub(super) enum RunCommand {
         /// The run identifier.
         run: Id,
     },
+}
+
+#[derive(Subcommand)]
+pub(super) enum TakeoverCommand {
+    /// Decline a waiting screen-takeover request so the Bot continues on its own.
+    Decline {
+        /// The waiting run identifier.
+        run: Id,
+        /// The takeover request identifier (auto-detected from the waiting run when omitted).
+        #[arg(long)]
+        request: Option<Id>,
+        /// Print the Space's decision as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+pub(super) async fn takeover(command: TakeoverCommand) -> Result<()> {
+    let credential = Credential::load()?;
+    match command {
+        TakeoverCommand::Decline { run, request, json } => {
+            let request = match request {
+                Some(id) => id,
+                None => {
+                    let shown: RunShowResult =
+                        client::command_typed(&credential, CommandCall::RunShow { run }).await?;
+                    shown
+                        .waiting
+                        .as_ref()
+                        .and_then(|wait| wait.request)
+                        .with_context(|| {
+                            format!(
+                                "run {run} has no pending takeover request; pass --request <ID> explicitly if needed"
+                            )
+                        })?
+                }
+            };
+            let decision: TakeoverDecision = client::command_typed(
+                &credential,
+                CommandCall::TakeoverDecide {
+                    run,
+                    request,
+                    take_control: false,
+                },
+            )
+            .await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&decision)?);
+            } else {
+                println!(
+                    "Declined takeover request {request} for run {run} ({:?}).",
+                    decision.status
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) async fn run(command: RunCommand) -> Result<()> {

@@ -1,11 +1,12 @@
 //! The `neha approval`, `neha question`, and `neha rule` command families.
 
 use std::io::Write;
+use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
 use neha::id::Id;
-use neha::record::{QuestionDecision, RuleEffect};
+use neha::record::{OutgoingDraftValues, QuestionDecision, RuleEffect};
 use neha::surface::CommandCall;
 use neha::time::Timestamp;
 use neha_record::state::{
@@ -23,11 +24,18 @@ use crate::client::{self, Credential};
 #[derive(Subcommand)]
 pub(super) enum ApprovalCommand {
     /// List approvals waiting for you.
-    List,
+    List {
+        /// Print the approval list as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Show one approval waiting for you.
     Show {
         /// The approval identifier.
         approval: Id,
+        /// Print the approval card as JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Allow one approval; the waiting run continues.
     Allow {
@@ -36,6 +44,18 @@ pub(super) enum ApprovalCommand {
         /// Also allow this kind of action from now on.
         #[arg(long)]
         always: bool,
+        /// Override the outgoing draft recipient before sending.
+        #[arg(long, value_name = "RECIPIENT")]
+        to: Option<String>,
+        /// Override the outgoing draft subject before sending.
+        #[arg(long, value_name = "TEXT")]
+        subject: Option<String>,
+        /// Override the outgoing draft body before sending.
+        #[arg(long, value_name = "TEXT", conflicts_with = "body_file")]
+        body: Option<String>,
+        /// Read an override outgoing draft body from a file before sending.
+        #[arg(long, value_name = "PATH", conflicts_with = "body")]
+        body_file: Option<PathBuf>,
     },
     /// Deny one approval; the run continues without that action.
     Deny {
@@ -109,11 +129,17 @@ pub(super) enum QuestionCommand {
         /// Only this Board's Questions.
         #[arg(long, conflicts_with_all = ["chat", "group"])]
         board: Option<Id>,
+        /// Print the Question list as JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Show one Question and its answer, skip, or expiry state.
     Show {
         /// The Question identifier.
         question: Id,
+        /// Print the Question as JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Answer one Question; the waiting run continues.
     ///
@@ -146,6 +172,9 @@ pub(super) enum RuleCommand {
         /// Computers.
         #[arg(long, conflicts_with = "bot")]
         all: bool,
+        /// Print the rule list as JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Add a rule that asks before, or allows, matching actions.
     ///
@@ -233,14 +262,20 @@ fn parse_option_number(value: &str) -> Result<usize> {
 }
 
 /// Answers one approval and prints what the Space decided.
-async fn decide(credential: &Credential, approval: Id, allow: bool, always: bool) -> Result<()> {
+async fn decide(
+    credential: &Credential,
+    approval: Id,
+    allow: bool,
+    always: bool,
+    outgoing_draft: Option<OutgoingDraftValues>,
+) -> Result<()> {
     let result: ApprovalDecisionResult = client::command_typed(
         credential,
         CommandCall::ApprovalDecide {
             approval,
             allow,
             lasting: always,
-            outgoing_draft: None,
+            outgoing_draft,
         },
     )
     .await?;
@@ -274,40 +309,83 @@ pub(super) fn decision_line(allow: bool, approval: Id, run: Option<&str>) -> Str
 pub(super) async fn approval(command: ApprovalCommand) -> Result<()> {
     let credential = Credential::load()?;
     match command {
-        ApprovalCommand::List => {
+        ApprovalCommand::List { json } => {
             let list: Vec<CommandApprovalCard> =
                 client::command_typed(&credential, CommandCall::ApprovalList { chat: None })
                     .await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&list)?);
+                return Ok(());
+            }
             for row in approval_rows(&list) {
                 println!("{row}");
             }
         }
-        ApprovalCommand::Show { approval } => {
+        ApprovalCommand::Show { approval, json } => {
             let list: Vec<CommandApprovalCard> =
                 client::command_typed(&credential, CommandCall::ApprovalList { chat: None })
                     .await?;
             let found = find_approval(&list, approval)
                 .with_context(|| format!("there is no pending approval {approval}"))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&found)?);
+                return Ok(());
+            }
             println!("{}", approval_row(found));
             write_approval_details(&mut std::io::stdout().lock(), found)?;
         }
-        ApprovalCommand::Allow { approval, always } => {
-            if always {
+        ApprovalCommand::Allow {
+            approval,
+            always,
+            to,
+            subject,
+            body,
+            body_file,
+        } => {
+            let has_draft_edit =
+                to.is_some() || subject.is_some() || body.is_some() || body_file.is_some();
+            let outgoing_draft = if always || has_draft_edit {
                 let list: Vec<CommandApprovalCard> =
                     client::command_typed(&credential, CommandCall::ApprovalList { chat: None })
                         .await?;
-                if find_approval(&list, approval)
-                    .is_some_and(|card| approval_outgoing_draft(card).is_some())
-                {
+                let card = find_approval(&list, approval);
+                let pending_draft = card.and_then(approval_outgoing_draft);
+                if always && pending_draft.is_some() {
                     bail!(
                         "an outgoing draft can only be sent once; omit --always and review the draft first"
                     );
                 }
-            }
-            decide(&credential, approval, true, always).await?;
+                if has_draft_edit {
+                    let (draft, decided) = pending_draft.with_context(|| {
+                        format!("approval {approval} does not carry an editable outgoing draft")
+                    })?;
+                    let mut values = decided.unwrap_or(&draft.values).clone();
+                    if let Some(to) = to {
+                        values.to = to;
+                    }
+                    if let Some(subject) = subject {
+                        values.subject = Some(subject);
+                    }
+                    if let Some(body) = body {
+                        values.body = body;
+                    } else if let Some(path) = body_file {
+                        values.body = std::fs::read_to_string(&path)
+                            .with_context(|| format!("cannot read {}", path.display()))?;
+                    }
+                    values
+                        .validate(draft.kind)
+                        .map_err(|error| anyhow::anyhow!("{error}"))?;
+                    Some(values)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            decide(&credential, approval, true, always, outgoing_draft).await?;
         }
         ApprovalCommand::Deny { approval } => {
-            decide(&credential, approval, false, false).await?;
+            decide(&credential, approval, false, false, None).await?;
         }
         ApprovalCommand::Exception { command } => {
             approval_exception(&credential, command).await?;
@@ -476,8 +554,14 @@ pub(super) async fn question_directory(
 pub(super) async fn question(command: QuestionCommand) -> Result<()> {
     let credential = Credential::load()?;
     match command {
-        QuestionCommand::List { chat, group, board } => {
+        QuestionCommand::List {
+            chat,
+            group,
+            board,
+            json,
+        } => {
             let directory = question_directory(&credential, chat, group.or(board)).await?;
+            let mut waiting = Vec::new();
             for view in directory
                 .questions
                 .iter()
@@ -489,14 +573,25 @@ pub(super) async fn question(command: QuestionCommand) -> Result<()> {
                 if shown.status == neha::record::RunStatus::Waiting
                     && shown.question == Some(view.question)
                 {
-                    println!("{}", question_row(view, &directory.bots)?);
+                    waiting.push(view);
                 }
             }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&waiting)?);
+                return Ok(());
+            }
+            for view in waiting {
+                println!("{}", question_row(view, &directory.bots)?);
+            }
         }
-        QuestionCommand::Show { question } => {
+        QuestionCommand::Show { question, json } => {
             let directory = question_directory(&credential, None, None).await?;
             let found = find_question(&directory.questions, question)
                 .with_context(|| format!("there is no readable Question {question}"))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&found)?);
+                return Ok(());
+            }
             write_question_details(
                 &mut std::io::stdout().lock(),
                 found,
@@ -896,10 +991,14 @@ fn write_outgoing_draft(
 pub(super) async fn rule(command: RuleCommand) -> Result<()> {
     let credential = Credential::load()?;
     match command {
-        RuleCommand::List { bot, all } => {
+        RuleCommand::List { bot, all, json } => {
             let bot = if all { None } else { bot };
             let list: Vec<Rule> =
                 client::command_typed(&credential, CommandCall::RuleList { bot }).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&list)?);
+                return Ok(());
+            }
             for row in rule_rows(&list) {
                 println!("{row}");
             }

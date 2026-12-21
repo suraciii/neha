@@ -1280,6 +1280,81 @@ pub async fn download_file(credential: &Credential, file: Id) -> Result<(Option<
     Ok((name, bytes.to_vec()))
 }
 
+/// Downloads one Page as a signed-in User and returns its suggested filename
+/// and raw HTML bytes.
+pub async fn download_page(credential: &Credential, page: Id) -> Result<(Option<String>, Vec<u8>)> {
+    let response = accepted_session(
+        space_http_client(&credential.url)?
+            .get(format!("{}/api/pages/{page}/download", credential.url))
+            .bearer_auth(&credential.token)
+            .send()
+            .await
+            .context(space_unreachable(credential))?,
+    )
+    .await?;
+    let name = response
+        .headers()
+        .get(reqwest::header::CONTENT_DISPOSITION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(disposition_name)
+        .or_else(|| Some(format!("{page}.html")));
+    let bytes = response
+        .bytes()
+        .await
+        .context("the Space's answer was cut short")?;
+
+    Ok((name, bytes.to_vec()))
+}
+
+/// Streams a live Space export archive from `GET /api/space/export` to `to`,
+/// writing atomically via a temporary file in the destination directory.
+pub async fn export_space(credential: &Credential, to: &Path) -> Result<()> {
+    use std::io::Write as _;
+
+    let response = space_http_client(&credential.url)?
+        .get(format!("{}/api/space/export", credential.url))
+        .bearer_auth(&credential.token)
+        .send()
+        .await
+        .context(space_unreachable(credential))?;
+    let status = response.status();
+    if status == reqwest::StatusCode::FORBIDDEN {
+        bail!("only the Space Owner or an Admin can export this Space");
+    }
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        bail!("a Space export is already in progress; try again shortly");
+    }
+    let mut response = accepted_session(response).await?;
+    let parent = to
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).with_context(|| format!("cannot create {}", parent.display()))?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent).with_context(|| {
+        format!(
+            "cannot create temporary export file in {}",
+            parent.display()
+        )
+    })?;
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .context("the Space export stream was cut short")?
+    {
+        temp.write_all(&chunk)
+            .with_context(|| format!("cannot write to {}", to.display()))?;
+    }
+    temp.flush()
+        .with_context(|| format!("cannot flush {}", to.display()))?;
+    temp.as_file()
+        .sync_all()
+        .with_context(|| format!("cannot sync {}", to.display()))?;
+    temp.persist(to)
+        .map_err(|error| error.error)
+        .with_context(|| format!("cannot move export archive to {}", to.display()))?;
+    Ok(())
+}
+
 /// Reads a File for upload, refusing one larger than the Space holds.
 fn read_for_upload(path: &Path) -> Result<Vec<u8>> {
     let metadata = fs::metadata(path).with_context(|| format!("cannot read {}", path.display()))?;
@@ -1845,6 +1920,7 @@ pub mod test_support {
 fn hello_capabilities() -> Vec<String> {
     vec![
         STANDING_WORK_CAPABILITY.to_owned(),
+        NOTIFICATION_MUTE_CAPABILITY.to_owned(),
         MODEL_PRICING_CAPABILITY.to_owned(),
         MCP_OAUTH_CLIENT_CAPABILITY.to_owned(),
         MCP_SERVER_AUTH_REQUIRED_CAPABILITY.to_owned(),

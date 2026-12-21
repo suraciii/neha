@@ -96,6 +96,9 @@ sha1.workspace = true
 # crates it enables, so the default dev graph only needs SQLite.
 uuid = { workspace = true, features = ["v4"] }
 
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true }
+
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 x11rb.workspace = true
 

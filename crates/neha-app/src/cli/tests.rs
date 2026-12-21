@@ -227,7 +227,7 @@ fn bot_delete_parses_and_requires_an_explicit_confirmation() {
     else {
         panic!("expected bot delete");
     };
-    assert_eq!(shown, bot);
+    assert_eq!(shown, bot_text);
     assert!(yes);
 
     let mut output = Vec::new();
@@ -375,7 +375,11 @@ fn a_subcommand_positional_named_target_is_not_the_space_option() {
     let cli = Cli::try_parse_from(["neha", "plugin", "show", "pack-name"]).unwrap();
     assert_eq!(cli.target, None, "the package name became the Space option");
     let Top::Plugin {
-        command: super::plugin::PluginCommand::Show { target },
+        command:
+            super::plugin::PluginCommand::Show {
+                target,
+                json: false,
+            },
     } = cli.command
     else {
         panic!("expected plugin show");
@@ -570,19 +574,20 @@ fn the_question_commands_parse() {
                 chat: None,
                 group: None,
                 board: None,
+                json: false,
             }
         }
     ));
     assert!(matches!(
         parse(&["question", "list", "--chat", &chat.to_string()]),
         Top::Question {
-            command: QuestionCommand::List { chat: Some(shown), group: None, board: None }
+            command: QuestionCommand::List { chat: Some(shown), group: None, board: None, json: false }
         } if shown == chat
     ));
     assert!(matches!(
         parse(&["question", "list", "--group", &group.to_string()]),
         Top::Question {
-            command: QuestionCommand::List { chat: None, group: Some(shown), board: None }
+            command: QuestionCommand::List { chat: None, group: Some(shown), board: None, json: false }
         } if shown == group
     ));
     assert!(
@@ -600,7 +605,7 @@ fn the_question_commands_parse() {
     assert!(matches!(
         parse(&["question", "show", &text]),
         Top::Question {
-            command: QuestionCommand::Show { question: shown }
+            command: QuestionCommand::Show { question: shown, json: false }
         } if shown == question
     ));
     assert!(matches!(
@@ -684,17 +689,18 @@ fn standing_work_accepts_workdays_flag_and_rejects_bad_values() {
         command:
             StandingWorkCommand::Update {
                 work: parsed,
-                workdays,
+                trigger,
+                ..
             },
     } = parse(&["standing-work", "update", &id, "--workdays", "CN:07:30"])
     else {
         panic!("the standing-work alias parses");
     };
     assert_eq!(parsed, work);
-    assert_eq!(workdays, "CN:07:30");
+    assert_eq!(trigger.workdays.as_deref(), Some("CN:07:30"));
     // `automation` is the canonical name and reads the same command line.
     let Top::Automation {
-        command: StandingWorkCommand::List { bot },
+        command: StandingWorkCommand::List { bot, json: false },
     } = parse(&["automation", "list"])
     else {
         panic!("neha automation list parses");
@@ -719,7 +725,7 @@ fn standing_work_skip_reasons_are_human_readable() {
             StandingSkipReason::Active,
             "the previous run is still active",
         ),
-        (StandingSkipReason::Paused, "the Standing Work is paused"),
+        (StandingSkipReason::Paused, "the Automation is paused"),
         (
             StandingSkipReason::Stale,
             "the missed Firing is more than 24 hours old",
@@ -935,7 +941,8 @@ fn review_model_and_all_rules_parse() {
         command,
         RuleCommand::List {
             bot: None,
-            all: true
+            all: true,
+            json: false,
         }
     ));
     let Top::Rule { command } = parse(&["rule", "list", "--bot", &model]) else {
@@ -945,7 +952,8 @@ fn review_model_and_all_rules_parse() {
         command,
         RuleCommand::List {
             bot: Some(_),
-            all: false
+            all: false,
+            json: false,
         }
     ));
     assert!(
@@ -3583,7 +3591,7 @@ fn working_folder_flags_are_gone_and_computer_update_takes_a_workspace() {
     else {
         panic!("expected computer update");
     };
-    assert_eq!(shown, computer);
+    assert_eq!(shown, computer_text);
     assert!(!shared && !exclusive);
     assert_eq!(workspace.as_deref(), Some("/home/ada/project"));
     assert!(screen_geometry.is_none());
@@ -3646,6 +3654,7 @@ fn working_folder_flags_are_gone_and_computer_update_takes_a_workspace() {
     };
     assert!(shared && !exclusive);
 }
+
 #[test]
 fn feature_list_parses_flags_and_formats_labs_and_details() {
     let Top::Feature {
@@ -3866,7 +3875,7 @@ fn new_parity_cli_subcommands_parse_and_reject_invalid_forms() {
         parse(&["computer", "rename", &id_text, "Studio", "--json"]),
         Top::Computer {
             command: super::computer::ComputerCommand::Rename { computer, name, json: true },
-        } if computer == id && name == "Studio"
+        } if computer == id_text && name == "Studio"
     ));
     assert!(matches!(
         parse(&["computer", "admin", "list", "--json"]),
@@ -3890,7 +3899,7 @@ fn new_parity_cli_subcommands_parse_and_reject_invalid_forms() {
         parse(&["skill", "show", &id_text, "--script", "run.sh", "--json"]),
         Top::Skill {
             command: super::skill::SkillCommand::Show { skill, script: Some(script), json: true },
-        } if skill == id && script == "run.sh"
+        } if skill == id_text && script == "run.sh"
     ));
     assert!(matches!(
         parse(&[
@@ -3905,13 +3914,15 @@ fn new_parity_cli_subcommands_parse_and_reject_invalid_forms() {
         Top::Skill {
             command: super::skill::SkillCommand::Update {
                 skill,
+                path: None,
                 description: Some(desc),
                 body: None,
+                body_file: None,
                 scripts_dir: None,
                 clear_scripts: true,
                 json: true,
             },
-        } if skill == id && desc == "Updated"
+        } if skill == id_text && desc == "Updated"
     ));
     assert!(
         Cli::try_parse_from(["neha", "skill", "update", &id_text]).is_err(),
@@ -3936,13 +3947,18 @@ fn new_parity_cli_subcommands_parse_and_reject_invalid_forms() {
         parse(&["mcp", "tools", &id_text, "--json"]),
         Top::Mcp {
             command: super::mcp::McpCommand::Tools { server, json: true },
-        } if server == id
+        } if server == id_text
     ));
     assert!(matches!(
         parse(&["mcp", "connect", &id_text, "--json"]),
         Top::Mcp {
-            command: super::mcp::McpCommand::Connect { server, json: true },
-        } if server == id
+            command: super::mcp::McpCommand::Connect {
+                server,
+                token_stdin: false,
+                token_file: None,
+                json: true,
+            },
+        } if server == id_text
     ));
     assert!(
         Cli::try_parse_from(["neha", "mcp", "connect", &id_text, "--token", "secret"]).is_err(),
@@ -4012,11 +4028,13 @@ fn cli_exposes_every_user_facing_command_call() {
             ApprovalExceptionToggle { .. },
             SpaceReviewModelSet { .. },
             StandingWorkList { .. },
+            StandingWorkCreate(_),
             StandingWorkUpdate(_),
             StandingWorkRemove { .. },
             StandingWorkRun { .. },
             StandingWorkHistory { .. },
             ProviderAdd(_),
+            ProviderUpdate(_),
             ProviderConnect(_),
             ProviderRefresh { .. },
             ProviderEdit(_),
@@ -4125,6 +4143,8 @@ fn cli_exposes_every_user_facing_command_call() {
             SubagentShow { .. },
             SubagentStop { .. },
             AttentionList,
+            DigestSnapshot { .. },
+            DigestAck { .. },
             ApprovalList { .. },
             ApprovalDecide { .. },
             QuestionDecide { .. },
@@ -4191,11 +4211,8 @@ fn cli_exposes_every_user_facing_command_call() {
         excluded: [
             UserPrimaryBotSet { .. } => "legacy N-1 compat no-op; every Member keeps a built-in Primary Bot",
             PresenceReport { .. } => "browser/desktop active-conversation lease for suppressing push notifications",
-            ProviderUpdate(_) => "legacy API-key-only update superseded by ProviderEdit (`neha provider edit`)",
             ComputerPermissionRequest { .. } => "interactive OS GUI permission prompt triggered from the Desktop client",
             ChatSuggestions { .. } => "ephemeral UI composer suggestion chips",
-            DigestSnapshot { .. } => "Web/Desktop home catch-up digest card",
-            DigestAck { .. } => "Web/Desktop home digest acknowledgement",
             McpAppCall(_) => "sandboxed iframe MCP App widget RPC bridge",
             McpAppResource(_) => "sandboxed iframe MCP App ui:// HTML resource loader",
             PluginInstall { .. } => "legacy unpinned package install superseded by TOCTOU-safe PluginInstallPinned/Index/Url",
@@ -4669,4 +4686,187 @@ fn computer_pair_parses_install_service_flag() {
         panic!("expected computer pair");
     };
     assert!(!install_service);
+}
+
+#[test]
+fn track5c_p1_p2_and_ergonomics_commands_parse_and_hide_retired() {
+    use clap::CommandFactory as _;
+
+    let id = Id::new();
+    let id_text = id.to_string();
+
+    // P1: automation create/update, page get/download, notification, provider update,
+    // skill show/update, computer rename/admin, mcp tools/connect, session revoke-others,
+    // device deny, operator system/catalog/provider preview|edit|test|enable|disable.
+    for argv in [
+        vec![
+            "automation",
+            "create",
+            "--bot",
+            "Scout",
+            "--name",
+            "Brief",
+            "--daily",
+            "09:00",
+            "--prompt",
+            "Check status",
+        ],
+        vec![
+            "automation",
+            "update",
+            &id_text,
+            "--name",
+            "New",
+            "--weekly",
+            "mon,fri:08:30",
+        ],
+        vec!["page", "get", &id_text, "--out", "-"],
+        vec!["page", "download", &id_text],
+        vec!["page", "list", "--bot", "Scout", "--json"],
+        vec!["page", "show", &id_text, "--json"],
+        vec!["notification", "list", "--json"],
+        vec!["notification", "mute", "--space"],
+        vec!["notification", "unmute", "--bot", "Scout"],
+        vec!["provider", "update", "OpenAI", "--api-key-stdin"],
+        vec!["provider", "set-key", &id_text],
+        vec!["provider", "edit", "OpenAI", "--rotate-key"],
+        vec!["skill", "show", "weekly", "--script", "run.sh", "--json"],
+        vec!["skill", "update", "weekly", "--description", "New desc"],
+        vec!["computer", "rename", "Workstation", "Main"],
+        vec!["computer", "admin", "list", "--json"],
+        vec!["computer", "admin", "stop", &id_text],
+        vec!["mcp", "tools", "github", "--json"],
+        vec!["mcp", "connect", "github", "--token-stdin"],
+        vec!["session", "revoke-others"],
+        vec!["device", "deny", "ABCD-1234"],
+        vec!["operator", "system", "--json"],
+        vec!["operator", "catalog", "--json"],
+        vec![
+            "operator", "provider", "preview", "--vendor", "openai", "--json",
+        ],
+        vec![
+            "operator", "provider", "edit", &id_text, "--name", "Primary",
+        ],
+        vec!["operator", "provider", "test", &id_text, "--json"],
+        vec!["operator", "provider", "enable", &id_text],
+        vec!["operator", "provider", "disable", &id_text],
+        // P2: takeover decline, passkeys, bot set response-mode/picture,
+        // approval allow draft edits, digest, login --email-code, signup.
+        vec!["takeover", "decline", &id_text],
+        vec![
+            "takeover",
+            "decline",
+            &id_text,
+            "--request",
+            &id_text,
+            "--json",
+        ],
+        vec!["account", "passkeys", "list", "--json"],
+        vec!["account", "passkeys", "rename", "cred-1", "YubiKey"],
+        vec!["account", "passkeys", "remove", "cred-1", "--yes"],
+        vec![
+            "bot",
+            "set",
+            "Scout",
+            "--response-mode",
+            "all",
+            "--picture",
+            "dice:blue:20",
+        ],
+        vec![
+            "approval",
+            "allow",
+            &id_text,
+            "--to",
+            "a@b.com",
+            "--subject",
+            "Hi",
+            "--body",
+            "Hello",
+        ],
+        vec!["digest"],
+        vec!["digest", "show", "--locale", "en", "--json"],
+        vec!["digest", "ack", "--up-to-seq", "42"],
+        vec![
+            "login",
+            "--url",
+            "https://example.com",
+            "--email-code",
+            "--name",
+            "ada@example.com",
+        ],
+        vec![
+            "signup",
+            "--url",
+            "https://example.com",
+            "--email",
+            "ada@example.com",
+            "--name",
+            "Ada",
+        ],
+        // Issue #302: positional or --file dual-mode on canvas/upload/import.
+        vec!["group", "canvas", "write", &id_text, "notes.md"],
+        vec!["group", "canvas", "write", &id_text, "--file", "notes.md"],
+        vec!["board", "canvas", "write", &id_text, "notes.md"],
+        vec!["board", "canvas", "write", &id_text, "--file", "notes.md"],
+        vec!["board", "library", "upload", &id_text, "spec.pdf"],
+        vec!["board", "library", "upload", &id_text, "--file", "spec.pdf"],
+        // Unified invitation create + space invite.
+        vec![
+            "invitation",
+            "create",
+            "--board",
+            &id_text,
+            "--label",
+            "Guests",
+        ],
+        vec![
+            "space", "invite", "--group", &id_text, "--for", "Team", "--json",
+        ],
+    ] {
+        let result = Cli::try_parse_from(std::iter::once("neha").chain(argv.iter().copied()));
+        assert!(
+            result.is_ok(),
+            "failed to parse {argv:?}: {:?}",
+            result.err()
+        );
+    }
+
+    // Issue #302: passing both positional FILE and --file is refused.
+    for conflict in [
+        vec![
+            "group", "canvas", "write", &id_text, "a.md", "--file", "b.md",
+        ],
+        vec![
+            "board", "canvas", "write", &id_text, "a.md", "--file", "b.md",
+        ],
+        vec![
+            "board", "library", "upload", &id_text, "a.pdf", "--file", "b.pdf",
+        ],
+    ] {
+        assert!(
+            Cli::try_parse_from(std::iter::once("neha").chain(conflict.iter().copied())).is_err(),
+            "expected conflict for {conflict:?}"
+        );
+    }
+
+    // Retired legacy commands remain parseable for scripts, but are hidden from --help.
+    let cmd = Cli::command();
+    let bot = cmd.find_subcommand("bot").unwrap();
+    for hidden in ["grant", "revoke", "full-access"] {
+        assert!(
+            bot.find_subcommand(hidden).unwrap().is_hide_set(),
+            "`neha bot {hidden}` must be hidden"
+        );
+    }
+    let primary = bot.find_subcommand("primary").unwrap();
+    assert!(
+        primary.find_subcommand("set").unwrap().is_hide_set(),
+        "`neha bot primary set` must be hidden"
+    );
+    let pref = cmd.find_subcommand("preference").unwrap();
+    assert!(
+        pref.find_subcommand("review-model").unwrap().is_hide_set(),
+        "`neha preference review-model` must be hidden"
+    );
 }
