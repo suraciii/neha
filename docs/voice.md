@@ -190,9 +190,10 @@ advertises it. It is not offered in Groups or Board Task threads.
    conversation is open.
 2. Wait for **Listening**. Speak in **Hands-free** mode, or change the mode to
    **Hold to talk** and press and hold the talk control while you speak.
-3. The transcript is sent as your Message. The Bot's reply streams into the
-   Chat as usual and is spoken sentence by sentence. Its messages, approvals,
-   Questions, and Runs are the same records you see when typing.
+3. The transcript is sent as your Message. The Bot's reply is synthesized while
+   it arrives and appears in the Chat as an ordinary Message; it is spoken
+   sentence by sentence. Its messages, approvals, Questions, and Runs are the
+   same records you see when typing.
 4. Select **Hang up** to end the conversation. Switching Chat or Bot, hiding the
    page, or leaving the view also ends it, releases the microphone, and stops
    playback.
@@ -225,14 +226,14 @@ hanging up the Chat, and **Hang up**.
 Your choice of **Default voice conversation mode** is stored on this device
 under **Settings → Voice**. It does not change the Bot or the Space.
 
-**Limits.** Voice conversation needs a same-origin WebSocket and a speech-to-text
-Model; spoken replies also need a speech synthesis Model. Without a
-speech-to-text Model the Dock opens and explains what to add without asking for
-the microphone. Without a speech synthesis Model, the reply is still written
-as a Message even though it cannot be read aloud. Real-time transcription and
-speech endpoints follow the Provider's current Realtime/CosyVoice protocol and
-may need updating when a Provider changes it. Live conversation is not part of
-spaces that do not advertise the capability.
+**Limits.** Voice conversation needs a same-origin WebSocket, a speech-to-text
+Model, and a speech synthesis Model. Without a speech-to-text Model the Dock
+opens and explains what to add without asking for the microphone. Without a
+speech synthesis Model the Dock also explains what to add and closes before
+listening, so the microphone never opens and no reply can be spoken. Real-time
+transcription and speech endpoints follow the Provider's current
+Realtime/CosyVoice protocol and may need updating when a Provider changes it.
+Live conversation is not part of spaces that do not advertise the capability.
 
 ## What is stored, and what is billed
 
@@ -305,7 +306,7 @@ spaces that do not advertise the capability.
 | "Could not read this aloud. Try again." | The Provider refused the request, or the response could not be played. | Check the synthesis Model, then select **Read aloud** again. |
 | "This browser cannot play streamed speech." | The browser could not play either the PCM stream or the MP3 fallback. | Update the browser or use Neha Desktop. |
 | "No speech-to-text Model is connected yet. Add one in Settings → Models." (in the Voice Dock) | A voice conversation needs a speech-to-text Model before it can open the microphone. | Connect an OpenAI-compatible Provider with a `whisper` or `transcribe` Model, or declare one on a custom Provider. |
-| "No speech Model is connected yet. Add one in Settings → Models." (in the Voice Dock) | The reply arrived, but no speech synthesis Model can speak it. | Connect a synthesis Model in **Settings → Models**; the reply stays in the Chat. |
+| "No speech Model is connected yet. Add one in Settings → Models." (in the Voice Dock) | The conversation needs a speech synthesis Model; it does not open without one. | Connect a synthesis Model in **Settings → Models**, then open the conversation again. |
 | "The voice conversation could not continue. Try again in a moment." | The voice connection ended or the Space could not keep the session. | Open the conversation again; check the Provider and the Space connection. |
 | "The voice service is busy. Try again shortly." | The voice connection or its speech service is rate-limited. | Wait a moment, then open the conversation again. |
 | "The microphone is blocked. Allow microphone access in the browser or system settings." | The browser or system refused microphone access when the Dock asked. | Allow microphone access for the Neha origin, then open the conversation again. |

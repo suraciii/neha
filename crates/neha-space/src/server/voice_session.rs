@@ -35,7 +35,7 @@ use neha::surface::{CommandCall, MessageSend, MessageSendResult};
 use neha::usage::Usage;
 use neha_model_client::{
     CosyVoiceRequest, ModelError, RealtimeSttRequest, RealtimeSttSession, SpeechAudioFormat,
-    SttDialect, SttEvent, SynthesizeRequest, TranscribeRequest, TtsEvent,
+    SttDialect, SttEvent, SynthesizeRequest, TranscribeReply, TranscribeRequest, TtsEvent,
 };
 use neha_record::billing::RunUsageMeter;
 use serde::Deserialize;
@@ -43,12 +43,13 @@ use serde_json::{Value, json};
 use tokio::sync::OwnedMutexGuard;
 use tokio::sync::mpsc;
 use tokio::sync::watch;
+use tokio::task::AbortHandle;
 
 use super::sessions::revocation_ends;
 use super::socket::stopping_close;
 use super::voice::{
     TRANSCRIPTION, Target, choose_candidate, conversation_candidates, default_voice_for,
-    resolve_target, strip_inline, usage_meter, voice_error,
+    http_transcription_target, resolve_target, strip_inline, usage_meter, voice_error,
 };
 use super::{AcceptedSocket, ApiError, Authed, SCREEN_WRITE_LIMIT, SpaceServer};
 use crate::commands::Outcome;
@@ -268,6 +269,10 @@ struct SttPlan {
     target: Target,
     /// Whether a realtime transcription session may feed it.
     streaming: bool,
+    /// A separate HTTP-capable transcription Model for the fallback; `None`
+    /// when the Space has only a live-only Model, so a failed realtime session
+    /// must not post WAV audio to an endpoint that cannot serve it.
+    fallback: Option<Target>,
 }
 
 /// The text-to-speech Model a conversation speaks with.
@@ -286,9 +291,21 @@ async fn conversation_targets(
     let stt = match choose_candidate(transcribe, None, "") {
         Ok(candidate) => {
             let target = resolve_target(server, &candidate, SpeechRole::Transcribe).await?;
+            let streaming = candidate.streams_transcription();
+            // A live-only Model cannot serve the WAV endpoint, so only a
+            // separate HTTP-capable candidate (or another Model) may be its
+            // fallback; otherwise the conversation reports there is none.
+            let fallback = if !streaming {
+                None
+            } else if candidate.live_only_transcription() {
+                http_transcription_target(server, account).await?
+            } else {
+                Some(target.clone())
+            };
             Some(SttPlan {
-                streaming: candidate.streams_transcription(),
                 target,
+                streaming,
+                fallback,
             })
         }
         Err(error) if error.code() == ErrorCode::InvalidArgument => None,
@@ -320,6 +337,12 @@ enum LoopEvent {
     Reply(ReplyEvent),
     /// An event of the realtime transcription session.
     Stt(SttEvent),
+    /// The recording endpoint's answer for the generation that asked.
+    Transcribed {
+        generation: u64,
+        milliseconds: u64,
+        result: Result<TranscribeReply, ModelError>,
+    },
 }
 
 /// What the Model adapter of one Run step reports to the conversation.
@@ -426,10 +449,19 @@ struct Conversation {
     epoch: watch::Sender<u64>,
     /// The sentences being synthesized.
     synthesizing: usize,
+    /// The in-flight synthesis tasks by sequence number, aborted on a
+    /// barge-in, a Provider restart, or conversation close.
+    tts_tasks: HashMap<u32, AbortHandle>,
     /// Whether a realtime transcription attempt already failed in this
     /// conversation; the recording endpoint serves the rest of it.
     stt_fallback: bool,
     stt_session: Option<RealtimeSttSession>,
+    /// The in-flight recording-endpoint transcription, aborted when the
+    /// utterance is cancelled or the conversation closes.
+    stt_task: Option<AbortHandle>,
+    /// Invalidates a transcription result that belongs to an earlier
+    /// utterance or a closed fallback attempt.
+    stt_generation: u64,
     utterance: Utterance,
     /// Whether `stop` committed the utterance and the loop waits for its
     /// final text.
@@ -438,7 +470,10 @@ struct Conversation {
     speech: Speech,
     /// The Runs of this Chat the conversation follows.
     runs: HashMap<Id, RunTrack>,
-    waiting: Option<Waiting>,
+    /// One entry per Run waiting on the screen; resolving one never hides
+    /// another, and any remaining wait keeps voice replies and barge-in
+    /// fail-closed.
+    waiting: WaitSet,
     /// How the followed Runs ended, told once the speech drains.
     run_outcome: Option<RunStatus>,
     /// Runs a barge-in asked to stop, stopped in order at the next turn.
@@ -510,16 +545,6 @@ enum Waiting {
 }
 
 impl Waiting {
-    /// The Run that waits.
-    fn run(&self) -> Id {
-        match self {
-            Self::Approval { run }
-            | Self::Question { run, .. }
-            | Self::Credential { run }
-            | Self::Takeover { run } => *run,
-        }
-    }
-
     /// The kind the `waiting` frame names.
     fn kind(&self) -> &'static str {
         match self {
@@ -528,6 +553,82 @@ impl Waiting {
             Self::Credential { .. } => "credential",
             Self::Takeover { .. } => "takeover",
         }
+    }
+}
+
+/// One screen wait, with the sentence the listener hears about it.
+struct WaitEntry {
+    waiting: Waiting,
+    summary: String,
+}
+
+impl WaitEntry {
+    /// The waiting frame the client renders for this wait.
+    fn frame(&self) -> Value {
+        json!({
+            "type": "waiting",
+            "kind": self.waiting.kind(),
+            "summary": self.summary,
+        })
+    }
+}
+
+/// Every Run of the Chat currently waiting on the screen.
+///
+/// A Chat can have more than one active Run (a Subagent's Run carries the
+/// same Chat), so each wait is keyed by its Run. Only resolving the exact Run
+/// removes its entry; while any entry remains, voice replies and barge-in stay
+/// fail-closed. Only a single Question may be answered by voice: with two
+/// waits, or with any Approval/credential/takeover present, the transcript
+/// resolves nothing.
+#[derive(Default)]
+struct WaitSet {
+    entries: BTreeMap<Id, WaitEntry>,
+}
+
+impl WaitSet {
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Registers one Run's wait, replacing any older wait for that same Run.
+    fn insert(&mut self, waiting: Waiting, summary: String) {
+        self.entries
+            .insert(waiting_run(&waiting), WaitEntry { waiting, summary });
+    }
+
+    /// Removes only the wait belonging to `run`.
+    fn resolve(&mut self, run: Id) -> Option<WaitEntry> {
+        self.entries.remove(&run)
+    }
+
+    /// The wait whose frame the client should show now, if any.
+    fn latest(&self) -> Option<&WaitEntry> {
+        self.entries.values().next_back()
+    }
+
+    /// Removes and returns the only wait when it is a Question the listener
+    /// may answer; any other composition stays on screen and returns `None`.
+    fn take_only_question(&mut self) -> Option<WaitEntry> {
+        let only = (self.entries.len() == 1)
+            .then(|| self.entries.values().next())
+            .flatten()?;
+        if matches!(only.waiting, Waiting::Question { .. }) {
+            let run = waiting_run(&only.waiting);
+            self.entries.remove(&run)
+        } else {
+            None
+        }
+    }
+}
+
+/// The Run a wait belongs to.
+fn waiting_run(waiting: &Waiting) -> Id {
+    match waiting {
+        Waiting::Approval { run }
+        | Waiting::Question { run, .. }
+        | Waiting::Credential { run }
+        | Waiting::Takeover { run } => *run,
     }
 }
 
@@ -614,7 +715,10 @@ impl Speech {
     }
 
     /// Drops every sentence not being sent; the head keeps playing.
-    fn drop_unsent(&mut self) {
+    ///
+    /// Returns the dropped sequence numbers so their in-flight synthesis
+    /// tasks can be aborted instead of finishing and billing after a restart.
+    fn drop_unsent(&mut self) -> Vec<u32> {
         let head = self.head.as_ref().map(|head| head.seq);
         let unsent: Vec<u32> = self
             .waiting
@@ -622,9 +726,10 @@ impl Speech {
             .copied()
             .filter(|seq| Some(*seq) != head)
             .collect();
-        for seq in unsent {
-            self.forget(seq);
+        for seq in &unsent {
+            self.forget(*seq);
         }
+        unsent
     }
 
     /// Removes one sentence and its buffered audio.
@@ -766,14 +871,17 @@ async fn serve(
         audio,
         epoch,
         synthesizing: 0,
+        tts_tasks: HashMap::new(),
         stt_fallback: false,
         stt_session: None,
+        stt_task: None,
+        stt_generation: 0,
         utterance: Utterance::new(),
         finalizing: false,
         splitter: SentenceSplitter::new(),
         speech: Speech::new(),
         runs: HashMap::new(),
-        waiting: None,
+        waiting: WaitSet::default(),
         run_outcome: None,
         pending_stops: Vec::new(),
         working_tool: None,
@@ -1034,6 +1142,17 @@ fn matching_option(options: &[String], text: &str) -> Option<usize> {
     options.iter().position(|option| normalize(option) == said)
 }
 
+impl Drop for Conversation {
+    fn drop(&mut self) {
+        if let Some(task) = self.stt_task.take() {
+            task.abort();
+        }
+        for (_, task) in self.tts_tasks.drain() {
+            task.abort();
+        }
+    }
+}
+
 impl Conversation {
     /// Sends one frame to the listener; false when the writer is gone.
     async fn send(&self, frame: Message) -> bool {
@@ -1093,6 +1212,13 @@ impl Conversation {
             LoopEvent::Reply(ReplyEvent::Delta(run, text)) => self.on_delta(run, &text).await,
             LoopEvent::Reply(ReplyEvent::Restart(run)) => self.on_restart(run),
             LoopEvent::Stt(event) => self.on_stt(event).await,
+            LoopEvent::Transcribed {
+                generation,
+                milliseconds,
+                result,
+            } => {
+                self.on_transcribed(generation, milliseconds, result).await;
+            }
         }
     }
 
@@ -1114,10 +1240,10 @@ impl Conversation {
                 self.stop_pending().await;
                 // A wait the screen answers stays a wait; otherwise the
                 // listener is back to listening.
-                let state = if self.waiting.is_some() {
-                    "waiting"
-                } else {
+                let state = if self.waiting.is_empty() {
                     "listening"
+                } else {
+                    "waiting"
                 };
                 self.force_state(state, None).await;
             }
@@ -1201,7 +1327,7 @@ impl Conversation {
             session.commit();
             self.finalizing = true;
         } else {
-            self.transcribe_recording().await;
+            self.start_recording_transcription();
         }
     }
 
@@ -1209,13 +1335,16 @@ impl Conversation {
     /// the Run that was producing it.
     fn on_barge_in(&mut self) {
         self.bump_epoch();
+        for (_, task) in self.tts_tasks.drain() {
+            task.abort();
+        }
         self.splitter.reset();
         self.speech = Speech::new();
         self.synthesizing = 0;
         self.cancel_utterance();
         self.working_tool = None;
         self.run_outcome = None;
-        if self.waiting.is_none() {
+        if self.waiting.is_empty() {
             // The Bot was speaking, thinking, or working: its Run ends as
             // cancelled, exactly as the Chat's Stop ends it.
             let runs: Vec<Id> = self.runs.drain().map(|(run, _)| run).collect();
@@ -1246,9 +1375,18 @@ impl Conversation {
     /// Forgets the utterance and the realtime session feeding it.
     fn cancel_utterance(&mut self) {
         self.finalizing = false;
+        self.cancel_recording_transcription();
         // Dropping the session closes it; its forwarder then ends.
         self.stt_session = None;
         self.utterance.reset();
+    }
+
+    /// Aborts an in-flight recording transcription and makes its answer stale.
+    fn cancel_recording_transcription(&mut self) {
+        if let Some(task) = self.stt_task.take() {
+            task.abort();
+        }
+        self.stt_generation = self.stt_generation.wrapping_add(1);
     }
 
     /// Bumps the epoch, so every task of the current reply stops.
@@ -1299,6 +1437,36 @@ impl Conversation {
         }
     }
 
+    /// Switches this conversation to its separate HTTP transcription target,
+    /// returning false when the Space has no HTTP-capable Model to fall back
+    /// to (a realtime-only Model must never be sent as a WAV upload).
+    fn enable_http_fallback(&mut self) -> bool {
+        let Some(plan) = self.stt.as_mut() else {
+            return false;
+        };
+        let Some(fallback) = plan.fallback.take() else {
+            return false;
+        };
+        plan.target = fallback;
+        plan.streaming = false;
+        self.stt_fallback = true;
+        true
+    }
+
+    /// Ends an utterance whose transcription cannot continue because there is
+    /// no HTTP fallback for its realtime-only Model.
+    async fn fail_transcription(&mut self) {
+        self.finalizing = false;
+        self.stt_session = None;
+        self.cancel_utterance();
+        self.error(
+            "stt_failed",
+            "the speech-to-text Provider did not answer; try again",
+        )
+        .await;
+        self.set_state("listening", None).await;
+    }
+
     /// Opens a realtime transcription session, or marks the conversation as
     /// served by the recording endpoint from now on.
     async fn open_streaming_stt(&mut self) {
@@ -1345,7 +1513,9 @@ impl Conversation {
                     chat_id = %self.chat,
                     "a realtime transcription session did not open; the recording endpoint serves"
                 );
-                self.stt_fallback = true;
+                if !self.enable_http_fallback() {
+                    self.fail_transcription().await;
+                }
             }
         }
     }
@@ -1368,6 +1538,10 @@ impl Conversation {
                 }
             }
             SttEvent::Error(error) => {
+                self.stt_session = None;
+                if !(self.utterance.recording || self.finalizing) {
+                    return;
+                }
                 tracing::warn!(
                     target: "neha::voice",
                     event = "voice.session.stt_fallback",
@@ -1375,16 +1549,25 @@ impl Conversation {
                     chat_id = %self.chat,
                     "a realtime transcription session failed; the recording endpoint serves"
                 );
-                self.stt_fallback = true;
-                self.stt_session = None;
-                if self.finalizing {
-                    self.transcribe_recording().await;
+                if self.enable_http_fallback() {
+                    if self.finalizing {
+                        self.start_recording_transcription();
+                    }
+                } else {
+                    self.fail_transcription().await;
                 }
             }
             SttEvent::Closed => {
                 self.stt_session = None;
-                if self.finalizing {
-                    self.transcribe_recording().await;
+                if !(self.utterance.recording || self.finalizing) {
+                    return;
+                }
+                if self.enable_http_fallback() {
+                    if self.finalizing {
+                        self.start_recording_transcription();
+                    }
+                } else {
+                    self.fail_transcription().await;
                 }
             }
         }
@@ -1430,31 +1613,69 @@ impl Conversation {
         self.complete_utterance(&text).await;
     }
 
-    /// Transcribes the utterance's recording through the transcription
-    /// endpoint, the way dictation does, and hands the words to the Bot.
-    async fn transcribe_recording(&mut self) {
+    /// Starts the recording endpoint's transcription without blocking the
+    /// socket loop, so a close or a barge-in can abort it and let the
+    /// conversation slot go immediately.
+    fn start_recording_transcription(&mut self) {
         self.finalizing = false;
         self.stt_session = None;
-        let pcm = std::mem::take(&mut self.utterance.pcm);
-        let measured_ms = (pcm.len() / PCM16_BYTES_PER_MS) as u64;
+        if let Some(task) = self.stt_task.take() {
+            task.abort();
+        }
+        self.stt_generation = self.stt_generation.wrapping_add(1);
+        let generation = self.stt_generation;
         let Some(plan) = self.stt.as_ref() else {
             self.utterance.reset();
             return;
         };
-        let meter = self.transcription_meter();
+        let target = plan.target.clone();
+        let pcm = std::mem::take(&mut self.utterance.pcm);
+        let measured_ms = (pcm.len() / PCM16_BYTES_PER_MS) as u64;
         let recording = wav(&pcm);
-        let provider = plan.target.provider_id.to_string();
-        let request = TranscribeRequest {
-            base_url: &plan.target.base_url,
-            api_key: &plan.target.api_key,
-            model: &plan.target.model_name,
-            provider: &provider,
-            provider_scope: plan.target.scope,
-            protocol: plan.target.protocol,
-            media_type: "audio/wav",
-            audio: &recording,
+        let provider = target.provider_id.to_string();
+        let server = Arc::clone(&self.server);
+        let events = self.events.clone();
+        let task = tokio::spawn(async move {
+            let request = TranscribeRequest {
+                base_url: &target.base_url,
+                api_key: &target.api_key,
+                model: &target.model_name,
+                provider: &provider,
+                provider_scope: target.scope,
+                protocol: target.protocol,
+                media_type: "audio/wav",
+                audio: &recording,
+            };
+            let result = server.model.transcribe(&request).await;
+            let _ = events.send(LoopEvent::Transcribed {
+                generation,
+                milliseconds: measured_ms,
+                result,
+            });
+        });
+        self.stt_task = Some(task.abort_handle());
+    }
+
+    /// Bills and delivers the recording endpoint's answer when it still
+    /// belongs to the current utterance.
+    async fn on_transcribed(
+        &mut self,
+        generation: u64,
+        measured_ms: u64,
+        result: Result<TranscribeReply, ModelError>,
+    ) {
+        if generation != self.stt_generation {
+            return;
+        }
+        self.stt_task = None;
+        let Some(plan) = self.stt.as_ref() else {
+            self.utterance.reset();
+            return;
         };
-        let reply = match self.server.model.transcribe(&request).await {
+        let target = plan.target.clone();
+        let provider = target.provider_id.to_string();
+        let meter = self.transcription_meter();
+        let reply = match result {
             Ok(reply) => reply,
             Err(error) => {
                 let (_, kind, status) = voice_error(error, TRANSCRIPTION);
@@ -1464,8 +1685,8 @@ impl Conversation {
                     ok = false,
                     error_kind = kind,
                     status,
-                    provider_scope = plan.target.scope.as_str(),
-                    model = %plan.target.model_name,
+                    provider_scope = target.scope.as_str(),
+                    model = %target.model_name,
                     "a voice utterance could not be transcribed"
                 );
                 let code = if kind == "rate_limited" {
@@ -1507,6 +1728,9 @@ impl Conversation {
             duration_ms = milliseconds,
             chars = text.chars().count(),
             chat_id = %self.chat,
+            provider_scope = target.scope.as_str(),
+            model = %target.model_name,
+            provider = %provider,
             "a voice utterance was transcribed"
         );
         self.complete_utterance(&text).await;
@@ -1519,7 +1743,12 @@ impl Conversation {
             return;
         }
         self.stt_session = None;
-        self.transcribe_recording().await;
+        self.finalizing = false;
+        if self.enable_http_fallback() {
+            self.start_recording_transcription();
+        } else {
+            self.fail_transcription().await;
+        }
     }
 
     /// Sends the final transcript and hands the words to the Bot: a voice
@@ -1530,45 +1759,52 @@ impl Conversation {
         ))
         .await;
         self.utterance.reset();
-        match self.waiting.take() {
-            Some(Waiting::Question {
-                run,
-                question,
-                options,
-            }) => {
-                let decision = QuestionDecision::Answered {
-                    text: text.to_owned(),
-                    option: matching_option(&options, text),
-                };
-                match self
-                    .execute(CommandCall::QuestionDecide { question, decision })
-                    .await
-                {
-                    Ok(_) => self.set_state("thinking", None).await,
-                    Err(error) => {
-                        self.error("bad_request", error.message()).await;
-                        // A Question that is gone, or already answered, no
-                        // longer waits; any other refusal keeps the wait.
-                        if matches!(error.code(), ErrorCode::NotFound | ErrorCode::Conflict) {
-                            self.set_state("thinking", None).await;
-                        } else {
-                            self.waiting = Some(Waiting::Question {
-                                run,
-                                question,
-                                options,
-                            });
-                            self.set_state("waiting", None).await;
-                        }
-                    }
+        if self.waiting.is_empty() {
+            self.dispatch_message(text.to_owned()).await;
+            return;
+        }
+        let Some(WaitEntry {
+            waiting:
+                Waiting::Question {
+                    run,
+                    question,
+                    options,
+                },
+            summary,
+        }) = self.waiting.take_only_question()
+        else {
+            // Any Approval, Vault request, takeover, or second wait keeps the
+            // words from dispatching a Message or deciding a card.
+            self.set_state("waiting", None).await;
+            return;
+        };
+        let decision = QuestionDecision::Answered {
+            text: text.to_owned(),
+            option: matching_option(&options, text),
+        };
+        match self
+            .execute(CommandCall::QuestionDecide { question, decision })
+            .await
+        {
+            Ok(_) => self.set_state("thinking", None).await,
+            Err(error) => {
+                self.error("bad_request", error.message()).await;
+                // A Question that is gone, or already answered, no longer
+                // waits; any other refusal keeps the wait.
+                if matches!(error.code(), ErrorCode::NotFound | ErrorCode::Conflict) {
+                    self.set_state("thinking", None).await;
+                } else {
+                    self.waiting.insert(
+                        Waiting::Question {
+                            run,
+                            question,
+                            options,
+                        },
+                        summary,
+                    );
+                    self.set_state("waiting", None).await;
                 }
             }
-            // An Approval, a Vault request, or a takeover request is answered
-            // on screen only: the words change nothing and no Run is stopped.
-            Some(waiting) => {
-                self.waiting = Some(waiting);
-                self.set_state("waiting", None).await;
-            }
-            None => self.dispatch_message(text.to_owned()).await,
         }
     }
 
@@ -1629,7 +1865,13 @@ impl Conversation {
             return;
         }
         self.splitter.reset();
-        self.speech.drop_unsent();
+        let dropped = self.speech.drop_unsent();
+        for seq in dropped {
+            if let Some(task) = self.tts_tasks.remove(&seq) {
+                task.abort();
+                self.synthesizing = self.synthesizing.saturating_sub(1);
+            }
+        }
         self.pump();
     }
 
@@ -1666,7 +1908,7 @@ impl Conversation {
         for (seq, text) in due {
             self.speech.start(seq);
             self.synthesizing += 1;
-            spawn_synthesis(Synthesis {
+            let task = spawn_synthesis(Synthesis {
                 server: Arc::clone(&self.server),
                 account: self.account.id,
                 bot: self.bot,
@@ -1679,6 +1921,7 @@ impl Conversation {
                 epoch_rx: self.epoch.subscribe(),
                 audio: self.audio.clone(),
             });
+            self.tts_tasks.insert(seq, task);
         }
     }
 
@@ -1719,10 +1962,13 @@ impl Conversation {
                 }
             }
             AudioEvent::Done { epoch, seq, result } => {
-                self.synthesizing = self.synthesizing.saturating_sub(1);
-                if epoch != current {
+                // A completion from an older generation must not free a slot
+                // of the current one: barge-in already reset the count, and
+                // late old tasks may finish after new sentences started.
+                if !retire_synthesis(epoch == current, &mut self.synthesizing) {
                     return;
                 }
+                self.tts_tasks.remove(&seq);
                 let is_head = self
                     .speech
                     .head
@@ -1825,7 +2071,7 @@ impl Conversation {
             return;
         }
         if let Some(outcome) = self.run_outcome.take() {
-            if self.runs.is_empty() && self.waiting.is_none() {
+            if self.runs.is_empty() && self.waiting.is_empty() {
                 if outcome == RunStatus::Failed {
                     self.error("run_failed", "the Bot's reply failed; check the Chat")
                         .await;
@@ -1835,7 +2081,7 @@ impl Conversation {
             } else {
                 self.run_outcome = Some(outcome);
             }
-        } else if self.state == Some("speaking") && self.waiting.is_none() {
+        } else if self.state == Some("speaking") && self.waiting.is_empty() {
             self.set_state("thinking", None).await;
         }
     }
@@ -1922,15 +2168,12 @@ impl Conversation {
             | EventKind::VaultDeclined
             | EventKind::VaultRequestGranted
             | EventKind::CredentialExpired => {
-                // The wait ended on screen; the Run goes on and its reply
-                // keeps streaming.
-                if self
-                    .waiting
-                    .as_ref()
-                    .is_some_and(|waiting| waiting.run() == run)
-                {
-                    self.waiting = None;
-                    if self.state == Some("waiting") {
+                // The wait ended on screen; only that Run's wait ends. When
+                // another Run still waits, the Dock keeps waiting on it.
+                if self.waiting.resolve(run).is_some() && self.state == Some("waiting") {
+                    if let Some(entry) = self.waiting.latest() {
+                        self.send(text_frame(entry.frame())).await;
+                    } else {
                         self.set_state("thinking", None).await;
                     }
                 }
@@ -1945,12 +2188,10 @@ impl Conversation {
                     self.flush_sentences();
                     let status =
                         serde_json::from_value::<RunStatus>(event.data["status"].clone()).ok();
-                    if self
-                        .waiting
-                        .as_ref()
-                        .is_some_and(|waiting| waiting.run() == run)
-                    {
-                        self.waiting = None;
+                    if self.waiting.resolve(run).is_some() && self.state == Some("waiting") {
+                        if let Some(entry) = self.waiting.latest() {
+                            self.send(text_frame(entry.frame())).await;
+                        }
                     }
                     self.working_tool = None;
                     match status {
@@ -1974,11 +2215,9 @@ impl Conversation {
     async fn begin_wait(&mut self, waiting: Waiting, summary: String) {
         let kind = waiting.kind();
         self.working_tool = None;
-        self.waiting = Some(waiting);
-        self.send(text_frame(
-            json!({ "type": "waiting", "kind": kind, "summary": summary }),
-        ))
-        .await;
+        let frame = json!({ "type": "waiting", "kind": kind, "summary": summary });
+        self.waiting.insert(waiting, summary);
+        self.send(text_frame(frame)).await;
         self.set_state("waiting", None).await;
     }
 
@@ -2032,9 +2271,10 @@ impl Billing {
 }
 
 /// Starts synthesizing one sentence; it reports its audio and its end to
-/// the loop, and stops when the loop's epoch moves past it.
-fn spawn_synthesis(synthesis: Synthesis) {
-    tokio::spawn(async move {
+/// the loop, and stops when the loop's epoch moves past it. The returned
+/// handle lets the conversation abort the task on a barge-in or close.
+fn spawn_synthesis(synthesis: Synthesis) -> AbortHandle {
+    let task = tokio::spawn(async move {
         let result = synthesize(&synthesis).await;
         if let Err(failure) = &result {
             tracing::warn!(
@@ -2055,6 +2295,17 @@ fn spawn_synthesis(synthesis: Synthesis) {
             })
             .await;
     });
+    task.abort_handle()
+}
+
+/// Retires one synthesis task: only a completion of the current generation
+/// frees a concurrency slot. Returns whether the slot was freed.
+fn retire_synthesis(current: bool, active: &mut usize) -> bool {
+    if !current {
+        return false;
+    }
+    *active = active.saturating_sub(1);
+    true
 }
 
 /// Synthesizes one sentence and streams its audio to the loop.
@@ -2073,13 +2324,16 @@ async fn synthesize(synthesis: &Synthesis) -> Result<(), TtsFailure> {
         SpeechRole::Synthesize,
     )
     .with_bot(synthesis.bot, synthesis.bot_name.clone());
-    let reservation = meter
-        .begin_attempt(CallEstimate {
+    let reservation = tokio::select! {
+        _ = epoch_rx.changed() => return Err(TtsFailure::Superseded),
+        admitted = meter.begin_attempt(CallEstimate {
             tts_characters: chars,
             ..CallEstimate::default()
-        })
-        .await
-        .map_err(TtsFailure::Quota)?;
+        }) => admitted.map_err(TtsFailure::Quota)?,
+    };
+    if *epoch_rx.borrow() != synthesis.epoch {
+        return Err(TtsFailure::Superseded);
+    }
     let mut billing = Billing {
         meter,
         reservation,
@@ -2162,12 +2416,15 @@ async fn speak_http(
         voice: default_voice_for(&synthesis.target.model_name),
         format: SpeechAudioFormat::Pcm,
     };
-    let stream = synthesis
-        .server
-        .model
-        .synthesize_stream(request)
-        .await
-        .map_err(TtsFailure::Upstream)?;
+    let stream = tokio::select! {
+        _ = epoch_rx.changed() => return Err(TtsFailure::Superseded),
+        stream = synthesis.server.model.synthesize_stream(request) => {
+            stream.map_err(TtsFailure::Upstream)?
+        }
+    };
+    if *epoch_rx.borrow() != synthesis.epoch {
+        return Err(TtsFailure::Superseded);
+    }
     // The Provider accepted the sentence: the attempt is billed now, before
     // the first byte, so a disconnect mid-sentence cannot lose the row.
     billing.record().await;
@@ -2205,12 +2462,15 @@ async fn speak_cosyvoice(
         voice: None,
         sample_rate: PLAYBACK_SAMPLE_RATE,
     };
-    let mut session = synthesis
-        .server
-        .model
-        .connect_cosyvoice_tts(request)
-        .await
-        .map_err(TtsFailure::Upstream)?;
+    let mut session = tokio::select! {
+        _ = epoch_rx.changed() => return Err(TtsFailure::Superseded),
+        session = synthesis.server.model.connect_cosyvoice_tts(request) => {
+            session.map_err(TtsFailure::Upstream)?
+        }
+    };
+    if *epoch_rx.borrow() != synthesis.epoch {
+        return Err(TtsFailure::Superseded);
+    }
     session.send_text(&synthesis.text);
     session.finish();
     let mut spoken = false;
@@ -2376,7 +2636,10 @@ impl SentenceSplitter {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_SENTENCE_CHARS, PCM16_BYTES_PER_MS, SentenceSplitter, matching_option, wav};
+    use super::{
+        Id, MAX_SENTENCE_CHARS, PCM16_BYTES_PER_MS, SentenceSplitter, WaitSet, Waiting,
+        matching_option, retire_synthesis, wav,
+    };
 
     #[test]
     fn chinese_sentences_complete_at_punctuation_after_ten_characters() {
@@ -2496,5 +2759,87 @@ mod tests {
         assert_eq!(matching_option(&options, "  deploy   NOW "), Some(0));
         assert_eq!(matching_option(&options, "rollback"), None);
         assert_eq!(matching_option(&options, "let's roll back"), None);
+    }
+    #[test]
+    fn two_waiting_runs_resolve_independently_and_keep_voice_closed() {
+        let mut waits = WaitSet::default();
+        let first = Id::new();
+        let second = Id::new();
+        waits.insert(Waiting::Approval { run: first }, "first".to_owned());
+        waits.insert(Waiting::Approval { run: second }, "second".to_owned());
+        assert_eq!(
+            waits.latest().map(|entry| entry.summary.as_str()),
+            Some("second")
+        );
+        assert!(
+            waits.take_only_question().is_none(),
+            "two Approvals are not answerable by voice"
+        );
+        assert!(
+            !waits.is_empty(),
+            "a barge-in must not stop Runs while an Approval remains"
+        );
+        assert!(waits.resolve(first).is_some());
+        assert!(waits.resolve(first).is_none(), "one resolve per Run");
+        assert!(
+            !waits.is_empty(),
+            "resolving the older wait keeps the newer Approval waiting"
+        );
+        assert_eq!(
+            waits.latest().map(|entry| entry.summary.as_str()),
+            Some("second")
+        );
+        assert!(waits.resolve(second).is_some());
+        assert!(waits.is_empty());
+    }
+
+    #[test]
+    fn a_question_is_answerable_only_when_it_is_the_only_wait() {
+        let mut waits = WaitSet::default();
+        let question = Id::new();
+        let approval = Id::new();
+        let entry = |summary: &str| {
+            (
+                Waiting::Question {
+                    run: question,
+                    question: Id::new(),
+                    options: vec!["Yes".to_owned()],
+                },
+                summary.to_owned(),
+            )
+        };
+        let (waiting, summary) = entry("which one");
+        waits.insert(waiting, summary);
+        let taken = waits
+            .take_only_question()
+            .expect("a sole Question is answerable");
+        assert_eq!(taken.waiting.kind(), "question");
+        assert_eq!(taken.summary, "which one");
+        assert!(waits.is_empty());
+
+        let (waiting, summary) = entry("which one");
+        waits.insert(waiting, summary);
+        waits.insert(
+            Waiting::Approval { run: approval },
+            "an Approval".to_owned(),
+        );
+        assert!(
+            waits.take_only_question().is_none(),
+            "a Question beside an Approval is not answerable by voice"
+        );
+        assert!(!waits.is_empty());
+    }
+
+    #[test]
+    fn a_late_old_epoch_completion_does_not_free_a_current_slot() {
+        let mut active = 2;
+        assert!(!retire_synthesis(false, &mut active));
+        assert_eq!(active, 2, "a stale completion must not free a current slot");
+        assert!(retire_synthesis(true, &mut active));
+        assert_eq!(active, 1);
+        assert!(retire_synthesis(true, &mut active));
+        assert_eq!(active, 0);
+        assert!(retire_synthesis(true, &mut active));
+        assert_eq!(active, 0, "the count never underflows");
     }
 }

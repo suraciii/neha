@@ -85,6 +85,8 @@ struct Upstream {
     stt_requests: Arc<Mutex<Vec<RecordedStt>>>,
     stt_text: Arc<Mutex<String>>,
     tts_requests: Arc<Mutex<Vec<RecordedTts>>>,
+    /// Holds the next transcription request until released.
+    stt_hold: Arc<Mutex<Option<TtsHold>>>,
     /// Holds the next speech request for one sentence until released.
     tts_hold: Arc<Mutex<Option<TtsHold>>>,
     /// Sends a speech request's first chunk, then holds the rest.
@@ -161,6 +163,17 @@ impl FakeUpstream {
     }
 
     /// Holds the speech request for `input` until released.
+    fn hold_stt(&self) -> (Arc<Notify>, Arc<Notify>) {
+        let arrived = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        *self.state.stt_hold.lock().unwrap() = Some(TtsHold {
+            input: String::new(),
+            arrived: Arc::clone(&arrived),
+            release: Arc::clone(&release),
+        });
+        (arrived, release)
+    }
+
     fn hold_speech_for(&self, input: &str) -> (Arc<Notify>, Arc<Notify>) {
         let arrived = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());
@@ -237,6 +250,11 @@ async fn stt_handler(
             .map(str::to_owned),
         body: body.to_vec(),
     });
+    let hold = state.stt_hold.lock().unwrap().take();
+    if let Some(hold) = hold {
+        hold.arrived.notify_one();
+        hold.release.notified().await;
+    }
     let text = state.stt_text.lock().unwrap().clone();
     (
         StatusCode::OK,
@@ -1546,5 +1564,221 @@ async fn a_closed_conversation_releases_the_chat_and_its_runs_stop_streaming() {
     let (voice_again, _) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
     voice_again.close().await;
     wait_for_slot(&fixture.running, &fixture.token, fixture.chat).await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_waiting_runs_resolve_independently_and_voice_stays_closed() {
+    let mut fixture = fixture(&["whisper-1"], &["tts-1"]).await;
+    let (mut voice, _) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+
+    // Two Runs of this Chat ask on screen at once. A synthetic event pair
+    // exercises the wait bookkeeping directly: the second wait replacing the
+    // first used to make resolving the latest one clear every wait.
+    use neha::record::{Author, Event, EventKind};
+    use neha::seq::Seq;
+    use neha::time::Timestamp;
+
+    let first = Id::new();
+    let second = Id::new();
+    let event = |offset: i64, kind: EventKind, data: Value| Event {
+        seq: Seq::from_i64(1_000_000 + offset).unwrap(),
+        kind,
+        version: 1,
+        at: Timestamp::now(),
+        author: Author::Bot(fixture.bot),
+        acting: None,
+        command: None,
+        data,
+    };
+    let events = vec![
+        event(
+            1,
+            EventKind::RunQueued,
+            json!({"run": first, "chat": fixture.chat}),
+        ),
+        event(
+            2,
+            EventKind::RunQueued,
+            json!({"run": second, "chat": fixture.chat}),
+        ),
+        event(
+            3,
+            EventKind::ApprovalRequested,
+            json!({
+                "run": first,
+                "chat": fixture.chat,
+                "approval": Id::new(),
+                "summary": "the first approval",
+            }),
+        ),
+        event(
+            4,
+            EventKind::ApprovalRequested,
+            json!({
+                "run": second,
+                "chat": fixture.chat,
+                "approval": Id::new(),
+                "summary": "the second approval",
+            }),
+        ),
+        event(
+            5,
+            EventKind::ApprovalDecided,
+            json!({"run": second, "chat": fixture.chat}),
+        ),
+    ];
+    neha_space::test_support::server::broadcast(&fixture.running, &events);
+
+    let (first_wait, _) = voice.until("waiting").await;
+    assert_eq!(first_wait["summary"], json!("the first approval"));
+    let (second_wait, _) = voice.until("waiting").await;
+    assert_eq!(second_wait["summary"], json!("the second approval"));
+    // Resolving the second Run's approval removes only that entry; the Dock
+    // is told the first Approval is still waiting.
+    let (still_waiting, _) = voice.until("waiting").await;
+    assert_eq!(
+        still_waiting["summary"],
+        json!("the first approval"),
+        "resolving the latest wait must not clear the earlier one"
+    );
+
+    // A barge-in while any Approval still waits must not stop Runs.
+    voice.send(json!({"type": "barge_in"})).await;
+    let (state, _) = voice.until("state").await;
+    assert_eq!(
+        state["state"],
+        json!("waiting"),
+        "barge-in must not leave the waiting state while an Approval remains"
+    );
+
+    // A transcript that arrives now must not send a Message or decide the
+    // remaining Approval.
+    voice.say(600).await;
+    let (transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("hello from the recording"));
+    voice.send(json!({"type": "ping"})).await;
+    let _ = voice.until("pong").await;
+    let messages = chat_messages(&mut fixture.socket, fixture.chat).await;
+    assert!(
+        user_messages(&messages).is_empty(),
+        "a transcript while an Approval waits must not send a Message: {messages:?}"
+    );
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_live_only_transcription_model_never_falls_back_to_the_wav_endpoint() {
+    let mut fixture = fixture(&["qwen3-asr-flash-realtime"], &["tts-1"]).await;
+    fixture.upstream.refuse_realtime();
+    let (mut voice, ready) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+    assert_eq!(ready["stt"], json!("qwen3-asr-flash-realtime"));
+    assert_eq!(ready["streaming_stt"], json!(true));
+
+    voice.say(600).await;
+    let (error, _) = voice.until("error").await;
+    assert_eq!(
+        error["code"],
+        json!("stt_failed"),
+        "a live-only Model has no HTTP fallback to try: {error}"
+    );
+    voice.send(json!({"type": "ping"})).await;
+    voice.until("pong").await;
+    assert_eq!(
+        fixture.upstream.stt_requests(),
+        0,
+        "WAV audio must not be posted to a realtime-only transcription Model"
+    );
+    let messages = chat_messages(&mut fixture.socket, fixture.chat).await;
+    assert!(user_messages(&messages).is_empty(), "{messages:?}");
+    let rows = ledger_rows(&fixture.running, fixture.owner).await;
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row.call_kind == UsageCallKind::Transcribe),
+        "a refused handshake bills nothing: {rows:?}"
+    );
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_barge_in_while_speech_waits_for_headers_bills_nothing() {
+    let fixture = fixture(&["whisper-1"], &["tts-1"]).await;
+    fixture
+        .upstream
+        .set_reply(&["A short reply that is spoken."]);
+    let (arrived, release) = fixture
+        .upstream
+        .hold_speech_for("A short reply that is spoken.");
+    let (mut voice, _) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+
+    voice.say(600).await;
+    voice.until("final_transcript").await;
+    tokio::time::timeout(Duration::from_secs(5), arrived.notified())
+        .await
+        .expect("the synthesis request reaches the speech endpoint");
+    // The speech endpoint has not answered its headers yet; barge-in cancels
+    // the attempt before it can be accepted and billed.
+    voice.send(json!({"type": "barge_in"})).await;
+    loop {
+        let (state, _) = voice.until("state").await;
+        if state["state"] == json!("listening") {
+            break;
+        }
+    }
+    release.notify_one();
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    voice.send(json!({"type": "ping"})).await;
+    let (_, seen) = voice.until("pong").await;
+    assert!(
+        audio_log(&seen).is_empty(),
+        "no audio arrives for the cancelled sentence: {seen:?}"
+    );
+    let rows = ledger_rows(&fixture.running, fixture.owner).await;
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row.call_kind == UsageCallKind::Speech),
+        "a sentence cancelled before the Provider answered is not billed: {rows:?}"
+    );
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn closing_while_transcription_waits_releases_the_chat_and_writes_nothing() {
+    let mut fixture = fixture(&["whisper-1"], &["tts-1"]).await;
+    let (arrived, release) = fixture.upstream.hold_stt();
+    let (mut voice, _) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+
+    voice.say(600).await;
+    tokio::time::timeout(Duration::from_secs(5), arrived.notified())
+        .await
+        .expect("the transcription request reaches the recording endpoint");
+    // The recording endpoint still holds its response while the listener
+    // hangs up. The Chat's slot is released without waiting for the Provider.
+    voice.close().await;
+    wait_for_slot(&fixture.running, &fixture.token, fixture.chat).await;
+    release.notify_one();
+    tokio::time::sleep(Duration::from_millis(250)).await;
+
+    let messages = chat_messages(&mut fixture.socket, fixture.chat).await;
+    assert!(
+        user_messages(&messages).is_empty(),
+        "a late transcription after hang-up must not send a Message: {messages:?}"
+    );
+    let rows = ledger_rows(&fixture.running, fixture.owner).await;
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row.call_kind == UsageCallKind::Transcribe),
+        "a transcription aborted by hang-up bills nothing: {rows:?}"
+    );
+
     shutdown(fixture).await;
 }

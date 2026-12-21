@@ -179,6 +179,12 @@ impl Candidate {
     pub(super) fn streams_transcription(&self) -> bool {
         streaming_transcribe_kind(&self.model.name).is_some()
     }
+
+    /// Returns whether only a realtime session can feed this transcription
+    /// Model, so the batch endpoint cannot serve a fallback recording.
+    pub(super) fn live_only_transcription(&self) -> bool {
+        streaming_only_transcribe(&self.model.name)
+    }
 }
 
 /// One resolved voice target and its billing identity.
@@ -615,6 +621,27 @@ pub(super) async fn conversation_candidates(
     account: Id,
 ) -> Result<(Vec<Candidate>, Vec<Candidate>), ApiError> {
     candidates_for(server, account, Audience::Conversation).await
+}
+
+/// Resolves the HTTP transcription Model a conversation falls back to when
+/// its realtime session cannot open or fails.
+///
+/// A realtime-only Model cannot serve `/audio/transcriptions`, so this asks
+/// the plain-request audience for a separate Model; `None` means this Space
+/// has no HTTP-capable transcription Model and the conversation must report
+/// that there is no fallback instead of posting WAV audio to a live-only one.
+pub(super) async fn http_transcription_target(
+    server: &SpaceServer,
+    account: Id,
+) -> Result<Option<Target>, ApiError> {
+    let (transcribe, _) = candidates_for(server, account, Audience::Request).await?;
+    match choose_candidate(transcribe, None, "no speech-to-text Model is connected") {
+        Ok(candidate) => Ok(Some(
+            resolve_target(server, &candidate, SpeechRole::Transcribe).await?,
+        )),
+        Err(error) if error.code() == ErrorCode::InvalidArgument => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// Builds both roles' ordered candidates for one audience from one read.
