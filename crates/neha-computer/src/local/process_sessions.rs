@@ -509,19 +509,19 @@ fn decode(bytes: &[u8], at_end: bool) -> (String, usize) {
         return (String::new(), 0);
     }
     match std::str::from_utf8(bytes) {
-        Ok(text) => (text.to_owned(), bytes.len()),
+        Ok(text) => (neha::computer::sanitize_nul(text.to_owned()), bytes.len()),
         Err(error) => {
             let valid = error.valid_up_to();
             match error.error_len() {
                 // A sequence that can never be valid: replace it and continue.
                 Some(length) => {
                     let end = (valid + length).min(bytes.len());
-                    (String::from_utf8_lossy(&bytes[..end]).into_owned(), end)
+                    (neha::computer::decode_utf8_lossy(&bytes[..end]), end)
                 }
                 // An unfinished sequence at the end: keep it for the next read,
                 // unless the stream is over and it will never finish.
-                None if at_end => (String::from_utf8_lossy(bytes).into_owned(), bytes.len()),
-                None => (String::from_utf8_lossy(&bytes[..valid]).into_owned(), valid),
+                None if at_end => (neha::computer::decode_utf8_lossy(bytes), bytes.len()),
+                None => (neha::computer::decode_utf8_lossy(&bytes[..valid]), valid),
             }
         }
     }
@@ -544,7 +544,7 @@ fn decode_tail_lossy(bytes: &[u8]) -> String {
         .take(3)
         .take_while(|byte| (0x80..=0xBF).contains(*byte))
         .count();
-    String::from_utf8_lossy(&bytes[skip..]).into_owned()
+    neha::computer::decode_utf8_lossy(&bytes[skip..])
 }
 
 /// Whether a process with this id still exists, by the platform's own account.

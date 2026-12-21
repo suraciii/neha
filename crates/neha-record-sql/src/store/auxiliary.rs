@@ -1918,12 +1918,26 @@ pub async fn upsert_reasoning(
     let (text_bytes, omitted_bytes) = row.database_counts()?;
     let text_bytes_db = i32::try_from(text_bytes)
         .map_err(|_| corrupt("reasoning text_bytes exceeds the database range"))?;
+    let pg = exec.dialect().is_postgres();
+    let text = match row.text.as_deref() {
+        Some(value) if pg && value.contains('\0') => {
+            // 1-byte replacement preserves `text_bytes` and `MAX_REASONING_BYTES`
+            // matching `normalize_reasoning_text`.
+            DbVal::OwnedText(Some(value.replace('\0', " ")))
+        }
+        other => DbVal::Text(other),
+    };
+    let preview = if pg && row.preview.contains('\0') {
+        DbVal::OwnedText(Some(row.preview.replace('\0', " ")))
+    } else {
+        DbVal::Text(Some(row.preview.as_str()))
+    };
     let mut q = exec.sql();
     q.insert("run_reasoning")
         .col("run", run)
         .col("step", DbVal::I32(Some(step_db)))
-        .col("text", row.text.as_deref())
-        .col("preview", row.preview.as_str())
+        .col("text", text)
+        .col("preview", preview)
         .col("text_bytes", DbVal::I32(Some(text_bytes_db)))
         .col("omitted_bytes", omitted_bytes)
         .col("redacted", DbVal::I32(Some(i32::from(row.redacted))))

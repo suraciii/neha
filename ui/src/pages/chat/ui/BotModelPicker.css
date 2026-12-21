@@ -575,13 +575,36 @@
   }
 
   @media (max-width: 560px) {
-    /* Only an inherited default or single usable Model collapses to the
-       compact glyph on a phone. A chosen overridden Model keeps its truncated
-       name so it never reads as the same bare CPU icon as the default. */
-    .bot-model__trigger--capsule.bot-model__trigger--compact {
+    /* In the phone composer the same row also carries +, Send, and (with
+       voice) the microphone, so every usable capsule folds to the Model glyph
+       and leaves the draft its room. The chosen Model (and thinking level)
+       stays in the title and accessible name, and selecting the glyph still
+       opens the chooser; the Bot settings row is not a capsule and keeps its
+       full name. */
+    .composer .bot-model__trigger--capsule:not(.bot-model__trigger--choose) {
       justify-content: center;
       width: var(--h-ctl-md);
       padding: 0;
+    }
+    .chat--single .composer .bot-model__trigger--capsule:not(.bot-model__trigger--choose) {
+      width: var(--h-ctl-lg);
+    }
+    .composer .bot-model__trigger--capsule:not(.bot-model__trigger--choose) > span,
+    .composer .bot-model__trigger--capsule:not(.bot-model__trigger--choose) > .icon:last-child {
+      display: none;
+    }
+    .composer
+      .bot-model__trigger--capsule:not(.bot-model__trigger--choose)
+      .bot-model__compact-icon {
+      display: block;
+      width: 18px;
+      height: 18px;
+    }
+    .composer
+      .bot-model__trigger--capsule:not(.bot-model__trigger--choose)
+      > .bot-model__alert-icon {
+      width: 18px;
+      height: 18px;
     }
     /* The one action an unavailable Model makes stays a worded capsule on a
        phone: the reader must see what the press will do. */

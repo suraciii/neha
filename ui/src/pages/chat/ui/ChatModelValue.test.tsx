@@ -284,7 +284,7 @@ describe("the Chat's Model value", () => {
     const pausedValue = paused.container.querySelector(".chat-model__value--readonly");
     expect(pausedValue?.textContent).toContain("GPT-5 · Medium · Paused");
     expect(pausedValue?.getAttribute("title")).toBe(
-      "This Model's Provider is paused. Choose another Model to keep working.",
+      "GPT-5 · Medium — This Model's Provider is paused. Choose another Model to keep working.",
     );
     cleanup();
 
@@ -304,7 +304,7 @@ describe("the Chat's Model value", () => {
     const disabledValue = disabled.container.querySelector(".chat-model__value--readonly");
     expect(disabledValue?.textContent).toContain("GPT-5 · Medium · disabled");
     expect(disabledValue?.getAttribute("title")).toBe(
-      "This Model is disabled. Choose another Model to keep working.",
+      "GPT-5 · Medium — This Model is disabled. Choose another Model to keep working.",
     );
   });
 
@@ -324,7 +324,9 @@ describe("the Chat's Model value", () => {
     ));
     const value = view.container.querySelector(".chat-model__value--readonly");
     expect(value?.textContent).toContain("Personal Model · Medium · disabled");
-    expect(value?.getAttribute("title")).toBe("This Space turned off Personal Models.");
+    expect(value?.getAttribute("title")).toBe(
+      "Personal Model · Medium — This Space turned off Personal Models.",
+    );
   });
 
   it("keeps a following Bot's Model and level accessible while the capsule stays compact", () => {
@@ -441,7 +443,11 @@ describe("the Chat's Model value", () => {
     expect(value.classList.contains("chat-model__value--compact")).toBe(false);
     expect(value.getAttribute("aria-haspopup")).toBe("dialog");
     expect(value.getAttribute("aria-expanded")).toBe("false");
-    expect(value.getAttribute("title")).toBe("Only the Bot owner can change its Model.");
+    expect(value.getAttribute("title")).toBe(
+      "GPT-5 · Medium — Only the Bot owner can change its Model.",
+    );
+    expect(value.getAttribute("aria-label")).toBe("GPT-5 · Medium");
+    expect(value.querySelector(".chat-model__value-readonly-icon")).toBeTruthy();
 
     flush(() => fireEvent.click(value));
     const dialog = document.querySelector<HTMLElement>(".chat-model__readonly-panel");

@@ -501,6 +501,18 @@ export default function Composer(props: ComposerProps) {
   };
   // A Group's header names the wait and its Question wording names the Group,
   // not the Bot, so the Chat-only notice stays out of a Group composer.
+  // Only the ordinary ask/message prompt may clip to one line on a phone;
+  // blocked, waiting, and queued sentences keep their wrapping.
+  const idlePrompt = () =>
+    !props.group &&
+    !props.placeholder &&
+    !props.modelBlockedPlaceholder &&
+    props.bot !== null &&
+    !props.busy &&
+    !status.myQuestionWaiting() &&
+    !status.waitingForAnswer() &&
+    !specialWait() &&
+    !uploadFailure();
   const notice = () => (props.group || status.queueLabel() ? null : status.sendNotice());
   const approvalNotice = () => (props.group ? null : status.approvalNotice());
   const statusLine = () => {
@@ -639,7 +651,7 @@ export default function Composer(props: ComposerProps) {
   return (
     <form
       ref={composer.setForm}
-      class={`composer${composer.dragging() ? " composer--dragging" : ""}${modelBlocked() ? " composer--blocked" : ""}`}
+      class={`composer${composer.dragging() ? " composer--dragging" : ""}${modelBlocked() ? " composer--blocked" : ""}${idlePrompt() ? " composer--idle" : ""}`}
       onSubmit={(event) => {
         if (dictating()) {
           event.preventDefault();

@@ -1035,6 +1035,68 @@ mod standing_work {
         assert_eq!(result["work"], json!(paused.work));
         assert!(result["next_due"].is_string());
         assert_eq!(result["space_paused"], json!(true));
+        assert_eq!(
+            result["message"],
+            json!(
+                "Saved; all Automations are paused, so it will run automatically after resuming."
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn a_saved_automation_confirms_the_local_weekday_of_its_next_run() {
+        let (_directory, store) = store().await;
+        let (state, user, bot, chat) = base_state();
+        let (events, _) = tokio::sync::broadcast::channel(64);
+        let runs = neha_bot::run::RunQueue::new();
+        let links = crate::computer_link::ComputerLinks::new();
+        let expiry = Expiry::with_clock(
+            Arc::new(neha_record::clock::ManualClock::default()),
+            Duration::from_secs(30 * 60),
+        );
+        let control = StandingControl::new(LimitsConfig::default());
+        let ops = StandingOps {
+            store: &store,
+            state: &state,
+            events: &events,
+            runs: &runs,
+            links: &links,
+            expiry: &expiry,
+            control: &control,
+            server: None,
+            quota: None,
+        };
+        let command = Id::new();
+        ops.create(
+            command,
+            "create:local-weekday".to_owned(),
+            bot,
+            chat,
+            user,
+            "lesson reminder".to_owned(),
+            StandingTrigger::Schedule(StandingSchedule {
+                at: Some("2026-12-21T23:30:00Z".parse::<Timestamp>().unwrap()),
+                ..StandingSchedule::default()
+            }),
+            "Prepare the lesson.".to_owned(),
+            "Asia/Shanghai".to_owned(),
+        )
+        .await
+        .unwrap();
+        let result = store
+            .command(command)
+            .await
+            .unwrap()
+            .unwrap()
+            .result
+            .unwrap();
+        assert_eq!(result["next_due"], json!("2026-12-21T23:30:00Z"));
+        assert_eq!(
+            result["message"],
+            json!(
+                "Saved; it will run automatically on Tuesday, 2026-12-22 at 07:30 (Asia/Shanghai)."
+            )
+        );
     }
 
     #[tokio::test]

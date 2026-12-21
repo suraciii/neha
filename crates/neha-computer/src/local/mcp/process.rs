@@ -266,7 +266,7 @@ pub(super) async fn spawn_process(
                     Ok(read) => read,
                 };
                 if let Ok(mut text) = sink.lock() {
-                    text.push_str(&String::from_utf8_lossy(&buffer[..read]));
+                    text.push_str(&neha::computer::decode_utf8_lossy(&buffer[..read]));
                     if text.len() > MAX_STDERR_BYTES {
                         let mut start = text.len() - MAX_STDERR_BYTES;
                         while start < text.len() && !text.is_char_boundary(start) {

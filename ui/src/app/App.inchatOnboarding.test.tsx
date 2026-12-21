@@ -88,6 +88,10 @@ describe("In-chat Primary Bot onboarding", () => {
     expect(composerInput.disabled).toBe(true);
     expect(composerInput.placeholder).toBe("Connect a model and Neha is ready to work.");
     expect(element<HTMLButtonElement>(view, ".composer__send").disabled).toBe(true);
+    const blockedComposer = composerInput.closest("form.composer");
+    expect(blockedComposer?.classList.contains("composer--blocked")).toBe(true);
+    // A full-sentence blocked prompt keeps its wrapping on a phone.
+    expect(blockedComposer?.classList.contains("composer--idle")).toBe(false);
 
     // Connect a catalog Provider inline inside Neha's Chat.
     await waitFor(() =>

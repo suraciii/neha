@@ -1634,6 +1634,7 @@ where
                     picture.is_some(),
                 );
                 let clears_observation = tools::clears_observation(&call.recorded.tool);
+                let result = result.sanitize_nul();
                 recorder
                     .action_finished(
                         step,
