@@ -281,8 +281,6 @@ export interface SpacePageBridge {
   // dialog. `canceled` is the User dismissing the dialog, not a failure. An
   // older shell has no such method.
   saveSpaceExportAs?(fileName?: string): Promise<SaveSpaceExportResult>;
-  // A pairing started from the native menu delivers its one-use code here.
-  onLocalComputerCode?(callback: (payload: { code: string }) => void): () => void;
   // The shell's terminal pairing state. Connected means the pairing table, the
   // saved Space, and the daemon all succeeded; failed is retryable.
   onLocalComputerState?(callback: (payload: LocalComputerState) => void): () => void;

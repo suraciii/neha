@@ -1763,14 +1763,6 @@ const HEIGHT_EXCEPTIONS: readonly HeightException[] = [
     reason: "space list row hit area",
   },
   {
-    path: "shared/ui/SpaceList/SpaceList.css",
-    selector: ".spacelist--full .spacelist__open",
-    prop: "min-height",
-    value: "52px",
-    media: [""],
-    reason: "full space list row hit area",
-  },
-  {
     path: "shared/ui/TaskList/TaskList.css",
     selector: ".task-list__row",
     prop: "min-height",

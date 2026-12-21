@@ -7,6 +7,5 @@ export type {
 export {
   customProviderArguments,
   default,
-  POPULAR_VENDOR_ORDER,
   vendorConnectArguments,
 } from "./ProviderConnectForm";

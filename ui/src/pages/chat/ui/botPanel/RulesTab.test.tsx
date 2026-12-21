@@ -88,8 +88,6 @@ describe("RulesTab rule list", () => {
     const view = renderTab([rule()], { parts: "rules" });
     expect(view.getByRole("heading", { name: "Approval rules" })).toBeTruthy();
     expect(view.container.textContent).toContain("Create automation");
-    expect(view.container.querySelector(".chip--ask")).toBeNull();
-    expect(view.container.querySelector(".chip--allow")).toBeNull();
     expect(view.container.querySelector(".badge")?.textContent).toBe("Ask");
     // The rules page no longer edits rules; Settings → Approvals owns that.
     expect(view.container.querySelector("form")).toBeNull();
@@ -172,13 +170,11 @@ describe("RulesTab memory scopes", () => {
       }) as unknown as MemoryList;
 
     const quiet = renderTab([], { memories: memory(3199) });
-    expect(quiet.container.querySelector(".memory__capacity")).toBeNull();
     expect(quiet.container.querySelector("[data-memory-near-full]")).toBeNull();
     expect(quiet.container.textContent).not.toContain("3199");
     cleanup();
 
     const nearlyFull = renderTab([], { memories: memory(3200) });
-    expect(nearlyFull.container.querySelector(".memory__capacity")).toBeNull();
     expect(nearlyFull.container.querySelector("[data-memory-near-full]")?.textContent).toBe(
       t("bot.memory.nearFull"),
     );
@@ -313,10 +309,10 @@ describe("RulesTab Computers", () => {
 });
 
 describe("RulesTab rule families", () => {
-  it("folds an unbound screen rule with the Bot's Home-bound screen rule", () => {
+  it("folds a screen rule with no Computer with the Bot's Home-bound screen rule", () => {
     const view = renderTab(
       [
-        rule({ rule: "r1", tool: "left_click", computer: null }),
+        rule({ rule: "r1", tool: "left_click", screen: true, computer: null }),
         rule({ rule: "r2", tool: "screenshot", screen: true, computer: "p1" }),
       ],
       { bot, computers: [home], parts: "rules" },
@@ -336,8 +332,8 @@ describe("RulesTab rule families", () => {
     );
     const view = renderTab(
       [
-        rule({ rule: "r1", tool: "left_click", computer: "p1" }),
-        rule({ rule: "r2", tool: "double_click", computer: "p1" }),
+        rule({ rule: "r1", tool: "left_click", screen: true, computer: "p1" }),
+        rule({ rule: "r2", tool: "double_click", screen: true, computer: "p1" }),
       ],
       { onRulesRemove, parts: "rules" },
     );
@@ -398,10 +394,10 @@ describe("RulesTab historical screen rules", () => {
     expect(lost.container.textContent).toContain("Target Computer not paired · not in effect");
   });
 
-  it("warns when a historical screen rule family's Computer is gone, revoked, or unpaired", () => {
+  it("warns when a screen rule family's Computer is gone, revoked, or unpaired", () => {
     const family = (computer: string) => [
-      rule({ rule: "r1", tool: "left_click", computer }),
-      rule({ rule: "r2", tool: "double_click", computer }),
+      rule({ rule: "r1", tool: "left_click", screen: true, computer }),
+      rule({ rule: "r2", tool: "double_click", screen: true, computer }),
     ];
 
     const gone = renderTab(family("p9"), { bot, computers: [home], parts: "rules" });

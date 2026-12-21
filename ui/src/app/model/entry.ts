@@ -5,10 +5,8 @@
 import {
   ApiError,
   api,
-  type Commands,
   type DeploymentConfig,
   deploymentFromSpaceBootstrap,
-  deploymentFromSpaceSettings,
   isLocalDeployment,
   type SpaceBootstrap,
   spaceServesPublicPages,
@@ -88,7 +86,6 @@ export function deviceLoginReturnTo(pendingCode: string | null | undefined): str
 export interface EntryBootDeps {
   atConnectRoute: () => boolean;
   bootSpace: () => Promise<void>;
-  commands: Commands;
   loadConsole: () => Promise<unknown>;
   readDeviceRoute: () => string | null | undefined;
   session: { setOffline: (offline: boolean) => void };
@@ -111,7 +108,6 @@ export async function bootApp(deps: EntryBootDeps): Promise<void> {
   const {
     atConnectRoute,
     bootSpace,
-    commands,
     loadConsole,
     readDeviceRoute,
     session,
@@ -183,30 +179,15 @@ export async function bootApp(deps: EntryBootDeps): Promise<void> {
       config = await api.deploymentConfig();
     } catch (reason) {
       if (bootstrap === null && reason instanceof ApiError && reason.status === 404) {
-        // N-1 Subdomain Space that predates `/api/space/bootstrap` and has no
-        // `/api/host/config`: fail closed on `/device` without opening a
-        // throwaway WebSocket probe, and boot the Space on normal routes.
+        // The Space has no `/api/space/bootstrap` and no `/api/host/config`:
+        // fail closed on `/device` without opening a throwaway WebSocket probe,
+        // and boot the Space on normal routes.
         if (location.pathname === "/device") {
           session.setOffline(true);
           setReady(true);
           return;
         }
         await bootSpace();
-        try {
-          const spaceSettings = await commands.command("space_settings");
-          const derived = deploymentFromSpaceSettings(spaceSettings, location.origin);
-          setDeployment(derived);
-          updateSettings({ deployment: derived });
-          setHostFallback(false);
-          if (derived.address_mode === "subdomain" && location.pathname === "/space-invite") {
-            browserLocation.replace(
-              `${derived.root_origin.replace(/\/$/, "")}${location.pathname}${location.search}${location.hash}`,
-            );
-            return;
-          }
-        } catch {
-          // Settings stay unavailable; the Space still serves its own pages.
-        }
         return;
       }
       session.setOffline(true);

@@ -2,7 +2,6 @@ import { flush } from "solid-js";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Bot, Computer, Rule, User } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { LEGACY_SCREEN_TOOLS } from "@/shared/lib/tools";
 import { groupRulesForDisplay, presentRuleItem, type RulePresentationContext } from "./index";
 
 const bot = (overrides: Partial<Bot> = {}): Bot =>
@@ -50,45 +49,24 @@ function rule(overrides: Partial<Rule> = {}): Rule {
 beforeEach(() => setLocale("en-US"));
 
 describe("groupRulesForDisplay screen family", () => {
-  it("folds current screen rules and legacy screen tools into one item", () => {
+  it("folds current screen rules into one item", () => {
     const items = groupRulesForDisplay([
       rule({ rule: "r1", tool: "screenshot", screen: true }),
       rule({ rule: "r2", tool: "screen_act", screen: true }),
       rule({ rule: "r3", tool: "left_click" }),
       rule({ rule: "r4", tool: "double_click" }),
     ]);
-    expect(items).toHaveLength(1);
-    expect(items[0]?.kind).toBe("screen_family");
-    expect(items[0]?.ruleIds).toEqual(["r1", "r2", "r3", "r4"]);
-  });
-
-  it("folds two legacy screen tools without a screen tag", () => {
-    const items = groupRulesForDisplay([
-      rule({ rule: "r1", tool: "left_click" }),
-      rule({ rule: "r2", tool: "double_click" }),
-    ]);
-    expect(items).toHaveLength(1);
-    expect(items[0]?.kind).toBe("screen_family");
+    expect(items.map((item) => item.kind)).toEqual(["screen_family", "single", "single"]);
     expect(items[0]?.ruleIds).toEqual(["r1", "r2"]);
   });
 
-  it("folds every retired screen tool into one Screen control family", () => {
-    const tools = [...LEGACY_SCREEN_TOOLS];
-    const items = groupRulesForDisplay(
-      tools.map((tool, index) => rule({ rule: `r${index + 1}`, tool })),
-    );
-    expect(items).toHaveLength(1);
-    expect(items[0]?.kind).toBe("screen_family");
-    expect(items[0]?.rules.map((known) => known.tool).sort()).toEqual(tools.sort());
-  });
-
-  it("folds an unbound screen rule with the Bot's Home-bound screen rules", () => {
+  it("folds a screen rule with no Computer into the Bot's Home screen family", () => {
     const rules = [
-      rule({ rule: "r1", tool: "left_click", computer: null }),
+      rule({ rule: "r1", tool: "screenshot", screen: true, computer: null }),
       rule({ rule: "r2", tool: "screenshot", screen: true, computer: "c1" }),
     ];
     const apart = groupRulesForDisplay(rules);
-    expect(apart.map((item) => item.kind)).toEqual(["single", "screen_family"]);
+    expect(apart.map((item) => item.kind)).toEqual(["screen_family", "screen_family"]);
 
     const merged = groupRulesForDisplay(rules, [bot()]);
     expect(merged).toHaveLength(1);
@@ -96,7 +74,7 @@ describe("groupRulesForDisplay screen family", () => {
     expect(merged[0]?.ruleIds).toEqual(["r1", "r2"]);
   });
 
-  it("leaves one legacy screen tool single and never folds scoped tools", () => {
+  it("leaves an untagged screen tool single and never folds scoped tools", () => {
     const single = groupRulesForDisplay([rule({ rule: "r1", tool: "left_click" })]);
     expect(single).toHaveLength(1);
     expect(single[0]?.kind).toBe("single");
@@ -265,7 +243,10 @@ describe("presentRuleItem", () => {
 
   it("names removal for a family, server, skill, and scoped command", () => {
     expect(
-      present([rule({ tool: "left_click" }), rule({ rule: "r2", tool: "double_click" })]),
+      present([
+        rule({ tool: "left_click", screen: true }),
+        rule({ rule: "r2", tool: "double_click", screen: true }),
+      ]),
     ).toMatchObject({ removeLabel: "Remove the rules for Screen control" });
     expect(present([rule({ tool: "app_click", app_computer: "c1" })]).removeLabel).toBe(
       "Remove the rules for App control",

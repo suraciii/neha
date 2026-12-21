@@ -309,8 +309,3 @@ export function formatModelRate(pricing: ModelPricing | null | undefined): strin
   if (parts.length === 0) return `${rate(pricing.input)} / ${rate(pricing.output)}`;
   return parts.join(" · ");
 }
-
-/** Total budgeted tokens across the normalized five counters. */
-export function totalTokens(usage: Usage): number {
-  return usage.uncached_input + usage.cache_read + usage.cache_write + usage.output;
-}

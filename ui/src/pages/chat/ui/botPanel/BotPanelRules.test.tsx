@@ -112,7 +112,6 @@ describe("the Bot's rules page", () => {
       expect(view.container.querySelector(".row__name")?.textContent).toBe("Shell command · git"),
     );
     expect(view.container.querySelector(".badge")?.textContent).toBe("Allow");
-    expect(view.container.querySelector(".chip--allow")).toBeNull();
     // Rule creation moved to Settings → Approvals.
     expect(view.container.querySelector('form[class="bot-form"]')).toBeNull();
     expect(view.container.querySelector('select[name="rule_computer"]')).toBeNull();

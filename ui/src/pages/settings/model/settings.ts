@@ -9,7 +9,6 @@ import type {
   Account,
   ApprovalMode,
   CatalogModelMatch,
-  CatalogPreview,
   Computer,
   ComputerMcpConfigResult,
   ComputerMcpServerConfig,
@@ -804,19 +803,6 @@ export function createSettings(deps: SettingsDeps) {
     }
   }
 
-  // Both previews are reads. They write no Provider, Model, key, or command-log
-  // entry, and a refused read reaches the form with the Space's own words,
-  // so the reader can fix the field that was wrong.
-  async function previewCatalog(
-    vendor: string,
-    protocol: ProviderProtocol | null,
-  ): Promise<CatalogPreview> {
-    return await commands.command("catalog_show", {
-      vendor,
-      ...(protocol === null ? {} : { protocol }),
-    });
-  }
-
   async function searchCatalog(
     query: string,
     protocol: ProviderProtocol,
@@ -1599,7 +1585,7 @@ export function createSettings(deps: SettingsDeps) {
   );
 
   // Invitations live inside Members for Admins, so opening Members refreshes
-  // them alongside any legacy "invitations" route anchor.
+  // them.
   createEffect(
     () => deps.open() && effectiveSection() === "members" && account()?.is_admin === true,
     (shown, previous) => {
@@ -1730,7 +1716,6 @@ export function createSettings(deps: SettingsDeps) {
     makeDefaultModel,
     setModelOverrides,
     resetModelFields,
-    previewCatalog,
     searchCatalog,
     previewProvider,
     refreshCatalog,

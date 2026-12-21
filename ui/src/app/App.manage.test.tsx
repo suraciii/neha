@@ -692,7 +692,6 @@ describe("App management", () => {
     expect(memory()).toContain("The project runs on Node 22.");
     expect(memory()).not.toMatch(/\d+ B\b/);
     expect(memory()).not.toContain("/ 4000");
-    expect(memoryPanel(view).querySelector(".memory__capacity")).toBeNull();
     expect(memoryPanel(view).querySelector("[data-memory-near-full]")).toBeNull();
 
     // A rule names the owner whose words gave it; a note names the Bot. Both
@@ -778,7 +777,6 @@ describe("App management", () => {
     expect(memory()).not.toContain("Notes · User");
     // No persistent byte counts remain; none of these small scopes is near
     // full, so no tidy-up cue shows either.
-    expect(memoryPanel(view).querySelector(".memory__capacity")).toBeNull();
     expect(memoryPanel(view).querySelector("[data-memory-near-full]")).toBeNull();
     expect(memory()).not.toContain(" / 4000");
     expect(memory()).not.toContain(" / 16000");
@@ -859,7 +857,6 @@ describe("App management", () => {
     // An empty memory keeps no permanent byte count.
     expect(memory).not.toContain(" / 4000");
     expect(memory).not.toContain(" / 16000");
-    expect(memoryPanel(view).querySelector(".memory__capacity")).toBeNull();
     // The form takes a kind and the text, and names the two kinds the Space
     // keeps; its Save waits for text.
     const kindGroup = element(view, 'fieldset[aria-label="Kind"]');

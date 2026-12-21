@@ -95,27 +95,6 @@ export function pickRecorderMimeType(MediaRecorderImpl: typeof MediaRecorder): s
   return "";
 }
 
-export function isDictationSupported(scope?: {
-  navigator?: Navigator;
-  MediaRecorder?: typeof MediaRecorder;
-}): boolean {
-  const nav =
-    scope && "navigator" in scope
-      ? scope.navigator
-      : typeof navigator !== "undefined"
-        ? navigator
-        : undefined;
-  const RecorderImpl =
-    scope && "MediaRecorder" in scope
-      ? scope.MediaRecorder
-      : typeof MediaRecorder !== "undefined"
-        ? MediaRecorder
-        : undefined;
-  return (
-    typeof RecorderImpl !== "undefined" && typeof nav?.mediaDevices?.getUserMedia === "function"
-  );
-}
-
 function recorderFailureKind(error: unknown): DictationRecorderFailure {
   if (error instanceof DictationRecorderError) return error.kind;
   const name =

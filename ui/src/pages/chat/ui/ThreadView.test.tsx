@@ -113,7 +113,7 @@ function threadView(
     if (name === "conversation_read") {
       if (options.onRead) return await options.onRead(args);
       if (options.holdRead) await options.holdRead;
-      return options.messages ?? [root];
+      return { messages: options.messages ?? [root], has_more: false };
     }
     if (name === "subagent_show") {
       return {

@@ -20,7 +20,7 @@ const {
  * @param {import("./shell-context").ShellDeps} deps
  */
 module.exports = function createSpaceStore({ ctx, electron, lib }) {
-  const { app, dialog, session } = electron;
+  const { app, session } = electron;
 
   const {
     fs,
@@ -30,8 +30,6 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
     process,
     Date: Clock,
     logs,
-    archiveLegacyHome,
-    hasLegacyLayout,
     URL,
     AbortSignal,
     TextDecoder,
@@ -81,10 +79,6 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
 
   function selectionFile() {
     return path.join(ctx.userDataDir(), "desktop-space.json");
-  }
-
-  function legacyAccountFile() {
-    return path.join(ctx.userDataDir(), "account.json");
   }
 
   function spaceHome() {
@@ -140,11 +134,6 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
   /** @param {string} key */
   function hostedComputerWorkspace(key) {
     return path.join(workspaceBaseDir(), workspaceSlug(key));
-  }
-
-  /** The Workspace older Desktop releases saved for the Local Space. */
-  function legacyLocalComputerWorkspace() {
-    return path.join(ctx.userDataDir(), "workspace");
   }
 
   function computerConfigFile() {
@@ -439,82 +428,6 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
         selection.originKey(remote.url) === key,
     );
     return selection.spaceLabel(url, entry?.label);
-  }
-
-  // Old alpha builds created an Admin with a generated password and signed in
-  // automatically. The new flow uses the Space's normal account flow, so that
-  // account has no password its owner knows. Keep the old data in named backups
-  // and start clean rather than locking the owner out.
-  function archiveLegacyAutoAdmin() {
-    if (!fs.existsSync(ctx.legacyAccountFile())) return;
-    const stamp = new Clock().toISOString().replace(/[:.]/g, "-");
-    for (const name of ["space", "computer", "workspace"]) {
-      const source = path.join(ctx.userDataDir(), name);
-      if (!fs.existsSync(source)) continue;
-      let target = path.join(ctx.userDataDir(), `${name}.pre-login-${stamp}`);
-      for (let suffix = 1; fs.existsSync(target); suffix += 1) {
-        target = path.join(ctx.userDataDir(), `${name}.pre-login-${stamp}-${suffix}`);
-      }
-      fs.renameSync(source, target);
-      ctx.log(`archived the old ${name} folder at ${target}`);
-    }
-    const archivedAccount = `${ctx.legacyAccountFile()}.alpha-${stamp}`;
-    fs.renameSync(ctx.legacyAccountFile(), archivedAccount);
-    ctx.log(`archived the old automatic account at ${archivedAccount}`);
-  }
-
-  /** Archives pre-unification flat Space data before the bundled server starts. */
-  function archiveLegacySpaceHome() {
-    const source = ctx.spaceHome();
-    if (!hasLegacyLayout(source)) return;
-    const stamp = new Clock().toISOString().replace(/[:.]/g, "-");
-    for (const name of ["computer", "workspace"]) {
-      const old = path.join(ctx.userDataDir(), name);
-      if (!fs.existsSync(old)) continue;
-      let archived = path.join(ctx.userDataDir(), `${name}.alpha-${stamp}`);
-      for (let suffix = 1; fs.existsSync(archived); suffix += 1) {
-        archived = path.join(ctx.userDataDir(), `${name}.alpha-${stamp}-${suffix}`);
-      }
-      fs.renameSync(old, archived);
-      ctx.log(
-        `archived the old ${name} data at ${archived}; the Local Computer will pair with the fresh deployment`,
-      );
-    }
-    const target = archiveLegacyHome(source, stamp);
-    if (target) {
-      ctx.log(
-        `archived the old flat Space data at ${target}; the next local Space starts with the unified layout`,
-      );
-    }
-  }
-
-  /** Archive failures must not trap the user before the remote chooser opens. */
-  function archiveLegacyData() {
-    const copy = desktopMessages(ctx.effectiveLocale());
-    for (const archive of [ctx.archiveLegacySpaceHome, ctx.archiveLegacyAutoAdmin]) {
-      try {
-        archive();
-      } catch (error) {
-        const location = ctx.spaceHome();
-        // The log keeps the path and the underlying error; the dialog shows only
-        // the calm, user-facing explanation.
-        ctx.log(
-          `${copy.archiveTitle}: ${location}: ${/** @type {{ message?: string }} */ (error)?.message || String(error)}`,
-        );
-        /** @type {import("electron").MessageBoxOptions} */
-        const box = {
-          type: "warning",
-          title: copy.archiveTitle,
-          message: copy.archiveMessage,
-          buttons: [copy.continueLabel],
-          noLink: true,
-        };
-        const window = ctx.mainWindow;
-        void (window ? dialog.showMessageBox(window, box) : dialog.showMessageBox(box)).catch(
-          () => {},
-        );
-      }
-    }
   }
 
   /** Drops the least recently used Space beyond the cap, never the active one. */
@@ -952,9 +865,6 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
 
   return {
     addRemoteSpace,
-    archiveLegacyAutoAdmin,
-    archiveLegacyData,
-    archiveLegacySpaceHome,
     binaryPath,
     broadcastPreferencesChanged,
     cliComputerConfigFile,
@@ -968,8 +878,6 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
     healSavedModel,
     hostedComputerWorkspace,
     labelFor,
-    legacyAccountFile,
-    legacyLocalComputerWorkspace,
     localComputerWorkspace,
     log,
     logLoadError,

@@ -806,54 +806,6 @@ describe("App with approvals", () => {
     expect(lines(view, ".approval__summary")).toEqual([clippedShown]);
   });
 
-  it("shows the caution a caught-up record wrote in the old vocabulary", async () => {
-    const view = await openChat();
-    // A resumed page receives a snapshot of the events it missed, and the
-    // store still hands back the record it kept written before the update.
-    // The listing is held, so the card the snapshot adds is the one the test
-    // reads first.
-    const before = asked("approval_list");
-    space.holdApprovals();
-    space.resume([
-      {
-        seq: "1",
-        kind: "neha.approval.requested",
-        version: 1,
-        at: "2026-01-01T00:00:00.000Z",
-        author: { kind: "bot", id: "b1" },
-        acting: "u1",
-        data: {
-          approval: "a1",
-          run: "r1",
-          bot: "b1",
-          chat: "h1",
-          acting: "u1",
-          action: "act1",
-          index: 0,
-          step: 1,
-          call: "c1",
-          tool: "shell",
-          arguments: { command: "printf hi > a.txt" },
-          summary: "printf hi > a.txt",
-          reason: "first_use_local",
-          rule: null,
-          undoable: "no",
-        },
-      } as unknown as RecordEvent,
-    ] as RecordEvent[]);
-    await waitFor(() => expect(view.container.querySelectorAll(".approval")).toHaveLength(1));
-    expect(lines(view, ".approval__caution")).toEqual(["This can't be undone"]);
-
-    // The listing that follows reads the same record in the new vocabulary,
-    // and the card says the same thing after it lands.
-    space.approvals.push({ ...firstUse, approval: "a1", cautions: ["not_undoable"] });
-    space.releaseApprovals();
-    await waitFor(() => expect(asked("approval_list")).toBeGreaterThan(before));
-    await waitFor(() =>
-      expect(lines(view, ".approval__caution")).toEqual(["This can't be undone"]),
-    );
-  });
-
   it("answers every waiting card with Allow all, one answer at a time", async () => {
     space.approvals.push(
       { ...byRule, approval: "a1", tool: "shell", summary: "shell: printf 42" },

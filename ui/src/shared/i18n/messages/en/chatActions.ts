@@ -4,7 +4,6 @@ const chatActions = {
   // the tool it used.
   "chatActions.action.computer": "{computer} · ",
   // The Run details reader labels one Action's target machine.
-  "chatActions.runDetails.computer": "on {computer}",
   // An Approval card names the machine its action would run on, and its kind.
   "chatActions.approval.computer": "Runs on {computer} · {kind}",
   "chatActions.approval.computerName": "Runs on {computer}",
@@ -26,7 +25,6 @@ const chatActions = {
   // Voice dictation in the Chat and Board composers. The microphone, the
   // in-place recording strip, and its calm failure rows speak this one set.
   "chatActions.dictation.start": "Voice input",
-  "chatActions.dictation.recording": "Recording",
   "chatActions.dictation.cancel": "Cancel dictation",
   "chatActions.dictation.done": "Finish dictation",
   "chatActions.dictation.transcribing": "Transcribing…",

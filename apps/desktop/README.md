@@ -226,9 +226,7 @@ ignores the draft for the next start but keeps the last usable addresses for
 the next enable.
 
 The invite token is never sent back to a page and never logged. It lives at
-`$NEHA_HOME/host/relay-token`, inside the Space's private home; a token saved by
-an earlier build at `<userData>/relay-token` is migrated atomically once and
-removed only after the new copy is durable. A new token is written atomically
+`$NEHA_HOME/host/relay-token`, inside the Space's private home. A new token is written atomically
 with mode `0600` (temporary file in the same directory, file and directory fsync,
 chmod, rename, cleanup on failure); the view only reports `hasRelayToken`. The
 same path is passed to the child. With relay Remote Access on, the Local Space
@@ -368,16 +366,6 @@ number is present. A version the updater cannot parse, or the `0.0.0`
 placeholder, is treated as a test build. Release packaging sets
 `NEHA_DESKTOP_UPDATE_CHANNEL=stable` or `beta` and injects the workspace CalVer
 version (`2026.12.0` or `2026.12.0-beta.1`).
-
-## Older alpha data
-
-Older desktop alphas used the flat single-Space layout. When the bundled
-Space home contains a previous-release layout — including `db/neha.sqlite3`,
-`db.sqlite`, `home.json`, `attachments/`, `pages/`, `space.json`, `identity.db`,
-or its `db/` directory — the shell renames the whole home to
-`neha.home.alpha-<timestamp>` beside it and logs the archive path. It never
-migrates or deletes that data. The old automatic `account.json` is also archived,
-and the next local Space starts from the chooser with the unified setup flow.
 
 ## Package for Windows
 

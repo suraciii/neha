@@ -6,7 +6,6 @@ const chatActions: Record<ChatActionsKey, string> = {
   // the tool it used.
   "chatActions.action.computer": "{computer} · ",
   // The Run details reader labels one Action's target machine.
-  "chatActions.runDetails.computer": "在 {computer} 上",
   // An Approval card names the machine its action would run on, and its kind.
   "chatActions.approval.computer": "运行于 {computer} · {kind}",
   "chatActions.approval.computerName": "运行于 {computer}",
@@ -24,7 +23,6 @@ const chatActions: Record<ChatActionsKey, string> = {
 
   // 对话与看板输入框里的语音听写：麦克风、原位录音条与温和的提示共用这一组文案。
   "chatActions.dictation.start": "语音输入",
-  "chatActions.dictation.recording": "正在录音",
   "chatActions.dictation.cancel": "取消听写",
   "chatActions.dictation.done": "完成听写",
   "chatActions.dictation.transcribing": "正在转写…",

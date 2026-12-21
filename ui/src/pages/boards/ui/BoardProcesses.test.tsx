@@ -80,10 +80,11 @@ function commandsFor(sessions: () => Session[], onList?: (args: unknown) => void
         return [];
       case "group_threads_list":
       case "file_list":
-      case "conversation_read":
       case "approval_list":
       case "question_list":
         return [];
+      case "conversation_read":
+        return { messages: [], has_more: false };
       case "process_session_list":
         onList?.(args);
         // A fresh wire object per answer, as the Space sends one.

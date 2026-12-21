@@ -13,7 +13,6 @@ import type {
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { fileOf } from "@/test/fakeSpace";
-import { pinStorageKey } from "../model/library";
 import type { LibraryOrigin } from "../model/libraryOrigin";
 import BotLibrary from "./BotLibrary";
 
@@ -353,40 +352,6 @@ describe("the Bot Library's File rows", () => {
         .querySelector<HTMLButtonElement>('[data-pin-key="file:f2"]')
         ?.getAttribute("aria-pressed"),
     ).toBe("true");
-  });
-
-  it("sends no page_library after it unmounts while carrying legacy pins", async () => {
-    localStorage.setItem(pinStorageKey(account.id, bot.id), JSON.stringify(["file:f1"]));
-    const pageReads: string[] = [];
-    let pinWrites = 0;
-    let releasePin: (() => void) | undefined;
-    const command = vi.fn(async (name: string, args: { bot?: string }) => {
-      if (name === "page_library") {
-        pageReads.push(args.bot ?? "");
-        return { bot: args.bot, pages: [], files: [file], pins: [] };
-      }
-      if (name === "library_pin_set") {
-        pinWrites += 1;
-        await new Promise<void>((resolve) => {
-          releasePin = resolve;
-        });
-        return {};
-      }
-      throw new Error(`unexpected ${name}`);
-    });
-    const staged = { command } as unknown as Commands;
-    const { view } = renderLibrary(bot, staged);
-
-    await waitFor(() => expect(pageReads).toHaveLength(1));
-    await waitFor(() => expect(pinWrites).toBe(1));
-    // The reader leaves while the legacy pin write is still on its way: the
-    // read that follows that write belongs to no mounted Library.
-    cleanup();
-    releasePin?.();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(pageReads).toEqual(["b1"]);
-    expect(pinWrites).toBe(1);
-    expect(view.container.querySelector("[data-library-file]")).toBeNull();
   });
 });
 

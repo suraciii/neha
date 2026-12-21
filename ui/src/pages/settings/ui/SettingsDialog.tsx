@@ -9,7 +9,6 @@ import type {
   BoardView,
   Bot,
   CatalogModelMatch,
-  CatalogPreview,
   CatalogStatus,
   CatalogVendor,
   Computer,
@@ -105,11 +104,8 @@ const SECTION_ICON: Record<SettingsSection, IconName> = {
   computers: "monitor",
   "space-computers": "monitor",
   "space-labs": "sparkles",
-  // Retired as a row; the entry keeps the icon table total over the type.
-  general: "gear",
   vault: "lock",
   members: "users",
-  invitations: "message",
   notifications: "bell",
   channels: "qr",
   account: "shield",
@@ -433,8 +429,6 @@ export interface SettingsDialogActions {
   onSet: (model: string, overrides: ModelOverrides) => Promise<boolean>;
   /** From createSettings().resetModelFields. */
   onResetModel: (model: string, fields: ModelOverrideField[]) => Promise<boolean>;
-  /** From createSettings().previewCatalog. */
-  onPreviewCatalog: (vendor: string, protocol: ProviderProtocol | null) => Promise<CatalogPreview>;
   /** From createSettings().searchCatalog. */
   onSearchCatalog?: (query: string, protocol: ProviderProtocol) => Promise<CatalogModelMatch[]>;
   /** From createSettings().previewProvider. */
@@ -650,10 +644,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     if (section === "computers" && soloLocal()) return t("settings.solo.computers");
     if (section === "usage" && soloLocal()) return t("settings.solo.usage");
     if (section === "members" && managesInvitations()) return t("settings.membersAndInvitations");
-    // The retired General address lands on Preferences or Members, so its
-    // title follows the same redirect and never names a missing section.
-    const named = section === "general" ? (soloLocal() ? "preferences" : "members") : section;
-    return t(`settings.section.${named}`);
+    return t(`settings.section.${section}`);
   }
 
   // One declarative head for the right pane: the page title, an optional Back,
@@ -835,10 +826,9 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     );
 
   const reads = (section: SettingsSection) => {
-    // Legacy Personal Models and Invitations anchors resolve to Models and
-    // Members respectively so bookmarks and phone history never strand a User.
+    // The Personal Models anchor resolves to Models on the Personal scope so a
+    // deep link never strands a User.
     if (section === "personal-models") return true;
-    if (section === "invitations") return showMembers();
     // Only a Local Deployment manages its Account here; a Hosted one manages it
     // in the Console.
     if (section === "account") return localDeployment();
@@ -1221,7 +1211,6 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 onDefault={props.actions.onDefault}
                 onSet={props.actions.onSet}
                 onReset={props.actions.onResetModel}
-                onPreviewCatalog={props.actions.onPreviewCatalog}
                 onSearchCatalog={props.actions.onSearchCatalog}
                 onPreviewProvider={props.actions.onPreviewProvider}
                 onCatalog={props.actions.onCatalog}

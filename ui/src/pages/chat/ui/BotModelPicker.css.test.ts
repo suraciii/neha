@@ -103,12 +103,4 @@ describe("BotModelPicker stylesheet", () => {
     expect(icon.get("width")).toBe("18px");
     expect(icon.get("height")).toBe("18px");
   });
-
-  it("ships with the component instead of a lazy sibling", () => {
-    const component = readFileSync(
-      resolve(process.cwd(), "src/pages/chat/ui/BotModelPicker.tsx"),
-      "utf8",
-    );
-    expect(component).toContain('import "./BotModelPicker.css";');
-  });
 });

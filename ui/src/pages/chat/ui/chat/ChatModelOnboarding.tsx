@@ -34,7 +34,6 @@ export interface ChatModelOnboardingProps {
   onRecheckWorkspace?: () => Promise<void>;
   onConnectVendor?: (input: ProviderConnectInput) => Promise<boolean>;
   onProvider?: (input: CustomProviderInput) => Promise<boolean>;
-  onPreviewCatalog?: ProviderConnectFormProps["onPreviewCatalog"];
   onPreviewProvider?: ProviderConnectFormProps["onPreviewProvider"];
   onTestProvider?: ProviderConnectFormProps["onTestProvider"];
   onOpenModelsSettings?: () => void;
@@ -257,7 +256,6 @@ export default function ChatModelOnboarding(props: ChatModelOnboardingProps) {
                 failure={props.providerError}
                 onConnect={(input) => props.onConnectVendor?.(input) ?? Promise.resolve(false)}
                 onProvider={(input) => props.onProvider?.(input) ?? Promise.resolve(false)}
-                onPreviewCatalog={props.onPreviewCatalog}
                 onPreviewProvider={props.onPreviewProvider}
                 onTestProvider={props.onTestProvider}
                 onCancel={() => {}}
@@ -300,7 +298,6 @@ export default function ChatModelOnboarding(props: ChatModelOnboardingProps) {
                   onProvider={(input) =>
                     props.onProvider?.({ ...input, personal: true }) ?? Promise.resolve(false)
                   }
-                  onPreviewCatalog={props.onPreviewCatalog}
                   onPreviewProvider={props.onPreviewProvider}
                   onTestProvider={props.onTestProvider}
                   onCancel={() => setPersonalOpen(false)}

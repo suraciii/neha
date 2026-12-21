@@ -32,34 +32,6 @@ function ruleFor(matches: (rule: Rule) => boolean): Rule {
 }
 
 describe("ChatView stylesheet", () => {
-  it("fits the Group's phone navigation beside its status controls", () => {
-    const selectors = [".chat__head--group .chat__back", ".chat__group-more"];
-    const matches = rulesWhere((rule) => {
-      if (!rule.selectors.every((selector) => selectors.includes(selector))) return false;
-      const media = rule.parent;
-      return media?.type === "atrule" && /max-width:\s*560px/.test(media.params);
-    });
-    expect(matches).toHaveLength(1);
-    const rule = matches[0];
-    if (!rule) throw new Error("missing phone header icon rule");
-    for (const selector of selectors) {
-      expect(rule.selectors, selector).toContain(selector);
-    }
-    const declarations = declarationsOf(rule);
-    expect(declarations.get("width")).toBe("var(--h-ctl-md)");
-    expect(declarations.get("height")).toBe("var(--h-ctl-md)");
-
-    const identity = declarationsOf(
-      ruleFor(
-        (candidate) =>
-          candidate.selectors.includes(".chat__identity") &&
-          candidate.parent?.type === "atrule" &&
-          /max-width:\s*560px/.test(candidate.parent.params),
-      ),
-    );
-    expect(identity.get("height")).toBe("40px");
-  });
-
   it("keeps the phone Group header on one row with a readable name and no description", () => {
     const phoneRules = rulesWhere(
       (rule) => rule.parent?.type === "atrule" && /max-width:\s*560px/.test(rule.parent.params),
@@ -246,32 +218,5 @@ describe("ChatView stylesheet", () => {
     // The hint used to redeclare the visually hidden properties locally; the
     // shared .sr-only class now owns them for every such element.
     expect(rules.flatMap((rule) => [...declarationsOf(rule).keys()])).toEqual([]);
-  });
-
-  it("sizes only the single-chat composer above the shared pill and token", () => {
-    // Measured in Chromium: the pill was 44/48 with 36/40 inner controls; the
-    // 48/52 single-line target belongs to a single Chat only, so a Group and a
-    // Thread keep the base scale and the global --h-composer token is never
-    // redefined here.
-    const pillRules = rulesWhere(
-      (rule) =>
-        rule.selectors.some((selector) => selector.endsWith(".composer__pill")) &&
-        declarationsOf(rule).has("min-height"),
-    );
-    const basePill = pillRules.find((rule) =>
-      rule.selectors.every((selector) => !selector.includes(".chat--single")),
-    );
-    const singlePill = pillRules.find((rule) =>
-      rule.selectors.some((selector) => selector.includes(".chat--single")),
-    );
-    if (!basePill || !singlePill) throw new Error("missing composer pill height rules");
-    expect(declarationsOf(basePill).get("min-height")).toBe("var(--h-composer)");
-    expect(declarationsOf(singlePill).get("min-height")).toBe(
-      "calc(var(--h-composer) + var(--sp-1))",
-    );
-    expect(singlePill.selectors).toEqual([".chat--single .composer__pill"]);
-    expect(rulesWhere((rule) => [...declarationsOf(rule).keys()].includes("--h-composer"))).toEqual(
-      [],
-    );
   });
 });

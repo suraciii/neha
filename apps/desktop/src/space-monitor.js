@@ -554,14 +554,10 @@ function createSpaceMonitor({ ctx, electron, lib }) {
 
 module.exports = {
   ACTIVE_POLL_MS,
-  FETCH_TIMEOUT_MS,
   HIDDEN_POLL_MS,
-  MAX_ATTENTION_BYTES,
   MAX_BACKOFF_MS,
-  MAX_CONCURRENT,
   STAGGER_MS,
   backoffDelayMs,
   createSpaceMonitor,
-  formatMonitorNotification,
   parseAttentionPayload,
 };

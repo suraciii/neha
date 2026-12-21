@@ -246,9 +246,6 @@ function defaults(): Props {
       onDefault: async () => true,
       onSet: async () => true,
       onResetModel: async () => true,
-      onPreviewCatalog: async () => {
-        throw new Error("no preview");
-      },
       onPreviewProvider: async () => {
         throw new Error("no preview");
       },
@@ -383,8 +380,8 @@ afterEach(() => {
 });
 
 describe("SettingsDialog section boundaries", () => {
-  it("keeps Invitations inside Members in a Hosted Space and routes legacy anchors there", () => {
-    const view = renderDialog("invitations", {
+  it("keeps Invitations inside Members in a Hosted Space", () => {
+    const view = renderDialog("members", {
       state: {
         deployment: { ...deployment, ux_mode: "multi", address_mode: "subdomain" },
         invitations: [invitation],
@@ -608,7 +605,7 @@ describe("SettingsDialog section boundaries", () => {
     );
   });
 
-  it.each(["models", "invitations"] as const)(
+  it.each(["models", "members"] as const)(
     "lets %s retry its failed read while unrelated work is busy",
     (section) => {
       const onRefreshPolicies = vi.fn(async () => {});
@@ -627,7 +624,7 @@ describe("SettingsDialog section boundaries", () => {
       fireEvent.click(retry);
       const expected = {
         models: onRefreshPolicies,
-        invitations: onRefreshInvitations,
+        members: onRefreshInvitations,
       }[section];
       expect(expected).toHaveBeenCalledOnce();
       for (const refresh of [onRefreshPolicies, onRefreshInvitations]) {
@@ -1302,7 +1299,7 @@ describe("SettingsDialog section boundaries", () => {
       connect_enabled: false,
     };
 
-    const loopbackView = renderDialog("general", {
+    const loopbackView = renderDialog("members", {
       state: {
         deployment: localLoopback,
         account: { ...account, is_operator: true },
@@ -1345,7 +1342,7 @@ describe("SettingsDialog section boundaries", () => {
     expect(
       loopbackView.baseElement.querySelector('.settings__item[data-section="usage"]')?.textContent,
     ).toBe("Usage");
-    // A deep link to the retired General section lands on Preferences, and the
+    // A Members link folds to Preferences in a personal Local Space, and the
     // Automations pause it used to hold lives on the Automations page now.
     expect(
       loopbackView.baseElement.querySelector(".settings__pane")?.getAttribute("aria-label"),
@@ -1359,19 +1356,6 @@ describe("SettingsDialog section boundaries", () => {
       loopbackView.baseElement.querySelector('.settings__item[data-section="members"]'),
     ).toBeNull();
     loopbackView.unmount();
-
-    // Legacy invitations route falls back to Preferences while Members is hidden.
-    const fallbackView = renderDialog("invitations", {
-      state: {
-        deployment: localLoopback,
-        users: soloUsers,
-        members: soloMembers,
-      },
-    });
-    expect(
-      fallbackView.baseElement.querySelector(".settings__pane")?.getAttribute("aria-label"),
-    ).toBe("Preferences");
-    fallbackView.unmount();
 
     // Remote Access is one person's own devices: Members stays hidden and the
     // list stays flat (without an Operator chip).
@@ -1405,9 +1389,8 @@ describe("SettingsDialog section boundaries", () => {
     remoteView.unmount();
 
     // A historical Local Space with more than one Member restores both groups
-    // and the collaboration sections. General is gone from the list, and its
-    // historical address lands on Members.
-    const multiLocalView = renderDialog("general", {
+    // and the collaboration sections.
+    const multiLocalView = renderDialog("members", {
       state: { deployment: localLoopback, users, members },
       actions: { onAllowPersonalProviders: async () => true },
     });
@@ -1416,7 +1399,6 @@ describe("SettingsDialog section boundaries", () => {
         (title) => title.textContent,
       ),
     ).toEqual(["Personal", "Space"]);
-    expect(multiLocalView.baseElement.querySelector('[data-section="general"]')).toBeNull();
     expect(
       multiLocalView.baseElement.querySelector(".settings__pane")?.getAttribute("aria-label"),
     ).toBe("Members & invitations");
@@ -1478,7 +1460,7 @@ describe("SettingsDialog section boundaries", () => {
 
   it("uses the shell's solo posture and member count when they are provided", () => {
     const local: DeploymentConfig = { ...deployment, deployment_mode: "local" };
-    const solo = renderDialog("general", {
+    const solo = renderDialog("members", {
       soloLocal: true,
       memberCount: 1,
       state: { deployment: local, users, members },
@@ -1491,7 +1473,7 @@ describe("SettingsDialog section boundaries", () => {
 
     // The shell's posture holds while the People read is still loading, so the
     // dialog never flashes the personal layout over a shared Local Space.
-    const shared = renderDialog("general", {
+    const shared = renderDialog("members", {
       soloLocal: false,
       memberCount: 2,
       state: {

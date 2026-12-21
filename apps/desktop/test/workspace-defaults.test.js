@@ -77,14 +77,10 @@ test("new Workspaces default under the test base and the real default is ~/.neha
     path.join(base, "acme-neha-app-6876f8c349b06443"),
   );
   // A Hosted Space named like the Local Space's default folder never collides
-  // with it, and the old Desktop Workspace stays known for upgrading.
+  // with it.
   assert.notEqual(
     vm.runInContext(`hostedComputerWorkspace("local")`, main.context),
     path.join(base, "local"),
-  );
-  assert.equal(
-    vm.runInContext("legacyLocalComputerWorkspace()", main.context),
-    path.join(main.home, "workspace"),
   );
 
   // Without the test override the default is this user's ~/.neha.

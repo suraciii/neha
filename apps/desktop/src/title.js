@@ -9,7 +9,6 @@
 //
 // `n` is the number of things in that Space waiting on the User.
 
-const SUFFIX = " — Neha";
 // The same suffix read back, tolerating the whitespace a title may carry.
 const SUFFIX_END = /\s*—\s*Neha$/;
 const PREFIX = /^\((\d+)\)\s+/;
@@ -31,14 +30,4 @@ function parseSpaceTitle(title) {
   return { label: rest, waiting: Number.isSafeInteger(waiting) ? waiting : 0 };
 }
 
-/** The title for one Space, in the shape `parseSpaceTitle` reads. */
-/**
- * @param {unknown} label
- * @param {unknown} waiting
- */
-function formatSpaceTitle(label, waiting) {
-  const count = Math.max(0, Math.floor(Number(waiting) || 0));
-  return `${count > 0 ? `(${count}) ` : ""}${label}${SUFFIX}`;
-}
-
-module.exports = { formatSpaceTitle, parseSpaceTitle };
+module.exports = { parseSpaceTitle };

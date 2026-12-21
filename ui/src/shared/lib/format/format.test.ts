@@ -3,15 +3,7 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmFromMarkdown } from "mdast-util-gfm";
 import { gfm } from "micromark-extension-gfm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  dateTimeLabel,
-  dayLabel,
-  firstName,
-  isToday,
-  plainPreview,
-  timeOfDay,
-  tokenCount,
-} from "./format";
+import { dateTimeLabel, dayLabel, isToday, plainPreview, timeOfDay, tokenCount } from "./format";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -20,20 +12,6 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
-});
-
-describe("firstName", () => {
-  it("keeps a single name", () => {
-    expect(firstName("Ada")).toBe("Ada");
-  });
-
-  it("takes the first word of a full name", () => {
-    expect(firstName("Ada Lovelace")).toBe("Ada");
-  });
-
-  it("trims surrounding space", () => {
-    expect(firstName("  Grace Hopper  ")).toBe("Grace");
-  });
 });
 
 describe("dayLabel", () => {

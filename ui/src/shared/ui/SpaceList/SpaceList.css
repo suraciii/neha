@@ -238,12 +238,6 @@
     font-size: var(--text-sm);
   }
 
-  /* The launcher's list never carries row actions, so each row opens alone. */
-
-  .spacelist--full .spacelist__open {
-    min-height: 52px;
-  }
-
   @media (hover: none) {
     .spacelist__actions {
       opacity: 1;

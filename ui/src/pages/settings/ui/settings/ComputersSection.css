@@ -15,24 +15,6 @@
     display: none;
   }
 
-  .computer-device {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    align-items: stretch;
-    gap: var(--sp-4);
-    min-width: 0;
-    padding: var(--sp-1) 0 var(--sp-6);
-  }
-
-  .computer-device:last-child {
-    padding-bottom: 0;
-  }
-
-  .computer-device + .computer-device {
-    border-top: 1px solid var(--line);
-    padding-top: var(--sp-6);
-  }
-
   .computer-device__head {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
@@ -774,14 +756,6 @@
     .computers-add__back {
       min-width: var(--h-ctl-lg);
       min-height: var(--h-ctl-lg);
-    }
-
-    .computer-device {
-      padding-bottom: var(--sp-5);
-    }
-
-    .computer-device + .computer-device {
-      padding-top: var(--sp-5);
     }
 
     .computer-bot__row {

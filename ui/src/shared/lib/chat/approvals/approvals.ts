@@ -163,14 +163,8 @@ export function approvalRequested(event: RecordEvent): Approval | null {
     card.arguments = arguments_ as Record<string, unknown>;
   }
   // The cautions the Space named. A record written before the cautions list
-  // carried `undoable` instead, and a catch-up replay can still send one: the
-  // old `no` is the not-undoable caution and `unknown` names none. A caution
-  // this client does not know is dropped.
-  const cautions = knownCautions(data.cautions);
-  // A record written before the cautions list carries `undoable` instead; the
-  // generated full payload does not name that retired key.
-  const legacy = data as { undoable?: unknown };
-  card.cautions = cautions.length > 0 ? cautions : legacyCautions(legacy.undoable);
+  // has no list; a caution this client does not know is dropped.
+  card.cautions = knownCautions(data.cautions);
   card.cwd = text("cwd");
   if (data.path_style === "posix" || data.path_style === "windows") {
     card.path_style = data.path_style;
@@ -467,15 +461,6 @@ export function rememberApprovalExpandDetails(expanded: boolean): void {
   } catch {
     // Storage can refuse writes; the card's own toggle still works.
   }
-}
-
-// The cautions a caught-up event names in the vocabulary written before the
-// cautions list. A live or catch-up frame can still carry `undoable` from a
-// Space the update has not restarted, and the old `no` means the action
-// cannot be undone; `unknown` names no caution, because the card never says
-// the undoability is unknown.
-export function legacyCautions(undoable: unknown): Caution[] {
-  return undoable === "no" ? ["not_undoable"] : [];
 }
 
 // What an Always allow would cover, as far as this page can tell without the

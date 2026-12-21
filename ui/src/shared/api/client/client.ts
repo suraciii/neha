@@ -212,48 +212,6 @@ export function spaceServesPublicPages(bootstrap: SpaceBootstrap | null): boolea
   return bootstrap?.public_pages_enabled === true;
 }
 
-/**
- * Builds the Space-page deployment context from an N-1 Space's `space_settings`
- * when neither `/api/space/bootstrap` nor `/api/host/config` is available.
- */
-export function deploymentFromSpaceSettings(
-  settings: SpaceSettings,
-  origin: string,
-): DeploymentConfig {
-  const rootOrigin = settings.your_spaces_url ?? origin;
-  let sameOrigin = false;
-  try {
-    sameOrigin = new URL(rootOrigin).origin === origin;
-  } catch {
-    sameOrigin = false;
-  }
-  let domain: string;
-  try {
-    domain = new URL(rootOrigin).hostname;
-  } catch {
-    domain = "";
-  }
-  return {
-    initialized: true,
-    ux_mode: sameOrigin ? "single" : "multi",
-    address_mode: sameOrigin ? "single_origin" : "subdomain",
-    require_email: true,
-    email_delivery: false,
-    email_otp_enabled: false,
-    registration_mode: "invite_only",
-    default_space_quota: 0,
-    initial_credit_enabled: false,
-    passkey_enabled: false,
-    default_space_id: sameOrigin ? (settings.space_id ?? null) : null,
-    root_origin: rootOrigin,
-    domain,
-    password_login: true,
-    external_providers: [],
-    account: null,
-    space_name: settings.space_name ?? undefined,
-  };
-}
-
 export type SpaceMember = SpaceDirectoryMember;
 /** How a Space invitation admits a new Member. */
 export type SpaceInvitationKind = WireSpaceInvitationKind;
@@ -856,7 +814,7 @@ export type DeploymentPolicy = { allow_private_endpoints?: boolean; direct_invit
 
 /**
  * Resolves the effective Deployment configuration for one Space from its own
- * bootstrap, the Control Plane config, or an N-1 `space_settings` fallback.
+ * bootstrap or the Control Plane config.
  */
 export async function resolveDeployment(
   space: SpaceSettings,
@@ -874,25 +832,18 @@ export async function resolveDeployment(
     return space.space_name ? { ...derived, space_name: space.space_name } : derived;
   }
   const bootstrapPolicy = bootstrap as (SpaceBootstrap & DeploymentPolicy) | null;
-  try {
-    const config = await api.deploymentConfig();
-    // The SingleOrigin host answer predates these Space policy fields; the
-    // bootstrap read above is the one that carries their effective values.
-    const policy: DeploymentPolicy = {};
-    if (bootstrapPolicy?.allow_private_endpoints !== undefined) {
-      policy.allow_private_endpoints = bootstrapPolicy.allow_private_endpoints;
-    }
-    if (bootstrapPolicy?.direct_invitations !== undefined) {
-      policy.direct_invitations = bootstrapPolicy.direct_invitations;
-    }
-    const resolved = Object.keys(policy).length === 0 ? config : { ...config, ...policy };
-    // The Space's own settings answer names it even when the deployment
-    // config came from a host that did not repeat the name.
-    return space.space_name ? { ...resolved, space_name: space.space_name } : resolved;
-  } catch (reason) {
-    if (bootstrap === null && reason instanceof ApiError && reason.status === 404) {
-      return deploymentFromSpaceSettings(space, location.origin);
-    }
-    throw reason;
+  const config = await api.deploymentConfig();
+  // The SingleOrigin host answer predates these Space policy fields; the
+  // bootstrap read above is the one that carries their effective values.
+  const policy: DeploymentPolicy = {};
+  if (bootstrapPolicy?.allow_private_endpoints !== undefined) {
+    policy.allow_private_endpoints = bootstrapPolicy.allow_private_endpoints;
   }
+  if (bootstrapPolicy?.direct_invitations !== undefined) {
+    policy.direct_invitations = bootstrapPolicy.direct_invitations;
+  }
+  const resolved = Object.keys(policy).length === 0 ? config : { ...config, ...policy };
+  // The Space's own settings answer names it even when the deployment config
+  // came from a host that did not repeat the name.
+  return space.space_name ? { ...resolved, space_name: space.space_name } : resolved;
 }

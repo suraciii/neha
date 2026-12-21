@@ -256,7 +256,6 @@ function desktopBridge(overrides: Record<string, unknown> = {}) {
       phase: "offline",
       message: null,
     }),
-    onLocalComputerCode: () => () => {},
     onLocalComputerState: (callback: (state: { phase: "connected" | "failed" }) => void) => {
       states.push(callback);
       return () => {};

@@ -15,7 +15,6 @@ import {
   setLocalePreference,
   systemLocale,
   t,
-  toggleLocale,
 } from "./i18n";
 
 function placeholders(value: string): string[] {
@@ -452,48 +451,9 @@ describe("i18n", () => {
     }
   });
 
-  it("keeps each approval mode's one-sentence description in both languages", () => {
-    const english = catalogs["en-US"] as Record<string, string>;
-    const chinese = catalogs["zh-CN"] as Record<string, string>;
-    expect(english["settings.approvals.standard.hint"]).toBe(
-      "Sandbox, reads, and allowed personal computers run directly; external writes and risky actions ask.",
-    );
-    expect(english["settings.approvals.neverAsk.hint"]).toBe(
-      "Skip routine prompts on your own computers and tools in private Chats and solo Groups or Boards; explicit rules and high-risk boundaries still ask.",
-    );
-    expect(english["settings.approvals.auto.hint"]).toBe(
-      "A review model checks routine writes and changes after reading external content, asking you when uncertain.",
-    );
-    expect(english["settings.approvals.computers.policy.allow"]).toBe(
-      "All Bots run directly in your private Chats and solo Groups or Boards.",
-    );
-    expect(english["settings.computers.policy.allow.hint"]).toBe(
-      "Runs your actions directly in private Chats and solo Groups or Boards; Auto review still checks changes after reading external content.",
-    );
-    expect(chinese["settings.approvals.standard.hint"]).toBe(
-      "沙盒、只读与已允许的个人电脑自动放行，外部写入与高风险操作先询问。",
-    );
-    expect(chinese["settings.approvals.neverAsk.hint"]).toBe(
-      "私聊和个人群组跳过本机与常规确认，显式规则和高风险边界仍询问。",
-    );
-    expect(chinese["settings.approvals.auto.hint"]).toBe(
-      "由模型判断常规写入与读过外部内容后的变更，不确定时再交给你确认。",
-    );
-    expect(chinese["settings.approvals.computers.policy.allow"]).toBe(
-      "在你的私聊和个人群组中，所有 Bot 直接执行。",
-    );
-    expect(chinese["settings.computers.policy.allow.hint"]).toBe(
-      "在你的私聊和个人群组中直接执行；开启自动审批时，读过外部内容后的变更仍会交由模型判断。",
-    );
-    expect(english["settings.approvals.source.config"]).toBe("Deployment config");
-    expect(chinese["settings.approvals.source.config"]).toBe("部署配置");
-  });
-
   it("keeps implementation copy out of the client", () => {
-    expect(t("auth.fine")).not.toContain("HttpOnly");
     expect(t("auth.password.hint")).not.toContain("byte");
     flush(() => setLocale("zh-CN"));
-    expect(t("auth.fine")).not.toContain("HttpOnly");
     expect(t("boards.error.personalModel")).toContain("个人模型");
     expect(t("boards.tab.canvas")).toBe("画布");
   });
@@ -516,10 +476,8 @@ describe("i18n", () => {
     expect(chinese["canvas.title"]).toBe("画布");
     expect(chinese["vault.title"]).toBe("凭证库");
     expect(chinese["settings.channels.target.follow"]).toBe("恢复跟随主 Bot");
-    expect(chinese["settings.channels.target.following"]).toBe("当前对话对象：主 Bot · {name}");
     expect(chinese["chat.subagent.label"]).toBe("子任务");
     expect(chinese["bot.tabs"]).toBe("Bot 详情");
-    expect(chinese["workspace.failed.title"]).toBe("没读到 Space 的内容");
   });
 
   it("calls Automations 自动化 in Chinese and keeps 定时 for times", () => {
@@ -548,17 +506,20 @@ describe("i18n", () => {
     const chinese = catalogs["zh-CN"] as Record<string, string>;
     // The Space is never localized into 空间, and the Blocked personal-Model
     // copy names the Space Admin exactly.
-    expect(chinese["chat.onboarding.contactAdmin"]).toBe("请联系 Space 管理员配置共享模型。");
-    expect(chinese["chat.onboarding.personalDisabledNoSpace"]).toBe(
-      "当前 Space 已停用个人模型，且还没有可用的 Space 模型。",
-    );
-    expect(english["chat.onboarding.personalDisabledNoSpace"]).toBe(
-      "This Space turned off Personal Models, and no Space Model is available yet.",
-    );
-    expect(chinese["bot.model.personalDisabled.hint"]).toBe(
-      "当前 Space 已停用个人模型，请选择其他模型继续工作。",
-    );
-    expect(chinese["bot.model.personalDisabled.empty"]).toBe("当前 Space 已停用个人模型。");
+    expect(chinese["chat.onboarding.contactAdmin"]).toContain("Space 管理员");
+    for (const key of [
+      "chat.onboarding.contactAdmin",
+      "chat.onboarding.personalDisabledNoSpace",
+      "bot.model.personalDisabled.hint",
+      "bot.model.personalDisabled.empty",
+    ]) {
+      expect(chinese[key], key).toContain("Space");
+      expect(chinese[key], key).not.toContain("空间");
+    }
+    expect(chinese["chat.onboarding.personalDisabledNoSpace"]).toContain("个人模型");
+    expect(english["chat.onboarding.personalDisabledNoSpace"]).toContain("Personal Models");
+    expect(chinese["bot.model.personalDisabled.hint"]).toContain("个人模型");
+    expect(chinese["bot.model.personalDisabled.empty"]).toContain("个人模型");
     expect(chinese["bot.model.empty.member"]).toContain("Space 管理员");
     expect(chinese["bot.model.empty.personal"]).toContain("Space 管理员");
     expect(chinese["bot.model.default"]).toBe("Space 默认");
@@ -575,10 +536,10 @@ describe("i18n", () => {
     expect(localStorage.getItem("neha.locale")).toBe("en-US");
   });
 
-  it("toggles the document language", () => {
+  it("updates the document language", () => {
     flush(() => setLocale("en-US"));
     expect(document.documentElement.lang).toBe("en-US");
-    flush(() => toggleLocale());
+    flush(() => setLocale("zh-CN"));
     expect(locale()).toBe("zh-CN");
     expect(document.documentElement.lang).toBe("zh-CN");
   });

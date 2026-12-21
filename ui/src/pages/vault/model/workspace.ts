@@ -33,12 +33,6 @@ export interface VaultWorkspaceDeps {
   refresh: () => Promise<"ready" | "error" | "superseded">;
 }
 
-// Whether an entry is readable at all. A record written before the flag says
-// nothing, so it answers readable.
-export function vaultReadable(entry: VaultEntry): boolean {
-  return entry.readable !== false;
-}
-
 export function createVaultWorkspace(deps: VaultWorkspaceDeps) {
   const [searchOpen, setSearchOpen] = createSignal(false);
   const [query, setQuery] = createSignal("");

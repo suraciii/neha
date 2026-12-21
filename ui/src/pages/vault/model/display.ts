@@ -3,7 +3,7 @@
 // a row shows come from the shared Vault rules, because a Bot's panel shows the
 // same values; a sealed value is never part of any of these.
 
-import type { VaultBots, VaultTemplate, VaultUse, VaultVariable } from "@/shared/api";
+import type { VaultBots, VaultTemplate, VaultUse } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import { dayLabel, timeOfDay } from "@/shared/lib/format";
 import { vaultTemplateLabel } from "@/shared/lib/vault";
@@ -32,12 +32,4 @@ export function vaultLastUsedLabel(lastUsed: VaultUse | null | undefined): strin
   return lastUsed.bot_name == null
     ? t("vault.row.lastUsed.unnamed", { time })
     : t("vault.row.lastUsed", { time, name: lastUsed.bot_name });
-}
-
-// What one variable means, as the row's tooltip states it: a shell variable,
-// or a file path a multi-line secret lands at.
-export function vaultVariableHint(variable: VaultVariable): string {
-  return variable.file
-    ? t("vault.row.variable.file", { name: variable.variable })
-    : t("vault.row.variable.env", { name: variable.variable });
 }

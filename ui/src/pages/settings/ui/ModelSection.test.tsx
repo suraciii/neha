@@ -119,9 +119,6 @@ function defaults(overrides: Partial<ModelSectionProps> = {}): ModelSectionProps
     onDefault: async () => true,
     onSet: async () => true,
     onReset: async () => true,
-    onPreviewCatalog: async () => {
-      throw new Error("no preview");
-    },
     onPreviewProvider: async () => {
       throw new Error("no preview");
     },

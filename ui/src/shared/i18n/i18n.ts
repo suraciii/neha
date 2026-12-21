@@ -345,10 +345,6 @@ export function applyDesktopLocale(saved: Locale | null, nextSystemLocale?: Loca
   activateLocale(fixed ?? system);
 }
 
-export function toggleLocale() {
-  setLocale(activeLocale === "en-US" ? "zh-CN" : "en-US");
-}
-
 function interpolate(template: string, params?: Record<string, string | number>): string {
   if (!params) return template;
   return template.replace(/\{(\w+)\}/g, (match, name: string) =>
