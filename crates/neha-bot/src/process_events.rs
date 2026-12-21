@@ -20,7 +20,6 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use neha::computer::PROCESS_BACKGROUND_VERSION;
 use neha::computer::ProcessInfo;
 use neha::computer::{SessionEnded, SessionEvent, SyncedProcessSession};
 use neha::id::Id;
@@ -1199,11 +1198,9 @@ pub async fn stop_background(
 
 /// Ends one synced session the Space cannot attribute to a recorded owner.
 fn stop_orphan(plane: &PlaneHolder, computer: Id, sync: &SyncedProcessSession) {
-    if plane
-        .links
-        .channel_version(computer)
-        .is_none_or(|version| version < PROCESS_BACKGROUND_VERSION)
-    {
+    // A Computer with no live channel cannot be told to stop anything: the
+    // link is offline, so there is no peer to receive the scope notice.
+    if plane.links.channel_version(computer).is_none() {
         return;
     }
     plane.links.stop_background_scope(
@@ -1441,10 +1438,10 @@ impl<'a> Cleanup<'a> {
     /// Ends the listed background processes, then deletes their rows and
     /// sealed launch rules.
     ///
-    /// One `ProcessStopScope` per `(Computer, Bot, owner)` reaches the Computer
-    /// before any row disappears: a daemon that speaks channel version 18 ends
-    /// the sessions, and an older one silently drops the frame (the writer gate
-    /// never lets it reach the wire). The owner is part of the scope on
+    /// One `ProcessStopScope` per `(Computer, Bot, owner)` reaches a connected
+    /// Computer before any row disappears so it ends those sessions itself; an
+    /// offline Computer has no channel and its rows are simply deleted here.
+    /// The owner is part of the scope on
     /// purpose: a cascade for one Conversation, one departing Member, or one
     /// expired process must never stop another User's process on the same Bot
     /// and Computer. The deletion is what keeps a later hydration from
@@ -1496,11 +1493,8 @@ impl<'a> Cleanup<'a> {
             manager.stop_scope(&bot.to_string(), owner_key, session);
             return;
         }
-        if self
-            .links
-            .channel_version(computer)
-            .is_none_or(|version| version < PROCESS_BACKGROUND_VERSION)
-        {
+        // An offline Computer has no channel to receive the scope notice.
+        if self.links.channel_version(computer).is_none() {
             return;
         }
         self.links

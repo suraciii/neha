@@ -28,11 +28,13 @@ fn app_act_failure(result: ActionResult, context: String) -> ActionResult {
 }
 
 /// The readable name of one application action in a stopped `app_act` batch.
-/// Why an older daemon refuses a target-based app scroll before it is sent.
+/// Why a daemon without target-scroll support refuses a target-based app
+/// scroll before it is sent.
 ///
 /// The target form is only offered to daemons whose greeting carries the
-/// optional `supports_app_scroll_target` capability; older v22 daemons expect
-/// numeric `x`/`y` and would fail to deserialize the whole `AppAct` frame.
+/// optional `supports_app_scroll_target` capability; a daemon without it
+/// expects numeric `x`/`y` and would fail to deserialize the whole `AppAct`
+/// frame.
 pub(super) fn scroll_target_refusal(
     action: &neha::computer::AppAction,
     supported: bool,
@@ -433,15 +435,9 @@ impl RedactingRuntime<'_> {
     /// how many completed; a trailing `observe` returns one fresh observation
     /// text only after every step succeeded.
     pub(super) async fn app_act(&self, batch: AppBatch) -> Result<ActionResult, LoopError> {
-        // The batch is a version-22 surface even when its first step is a
-        // Vault fill that executes as AppTypeSecret; refuse before any step
-        // reaches an older daemon.
-        let version = runtime_channel_version(&self.inner)
-            .await
-            .map_err(LoopError::Record)?;
-        if let Some(reason) = version.and_then(neha::computer::app_observe_version_refusal) {
-            return Ok(ActionResult::failed(reason));
-        }
+        // Bind a lazy channel before any step runs, so an offline Computer
+        // fails the batch as a record error before the first step leaves.
+        self.inner.bind().await.map_err(LoopError::Record)?;
         let has_input = batch.steps.iter().any(AppStep::is_input);
         if has_input {
             let required = self

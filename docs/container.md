@@ -657,7 +657,7 @@ Workers are not Compose services, so `up` does not replace them. Remove the work
 docker ps -aq --filter label=neha.worker=1 --filter name=neha-worker- | xargs -r docker rm -f
 ```
 
-A Worker image may be one Computer channel version behind the Space, exactly like a Local Computer daemon; a Worker older than that refuses to serve. A worker that is still running keeps its old container even when it is idle; remove it so the next start uses the new image, and pull the new image if the stack relies on an earlier pull.
+A Worker image must speak the same Computer channel version as the Space, exactly like a Local Computer daemon; a Worker on another version refuses to serve. A worker that is still running keeps its old container even when it is idle; remove it so the next start uses the new image, and pull the new image if the stack relies on an earlier pull.
 
 Back up the data directory before an upgrade. The schema migration runs when the Space starts; [Upgrade a Space](upgrading.md) covers the version check and rollback expectations.
 

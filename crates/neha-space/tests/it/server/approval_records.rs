@@ -848,8 +848,8 @@ async fn a_pending_v18_grant_card_answers_once_against_a_daemon_without_grants()
             .expect("the pending card is in the record")
     };
 
-    // The connected Local daemon reports no grant support (all v19 daemons
-    // do), so the lasting answer degrades to one time and still succeeds.
+    // No connected Local daemon reports grant support here, so the lasting
+    // answer degrades to one time and still succeeds.
     let decided = decide_approval(&mut socket, approval, true, true).await;
     assert_eq!(decided["status"], "allowed");
     assert!(

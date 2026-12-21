@@ -1114,8 +1114,8 @@ impl ComputerLink {
     /// Reads this Computer's owner-configured MCP servers and waits for its
     /// answer.
     ///
-    /// Only the caller that already checked ownership and the channel version
-    /// sends this frame. The configuration travels only over this owner-only
+    /// Only the caller that already checked ownership sends this frame. The
+    /// configuration travels only over this owner-only
     /// channel and is never written to the Space's Record.
     pub async fn mcp_config_get(&self, id: u64) -> Answer {
         self.request(id, HostFrame::McpConfigGet { id }).await
@@ -1136,9 +1136,7 @@ impl ComputerLink {
     ///
     /// The notice carries no id and asks for no answer; the daemon removes
     /// only an empty, direct, non-symlink child of its current Workspace and
-    /// ignores anything else. A caller gates on
-    /// [`neha::computer::REMOVE_EMPTY_BOT_DIR_VERSION`] first so an older
-    /// daemon never receives an unknown frame.
+    /// ignores anything else.
     pub fn remove_empty_bot_dir(&self, workspace_dir: &str) -> bool {
         self.notify(HostFrame::RemoveEmptyBotDir {
             workspace_dir: workspace_dir.to_owned(),
@@ -2083,18 +2081,14 @@ impl ComputerLinks {
     /// Whether the acting account may use this Computer's local MCP servers.
     ///
     /// Only the machine's owner decides what its MCP servers run, and only a
-    /// live channel speaking [`neha::computer::COMPUTER_MCP_VERSION`] can
-    /// serve them; an SSH Computer dials no daemon and runs none.
+    /// live channel can serve them; an SSH Computer dials no daemon and runs
+    /// none.
     pub(crate) fn offers_computer_mcp(
         &self,
         computer: &neha_record::state::ComputerView,
         acting: Id,
     ) -> bool {
-        computer.kind != "ssh"
-            && computer.owner == acting
-            && self
-                .link(computer.id)
-                .is_some_and(|link| link.channel_version() >= neha::computer::COMPUTER_MCP_VERSION)
+        computer.kind != "ssh" && computer.owner == acting && self.link(computer.id).is_some()
     }
 
     /// The Computer-local MCP servers this Computer's current greeting
@@ -2114,15 +2108,12 @@ impl ComputerLinks {
 
     /// Asks a live Computer to remove one empty Bot folder, best-effort.
     ///
-    /// A Computer that speaks an older channel never receives the frame: an
-    /// older daemon would close its whole channel on an unknown frame, and a
-    /// folder left behind is harmless. The daemon enforces the path fence and
-    /// never deletes a non-empty folder.
+    /// An offline Computer has no channel to receive the frame, and a folder
+    /// left behind is harmless. The daemon enforces the path fence and never
+    /// deletes a non-empty folder.
     pub fn remove_empty_bot_dir(&self, computer: Id, workspace_dir: &str) -> bool {
-        self.link(computer).is_some_and(|link| {
-            link.channel_version() >= neha::computer::REMOVE_EMPTY_BOT_DIR_VERSION
-                && link.remove_empty_bot_dir(workspace_dir)
-        })
+        self.link(computer)
+            .is_some_and(|link| link.remove_empty_bot_dir(workspace_dir))
     }
 
     /// Returns the tools last listed for one Computer MCP server.
@@ -2297,9 +2288,9 @@ impl ComputerLinks {
 
     /// Registers a Computer's new channel and the origin it reaches.
     ///
-    /// The link records this Space's current channel version. A test or a
-    /// lower-level caller that negotiates an older version uses
-    /// [`connect_with_version`](Self::connect_with_version) instead.
+    /// The link records this Space's current channel version. A lower-level
+    /// caller that names a version explicitly uses
+    /// [`connect_with_version`](Self::connect_with_version).
     pub fn connect_with_origin(
         &self,
         computer: Id,
@@ -2323,10 +2314,6 @@ impl ComputerLinks {
 
     /// Registers a Computer's new channel, the origin it reaches, and the
     /// channel version its Hello negotiated.
-    ///
-    /// The negotiated version decides which frames and fields the writer may
-    /// send, and lets a run refuse an action whose Vault file credential the
-    /// Computer cannot receive.
     #[allow(clippy::too_many_arguments)]
     pub fn connect_with_version(
         &self,
@@ -2627,27 +2614,6 @@ mod tests {
         assert_eq!(
             links.channel_version(computer),
             Some(neha_computer::channel::CHANNEL_VERSION)
-        );
-
-        // A previous-version Computer keeps the version its Hello negotiated.
-        let (frames, _outgoing) = mpsc::channel(FRAME_QUEUE);
-        let older = links.connect_with_version(
-            computer,
-            frames,
-            super::AccessCapabilities::SUPPORTED,
-            None,
-            None,
-            ScreenDeclaration::default(),
-            neha_computer::channel::CANCEL_VERSION,
-            None,
-        );
-        assert_eq!(
-            older.channel_version(),
-            neha_computer::channel::CANCEL_VERSION
-        );
-        assert_eq!(
-            links.channel_version(computer),
-            Some(neha_computer::channel::CANCEL_VERSION)
         );
     }
 
@@ -3707,7 +3673,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_remove_empty_bot_dir_notice_reaches_only_version_27_links() {
+    async fn a_remove_empty_bot_dir_notice_reaches_a_live_link_only() {
         let (links, computer, _link, mut outgoing) = connected();
         assert!(links.remove_empty_bot_dir(computer, "bot-1"));
         assert_eq!(
@@ -3717,23 +3683,10 @@ mod tests {
             })
         );
 
-        let links = ComputerLinks::new();
-        let computer = Id::new();
-        let (frames, mut outgoing) = mpsc::channel(FRAME_QUEUE);
-        let _old = links.connect_with_version(
-            computer,
-            frames,
-            AccessCapabilities::SUPPORTED,
-            None,
-            None,
-            ScreenDeclaration::default(),
-            neha_computer::channel::REMOVE_EMPTY_BOT_DIR_VERSION - 1,
-            None,
-        );
+        let offline = ComputerLinks::new();
         assert!(
-            !links.remove_empty_bot_dir(computer, "bot-1"),
-            "an older daemon never receives the unknown frame"
+            !offline.remove_empty_bot_dir(computer, "bot-1"),
+            "an offline Computer has no channel to receive the frame"
         );
-        assert!(outgoing.try_recv().is_err());
     }
 }

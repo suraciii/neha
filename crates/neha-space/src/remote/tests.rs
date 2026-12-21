@@ -506,6 +506,40 @@ async fn an_action_crosses_the_channel_and_returns_its_result() {
     assert_eq!(result.output.text, "/bot-folder");
 }
 
+#[tokio::test]
+async fn an_append_file_action_reaches_the_current_daemon() {
+    let (runtime, link, _bot, mut outgoing) = remote();
+    let appending = tokio::spawn(async move {
+        runtime
+            .execute(Action::AppendFile {
+                path: "notes.txt".to_owned(),
+                content: "more\n".to_owned(),
+            })
+            .await
+    });
+    let HostFrame::Action { id, action, .. } = outgoing.recv().await.unwrap() else {
+        panic!("expected an action frame");
+    };
+    assert!(
+        matches!(
+            action,
+            neha_computer::channel::WireAction::AppendFile { ref path, ref content }
+                if path == "notes.txt" && content == "more\n"
+        ),
+        "a version 27 daemon receives the append variant: {action:?}"
+    );
+    link.deliver(
+        id,
+        Answer::ActionResult {
+            result: neha_computer::ActionResult::succeeded(ToolOutput::full("appended")),
+            picture: None,
+        },
+    );
+    let result = appending.await.unwrap();
+    assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
+    assert_eq!(result.output.text, "appended");
+}
+
 /// One small real JPEG as a Computer would send it.
 ///
 /// The bytes of the picture must decode: the Space checks a picture with a
@@ -819,98 +853,6 @@ async fn read_bytes_and_write_bytes_cross_the_channel() {
     assert_eq!(writer.await.unwrap(), Ok(()));
 }
 
-#[tokio::test]
-async fn a_file_write_working_directory_is_gated_by_channel_version() {
-    use neha_computer::channel::WRITE_WORKING_DIR_VERSION;
-
-    // A relative File write cannot go to a v20 daemon: it would ignore the
-    // new working-directory fields and silently write in the Bot's folder.
-    let (old, old_link, mut old_outgoing) = runtime_at_version(WRITE_WORKING_DIR_VERSION - 1);
-    let old = Arc::new(
-        old.with_working_dir("/data/work")
-            .with_working_dir_fallback(true),
-    );
-    let refused = old.write_bytes("out.bin", b"hello".to_vec()).await;
-    let Err(ByteError::Failed(message)) = refused else {
-        panic!("a v20 daemon must refuse a relative write with a working directory: {refused:?}");
-    };
-    assert!(message.contains("channel version 20"), "{message}");
-    assert!(message.contains("21"), "{message}");
-    assert!(
-        message.contains("update the Local Computer daemon"),
-        "{message}"
-    );
-    assert!(
-        old_outgoing.try_recv().is_err(),
-        "no Write frame reaches a daemon that cannot honor its working directory"
-    );
-
-    // An absolute path resolves the same way without the working directory;
-    // the old daemon receives the existing frame shape and writes it.
-    let writer = tokio::spawn({
-        let runtime = Arc::clone(&old);
-        async move { runtime.write_bytes("/tmp/out.bin", b"hello".to_vec()).await }
-    });
-    let HostFrame::Write {
-        id,
-        working_dir,
-        working_dir_fallback,
-        ..
-    } = old_outgoing.recv().await.unwrap()
-    else {
-        panic!("expected a write frame");
-    };
-    assert_eq!(working_dir, None);
-    assert!(!working_dir_fallback);
-    old_link.deliver(id, Answer::Bytes(Vec::new()));
-    assert_eq!(writer.await.unwrap(), Ok(()));
-
-    // A relative write with no working directory keeps the documented Bot
-    // workspace behavior on an older daemon.
-    let (plain, plain_link, mut plain_outgoing) = runtime_at_version(WRITE_WORKING_DIR_VERSION - 1);
-    let writer = tokio::spawn(async move { plain.write_bytes("out.bin", b"hello".to_vec()).await });
-    let HostFrame::Write {
-        id,
-        working_dir,
-        working_dir_fallback,
-        ..
-    } = plain_outgoing.recv().await.unwrap()
-    else {
-        panic!("expected a write frame");
-    };
-    assert_eq!(working_dir, None);
-    assert!(!working_dir_fallback);
-    plain_link.deliver(id, Answer::Bytes(Vec::new()));
-    assert_eq!(writer.await.unwrap(), Ok(()));
-
-    // The current daemon receives the run's working directory and fallback
-    // marker on a relative write.
-    let (current, current_link, mut current_outgoing) =
-        runtime_at_version(WRITE_WORKING_DIR_VERSION);
-    let current = Arc::new(
-        current
-            .with_working_dir("/data/work")
-            .with_working_dir_fallback(true),
-    );
-    let writer = tokio::spawn({
-        let runtime = Arc::clone(&current);
-        async move { runtime.write_bytes("out.bin", b"hello".to_vec()).await }
-    });
-    let HostFrame::Write {
-        id,
-        working_dir,
-        working_dir_fallback,
-        ..
-    } = current_outgoing.recv().await.unwrap()
-    else {
-        panic!("expected a write frame");
-    };
-    assert_eq!(working_dir.as_deref(), Some("/data/work"));
-    assert!(working_dir_fallback);
-    current_link.deliver(id, Answer::Bytes(Vec::new()));
-    assert_eq!(writer.await.unwrap(), Ok(()));
-}
-
 #[test]
 fn an_absolute_delivery_path_follows_the_computers_path_style() {
     use neha::folder::PathStyle;
@@ -941,61 +883,14 @@ fn an_absolute_delivery_path_follows_the_computers_path_style() {
 }
 
 #[tokio::test]
-async fn a_windows_path_is_relative_on_a_posix_computer_and_absolute_on_windows() {
+async fn a_windows_drive_path_follows_the_computers_declared_path_style() {
     use neha::folder::PathStyle;
-    use neha_computer::channel::WRITE_WORKING_DIR_VERSION;
+    use neha_computer::channel::CHANNEL_VERSION;
 
-    let old = WRITE_WORKING_DIR_VERSION - 1;
-
-    // On a pre-21 POSIX Computer `C:/out.bin` is a relative name, so with a
-    // configured working folder it must be refused instead of stripped and
-    // sent to the Bot's folder.
-    let (posix_old, _link, mut outgoing) = runtime_at_version(old);
-    let posix_old = Arc::new(
-        posix_old
-            .with_working_dir("/data/work")
-            .with_working_dir_fallback(true),
-    );
-    let refused = posix_old.write_bytes("C:/out.bin", b"x".to_vec()).await;
-    let Err(ByteError::Failed(message)) = refused else {
-        panic!("a POSIX Computer treats a drive path as relative: {refused:?}");
-    };
-    assert!(message.contains("channel version"), "{message}");
-    assert!(
-        outgoing.try_recv().is_err(),
-        "no Write frame reaches a POSIX daemon that cannot honor the working folder"
-    );
-
-    // On a pre-21 Windows Computer the same path is absolute, so the working
-    // directory fields are stripped and the write reaches the daemon.
-    let (windows_old, windows_link, mut outgoing) =
-        runtime_at_version_with_style(old, PathStyle::Windows);
-    let windows_old = Arc::new(
-        windows_old
-            .with_working_dir(r"C:\work")
-            .with_working_dir_fallback(true),
-    );
-    let writer = tokio::spawn({
-        let runtime = Arc::clone(&windows_old);
-        async move { runtime.write_bytes("C:/out.bin", b"x".to_vec()).await }
-    });
-    let HostFrame::Write {
-        id,
-        working_dir,
-        working_dir_fallback,
-        ..
-    } = outgoing.recv().await.unwrap()
-    else {
-        panic!("expected a write frame");
-    };
-    assert_eq!(working_dir, None);
-    assert!(!working_dir_fallback);
-    windows_link.deliver(id, Answer::Bytes(Vec::new()));
-    assert_eq!(writer.await.unwrap(), Ok(()));
-
-    // The current POSIX Computer receives the working folder and its fallback
-    // flag for the same relative path.
-    let (posix, posix_link, mut outgoing) = runtime_at_version(WRITE_WORKING_DIR_VERSION);
+    // On a POSIX Computer `C:/out.bin` is a relative name, so it resolves
+    // inside the Run's working directory.
+    let (posix, posix_link, mut outgoing) =
+        runtime_at_version_with_style(CHANNEL_VERSION, PathStyle::Posix);
     let posix = Arc::new(
         posix
             .with_working_dir("/data/work")
@@ -1014,6 +909,33 @@ async fn a_windows_path_is_relative_on_a_posix_computer_and_absolute_on_windows(
     assert_eq!(working_dir.as_deref(), Some("/data/work"));
     assert!(working_dir_fallback);
     posix_link.deliver(id, Answer::Bytes(Vec::new()));
+    assert_eq!(writer.await.unwrap(), Ok(()));
+
+    // On a Windows Computer the same path is absolute, so the working
+    // directory fields are omitted and the path writes as named.
+    let (windows, windows_link, mut outgoing) =
+        runtime_at_version_with_style(CHANNEL_VERSION, PathStyle::Windows);
+    let windows = Arc::new(
+        windows
+            .with_working_dir(r"C:\work")
+            .with_working_dir_fallback(true),
+    );
+    let writer = tokio::spawn({
+        let windows = Arc::clone(&windows);
+        async move { windows.write_bytes("C:/out.bin", b"x".to_vec()).await }
+    });
+    let HostFrame::Write {
+        id,
+        working_dir,
+        working_dir_fallback,
+        ..
+    } = outgoing.recv().await.unwrap()
+    else {
+        panic!("expected a write frame");
+    };
+    assert_eq!(working_dir, None);
+    assert!(!working_dir_fallback);
+    windows_link.deliver(id, Answer::Bytes(Vec::new()));
     assert_eq!(writer.await.unwrap(), Ok(()));
 }
 
@@ -3076,102 +2998,6 @@ async fn a_sent_file_write_is_not_replayed_when_the_channel_closes() {
     assert_eq!(link_b.pending_actions(), 0);
 }
 
-#[tokio::test]
-async fn a_process_call_is_refused_when_the_replacement_channel_is_too_old() {
-    let links = Arc::new(ComputerLinks::new());
-    let computer = Id::new();
-    let (runtime, link_a, outgoing_a) = lazy_local_runtime(&links, computer);
-    fill_queue(&link_a);
-    let call = tokio::spawn({
-        let runtime = Arc::clone(&runtime);
-        async move {
-            runtime
-                .process_as(
-                    Id::new(),
-                    neha_computer::ProcessCall::List,
-                    neha_computer::local::ProcessCursors::default(),
-                    None,
-                    || None,
-                )
-                .await
-        }
-    });
-    wait_for_pending_request(&links, computer).await;
-    drop(outgoing_a);
-    let (frames_b, mut outgoing_b) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
-    let _link_b = links.connect_with_version(
-        computer,
-        frames_b,
-        crate::computer_link::AccessCapabilities::SUPPORTED,
-        None,
-        None,
-        crate::computer_link::ScreenDeclaration::default(),
-        neha_computer::PROCESS_VERSION - 1,
-        None,
-    );
-    let result = call.await.unwrap();
-    assert_eq!(result.status, ActionStatus::Failed, "{result:?}");
-    assert!(
-        result
-            .error
-            .as_deref()
-            .is_some_and(|error| error.contains("channel version")),
-        "{result:?}"
-    );
-    assert!(
-        outgoing_b.try_recv().is_err(),
-        "no process frame reaches the older replacement channel"
-    );
-}
-
-#[tokio::test]
-async fn a_file_write_is_refused_when_the_replacement_channel_is_too_old() {
-    let links = Arc::new(ComputerLinks::new());
-    let computer = Id::new();
-    let (frames, outgoing_a) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
-    let link_a = links.connect(
-        computer,
-        frames,
-        crate::computer_link::AccessCapabilities::SUPPORTED,
-    );
-    let runtime = Arc::new(
-        RemoteRuntime::lazy(
-            local_connector(computer, &links),
-            Id::new(),
-            links.ids(),
-            Duration::from_secs(5),
-        )
-        .with_working_dir("/data/work"),
-    );
-    fill_queue(&link_a);
-    let writer = tokio::spawn({
-        let runtime = Arc::clone(&runtime);
-        async move { runtime.write_bytes("out.bin", b"hello".to_vec()).await }
-    });
-    wait_for_pending_request(&links, computer).await;
-    drop(outgoing_a);
-    let (frames_b, mut outgoing_b) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
-    let _link_b = links.connect_with_version(
-        computer,
-        frames_b,
-        crate::computer_link::AccessCapabilities::SUPPORTED,
-        None,
-        None,
-        crate::computer_link::ScreenDeclaration::default(),
-        neha_computer::channel::WRITE_WORKING_DIR_VERSION - 1,
-        None,
-    );
-    let refused = writer.await.unwrap();
-    let Err(ByteError::Failed(message)) = refused else {
-        panic!("the older replacement channel must refuse a relative write: {refused:?}");
-    };
-    assert!(message.contains("channel version"), "{message}");
-    assert!(
-        outgoing_b.try_recv().is_err(),
-        "no Write frame reaches the older replacement channel"
-    );
-}
-
 /// Builds one runtime over a Computer that negotiated `version`.
 fn runtime_at_version(
     version: u32,
@@ -3208,195 +3034,9 @@ fn runtime_at_version_with_style(
     (runtime, link, outgoing)
 }
 
-#[tokio::test]
-async fn a_process_call_is_refused_by_a_version_thirteen_computer() {
-    // An older Computer would drop the whole channel on a frame it does not
-    // know, so nothing is sent and the refusal says what to do.
-    let (runtime, link, mut outgoing) = runtime_at_version(neha_computer::PROCESS_VERSION - 1);
-    let refused = runtime
-        .process(
-            Id::new(),
-            neha_computer::ProcessCall::List,
-            neha_computer::local::ProcessCursors::default(),
-            || None,
-        )
-        .await;
-    assert_eq!(refused.status, ActionStatus::Failed);
-    assert!(
-        refused
-            .error
-            .as_deref()
-            .is_some_and(|error| error.contains("channel version")),
-        "{refused:?}"
-    );
-    assert!(
-        outgoing.try_recv().is_err(),
-        "no process frame reaches a Computer that cannot answer it"
-    );
-
-    // The same channel still serves an ordinary action: refusing the process
-    // frames must not have broken the link for everything else.
-    let answered = tokio::spawn(async move {
-        let frame = outgoing.recv().await.expect("the action frame");
-        let HostFrame::Action { id, .. } = frame else {
-            panic!("expected an action, got {frame:?}");
-        };
-        link.deliver(
-            id,
-            Answer::ActionResult {
-                result: neha_computer::ActionResult::succeeded(ToolOutput::full("ok")),
-                picture: None,
-            },
-        );
-    });
-    let result = runtime
-        .execute(Action::Shell {
-            command: "pwd".to_owned(),
-        })
-        .await;
-    assert_eq!(
-        result.status,
-        ActionStatus::Succeeded,
-        "the old link keeps serving ordinary requests: {result:?}"
-    );
-    answered.await.unwrap();
-
-    // A Computer that speaks the version receives the frame and answers it.
-    let (runtime, link, mut outgoing) = runtime_at_version(neha_computer::PROCESS_VERSION);
-    let answered = tokio::spawn(async move {
-        let frame = outgoing.recv().await.expect("the process frame");
-        let HostFrame::ProcessList { id, .. } = frame else {
-            panic!("expected a process list, got {frame:?}");
-        };
-        link.deliver(
-            id,
-            Answer::ActionResult {
-                result: neha_computer::ActionResult::succeeded(ToolOutput::full("{}")),
-                picture: None,
-            },
-        );
-    });
-    let listed = runtime
-        .process(
-            Id::new(),
-            neha_computer::ProcessCall::List,
-            neha_computer::local::ProcessCursors::default(),
-            || None,
-        )
-        .await;
-    assert_eq!(listed.status, ActionStatus::Succeeded, "{listed:?}");
-    answered.await.unwrap();
-}
-
-#[tokio::test]
-async fn a_v16_computer_refuses_process_cwd_and_wait_for_exit_and_clamps_plain_read_wait() {
-    let (runtime, link, mut outgoing) =
-        runtime_at_version(neha_computer::channel::PROCESS_CWD_WAIT_VERSION - 1);
-
-    let cwd_refused = runtime
-        .process(
-            Id::new(),
-            neha_computer::ProcessCall::Start {
-                command: "pwd".to_owned(),
-                cwd: Some("worktrees/feat".to_owned()),
-                pty: false,
-                wait_ms: 1_000,
-                background: false,
-                label: None,
-                notify_on_exit: false,
-                watch_idle_secs: None,
-                watch_max_secs: None,
-            },
-            neha_computer::local::ProcessCursors::default(),
-            || None,
-        )
-        .await;
-    assert_eq!(cwd_refused.status, ActionStatus::Failed);
-    assert!(
-        cwd_refused
-            .error
-            .as_deref()
-            .is_some_and(|error| error.contains("channel version") && error.contains("cwd")),
-        "{cwd_refused:?}"
-    );
-    assert!(
-        outgoing.try_recv().is_err(),
-        "no process_start with cwd reaches a v16 Computer"
-    );
-
-    let wait_refused = runtime
-        .process(
-            Id::new(),
-            neha_computer::ProcessCall::Read {
-                session: "p1".to_owned(),
-                stdout_cursor: 0,
-                stderr_cursor: 0,
-                wait_ms: 120_000,
-                wait_for_exit: true,
-                view: neha_computer::channel::ProcessReadView::Stream,
-                watch_idle_secs: None,
-            },
-            neha_computer::local::ProcessCursors::default(),
-            || None,
-        )
-        .await;
-    assert_eq!(wait_refused.status, ActionStatus::Failed);
-    assert!(
-        wait_refused.error.as_deref().is_some_and(
-            |error| error.contains("channel version") && error.contains("wait_for_exit")
-        ),
-        "{wait_refused:?}"
-    );
-    assert!(
-        outgoing.try_recv().is_err(),
-        "no process_read with wait_for_exit reaches a v16 Computer"
-    );
-
-    let answered = tokio::spawn(async move {
-        let frame = outgoing.recv().await.expect("the process_read frame");
-        let HostFrame::ProcessRead {
-            id,
-            wait_ms,
-            wait_for_exit,
-            ..
-        } = frame
-        else {
-            panic!("expected process_read, got {frame:?}");
-        };
-        assert_eq!(wait_ms, 30_000);
-        assert!(!wait_for_exit);
-        link.deliver(
-            id,
-            Answer::ActionResult {
-                result: neha_computer::ActionResult::succeeded(ToolOutput::full("{}")),
-                picture: None,
-            },
-        );
-    });
-    let read = runtime
-        .process(
-            Id::new(),
-            neha_computer::ProcessCall::Read {
-                session: "p1".to_owned(),
-                stdout_cursor: 0,
-                stderr_cursor: 0,
-                wait_ms: 120_000,
-                wait_for_exit: false,
-                view: neha_computer::channel::ProcessReadView::Stream,
-                watch_idle_secs: None,
-            },
-            neha_computer::local::ProcessCursors::default(),
-            || None,
-        )
-        .await;
-    assert_eq!(read.status, ActionStatus::Succeeded, "{read:?}");
-    answered.await.unwrap();
-}
-
 #[tokio::test(start_paused = true)]
-async fn a_v17_computer_forwards_cwd_wait_for_exit_and_extends_read_timeout() {
-    let (runtime, link, mut outgoing) =
-        runtime_at_version(neha_computer::channel::PROCESS_CWD_WAIT_VERSION);
+async fn a_process_call_forwards_cwd_wait_for_exit_and_extends_read_timeout() {
+    let (runtime, link, mut outgoing) = runtime_at_version(neha_computer::channel::CHANNEL_VERSION);
     let runtime = Arc::new(runtime);
 
     let start = tokio::spawn({
@@ -3485,11 +3125,9 @@ async fn a_v17_computer_forwards_cwd_wait_for_exit_and_extends_read_timeout() {
 }
 
 #[tokio::test]
-async fn a_pinned_workspace_travels_on_v25_frames_and_stays_after_a_change() {
-    use neha_computer::channel::WORKSPACE_MANAGEMENT_VERSION;
-
+async fn a_pinned_workspace_travels_on_every_request_and_stays_after_a_change() {
     // A current daemon receives the Run's pinned directory on every request.
-    let (runtime, link, mut outgoing) = runtime_at_version(WORKSPACE_MANAGEMENT_VERSION);
+    let (runtime, link, mut outgoing) = runtime_at_version(neha_computer::channel::CHANNEL_VERSION);
     let runtime = Arc::new(
         runtime
             .with_workspace(Some("/home/ada/Work".to_owned()))
@@ -3594,31 +3232,4 @@ async fn a_pinned_workspace_travels_on_v25_frames_and_stays_after_a_change() {
         },
     );
     assert_eq!(starter.await.unwrap().status, ActionStatus::Succeeded);
-
-    // A daemon older than workspace management receives no workspace field.
-    let (old, old_link, mut old_outgoing) = runtime_at_version(WORKSPACE_MANAGEMENT_VERSION - 1);
-    let old = Arc::new(old.with_workspace(Some("/home/ada/Work".to_owned())));
-    let actor = tokio::spawn({
-        let old = Arc::clone(&old);
-        async move {
-            old.execute(Action::Shell {
-                command: "true".to_owned(),
-            })
-            .await
-        }
-    });
-    let HostFrame::Action { id, workspace, .. } =
-        old_outgoing.recv().await.expect("the old action frame")
-    else {
-        panic!("expected an action frame");
-    };
-    assert_eq!(workspace, None, "a v24 daemon never receives the field");
-    old_link.deliver(
-        id,
-        Answer::ActionResult {
-            result: neha_computer::ActionResult::succeeded(ToolOutput::full("ok")),
-            picture: None,
-        },
-    );
-    actor.await.unwrap();
 }

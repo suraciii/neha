@@ -275,11 +275,6 @@ pub(crate) async fn computer_update(
                     "this Computer is offline; wake the Computer, then try again to change its screen size",
                 )
             })?;
-            if link.channel_version() < neha_computer::channel::SCREEN_GEOMETRY_VERSION {
-                return Err(ApiError::invalid_argument(
-                    "this Computer speaks an older channel version and cannot change its screen resolution; update the Computer, then try again",
-                ));
-            }
             let link_guard = GeometryLinkGuard {
                 links: context.links,
                 link: Arc::clone(&link),
@@ -491,11 +486,6 @@ async fn local_workspace_update(
             "This computer is offline. Connect it before changing its working directory.",
         )
     })?;
-    if link.channel_version() < neha_computer::channel::WORKSPACE_MANAGEMENT_VERSION {
-        return Err(ApiError::invalid_argument(
-            "This computer speaks an older channel version and cannot change its working directory; update the Computer, then try again",
-        ));
-    }
     let request = context.links.next_id();
     let answer = match tokio::time::timeout(
         WORKSPACE_CHANGE_TIMEOUT,
@@ -974,13 +964,6 @@ pub(crate) async fn computer_permission_request(
             "this Local Computer is offline; open it on the machine, keep it connected, then try again",
         )
     })?;
-    if link.channel_version() < neha_computer::channel::PERMISSION_REQUEST_VERSION {
-        return Err(ApiError::invalid_argument(format!(
-            "this Local Computer speaks channel version {}; update it to channel version {} and reconnect it to use the permission guide",
-            link.channel_version(),
-            neha_computer::channel::PERMISSION_REQUEST_VERSION
-        )));
-    }
     let id = context.links.next_id();
     let answer = match tokio::time::timeout(
         std::time::Duration::from_secs(35),

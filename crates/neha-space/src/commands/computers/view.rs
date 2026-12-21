@@ -5,19 +5,15 @@ use super::*;
 /// Returns the Computer-local MCP server snapshot one owner may see.
 ///
 /// A greeting is the only frame that lists configured servers, and only a
-/// connected daemon that speaks the Computer MCP version reports one. `None`
-/// means unknown — offline, older daemon, SSH, or a process-local Hosted
-/// Computer with no daemon link — and is shown differently from a known empty
-/// list.
+/// connected daemon reports one. `None` means unknown — offline, SSH, or a
+/// process-local Hosted Computer with no daemon link — and is shown
+/// differently from a known empty list.
 pub(crate) fn computer_mcp_snapshot(
     kind: &str,
     computer: Id,
     links: &ComputerLinks,
 ) -> Option<Vec<neha::computer::McpServerInfo>> {
     if kind == "ssh" || !links.online(computer) {
-        return None;
-    }
-    if links.channel_version(computer)? < neha::computer::COMPUTER_MCP_VERSION {
         return None;
     }
     Some(links.mcp_servers(computer))
@@ -31,9 +27,6 @@ pub(crate) fn computer_mcp_error(
     links: &ComputerLinks,
 ) -> Option<String> {
     if kind == "ssh" || !links.online(computer) {
-        return None;
-    }
-    if links.channel_version(computer)? < neha::computer::COMPUTER_MCP_VERSION {
         return None;
     }
     links.mcp_error(computer)

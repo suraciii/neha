@@ -1827,6 +1827,51 @@ async fn a_resumed_step_runs_the_approved_action_under_its_id() {
 }
 
 #[tokio::test]
+async fn a_resumed_approved_legacy_app_call_runs_under_the_current_app_offer() {
+    let approved_action = Id::new();
+    let calls = vec![recorded(
+        "call-1",
+        "app_click",
+        json!({"target": "@snap-1:e4"}),
+    )];
+    let model = FakeModel::with(vec![reply("done")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+
+    let (text, _usage, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100)
+                .with_tools(tools::app_specs())
+                .with_resume(resume(calls, 0, approved_action)),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert_eq!(
+        recorder.started,
+        [(2, "app_click".to_owned(), approved_action)],
+        "the recorded legacy call keeps its identifier and runs under the current application tools"
+    );
+    assert!(
+        recorder.approvals.is_empty(),
+        "the answered call asks for no second card"
+    );
+    assert_eq!(
+        *runtime.actions.lock().unwrap(),
+        [Action::Screen {
+            command: neha::computer::ScreenCommand::AppClick {
+                target: "@snap-1:e4".to_owned(),
+            },
+        }]
+    );
+}
+
+#[tokio::test]
 async fn a_later_call_of_a_resumed_step_asks_again() {
     let approved_action = Id::new();
     let calls = vec![

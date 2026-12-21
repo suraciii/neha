@@ -2825,8 +2825,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use std::sync::Arc;
 
 use neha_computer::channel::{
-    CHANNEL_VERSION, ControlEvent, DeviceFrame, HostFrame, MIN_CHANNEL_VERSION, WireAction,
-    WirePicture,
+    CHANNEL_VERSION, ControlEvent, DeviceFrame, HostFrame, WireAction, WirePicture,
 };
 use neha_computer::{Action, ActionStatus, ToolOutput};
 
@@ -3264,11 +3263,10 @@ async fn send_hello_with_report_workspace(
         supports_local_viewing: false,
         supports_local_control: false,
         supports_app_control: false,
-        supports_text_input: version >= neha_computer::channel::CONTROL_INPUT_VERSION,
-        supports_horizontal_wheel: version >= neha_computer::channel::CONTROL_INPUT_VERSION,
-        supports_app_scroll_target: version >= neha_computer::channel::CHANNEL_VERSION,
-        os: (version >= neha_computer::channel::CONTROL_INPUT_VERSION)
-            .then_some(neha_computer::channel::PlatformOs::Linux),
+        supports_text_input: true,
+        supports_horizontal_wheel: true,
+        supports_app_scroll_target: true,
+        os: Some(neha_computer::channel::PlatformOs::Linux),
         read_isolation: read_isolation.map(Box::new),
         permissions: vec![],
         origin,

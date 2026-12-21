@@ -9,9 +9,10 @@ use serde_json::{Map, Value, json};
 /// These names are a distinct consent family from Hosted pointer input.
 pub use neha::tool::APP_NAMES as NAMES;
 
-/// The seven application tools a daemon older than channel version 22 still
-/// understands. The Space offers these instead of the new three so an upgraded
-/// Space keeps an un-upgraded Local Computer's application control working.
+/// The retired application tool names a recorded call may still name.
+///
+/// The Space no longer offers these pre-version-22 shapes; historical records
+/// and replayed prompts keep resolving to the same screen family.
 pub const LEGACY_NAMES: [&str; 7] = [
     APP_WINDOWS,
     "app_snapshot",
@@ -162,77 +163,6 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             parameters: act_parameters,
         },
     ]
-}
-
-/// The schemas offered when the connected Local Computer speaks a channel
-/// older than `APP_OBSERVE_VERSION`.
-///
-/// These are the pre-version-22 shapes verbatim: the old daemon has no
-/// `app_observe`/`app_act`, and its `app_windows` takes neither a query nor
-/// any other field. Offering the new names to it would either be refused or
-/// turn into an unknown command.
-pub(super) fn legacy_specs() -> Vec<ToolSpec> {
-    let string = || json!({"type":"string","minLength":1,"maxLength":512});
-    let text = || json!({"type":"string","maxLength":MAX_TYPE_CHARS});
-    let entry = || json!({"type":"string","minLength":1,"maxLength":neha::vault::MAX_NAME_BYTES});
-    let field =
-        || json!({"type":"string","minLength":1,"maxLength":neha::vault::MAX_FIELD_KEY_BYTES});
-    [
-        (
-            LEGACY_NAMES[0],
-            "List application windows available on the owner's Local Computer.",
-            json!({}),
-            vec![],
-        ),
-        (
-            LEGACY_NAMES[1],
-            "Read one window ID from app_windows. Use the qualified refs in this accessibility tree for subsequent actions.",
-            json!({"window":string()}),
-            vec!["window"],
-        ),
-        (
-            LEGACY_NAMES[2],
-            "Click a control from your latest app_snapshot without moving the pointer.",
-            json!({"target":string()}),
-            vec!["target"],
-        ),
-        (
-            LEGACY_NAMES[3],
-            "Type text into a control from your latest app_snapshot.",
-            json!({"target":string(),"text":text()}),
-            vec!["target", "text"],
-        ),
-        (
-            LEGACY_NAMES[4],
-            "Blindly type a Vault secret field into a control from your latest app_snapshot without reading the secret value.",
-            json!({"target":string(),"entry":entry(),"field":field()}),
-            vec!["target", "entry"],
-        ),
-        (
-            LEGACY_NAMES[5],
-            "Replace the value of a control from your latest app_snapshot.",
-            json!({"target":string(),"value":text()}),
-            vec!["target", "value"],
-        ),
-        (
-            LEGACY_NAMES[6],
-            "Scroll a control from your latest app_snapshot. Some platforms cannot scroll in the background.",
-            json!({"target":string(),"direction":{"type":"string","enum":["up","down","left","right"]},"amount":{"type":"integer","minimum":1,"maximum":10}}),
-            vec!["target", "direction", "amount"],
-        ),
-    ]
-    .into_iter()
-    .map(|(name, description, properties, required)| ToolSpec {
-        name: name.into(),
-        description: description.into(),
-        parameters: json!({
-            "type": "object",
-            "properties": properties,
-            "required": required,
-            "additionalProperties": false
-        }),
-    })
-    .collect()
 }
 
 fn arguments_map(arguments: &str) -> Result<Map<String, Value>, String> {
@@ -774,10 +704,10 @@ pub(super) fn app_batch(arguments: &str) -> Result<AppBatch, String> {
 
 /// Parses one application call into a Computer action.
 ///
-/// The current names (`app_windows`, `app_observe`) and the legacy
+/// The current names (`app_windows`, `app_observe`) and the retired
 /// per-action names (`app_snapshot`, `app_click`, ...) are all accepted here:
-/// which family the Model sees is decided by the daemon's channel version at
-/// Run start, while a recorded call still resumes through this same parser.
+/// the Model sees only the current family, while a recorded call still
+/// resumes through this same parser.
 pub(super) fn action(name: &str, arguments: &str) -> Result<Action, String> {
     let mut map = arguments_map(arguments)?;
     let command = match name {
@@ -1099,8 +1029,7 @@ mod tests {
             }) if query == "notes"
         ));
         // The legacy names are not aliases of the current three: they keep
-        // their old call shapes for a daemon older than version 22 and for
-        // historical record replay.
+        // their old call shapes for historical record replay.
         let legacy = [
             ("app_snapshot", r#"{"window":"w1"}"#, "snapshot"),
             ("app_click", r#"{"target":"@snap:e1"}"#, "click"),
@@ -1141,37 +1070,6 @@ mod tests {
         assert!(neha::tool::is_app_tool("app_click"));
         assert!(neha::tool::is_app_read("app_snapshot"));
         assert!(!neha::tool::is_app_read("app_click"));
-    }
-
-    #[test]
-    fn the_legacy_application_tools_keep_their_pre_version_22_schemas() {
-        let specs = legacy_specs();
-        let names: Vec<&str> = specs.iter().map(|spec| spec.name.as_str()).collect();
-        assert_eq!(
-            names,
-            [
-                "app_windows",
-                "app_snapshot",
-                "app_click",
-                "app_type",
-                "app_type_secret",
-                "app_set_value",
-                "app_scroll"
-            ]
-        );
-        assert_eq!(specs[0].parameters["properties"], json!({}));
-        assert_eq!(specs[1].parameters["required"], json!(["window"]));
-        assert_eq!(specs[2].parameters["required"], json!(["target"]));
-        assert_eq!(specs[3].parameters["required"], json!(["target", "text"]));
-        assert_eq!(specs[4].parameters["required"], json!(["target", "entry"]));
-        assert_eq!(specs[5].parameters["required"], json!(["target", "value"]));
-        assert_eq!(
-            specs[6].parameters["required"],
-            json!(["target", "direction", "amount"])
-        );
-        for spec in &specs {
-            assert_eq!(spec.parameters["additionalProperties"], false);
-        }
     }
 
     #[test]

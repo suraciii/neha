@@ -381,8 +381,10 @@ pub fn computer_mcp_refusal(
     if !links.online(source) {
         return Some(neha::computer::local_offline_refusal(&view.name));
     }
+    // A live link negotiated the current channel version; `None` means the
+    // Computer went offline between the online check and this read.
     match links.channel_version(source) {
-        Some(version) => neha::computer::computer_mcp_version_refusal(version),
+        Some(_) => None,
         None => Some("the Computer's channel is not ready for local MCP tools".to_owned()),
     }
 }

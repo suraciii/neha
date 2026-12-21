@@ -174,13 +174,6 @@ pub fn app_specs() -> Vec<ToolSpec> {
     apps::specs()
 }
 
-/// The pre-version-22 application tools offered when the Local Computer's
-/// daemon speaks a channel older than `APP_OBSERVE_VERSION`.
-#[must_use]
-pub fn legacy_app_specs() -> Vec<ToolSpec> {
-    apps::legacy_specs()
-}
-
 /// Returns the Hosted browser semantic tools, offered to a Hosted Computer
 /// whose Worker desktop is available, whether or not the Model reads images.
 #[must_use]
@@ -192,9 +185,9 @@ pub fn browser_specs() -> Vec<ToolSpec> {
 ///
 /// The screen tools are built in and the loop parses them, but they are
 /// offered only to a run that may work a screen; [`specs`] names the tools
-/// every Bot has. The version-gated legacy application tools live in
-/// [`LEGACY_APP_NAMES`] and are included by [`is_builtin`] without taking
-/// slots in this current vocabulary.
+/// every Bot has. The retired application tool names live in
+/// [`LEGACY_APP_NAMES`] and are included by [`is_builtin`] for historical
+/// replay without taking slots in this current vocabulary.
 pub const NAMES: [&str; 80] = [
     SHELL,
     READ_FILE,
@@ -315,9 +308,9 @@ pub const AUTOMATION_NAMES: [&str; 6] = [
 
 /// Returns whether a tool name is one the loop declares itself.
 ///
-/// The current vocabulary plus the version-gated legacy application tools
-/// offered to an older Local Computer daemon are built in; a server's tool is
-/// named by the server, so it is never built in.
+/// The current vocabulary plus the retired application tool names kept for
+/// historical replay are built in; a server's tool is named by the server, so
+/// it is never built in.
 #[must_use]
 pub fn is_builtin(name: &str) -> bool {
     NAMES.contains(&name) || LEGACY_APP_NAMES.contains(&name)

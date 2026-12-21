@@ -466,9 +466,9 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                         Ok(selection) => selection,
                         Err(error) => return Ok(ActionResult::failed(error)),
                     };
-                    // The script runs as a Shell-class action, so a Computer
-                    // that cannot receive the file credential must fail the
-                    // action before the Vault use is recorded.
+                    // The script runs as a Shell-class action, so a lazy
+                    // Computer binds before the Vault use is recorded and an
+                    // offline one fails visibly instead of recording a use.
                     let script_action = Action::RunScript {
                         name: identity.name,
                         content,
@@ -481,7 +481,7 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                         return Ok(ActionResult::failed(reason));
                     }
                     // Bind the Computer before deciding delivery: a wake or a
-                    // reconnect here exposes the version the script will
+                    // reconnect here determines the runtime the script will
                     // actually travel over.
                     let runtime = match self.runtime_for(target).await {
                         Ok(runtime) => runtime,
@@ -510,16 +510,13 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                     if let Some(reason) = runtime.stale_reason() {
                         return Ok(ActionResult::failed(reason));
                     }
-                    if !selection.entries.is_empty() {
-                        let version = match runtime_channel_version(&runtime).await {
-                            Ok(version) => version,
-                            Err(error) => return Ok(ActionResult::failed(error)),
-                        };
-                        if let Some(reason) =
-                            vault_delivery_refusal(&script_action, &selection.secret_files, version)
-                        {
-                            return Ok(ActionResult::failed(reason));
-                        }
+                    // Bind a lazy channel before the Vault use is audited,
+                    // so an offline Computer fails before `neha.vault.used`
+                    // is recorded.
+                    if !selection.entries.is_empty()
+                        && let Err(error) = runtime.bind().await
+                    {
+                        return Ok(ActionResult::failed(error));
                     }
                     if self.is_closed() {
                         return Ok(ActionResult::failed("the Space is closed"));

@@ -1536,26 +1536,6 @@ mod approval {
             }
             _ => panic!("expected Wait card for process_start with relative cwd"),
         }
-
-        // A v16 daemon refuses `process_read` with `wait_for_exit: true` before approval.
-        let (tx, _rx) = tokio::sync::mpsc::channel(4);
-        local.space.plane.links.connect_with_version(
-            local.computer,
-            tx,
-            crate::computer_link::AccessCapabilities::SUPPORTED,
-            None,
-            None,
-            crate::computer_link::ScreenDeclaration::default(),
-            neha_computer::channel::PROCESS_CWD_WAIT_VERSION - 1,
-            None,
-        );
-        match local.plan(
-            neha_loop::tools::PROCESS_READ,
-            json!({"session_id": "s1", "wait_for_exit": true}),
-        ) {
-            ApprovalPlan::Refuse(reason) => assert!(reason.contains("wait_for_exit"), "{reason}"),
-            _ => panic!("expected Refuse on v16 wait_for_exit"),
-        }
     }
 
     /// A write the User already denied is refused by the deterministic plan
@@ -1631,53 +1611,6 @@ mod approval {
                 }
                 _ => panic!("{mode:?}: a ProcessEvent write always waits for its User"),
             }
-        }
-    }
-
-    /// An older daemon is refused for a background field even when only
-    /// `watch_max_secs` names one, while JSON `null` fields stay absent.
-    #[tokio::test]
-    async fn a_v17_computer_refuses_watch_max_secs_and_ignores_json_nulls() {
-        let local = panel_with("local", false, None).await;
-        let (tx, _rx) = tokio::sync::mpsc::channel(4);
-        local.space.plane.links.connect_with_version(
-            local.computer,
-            tx,
-            crate::computer_link::AccessCapabilities::SUPPORTED,
-            None,
-            None,
-            crate::computer_link::ScreenDeclaration::default(),
-            neha_computer::channel::PROCESS_CWD_WAIT_VERSION,
-            None,
-        );
-        // A tool that serializes its absent fields as `null` still starts a
-        // plain process: the v17 gate judges presence, not the key.
-        if let ApprovalPlan::Refuse(reason) = local.plan(
-            neha_loop::tools::PROCESS_START,
-            json!({
-                "command": "ls",
-                "label": null,
-                "notify_on_exit": null,
-                "watch_idle_secs": null,
-                "watch_max_secs": null,
-            }),
-        ) {
-            assert!(
-                !reason.contains("persistent background"),
-                "JSON nulls are not a background request: {reason}"
-            );
-        }
-        // The maximum watch alone still arms a watch, which the older daemon
-        // cannot represent.
-        match local.plan(
-            neha_loop::tools::PROCESS_START,
-            json!({"command": "ls", "watch_max_secs": 600}),
-        ) {
-            ApprovalPlan::Refuse(reason) => assert!(
-                reason.contains("persistent background process sessions"),
-                "the refusal names the missing capability: {reason}"
-            ),
-            _ => panic!("a watch_max_secs asks for a background capability"),
         }
     }
 
@@ -2943,9 +2876,8 @@ mod approval {
         );
     }
 
-    /// A daemon that manages workspaces serves the Bot its locked folder under
-    /// the live Workspace the Run pinned or the greeting reported; an older
-    /// daemon serves the Bot's identifier folder and must be judged that way.
+    /// A daemon serves the Bot its locked folder under the live Workspace
+    /// the Run pinned or the greeting reported.
     #[tokio::test]
     async fn a_read_grant_aligns_with_the_bots_locked_folder_and_live_workspace() {
         let panel = panel_with("hosted", false, None).await;
@@ -2984,7 +2916,7 @@ mod approval {
             denied: Vec::new(),
             case_insensitive: false,
         };
-        let connect = |version: u32, report: neha::computer::ReadIsolationReport| {
+        let connect = |report: neha::computer::ReadIsolationReport| {
             let (frames, _outgoing) = tokio::sync::mpsc::channel(4);
             panel.space.plane.links.connect_with_version(
                 panel.computer,
@@ -2993,7 +2925,7 @@ mod approval {
                 None,
                 Some(report),
                 crate::computer_link::ScreenDeclaration::default(),
-                version,
+                neha_computer::channel::CHANNEL_VERSION,
                 None,
             );
             panel
@@ -3009,10 +2941,7 @@ mod approval {
             _ => panic!("{path}: expected an approval card"),
         };
 
-        connect(
-            neha_computer::channel::WORKSPACE_MANAGEMENT_VERSION,
-            report.clone(),
-        );
+        connect(report);
         assert_eq!(
             reason("/srv/Live/Scout/notes.txt"),
             ApprovalReason::Rule,
@@ -3022,22 +2951,6 @@ mod approval {
             reason("/srv/Live/other/notes.txt"),
             ApprovalReason::ReadGrant,
             "a read outside the Bot's folder raises its read grant"
-        );
-
-        connect(
-            neha_computer::channel::WORKSPACE_MANAGEMENT_VERSION - 1,
-            report,
-        );
-        let id_folder = format!("/srv/Live/{}/notes.txt", panel.bot.id);
-        assert_eq!(
-            reason(&id_folder),
-            ApprovalReason::Rule,
-            "an older daemon serves the Bot's identifier folder"
-        );
-        assert_eq!(
-            reason("/srv/Live/Scout/notes.txt"),
-            ApprovalReason::ReadGrant,
-            "an older daemon does not serve the locked folder name"
         );
     }
 

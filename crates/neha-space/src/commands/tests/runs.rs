@@ -2024,39 +2024,6 @@ fn screen_tools_need_a_worker_and_a_model_that_reads_images() {
         !browsers_offered_in(&computer("local"), &workers),
         "a Local Computer has no Hosted browser"
     );
-    // A live Worker older than the Hosted browser channel is not offered the
-    // tools, so the Run never advertises tools the channel will refuse.
-    let hosted = computer("hosted");
-    let (frames, _old_incoming) = tokio::sync::mpsc::channel(1);
-    workers.connect_with_version(
-        hosted.id,
-        frames,
-        crate::computer_link::AccessCapabilities::SUPPORTED,
-        None,
-        None,
-        crate::computer_link::ScreenDeclaration::default(),
-        neha::computer::BROWSER_CDP_VERSION - 1,
-        None,
-    );
-    assert!(
-        !browsers_offered_in(&hosted, &workers),
-        "a channel version 23 Worker is not offered Hosted browser tools"
-    );
-    let (frames, _new_incoming) = tokio::sync::mpsc::channel(1);
-    workers.connect_with_version(
-        hosted.id,
-        frames,
-        crate::computer_link::AccessCapabilities::SUPPORTED,
-        None,
-        None,
-        crate::computer_link::ScreenDeclaration::default(),
-        neha::computer::BROWSER_CDP_VERSION,
-        None,
-    );
-    assert!(
-        browsers_offered_in(&hosted, &workers),
-        "a channel version 24 Worker is offered Hosted browser tools"
-    );
 }
 
 #[tokio::test]

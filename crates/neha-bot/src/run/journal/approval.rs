@@ -386,8 +386,8 @@ fn plan_approval_bound_with_taint(
         computer_view.workspace = workspace.to_owned();
     }
     // Phase 1 capability preflight: draining -> owner-only Local -> offline
-    // Local -> process/browser channel versions. Runs strictly before
-    // `transfer_precheck` and before the `local && PROCESS_STOP` early allow.
+    // Local. Runs strictly before `transfer_precheck` and before the
+    // `local && PROCESS_STOP` early allow.
     if let Err(reason) = check_target_capabilities(
         state,
         log.plane.quota.as_ref(),
@@ -864,8 +864,8 @@ fn plan_approval_bound_with_taint(
         .filter(|rule| !ssh_path_unnamed || rule.effect == RuleEffect::Ask)
         .cloned()
         .collect();
-    // Phase 2 capability preflight: app control (`offers_apps` -> v22) and
-    // blind Vault secret typing (v16 -> Vault entry & field-key validation).
+    // Phase 2 capability preflight: app control (`offers_apps`) and blind
+    // Vault secret typing (Vault entry & field-key validation).
     let forced_secret_fill = match check_app_and_secret_screen(
         state,
         log.links(),
@@ -1327,19 +1327,9 @@ fn plan_approval_bound_with_taint(
     let grant_holds_denied = grant.as_ref().is_some_and(|(folder, _)| {
         crate::approval::folder_holds_denied(folder, read_isolation.as_ref(), style)
     });
-    // A daemon that manages workspaces serves the Bot its locked folder under
-    // the live Workspace the Run pinned or the greeting reported; an older one
-    // serves the Bot's identifier. Naming the wrong folder would raise or hide
-    // a card for a path the machine already allows.
-    let locked_folders = log
-        .links()
-        .channel_version(computer)
-        .is_none_or(|version| version >= neha::computer::WORKSPACE_MANAGEMENT_VERSION);
-    let bot_folder = if locked_folders {
-        bot.effective_workspace_dir().into_owned()
-    } else {
-        bot.id.to_string()
-    };
+    // The daemon serves the Bot its locked folder under the live Workspace
+    // the Run pinned or the greeting reported.
+    let bot_folder = bot.effective_workspace_dir().into_owned();
     let workspace = crate::computer_access::run_workspace(state, &run, computer, Some(log.links()));
     let read = read_grant_for(ReadTarget {
         access: &access,
