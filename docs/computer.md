@@ -78,7 +78,8 @@ also be a Local Computer for a Space elsewhere; the daemon dials the Space, so
 no inbound port or public SSH listener is required.
 
 Install the CLI once, as the account that will serve the Computer. Use the
-prebuilt Linux archive from the release, or build a checkout:
+prebuilt Linux archive (`linux-x86_64` or `linux-aarch64`) from the release, or
+build a checkout:
 
 ```bash
 # Prebuilt archive: extract it and install the binary it contains.
@@ -89,17 +90,18 @@ python3 scripts/install.py --prefix /usr/local
 
 ```
 
-`neha computer run` is a foreground process. Pair once as that same account,
-with the same `NEHA_COMPUTER_HOME` the service will use; pairing needs the
-Space owner's approval or a startup ticket:
+`neha computer run` is a foreground process. Pair and install the user systemd
+service in one step as that account, with the same `NEHA_COMPUTER_HOME` the
+service will use; pairing needs the Space owner's approval or a startup ticket:
+
+```bash
+neha computer pair --space https://neha.example.com --install-service
+```
+
+Or run pairing and service installation separately:
 
 ```bash
 neha computer pair --space https://neha.example.com
-```
-
-Then install and start the service:
-
-```bash
 neha computer service install
 ```
 
@@ -174,7 +176,7 @@ To pair this Computer, sign in to https://neha.example.com and enter code 7K3M-9
 Waiting for approval...
 ```
 
-Sign in to the Space on any client. In **Settings → Personal Computers**, choose **Add a computer** → **Add another computer or server (command line)**. That view holds the copyable pairing command, the code field, and a hint to run `neha computer service install` on Linux or `neha computer run` on the target machine after pairing. In a browser, the **Add a computer** list starts with **Add this computer (recommended)**, which points to the Neha desktop app for adding the machine you are using without a command line. You can also enter the code with `neha computer add <code>`, or paste it to your Primary Bot in Chat: the Bot asks on a one-time Approval card to claim the code, with an optional name for the Computer, and claims it after you allow. After the code is accepted the view opens the new Computer's detail page; if the machine is still offline, the page repeats the command to bring it online. The machine polls the Space and saves the pairing when a signed-in User approves it, then prints the new Computer:
+Sign in to the Space on any client. In **Settings → Personal Computers**, choose **Add a computer** → **Add another computer or server (command line)**. That view holds the copyable pairing command, the code field, a link to download the prebuilt Linux `x86_64`/`aarch64` CLI archive, a hint to add `--install-service` on Linux servers to install and start the systemd user service automatically, and the post-pairing `neha computer service install` / `neha computer run` commands. In a browser, the **Add a computer** list starts with **Add this computer (recommended)**, which points to the Neha desktop app for adding the machine you are using without a command line. You can also enter the code with `neha computer add <code>`, or paste it to your Primary Bot in Chat: the Bot asks on a one-time Approval card to claim the code, with an optional name for the Computer, and claims it after you allow. After the code is accepted the view opens the new Computer's detail page; if the machine is still offline, the page repeats the command to bring it online. The machine polls the Space and saves the pairing when a signed-in User approves it, then prints the new Computer:
 
 ```text
 Paired Computer <computer-id> with https://neha.example.com.

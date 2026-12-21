@@ -4637,3 +4637,36 @@ fn cli_exposes_every_user_facing_command_call() {
         "Excluded CommandCall variants are now constructed in CLI production code — move them to EXPOSED_VARIANTS: {unexpected_excluded:?}"
     );
 }
+
+#[test]
+fn computer_pair_parses_install_service_flag() {
+    let Top::Computer {
+        command:
+            super::computer::ComputerCommand::Pair {
+                space,
+                install_service,
+                ..
+            },
+    } = parse(&[
+        "computer",
+        "pair",
+        "--space",
+        "https://neha.example.com",
+        "--install-service",
+    ])
+    else {
+        panic!("expected computer pair --install-service");
+    };
+    assert_eq!(space.as_deref(), Some("https://neha.example.com"));
+    assert!(install_service);
+
+    let Top::Computer {
+        command: super::computer::ComputerCommand::Pair {
+            install_service, ..
+        },
+    } = parse(&["computer", "pair"])
+    else {
+        panic!("expected computer pair");
+    };
+    assert!(!install_service);
+}

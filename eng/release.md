@@ -19,7 +19,7 @@ The release workflow must validate the tag and workspace version before it creat
 | --- | --- |
 | Windows | `Neha-Setup-<version>.exe`, `Neha-Setup-<version>.exe.blockmap`, `latest.yml` |
 | Android | `Neha-<version>-release.apk`, `android-latest.json` |
-| Linux | `neha-v<version>-linux-x86_64.tar.gz`, `neha-v<version>-linux-x86_64.tar.gz.sha256` |
+| Linux | `neha-v<version>-linux-x86_64.tar.gz`, `neha-v<version>-linux-x86_64.tar.gz.sha256`, `neha-v<version>-linux-aarch64.tar.gz`, `neha-v<version>-linux-aarch64.tar.gz.sha256` |
 | Containers | `neha-worker`, `neha-space`, `neha-supervisor`, `neha-supervisor-k8s` in GHCR |
 
 - Publishing must change the draft to published in one transition with non-empty release notes, and Beta release notes must carry the `neha deployment backup` preview warning. A Beta must publish as a prerelease with `latest` false; a Stable must publish as not a prerelease, with `latest` set only when it is the newest Stable release.

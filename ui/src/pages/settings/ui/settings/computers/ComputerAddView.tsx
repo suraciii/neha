@@ -198,6 +198,20 @@ export default function ComputerAddView(props: { ctx: ComputersViewContext }) {
             command={`neha computer pair --space ${location.origin}`}
             description="settings.computers.pair.commandHint"
           />
+          <p class="field__hint">
+            {t("settings.computers.pair.linuxOneStep.before")}{" "}
+            <code class="mono">--install-service</code>{" "}
+            {t("settings.computers.pair.linuxOneStep.after")}
+            {t("settings.computers.pair.linuxOneStep.after").endsWith("。") ? "" : " "}
+            <a
+              class="computers-add__hint-link"
+              href={DESKTOP_RELEASES_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {t("settings.computers.pair.installCli")}
+            </a>
+          </p>
           <div class="computers-add__address">
             <span class="field__label">{t("settings.computers.pair.address")}</span>
             <code class="mono computers-add__address-value">{location.origin}</code>

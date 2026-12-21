@@ -1177,8 +1177,13 @@ describe("ComputersSection confirmations", () => {
     // Pairing is not yet online: the page names the Next commands for the
     // target machine, with the commands kept as code literals.
     expect(view.container.textContent).toContain("After pairing, on the target machine run");
+    expect(view.container.textContent).toContain("--install-service");
     expect(view.container.textContent).toContain("neha computer service install");
     expect(view.container.textContent).toContain("neha computer run");
+    const cliLink = view.getByRole("link", { name: "Download Neha CLI" });
+    expect(cliLink.getAttribute("href")).toBe("https://github.com/suraciii/neha/releases");
+    expect(cliLink.getAttribute("target")).toBe("_blank");
+    expect(cliLink.getAttribute("rel")).toBe("noopener noreferrer");
     press(view.getByRole("button", { name: "Copy command" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(command));
     await waitFor(() =>
