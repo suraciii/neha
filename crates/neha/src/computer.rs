@@ -213,6 +213,17 @@ impl ToolOutput {
             shell: None,
         }
     }
+
+    /// Replaces embedded NUL bytes (`'\0'`) with `U+FFFD` so tool outputs
+    /// stay safe for PostgreSQL `TEXT` columns and strict model APIs.
+    #[must_use]
+    pub fn sanitize_nul(mut self) -> Self {
+        self.text = sanitize_nul(self.text);
+        if let Some(shell) = self.shell.as_mut() {
+            shell.stdout = sanitize_nul(std::mem::take(&mut shell.stdout));
+        }
+        self
+    }
 }
 
 /// What an action returned.
@@ -246,6 +257,15 @@ impl ActionResult {
             output: ToolOutput::full(message.clone()),
             error: Some(message),
         }
+    }
+
+    /// Replaces embedded NUL bytes (`'\0'`) across output text, shell stdout,
+    /// and error text.
+    #[must_use]
+    pub fn sanitize_nul(mut self) -> Self {
+        self.output = self.output.sanitize_nul();
+        self.error = self.error.map(sanitize_nul);
+        self
     }
 }
 
@@ -2353,10 +2373,41 @@ pub struct McpToolResult {
 pub const HEAD_BYTES: usize = 8 * 1024;
 /// How many bytes of the end an output keeps.
 pub const TAIL_BYTES: usize = 24 * 1024;
+/// How many leading bytes `read_file` samples to detect non-text binary files.
+pub const BINARY_SNIFF_BYTES: usize = 8 * 1024;
 /// The largest file one read returns whole; a larger file keeps a head and tail.
 pub const MAX_READ_BYTES: usize = 8 * 1024 * 1024;
 /// How many complete stdout bytes a shell result carries to the Space.
 const MAX_SHELL_STDOUT_BYTES: usize = 1024 * 1024;
+
+/// Replaces embedded NUL bytes (`'\0'`) with `U+FFFD`.
+///
+/// Rust strings allow `U+0000` as valid UTF-8, while PostgreSQL `TEXT` columns
+/// reject `0x00` outright and several model APIs reject NUL bytes in tool
+/// results. Replacing `'\0'` with `U+FFFD` matches `String::from_utf8_lossy`
+/// for invalid UTF-8 bytes and avoids allocating on clean text.
+#[must_use]
+pub fn sanitize_nul(text: String) -> String {
+    if text.contains('\0') {
+        text.replace('\0', "\u{FFFD}")
+    } else {
+        text
+    }
+}
+
+/// Decodes arbitrary command or file bytes as UTF-8, replacing both invalid
+/// UTF-8 sequences and embedded NUL bytes (`0x00`) with `U+FFFD`.
+#[must_use]
+pub fn decode_utf8_lossy(bytes: &[u8]) -> String {
+    sanitize_nul(String::from_utf8_lossy(bytes).into_owned())
+}
+
+/// Returns whether the leading [`BINARY_SNIFF_BYTES`] sample contains a NUL
+/// byte (`0x00`), indicating a non-UTF-8 / binary file.
+#[must_use]
+pub fn looks_binary(bytes: &[u8]) -> bool {
+    bytes[..bytes.len().min(BINARY_SNIFF_BYTES)].contains(&0)
+}
 
 /// Keeps a bounded head and tail, naming the bytes in between.
 #[must_use]
@@ -2579,7 +2630,7 @@ pub fn render_shell(
                 // The Space redacts the complete stdout and computes this digest;
                 // the Computer never records or hashes plaintext itself.
                 stdout_sha256: String::new(),
-                stdout: String::from_utf8_lossy(stdout.raw()).into_owned(),
+                stdout: decode_utf8_lossy(stdout.raw()),
                 stdout_truncated: stdout.total > (HEAD_BYTES + TAIL_BYTES) as u64,
                 stdout_complete: stdout.raw_complete,
             })
@@ -2600,12 +2651,12 @@ pub fn render_shell(
     if total <= (HEAD_BYTES + TAIL_BYTES) as u64 {
         if stdout.total > 0 {
             text.push_str("stdout:\n");
-            text.push_str(&String::from_utf8_lossy(&stdout.full()));
+            text.push_str(&decode_utf8_lossy(&stdout.full()));
             text.push('\n');
         }
         if stderr.total > 0 {
             text.push_str("stderr:\n");
-            text.push_str(&String::from_utf8_lossy(&stderr.full()));
+            text.push_str(&decode_utf8_lossy(&stderr.full()));
             text.push('\n');
         }
         return ToolOutput {
@@ -2630,12 +2681,12 @@ pub fn render_shell(
     let stderr_tail = stderr.suffix(tail_stderr);
     if !stdout_head.is_empty() {
         text.push_str("stdout:\n");
-        text.push_str(&String::from_utf8_lossy(&stdout_head));
+        text.push_str(&decode_utf8_lossy(&stdout_head));
         text.push('\n');
     }
     if !stderr_head.is_empty() {
         text.push_str("stderr:\n");
-        text.push_str(&String::from_utf8_lossy(&stderr_head));
+        text.push_str(&decode_utf8_lossy(&stderr_head));
         text.push('\n');
     }
     let shown =
@@ -2644,12 +2695,12 @@ pub fn render_shell(
     text.push_str(&format!("[... {omitted} bytes omitted ...]\n"));
     if !stdout_tail.is_empty() {
         text.push_str("stdout tail:\n");
-        text.push_str(&String::from_utf8_lossy(&stdout_tail));
+        text.push_str(&decode_utf8_lossy(&stdout_tail));
         text.push('\n');
     }
     if !stderr_tail.is_empty() {
         text.push_str("stderr tail:\n");
-        text.push_str(&String::from_utf8_lossy(&stderr_tail));
+        text.push_str(&decode_utf8_lossy(&stderr_tail));
         text.push('\n');
     }
 
@@ -2763,8 +2814,9 @@ pub type PictureEncoder = fn(&[u8], PictureFormat) -> Result<Picture, String>;
 ///
 /// # Errors
 ///
-/// Returns the refusal for an image larger than the read limit or one the
-/// adapter cannot decode.
+/// Returns the refusal for an image larger than the read limit, an image the
+/// adapter cannot decode, or a non-image binary file whose leading sample
+/// contains a NUL byte (`0x00`).
 pub fn render_file(
     bytes: &[u8],
     tail: Option<&[u8]>,
@@ -2791,9 +2843,14 @@ pub fn render_file(
             Err(error) => Err(format!("cannot read image {shown}: {error}")),
         };
     }
+    if looks_binary(bytes) {
+        return Err(format!(
+            "cannot read {shown} as text: binary file ({length} bytes); use a script or tool to inspect it"
+        ));
+    }
     let output = match tail {
         Some(tail) => join_head_and_tail(bytes, tail, length),
-        None => truncate(String::from_utf8_lossy(bytes).into_owned()),
+        None => truncate(decode_utf8_lossy(bytes)),
     };
 
     Ok(FileContent::Text(output))
@@ -2803,9 +2860,9 @@ fn join_head_and_tail(head: &[u8], tail: &[u8], length: u64) -> ToolOutput {
     let omitted = length
         .saturating_sub(head.len() as u64)
         .saturating_sub(tail.len() as u64);
-    let mut text = String::from_utf8_lossy(head).into_owned();
+    let mut text = decode_utf8_lossy(head);
     text.push_str(&format!("\n[... {omitted} bytes omitted ...]\n"));
-    text.push_str(&String::from_utf8_lossy(tail));
+    text.push_str(&decode_utf8_lossy(tail));
 
     ToolOutput {
         text,
@@ -2857,10 +2914,11 @@ fn signal_name(signal: i32) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{
-        AppAction, AppControlDriver, AppMouseButton, BrowserAction, ComputerMcpServerConfig,
-        ComputerMcpServerConfigInput, FileContent, HEAD_BYTES, MAX_READ_BYTES, Picture,
-        PictureFormat, ScreenCommand, SecretText, ShellStream, TAIL_BYTES,
-        app_observe_version_refusal, render_file, truncate,
+        ActionResult, ActionStatus, AppAction, AppControlDriver, AppMouseButton,
+        BINARY_SNIFF_BYTES, BrowserAction, ComputerMcpServerConfig, ComputerMcpServerConfigInput,
+        DEFAULT_TIMEOUT, FileContent, HEAD_BYTES, MAX_READ_BYTES, Picture, PictureFormat,
+        ScreenCommand, SecretText, ShellExit, ShellOutcome, ShellOutput, ShellStream, TAIL_BYTES,
+        ToolOutput, app_observe_version_refusal, render_file, render_shell, truncate,
     };
     use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -3112,6 +3170,138 @@ mod tests {
             error,
             "cannot read image bad.jpg: the image could not be decoded: broken"
         );
+    }
+
+    #[test]
+    fn render_file_refuses_non_image_binary_and_sanitizes_late_nul_in_text() {
+        // ELF binary, ZIP archive, and UTF-16LE text all carry NUL in the leading sample.
+        for (name, bytes) in [
+            ("agy", b"\x7fELF\x02\x01\x01\x00rest".as_slice()),
+            ("archive.docx", b"PK\x03\x04\x14\x00\x06\x00".as_slice()),
+            ("utf16.txt", b"\xff\xfeH\x00i\x00".as_slice()),
+        ] {
+            let error = render_file(bytes, None, bytes.len() as u64, name, picture)
+                .expect_err("binary files must be refused as text");
+            assert!(
+                error.contains("binary file") && error.contains(name),
+                "unexpected error for {name}: {error}"
+            );
+        }
+
+        // Recognized images whose headers carry 0x00 still decode as pictures
+        // rather than tripping the binary text guard.
+        let png_with_nul = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+        let Ok(FileContent::Picture { text, .. }) = render_file(
+            png_with_nul,
+            None,
+            png_with_nul.len() as u64,
+            "chart.png",
+            picture,
+        ) else {
+            panic!("PNG header containing 0x00 must still decode as Picture");
+        };
+        assert!(text.contains("chart.png"), "{text}");
+
+        // Oversized binary (>8 MiB head+tail read) is refused with the real byte count.
+        let elf_head = b"\x7fELF\x02\x01\x01\x00payload";
+        let big_error = render_file(
+            elf_head,
+            Some(b"tail"),
+            369_959_912,
+            "/usr/local/bin/tool",
+            picture,
+        )
+        .expect_err("oversized ELF binary must be refused");
+        assert!(
+            big_error.contains("369959912 bytes") && big_error.contains("binary file"),
+            "{big_error}"
+        );
+
+        // Plain empty and UTF-8 text pass untouched.
+        let Ok(FileContent::Text(empty)) = render_file(b"", None, 0, "empty.txt", picture) else {
+            panic!("empty file is valid text");
+        };
+        assert_eq!(empty.text, "");
+
+        // An oversized text file with a stray NUL in its tail sanitizes through join_head_and_tail.
+        let Ok(FileContent::Text(oversized_text)) = render_file(
+            b"clean head\n",
+            Some(b"tail\x00end"),
+            MAX_READ_BYTES as u64 + 64,
+            "huge.log",
+            picture,
+        ) else {
+            panic!("oversized text file with NUL in tail stays readable");
+        };
+        assert!(oversized_text.truncated);
+        assert!(!oversized_text.text.contains('\0'));
+        assert!(oversized_text.text.contains("tail\u{FFFD}end"));
+
+        // A predominantly text file with a stray NUL past BINARY_SNIFF_BYTES is sanitized
+        // instead of failing or emitting raw 0x00 into PostgreSQL.
+        let mut late_nul = vec![b'a'; BINARY_SNIFF_BYTES + 16];
+        late_nul[BINARY_SNIFF_BYTES + 4] = 0;
+        let Ok(FileContent::Text(rendered)) =
+            render_file(&late_nul, None, late_nul.len() as u64, "app.log", picture)
+        else {
+            panic!("text file with late NUL stays readable");
+        };
+        assert!(!rendered.text.contains('\0'));
+        assert!(rendered.text.contains('\u{FFFD}'));
+    }
+
+    #[test]
+    fn render_shell_and_action_result_replace_nul_bytes_with_replacement_char() {
+        // Small shell output with binary NULs keeps surrounding readable text.
+        let mut stdout = ShellStream::new();
+        let mut stderr = ShellStream::new();
+        stdout.push(b"file: ELF 64-bit\n\x7fELF\x02\x00\x00tail");
+        stderr.push(b"warn\x00msg");
+        let outcome = ShellOutcome {
+            exit: ShellExit::Code(0),
+            ..ShellOutcome::default()
+        };
+        let rendered = render_shell(&stdout, &stderr, &outcome, DEFAULT_TIMEOUT);
+        assert!(!rendered.text.contains('\0'));
+        assert!(rendered.text.contains("file: ELF 64-bit"));
+        assert!(rendered.text.contains("\u{FFFD}\u{FFFD}tail"));
+        assert!(rendered.text.contains("warn\u{FFFD}msg"));
+        let shell = rendered.shell.expect("complete shell output present");
+        assert!(!shell.stdout.contains('\0'));
+        assert!(shell.stdout.contains("\u{FFFD}\u{FFFD}tail"));
+
+        // Truncated head+tail shell output also eliminates NUL from every slice.
+        let mut big_out = ShellStream::new();
+        big_out.push(b"head\x00part");
+        big_out.push(&vec![b'x'; HEAD_BYTES + TAIL_BYTES]);
+        big_out.push(b"end\x00tail");
+        let big = render_shell(&big_out, &ShellStream::new(), &outcome, DEFAULT_TIMEOUT);
+        assert!(big.truncated);
+        assert!(!big.text.contains('\0'));
+        assert!(big.text.contains("head\u{FFFD}part"));
+        assert!(big.text.contains("end\u{FFFD}tail"));
+
+        // ActionResult::sanitize_nul cleans legacy/untrusted results uniformly.
+        let dirty = ActionResult {
+            status: ActionStatus::Failed,
+            output: ToolOutput {
+                text: "out\0here".to_owned(),
+                truncated: false,
+                omitted_bytes: 0,
+                shell: Some(Box::new(ShellOutput {
+                    exit_code: Some(1),
+                    stdout_sha256: String::new(),
+                    stdout: "raw\0out".to_owned(),
+                    stdout_truncated: false,
+                    stdout_complete: true,
+                })),
+            },
+            error: Some("err\0msg".to_owned()),
+        };
+        let clean = dirty.sanitize_nul();
+        assert_eq!(clean.output.text, "out\u{FFFD}here");
+        assert_eq!(clean.output.shell.unwrap().stdout, "raw\u{FFFD}out");
+        assert_eq!(clean.error.as_deref(), Some("err\u{FFFD}msg"));
     }
 
     #[test]

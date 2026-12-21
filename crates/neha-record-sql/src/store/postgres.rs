@@ -7641,4 +7641,191 @@ mod runtime_read_tests {
         drop(projected);
         pool.close().await;
     }
+
+    #[tokio::test]
+    async fn postgres_nul_bytes_in_projected_text_and_reasoning_persist_without_0x00_error() {
+        use std::sync::Arc;
+
+        use neha::record::{Author, EventDraft, EventKind};
+
+        use super::PostgresStore;
+        use crate::store::{AppendRequest, ProjectedStore, RecordBackend};
+
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
+        let space = Id::new();
+        let pg = Arc::new(PostgresStore::open((*pool).clone(), space).await.unwrap());
+        let projected = ProjectedStore::open(pg.clone()).await.unwrap();
+
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let msg = Id::new();
+        let run = Id::new();
+        let action = Id::new();
+
+        // Simulate legacy events or pasted text containing embedded NUL bytes (`\0`).
+        // PostgreSQL TEXT columns reject 0x00, so projection writes replace NUL with
+        // U+FFFD and reasoning writes replace NUL with a 1-byte space rather than
+        // aborting the transaction.
+        let setup_commit = projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "nul:setup".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({"computer": computer, "owner": owner, "kind": "local", "workspace": "/tmp"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({"bot": bot, "owner": owner, "name": "Scout", "computer": computer, "chat": chat}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": msg, "chat": chat, "text": "paste\0here"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({"run": run, "chat": chat, "bot": bot, "command": run, "message": msg}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({"run": run, "chat": chat, "bot": bot, "command": run, "message": msg}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({"run": run, "action": action, "step": 1, "tool": "shell", "arguments": {"command": "head -60 /bin/ls"}}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionFinished,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "action": action,
+                            "step": 1,
+                            "tool": "shell",
+                            "status": "succeeded",
+                            "output": "exit code: 0\nstdout:\n\x7fELF\x00\x00done",
+                            "error": "warn\x00note",
+                            "truncated": false,
+                            "omitted_bytes": 0,
+                        }),
+                    )
+                    .acting(owner),
+                ],
+            ))
+            .await
+            .unwrap();
+
+        let msg_seq = setup_commit
+            .events
+            .iter()
+            .find(|event| event.kind == EventKind::MessageAdded)
+            .expect("MessageAdded event recorded")
+            .seq;
+        let reasoning = neha_record::store::ReasoningRow {
+            text: Some("think\0step".to_owned()),
+            preview: "think\0step".to_owned(),
+            text_bytes: "think\0step".len() as u64,
+            omitted_bytes: 0,
+            redacted: false,
+        };
+        projected
+            .append(
+                AppendRequest::new(
+                    Id::new(),
+                    "nul:reasoning-and-compaction".to_owned(),
+                    vec![
+                        EventDraft::new(
+                            EventKind::RunReply,
+                            Author::Bot(bot),
+                            json!({"run": run, "step": 1, "content": "done\0ok", "calls": []}),
+                        )
+                        .acting(owner),
+                        EventDraft::new(
+                            EventKind::ChatCompacted,
+                            Author::Bot(bot),
+                            json!({
+                                "chat": chat,
+                                "thread": null,
+                                "bot": bot,
+                                "up_to_seq": msg_seq,
+                                "summary": "compact\0summary",
+                            }),
+                        )
+                        .acting(owner),
+                    ],
+                )
+                .with_reasoning(neha_record::store::ReasoningWrite {
+                    run,
+                    step: 1,
+                    row: Some(reasoning),
+                }),
+            )
+            .await
+            .unwrap();
+
+        let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+            .await
+            .unwrap();
+        let (stored_output, stored_error): (String, Option<String>) = sqlx::query_as(
+            "SELECT output, error FROM run_actions WHERE space_id = $1 AND action_id = $2",
+        )
+        .bind(*space.as_uuid())
+        .bind(action.to_string())
+        .fetch_one(tx.conn_mut())
+        .await
+        .unwrap();
+        assert_eq!(
+            stored_output,
+            "exit code: 0\nstdout:\n\x7fELF\u{FFFD}\u{FFFD}done"
+        );
+        assert_eq!(stored_error.as_deref(), Some("warn\u{FFFD}note"));
+
+        let (stored_message, stored_compacted_summary): (String, Option<String>) = sqlx::query_as(
+            "SELECT text, compacted_summary FROM messages WHERE space_id = $1 AND message_id = $2",
+        )
+        .bind(*space.as_uuid())
+        .bind(msg.to_string())
+        .fetch_one(tx.conn_mut())
+        .await
+        .unwrap();
+        assert_eq!(stored_message, "paste\u{FFFD}here");
+        assert_eq!(
+            stored_compacted_summary.as_deref(),
+            Some("compact\u{FFFD}summary")
+        );
+        tx.commit().await.unwrap();
+
+        let stored_reasoning = pg.reasoning(run, 1).await.unwrap().unwrap();
+        assert_eq!(stored_reasoning.row.text.as_deref(), Some("think step"));
+        assert_eq!(stored_reasoning.row.preview, "think step");
+
+        projected.checkpoint().await.unwrap();
+        drop(projected);
+        pool.close().await;
+    }
 }
