@@ -67,6 +67,7 @@ fn main() {
         neha::record::ScreenGeometry,
         neha::computer::McpServerInfo,
         neha::computer::McpServerState,
+        neha::computer::ComputerMcpServerConfig,
         neha::record::SshAuthKind,
         neha::record::SshComputerConfig,
         neha::record::CredentialExpired,

@@ -270,7 +270,7 @@ pub fn machine_controls(lock_path: PathBuf) -> MachineControls {
 pub async fn worker() -> Result<()> {
     let config = Config::from_worker_env()?;
     println!("Hosted Computer worker {} is starting.", config.computer);
-    println!("Workspace root: {}", config.workspace.display());
+    println!("Working directory: {}", config.workspace.display());
     let (stop_tx, stopped) = tokio::sync::watch::channel(false);
     let mut shutdown = signals::Stop::install().context("cannot listen for a stop signal")?;
     let serving = serve_space(config, true, Vec::new(), Vec::new(), stopped, None, None);

@@ -66,8 +66,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
 use neha::record::ScreenGeometry;
 use neha_computer::channel::{
-    DeviceFrame, HostFrame, McpContentBlock, McpServerInfo, McpServerState, McpToolInfo,
-    PlatformOs, WirePicture,
+    ComputerMcpServerConfig, DeviceFrame, HostFrame, McpContentBlock, McpServerInfo,
+    McpServerState, McpToolInfo, PlatformOs, WirePicture,
 };
 use neha_computer::{Action, ActionResult, ActionStatus};
 #[cfg(feature = "test-support")]
@@ -326,6 +326,14 @@ pub enum Answer {
         content: Vec<McpResultBlock>,
         /// Whether the server reported a tool-level error.
         is_error: bool,
+    },
+    /// The Computer answered a Computer MCP configuration read or replacement.
+    McpConfig {
+        /// The effective configuration the Computer serves; empty when the
+        /// configuration was refused.
+        servers: Vec<ComputerMcpServerConfig>,
+        /// Why the Computer refused to read or save the configuration.
+        error: Option<String>,
     },
     /// The channel went away before it answered.
     Gone(String),
@@ -1103,6 +1111,40 @@ impl ComputerLink {
             .await
     }
 
+    /// Reads this Computer's owner-configured MCP servers and waits for its
+    /// answer.
+    ///
+    /// Only the caller that already checked ownership and the channel version
+    /// sends this frame. The configuration travels only over this owner-only
+    /// channel and is never written to the Space's Record.
+    pub async fn mcp_config_get(&self, id: u64) -> Answer {
+        self.request(id, HostFrame::McpConfigGet { id }).await
+    }
+
+    /// Replaces this Computer's owner-configured MCP servers with the complete
+    /// `servers` table and waits for the daemon's answer.
+    ///
+    /// The daemon validates, saves atomically, and hot-reloads the table; the
+    /// answer names the effective configuration, and a successful save is
+    /// followed by a `DeviceFrame::McpInventoryUpdated` push.
+    pub async fn mcp_config_set(&self, id: u64, servers: Vec<ComputerMcpServerConfig>) -> Answer {
+        self.request(id, HostFrame::McpConfigSet { id, servers })
+            .await
+    }
+
+    /// Asks this Computer to remove one empty Bot folder, best-effort.
+    ///
+    /// The notice carries no id and asks for no answer; the daemon removes
+    /// only an empty, direct, non-symlink child of its current Workspace and
+    /// ignores anything else. A caller gates on
+    /// [`neha::computer::REMOVE_EMPTY_BOT_DIR_VERSION`] first so an older
+    /// daemon never receives an unknown frame.
+    pub fn remove_empty_bot_dir(&self, workspace_dir: &str) -> bool {
+        self.notify(HostFrame::RemoveEmptyBotDir {
+            workspace_dir: workspace_dir.to_owned(),
+        })
+    }
+
     /// Runs one action, naming the screen generation a screen-input action was
     /// decided from.
     ///
@@ -1673,6 +1715,9 @@ pub fn answer(frame: DeviceFrame) -> Option<(u64, Answer)> {
                 is_error,
             },
         )),
+        DeviceFrame::McpConfig { id, servers, error } => {
+            Some((id, Answer::McpConfig { servers, error }))
+        }
         // A screen's outcome belongs to its own connection: the Space reads
         // these frames to tell a waiting viewer what happened.
         DeviceFrame::ScreenFailed { .. }
@@ -1681,6 +1726,7 @@ pub fn answer(frame: DeviceFrame) -> Option<(u64, Answer)> {
         | DeviceFrame::ProcessEnded { .. }
         | DeviceFrame::ProcessWatchFired { .. }
         | DeviceFrame::ProcessSync { .. }
+        | DeviceFrame::McpInventoryUpdated { .. }
         | DeviceFrame::Hello { .. }
         | DeviceFrame::Permissions { .. }
         | DeviceFrame::Pong => None,
@@ -2064,6 +2110,19 @@ impl ComputerLinks {
     #[must_use]
     pub fn mcp_error(&self, computer: Id) -> Option<String> {
         self.link(computer).and_then(|link| link.mcp_error())
+    }
+
+    /// Asks a live Computer to remove one empty Bot folder, best-effort.
+    ///
+    /// A Computer that speaks an older channel never receives the frame: an
+    /// older daemon would close its whole channel on an unknown frame, and a
+    /// folder left behind is harmless. The daemon enforces the path fence and
+    /// never deletes a non-empty folder.
+    pub fn remove_empty_bot_dir(&self, computer: Id, workspace_dir: &str) -> bool {
+        self.link(computer).is_some_and(|link| {
+            link.channel_version() >= neha::computer::REMOVE_EMPTY_BOT_DIR_VERSION
+                && link.remove_empty_bot_dir(workspace_dir)
+        })
     }
 
     /// Returns the tools last listed for one Computer MCP server.
@@ -2476,7 +2535,7 @@ mod tests {
     use base64::Engine as _;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use neha::id::Id;
-    use neha_computer::channel::{DeviceFrame, HostFrame, WirePicture};
+    use neha_computer::channel::{ComputerMcpServerConfig, DeviceFrame, HostFrame, WirePicture};
     use neha_computer::{Action, ActionStatus, ToolOutput};
     use tokio::sync::mpsc;
 
@@ -3530,5 +3589,151 @@ mod tests {
         assert_eq!(max.len(), MAX_OFFICE_PYTHON_BYTES);
         link.set_office_python(Some(max.clone()));
         assert_eq!(links.local_office_python(computer), Some(max));
+    }
+
+    fn wire_server(name: &str) -> ComputerMcpServerConfig {
+        ComputerMcpServerConfig {
+            name: name.to_owned(),
+            command: "npx".to_owned(),
+            args: vec!["-y".to_owned(), "server".to_owned()],
+            env: std::collections::BTreeMap::from([(
+                "API_TOKEN".to_owned(),
+                "owner-value".to_owned(),
+            )]),
+            cwd: Some("/home/ada/work".to_owned()),
+            idle_timeout_secs: Some(600),
+            startup_timeout_secs: Some(30),
+            call_timeout_secs: Some(120),
+        }
+    }
+
+    #[tokio::test]
+    async fn computer_mcp_config_requests_send_the_complete_table_and_resolve_answers() {
+        let (_links, _computer, link, mut outgoing) = connected();
+        let servers = vec![wire_server("local")];
+        let mut get = Box::pin(link.mcp_config_get(21));
+        let frame = tokio::select! {
+            frame = outgoing.recv() => frame.expect("the get request is queued"),
+            result = &mut get => panic!("the get ended before its request: {result:?}"),
+        };
+        assert_eq!(frame, HostFrame::McpConfigGet { id: 21 });
+        link.deliver(
+            21,
+            Answer::McpConfig {
+                servers: servers.clone(),
+                error: None,
+            },
+        );
+        match get.await {
+            Answer::McpConfig {
+                servers: got,
+                error,
+            } => {
+                assert_eq!(got, servers);
+                assert!(error.is_none());
+            }
+            other => panic!("expected the MCP configuration answer, got {other:?}"),
+        }
+
+        let mut set = Box::pin(link.mcp_config_set(22, servers.clone()));
+        let frame = tokio::select! {
+            frame = outgoing.recv() => frame.expect("the set request is queued"),
+            result = &mut set => panic!("the set ended before its request: {result:?}"),
+        };
+        assert_eq!(
+            frame,
+            HostFrame::McpConfigSet {
+                id: 22,
+                servers: servers.clone(),
+            }
+        );
+        link.deliver(
+            22,
+            Answer::McpConfig {
+                servers: Vec::new(),
+                error: Some("the Computer MCP server \"local\" needs a command".to_owned()),
+            },
+        );
+        match set.await {
+            Answer::McpConfig { servers, error } => {
+                assert!(servers.is_empty());
+                assert_eq!(
+                    error.as_deref(),
+                    Some("the Computer MCP server \"local\" needs a command")
+                );
+            }
+            other => panic!("expected the MCP configuration answer, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn computer_mcp_config_answers_and_inventory_pushes_map_as_expected() {
+        let servers = vec![wire_server("local")];
+        let (id, resolved) = answer(DeviceFrame::McpConfig {
+            id: 31,
+            servers: servers.clone(),
+            error: None,
+        })
+        .expect("the configuration answer names its request");
+        assert_eq!(id, 31);
+        assert!(matches!(
+            resolved,
+            Answer::McpConfig { servers: got, error: None } if got == servers
+        ));
+        let (id, resolved) = answer(DeviceFrame::McpConfig {
+            id: 32,
+            servers: Vec::new(),
+            error: Some("bad configuration".to_owned()),
+        })
+        .expect("the refusal names its request");
+        assert_eq!(id, 32);
+        assert!(matches!(
+            resolved,
+            Answer::McpConfig { servers, error: Some(reason) }
+                if servers.is_empty() && reason == "bad configuration"
+        ));
+        assert!(
+            answer(DeviceFrame::McpInventoryUpdated {
+                servers: vec![neha_computer::channel::McpServerInfo {
+                    name: "local".to_owned(),
+                    state: neha_computer::channel::McpServerState::Running,
+                    tool_count: Some(2),
+                }],
+                error: None,
+            })
+            .is_none(),
+            "the inventory push answers no pending request"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_remove_empty_bot_dir_notice_reaches_only_version_26_links() {
+        let (links, computer, _link, mut outgoing) = connected();
+        assert!(links.remove_empty_bot_dir(computer, "bot-1"));
+        assert_eq!(
+            outgoing.recv().await,
+            Some(HostFrame::RemoveEmptyBotDir {
+                workspace_dir: "bot-1".to_owned(),
+            })
+        );
+
+        let links = ComputerLinks::new();
+        let computer = Id::new();
+        let (frames, mut outgoing) = mpsc::channel(FRAME_QUEUE);
+        let _old = links.connect_with_version(
+            computer,
+            frames,
+            AccessCapabilities::SUPPORTED,
+            None,
+            None,
+            ScreenDeclaration::default(),
+            neha_computer::channel::REMOVE_EMPTY_BOT_DIR_VERSION - 1,
+            None,
+        );
+        assert!(
+            !links.remove_empty_bot_dir(computer, "bot-1"),
+            "an older daemon never receives the unknown frame"
+        );
+        assert!(outgoing.try_recv().is_err());
     }
 }

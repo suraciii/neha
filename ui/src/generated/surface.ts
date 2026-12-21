@@ -4,6 +4,7 @@ import type { ProcessSessionView } from "./ProcessSessionView";
 import type { ErrorCode } from "./error";
 import type { Role } from "./identity";
 import type { ActionStatus, AppContextEntry, ApprovalMode, Author, BotAccess, ComputerSharing, Event, GroupBotSubscription, GroupMemberRef, GroupPrincipal, GroupRole, InFlightMode, LocalExecutionPolicy, McpScope, MemoryKind, MemoryScope, NotificationScope, OAuthTokenAuthMethod, OutgoingDraftValues, PageAccess, QuestionDecision, RuleEffect, RunOrigin, RunStatus, ScreenGeometry, SkillLibrary, StandingWorkUpdate, VaultBots, VaultKind, VaultSchema, VaultTemplate } from "./record";
+import type { ComputerMcpServerConfig } from "./state";
 import type { ModelPricing, ProviderScope, SpaceQuotaDefaultSet, SpaceQuotaMemberSet, Usage, UsageSummaryRequest } from "./usage";
 
 /**
@@ -482,7 +483,19 @@ permission: string,
  * Whether to open the operating system's settings directly instead
  * of showing the guided prompt.
  */
-open_settings: boolean, } } | { "name": "computer_rename", "args": {
+open_settings: boolean, } } | { "name": "computer_mcp_config_get", "args": {
+/**
+ * The Computer whose local MCP servers to read.
+ */
+computer: string, } } | { "name": "computer_mcp_config_set", "args": {
+/**
+ * The Computer whose local MCP servers change.
+ */
+computer: string,
+/**
+ * The complete server table the owner chose.
+ */
+servers: Array<ComputerMcpServerConfig>, } } | { "name": "computer_rename", "args": {
 /**
  * The Desktop.
  */

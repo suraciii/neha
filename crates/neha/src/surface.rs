@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::computer::ComputerMcpServerConfig;
 use crate::error::ErrorCode;
 use crate::id::Id;
 use crate::memory::{MemoryKind, MemoryScope};
@@ -709,6 +710,30 @@ pub enum CommandCall {
         /// Whether to open the operating system's settings directly instead
         /// of showing the guided prompt.
         open_settings: bool,
+    },
+    /// Reads the Computer-local MCP servers one of the caller's Computers
+    /// has configured.
+    ///
+    /// Only the Computer's owner may read its local configuration; another
+    /// Member, including an Admin, is refused as if the Computer did not
+    /// exist. The configuration never enters the Space's Record.
+    ComputerMcpConfigGet {
+        /// The Computer whose local MCP servers to read.
+        computer: Id,
+    },
+    /// Replaces the Computer-local MCP servers one of the caller's Computers
+    /// has configured.
+    ///
+    /// Only the Computer's owner may change its local configuration. The
+    /// complete table travels, so a field the editing form does not change
+    /// (such as a working directory or a timeout override) survives a round
+    /// trip. The daemon validates, saves, and hot-reloads the configuration;
+    /// nothing is written to the Space's Record.
+    ComputerMcpConfigSet {
+        /// The Computer whose local MCP servers change.
+        computer: Id,
+        /// The complete server table the owner chose.
+        servers: Vec<ComputerMcpServerConfig>,
     },
     /// Renames a Desktop.
     ComputerRename {

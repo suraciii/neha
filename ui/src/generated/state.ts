@@ -778,6 +778,61 @@ grants: Array<string>,
 read_grants: Array<string>, };
 
 /**
+ * One Computer-local MCP server's complete configuration.
+ *
+ * The owner's machine is the only authority for this configuration: it lives
+ * in `<computer_home>/mcp.json` plus the `mcp-timeouts.json` sidecar, and the
+ * Space never records it. The owner reads it over the owner-only channel with
+ * `HostFrame::McpConfigGet` and replaces the whole table with
+ * `HostFrame::McpConfigSet`, so every field here — including `cwd` and the
+ * timeout overrides an editing form does not show — survives a round trip.
+ * A Set that omits a field clears it and a Set that omits a server removes
+ * it; the client edits the complete list it received from Get.
+ *
+ * The type carries the owner's own environment entries, never a Space Vault
+ * credential. Its `Debug` output keeps the command, arguments, and working
+ * directory but redacts every environment value, so a trailing log cannot
+ * leak one.
+ */
+export type ComputerMcpServerConfig = {
+/**
+ * The server's configured name.
+ */
+name: string,
+/**
+ * The executable to start.
+ */
+command: string,
+/**
+ * The arguments passed to `command`.
+ */
+args?: Array<string>,
+/**
+ * Environment entries for this server only. These are the owner's local
+ * configuration, never a Space Vault credential.
+ */
+env?: { [key in string]: string },
+/**
+ * The working directory to start the server in; absent uses the daemon's
+ * Workspace when one is known.
+ */
+cwd?: string,
+/**
+ * How long the server may sit idle before its process group is stopped;
+ * absent uses the default idle window.
+ */
+idle_timeout_secs?: number,
+/**
+ * Total time the server may take to start and finish its tool listing;
+ * absent uses the default startup window.
+ */
+startup_timeout_secs?: number,
+/**
+ * How long one tool call may take; absent uses the default call window.
+ */
+call_timeout_secs?: number, };
+
+/**
  * A Computer.
  */
 export type ComputerView = {

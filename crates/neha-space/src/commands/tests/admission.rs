@@ -11,17 +11,17 @@ fn the_command_spec_classifies_every_variant_once() {
     // prove an arm was not duplicated or dropped without updating this pin.
     assert_eq!(
         super::super::admission::SPEC_READ_ARMS,
-        70,
-        "reads include Board Library, Space Info, Chat Suggestions, and the digest snapshot"
+        71,
+        "reads include Board Library, Space Info, Chat Suggestions, the digest snapshot, and the owner's Computer MCP configuration"
     );
     assert_eq!(
         super::super::admission::SPEC_WRITE_ARMS,
-        122,
-        "every other command is a write, including the digest watermark and Library pins"
+        123,
+        "every other command is a write, including the digest watermark, Library pins, and the owner's Computer MCP configuration save"
     );
     assert_eq!(
         super::super::admission::SPEC_ARMS,
-        192,
+        194,
         "CommandCall's variant count"
     );
 }

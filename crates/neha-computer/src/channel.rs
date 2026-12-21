@@ -20,13 +20,14 @@ use neha::record::ScreenGeometry;
 
 pub use neha::computer::{
     APP_OBSERVE_VERSION, AccessFrame, AppControlDriver, BROWSER_CDP_VERSION, CANCEL_VERSION,
-    CHANNEL_VERSION, COMPUTER_MCP_VERSION, CONTROL_INPUT_VERSION, HORIZONTAL_SCROLL_VERSION,
-    LOCAL_NATIVE_VERSION, MIN_CHANNEL_VERSION, McpContentBlock, McpServerInfo, McpServerState,
-    McpToolInfo, McpToolResult, PERMISSION_REQUEST_VERSION, PROCESS_BACKGROUND_VERSION,
-    PROCESS_CWD_WAIT_VERSION, PROCESS_PEEK_VERSION, PROCESS_VERSION, ProcessReadView,
-    ProcessSignal, ReadIsolationReport, SCREEN_GEOMETRY_VERSION, SECRET_FILES_VERSION,
-    SECRET_SCREEN_VERSION, SyncedProcessSession, WORKSPACE_MANAGEMENT_VERSION,
-    WRITE_WORKING_DIR_VERSION, WatchReason, WirePicture,
+    CHANNEL_VERSION, COMPUTER_MCP_CONFIG_VERSION, COMPUTER_MCP_VERSION, CONTROL_INPUT_VERSION,
+    ComputerMcpServerConfig, HORIZONTAL_SCROLL_VERSION, LOCAL_NATIVE_VERSION, MIN_CHANNEL_VERSION,
+    McpContentBlock, McpServerInfo, McpServerState, McpToolInfo, McpToolResult,
+    PERMISSION_REQUEST_VERSION, PROCESS_BACKGROUND_VERSION, PROCESS_CWD_WAIT_VERSION,
+    PROCESS_PEEK_VERSION, PROCESS_VERSION, ProcessReadView, ProcessSignal,
+    REMOVE_EMPTY_BOT_DIR_VERSION, ReadIsolationReport, SCREEN_GEOMETRY_VERSION,
+    SECRET_FILES_VERSION, SECRET_SCREEN_VERSION, SyncedProcessSession,
+    WORKSPACE_MANAGEMENT_VERSION, WRITE_WORKING_DIR_VERSION, WatchReason, WirePicture,
 };
 
 /// Whether a cursor is at its default zero, so a frame omits it.
@@ -643,6 +644,43 @@ pub enum HostFrame {
         /// The arguments the server receives.
         arguments: serde_json::Value,
     },
+    /// Reads the owner's Computer-local MCP server configuration.
+    ///
+    /// The owner reads it over the owner-only channel so Settings can edit it;
+    /// the Space never records it and no other viewer sees it. A Space sends
+    /// this frame only to a Computer that speaks
+    /// [`COMPUTER_MCP_CONFIG_VERSION`].
+    McpConfigGet {
+        /// The id the Space assigned this request.
+        id: u64,
+    },
+    /// Replaces the owner's Computer-local MCP server configuration.
+    ///
+    /// The daemon validates the complete table, saves it atomically with
+    /// owner-private permissions, and hot-reloads it. Every field travels, so
+    /// a round trip keeps the working directory and timeout overrides an
+    /// editing form does not change. The answer is
+    /// [`DeviceFrame::McpConfig`]; a successful save is followed by
+    /// [`DeviceFrame::McpInventoryUpdated`]. A Space sends this frame only to
+    /// a Computer that speaks [`COMPUTER_MCP_CONFIG_VERSION`].
+    McpConfigSet {
+        /// The id the Space assigned this request.
+        id: u64,
+        /// The complete server table the owner chose.
+        servers: Vec<ComputerMcpServerConfig>,
+    },
+    /// Asks the Computer to remove one empty Bot folder without recursion.
+    ///
+    /// The Space sends it after a Bot deletion commits. The daemon accepts
+    /// only one safe single-component folder name directly inside the
+    /// Computer's current Workspace and ignores a missing or non-empty folder
+    /// instead of deleting anything else. The notice carries no id and asks
+    /// for no answer. A Space sends it only to a Computer that speaks
+    /// [`REMOVE_EMPTY_BOT_DIR_VERSION`].
+    RemoveEmptyBotDir {
+        /// The Bot's locked folder name inside the Workspace.
+        workspace_dir: String,
+    },
     /// Cancels an action or file transfer the Space stopped waiting for.
     ///
     /// The Computer drops the matching queued frame or ends the running action
@@ -677,10 +715,13 @@ impl HostFrame {
             | Self::SetWorkspace { id, .. }
             | Self::PermissionRequest { id, .. }
             | Self::McpList { id, .. }
-            | Self::McpCall { id, .. } => Some(*id),
+            | Self::McpCall { id, .. }
+            | Self::McpConfigGet { id }
+            | Self::McpConfigSet { id, .. } => Some(*id),
             Self::Welcome
             | Self::QueryPermissions
             | Self::Cancel { .. }
+            | Self::RemoveEmptyBotDir { .. }
             | Self::ProcessStopRun { .. }
             | Self::ProcessStopScope { .. }
             | Self::ScreenOpen { .. }
@@ -993,6 +1034,38 @@ pub enum DeviceFrame {
         #[serde(default)]
         is_error: bool,
     },
+    /// Answers [`HostFrame::McpConfigGet`] or [`HostFrame::McpConfigSet`].
+    ///
+    /// Carries the Computer's effective server configuration after the
+    /// request, or the reason it could not be read or saved. The configuration
+    /// never enters the Space's Record; it travels only over this owner-only
+    /// channel.
+    McpConfig {
+        /// The id of the request this answers.
+        id: u64,
+        /// The effective configuration; empty when the configuration was
+        /// refused.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        servers: Vec<ComputerMcpServerConfig>,
+        /// Why the Computer refused to read or save the configuration; absent
+        /// on success.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Pushes the refreshed Computer-local MCP inventory after a hot reload.
+    ///
+    /// Carries only names, state, and known tool counts — never a command,
+    /// argument, working directory, or environment value. A Computer sends it
+    /// after `HostFrame::McpConfigSet` replaces its configuration, so the
+    /// Space updates `computer.mcp_servers` without a reconnect.
+    McpInventoryUpdated {
+        /// The configured servers and their current state.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        servers: Vec<McpServerInfo>,
+        /// Why the Computer's configuration is unusable; absent when it loaded.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// Returns a file's bytes (a File take response).
     Bytes {
         /// The id of the request this answers.
@@ -1217,14 +1290,14 @@ mod tests {
 
     use super::{
         APP_OBSERVE_VERSION, AppControlDriver, BROWSER_CDP_VERSION, CANCEL_VERSION,
-        CHANNEL_VERSION, COMPUTER_MCP_VERSION, CONTROL_INPUT_VERSION, ControlEvent, DeviceFrame,
-        HORIZONTAL_SCROLL_VERSION, HostFrame, LOCAL_NATIVE_VERSION, MAX_CHANNEL_FRAME_BYTES,
-        MAX_CONTROL_TEXT_BYTES, MAX_CONTROL_TEXT_CHARS, MIN_CHANNEL_VERSION,
-        PERMISSION_REQUEST_VERSION, PROCESS_BACKGROUND_VERSION, PROCESS_CWD_WAIT_VERSION,
-        PROCESS_PEEK_VERSION, PROCESS_VERSION, PlatformOs, ProcessReadView, ProcessSignal,
-        SCREEN_GEOMETRY_VERSION, SECRET_SCREEN_VERSION, SyncedProcessSession,
-        WORKSPACE_MANAGEMENT_VERSION, WRITE_WORKING_DIR_VERSION, WatchReason, WireAction,
-        WirePicture,
+        CHANNEL_VERSION, COMPUTER_MCP_CONFIG_VERSION, COMPUTER_MCP_VERSION, CONTROL_INPUT_VERSION,
+        ControlEvent, DeviceFrame, HORIZONTAL_SCROLL_VERSION, HostFrame, LOCAL_NATIVE_VERSION,
+        MAX_CHANNEL_FRAME_BYTES, MAX_CONTROL_TEXT_BYTES, MAX_CONTROL_TEXT_CHARS,
+        MIN_CHANNEL_VERSION, PERMISSION_REQUEST_VERSION, PROCESS_BACKGROUND_VERSION,
+        PROCESS_CWD_WAIT_VERSION, PROCESS_PEEK_VERSION, PROCESS_VERSION, PlatformOs,
+        ProcessReadView, ProcessSignal, REMOVE_EMPTY_BOT_DIR_VERSION, SCREEN_GEOMETRY_VERSION,
+        SECRET_SCREEN_VERSION, SyncedProcessSession, WORKSPACE_MANAGEMENT_VERSION,
+        WRITE_WORKING_DIR_VERSION, WatchReason, WireAction, WirePicture,
     };
     use crate::action::{Action, ActionResult, ActionStatus, ToolOutput};
     use neha::record::ScreenGeometry;
@@ -1234,9 +1307,11 @@ mod tests {
     }
 
     #[test]
-    fn the_channel_is_pinned_to_version_twenty_five_and_a_64_mib_frame() {
-        assert_eq!(CHANNEL_VERSION, 25);
+    fn the_channel_is_pinned_to_version_twenty_six_and_a_64_mib_frame() {
+        assert_eq!(CHANNEL_VERSION, 26);
         assert_eq!(WORKSPACE_MANAGEMENT_VERSION, 25);
+        assert_eq!(COMPUTER_MCP_CONFIG_VERSION, 26);
+        assert_eq!(REMOVE_EMPTY_BOT_DIR_VERSION, 26);
         assert_eq!(COMPUTER_MCP_VERSION, 23);
         assert_eq!(BROWSER_CDP_VERSION, 24);
         assert_eq!(HORIZONTAL_SCROLL_VERSION, 24);
@@ -1265,6 +1340,8 @@ mod tests {
         const { assert!(LOCAL_NATIVE_VERSION <= CHANNEL_VERSION) };
         const { assert!(MIN_CHANNEL_VERSION <= WRITE_WORKING_DIR_VERSION) };
         const { assert!(WRITE_WORKING_DIR_VERSION <= CHANNEL_VERSION) };
+        const { assert!(COMPUTER_MCP_CONFIG_VERSION <= CHANNEL_VERSION) };
+        const { assert!(REMOVE_EMPTY_BOT_DIR_VERSION <= CHANNEL_VERSION) };
         const { assert!(APP_OBSERVE_VERSION <= CHANNEL_VERSION) };
         const { assert!(PERMISSION_REQUEST_VERSION <= CHANNEL_VERSION) };
         const { assert!(BROWSER_CDP_VERSION <= CHANNEL_VERSION) };
@@ -2970,8 +3047,9 @@ mod working_dir_fallback_tests {
     use serde_json::json;
 
     use super::{
-        AccessFrame, AppControlDriver, CHANNEL_VERSION, DeviceFrame, HostFrame, McpContentBlock,
-        McpServerInfo, McpServerState, McpToolInfo, PlatformOs, WireAction, WirePicture,
+        AccessFrame, AppControlDriver, CHANNEL_VERSION, ComputerMcpServerConfig, DeviceFrame,
+        HostFrame, McpContentBlock, McpServerInfo, McpServerState, McpToolInfo, PlatformOs,
+        WireAction, WirePicture,
     };
 
     #[test]
@@ -3160,6 +3238,166 @@ mod working_dir_fallback_tests {
         assert_eq!(serde_json::from_value::<HostFrame>(json).unwrap(), call);
         assert_eq!(list.request_id(), Some(41));
         assert_eq!(call.request_id(), Some(42));
+    }
+
+    #[test]
+    fn computer_mcp_configuration_frames_round_trip_the_complete_server_table() {
+        let servers = vec![ComputerMcpServerConfig {
+            name: "chrome-devtools".to_owned(),
+            command: "npx".to_owned(),
+            args: vec!["-y".to_owned(), "chrome-devtools-mcp".to_owned()],
+            env: std::collections::BTreeMap::from([(
+                "API_TOKEN".to_owned(),
+                "owner-local-value".to_owned(),
+            )]),
+            cwd: Some("/home/ada/work".to_owned()),
+            idle_timeout_secs: Some(600),
+            startup_timeout_secs: Some(30),
+            call_timeout_secs: Some(120),
+        }];
+        let get = HostFrame::McpConfigGet { id: 43 };
+        assert_eq!(get.request_id(), Some(43));
+        let wire = serde_json::to_value(&get).unwrap();
+        assert_eq!(wire, json!({ "type": "mcp_config_get", "id": 43 }));
+        assert_eq!(serde_json::from_value::<HostFrame>(wire).unwrap(), get);
+
+        let set = HostFrame::McpConfigSet {
+            id: 44,
+            servers: servers.clone(),
+        };
+        assert_eq!(set.request_id(), Some(44));
+        let wire = serde_json::to_value(&set).unwrap();
+        assert_eq!(wire["type"], "mcp_config_set");
+        assert_eq!(wire["id"], 44);
+        assert_eq!(wire["servers"][0]["name"], "chrome-devtools");
+        assert_eq!(wire["servers"][0]["cwd"], "/home/ada/work");
+        assert_eq!(wire["servers"][0]["idle_timeout_secs"], 600);
+        assert_eq!(wire["servers"][0]["startup_timeout_secs"], 30);
+        assert_eq!(wire["servers"][0]["call_timeout_secs"], 120);
+        assert_eq!(serde_json::from_value::<HostFrame>(wire).unwrap(), set);
+
+        let answer = DeviceFrame::McpConfig {
+            id: 45,
+            servers: servers.clone(),
+            error: None,
+        };
+        let wire = serde_json::to_value(&answer).unwrap();
+        assert_eq!(
+            wire,
+            json!({
+                "type": "mcp_config",
+                "id": 45,
+                "servers": [{
+                    "name": "chrome-devtools",
+                    "command": "npx",
+                    "args": ["-y", "chrome-devtools-mcp"],
+                    "env": { "API_TOKEN": "owner-local-value" },
+                    "cwd": "/home/ada/work",
+                    "idle_timeout_secs": 600,
+                    "startup_timeout_secs": 30,
+                    "call_timeout_secs": 120,
+                }],
+            })
+        );
+        assert_eq!(serde_json::from_value::<DeviceFrame>(wire).unwrap(), answer);
+
+        let refused = DeviceFrame::McpConfig {
+            id: 46,
+            servers: Vec::new(),
+            error: Some("the Computer MCP server \"broken\" needs a command".to_owned()),
+        };
+        let wire = serde_json::to_value(&refused).unwrap();
+        assert_eq!(
+            wire,
+            json!({
+                "type": "mcp_config",
+                "id": 46,
+                "error": "the Computer MCP server \"broken\" needs a command",
+            })
+        );
+        assert_eq!(
+            serde_json::from_value::<DeviceFrame>(wire).unwrap(),
+            refused
+        );
+
+        let inventory = DeviceFrame::McpInventoryUpdated {
+            servers: vec![McpServerInfo {
+                name: "chrome-devtools".to_owned(),
+                state: McpServerState::Running,
+                tool_count: Some(12),
+            }],
+            error: None,
+        };
+        let wire = serde_json::to_value(&inventory).unwrap();
+        assert_eq!(
+            wire,
+            json!({
+                "type": "mcp_inventory_updated",
+                "servers": [{
+                    "name": "chrome-devtools",
+                    "state": "running",
+                    "tool_count": 12,
+                }],
+            })
+        );
+        assert_eq!(
+            serde_json::from_value::<DeviceFrame>(wire).unwrap(),
+            inventory
+        );
+
+        let remove = HostFrame::RemoveEmptyBotDir {
+            workspace_dir: "bot-1".to_owned(),
+        };
+        assert_eq!(remove.request_id(), None);
+        let wire = serde_json::to_value(&remove).unwrap();
+        assert_eq!(
+            wire,
+            json!({ "type": "remove_empty_bot_dir", "workspace_dir": "bot-1" })
+        );
+        assert_eq!(serde_json::from_value::<HostFrame>(wire).unwrap(), remove);
+
+        // An older peer's frame keeps its exact shape and decodes unchanged.
+        let old = serde_json::from_value::<HostFrame>(json!({
+            "type": "mcp_list",
+            "id": 41,
+            "server": "chrome-devtools",
+        }))
+        .unwrap();
+        assert!(matches!(old, HostFrame::McpList { id: 41, .. }));
+        // A response written before optional fields existed still decodes.
+        let old_answer = serde_json::from_value::<DeviceFrame>(json!({
+            "type": "mcp_config",
+            "id": 47,
+        }))
+        .unwrap();
+        assert_eq!(
+            old_answer,
+            DeviceFrame::McpConfig {
+                id: 47,
+                servers: Vec::new(),
+                error: None,
+            }
+        );
+    }
+
+    #[test]
+    fn computer_mcp_configuration_debug_redacts_environment_values() {
+        let config = ComputerMcpServerConfig {
+            name: "s".to_owned(),
+            command: "npx".to_owned(),
+            args: Vec::new(),
+            env: std::collections::BTreeMap::from([(
+                "API_TOKEN".to_owned(),
+                "owner-local-secret".to_owned(),
+            )]),
+            cwd: None,
+            idle_timeout_secs: None,
+            startup_timeout_secs: None,
+            call_timeout_secs: None,
+        };
+        let debug = format!("{config:?}");
+        assert!(!debug.contains("owner-local-secret"), "{debug}");
+        assert!(debug.contains("1 entries redacted"), "{debug}");
     }
 
     #[test]
