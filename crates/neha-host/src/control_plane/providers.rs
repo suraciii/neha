@@ -268,6 +268,7 @@ impl ControlPlane {
                 .map(str::to_owned)
                 .unwrap_or_else(|| base_url.clone());
 
+            let catalog = self.catalog.catalog().await.ok();
             let models = if discover {
                 let mut discovered = discover_models(
                     &base_url,
@@ -304,20 +305,31 @@ impl ControlPlane {
                 }
                 discovered
                     .into_iter()
-                    .map(|item| HostModelRecord {
-                        id: Id::new(),
-                        provider_id,
-                        name: item.name,
-                        display_name: item.display_name,
-                        context_limit: item.context_limit.unwrap_or(FALLBACK_CONTEXT_LIMIT),
-                        max_output: item.max_output.unwrap_or(FALLBACK_MAX_OUTPUT),
-                        reads_images: false,
-                        tools: true,
-                        thinking: None,
-                        pricing: None,
-                        published: false,
-                        created_at: now,
-                        updated_at: now,
+                    .map(|item| {
+                        let matched = catalog
+                            .as_deref()
+                            .and_then(|cat| cat.lookup_model(None, &item.name, protocol));
+                        HostModelRecord {
+                            id: Id::new(),
+                            provider_id,
+                            name: item.name,
+                            display_name: item.display_name,
+                            context_limit: item
+                                .context_limit
+                                .or_else(|| matched.as_ref().and_then(|m| m.context_limit))
+                                .unwrap_or(FALLBACK_CONTEXT_LIMIT),
+                            max_output: item
+                                .max_output
+                                .or_else(|| matched.as_ref().and_then(|m| m.max_output))
+                                .unwrap_or(FALLBACK_MAX_OUTPUT),
+                            reads_images: matched.as_ref().is_some_and(|m| m.reads_images),
+                            tools: matched.as_ref().is_none_or(|m| m.tools),
+                            thinking: matched.and_then(|m| m.thinking),
+                            pricing: None,
+                            published: false,
+                            created_at: now,
+                            updated_at: now,
+                        }
                     })
                     .collect()
             } else {
@@ -347,16 +359,31 @@ impl ControlPlane {
                             "Model {model_name:?} needs pricing before it can be published (use $0 for free models)"
                         )));
                     }
+                    let matched = catalog
+                        .as_deref()
+                        .and_then(|cat| cat.lookup_model(None, &model_name, protocol));
                     rows.push(HostModelRecord {
                         id: Id::new(),
                         provider_id,
                         name: model_name,
                         display_name: decl.display_name,
-                        context_limit: decl.context_limit.unwrap_or(FALLBACK_CONTEXT_LIMIT),
-                        max_output: decl.max_output.unwrap_or(FALLBACK_MAX_OUTPUT),
-                        reads_images: decl.reads_images.unwrap_or(false),
-                        tools: decl.tools.unwrap_or(true),
-                        thinking: None,
+                        context_limit: decl
+                            .context_limit
+                            .or_else(|| matched.as_ref().and_then(|m| m.context_limit))
+                            .unwrap_or(FALLBACK_CONTEXT_LIMIT),
+                        max_output: decl
+                            .max_output
+                            .or_else(|| matched.as_ref().and_then(|m| m.max_output))
+                            .unwrap_or(FALLBACK_MAX_OUTPUT),
+                        reads_images: decl
+                            .reads_images
+                            .or_else(|| matched.as_ref().map(|m| m.reads_images))
+                            .unwrap_or(false),
+                        tools: decl
+                            .tools
+                            .or_else(|| matched.as_ref().map(|m| m.tools))
+                            .unwrap_or(true),
+                        thinking: matched.and_then(|m| m.thinking),
                         pricing: decl.pricing,
                         published: want_publish,
                         created_at: now,
@@ -523,19 +550,27 @@ impl ControlPlane {
                     .to_owned(),
             ));
         }
+        let catalog = self.catalog.catalog().await.ok();
         Ok(discovered
             .into_iter()
             .take(500)
-            .map(|model| AdminPreviewModelView {
-                name: model.name,
-                display_name: model.display_name,
-                context_limit: model.context_limit,
-                max_output: model.max_output,
-                // Discovery discloses names and capacities only; a later add
-                // applies these same connection defaults.
-                reads_images: false,
-                tools: true,
-                pricing: None,
+            .map(|model| {
+                let matched = catalog
+                    .as_deref()
+                    .and_then(|cat| cat.lookup_model(vendor, &model.name, protocol));
+                AdminPreviewModelView {
+                    name: model.name,
+                    display_name: model.display_name,
+                    context_limit: model
+                        .context_limit
+                        .or_else(|| matched.as_ref().and_then(|m| m.context_limit)),
+                    max_output: model
+                        .max_output
+                        .or_else(|| matched.as_ref().and_then(|m| m.max_output)),
+                    reads_images: matched.as_ref().is_some_and(|m| m.reads_images),
+                    tools: matched.as_ref().is_none_or(|m| m.tools),
+                    pricing: matched.and_then(|m| m.pricing),
+                }
             })
             .collect())
     }

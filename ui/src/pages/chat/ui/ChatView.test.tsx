@@ -238,6 +238,7 @@ interface Overrides {
     | Accessor<ChatViewProps["allowPersonalProviders"]>;
   vendors?: CatalogVendor[];
   onBotModel?: ChatViewProps["onBotModel"];
+  onOpenModelsSettings?: ChatViewProps["onOpenModelsSettings"];
   chat?: Chat | null;
   group?: Group | Accessor<Group>;
   users?: User[];
@@ -309,6 +310,7 @@ function view(overrides: Overrides = {}) {
     users: overrides.users ?? [],
     vendors: overrides.vendors,
     onBotModel: overrides.onBotModel,
+    onOpenModelsSettings: overrides.onOpenModelsSettings,
     commands: overrides.commands ?? commands,
     pageEvents: 0,
     chat: overrides.chat ?? null,
@@ -1056,6 +1058,84 @@ describe("ChatView", () => {
     const modelPicker = document.querySelector<HTMLElement>(".bot-model__picker");
     if (!modelPicker) throw new Error("the Model chooser did not open");
     expect(modelPicker.textContent).toContain("GPT-4o");
+  });
+
+  it("offers Model settings directly when an unknown-metadata model receives an image", () => {
+    const onOpenModelsSettings = vi.fn();
+    const customModel: Model = {
+      ...chatModel("m-alias", "my-custom"),
+      scope: "space",
+      source: { kind: "fallback" as const },
+      metadata_unavailable: true,
+      field_sources: {
+        context_limit: "fallback",
+        max_output: "fallback",
+        reads_images: "fallback",
+        tools: "fallback",
+        thinking: "fallback",
+        pricing: "unpriced",
+      },
+    };
+    const screen = view({
+      bot: { ...bot, model: "m-alias" },
+      models: [customModel],
+      providers: [
+        {
+          id: "p1",
+          protocol: "openai_responses",
+          base_url: "http://127.0.0.1:17840/v1",
+          vendor: null,
+        },
+      ],
+      onOpenModelsSettings,
+    });
+    const picker = element<HTMLInputElement>(screen.container, "input[type=file]");
+    flush(() =>
+      fireEvent.change(picker, {
+        target: { files: [new File(["x"], "photo.png", { type: "image/png" })] },
+      }),
+    );
+    expect(screen.container.textContent).toContain("specs are unknown");
+    const settingsBtn = screen.getByRole("button", { name: "Model settings" });
+    flush(() => fireEvent.click(settingsBtn));
+    expect(onOpenModelsSettings).toHaveBeenCalledWith("m-alias", "space");
+  });
+
+  it("keeps the text-only notice when reads_images was stated even if other fields remain fallback", () => {
+    const partialModel: Model = {
+      ...chatModel("m-partial", "partial-model"),
+      source: { kind: "fallback" as const },
+      metadata_unavailable: true,
+      field_sources: {
+        context_limit: "fallback",
+        max_output: "fallback",
+        reads_images: "custom",
+        tools: "fallback",
+        thinking: "fallback",
+        pricing: "unpriced",
+      },
+    };
+    const screen = view({
+      bot: { ...bot, model: "m-partial" },
+      models: [partialModel],
+      providers: [
+        {
+          id: "p1",
+          protocol: "openai_responses",
+          base_url: "http://127.0.0.1:17840/v1",
+          vendor: null,
+        },
+      ],
+      onOpenModelsSettings: vi.fn(),
+    });
+    const picker = element<HTMLInputElement>(screen.container, "input[type=file]");
+    flush(() =>
+      fireEvent.change(picker, {
+        target: { files: [new File(["x"], "photo.png", { type: "image/png" })] },
+      }),
+    );
+    expect(screen.container.textContent).toContain("This model works with text only");
+    expect(screen.queryByRole("button", { name: "Model settings" })).toBeNull();
   });
 
   it("hides the switch-model button for a shared Bot the reader cannot change", () => {

@@ -593,6 +593,10 @@ const core = {
   "locale.label": "Language",
   "model.deprecated": "deprecated",
   "model.metadataUnavailable": "metadata unavailable",
+  "model.metadataUnavailable.autoOutput":
+    "No catalog specs matched. Using defaults with max output left to the provider.",
+  "model.metadataUnavailable.defaults":
+    "No catalog specs matched. Some fields are using default values.",
   "notify.rowMenu": "Actions for {name}",
   "roster.modelUnavailable": "Model unavailable",
   "roster.needsModel": "Needs a model",
@@ -875,8 +879,8 @@ const core = {
   "settings.providers.connect.required": "Choose a Provider and enter its API key.",
   "settings.providers.metadataVendor": "Metadata vendor (optional)",
   "settings.providers.metadataVendor.hint":
-    "Only this field inherits catalog metadata. The client never sniffs the URL.",
-  "settings.providers.metadataVendor.none": "No catalog metadata",
+    "Optional. Model IDs match the catalog automatically; pick a vendor here to prefer its specs.",
+  "settings.providers.metadataVendor.none": "Match automatically (default)",
   "settings.providers.metadataVendor.official":
     "This address belongs to {vendor}. Use Built-in catalog, or choose its metadata explicitly.",
   "settings.providers.metadataVendor.use": "Use {vendor} metadata",

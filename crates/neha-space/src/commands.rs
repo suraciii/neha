@@ -305,8 +305,8 @@ use plugins::{
     plugin_set_enabled, public_directory_search,
 };
 use provider_metadata::{
-    catalog_show, model_reset, model_set, model_set_enabled, model_thinking_set, provider_add,
-    provider_connect, provider_preview, provider_refresh, provider_test,
+    catalog_search, catalog_show, model_reset, model_set, model_set_enabled, model_thinking_set,
+    provider_add, provider_connect, provider_preview, provider_refresh, provider_test,
 };
 use providers::{
     catalog_list, catalog_refresh, catalog_status, model_default, model_list, provider_edit,
@@ -685,6 +685,9 @@ async fn execute_inner(
         CommandCall::CatalogList => catalog_list(context).await,
         CommandCall::CatalogShow { vendor, protocol } => {
             catalog_show(context, vendor, protocol).await
+        }
+        CommandCall::CatalogSearch(search) => {
+            catalog_search(context, search.query, search.protocol, search.limit).await
         }
         CommandCall::CatalogStatus => catalog_status(context).await,
         CommandCall::CatalogRefresh => {

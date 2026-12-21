@@ -1568,7 +1568,7 @@ impl BotModelPort for PlaneModel {
                     ChatMessage::new(ChatRole::User, user),
                 ],
                 tools: Vec::new(),
-                max_output,
+                max_output: Some(max_output),
                 protocol: target.protocol,
                 thinking: None,
                 thinking_map: None,

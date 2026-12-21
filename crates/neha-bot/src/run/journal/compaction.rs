@@ -196,7 +196,7 @@ impl<'a> Compactor<'a> {
         let request = neha_loop::ModelRequest {
             messages,
             tools,
-            max_output,
+            max_output: Some(max_output),
             thinking: None,
             continuation: None,
             allow_empty: false,
@@ -928,7 +928,7 @@ mod tests {
             call.budget.is_none() && call.meter_scope.is_none(),
             "a flush without a Run budget or meter sends neither"
         );
-        assert_eq!(call.request.max_output, 4_096, "the flush turn's cap");
+        assert_eq!(call.request.max_output, Some(4_096), "the flush turn's cap");
         assert!(
             call.request.disable_tools,
             "the flush turn disables the tools while keeping their table"
@@ -967,7 +967,8 @@ mod tests {
             let calls = model.calls.lock().unwrap();
             assert_eq!(calls.len(), 1);
             assert_eq!(
-                calls[0].request.max_output, 50,
+                calls[0].request.max_output,
+                Some(50),
                 "a private request asks for no more than the Model can give"
             );
             assert_eq!(
@@ -1105,7 +1106,7 @@ mod tests {
             // The Provider counts the request with its own tokenizer and
             // refuses what no longer fits beside the reply limit.
             let fits = units(&request.messages, &request.tools) / self.units_per_token
-                + u64::from(request.max_output)
+                + u64::from(request.max_output.unwrap_or(0))
                 <= u64::from(self.window);
             let reply = if !fits {
                 Err(neha_loop::ModelFailure {
@@ -1270,7 +1271,8 @@ mod tests {
             "the summary still replays the tool table with the calls disabled"
         );
         assert_eq!(
-            request.max_output, 1_024,
+            request.max_output,
+            Some(1_024),
             "an output limit as large as the window shrinks to the reserve"
         );
     }
@@ -1344,12 +1346,10 @@ mod tests {
         assert_eq!(calls.len(), 2, "one replay, one degraded retry");
         let replay = &calls[0].request;
         let replay_input = neha_loop::estimate_tokens(&replay.messages, &replay.tools);
+        let replay_max = replay.max_output.expect("compaction sets an explicit cap");
         assert!(
-            replay_input > 1_100
-                && replay.max_output < 375
-                && replay_input + replay.max_output < 1_500,
-            "the replay's reply limit follows the room its input leaves: {} + {replay_input}",
-            replay.max_output
+            replay_input > 1_100 && replay_max < 375 && replay_input + replay_max < 1_500,
+            "the replay's reply limit follows the room its input leaves: {replay_max} + {replay_input}"
         );
         let retry = &calls[1].request;
         assert!(
@@ -1372,7 +1372,8 @@ mod tests {
             "the retry carries no replayed system prompt"
         );
         assert_eq!(
-            retry.max_output, 375,
+            retry.max_output,
+            Some(375),
             "the retry's reply limit is the window's output reserve"
         );
     }
@@ -1441,7 +1442,7 @@ mod tests {
 
         assert_eq!(
             model.calls()[0].request.max_output,
-            4_096,
+            Some(4_096),
             "a short input asks for the flush's full cap"
         );
     }

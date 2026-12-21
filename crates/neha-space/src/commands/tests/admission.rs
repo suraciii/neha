@@ -11,8 +11,8 @@ fn the_command_spec_classifies_every_variant_once() {
     // prove an arm was not duplicated or dropped without updating this pin.
     assert_eq!(
         super::super::admission::SPEC_READ_ARMS,
-        71,
-        "reads include Board Library, Space Info, Chat Suggestions, the digest snapshot, and the owner's Computer MCP configuration"
+        72,
+        "reads include Board Library, Space Info, Chat Suggestions, Catalog Search, the digest snapshot, and the owner's Computer MCP configuration"
     );
     assert_eq!(
         super::super::admission::SPEC_WRITE_ARMS,
@@ -21,7 +21,7 @@ fn the_command_spec_classifies_every_variant_once() {
     );
     assert_eq!(
         super::super::admission::SPEC_ARMS,
-        194,
+        195,
         "CommandCall's variant count"
     );
 }

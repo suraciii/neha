@@ -1213,3 +1213,123 @@ async fn a_fresh_home_does_not_fetch_in_the_background() {
     assert_eq!(server.requests.load(Ordering::SeqCst), 0);
     assert!(!root.join("catalog").join("catalog.json").exists());
 }
+
+#[test]
+fn tolerant_limit_consensus_clusters_decimal_and_binary_and_rejects_splits() {
+    use super::tolerant_limit_consensus;
+
+    assert_eq!(
+        tolerant_limit_consensus([1_000_000, 1_048_576, 1_048_576]),
+        Some(1_000_000)
+    );
+    assert_eq!(
+        tolerant_limit_consensus([64_000, 64_000, 65_536, 65_536, 250_000]),
+        Some(64_000)
+    );
+    // A single low outlier must not split a majority decimal/binary cluster.
+    assert_eq!(
+        tolerant_limit_consensus([979_000, 1_000_000, 1_000_000, 1_048_576, 1_048_576]),
+        Some(1_000_000)
+    );
+    assert_eq!(
+        tolerant_limit_consensus([196_000, 196_000, 200_000, 204_800, 204_800]),
+        Some(196_000)
+    );
+    assert_eq!(tolerant_limit_consensus([32_768, 128_000]), None);
+    assert_eq!(tolerant_limit_consensus(std::iter::empty::<u32>()), None);
+}
+
+#[tokio::test]
+async fn vendorless_lookup_and_search_resolve_custom_provider_models() {
+    let (_dir, root) = home();
+    let store = open(&root, &config(DEFAULT_URL));
+    let catalog = store.catalog().await.unwrap();
+
+    for spelling in [
+        "deepseek-v4.1-flash",
+        "deepseek-ai/DeepSeek-V4.1-Flash",
+        "deepseek/deepseek-v4.1-flash:free",
+    ] {
+        let hit = catalog
+            .lookup_model(None, spelling, ProviderProtocol::OpenAiResponses)
+            .unwrap_or_else(|| panic!("expected cross-vendor catalog match for {spelling}"));
+        assert!(!hit.exact);
+        assert_eq!(hit.context_limit, Some(1_000_000), "{spelling}");
+        assert_eq!(hit.max_output, Some(384_000), "{spelling}");
+        assert!(hit.reads_images, "{spelling}");
+        assert!(hit.tools, "{spelling}");
+        assert!(
+            hit.thinking.as_ref().is_some_and(Thinking::is_thinking),
+            "{spelling} should keep consensus thinking levels"
+        );
+        assert_eq!(hit.pricing, None, "cross-vendor never borrows pricing");
+        assert_eq!(hit.status, None, "cross-vendor never borrows status");
+    }
+
+    // Decimal/binary split (64000 vs 65536) and prefixed catalog ids resolve cleanly.
+    let qwen = catalog
+        .lookup_model(None, "qwen3-coder-plus", ProviderProtocol::ChatCompletions)
+        .expect("qwen3-coder-plus matches stripped prefix across catalog");
+    assert_eq!(qwen.context_limit, Some(1_000_000));
+    assert_eq!(qwen.max_output, Some(64_000));
+
+    // Short canonical first-party ids (`o3`) and prefixed gateway ids resolve to first-party specs.
+    let o3 = catalog
+        .lookup_model(None, "o3", ProviderProtocol::OpenAiResponses)
+        .expect("o3 resolves via openai first-party");
+    assert_eq!(o3.vendor, "openai");
+    assert!(o3.reads_images);
+    let claude = catalog
+        .lookup_model(
+            None,
+            "anthropic/claude-opus-4-6",
+            ProviderProtocol::AnthropicMessages,
+        )
+        .expect("prefixed anthropic/claude-opus-4-6 prefers first-party anthropic");
+    assert_eq!(claude.vendor, "anthropic");
+    assert_eq!(claude.context_limit, Some(1_000_000));
+    let gemini = catalog
+        .lookup_model(
+            None,
+            "google/gemini-2.5-pro",
+            ProviderProtocol::ChatCompletions,
+        )
+        .expect("prefixed google/gemini-2.5-pro prefers first-party google");
+    assert_eq!(gemini.vendor, "google");
+    assert_eq!(gemini.context_limit, Some(1_048_576));
+    assert_eq!(gemini.max_output, Some(65_536));
+    let grok = catalog
+        .lookup_model(None, "x-ai/grok-4.7", ProviderProtocol::ChatCompletions)
+        .expect("x-ai/grok-4.7 unifies unprefixed first-party and prefixed reseller entries");
+    assert_eq!(grok.vendor, "xai");
+    assert_eq!(grok.context_limit, Some(500_000));
+    assert_eq!(grok.max_output, Some(500_000));
+
+    // Generic router aliases must never match cross-vendor even when a preferred vendor missed.
+    for placeholder in ["auto", "custom", "default", "fast", "m1"] {
+        assert_eq!(
+            catalog.lookup_model(None, placeholder, ProviderProtocol::OpenAiResponses),
+            None,
+            "{placeholder} must not hijack a custom alias"
+        );
+        assert_eq!(
+            catalog.lookup_model(
+                Some("openai"),
+                placeholder,
+                ProviderProtocol::OpenAiResponses
+            ),
+            None,
+            "{placeholder} must not match cross-vendor after preferred vendor misses"
+        );
+    }
+
+    // Search deduplicates and ranks deepseek-v4.1-flash without leaking pricing.
+    let hits = catalog.search_models("deepseek v4.1 flash", ProviderProtocol::OpenAiResponses, 10);
+    assert!(!hits.is_empty());
+    let top = &hits[0];
+    assert_eq!(super::normalized_tail_id(&top.id), "deepseek-v4-1-flash");
+    assert_eq!(top.context_limit, Some(1_000_000));
+    assert_eq!(top.max_output, Some(384_000));
+    assert!(top.reads_images);
+    assert!(top.thinking.as_ref().is_some_and(Thinking::is_thinking));
+}

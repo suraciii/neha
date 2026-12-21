@@ -893,6 +893,9 @@ const app = {
   "chat.attachments.limit": "You can attach up to 10 files at a time.",
   "chat.attachments.imagesIgnored":
     "This model works with text only, so images may not be understood.",
+  "chat.attachments.imagesIgnoredUnknown":
+    "This model's specs are unknown, so images may not be understood unless you enable image reading.",
+  "chat.attachments.enableImages": "Model settings",
   "chat.attachments.switchModel": "Switch model",
   "chat.attachment.remove": "Remove {name}",
   "chat.back": "Back to Chats",
@@ -2544,8 +2547,23 @@ const app = {
   "settings.models.collapse": "Collapse",
   "settings.models.config.back": "Back to Models",
   "settings.models.config.capabilities": "Capabilities",
+  "settings.models.config.catalogFill": "Fill specs from catalog",
+  "settings.models.config.catalogFill.applied":
+    "Filled specs from {name}. Review and save to apply.",
+  "settings.models.config.catalogFill.empty": "No catalog Model matches ‘{query}’.",
+  "settings.models.config.catalogFill.emptyAll": "No catalog Models available.",
+  "settings.models.config.catalogFill.hint":
+    "Copy context, max output, capabilities, and reasoning from a known catalog Model. Pricing is left unchanged.",
+  "settings.models.config.catalogFill.placeholder": "Choose a catalog Model…",
+  "settings.models.config.catalogFill.search": "Search catalog Models",
   "settings.models.config.customized": "Customized",
   "settings.models.config.description": "Changes apply to this Model only and survive a refresh.",
+  "settings.models.config.fallbackHint":
+    "No catalog specs matched this Model ID. Unedited fields use defaults; you can adjust them below or fill specs from a similar catalog Model.",
+  "settings.models.config.maxOutput.auto": "Auto (provider default)",
+  "settings.models.config.maxOutput.autoPreset": "Auto",
+  "settings.models.config.maxOutput.autoHint":
+    "Leave blank to let the provider apply the Model's own output limit.",
   "settings.models.config.numberInvalid": "Enter a whole number greater than 0.",
   "settings.models.config.open": "Configure {name}",
   "settings.models.config.pricingHint": "USD per 1M Tokens.",

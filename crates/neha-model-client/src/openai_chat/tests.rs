@@ -1076,3 +1076,38 @@ fn a_prompt_cache_key_rejection_names_only_the_exact_field() {
         "a message that names the field without a rejection phrase keeps the request"
     );
 }
+
+#[tokio::test]
+async fn an_unstated_max_output_is_omitted_from_chat_completions() {
+    use axum::body::Bytes;
+
+    let recorded = recorder();
+    let seen = Arc::clone(&recorded);
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move |body: Bytes| {
+            let seen = Arc::clone(&seen);
+            async move {
+                record(&seen, &body);
+                event_stream(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+                )
+            }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+
+    let mut req = request(&base, "sk-test");
+    req.max_output = None;
+    let reply = client.chat(req).await.unwrap();
+    assert_eq!(reply.text, "ok");
+
+    let sent = bodies(&recorded);
+    assert!(
+        sent[0].get("max_tokens").is_none(),
+        "an unstated output limit must not send a fabricated max_tokens cap: {}",
+        sent[0]
+    );
+    task.abort();
+}

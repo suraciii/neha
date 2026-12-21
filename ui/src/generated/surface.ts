@@ -293,6 +293,23 @@ export type CatCoatsId = "calico" | "tuxedo" | "marmalade" | "siamese" | "silver
 export type CatEarsId = "listen" | "side" | "grin" | "wink" | "perch" | "hello" | "nap" | "wonder";
 
 /**
+ * The parameters of `catalog_search`.
+ */
+export type CatalogSearch = {
+/**
+ * Free-text search query over Model ids, display names, and vendors.
+ */
+query: string,
+/**
+ * The protocol to resolve thinking levels for.
+ */
+protocol: ProviderProtocol,
+/**
+ * Maximum number of matches to return (server-capped).
+ */
+limit?: number, };
+
+/**
  * A frame a client sends.
  *
  * The command payload is the largest variant by design: a frame is decoded
@@ -434,7 +451,7 @@ vendor: string,
 /**
  * The protocol to resolve the Models for; absent uses the vendor's.
  */
-protocol?: ProviderProtocol | null, } } | { "name": "catalog_status" } | { "name": "catalog_refresh" } | { "name": "provider_list" } | { "name": "model_list" } | { "name": "model_default", "args": {
+protocol?: ProviderProtocol | null, } } | { "name": "catalog_search", "args": CatalogSearch } | { "name": "catalog_status" } | { "name": "catalog_refresh" } | { "name": "provider_list" } | { "name": "model_list" } | { "name": "model_default", "args": {
 /**
  * The Model the Space uses by default from now on.
  */

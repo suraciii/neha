@@ -945,6 +945,7 @@ export type {
   BotListEntry,
   BotMoveResult,
   BotShowResult as BotResult,
+  CatalogModelMatch,
   CatalogPreview,
   CatalogVendor,
   ChatOpenResult,

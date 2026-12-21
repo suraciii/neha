@@ -48,8 +48,10 @@ export {
   type FieldSource,
   fieldSource,
   hasOverrides,
+  maxOutputIsAuto,
   metadataUnavailable,
   modelFieldSource,
+  protocolAllowsUnsetMaxOutput,
   sourceOf,
 } from "./modelMetadata";
 export { isSoloOwnerBoard, isSoloOwnerContainer, isSoloOwnerGroup } from "./soloContainer";

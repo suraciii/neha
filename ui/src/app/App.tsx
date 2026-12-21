@@ -72,6 +72,7 @@ import { SearchPage } from "@/pages/search";
 import {
   clearComputerAddRequest,
   clearComputerDetailRequest,
+  clearModelConfigRequest,
   emptySettingsState,
   mergeEntries,
   SettingsPage,
@@ -312,6 +313,7 @@ export default function App() {
         clearPendingPluginFocus();
         clearComputerAddRequest();
         clearComputerDetailRequest();
+        clearModelConfigRequest();
       }
     },
   );
@@ -658,6 +660,7 @@ export default function App() {
       clearPendingPluginFocus();
       clearComputerAddRequest();
       clearComputerDetailRequest();
+      clearModelConfigRequest();
       taskCard.reset();
       route.reset();
     },
@@ -1147,6 +1150,7 @@ export default function App() {
     clearPendingPluginFocus();
     clearComputerAddRequest();
     clearComputerDetailRequest();
+    clearModelConfigRequest();
   });
 
   onCleanup(() => {

@@ -235,6 +235,7 @@ export default function SettingsPage(props: SettingsPageProps) {
     onSet: settings.setModelOverrides,
     onResetModel: settings.resetModelFields,
     onPreviewCatalog: settings.previewCatalog,
+    onSearchCatalog: settings.searchCatalog,
     onPreviewProvider: settings.previewProvider,
     onCatalog: settings.refreshCatalog,
     onInvite: settings.createInvitation,

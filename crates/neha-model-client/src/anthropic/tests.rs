@@ -27,7 +27,7 @@ fn named_sse(events: &[(&str, serde_json::Value)]) -> String {
 fn anthropic_request(base_url: &str) -> ChatRequest<'static> {
     let mut request = request(base_url, "sk-test");
     request.protocol = ProviderProtocol::AnthropicMessages;
-    request.max_output = 2000;
+    request.max_output = Some(2000);
     request.thinking = Some(ThinkingLevel::Low);
     request.messages = vec![
         ChatMessage::new(ChatRole::System, "be brief"),
@@ -208,7 +208,7 @@ async fn anthropic_messages_streams_thinking_text_and_tool_calls() {
     assert_eq!(body["system"][0]["text"], "be brief\n\nand kind");
     assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
     assert_eq!(body["thinking"]["type"], "enabled");
-    assert_eq!(body["thinking"]["budget_tokens"].as_u64(), Some(1999));
+    assert_eq!(body["thinking"]["budget_tokens"].as_u64(), Some(1500));
     assert_eq!(body["tools"][0]["name"], "read_file");
     assert_eq!(body["tools"][0]["description"], "Read a file.");
     assert_eq!(body["tools"][0]["input_schema"]["type"], "object");
@@ -1147,7 +1147,7 @@ async fn anthropic_sends_the_mapped_budget_and_keeps_it_for_the_tool_round() {
         (ThinkingLevel::High, Some(ThinkingApi::Tokens(8192))),
     ]);
     let mut first = anthropic_request(&base);
-    first.max_output = 4000;
+    first.max_output = Some(4000);
     first.thinking = Some(ThinkingLevel::High);
     first.thinking_map = Some(first_map);
     let reply = client.chat(first).await.unwrap();
@@ -1157,12 +1157,12 @@ async fn anthropic_sends_the_mapped_budget_and_keeps_it_for_the_tool_round() {
     let bodies_before = bodies(&recorded);
     assert_eq!(
         bodies_before[0]["thinking"]["budget_tokens"].as_u64(),
-        Some(3999),
-        "the mapped budget is clamped below the reply limit"
+        Some(3000),
+        "the mapped budget reserves room for the reply below the output limit"
     );
     assert_eq!(
         continuation.state["thinking_budget"].as_u64(),
-        Some(3999),
+        Some(3000),
         "the continuation records the budget the native turn used"
     );
 
@@ -1173,7 +1173,7 @@ async fn anthropic_sends_the_mapped_budget_and_keeps_it_for_the_tool_round() {
         (ThinkingLevel::High, Some(ThinkingApi::Tokens(2048))),
     ]);
     let mut second = anthropic_request(&base);
-    second.max_output = 4000;
+    second.max_output = Some(4000);
     second.thinking = Some(ThinkingLevel::High);
     second.thinking_map = Some(edited_map);
     second.messages = vec![
@@ -1195,7 +1195,7 @@ async fn anthropic_sends_the_mapped_budget_and_keeps_it_for_the_tool_round() {
     let bodies = bodies(&recorded);
     assert_eq!(
         bodies[1]["thinking"]["budget_tokens"].as_u64(),
-        Some(3999),
+        Some(3000),
         "the tool round keeps the stored budget rather than the edited one"
     );
     task.abort();
@@ -1226,14 +1226,14 @@ async fn anthropic_recovers_a_tool_round_without_a_usable_stored_budget() {
         (ThinkingLevel::High, Some(ThinkingApi::Tokens(8192))),
     ]);
     let mut first = anthropic_request(&base);
-    first.max_output = 4000;
+    first.max_output = Some(4000);
     first.thinking = Some(ThinkingLevel::High);
     first.thinking_map = Some(map);
     let reply = client.chat(first).await.unwrap();
     let continuation = reply
         .continuation
         .expect("a tool call keeps the native state");
-    assert_eq!(continuation.state["thinking_budget"].as_u64(), Some(3999));
+    assert_eq!(continuation.state["thinking_budget"].as_u64(), Some(3000));
 
     // An old record carries the signed blocks but not the budget. The
     // tool round must not fill it in from the edited current mapping: it
@@ -1264,7 +1264,7 @@ async fn anthropic_recovers_a_tool_round_without_a_usable_stored_budget() {
         ]
     };
     let mut second = anthropic_request(&base);
-    second.max_output = 4000;
+    second.max_output = Some(4000);
     second.thinking = Some(ThinkingLevel::High);
     second.thinking_map = Some(edited);
     second.messages = messages();
@@ -1274,7 +1274,7 @@ async fn anthropic_recovers_a_tool_round_without_a_usable_stored_budget() {
     // A refreshed output limit can fall below the stored budget: sending
     // it would be an invalid body, so the same recovery applies.
     let mut third = anthropic_request(&base);
-    third.max_output = 3000;
+    third.max_output = Some(3000);
     third.thinking = Some(ThinkingLevel::High);
     third.thinking_map = Some(edited);
     third.messages = messages();
@@ -1369,7 +1369,7 @@ async fn anthropic_omits_thinking_when_the_reply_limit_cannot_leave_room() {
         (ThinkingLevel::Minimal, Some(ThinkingApi::Tokens(1024))),
     ]);
     let mut request = anthropic_request(&base);
-    request.max_output = 1024;
+    request.max_output = Some(1024);
     request.thinking = Some(ThinkingLevel::Minimal);
     request.thinking_map = Some(map);
     client.chat(request).await.unwrap();
@@ -2263,6 +2263,70 @@ async fn an_unrelated_400_never_disables_cache_control() {
         attempts.load(Ordering::SeqCst),
         1,
         "a rejected request is not retried for an unrelated reason"
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn anthropic_unstated_max_output_uses_modern_default_and_reserves_reply_headroom() {
+    use axum::body::Bytes;
+
+    let recorded = recorder();
+    let seen = Arc::clone(&recorded);
+    let app = Router::new().route(
+        "/v1/messages",
+        post(move |body: Bytes| {
+            let seen = Arc::clone(&seen);
+            async move {
+                record(&seen, &body);
+                event_stream(named_sse(&[
+                    (
+                        "message_start",
+                        json!({"type": "message_start", "message": {
+                            "id": "msg_1",
+                            "type": "message",
+                            "role": "assistant",
+                            "content": [],
+                            "usage": {"input_tokens": 1},
+                        }}),
+                    ),
+                    (
+                        "content_block_start",
+                        json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+                    ),
+                    (
+                        "content_block_delta",
+                        json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "ok"}}),
+                    ),
+                    (
+                        "content_block_stop",
+                        json!({"type": "content_block_stop", "index": 0}),
+                    ),
+                    (
+                        "message_delta",
+                        json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 1}}),
+                    ),
+                    ("message_stop", json!({"type": "message_stop"})),
+                ]))
+            }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+
+    let mut req = anthropic_request(&base);
+    req.max_output = None;
+    req.thinking = Some(ThinkingLevel::Max);
+    req.thinking_map = None;
+    let reply = client.chat(req).await.unwrap();
+    assert_eq!(reply.text, "ok");
+
+    let sent = bodies(&recorded);
+    assert_eq!(sent[0]["max_tokens"].as_u64(), Some(16_384));
+    assert_eq!(
+        sent[0]["thinking"]["budget_tokens"].as_u64(),
+        Some(12_288),
+        "Max thinking leaves a 4096-token reserve for tool calls and reply text"
     );
     task.abort();
 }

@@ -71,6 +71,7 @@ macro_rules! with_command_results {
             "provider_remove" => $crate::responses::ProviderKeyResult,
             "catalog_list" => ::std::vec::Vec<$crate::responses::CatalogVendor>,
             "catalog_show" => $crate::responses::CatalogPreview,
+            "catalog_search" => ::std::vec::Vec<$crate::responses::CatalogModelMatch>,
             "catalog_status" => $crate::catalog::CatalogStatus,
             "catalog_refresh" => $crate::catalog::CatalogRefresh,
             "provider_list" => ::std::vec::Vec<$crate::state::ProviderView>,
@@ -2124,6 +2125,40 @@ pub struct CatalogPreview {
     pub default_model: Option<String>,
 }
 
+/// One deduplicated catalog Model spec returned by `catalog_search`.
+///
+/// Carries only capabilities and token limits—never third-party pricing—so a
+/// User can fill in an alias or custom Model's specs without copying another
+/// vendor's rates.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct CatalogModelMatch {
+    /// Representative Model identifier (unprefixed when available).
+    pub id: String,
+    /// Human-readable display label, when it differs from `id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub display_name: Option<String>,
+    /// Representative catalog vendor id.
+    pub vendor: String,
+    /// Resolved context window in tokens, when stated by the catalog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub context_limit: Option<u32>,
+    /// Resolved maximum output in tokens, when stated by the catalog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub max_output: Option<u32>,
+    /// Whether the Model reads images.
+    pub reads_images: bool,
+    /// Whether the Model supports tool calls.
+    pub tools: bool,
+    /// Resolved thinking levels for the requested protocol, when supported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub thinking: Option<Thinking>,
+}
+
 /// The answer of `provider_preview`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "commands.ts")]
@@ -3830,6 +3865,10 @@ mod tests {
                 CommandCall::CatalogShow { .. } => {
                     result_type("catalog_show").expect("the map answers catalog_show");
                     "catalog_show"
+                }
+                CommandCall::CatalogSearch(_) => {
+                    result_type("catalog_search").expect("the map answers catalog_search");
+                    "catalog_search"
                 }
                 CommandCall::CatalogStatus => {
                     result_type("catalog_status").expect("the map answers catalog_status");

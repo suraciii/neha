@@ -213,6 +213,8 @@ describe("PluginConnection credential scope", () => {
   it("shows a historical stdio server's refusal and offers no token or sign-in", () => {
     const refusal =
       "this Space no longer supports stdio MCP servers: connect a cloud service instead";
+    // A historical stdio row carries its guidance sentence at runtime; the
+    // typed wire enum narrows known rows, so a fixture mirrors that sentence.
     const stdio: McpServer = {
       ...server,
       transport: "stdio",
@@ -220,7 +222,7 @@ describe("PluginConnection credential scope", () => {
       command: "node",
       connected: false,
       credential: "none",
-      reason: refusal,
+      reason: refusal as McpServer["reason"],
     };
     const { view } = renderConnection({ servers: [stdio] });
     expect(view.container.textContent).toContain(refusal);

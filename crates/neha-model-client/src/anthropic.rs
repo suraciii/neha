@@ -504,6 +504,11 @@ fn anthropic_body<'a>(
     let native_thinking = native_blocks
         .as_deref()
         .is_some_and(has_signed_thinking_block);
+    // Anthropic Messages requires a positive `max_tokens` on every request;
+    // when the Model's output limit was not stated, use a modern default that
+    // leaves room for both reasoning and tool calls.
+    const ANTHROPIC_UNSTATED_MAX_TOKENS: u32 = 16_384;
+    let max_tokens = request.max_output.unwrap_or(ANTHROPIC_UNSTATED_MAX_TOKENS);
     // A tool round needs its signed native turn and the budget that turn was
     // called with. The current mapping never fills in for it: an edited value
     // beside the original signed blocks would make Anthropic reject the call.
@@ -514,7 +519,7 @@ fn anthropic_body<'a>(
             None
         } else {
             match stored_anthropic_budget(request) {
-                Some(stored) if stored >= 1024 && stored < request.max_output => Some(stored),
+                Some(stored) if stored >= 1024 && stored < max_tokens => Some(stored),
                 // A refreshed output limit can fall below the stored budget;
                 // sending it would be an invalid body.
                 _ => {
@@ -525,7 +530,7 @@ fn anthropic_body<'a>(
         }
     } else {
         match reasoning {
-            Reasoning::Budget(tokens) => anthropic_budget(*tokens, request.max_output),
+            Reasoning::Budget(tokens) => anthropic_budget(*tokens, max_tokens),
             Reasoning::None | Reasoning::Effort(_) => None,
         }
     };
@@ -626,7 +631,7 @@ fn anthropic_body<'a>(
     (
         AnthropicBody {
             model: request.model,
-            max_tokens: request.max_output,
+            max_tokens,
             system: if system.is_empty() {
                 None
             } else if cache {
@@ -751,13 +756,17 @@ fn anthropic_continuation(request: &ChatRequest<'_>) -> Option<Vec<Value>> {
 
 /// The thinking budget Anthropic Messages accepts for a mapped token value.
 ///
-/// The budget stays below the reply limit, and a reply limit that cannot leave
-/// 1024 tokens of thought sends no thinking control at all.
+/// Reserves at least a quarter of `max_output` (up to 4096 tokens) for the
+/// reply or tool call so thinking alone cannot exhaust the output limit. A
+/// reply limit that cannot leave 1024 tokens of thought alongside that reserve
+/// sends no thinking control at all.
 fn anthropic_budget(tokens: u32, max_output: u32) -> Option<u32> {
     if max_output <= 1024 {
         return None;
     }
-    let budget = tokens.min(max_output - 1);
+    let reply_reserve = (max_output / 4).clamp(1, 4_096);
+    let ceiling = max_output.saturating_sub(reply_reserve);
+    let budget = tokens.min(ceiling);
 
     (budget >= 1024).then_some(budget)
 }

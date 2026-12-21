@@ -22,6 +22,7 @@ import type {
   NotificationScope,
   OutgoingDraftValues,
   Provider,
+  ProviderScope,
   QuestionDecision,
   QuestionView,
   RunActivity,
@@ -283,7 +284,7 @@ export interface ChatViewProps {
   onOpenPlugins?: () => void;
   // Opens Settings → Models. A Run that failed on a Model or Provider offers
   // this shortcut beside its reason.
-  onOpenModelsSettings?: () => void;
+  onOpenModelsSettings?: (model?: string, scope?: ProviderScope) => void;
   // Opens Settings → Personal Models from an empty Model chooser.
   onOpenPersonalModelsSettings?: () => void;
   // Opens Settings → Approvals from a waiting Approval Card without answering
