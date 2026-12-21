@@ -5,6 +5,7 @@ use neha::record::{Author, EventDraft, EventKind};
 use serde_json::{Value, json};
 
 use super::authority::{owns_space, require_still_administers};
+use super::responses::SpaceSettings;
 use crate::error::{ApiError, identity_error};
 use crate::identity::Account;
 use neha_record::state::{State, UserView};
@@ -408,15 +409,13 @@ pub(super) async fn space_settings(context: &CommandContext<'_>) -> Result<Outco
         context.config.policy.address_mode,
         crate::config::AddressMode::Subdomain { .. }
     ) {
-        Some(
-            context
-                .authority
-                .root_origin(context.space_id)
-                .await
-                .map_err(|message| {
-                    ApiError::internal(format!("Control Plane authentication failed: {message}"))
-                })?,
-        )
+        context
+            .authority
+            .root_origin(context.space_id)
+            .await
+            .map_err(|message| {
+                ApiError::internal(format!("Control Plane authentication failed: {message}"))
+            })?
     } else {
         None
     };
@@ -447,16 +446,19 @@ pub(super) async fn space_settings(context: &CommandContext<'_>) -> Result<Outco
             .and_then(|model| {
                 neha_bot::run::selected_default_thinking(model, state.default_thinking)
             });
-        Ok(json!({
-            "welcome_bot": state.welcome_bot(),
-            "standing_work_paused": state.standing_work_paused,
-            "allow_personal_providers": state.allow_personal_providers(),
-            "default_thinking": default_thinking,
-            "default_thinking_preference": state.default_thinking,
-            "hosted": context.deployment != crate::config::DeploymentMode::Local,
-            "your_spaces_url": your_spaces_url,
-            "space_name": space_name,
-        }))
+        serde_json::to_value(SpaceSettings {
+            welcome_bot: state.welcome_bot(),
+            standing_work_paused: state.standing_work_paused,
+            allow_personal_providers: state.allow_personal_providers(),
+            default_thinking,
+            default_thinking_preference: state.default_thinking,
+            hosted: context.deployment != crate::config::DeploymentMode::Local,
+            your_spaces_url,
+            space_name,
+            space_id: None,
+            solo_local: Some(super::space_info::is_solo_local(context.deployment, state)),
+        })
+        .map_err(json_error)
     })
 }
 

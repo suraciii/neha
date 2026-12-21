@@ -5,15 +5,6 @@ import { ApiError, api, type DeploymentConfig, type HostAccount } from "@/shared
 import { setLocale } from "@/shared/i18n";
 import PhoneConnectSection from "./PhoneConnectSection";
 
-// The test document answers on jsdom's own origin, while a Local Space page is
-// `http://neha-<hash>.localhost`. The shared desktop module owns that question,
-// so the cases that need it override its answer.
-const desktopPage = vi.hoisted(() => ({ local: false }));
-vi.mock("@/shared/desktop", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/shared/desktop")>();
-  return { ...actual, localSpacePage: () => desktopPage.local };
-});
-
 const config: DeploymentConfig = {
   initialized: true,
   ux_mode: "single",
@@ -58,12 +49,10 @@ const approval: { account: HostAccount; already_bound: boolean } = {
 };
 
 beforeEach(() => {
-  desktopPage.local = false;
   setLocale("en-US");
 });
 
 afterEach(() => {
-  desktopPage.local = false;
   cleanup();
   delete (window as { nehaDesktop?: unknown }).nehaDesktop;
   vi.useRealTimers();
@@ -112,10 +101,10 @@ describe("PhoneConnectSection", () => {
   });
 
   it("opens Remote Access settings from the Local Space desktop hint", async () => {
-    desktopPage.local = true;
     const openRemoteAccess = vi.fn().mockResolvedValue({ ok: true });
     (window as unknown as { nehaDesktop: unknown }).nehaDesktop = {
       openSpaces: vi.fn(),
+      isLocalSpace: true,
       spaceOpenRemoteAccess: openRemoteAccess,
     };
     const view = render(() => (
@@ -133,9 +122,9 @@ describe("PhoneConnectSection", () => {
   });
 
   it("keeps the old CLI hint when an older desktop bridge has no settings opener", () => {
-    desktopPage.local = true;
     (window as unknown as { nehaDesktop: unknown }).nehaDesktop = {
       openSpaces: vi.fn(),
+      isLocalSpace: true,
     };
     const view = render(() => (
       <PhoneConnectSection
@@ -149,10 +138,10 @@ describe("PhoneConnectSection", () => {
   });
 
   it("does not offer the settings button for another computer's Space", () => {
-    desktopPage.local = false;
     const openRemoteAccess = vi.fn().mockResolvedValue({ ok: true });
     (window as unknown as { nehaDesktop: unknown }).nehaDesktop = {
       openSpaces: vi.fn(),
+      isLocalSpace: false,
       spaceOpenRemoteAccess: openRemoteAccess,
     };
     const view = render(() => (

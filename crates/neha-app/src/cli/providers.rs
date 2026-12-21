@@ -5,17 +5,19 @@ use clap::Subcommand;
 use neha::id::Id;
 use neha::surface::ModelSource;
 use neha::surface::{
-    CommandCall, ModelDeclaration, ModelOverrideField, ModelOverrides, ModelSet, ModelSetEnabled,
-    ProviderAdd, ProviderConnect, ProviderEdit, ProviderPreview, ProviderProtocol, ProviderTest,
-    Thinking, ThinkingApi, ThinkingLevel, ThinkingLevelInput, ThinkingOption, ThinkingOverride,
+    CatalogSearch, CommandCall, ModelDeclaration, ModelOverrideField, ModelOverrides, ModelSet,
+    ModelSetEnabled, ProviderAdd, ProviderConnect, ProviderEdit, ProviderPreview, ProviderProtocol,
+    ProviderTest, Thinking, ThinkingApi, ThinkingLevel, ThinkingLevelInput, ThinkingOption,
+    ThinkingOverride,
 };
 use neha::usage::{ModelPricing, ProviderScope, format_micro_usd, parse_usd_to_micro_usd};
 use neha_record::state::{ModelView, ProviderView};
 use neha_space::catalog::{CatalogRefresh, CatalogStatus};
 use neha_space::commands::responses::{
-    CatalogPreview, CatalogVendor, ModelDefaultResult, ModelSetEnabledResult, PreviewModel,
-    ProviderEditResult, ProviderKeyResult, ProviderModelsUpdatedResult, ProviderPreviewResult,
-    ProviderRefreshResult, ProviderTestResult, ProviderWriteResult, SpaceSettings,
+    CatalogModelMatch, CatalogPreview, CatalogVendor, ModelDefaultResult, ModelSetEnabledResult,
+    PreviewModel, ProviderEditResult, ProviderKeyResult, ProviderModelsUpdatedResult,
+    ProviderPreviewResult, ProviderRefreshResult, ProviderTestResult, ProviderWriteResult,
+    SpaceSettings,
 };
 
 use super::{parse_thinking, visible_text};
@@ -206,6 +208,21 @@ pub(super) enum CatalogCommand {
         /// Override the preset protocol.
         #[arg(long, value_parser = parse_protocol)]
         protocol: Option<ProviderProtocol>,
+    },
+    /// Search catalog Models by id, display name, or vendor for one protocol.
+    Search {
+        /// Free-text search query over Model ids, display names, and vendors.
+        #[arg(default_value = "")]
+        query: String,
+        /// The protocol to resolve thinking levels for.
+        #[arg(long, default_value = "chat-completions", value_parser = parse_protocol)]
+        protocol: ProviderProtocol,
+        /// Maximum number of matches to return (server-capped).
+        #[arg(long)]
+        limit: Option<u32>,
+        /// Print the answer as JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Show the catalog cache state.
     Status,
@@ -598,6 +615,29 @@ pub(super) async fn catalog(command: CatalogCommand) -> Result<()> {
                 &result.models,
             )?;
         }
+        CatalogCommand::Search {
+            query,
+            protocol,
+            limit,
+            json,
+        } => {
+            let matches: Vec<CatalogModelMatch> = client::command_typed(
+                &credential,
+                CommandCall::CatalogSearch(CatalogSearch {
+                    query,
+                    protocol,
+                    limit,
+                }),
+            )
+            .await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&matches)?);
+            } else {
+                for entry in &matches {
+                    println!("{}", catalog_search_row(entry));
+                }
+            }
+        }
         CatalogCommand::Status => {
             let status: CatalogStatus =
                 client::command_typed(&credential, CommandCall::CatalogStatus).await?;
@@ -628,6 +668,38 @@ pub(super) async fn catalog(command: CatalogCommand) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Formats one `neha catalog search` match as a single line.
+fn catalog_search_row(entry: &CatalogModelMatch) -> String {
+    let mut parts = vec![visible_text(&entry.id), visible_text(&entry.vendor)];
+    if let Some(name) = entry
+        .display_name
+        .as_deref()
+        .filter(|name| !name.is_empty() && *name != entry.id)
+    {
+        parts.push(visible_text(name));
+    }
+    if let Some(context_limit) = entry.context_limit {
+        parts.push(format!("ctx {context_limit}"));
+    }
+    if let Some(max_output) = entry.max_output {
+        parts.push(format!("out {max_output}"));
+    }
+    let mut caps = Vec::new();
+    if entry.tools {
+        caps.push("tools");
+    }
+    if entry.reads_images {
+        caps.push("vision");
+    }
+    if entry.thinking.is_some() {
+        caps.push("thinking");
+    }
+    if !caps.is_empty() {
+        parts.push(caps.join(","));
+    }
+    parts.join("  ")
 }
 
 pub(super) async fn model(command: ModelCommand) -> Result<()> {

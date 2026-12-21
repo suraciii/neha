@@ -1,8 +1,24 @@
 // @vitest-environment node
 
+import fs from "node:fs";
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DeploymentConfig } from "@/generated/host";
 import { consoleUrl, isSoloLocal } from "./wire";
+
+interface ParityFixture {
+  subdomain_labels: Array<{ label: string; valid: boolean }>;
+}
+
+const parityFixture = JSON.parse(
+  fs.readFileSync(
+    path.resolve(
+      import.meta.dirname,
+      "../../../../../crates/neha/fixtures/cross-runtime-parity.json",
+    ),
+    "utf8",
+  ),
+) as ParityFixture;
 
 const base: DeploymentConfig = {
   initialized: true,
@@ -98,5 +114,18 @@ describe("consoleUrl", () => {
     expect(consoleUrl(hosted({ address_mode: "subdomain" }), "account")).toBe(
       "https://neha.test/console/account",
     );
+  });
+
+  it("matches every subdomain_labels vector from the shared golden fixture", () => {
+    expect(parityFixture.subdomain_labels.length).toBeGreaterThan(0);
+    for (const entry of parityFixture.subdomain_labels) {
+      at(`${entry.label}.neha.test`);
+      const expected = entry.valid
+        ? `https://neha.test/console/account?from=${entry.label.toLowerCase()}`
+        : "https://neha.test/console/account";
+      expect(consoleUrl(hosted({ address_mode: "subdomain" }), "account"), entry.label).toBe(
+        expected,
+      );
+    }
   });
 });

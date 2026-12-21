@@ -8,8 +8,9 @@ use neha::id::Id;
 use neha::record::{McpScope, McpTransport, OAuthTokenAuthMethod};
 use neha::surface::{CommandCall, McpAdd, VaultSecret};
 use neha_space::commands::responses::{
-    McpAddResult, McpConnectionReason, McpOAuthClientResult, McpOAuthClientSource,
-    McpOAuthInfoReason, McpOAuthInfoResult, McpRemoveResult, McpServer,
+    McpAddResult, McpConnectResult, McpConnectionReason, McpOAuthClientResult,
+    McpOAuthClientSource, McpOAuthInfoReason, McpOAuthInfoResult, McpRemoveResult, McpServer,
+    McpToolsResult,
 };
 use neha_space::oauth::CLIENT_METADATA_ORIGIN_REQUIRED;
 
@@ -52,6 +53,25 @@ pub(super) enum McpCommand {
     },
     /// List the MCP servers you may see.
     List,
+    /// List the tools one visible MCP server offers with your credential.
+    Tools {
+        /// The server identifier.
+        server: Id,
+        /// Print the answer as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Attach your credential to an existing MCP server.
+    ///
+    /// The credential comes from NEHA_MCP_TOKEN, or from a hidden terminal
+    /// prompt when stdin is a terminal; it is never an argument.
+    Connect {
+        /// The server identifier.
+        server: Id,
+        /// Print the answer as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Disconnect an MCP server.
     Remove {
         /// The server identifier.
@@ -217,6 +237,36 @@ pub(super) async fn run(command: McpCommand) -> Result<()> {
                 println!("{row}");
             }
         }
+        McpCommand::Tools { server, json } => {
+            let result: McpToolsResult =
+                client::command_typed(&credential, CommandCall::McpTools { server }).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            } else {
+                for line in mcp_tools_lines(&result) {
+                    println!("{line}");
+                }
+            }
+        }
+        McpCommand::Connect { server, json } => {
+            let token = match mcp_credential() {
+                Some(token) => token,
+                None => read_mcp_credential()?,
+            };
+            let result: McpConnectResult = client::command_typed(
+                &credential,
+                CommandCall::McpConnect {
+                    server,
+                    credential: Some(token),
+                },
+            )
+            .await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            } else {
+                println!("{}", mcp_connect_line(&result));
+            }
+        }
         McpCommand::Remove { server } => {
             let result: McpRemoveResult =
                 client::command_typed(&credential, CommandCall::McpRemove { server }).await?;
@@ -275,6 +325,59 @@ pub(super) async fn run(command: McpCommand) -> Result<()> {
 /// still owes or has finished.
 fn mcp_remove_lines(result: &McpRemoveResult) -> Vec<String> {
     vec![format!("Removed MCP server {}.", result.name)]
+}
+
+/// Formats `neha mcp tools` output lines.
+fn mcp_tools_lines(result: &McpToolsResult) -> Vec<String> {
+    let mut lines = Vec::new();
+    if !result.connected {
+        let reason = result
+            .reason
+            .as_deref()
+            .filter(|reason| !reason.is_empty())
+            .map(|reason| format!(" ({})", escape_text(reason)))
+            .unwrap_or_default();
+        lines.push(format!(
+            "MCP server {} is not connected{reason}.",
+            result.server
+        ));
+    }
+    for tool in &result.tools {
+        match tool
+            .description
+            .as_deref()
+            .filter(|description| !description.is_empty())
+        {
+            Some(description) => {
+                lines.push(format!(
+                    "{}  {}",
+                    escape_text(&tool.name),
+                    escape_text(description)
+                ));
+            }
+            None => lines.push(escape_text(&tool.name)),
+        }
+    }
+    if result.truncated == Some(true) {
+        lines.push("note: tool list truncated by the Space.".to_owned());
+    }
+    lines
+}
+
+/// Formats the confirmation line for `neha mcp connect`.
+fn mcp_connect_line(result: &McpConnectResult) -> String {
+    let label = result
+        .name
+        .as_deref()
+        .filter(|name| !name.is_empty())
+        .map(|name| format!("{} ({})", result.server, escape_text(name)))
+        .unwrap_or_else(|| result.server.to_string());
+    let status = if result.connected {
+        "connected"
+    } else {
+        "not connected"
+    };
+    format!("Updated credential for MCP server {label}: {status}.")
 }
 
 /// The lines `neha mcp oauth set` prints: the configuration, and the public

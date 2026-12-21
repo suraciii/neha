@@ -162,6 +162,11 @@ final class SpaceAddress {
      * so the shell saves the canonical one.
      */
     static boolean canonicalLocalRedirect(String savedOrigin, String shownUrl) {
+        if (savedOrigin == null || shownUrl == null) return false;
+        URI rawSaved = parseUri(savedOrigin.trim());
+        URI rawShown = parseUri(shownUrl.trim());
+        if (rawSaved == null || rawShown == null) return false;
+        if (rawSaved.getRawUserInfo() != null || rawShown.getRawUserInfo() != null) return false;
         String saved = originOf(savedOrigin);
         String shown = originOf(shownUrl);
         if (saved == null || shown == null) return false;
@@ -170,7 +175,6 @@ final class SpaceAddress {
         if (savedUri == null || next == null) return false;
         if (!"http".equalsIgnoreCase(savedUri.getScheme())) return false;
         if (!"http".equalsIgnoreCase(next.getScheme())) return false;
-        if (savedUri.getRawUserInfo() != null || next.getRawUserInfo() != null) return false;
         int savedPort = savedUri.getPort();
         int nextPort = next.getPort();
         if (!validPort(savedPort) || !validPort(nextPort)) return false;

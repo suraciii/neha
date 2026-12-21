@@ -6,6 +6,14 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import org.junit.Test;
 
 public class SpaceBootstrapTest {
@@ -502,5 +510,276 @@ public class SpaceBootstrapTest {
             "__Host-neha_host=; Max-Age=0; Path=/; Secure",
             SpaceBootstrap.expireCookieHeader("http://localhost:7612", "__Host-neha_host")
         );
+    }
+
+    @Test
+    public void crossRuntimeParityFixtureMatchesRoutingHandoffAndCookieRules() throws Exception {
+        Map<String, Object> fixture = loadParityFixture();
+
+        List<Map<String, Object>> consolePaths = entryList(fixture, "console_paths");
+        assertTrue(!consolePaths.isEmpty());
+        for (Map<String, Object> entry : consolePaths) {
+            String path = (String) entry.get("path");
+            boolean expected = ((Boolean) entry.get("is_console")).booleanValue();
+            assertEquals("console_paths: " + path, expected, SpaceBootstrap.isConsolePath(path));
+        }
+
+        List<Map<String, Object>> subdomainLabels = entryList(fixture, "subdomain_labels");
+        assertTrue(!subdomainLabels.isEmpty());
+        for (Map<String, Object> entry : subdomainLabels) {
+            String label = (String) entry.get("label");
+            boolean expected = ((Boolean) entry.get("valid")).booleanValue();
+            assertEquals(
+                "subdomain_labels: " + label,
+                expected,
+                SpaceBootstrap.isDirectSubdomainOf("https://" + label + ".example.com", "https://example.com")
+            );
+        }
+
+        List<Map<String, Object>> directSubdomains = entryList(fixture, "direct_subdomains");
+        assertTrue(!directSubdomains.isEmpty());
+        for (Map<String, Object> entry : directSubdomains) {
+            String root = (String) entry.get("root");
+            String candidate = (String) entry.get("candidate");
+            boolean expected = ((Boolean) entry.get("allowed")).booleanValue();
+            assertEquals(
+                "direct_subdomains: " + root + " <- " + candidate,
+                expected,
+                SpaceBootstrap.isDirectSubdomainOf(candidate, root)
+            );
+        }
+
+        List<Map<String, Object>> rootHandoffs = entryList(fixture, "root_handoffs");
+        assertTrue(!rootHandoffs.isEmpty());
+        for (Map<String, Object> entry : rootHandoffs) {
+            String root = (String) entry.get("root");
+            String url = (String) entry.get("url");
+            String expectedOrigin = (String) entry.get("expected_origin");
+            String expectedUrl = (String) entry.get("expected_url");
+            SpaceBootstrap.Handoff actual = SpaceBootstrap.parseSpaceHandoff(root, url);
+            if (expectedOrigin == null) {
+                assertNull("root_handoffs expected null: " + url, actual);
+            } else {
+                assertNotNull("root_handoffs expected match: " + url, actual);
+                assertEquals("root_handoffs origin: " + url, expectedOrigin, actual.origin());
+                assertEquals("root_handoffs url: " + url, expectedUrl, actual.url());
+            }
+        }
+
+        List<Map<String, Object>> canonicalLogins = entryList(fixture, "canonical_root_logins");
+        assertTrue(!canonicalLogins.isEmpty());
+        for (Map<String, Object> entry : canonicalLogins) {
+            String root = (String) entry.get("root");
+            String url = (String) entry.get("url");
+            boolean expected = ((Boolean) entry.get("allowed")).booleanValue();
+            assertEquals(
+                "canonical_root_logins: " + url,
+                expected,
+                SpaceBootstrap.isCanonicalRootLogin(root, url)
+            );
+        }
+
+        List<Map<String, Object>> spaceToRoot = entryList(fixture, "space_to_root_targets");
+        assertTrue(!spaceToRoot.isEmpty());
+        for (Map<String, Object> entry : spaceToRoot) {
+            String root = (String) entry.get("root");
+            String url = (String) entry.get("url");
+            boolean expected = ((Boolean) entry.get("allowed")).booleanValue();
+            assertEquals(
+                "space_to_root_targets: " + url,
+                expected,
+                SpaceBootstrap.isSpaceToRootTarget(root, url)
+            );
+        }
+
+        List<Map<String, Object>> cookies = entryList(fixture, "cookies");
+        assertTrue(!cookies.isEmpty());
+        for (Map<String, Object> entry : cookies) {
+            String name = (String) entry.get("name");
+            boolean expectedHost = ((Boolean) entry.get("is_host")).booleanValue();
+            boolean expectedSpace = ((Boolean) entry.get("is_space")).booleanValue();
+            assertEquals("cookies host: " + name, expectedHost, SpaceBootstrap.isHostCookieName(name));
+            assertEquals("cookies space: " + name, expectedSpace, SpaceBootstrap.isSpaceCookieName(name));
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    static List<Map<String, Object>> entryList(Map<String, Object> fixture, String key) {
+        Object value = fixture.get(key);
+        assertNotNull("missing fixture section: " + key, value);
+        return (List<Map<String, Object>>) value;
+    }
+
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> loadParityFixture() throws IOException {
+        File dir = new File(System.getProperty("user.dir")).getAbsoluteFile();
+        File target = null;
+        while (dir != null) {
+            File candidate = new File(dir, "crates/neha/fixtures/cross-runtime-parity.json");
+            if (candidate.isFile()) {
+                target = candidate;
+                break;
+            }
+            dir = dir.getParentFile();
+        }
+        if (target == null) {
+            throw new IOException("could not locate crates/neha/fixtures/cross-runtime-parity.json");
+        }
+        String content = new String(Files.readAllBytes(target.toPath()), StandardCharsets.UTF_8);
+        return (Map<String, Object>) new FixtureJsonParser(content).parseRoot();
+    }
+
+    /** Minimal Java 8 stdlib-only RFC 8259 JSON parser for shared golden fixtures. */
+    private static final class FixtureJsonParser {
+        private final String source;
+        private int offset;
+
+        FixtureJsonParser(String source) {
+            this.source = source;
+        }
+
+        Object parseRoot() {
+            Object value = parseValue();
+            skipWhitespace();
+            if (offset != source.length()) {
+                throw new IllegalArgumentException("trailing JSON content at offset " + offset);
+            }
+            return value;
+        }
+
+        private Object parseValue() {
+            skipWhitespace();
+            if (offset >= source.length()) {
+                throw new IllegalArgumentException("unexpected end of JSON");
+            }
+            char current = source.charAt(offset);
+            if (current == '{') return parseObject();
+            if (current == '[') return parseArray();
+            if (current == '"') return parseString();
+            if (current == 't') {
+                expectLiteral("true");
+                return Boolean.TRUE;
+            }
+            if (current == 'f') {
+                expectLiteral("false");
+                return Boolean.FALSE;
+            }
+            if (current == 'n') {
+                expectLiteral("null");
+                return null;
+            }
+            throw new IllegalArgumentException("unsupported JSON token '" + current + "' at " + offset);
+        }
+
+        private Map<String, Object> parseObject() {
+            expect('{');
+            Map<String, Object> map = new LinkedHashMap<String, Object>();
+            skipWhitespace();
+            if (consume('}')) return map;
+            do {
+                String key = parseString();
+                expect(':');
+                map.put(key, parseValue());
+            } while (consume(','));
+            expect('}');
+            return map;
+        }
+
+        private List<Object> parseArray() {
+            expect('[');
+            List<Object> list = new ArrayList<Object>();
+            skipWhitespace();
+            if (consume(']')) return list;
+            do {
+                list.add(parseValue());
+            } while (consume(','));
+            expect(']');
+            return list;
+        }
+
+        private String parseString() {
+            expect('"');
+            StringBuilder out = new StringBuilder();
+            while (offset < source.length()) {
+                char ch = source.charAt(offset++);
+                if (ch == '"') return out.toString();
+                if (ch != '\\') {
+                    out.append(ch);
+                    continue;
+                }
+                if (offset >= source.length()) {
+                    throw new IllegalArgumentException("unterminated escape");
+                }
+                char esc = source.charAt(offset++);
+                switch (esc) {
+                    case '"':
+                        out.append('"');
+                        break;
+                    case '\\':
+                        out.append('\\');
+                        break;
+                    case '/':
+                        out.append('/');
+                        break;
+                    case 'b':
+                        out.append('\b');
+                        break;
+                    case 'f':
+                        out.append('\f');
+                        break;
+                    case 'n':
+                        out.append('\n');
+                        break;
+                    case 'r':
+                        out.append('\r');
+                        break;
+                    case 't':
+                        out.append('\t');
+                        break;
+                    case 'u':
+                        if (offset + 4 > source.length()) {
+                            throw new IllegalArgumentException("incomplete unicode escape");
+                        }
+                        out.append((char) Integer.parseInt(source.substring(offset, offset + 4), 16));
+                        offset += 4;
+                        break;
+                    default:
+                        throw new IllegalArgumentException("unknown escape \\" + esc);
+                }
+            }
+            throw new IllegalArgumentException("unterminated string");
+        }
+
+        private void expect(char expected) {
+            skipWhitespace();
+            if (offset >= source.length() || source.charAt(offset) != expected) {
+                throw new IllegalArgumentException("expected '" + expected + "' at " + offset);
+            }
+            offset++;
+        }
+
+        private boolean consume(char expected) {
+            skipWhitespace();
+            if (offset < source.length() && source.charAt(offset) == expected) {
+                offset++;
+                return true;
+            }
+            return false;
+        }
+
+        private void expectLiteral(String literal) {
+            if (!source.startsWith(literal, offset)) {
+                throw new IllegalArgumentException("expected " + literal + " at " + offset);
+            }
+            offset += literal.length();
+        }
+
+        private void skipWhitespace() {
+            while (offset < source.length()) {
+                char ch = source.charAt(offset);
+                if (ch != ' ' && ch != '\n' && ch != '\r' && ch != '\t') break;
+                offset++;
+            }
+        }
     }
 }

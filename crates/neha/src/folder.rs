@@ -1027,6 +1027,26 @@ mod tests {
         let truncated = derive_bot_workspace_dir(&"英".repeat(60), bot, no_dirs);
         assert!(is_safe_bot_folder_name(&truncated), "{truncated:?}");
     }
+
+    #[test]
+    fn cross_runtime_parity_fixture_matches_bot_folder_names() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../fixtures/cross-runtime-parity.json"))
+                .expect("cross-runtime parity fixture must be valid JSON");
+        let cases = fixture["bot_folder_names"]
+            .as_array()
+            .expect("bot_folder_names array");
+        assert!(!cases.is_empty());
+        for entry in cases {
+            let name = entry["name"].as_str().expect("bot folder name");
+            let expected = entry["safe"].as_bool().expect("safe bool");
+            assert_eq!(
+                is_safe_bot_folder_name(name),
+                expected,
+                "bot_folder_names mismatch for {name:?}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]
