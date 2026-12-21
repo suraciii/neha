@@ -11,7 +11,7 @@ Installing Neha on a laptop lets someone start chatting on their computer with o
 - **Three-tier renderer isolation**: Only bundled `neha://ui` views (launcher and Space picker) are trusted with saved Space lists, Remote Access, and updater IPC. Saved Space views run sandboxed with only a narrow per-Space bridge, and Console views or foreign pages get no bridge.
 - **Background keepalive**: Neha keeps the Local Space and every Space the User explicitly added this computer to online, and the Spaces list marks each such Space as **This computer**. The tray and application menu show read-only status; Quit takes this computer offline.
 - **Close hides with a notice**: Closing the window hides Neha to the menu bar or tray; the first time, a one-time notice says Neha keeps running and how to quit. Explicit quit cleanly stops the Local Space and every Local Computer daemon.
-- **Per-Space Local Computer isolation**: Hosted Spaces never auto-start a Local Space. Each Space this computer serves owns its own credential, controller, and sibling Workspace, so switching or removing one never affects another.
+- **Per-Space Local Computer isolation**: Hosted Spaces never auto-start a Local Space. Each Space this computer serves owns its own credential, controller, and sibling working directory, so switching or removing one never affects another.
 
 ## Principles
 

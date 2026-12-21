@@ -9,7 +9,7 @@ A subdomain is one class of problem: the same actor wanting the same outcome, fa
 | Subdomain | Kind | Problem | Context and what it owns |
 | --- | --- | --- | --- |
 | Bot | Core | Handing work to an intimate teammate that remembers how you work, keeps working while you are away, and drives specialist tools on your behalf | Bot: Bot (Approval rule, Approval exception, Memory entry, the Bot's own Skills, Automation), Run (Step, Plan, Action), Approval |
-| Computer | Core | Letting a Bot act on a machine its owner controls—running commands, software, long-running processes, and specialist tools—under the owner's permission | Computer: Computer (Workspace, credential, Local and SSH execution policy), Screen |
+| Computer | Core | Letting a Bot act on a machine its owner controls—running commands, software, long-running processes, and specialist tools—under the owner's permission | Computer: Computer (Working directory, credential, Local and SSH execution policy, Computer MCP servers), Screen |
 | Messaging | Core | Getting words, Files, and Cards to the other side, and seeing what happened while away | Messaging: Chat, Group, Message (File, Card), Notification |
 | Board | Core | Organizing a multi-track or long-horizon undertaking in one solo or shared place, opened only when conversation is not enough | Board: Board (Grants, Canvas, Tasks, Library, archive state, claimants), Task (state, active run, dependencies), Handoff; Board owns scheduling |
 | Space | Supporting | The product is the User's, runs where they choose, forms a trusted circle among its Members, and keeps its Record | Space / Record: Space, Record (durable state and Event stream), File bytes |
@@ -31,7 +31,7 @@ Each row reads from the downstream context to the one it depends on. Every cross
 | --- | --- | --- |
 | Every context | Space / Record | Depends on it for the Record |
 | Client and CLI | Space / Record | Reach it through the Command surface; File bytes travel over HTTP, a Bot's loop runs in-process inside the Space, and a Computer uses its own channel |
-| Bot | Computer | Depends: a Bot runs its Computer Actions and Watchers on its Home Computer or a granted Local or SSH Computer; Computer does not depend on Bot |
+| Bot | Computer | Depends: a Bot runs its Computer Actions and Watchers on its Home Computer or a granted Local or SSH Computer, and calls the Computer MCP servers configured there; Computer does not depend on Bot |
 | Bot | Messaging | Depends: a Run reads a Chat or Group stream and writes replies and Cards; Messaging owns Chats, Groups, and Messages without depending on Bot (User sends enter Bot Runs through Dispatch) |
 | Bot | Model access | Depends: a Bot chooses a Model |
 | Bot | Billing | Depends: a Run's Model usage and its Computer's Hosted Compute settle there |
@@ -57,7 +57,7 @@ A Computer never depends on Model access: the Model a Bot uses belongs to the Bo
 
 ### Shared kernel
 
-Each domain type in the `neha` crate has one owning context and is used by the others: event, record, and surface belong to Space / Record; file to Messaging, which owns a File in a Chat, Group, or Board, while Space / Record stores its bytes and Library shows the delivered ones; folder to Computer for the Workspace write paths; memory to Bot; vault to Vault; role to Identity; usage to Billing. A term in the Language section is shared when several contexts use it; a term one context uses alone lives in that context's specification.
+Each domain type in the `neha` crate has one owning context and is used by the others: event, record, and surface belong to Space / Record; file to Messaging, which owns a File in a Chat, Group, or Board, while Space / Record stores its bytes and Library shows the delivered ones; folder to Computer for the Working directory write paths; memory to Bot; vault to Vault; role to Identity; usage to Billing. A term in the Language section is shared when several contexts use it; a term one context uses alone lives in that context's specification.
 
 ## Language
 
@@ -105,7 +105,7 @@ _Avoid_: login (as the term), connection (as the term)
 
 **Space**:
 What Users belong to and what holds what they share there: the Record, the Users, the Bots, and their memory. A Space is a private circle of trust among its Members. Every Space keeps its own Record, Files, keys, Bots, and address inside a Deployment.
-_Avoid_: instance, workspace, server, community, tenant, organization, delegated Space
+_Avoid_: instance, workspace (as a Space), server, community, tenant, organization, delegated Space
 
 **Space address**:
 The immutable routing name of a Space. A single-Space Deployment uses `default`; a multi-Space Deployment uses a subdomain prefix, as in `<address>.<domain>`. A Space may change its name; its address stays.
@@ -128,7 +128,7 @@ The internal control process that creates, starts, stops, resets, and removes a 
 _Avoid_: agent, orchestrator, daemon, manager (as the Supervisor), Worker Provider
 
 **Record**:
-The durable business state and ordered Event stream a Space keeps. The Space's durable state is authoritative, while committed Events drive real-time delivery and bounded catch-up. A File's bytes, a Vault's values, and a Computer's Workspace live outside it.
+The durable business state and ordered Event stream a Space keeps. The Space's durable state is authoritative, while committed Events drive real-time delivery and bounded catch-up. A File's bytes, a Vault's values, and a Computer's Working directory live outside it.
 _Avoid_: database, state, storage
 
 **Event**:
@@ -188,7 +188,7 @@ Neha's own agent: a persistent identity with memory and a Computer that takes wo
 _Avoid_: teammate (as a term), agent (when meaning Neha's own), assistant
 
 **Space management**:
-The capability of a User's single Primary Bot to inspect metadata and organize that User's Bots, Computers, Groups, and Boards, including cross-Board overviews, routing notes or Tasks to a readable Board, and reading the Member list. Under the Approval gate it extends to admitting new Members: a Space Owner's or Admin's Primary Bot may create a Space invitation that admits an Account as a Member only, by default once within seven days, and that may land the new Member on a Board or Group the inviting User manages; that invitation always asks once, never becomes a lasting Allow rule, and its link never enters the Bot's context or the Record, so the inviting User copies it from the invitation Card or receives it once through a Chat channel. A step that needs the User's own hands, such as entering a credential, authorizing a Plugin, pairing a Computer, or changing account security, comes back as a Card that only opens the page or dialog and never submits anything. A Space's ultimate authority is never delegated to a Bot: deleting the Space, transferring it, making an Admin, changing another User's password or resetting their Authenticator, and reading another User's Chat or Vault entries stay with a User's own hands in an app, a browser, or the CLI, or with the Operator on the Control Plane, and the Primary Bot may only explain the rule or open the way. It belongs only to that one built-in Primary Bot. Its owner never changes it for another Bot, so Space management never moves. Sharing a Bot never shares Space management, a Subagent never has it, and a Skill adds none of this authority.
+The capability of a User's single Primary Bot to inspect metadata and organize that User's Bots, Computers, Groups, and Boards, including cross-Board overviews, routing notes or Tasks to a readable Board, and reading the Member list. Under the Approval gate it extends to admitting new Members: a Space Owner's or Admin's Primary Bot may create a Space invitation that admits an Account as a Member only, by default once within seven days, and that may land the new Member on a Board or Group the inviting User manages; that invitation always asks once, never becomes a lasting Allow rule, and its link never enters the Bot's context or the Record, so the inviting User copies it from the Invitation Card or receives it once through a Chat channel. A step that needs the User's own hands, such as entering a credential, authorizing a Plugin, pairing a Computer, or changing account security, comes back as a Card that only opens the page or dialog and never submits anything. A Space's ultimate authority is never delegated to a Bot: deleting the Space, transferring it, making an Admin, changing another User's password or resetting their Authenticator, and reading another User's Chat or Vault entries stay with a User's own hands in an app, a browser, or the CLI, or with the Operator on the Control Plane, and the Primary Bot may only explain the rule or open the way. It belongs only to that one built-in Primary Bot. Its owner never changes it for another Bot, so Space management never moves. Sharing a Bot never shares Space management, a Subagent never has it, and a Skill adds none of this authority.
 _Avoid_: admin Bot, chief Bot, autonomous Bot
 
 **Primary Bot**:
@@ -200,7 +200,7 @@ Where a Bot's computer operations run, Hosted, Local, or SSH. A Bot's Record rem
 _Avoid_: host, sandbox (as the umbrella), VM, device
 
 **Home Computer**:
-The one Computer a Bot lives on: its default Workspace, default computer actions, and Watchers run there. Moving a Bot changes its Home Computer.
+The one Computer a Bot lives on: its default Working directory, default computer actions, and Watchers run there. Moving a Bot changes its Home Computer.
 _Avoid_: primary computer, main computer, resident computer, host computer
 
 **Computer Grant**:
@@ -216,7 +216,7 @@ A Computer provided by the Space's deployment, kept apart from the Record and fr
 _Avoid_: desktop (as a Computer), managed Computer, sandbox Computer, cloud Computer, virtual machine, remote desktop
 
 **SSH Computer**:
-A Computer reached by the Space over SSH and SFTP using a credential sealed in the Space, with no Neha process installed on the remote host. It offers shell and file operations without a Neha file fence or Screen, follows the Deployment's outbound address policy, and chooses only Ask every or Run directly as its execution policy.
+A Computer reached by the Space over SSH and SFTP using a credential sealed in the Space, with no Neha process installed on the remote host. It offers shell and file operations without a Neha file fence or Screen, follows the Deployment's outbound address policy, and chooses only `Ask every time` or `Run directly` as its execution policy.
 _Avoid_: remote host (as the term), SSH workspace, bastion, jump host
 
 **Default Computer**:
@@ -239,9 +239,9 @@ _Avoid_: takeover, seize, grab, hijack
 A Bot's ask for a User to take control of a Screen. The User may take control or decline, and the Bot continues either way.
 _Avoid_: takeover request, escalation, interrupt, help request
 
-**Workspace**:
-The durable file tree of one Computer and the only working directory a Computer has. A Local Computer's owner sets its root; a Hosted Computer keeps it in the deployment's storage; an SSH Computer works in the remote account's own tree, where the Space creates no Workspace, no Bot folder, and no shared folder. A Local or Hosted Workspace has the same shape: each Bot works in a folder named from its name when the Bot is created and locked against renaming and moving, with a four-character short ID on conflict, while Bots recorded before that naming keep `<bot-id>/`; a `shared/` folder beside them appears on demand: for a Hosted Computer that is shared, and for a Local Computer that holds more than one Bot. A Computer has one working directory: no Bot names its own, and the Computer has no separate default. Changing a Local Computer's root moves no files and applies to later Runs; a Run may name one directory for itself with `--cwd`. A deleted folder is recreated before a Run starts, while an unreachable disk or mount point fails the Run with a clear error and never falls back to another directory. All clients default a Local Space's root to `~/.neha/local` and an additional Space's root to `~/.neha/<space-slug>`, while a saved pairing keeps its recorded path. A Bot delivers finished work as a File or Page rather than pointing the User into its Workspace.
-_Avoid_: home, volume, sandbox disk, working folder, default working folder
+**Working directory**:
+The durable file tree one Computer works in, and the only working directory it has. It is not the client's `Workspace` navigation, the summary entry in the roster that collects Boards, All Tasks, Automations, and Plugins. A Local Computer's owner sets its root; a Hosted Computer keeps it in the deployment's storage; an SSH Computer works in the remote account's own tree, where the Space creates no Working directory, no Bot folder, and no shared folder. A Local or Hosted Working directory has the same shape: each Bot works in a folder named from its name when the Bot is created and locked against renaming and moving, with a four-character short ID on conflict, while Bots recorded before that naming keep `<bot-id>/`; a `shared/` folder beside them appears on demand: for a Hosted Computer that is shared, and for a Local Computer that holds more than one Bot. A Computer has one working directory: no Bot names its own, and the Computer has no separate default. Changing a Local Computer's root moves no files and applies to later Runs; a Run may name one directory for itself with `--cwd`. A deleted folder is recreated before a Run starts, while an unreachable disk or mount point fails the Run with a clear error and never falls back to another directory. All clients default a Local Space's root to `~/.neha/local` and an additional Space's root to `~/.neha/<space-slug>`, while a saved pairing keeps its recorded path. A Bot delivers finished work as a File or Page rather than pointing the User into its Working directory.
+_Avoid_: Workspace (as the Computer's file tree), home, volume, sandbox disk, working folder, default working folder
 
 **Run**:
 One pass of a Bot's loop, from a request to a reply or a failure. A Run holds Steps and the Actions the Bot took. Every Run has a wall-clock limit and an Action limit, and reaching either stops it before its next Action.
@@ -276,7 +276,7 @@ One thing a Bot does outside its own loop: a command, file, or screen operation 
 _Avoid_: call, command, tool call
 
 **Record operation**:
-A call on the built-in loop's memory, history (`search_history`, `read_history`), Group- or Board-context, `plan`, `present_card`, Vault, `handoff_to_bot`, or `task_*` tools. It reaches no Computer or MCP server, asks no Approval, and no Approval rule covers it.
+A call on the built-in loop's memory, history (`search_history`, `read_history`), Group- or Board-context, `plan`, `present_card`, `present_action`, Vault, `handoff_to_bot`, or `task_*` tools. It reaches no Computer or MCP server, asks no Approval, and no Approval rule covers it.
 _Avoid_: internal action, loop action
 
 **Approval**:
@@ -372,8 +372,12 @@ A Space Member's monthly spending limit, covering Space Providers, Deployment Mo
 _Avoid_: user limit, seat budget, plan quota
 
 **MCP server**:
-A source of tools a Bot can call over the Model Context Protocol. A Space or User may connect it with a credential kept in the Vault; a public server needs none.
+A source of tools a Bot can call over the Model Context Protocol. On the Space side it is a remote server reached over HTTP, signed in with OAuth or a credential kept in the Vault when it needs one; a public server needs none. A server its owner configures on a Computer is a Computer MCP server.
 _Avoid_: connector, integration, tool server
+
+**Computer MCP**:
+An MCP server its owner configures on a Computer, as opposed to a Space MCP server that a Plugin or User connects on the Space side. It is the owner's local software: it runs natively on a Local Computer or inside a worker-backed Hosted Computer's container with the machine's own environment and trust boundary, never on an SSH Computer or a process-local Hosted Computer, and only in the owner's solo containers. It never receives a Space Vault credential or Space token. Its configuration is a file on that Computer, which stays the authority: the owner adds, edits, or removes servers from the Computer's page in Settings, the Space carries the change over the Computer channel, and the daemon writes the file and reloads the servers without a restart. The Space keeps only each server's name, state, and tool count, never its command, arguments, or environment; an older daemon is asked to upgrade, and a non-owner neither sees nor changes it.
+_Avoid_: local MCP, machine MCP, Computer plugin, Space MCP (as the same thing)
 
 **Deployment OAuth client**:
 An OAuth client an Operator registers in the Control Plane for one MCP server address, so every Space in the Deployment can sign in when the provider does not support dynamic registration. Its secret stays in the Control Plane and never enters a Space Record, Vault, or Space backup.
@@ -452,8 +456,16 @@ A Bot's Library groups the Pages a reader can open and the Files they can downlo
 _Avoid_: library item, file manager, knowledge base, Space library, Board Outputs
 
 **Card**:
-Structured content in a Message that is more than text, such as an Approval, a Question, a Control request, a Task, a Page Card, a Dashboard, a Credential request, a declarative view Card, or an App.
-_Avoid_: block, widget, embed, canvas
+Structured content in a Message that is more than text, such as an Approval, a Question, a Control request, a Task, a Page Card, a Credential request, an Invitation Card, an Action Card, a View Card, or an App. It is the first of three shapes a Bot's output takes: a Card sits in the Message stream for a glance, a Page or File is the durable deliverable a Library keeps, and a Canvas is the shared document a Group or Board writes together.
+_Avoid_: block, widget, embed, canvas, Dashboard
+
+**View Card**:
+A data-only Card a Bot shows with `present_card` for a glance: key metrics, comparisons, tabs, and collapsible details, with up to three copy or composer follow-up actions. It suits a quick summary; a Page is the complete deliverable a User reads again, versions, exports, and shares.
+_Avoid_: dashboard, widget, rich card, inline report
+
+**Action Card**:
+A Card a Bot shows with `present_action`: one action bar whose button only opens a typed Settings, Plugins, Automations, Board, Group, or remote-access page, and never submits a write. It serves a step the User must finish in the app themselves.
+_Avoid_: deep link, button card, navigation card
 
 **Task**:
 A Card on a Board Thread Root with a state, an owner, an optional assignee, and optional tags and dependencies. Its Thread is the work log, and promoting a Group Thread Root creates a Task seeded from that Root. A Task tracks work that runs in parallel, hands off, or waits.
