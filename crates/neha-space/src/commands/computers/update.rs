@@ -37,7 +37,7 @@ async fn pause_geometry_precheck(command: Id) {
 
 /// How long a Local Computer's daemon has to acknowledge a working-directory
 /// change.
-const WORKSPACE_CHANGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+pub(super) const WORKSPACE_CHANGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Closes a Computer's channel unless the size change it carried was recorded.
 ///

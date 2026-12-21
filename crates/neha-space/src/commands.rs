@@ -238,9 +238,10 @@ use chats::{
 pub(crate) use chats::{prepare_file, prepare_file_stream, record_prepared_file};
 use computers::{
     DesktopUsage, computer_add, computer_admin_inventory, computer_admin_stop, computer_create,
-    computer_delete, computer_execution_policy_set, computer_permission_request, computer_rename,
-    computer_revoke, computer_ssh_create, computer_ssh_probe, computer_ssh_update, computer_stop,
-    computer_update, computer_wake, desktop_usage, list_computers,
+    computer_delete, computer_execution_policy_set, computer_mcp_config_get,
+    computer_mcp_config_set, computer_permission_request, computer_rename, computer_revoke,
+    computer_ssh_create, computer_ssh_probe, computer_ssh_update, computer_stop, computer_update,
+    computer_wake, desktop_usage, list_computers,
 };
 #[cfg(test)]
 use mcp::mcp_view;
@@ -765,6 +766,12 @@ async fn execute_inner(
             open_settings,
         } => {
             computer_permission_request(context, account, computer, permission, open_settings).await
+        }
+        CommandCall::ComputerMcpConfigGet { computer } => {
+            computer_mcp_config_get(context, account, computer).await
+        }
+        CommandCall::ComputerMcpConfigSet { computer, servers } => {
+            computer_mcp_config_set(context, account, computer, servers).await
         }
         CommandCall::ComputerRename { computer, name } => {
             computer_rename(context, account, command_id, fingerprint, computer, name).await

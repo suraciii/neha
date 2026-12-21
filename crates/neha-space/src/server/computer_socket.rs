@@ -1,6 +1,6 @@
 //! Computer control channels, screen attachment, and handshake policy.
 //!
-//! A Space accepts Worker channel versions 18 through 24. Every accepted
+//! A Space accepts Worker channel versions 18 through 26. Every accepted
 //! version supports screen capabilities, platform
 //! permissions, `HostFrame::Cancel`, `secret_files`, managed process sessions,
 //! and blind secret screen typing; version 17 adds optional `cwd` on
@@ -22,7 +22,12 @@
 //! unknown frame, so the request is refused with an upgrade message instead.
 //! Version 24 adds the Hosted browser semantic commands and the horizontal
 //! axis on a screen pointer scroll; a Space sends neither to a version 23 or
-//! older Computer.
+//! older Computer. Version 26 adds the owner-editable Computer MCP
+//! configuration: `HostFrame::McpConfigGet` and `HostFrame::McpConfigSet`,
+//! answered by `DeviceFrame::McpConfig`, and the `DeviceFrame::McpInventoryUpdated`
+//! push after a hot reload; it also pre-reserves the one-way
+//! `HostFrame::RemoveEmptyBotDir` notice. A Space sends none of those frames
+//! to a version 25 or older Computer.
 //! When an older Computer is connected during a rolling upgrade, the Space
 //! refuses newer fields before approval or dispatch and caps plain
 //! `process_read` waits to 30 seconds at the wire boundary. A relative File
@@ -48,10 +53,11 @@ use neha::record::ScreenGeometry;
 use crate::computer_link::{self as computer_link, AccessCapabilities};
 use crate::screens::control::screen_generation;
 use neha_computer::channel::{
-    CANCEL_VERSION, CHANNEL_VERSION, COMPUTER_MCP_VERSION, CONTROL_INPUT_VERSION, DeviceFrame,
-    HostFrame, LOCAL_NATIVE_VERSION, MAX_CHANNEL_FRAME_BYTES, MAX_SCREEN_FRAME_BYTES,
-    MIN_CHANNEL_VERSION, PROCESS_BACKGROUND_VERSION, PROCESS_PEEK_VERSION, SCREEN_GEOMETRY_VERSION,
-    SECRET_FILES_VERSION, WRITE_WORKING_DIR_VERSION,
+    CANCEL_VERSION, CHANNEL_VERSION, COMPUTER_MCP_CONFIG_VERSION, COMPUTER_MCP_VERSION,
+    CONTROL_INPUT_VERSION, DeviceFrame, HostFrame, LOCAL_NATIVE_VERSION, MAX_CHANNEL_FRAME_BYTES,
+    MAX_SCREEN_FRAME_BYTES, MIN_CHANNEL_VERSION, PROCESS_BACKGROUND_VERSION, PROCESS_PEEK_VERSION,
+    REMOVE_EMPTY_BOT_DIR_VERSION, SCREEN_GEOMETRY_VERSION, SECRET_FILES_VERSION,
+    WRITE_WORKING_DIR_VERSION,
 };
 use serde::Deserialize;
 use tokio::sync::mpsc;
@@ -315,12 +321,44 @@ fn cancel_reaches(version: u32) -> bool {
 
 /// Whether one Computer-local MCP frame may reach a Computer of `version`.
 ///
-/// A daemon older than [`COMPUTER_MCP_VERSION`] would close its whole channel
+/// A daemon older than the frame's own version would close its whole channel
 /// on the unknown frame, so the writer answers the request with an upgrade
 /// refusal instead of serializing it. Never send a new frame to an old daemon.
 fn mcp_frame_reaches(version: u32, frame: &HostFrame) -> bool {
-    !matches!(frame, HostFrame::McpList { .. } | HostFrame::McpCall { .. })
-        || version >= COMPUTER_MCP_VERSION
+    match frame {
+        HostFrame::McpList { .. } | HostFrame::McpCall { .. } => version >= COMPUTER_MCP_VERSION,
+        HostFrame::McpConfigGet { .. } | HostFrame::McpConfigSet { .. } => {
+            version >= COMPUTER_MCP_CONFIG_VERSION
+        }
+        _ => true,
+    }
+}
+
+/// Whether one one-way Bot-folder cleanup notice may reach a Computer of
+/// `version`.
+///
+/// `RemoveEmptyBotDir` carries no request id, so an older daemon would close
+/// its whole channel with no request to fail; the writer drops the frame
+/// instead.
+fn remove_empty_bot_dir_reaches(version: u32, frame: &HostFrame) -> bool {
+    !matches!(frame, HostFrame::RemoveEmptyBotDir { .. }) || version >= REMOVE_EMPTY_BOT_DIR_VERSION
+}
+
+/// Applies one hot-reload MCP inventory push to the live link.
+///
+/// The push refreshes the greeting snapshot (names, state, and tool counts
+/// only) and invalidates open views, so Settings and Bot tools follow a save
+/// without a reconnect.
+fn apply_mcp_inventory(
+    server: &super::SpaceServer,
+    computer: Id,
+    link: &computer_link::ComputerLink,
+    servers: Vec<neha_computer::channel::McpServerInfo>,
+    error: Option<String>,
+) {
+    link.set_mcp_servers(servers);
+    link.set_mcp_error(crate::computer_link::bounded_mcp_error(error));
+    server.links.notify_change(computer);
 }
 
 /// What stamping current grants decided for one outgoing frame.
@@ -1368,7 +1406,13 @@ async fn handle_computer_socket(
                             // unknown frame; fail the request in place with
                             // the upgrade message instead of sending it.
                             if let Some(id) = frame.request_id() {
-                                let reason = neha::computer::computer_mcp_version_refusal(version)
+                                let reason = match &frame {
+                                    HostFrame::McpConfigGet { .. }
+                                    | HostFrame::McpConfigSet { .. } => {
+                                        neha::computer::computer_mcp_config_version_refusal(version)
+                                    }
+                                    _ => neha::computer::computer_mcp_version_refusal(version),
+                                }
                                     .unwrap_or_else(|| {
                                         "this Computer cannot serve Computer MCP tools".to_owned()
                                     });
@@ -1377,6 +1421,11 @@ async fn handle_computer_socket(
                                     crate::computer_link::Answer::Failed(reason),
                                 );
                             }
+                            continue;
+                        }
+                        if !remove_empty_bot_dir_reaches(version, &frame) {
+                            // The notice has no answer to fail; a missing
+                            // cleanup only leaves an empty folder behind.
                             continue;
                         }
                         // A version N - 1 Computer would silently ignore the
@@ -1804,6 +1853,12 @@ async fn handle_computer_socket(
                                 "a Computer's session event queue is full; a reconnect sync was dropped and the calibration sweep will reconcile"
                             );
                         }
+                    }
+                    // A hot reload replaced the owner's local MCP servers:
+                    // the inventory the greeting reported is refreshed without
+                    // a reconnect, so Settings and Bot tools follow at once.
+                    Ok(DeviceFrame::McpInventoryUpdated { servers, error }) => {
+                        apply_mcp_inventory(&server, computer, &link, servers, error);
                     }
                     Ok(frame) => {
                         if let Some((id, answer)) = computer_link::answer(frame) {
@@ -2295,6 +2350,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_mcp_inventory_push_refreshes_the_live_link_snapshot() {
+        use super::apply_mcp_inventory;
+        use crate::computer_link::ScreenDeclaration;
+        use neha_computer::channel::{McpServerInfo, McpServerState};
+
+        let directory = tempfile::tempdir().expect("temporary home");
+        let home =
+            Home::open_with_ticket_directory(directory.path(), directory.path().join("tickets"))
+                .expect("home");
+        let running = start_with_clock(home, 0, Arc::new(ManualClock::default()))
+            .await
+            .expect("Space");
+        let server = server_for_test(&running);
+        let computer = Id::new();
+        let (frames, _incoming) = mpsc::channel(1);
+        let link = server.links.connect_with_version(
+            computer,
+            frames,
+            AccessCapabilities::SUPPORTED,
+            None,
+            None,
+            ScreenDeclaration::default(),
+            neha_computer::channel::CHANNEL_VERSION,
+            None,
+        );
+        link.set_mcp_servers(vec![McpServerInfo {
+            name: "old".to_owned(),
+            state: McpServerState::Idle,
+            tool_count: None,
+        }]);
+        link.set_mcp_error(Some("the Computer's mcp.json is not usable".to_owned()));
+        apply_mcp_inventory(
+            server,
+            computer,
+            &link,
+            vec![McpServerInfo {
+                name: "new".to_owned(),
+                state: McpServerState::Running,
+                tool_count: Some(2),
+            }],
+            None,
+        );
+        assert_eq!(
+            server.links.mcp_servers(computer),
+            vec![McpServerInfo {
+                name: "new".to_owned(),
+                state: McpServerState::Running,
+                tool_count: Some(2),
+            }]
+        );
+        assert_eq!(
+            server.links.mcp_error(computer),
+            None,
+            "a healthy push clears the previous configuration error"
+        );
+        running.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn a_poisoned_state_restates_no_control_mode() {
         let directory = tempfile::tempdir().expect("temporary home");
         let home =
@@ -2344,14 +2458,16 @@ mod version_tests {
         ControlGate, PROCESS_BACKGROUND_VERSION, SECRET_FILES_VERSION, cancel_reaches,
         guard_browser_screen_for_version, guard_control_frame_for_version,
         guard_process_frame_for_version, guard_write_frame_for_version, mcp_frame_reaches,
-        permission_request_reaches, process_frame_reaches, screen_declaration,
-        screen_geometry_reaches, serialize_host_frame, strip_unsupported_secret_files,
-        supported_channel_version, version_accepts_recorded_geometry,
+        permission_request_reaches, process_frame_reaches, remove_empty_bot_dir_reaches,
+        screen_declaration, screen_geometry_reaches, serialize_host_frame,
+        strip_unsupported_secret_files, supported_channel_version,
+        version_accepts_recorded_geometry,
     };
     use neha::record::ScreenGeometry;
     use neha_computer::channel::{
-        CANCEL_VERSION, CHANNEL_VERSION, COMPUTER_MCP_VERSION, CONTROL_INPUT_VERSION, ControlEvent,
-        HostFrame, MIN_CHANNEL_VERSION, PROCESS_CWD_WAIT_VERSION, PROCESS_PEEK_VERSION,
+        CANCEL_VERSION, CHANNEL_VERSION, COMPUTER_MCP_CONFIG_VERSION, COMPUTER_MCP_VERSION,
+        CONTROL_INPUT_VERSION, ControlEvent, HostFrame, MIN_CHANNEL_VERSION,
+        PROCESS_CWD_WAIT_VERSION, PROCESS_PEEK_VERSION, REMOVE_EMPTY_BOT_DIR_VERSION,
         SCREEN_GEOMETRY_VERSION, WRITE_WORKING_DIR_VERSION, WireAction,
     };
 
@@ -2639,7 +2755,8 @@ mod version_tests {
             arguments: serde_json::json!({}),
         };
         assert_eq!(COMPUTER_MCP_VERSION, 23);
-        assert_eq!(CHANNEL_VERSION, 25);
+        assert_eq!(COMPUTER_MCP_CONFIG_VERSION, 26);
+        assert_eq!(CHANNEL_VERSION, 26);
         assert!(mcp_frame_reaches(COMPUTER_MCP_VERSION, &list));
         assert!(mcp_frame_reaches(COMPUTER_MCP_VERSION, &call));
         assert!(!mcp_frame_reaches(COMPUTER_MCP_VERSION - 1, &list));
@@ -2652,6 +2769,35 @@ mod version_tests {
         ));
         assert!(supported_channel_version(COMPUTER_MCP_VERSION));
         assert!(!supported_channel_version(CHANNEL_VERSION + 1));
+
+        // The v26 configuration frames reach no v25 Computer: that daemon
+        // would close its channel on the unknown frame.
+        let get = HostFrame::McpConfigGet { id: 4 };
+        let set = HostFrame::McpConfigSet {
+            id: 5,
+            servers: Vec::new(),
+        };
+        assert!(mcp_frame_reaches(COMPUTER_MCP_CONFIG_VERSION, &get));
+        assert!(mcp_frame_reaches(COMPUTER_MCP_CONFIG_VERSION, &set));
+        assert!(!mcp_frame_reaches(COMPUTER_MCP_CONFIG_VERSION - 1, &get));
+        assert!(!mcp_frame_reaches(COMPUTER_MCP_CONFIG_VERSION - 1, &set));
+        assert!(mcp_frame_reaches(CHANNEL_VERSION, &get));
+    }
+
+    #[test]
+    fn a_remove_empty_bot_dir_notice_reaches_only_version_26_and_newer() {
+        let remove = HostFrame::RemoveEmptyBotDir {
+            workspace_dir: "bot-1".to_owned(),
+        };
+        assert!(!remove_empty_bot_dir_reaches(
+            REMOVE_EMPTY_BOT_DIR_VERSION - 1,
+            &remove
+        ));
+        assert!(remove_empty_bot_dir_reaches(
+            REMOVE_EMPTY_BOT_DIR_VERSION,
+            &remove
+        ));
+        assert!(remove_empty_bot_dir_reaches(18, &HostFrame::Ping));
     }
 
     #[test]
@@ -2862,9 +3008,9 @@ mod version_tests {
     }
 
     #[test]
-    fn the_supported_channel_window_includes_v18_through_v25() {
+    fn the_supported_channel_window_includes_v18_through_v26() {
         assert_eq!(MIN_CHANNEL_VERSION, 18);
-        assert_eq!(CHANNEL_VERSION, 25);
+        assert_eq!(CHANNEL_VERSION, 26);
         assert!(supported_channel_version(MIN_CHANNEL_VERSION));
         assert!(supported_channel_version(CHANNEL_VERSION));
         assert!(!supported_channel_version(MIN_CHANNEL_VERSION - 1));

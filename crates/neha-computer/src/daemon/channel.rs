@@ -690,7 +690,7 @@ pub(super) async fn connect_and_serve(
         origin: (!worker).then(|| config.space_url.clone()),
         connection: Some(connection.clone()),
         mcp_servers: mcp.servers(),
-        mcp_error: mcp.config_error().map(ToOwned::to_owned),
+        mcp_error: mcp.config_error(),
         office_python,
     };
     let hello = send(&mut socket, &hello_frame);
@@ -1559,6 +1559,75 @@ fn spawn_reader(
                             );
                             reader_mcp.cancel(id);
                         }
+                        Ok(HostFrame::McpConfigGet { id }) => {
+                            // The owner's configuration is read from the
+                            // daemon's own state; the Space never stores it.
+                            let answer = match reader_mcp.config_entries() {
+                                Ok(servers) => DeviceFrame::McpConfig {
+                                    id,
+                                    servers,
+                                    error: None,
+                                },
+                                Err(error) => DeviceFrame::McpConfig {
+                                    id,
+                                    servers: Vec::new(),
+                                    error: Some(error),
+                                },
+                            };
+                            if !queue_answer(&answers, &outbound_bytes, answer).await {
+                                break Err(anyhow::anyhow!(
+                                    "the Computer MCP configuration answer could not be queued; closing the channel"
+                                ));
+                            }
+                        }
+                        Ok(HostFrame::McpConfigSet { id, servers }) => {
+                            // Validate, save atomically, and hot-reload before
+                            // answering. A refused save leaves the running
+                            // servers and their configuration untouched.
+                            let (answer, saved) = match reader_mcp.replace_config(&servers).await {
+                                Ok(servers) => (
+                                    DeviceFrame::McpConfig {
+                                        id,
+                                        servers,
+                                        error: None,
+                                    },
+                                    true,
+                                ),
+                                Err(error) => (
+                                    DeviceFrame::McpConfig {
+                                        id,
+                                        servers: reader_mcp.config_entries().unwrap_or_default(),
+                                        error: Some(error),
+                                    },
+                                    false,
+                                ),
+                            };
+                            if !queue_answer(&answers, &outbound_bytes, answer).await {
+                                break Err(anyhow::anyhow!(
+                                    "the Computer MCP configuration answer could not be queued; closing the channel"
+                                ));
+                            }
+                            if saved {
+                                // The Space updates `computer.mcp_servers`
+                                // from this inventory without a reconnect.
+                                let inventory = DeviceFrame::McpInventoryUpdated {
+                                    servers: reader_mcp.servers(),
+                                    error: reader_mcp.config_error(),
+                                };
+                                if !queue_answer(&answers, &outbound_bytes, inventory).await {
+                                    break Err(anyhow::anyhow!(
+                                        "the Computer MCP inventory could not be queued; closing the channel"
+                                    ));
+                                }
+                            }
+                        }
+                        Ok(HostFrame::RemoveEmptyBotDir { workspace_dir }) => {
+                            // A one-way cleanup notice: the frame carries no
+                            // id, and a refused or non-empty folder is left
+                            // alone instead of making the channel fail.
+                            let workspace = active_workspace_path(&reader_active_workspace);
+                            remove_empty_bot_dir(&workspace, &workspace_dir);
+                        }
                         Ok(HostFrame::McpList { id, server }) => {
                             // Computer MCP requests run beside the action
                             // queue: a cold server start must not hold up a
@@ -2192,6 +2261,101 @@ fn screen_geometry_answer(
     }
 }
 
+/// Removes one empty Bot folder under a Computer's current Workspace.
+///
+/// The frame carries only the Bot's single-component folder name. The daemon
+/// accepts one safe folder name ([`neha::folder::is_safe_bot_folder_name`],
+/// which also refuses `shared`), resolves the Workspace root and the folder,
+/// and requires the folder to be a direct, non-symlink child of the resolved
+/// root. Removal is a non-recursive `remove_dir`: a missing, non-empty, or
+/// replaced path is left alone and nothing is ever deleted recursively.
+///
+/// A Hosted Worker's Workspace is its container's working directory, so the
+/// same fence applies there without a special case.
+fn remove_empty_bot_dir(workspace: &Path, workspace_dir: &str) {
+    if !neha::folder::is_safe_bot_folder_name(workspace_dir) {
+        tracing::warn!(
+            target: "neha::computer",
+            event = "computer.bot_dir.refused",
+            "the Space asked to remove an unsafe Bot folder name"
+        );
+        return;
+    }
+    let root = resolved_path(workspace);
+    let root_metadata = match std::fs::symlink_metadata(&root) {
+        Ok(metadata) => metadata,
+        Err(_) => return,
+    };
+    if !root_metadata.is_dir() {
+        return;
+    }
+    let candidate = root.join(workspace_dir);
+    let metadata = match std::fs::symlink_metadata(&candidate) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        Err(error) => {
+            tracing::debug!(
+                target: "neha::computer",
+                event = "computer.bot_dir.skipped",
+                %error,
+                "the Bot folder could not be inspected"
+            );
+            return;
+        }
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        tracing::warn!(
+            target: "neha::computer",
+            event = "computer.bot_dir.refused",
+            "the Bot folder is not a real directory"
+        );
+        return;
+    }
+    // The folder must resolve to a direct child of the resolved Workspace
+    // root. A symlink swapped in after the check above is refused by
+    // `remove_dir` itself (it never follows a symbolically linked directory).
+    let resolved = match std::fs::canonicalize(&candidate) {
+        Ok(resolved) => resolved,
+        Err(error) => {
+            tracing::debug!(
+                target: "neha::computer",
+                event = "computer.bot_dir.skipped",
+                %error,
+                "the Bot folder could not be resolved"
+            );
+            return;
+        }
+    };
+    let style = workspace_path_style(&root);
+    if !resolved
+        .parent()
+        .is_some_and(|parent| same_workspace_path(parent, &root, style))
+    {
+        tracing::warn!(
+            target: "neha::computer",
+            event = "computer.bot_dir.refused",
+            "the Bot folder resolves outside its Workspace root"
+        );
+        return;
+    }
+    match std::fs::remove_dir(&candidate) {
+        Ok(()) => {}
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::DirectoryNotEmpty
+            ) => {}
+        Err(error) => {
+            tracing::debug!(
+                target: "neha::computer",
+                event = "computer.bot_dir.skipped",
+                %error,
+                "the Bot folder could not be removed"
+            );
+        }
+    }
+}
+
 /// Returns the Workspace this Computer currently serves.
 fn active_workspace_path(active_workspace: &RwLock<PathBuf>) -> PathBuf {
     active_workspace
@@ -2808,6 +2972,22 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
             id,
             message: "Computer MCP requests are served beside the action queue".to_owned(),
         },
+        // Computer MCP configuration requests are served beside the action
+        // queue too; one that reaches the serial worker has no session to run
+        // in.
+        HostFrame::McpConfigGet { id } | HostFrame::McpConfigSet { id, .. } => {
+            DeviceFrame::McpConfig {
+                id,
+                servers: Vec::new(),
+                error: Some(
+                    "Computer MCP configuration requests are served beside the action queue"
+                        .to_owned(),
+                ),
+            }
+        }
+        // The one-way Bot-folder cleanup is served by the reader before this
+        // path; nothing here answers it.
+        HostFrame::RemoveEmptyBotDir { .. } => DeviceFrame::Pong,
         HostFrame::Action {
             id,
             bot,
@@ -5162,6 +5342,338 @@ for line in sys.stdin:
         assert_eq!(reaped, spawned, "disconnect leaves no unjoined MCP tasks");
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn computer_mcp_config_round_trips_saves_and_pushes_the_inventory() {
+        let _mcp_guard = MCP_TEST_LOCK.lock().await;
+        let directory = tempfile::tempdir().unwrap();
+        let script = directory.path().join("fake_list.py");
+        std::fs::write(
+            &script,
+            r#"import json, sys
+for line in sys.stdin:
+    line = line.strip()
+    if not line: continue
+    message = json.loads(line)
+    method = message.get("method")
+    mid = message.get("id")
+    if method == "initialize":
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "fake", "version": "0.1"}}}), flush=True)
+    elif method == "tools/list":
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"tools": [{"name": "echo", "description": "Echo.", "inputSchema": {"type": "object"}}]}}), flush=True)
+"#,
+        )
+        .unwrap();
+        let initial = crate::local::mcp::McpConfig {
+            servers: std::collections::BTreeMap::from([(
+                "fake".to_owned(),
+                crate::local::mcp::ServerConfig {
+                    command: "python3".to_owned(),
+                    args: vec![script.to_string_lossy().into_owned()],
+                    env: std::collections::BTreeMap::from([(
+                        "API_TOKEN".to_owned(),
+                        "owner-local-value".to_owned(),
+                    )]),
+                    cwd: None,
+                    idle_timeout_secs: Some(60),
+                    startup_timeout_secs: Some(30),
+                    call_timeout_secs: Some(120),
+                },
+            )]),
+        };
+        let host = Arc::new(McpHost::from_config(directory.path(), initial));
+        let config = test_config(directory.path().join("workspace"));
+        std::fs::create_dir_all(&config.workspace).unwrap();
+        let processes = Arc::new(ProcessManager::with_scope("test-computer-mcp-config"));
+        let (mut client, server) = connect_with_input_mcp(
+            Arc::clone(&processes),
+            config,
+            false,
+            false,
+            None,
+            None,
+            Some(Arc::clone(&host)),
+        )
+        .await;
+        let DeviceFrame::ProcessSync { .. } = next_device(&mut client).await else {
+            panic!("the first frame announces the background sessions");
+        };
+
+        send_host(&mut client, &HostFrame::McpConfigGet { id: 10 }).await;
+        let DeviceFrame::McpConfig { id, servers, error } = next_device(&mut client).await else {
+            panic!("expected the configuration answer");
+        };
+        assert_eq!(id, 10);
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0].name, "fake");
+        assert_eq!(
+            servers[0].env.get("API_TOKEN").map(String::as_str),
+            Some("owner-local-value"),
+            "the owner reads the complete local table"
+        );
+        assert_eq!(servers[0].startup_timeout_secs, Some(30));
+        assert_eq!(servers[0].call_timeout_secs, Some(120));
+
+        // List the configured server so it is Running with a known tool count.
+        send_host(
+            &mut client,
+            &HostFrame::McpList {
+                id: 11,
+                server: "fake".to_owned(),
+            },
+        )
+        .await;
+        let DeviceFrame::McpTools {
+            id,
+            tools: Some(tools),
+            error: None,
+            ..
+        } = next_device(&mut client).await
+        else {
+            panic!("expected the tool list");
+        };
+        assert_eq!(id, 11);
+        assert_eq!(tools.len(), 1);
+
+        // Keep the running server and add a second idle one.
+        let mut next = servers;
+        let mut second = next[0].clone();
+        second.name = "second".to_owned();
+        second.startup_timeout_secs = None;
+        second.call_timeout_secs = None;
+        next.push(second);
+        send_host(
+            &mut client,
+            &HostFrame::McpConfigSet {
+                id: 12,
+                servers: next.clone(),
+            },
+        )
+        .await;
+        let DeviceFrame::McpConfig {
+            id,
+            servers: saved,
+            error,
+        } = next_device(&mut client).await
+        else {
+            panic!("expected the replacement answer");
+        };
+        assert_eq!(id, 12);
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(saved, next);
+        let DeviceFrame::McpInventoryUpdated {
+            servers: inventory,
+            error,
+        } = next_device(&mut client).await
+        else {
+            panic!("expected the inventory push after a successful save");
+        };
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(inventory.len(), 2);
+        let fake = inventory
+            .iter()
+            .find(|entry| entry.name == "fake")
+            .expect("the unchanged server stays listed");
+        assert_eq!(fake.state, McpServerState::Running);
+        assert_eq!(fake.tool_count, Some(1));
+        let second = inventory
+            .iter()
+            .find(|entry| entry.name == "second")
+            .expect("the new server is listed");
+        assert_eq!(second.state, McpServerState::Idle);
+        let loaded = crate::local::mcp::load_config(directory.path()).unwrap();
+        assert_eq!(loaded.servers.len(), 2);
+        assert_eq!(loaded.servers["fake"].startup_timeout_secs, Some(30));
+        assert_eq!(loaded.servers["fake"].call_timeout_secs, Some(120));
+
+        // A refused save answers an error with the current table and pushes no
+        // inventory; the running server keeps serving.
+        let mut broken = next.clone();
+        broken[0].command = "   ".to_owned();
+        send_host(
+            &mut client,
+            &HostFrame::McpConfigSet {
+                id: 13,
+                servers: broken,
+            },
+        )
+        .await;
+        let DeviceFrame::McpConfig {
+            id,
+            servers: current,
+            error,
+        } = next_device(&mut client).await
+        else {
+            panic!("expected the refused replacement answer");
+        };
+        assert_eq!(id, 13);
+        assert!(
+            error
+                .as_deref()
+                .is_some_and(|reason| reason.contains("needs a command")),
+            "{error:?}"
+        );
+        assert_eq!(current, next, "the refused save leaves the current table");
+        send_host(&mut client, &HostFrame::Ping).await;
+        let frame = next_device(&mut client).await;
+        assert!(
+            matches!(frame, DeviceFrame::Pong),
+            "a refused save pushes no inventory: {frame:?}"
+        );
+        send_host(
+            &mut client,
+            &HostFrame::McpList {
+                id: 14,
+                server: "fake".to_owned(),
+            },
+        )
+        .await;
+        let DeviceFrame::McpTools {
+            id,
+            tools: Some(tools),
+            error,
+            ..
+        } = next_device(&mut client).await
+        else {
+            panic!("the running server still lists after a refused save");
+        };
+        assert_eq!(id, 14);
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(tools.len(), 1);
+
+        // Removing a server stops it and pushes the new inventory.
+        let only_second: Vec<_> = next
+            .into_iter()
+            .filter(|entry| entry.name == "second")
+            .collect();
+        send_host(
+            &mut client,
+            &HostFrame::McpConfigSet {
+                id: 15,
+                servers: only_second.clone(),
+            },
+        )
+        .await;
+        let DeviceFrame::McpConfig {
+            id,
+            servers: saved,
+            error,
+        } = next_device(&mut client).await
+        else {
+            panic!("expected the removal answer");
+        };
+        assert_eq!(id, 15);
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(saved, only_second);
+        let DeviceFrame::McpInventoryUpdated {
+            servers: inventory,
+            error,
+        } = next_device(&mut client).await
+        else {
+            panic!("expected the inventory push after the removal");
+        };
+        assert!(error.is_none(), "{error:?}");
+        assert_eq!(inventory.len(), 1);
+        assert_eq!(inventory[0].name, "second");
+
+        drop(client);
+        let _ = tokio::time::timeout(Duration::from_secs(10), server)
+            .await
+            .expect("the channel ends")
+            .expect("the channel task ends");
+        host.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn remove_empty_bot_dir_removes_only_an_empty_safe_folder_under_the_workspace() {
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = directory.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let empty_bot = workspace.join("empty-bot");
+        std::fs::create_dir_all(&empty_bot).unwrap();
+        let full_bot = workspace.join("full-bot");
+        std::fs::create_dir_all(&full_bot).unwrap();
+        std::fs::write(full_bot.join("notes.txt"), "keep").unwrap();
+        let shared = workspace.join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        #[cfg(unix)]
+        let outside = directory.path().join("outside-bot");
+        #[cfg(unix)]
+        {
+            std::fs::create_dir_all(&outside).unwrap();
+            std::os::unix::fs::symlink(&outside, workspace.join("link-bot")).unwrap();
+        }
+        let config = test_config(workspace.clone());
+        let processes = Arc::new(ProcessManager::with_scope("test-computer-bot-dir"));
+        let (mut client, server) = connect_with_input_mcp(
+            Arc::clone(&processes),
+            config,
+            false,
+            false,
+            None,
+            None,
+            None,
+        )
+        .await;
+        let DeviceFrame::ProcessSync { .. } = next_device(&mut client).await else {
+            panic!("the first frame announces the background sessions");
+        };
+        for workspace_dir in [
+            "empty-bot",
+            "full-bot",
+            "shared",
+            "missing-bot",
+            "..",
+            "../outside-bot",
+            "sub/empty-bot",
+            "/tmp/outside-bot",
+            "",
+        ] {
+            send_host(
+                &mut client,
+                &HostFrame::RemoveEmptyBotDir {
+                    workspace_dir: workspace_dir.to_owned(),
+                },
+            )
+            .await;
+        }
+        #[cfg(unix)]
+        send_host(
+            &mut client,
+            &HostFrame::RemoveEmptyBotDir {
+                workspace_dir: "link-bot".to_owned(),
+            },
+        )
+        .await;
+        // The reader serves frames in order, so a Pong after the notices
+        // means every notice was handled.
+        send_host(&mut client, &HostFrame::Ping).await;
+        assert!(matches!(next_device(&mut client).await, DeviceFrame::Pong));
+        assert!(!empty_bot.exists(), "the empty Bot folder is removed");
+        assert!(
+            full_bot.join("notes.txt").exists(),
+            "a non-empty folder is never touched"
+        );
+        assert!(shared.exists(), "the shared folder is never removed");
+        assert!(workspace.exists(), "the workspace root stays");
+        #[cfg(unix)]
+        {
+            assert!(
+                workspace.join("link-bot").symlink_metadata().is_ok(),
+                "a symlinked Bot folder is never removed"
+            );
+            assert!(
+                outside.exists(),
+                "the symlink target outside the workspace is never touched"
+            );
+        }
+        drop(client);
+        let _ = tokio::time::timeout(Duration::from_secs(10), server)
+            .await
+            .expect("the channel ends")
+            .expect("the channel task ends");
+    }
+
     /// Builds a Local channel over one Workspace with a recording store.
     struct WorkspaceChannel {
         client: tokio_tungstenite::WebSocketStream<
@@ -5197,7 +5709,7 @@ for line in sys.stdin:
                         && candidate.starts_with(&prefix)
                     {
                         return Err(format!(
-                            "the workspace {} is inside another Space's workspace {}; give each Space its own --workspace",
+                            "the working directory {} is inside another Space's working directory {}; give each Space its own --workspace",
                             candidate.display(),
                             prefix.display()
                         ));
@@ -5748,7 +6260,7 @@ for line in sys.stdin:
                 workspace: None,
                 error: Some(message),
             } => assert!(
-                message.contains("inside another Space's workspace"),
+                message.contains("inside another Space's working directory"),
                 "{message}"
             ),
             other => panic!("expected the cross-Space refusal, got {other:?}"),

@@ -647,7 +647,7 @@ async fn a_local_workspace_change_refuses_bad_paths_offline_daemons_and_old_vers
     let (old, mut old_outgoing) = connect_test_link(
         &links,
         computer,
-        neha_computer::channel::CHANNEL_VERSION - 1,
+        neha_computer::channel::WORKSPACE_MANAGEMENT_VERSION - 1,
     );
     let error = computer_update(
         &context,

@@ -7,7 +7,7 @@
 //! adapter. The local process runtime lives in `neha-computer`, while other
 //! adapters (such as the SSH Computer) implement the seam outside the domain.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -1560,7 +1560,18 @@ pub struct ProcessInfo {
 /// ignores the optional fields, so the frames stay forward-compatible, but
 /// the Space still omits them for a peer that cannot honor them. A Space
 /// accepts versions 18 through 25 during a rolling upgrade.
-pub const CHANNEL_VERSION: u32 = 25;
+/// Version 26 adds the owner-editable Computer MCP configuration:
+/// `HostFrame::McpConfigGet` and `HostFrame::McpConfigSet` read and replace the
+/// owner's local server table, answered by `DeviceFrame::McpConfig`, and
+/// `DeviceFrame::McpInventoryUpdated` pushes the refreshed inventory (names,
+/// state, and tool counts only) after the daemon hot-reloads it. The same
+/// version pre-reserves `HostFrame::RemoveEmptyBotDir`, a one-way notice that
+/// removes one empty Bot folder under the Computer's Workspace without
+/// recursion. A Space sends none of these frames to a version 25 or older
+/// Computer: that daemon closes its whole channel on an unknown frame, so the
+/// request is refused with an upgrade message instead. A Space accepts
+/// versions 18 through 26 during a rolling upgrade.
+pub const CHANNEL_VERSION: u32 = 26;
 
 /// The oldest Computer channel version this Space still accepts.
 ///
@@ -1676,6 +1687,36 @@ pub const PERMISSION_REQUEST_VERSION: u32 = 22;
 /// a Space Vault credential; the frames therefore carry no credential, env, or
 /// secret field at all.
 pub const COMPUTER_MCP_VERSION: u32 = 23;
+/// The channel version that first carries the owner-editable Computer MCP
+/// configuration.
+///
+/// `HostFrame::McpConfigGet` and `HostFrame::McpConfigSet` arrive in version
+/// 26, answered by `DeviceFrame::McpConfig`, and a successful save pushes
+/// `DeviceFrame::McpInventoryUpdated`. An older daemon would reject the
+/// unknown frames and close the channel, so the Space refuses the request with
+/// an upgrade message instead.
+pub const COMPUTER_MCP_CONFIG_VERSION: u32 = 26;
+/// The channel version that first carries `HostFrame::RemoveEmptyBotDir`.
+///
+/// The notice asks a Computer to remove one empty Bot folder with a
+/// non-recursive `remove_dir` after the daemon's path fence accepts the folder
+/// name. An older daemon closes the channel on an unknown frame, so a Space
+/// sends it only to a Computer that speaks this version or newer.
+pub const REMOVE_EMPTY_BOT_DIR_VERSION: u32 = 26;
+/// The most Computer MCP servers one machine may configure.
+pub const COMPUTER_MCP_MAX_SERVERS: usize = 32;
+/// The longest configured Computer MCP server name a machine can store.
+pub const COMPUTER_MCP_MAX_NAME_CHARS: usize = 64;
+/// The most arguments one Computer MCP server entry may name.
+pub const COMPUTER_MCP_MAX_ARGS: usize = 64;
+/// The most environment entries one Computer MCP server entry may carry.
+pub const COMPUTER_MCP_MAX_ENV: usize = 64;
+/// The longest command line one Computer MCP server entry may name, in bytes.
+pub const COMPUTER_MCP_MAX_COMMAND_BYTES: usize = 4096;
+/// The most argument bytes one Computer MCP server entry may carry.
+pub const COMPUTER_MCP_MAX_ARGS_BYTES: usize = 64 * 1024;
+/// The most environment bytes one Computer MCP server entry may carry.
+pub const COMPUTER_MCP_MAX_ENV_BYTES: usize = 64 * 1024;
 /// The longest startup window a Computer-local MCP server configuration may
 /// ask for, in seconds.
 ///
@@ -1936,6 +1977,37 @@ pub fn computer_mcp_version_refusal(version: u32) -> Option<String> {
     ))
 }
 
+/// Returns why a Computer of one channel version cannot read or change its
+/// Computer MCP configuration.
+///
+/// A daemon that predates the configuration frames would reject the unknown
+/// frame and close its whole channel, so the Space fails the request with an
+/// upgrade message instead of sending it.
+#[must_use]
+pub fn computer_mcp_config_version_refusal(version: u32) -> Option<String> {
+    if version >= COMPUTER_MCP_CONFIG_VERSION {
+        return None;
+    }
+    Some(format!(
+        "this Computer speaks channel version {version}, which cannot read or change its Computer MCP servers; update the Computer to channel version {COMPUTER_MCP_CONFIG_VERSION} and reconnect it, then try again"
+    ))
+}
+
+/// Returns why a Computer of one channel version cannot remove an empty Bot
+/// folder.
+///
+/// A daemon that predates the notice would close its whole channel on an
+/// unknown frame, so the Space sends none to it.
+#[must_use]
+pub fn remove_empty_bot_dir_version_refusal(version: u32) -> Option<String> {
+    if version >= REMOVE_EMPTY_BOT_DIR_VERSION {
+        return None;
+    }
+    Some(format!(
+        "this Computer speaks channel version {version}, which cannot remove empty Bot folders; update the Computer to channel version {REMOVE_EMPTY_BOT_DIR_VERSION} and reconnect it, then try again"
+    ))
+}
+
 /// The timestamp prefix of the identifier the Space mints for one Computer MCP
 /// server.
 ///
@@ -2004,6 +2076,75 @@ pub enum McpServerState {
     Running,
     /// Its last start or call failed; the next request retries it.
     Failed,
+}
+
+/// One Computer-local MCP server's complete configuration.
+///
+/// The owner's machine is the only authority for this configuration: it lives
+/// in `<computer_home>/mcp.json` plus the `mcp-timeouts.json` sidecar, and the
+/// Space never records it. The owner reads it over the owner-only channel with
+/// `HostFrame::McpConfigGet` and replaces the whole table with
+/// `HostFrame::McpConfigSet`, so every field here — including `cwd` and the
+/// timeout overrides an editing form does not show — survives a round trip.
+/// A Set that omits a field clears it and a Set that omits a server removes
+/// it; the client edits the complete list it received from Get.
+///
+/// The type carries the owner's own environment entries, never a Space Vault
+/// credential. Its `Debug` output keeps the command, arguments, and working
+/// directory but redacts every environment value, so a trailing log cannot
+/// leak one.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "state.ts")]
+pub struct ComputerMcpServerConfig {
+    /// The server's configured name.
+    pub name: String,
+    /// The executable to start.
+    pub command: String,
+    /// The arguments passed to `command`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    /// Environment entries for this server only. These are the owner's local
+    /// configuration, never a Space Vault credential.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+    /// The working directory to start the server in; absent uses the daemon's
+    /// Workspace when one is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cwd: Option<String>,
+    /// How long the server may sit idle before its process group is stopped;
+    /// absent uses the default idle window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub idle_timeout_secs: Option<u64>,
+    /// Total time the server may take to start and finish its tool listing;
+    /// absent uses the default startup window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub startup_timeout_secs: Option<u64>,
+    /// How long one tool call may take; absent uses the default call window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub call_timeout_secs: Option<u64>,
+}
+
+impl std::fmt::Debug for ComputerMcpServerConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ComputerMcpServerConfig")
+            .field("name", &self.name)
+            .field("command", &self.command)
+            .field("args", &self.args)
+            .field(
+                "env",
+                &format_args!("<{} entries redacted>", self.env.len()),
+            )
+            .field("cwd", &self.cwd)
+            .field("idle_timeout_secs", &self.idle_timeout_secs)
+            .field("startup_timeout_secs", &self.startup_timeout_secs)
+            .field("call_timeout_secs", &self.call_timeout_secs)
+            .finish()
+    }
 }
 
 /// One picture a screenshot or Computer MCP image result carries.
