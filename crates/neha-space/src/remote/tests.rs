@@ -506,6 +506,40 @@ async fn an_action_crosses_the_channel_and_returns_its_result() {
     assert_eq!(result.output.text, "/bot-folder");
 }
 
+#[tokio::test]
+async fn an_append_file_action_reaches_the_current_daemon() {
+    let (runtime, link, _bot, mut outgoing) = remote();
+    let appending = tokio::spawn(async move {
+        runtime
+            .execute(Action::AppendFile {
+                path: "notes.txt".to_owned(),
+                content: "more\n".to_owned(),
+            })
+            .await
+    });
+    let HostFrame::Action { id, action, .. } = outgoing.recv().await.unwrap() else {
+        panic!("expected an action frame");
+    };
+    assert!(
+        matches!(
+            action,
+            neha_computer::channel::WireAction::AppendFile { ref path, ref content }
+                if path == "notes.txt" && content == "more\n"
+        ),
+        "a version 27 daemon receives the append variant: {action:?}"
+    );
+    link.deliver(
+        id,
+        Answer::ActionResult {
+            result: neha_computer::ActionResult::succeeded(ToolOutput::full("appended")),
+            picture: None,
+        },
+    );
+    let result = appending.await.unwrap();
+    assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
+    assert_eq!(result.output.text, "appended");
+}
+
 /// One small real JPEG as a Computer would send it.
 ///
 /// The bytes of the picture must decode: the Space checks a picture with a

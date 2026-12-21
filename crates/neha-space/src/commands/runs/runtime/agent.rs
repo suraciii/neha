@@ -466,9 +466,9 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                         Ok(selection) => selection,
                         Err(error) => return Ok(ActionResult::failed(error)),
                     };
-                    // The script runs as a Shell-class action, so a Computer
-                    // that cannot receive the file credential must fail the
-                    // action before the Vault use is recorded.
+                    // The script runs as a Shell-class action, so a lazy
+                    // Computer binds before the Vault use is recorded and an
+                    // offline one fails visibly instead of recording a use.
                     let script_action = Action::RunScript {
                         name: identity.name,
                         content,
@@ -481,7 +481,7 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                         return Ok(ActionResult::failed(reason));
                     }
                     // Bind the Computer before deciding delivery: a wake or a
-                    // reconnect here exposes the version the script will
+                    // reconnect here determines the runtime the script will
                     // actually travel over.
                     let runtime = match self.runtime_for(target).await {
                         Ok(runtime) => runtime,

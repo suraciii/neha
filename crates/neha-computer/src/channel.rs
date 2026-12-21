@@ -1,10 +1,11 @@
 //! The wire protocol between a Space and a real Computer.
 //!
-//! One frame is one JSON object. A Space accepts [`MIN_CHANNEL_VERSION`]
-//! through [`CHANNEL_VERSION`], and both ends refuse a frame larger than
-//! [`MAX_CHANNEL_FRAME_BYTES`]. A field that
-//! carries bytes holds them as base64 in the URL-safe alphabet without
-//! padding (RFC 4648 §5), so a frame stays plain JSON text.
+//! One frame is one JSON object. A Space accepts only the current channel
+//! version ([`CHANNEL_VERSION`], which [`MIN_CHANNEL_VERSION`] equals) and
+//! refuses every other version at handshake; both ends refuse a frame larger
+//! than [`MAX_CHANNEL_FRAME_BYTES`]. A field that carries bytes holds them as
+//! base64 in the URL-safe alphabet without padding (RFC 4648 §5), so a frame
+//! stays plain JSON text.
 //!
 //! The Space sends [`HostFrame`] and the Computer sends [`DeviceFrame`]. An
 //! action is a [`WireAction`], the wire spelling of [`Action`]; [`HostFrame`]
@@ -539,8 +540,7 @@ pub enum HostFrame {
     /// The Space states the resolution its Computer setting names when the
     /// channel reconnects, before the control notices that follow. Only a
     /// Worker-backed Hosted Computer has Bot desktops to resize; a Local daemon
-    /// ignores the frame. A Space that speaks an older channel sends no such
-    /// frame.
+    /// ignores the frame.
     ScreenGeometry {
         /// The desktop resolution tier.
         geometry: ScreenGeometry,
@@ -895,9 +895,9 @@ pub enum DeviceFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         os: Option<PlatformOs>,
         /// What this granted machine lets a Bot read and refuses, when it
-        /// declares a read allowlist. An older daemon reads the whole machine
-        /// and reports none. Boxed so the greeting does not enlarge every
-        /// channel event that carries it.
+        /// declares a read allowlist. A Local daemon runs natively and reports
+        /// none. Boxed so the greeting does not enlarge every channel event
+        /// that carries it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         read_isolation: Option<Box<ReadIsolationReport>>,
         /// Desktop permissions observed at connection time.
@@ -2705,8 +2705,8 @@ mod tests {
             serde_json::from_value::<SyncedProcessSession>(announced).unwrap(),
             synced(true)
         );
-        // An older Computer that never heard the flag still reads as "no
-        // buffered exit", so the Space falls back to its own reconciliation.
+        // A frame that omits the flag still reads as "no buffered exit", so
+        // the Space falls back to its own reconciliation.
         let silent = serde_json::to_value(synced(false)).unwrap();
         assert!(silent.get("has_pending_exit_event").is_none());
         assert_eq!(

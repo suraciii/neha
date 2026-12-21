@@ -567,7 +567,7 @@ mod tests {
         );
 
         // 2. With a ready app driver, a missing Vault entry refuses cleanly for
-        //    both APP_ACT's secret fill and the pre-version-22 APP_TYPE_SECRET.
+        //    both APP_ACT's secret fill and the standalone APP_TYPE_SECRET.
         let app_type_secret = call(
             neha_loop::tools::APP_TYPE_SECRET,
             json!({ "entry": "github_login", "field": "password" }),

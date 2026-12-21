@@ -1542,13 +1542,10 @@ async fn a_computer_channel_needs_its_token_and_a_valid_hello() {
     native.close(None).await.unwrap();
     wait_offline(&mut socket, computer).await;
 
-    // Only the current channel version is accepted; an older version and a
-    // future version are both refused, so each side upgrades in turn.
-    for version in [
-        CHANNEL_VERSION - 1,
-        MIN_CHANNEL_VERSION - 1,
-        CHANNEL_VERSION + 1,
-    ] {
+    // Only the current channel version is accepted: the oldest version this
+    // branch previously accepted (18), the previous current version (26), and
+    // a future version (28) are all refused.
+    for version in [18, CHANNEL_VERSION - 1, CHANNEL_VERSION + 1] {
         let mut other = raw_computer(&running, &machine).await;
         send_hello(&mut other, version, &computer.to_string(), true).await;
         assert!(
