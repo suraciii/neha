@@ -148,8 +148,7 @@
     overflow-wrap: anywhere;
   }
 
-  .board-requests-sheet__board,
-  .board-requests-sheet__source {
+  .board-requests-sheet__board {
     color: var(--ink-3);
     font-size: var(--text-sm);
     line-height: 1.5;

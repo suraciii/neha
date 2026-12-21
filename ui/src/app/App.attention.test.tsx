@@ -14,7 +14,7 @@ import type {
   PageView,
   QuestionView,
 } from "@/shared/api";
-import { setLocale } from "@/shared/i18n";
+import { setLocale, t } from "@/shared/i18n";
 import { pageOf, space } from "@/test/fakeSpace";
 import {
   element,
@@ -1380,5 +1380,63 @@ describe("the shared waiting and progress counts", () => {
     await waitFor(() => expect(framesNamed("digest_ack")).toHaveLength(1));
     expect(framesNamed("digest_ack")[0]?.args).toEqual({ up_to_seq: "10" });
     expect(space.recentOutcomes.map((row) => row.seq)).toEqual(["11"]);
+  });
+
+  it("uses the singular progress label for one read-only failure", async () => {
+    space.boards = [boardFixture({ archived: true })];
+    space.recentOutcomes = [
+      outcome({ task: "t-done", title: "Done", seq: "10" }),
+      outcome({
+        task: "t-progress-1",
+        title: "Stuck",
+        state: "failed",
+        seq: "11",
+        result_hint: "Lost link",
+      }),
+    ];
+    space.digestSnapshot = {
+      summary: "One progress update.",
+      summary_source: "model",
+      fingerprint: "fp-progress-1",
+    };
+    away();
+    const view = await openChat();
+    await waitFor(() =>
+      expect(
+        view.baseElement.querySelector("[data-digest-fingerprint=fp-progress-1]"),
+      ).toBeTruthy(),
+    );
+    expect(element(view, ".roster__board-requests-hint").textContent).toBe("1 progress update");
+    expect(
+      element(view, ".digest-card__group-row--progress .digest-card__group-title").textContent,
+    ).toBe("1 progress update");
+    expect(element(view, "[data-attention-bar]").textContent).not.toContain("1 progress updates");
+  });
+
+  it("uses the plural progress label and keeps both Chinese forms correct", async () => {
+    space.boards = [boardFixture({ archived: true })];
+    space.recentOutcomes = [
+      outcome({ task: "t-done", title: "Done", seq: "10" }),
+      outcome({ task: "t-progress-1", title: "Stuck one", state: "failed", seq: "11" }),
+      outcome({ task: "t-progress-2", title: "Stuck two", state: "failed", seq: "12" }),
+    ];
+    space.digestSnapshot = {
+      summary: "Two progress updates.",
+      summary_source: "model",
+      fingerprint: "fp-progress-2",
+    };
+    away();
+    const view = await openChat();
+    await waitFor(() =>
+      expect(
+        view.baseElement.querySelector("[data-digest-fingerprint=fp-progress-2]"),
+      ).toBeTruthy(),
+    );
+    expect(element(view, ".roster__board-requests-hint").textContent).toBe("2 progress updates");
+    expect(
+      element(view, ".digest-card__group-row--progress .digest-card__group-title").textContent,
+    ).toBe("2 progress updates");
+    expect(t("attention.count.progress.one", { count: 1 }, "zh-CN")).toBe("1 项进展");
+    expect(t("attention.count.progress.other", { count: 2 }, "zh-CN")).toBe("2 项进展");
   });
 });

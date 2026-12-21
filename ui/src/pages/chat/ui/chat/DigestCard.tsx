@@ -25,6 +25,8 @@ export default function DigestCard(props: DigestCardProps) {
   const attention = () => props.digest.attention;
   const counts = () => attention().counts;
   const deliverables = () => outcomeDeliverables(attention().done, 4);
+  const progressLabel = (count: number) =>
+    t(count === 1 ? "attention.count.progress.one" : "attention.count.progress.other", { count });
   const [fileBusy, setFileBusy] = createSignal<string | null>(null);
   const [fileNotice, setFileNotice] = createSignal<string | null>(null);
   // The desktop shell opens a Space File itself. A browser keeps its plain
@@ -40,7 +42,7 @@ export default function DigestCard(props: DigestCardProps) {
       return t("attention.roster.retryable", { count: current.retryable });
     }
     if (current.done > 0) return t("attention.count.done", { count: current.done });
-    if (current.progress > 0) return t("attention.count.progress", { count: current.progress });
+    if (current.progress > 0) return progressLabel(current.progress);
     return "";
   };
 
@@ -150,9 +152,7 @@ export default function DigestCard(props: DigestCardProps) {
           >
             <Icon name="alert" size="sm" />
             <span class="digest-card__group-copy">
-              <span class="digest-card__group-title">
-                {t("attention.count.progress", { count: counts().progress })}
-              </span>
+              <span class="digest-card__group-title">{progressLabel(counts().progress)}</span>
               <Show when={firstLabel("progress")}>
                 {(title) => <span class="digest-card__group-hint">{title()}</span>}
               </Show>

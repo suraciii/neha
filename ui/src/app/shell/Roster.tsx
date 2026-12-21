@@ -254,6 +254,8 @@ export default function Roster(props: RosterProps) {
   };
   const attentionSummary = () => {
     const { waiting, retryable, progress, done } = attentionCounts();
+    const progressLabel = (count: number) =>
+      t(count === 1 ? "attention.count.progress.one" : "attention.count.progress.other", { count });
     if (waiting > 0) {
       return {
         primary: t("attention.roster.waiting", { count: waiting }),
@@ -263,7 +265,7 @@ export default function Roster(props: RosterProps) {
             : done > 0
               ? t("attention.count.done", { count: done })
               : progress > 0
-                ? t("attention.count.progress", { count: progress })
+                ? progressLabel(progress)
                 : null,
         badge: waiting,
       };
@@ -275,7 +277,7 @@ export default function Roster(props: RosterProps) {
           done > 0
             ? t("attention.count.done", { count: done })
             : progress > 0
-              ? t("attention.count.progress", { count: progress })
+              ? progressLabel(progress)
               : null,
         badge: retryable,
       };
@@ -283,7 +285,7 @@ export default function Roster(props: RosterProps) {
     if (done > 0) {
       return {
         primary: t("attention.roster.done"),
-        hint: progress > 0 ? t("attention.count.progress", { count: progress }) : null,
+        hint: progress > 0 ? progressLabel(progress) : null,
         badge: done,
       };
     }

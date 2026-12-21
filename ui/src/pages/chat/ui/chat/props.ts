@@ -2,7 +2,6 @@ import type {
   Account,
   Approval,
   ApprovalAudienceView,
-  BoardTaskOutcome,
   BoardView,
   Bot,
   CatalogVendor,
@@ -179,9 +178,6 @@ export interface ChatViewProps {
   // carrying the shared action projection the roster and sheet also read. A
   // Group, a Board, and another Bot's Chat always receive null.
   digest?: DigestCardView | null;
-  // The recent unread Board Task outcomes the Space named, for the card's
-  // deliverable entries.
-  digestOutcomes?: BoardTaskOutcome[];
   onDigestToggle?: () => void;
   onDigestDismiss?: () => void;
   onDigestOpenSheet?: () => void;
