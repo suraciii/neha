@@ -4,8 +4,8 @@
 //! form data and normalizes the reply into the shared usage vocabulary. One
 //! synthesis request posts the text and hands the Provider's audio back as a
 //! stream. Neither has a retry loop: the caller decides whether a failed call
-//! is attempted again. [`realtime`] speaks the same two roles over a live
-//! WebSocket instead.
+//! is attempted again. The `realtime` module speaks the same two roles over a
+//! live WebSocket instead.
 
 use futures_util::StreamExt;
 use neha::surface::ProviderProtocol;
