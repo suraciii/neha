@@ -4,6 +4,7 @@ import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Model, Provider } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
+import { clearModelConfigRequest, requestModelConfig } from "../model/route";
 import ModelWorkbench from "./ModelWorkbench";
 import { createModelSectionState } from "./settings/sectionState";
 
@@ -167,5 +168,88 @@ describe("ModelWorkbench approval model boundary", () => {
     });
     expect(view.queryByText("Approval model")).toBeNull();
     expect(view.queryByRole("combobox", { name: "Review model" })).toBeNull();
+  });
+
+  it("routes scoped and personal-only Model config requests to the Personal scope without swallowing them", async () => {
+    const spaceProvider = {
+      id: "p-space",
+      name: "Space Proxy",
+      base_url: "http://127.0.0.1:17840/v1",
+      protocol: "openai_responses",
+      vendor: null,
+      enabled: true,
+      scope: "space",
+    } as unknown as Provider;
+    const personalProvider = {
+      id: "p-personal",
+      name: "My Proxy",
+      base_url: "http://127.0.0.1:17841/v1",
+      protocol: "openai_responses",
+      vendor: null,
+      enabled: true,
+      scope: "personal",
+    } as unknown as Provider;
+    const spaceSharedName = {
+      id: "m-space-shared",
+      provider: "p-space",
+      name: "shared-alias",
+      display_name: "Space Shared Alias",
+      context_limit: 128_000,
+      max_output: 8_192,
+      reads_images: false,
+      tools: true,
+      is_default: true,
+      scope: "space",
+    } as unknown as Model;
+    const personalSharedName = {
+      id: "m-personal-shared",
+      provider: "p-personal",
+      name: "shared-alias",
+      display_name: "Personal Shared Alias",
+      context_limit: 200_000,
+      max_output: 16_384,
+      reads_images: false,
+      tools: true,
+      is_default: false,
+      scope: "personal",
+    } as unknown as Model;
+    const personalOnly = {
+      id: "m-personal-only",
+      provider: "p-personal",
+      name: "private-only-alias",
+      display_name: "Private Only Alias",
+      context_limit: 256_000,
+      max_output: 32_768,
+      reads_images: false,
+      tools: true,
+      is_default: false,
+      scope: "personal",
+    } as unknown as Model;
+
+    const view = renderWorkbench({
+      admin: true,
+      allowPersonalProviders: true,
+      providers: [spaceProvider, personalProvider],
+      models: [spaceSharedName, personalSharedName, personalOnly],
+    });
+
+    // Request by model name + explicit personal scope must open the Personal
+    // model even when a Space model shares the same name.
+    flush(() => requestModelConfig("shared-alias", "personal"));
+    await waitFor(() => expect(view.container.querySelector(".model-config")).toBeTruthy());
+    expect(view.container.querySelector<HTMLInputElement>("#model-context-limit")?.value).toBe(
+      "200000",
+    );
+
+    // Return to Space scope, then request a Personal-only model by name with
+    // no scope: ModelSection must not swallow the sequence number.
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Cancel" })));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Space" })));
+    flush(() => requestModelConfig("private-only-alias"));
+    await waitFor(() => expect(view.container.querySelector(".model-config")).toBeTruthy());
+    expect(view.container.querySelector<HTMLInputElement>("#model-context-limit")?.value).toBe(
+      "256000",
+    );
+    clearModelConfigRequest();
   });
 });

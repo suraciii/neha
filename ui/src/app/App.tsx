@@ -70,6 +70,7 @@ import { clearPendingPluginFocus, LibraryPage } from "@/pages/library";
 import { SearchPage } from "@/pages/search";
 import {
   clearComputerAddRequest,
+  clearModelConfigRequest,
   emptySettingsState,
   mergeEntries,
   SettingsPage,
@@ -301,6 +302,7 @@ export default function App() {
       if (previous === true && !open) {
         clearPendingPluginFocus();
         clearComputerAddRequest();
+        clearModelConfigRequest();
       }
     },
   );
@@ -640,6 +642,7 @@ export default function App() {
       clearBoardFocus();
       clearPendingPluginFocus();
       clearComputerAddRequest();
+      clearModelConfigRequest();
       taskCard.reset();
       route.reset();
     },
@@ -1126,6 +1129,7 @@ export default function App() {
   onSettled(() => () => {
     clearPendingPluginFocus();
     clearComputerAddRequest();
+    clearModelConfigRequest();
   });
 
   onCleanup(() => {

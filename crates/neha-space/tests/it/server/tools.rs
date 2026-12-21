@@ -148,7 +148,7 @@ async fn a_bot_sends_its_thinking_level_to_each_protocol() {
         let requests2 = recorded2.lock().unwrap();
         assert_eq!(requests2.len(), 1);
         assert_eq!(requests2[0]["thinking"]["type"], "enabled");
-        assert_eq!(requests2[0]["thinking"]["budget_tokens"], 8191);
+        assert_eq!(requests2[0]["thinking"]["budget_tokens"], 6144);
     }
     socket2.close(None).await.unwrap();
     provider_task2.abort();

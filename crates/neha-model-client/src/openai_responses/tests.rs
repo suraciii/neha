@@ -28,7 +28,7 @@ fn responses_request(base_url: &str) -> ChatRequest<'static> {
     let mut request = request(base_url, "sk-test");
     request.protocol = ProviderProtocol::OpenAiResponses;
     request.thinking = Some(ThinkingLevel::High);
-    request.max_output = 256;
+    request.max_output = Some(256);
     request.tools = vec![ChatTool {
         name: "read_file".to_owned(),
         description: "Read a file.".to_owned(),
@@ -1269,5 +1269,50 @@ async fn an_output_limit_with_only_partial_tool_arguments_keeps_no_text() {
         }
         other => panic!("expected a truncated stream, got {other:?}"),
     }
+    task.abort();
+}
+
+#[tokio::test]
+async fn an_unstated_max_output_is_omitted_from_responses() {
+    use axum::body::Bytes;
+
+    let recorded = recorder();
+    let seen = Arc::clone(&recorded);
+    let stream = sse(&[
+        json!({"type": "response.output_text.delta", "delta": "ok"}),
+        json!({
+            "type": "response.completed",
+            "response": {
+                "status": "completed",
+                "output": [{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "ok"}]}],
+                "usage": {"input_tokens": 5, "output_tokens": 2},
+            },
+        }),
+    ]);
+    let app = Router::new().route(
+        "/v1/responses",
+        post(move |body: Bytes| {
+            let seen = Arc::clone(&seen);
+            let stream = stream.clone();
+            async move {
+                record(&seen, &body);
+                event_stream(stream)
+            }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+
+    let mut req = responses_request(&base);
+    req.max_output = None;
+    let reply = client.chat(req).await.unwrap();
+    assert_eq!(reply.text, "ok");
+
+    let sent = bodies(&recorded);
+    assert!(
+        sent[0].get("max_output_tokens").is_none(),
+        "an unstated output limit must not send a fabricated max_output_tokens cap: {}",
+        sent[0]
+    );
     task.abort();
 }

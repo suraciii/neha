@@ -1029,6 +1029,47 @@ uses_personal_model?: boolean,
 usage: BotUsage, };
 
 /**
+ * One deduplicated catalog Model spec returned by `catalog_search`.
+ *
+ * Carries only capabilities and token limits—never third-party pricing—so a
+ * User can fill in an alias or custom Model's specs without copying another
+ * vendor's rates.
+ */
+export type CatalogModelMatch = {
+/**
+ * Representative Model identifier (unprefixed when available).
+ */
+id: string,
+/**
+ * Human-readable display label, when it differs from `id`.
+ */
+display_name?: string | null,
+/**
+ * Representative catalog vendor id.
+ */
+vendor: string,
+/**
+ * Resolved context window in tokens, when stated by the catalog.
+ */
+context_limit?: number | null,
+/**
+ * Resolved maximum output in tokens, when stated by the catalog.
+ */
+max_output?: number | null,
+/**
+ * Whether the Model reads images.
+ */
+reads_images: boolean,
+/**
+ * Whether the Model supports tool calls.
+ */
+tools: boolean,
+/**
+ * Resolved thinking levels for the requested protocol, when supported.
+ */
+thinking?: Thinking | null, };
+
+/**
  * The Models an unsaved catalog connection would offer.
  */
 export type CatalogPreview = {
@@ -4466,6 +4507,7 @@ export type CommandResultMap = {
   provider_remove: ProviderKeyResult;
   catalog_list: Array<CatalogVendor>;
   catalog_show: CatalogPreview;
+  catalog_search: Array<CatalogModelMatch>;
   catalog_status: CatalogStatus;
   catalog_refresh: CatalogRefresh;
   provider_list: Array<ProviderView>;

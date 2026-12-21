@@ -266,6 +266,7 @@ type ProviderCommandName =
   | "catalog_status"
   | "catalog_refresh"
   | "catalog_show"
+  | "catalog_search"
   | "provider_preview"
   | "provider_add"
   | "provider_connect"
@@ -346,6 +347,38 @@ export function providerCommand(
         protocol: (asked.protocol as ProviderProtocol | null) ?? preview.protocol,
         models: preview.models.map((entry) => ({ ...entry })),
       } satisfies CommandResultMap["catalog_show"];
+    }
+    case "catalog_search": {
+      const asked = args as { query?: string; protocol: ProviderProtocol; limit?: number | null };
+      const needle = (asked.query ?? "").trim().toLowerCase();
+      const limit = asked.limit ?? 20;
+      const seen = new Set<string>();
+      const hits: CommandResultMap["catalog_search"] = [];
+      for (const vendor of state.vendors) {
+        const preview = catalogPreview(state, vendor.id);
+        for (const entry of preview.models) {
+          const key = entry.name.toLowerCase();
+          if (seen.has(key)) continue;
+          const haystack = `${entry.name} ${entry.display_name ?? ""} ${vendor.id}`.toLowerCase();
+          if (needle !== "" && !needle.split(/\s+/).every((token) => haystack.includes(token))) {
+            continue;
+          }
+          seen.add(key);
+          hits.push({
+            id: entry.name,
+            display_name: entry.display_name ?? null,
+            vendor: vendor.id,
+            context_limit: entry.context_limit,
+            max_output: entry.max_output,
+            reads_images: entry.reads_images,
+            tools: entry.tools,
+            thinking: entry.thinking ?? null,
+          });
+          if (hits.length >= limit) break;
+        }
+        if (hits.length >= limit) break;
+      }
+      return hits;
     }
     case "provider_preview": {
       const asked = args as {

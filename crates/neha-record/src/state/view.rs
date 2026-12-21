@@ -149,6 +149,31 @@ pub struct ModelView {
     pub is_default: bool,
 }
 
+impl ModelView {
+    /// Whether `max_output` came from an authoritative source (an explicit
+    /// override, catalog metadata, endpoint discovery, or a legacy record)
+    /// rather than the conservative fallback.
+    ///
+    /// When `false`, protocols where the output cap parameter is optional omit
+    /// it on the wire so unknown Models keep their native ceiling instead of
+    /// being cut at a guessed default.
+    #[must_use]
+    pub fn max_output_stated(&self) -> bool {
+        if self
+            .overrides
+            .as_ref()
+            .and_then(|overrides| overrides.max_output)
+            .is_some()
+        {
+            return true;
+        }
+        if let Some(sources) = &self.field_sources {
+            return sources.max_output != "fallback";
+        }
+        !matches!(self.source, Some(neha::surface::ModelSource::Fallback))
+    }
+}
+
 /// Models recorded before tools were a capability could call them.
 const fn true_capability() -> bool {
     true

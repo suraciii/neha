@@ -1304,7 +1304,7 @@ describe("App management", () => {
     });
     flush(() => fireEvent.click(vendorOption));
     expect(view.baseElement.textContent).toContain(
-      "Only this field inherits catalog metadata. The client never sniffs the URL.",
+      "Model IDs match the catalog automatically; pick a vendor here to prefer its specs.",
     );
     press(view, "Fetch available models");
     await waitFor(() => expect(space.providerPreviews).toHaveLength(1));

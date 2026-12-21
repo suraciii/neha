@@ -17,6 +17,7 @@ import type {
   ActionDetail,
   Commands,
   Computer,
+  ProviderScope,
   RunStatus,
   RunTrace,
   RunTraceResult,
@@ -54,7 +55,7 @@ interface RunDetailsViewProps {
   onOpenRun?: (run: string, trigger: HTMLElement, focusAction?: string) => void;
   // Opens Settings → Models. A Run that failed on a Model or Provider uses it
   // to reach the place its Provider is repaired.
-  onOpenSettingsModels?: () => void;
+  onOpenSettingsModels?: (model?: string, scope?: ProviderScope) => void;
   // The Bots the Space knows, so the meta line names the Bot that ran it.
   bots?: { id: string; name: string }[];
   // The Computers the Chat knows, so each Action row names the machine it ran
@@ -1336,7 +1337,15 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                             failureLooksLikeModel(error())
                           }
                         >
-                          <Button variant="quiet" onClick={() => props.onOpenSettingsModels?.()}>
+                          <Button
+                            variant="quiet"
+                            onClick={() =>
+                              props.onOpenSettingsModels?.(
+                                shown().run.model ?? undefined,
+                                shown().run.provider_scope ?? undefined,
+                              )
+                            }
+                          >
                             {t("runDetails.openModels")}
                           </Button>
                         </Show>

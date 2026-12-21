@@ -5306,3 +5306,139 @@ async fn custom_enabled_models_personal_connect_and_v1_auth_propagation() {
     catalog_task.abort();
     running.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn custom_provider_matches_known_models_from_catalog_and_searches_specs() {
+    use axum::Router;
+    use axum::routing::get;
+
+    neha_model_client::catalog::force_full_seed_for_test();
+    let endpoint = Router::new().route(
+        "/v1/models",
+        get(|| async {
+            axum::Json(json!({"data": [
+                {"id": "deepseek-v4.1-flash"},
+                {"id": "my-private-alias"},
+            ]}))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let endpoint_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, endpoint).await;
+    });
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+
+    let added = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ProviderAdd(ProviderAdd {
+            name: Some("Local Proxy".to_owned()),
+            declarations: Vec::new(),
+            metadata_vendor: None,
+            protocol: ProviderProtocol::OpenAiResponses,
+            base_url: format!("http://{addr}/v1"),
+            api_key: String::new(),
+            models: Vec::new(),
+            default_model: Some("deepseek-v4.1-flash".to_owned()),
+            thinking: None,
+            vendor: None,
+            discover: true,
+            selected_models: Vec::new(),
+            enabled_models: Vec::new(),
+            personal: false,
+        }),
+    )
+    .await;
+    let models = added["models"].as_array().unwrap();
+    let ds = models
+        .iter()
+        .find(|m| m["name"] == "deepseek-v4.1-flash")
+        .expect("deepseek-v4.1-flash present");
+    assert_eq!(ds["context_limit"], 1_000_000);
+    assert_eq!(ds["max_output"], 384_000);
+    assert_eq!(ds["reads_images"], true);
+    assert_eq!(ds["tools"], true);
+    assert_eq!(ds["thinks"], true);
+    assert_eq!(ds["metadata_unavailable"], false);
+    assert_eq!(ds["field_sources"]["max_output"], "catalog");
+    assert!(ds.get("pricing").is_none() || ds["pricing"].is_null());
+
+    let alias = models
+        .iter()
+        .find(|m| m["name"] == "my-private-alias")
+        .expect("unknown alias present");
+    assert_eq!(alias["metadata_unavailable"], true);
+    assert_eq!(alias["field_sources"]["max_output"], "fallback");
+
+    let hits = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::CatalogSearch(neha::surface::CatalogSearch {
+            query: "deepseek v4.1 flash".to_owned(),
+            protocol: ProviderProtocol::OpenAiResponses,
+            limit: Some(5),
+        }),
+    )
+    .await;
+    let hits = hits.as_array().unwrap();
+    assert!(!hits.is_empty());
+    assert_eq!(hits[0]["context_limit"], 1_000_000);
+    assert_eq!(hits[0]["max_output"], 384_000);
+    assert_eq!(hits[0]["reads_images"], true);
+    assert!(hits[0].get("pricing").is_none());
+
+    let too_long = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::CatalogSearch(neha::surface::CatalogSearch {
+            query: "a".repeat(257),
+            protocol: ProviderProtocol::OpenAiResponses,
+            limit: None,
+        }),
+    )
+    .await;
+    assert!(matches!(too_long, Err((ErrorCode::InvalidArgument, _))));
+
+    let with_nul = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::CatalogSearch(neha::surface::CatalogSearch {
+            query: "deepseek\0flash".to_owned(),
+            protocol: ProviderProtocol::OpenAiResponses,
+            limit: None,
+        }),
+    )
+    .await;
+    assert!(matches!(with_nul, Err((ErrorCode::InvalidArgument, _))));
+
+    // Stop the endpoint and verify editing a cross-vendor matched model still
+    // works offline without losing its matched metadata.
+    endpoint_task.abort();
+    let ds_id: Id = serde_json::from_value(ds["id"].clone()).unwrap();
+    let edited = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ModelSet(neha::surface::ModelSet {
+            model: ds_id,
+            overrides: neha::surface::ModelOverrides {
+                reads_images: Some(false),
+                ..Default::default()
+            },
+        }),
+    )
+    .await;
+    let edited_ds = edited["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == ds["id"])
+        .expect("edited deepseek model");
+    assert_eq!(edited_ds["context_limit"], 1_000_000);
+    assert_eq!(edited_ds["max_output"], 384_000);
+    assert_eq!(edited_ds["reads_images"], false);
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}

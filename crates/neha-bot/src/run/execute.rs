@@ -1819,6 +1819,7 @@ pub async fn execute_run<R: RunActionRuntime>(
             std::mem::take(&mut history),
             pending.model.max_output,
         )
+        .with_max_output_stated(pending.model.max_output_stated())
         .with_context_window(pending.model.context_limit)
         .with_tools(request_tools)
         .with_thinking(pending.thinking)

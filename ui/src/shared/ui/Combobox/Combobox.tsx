@@ -39,6 +39,10 @@ export interface ComboboxProps {
   disabled?: boolean;
   /** Called when the picker opens or closes, for callers that load options lazily. */
   onOpenChange?: (open: boolean) => void;
+  /** Called whenever the filter text changes, for server-backed searches. */
+  onQueryChange?: (query: string) => void;
+  /** Skip client-side option filtering when the caller filters server-side. */
+  remoteFilter?: boolean;
   /** Renders the chosen label as plain text instead of a picker. */
   readonly?: boolean;
   id?: string;
@@ -105,6 +109,7 @@ export default function Combobox(props: ComboboxProps) {
   const selected = createMemo(() => flat().find((entry) => entry.option.value === props.value));
 
   const filtered = createMemo<FlatOption[]>(() => {
+    if (props.remoteFilter) return flat();
     const needle = query().trim().toLowerCase();
     if (needle === "") return flat();
     return flat().filter((entry) => matches(entry.option, needle));
@@ -179,6 +184,7 @@ export default function Combobox(props: ComboboxProps) {
   function openPanel(): void {
     if (props.disabled) return;
     setQuery("");
+    props.onQueryChange?.("");
     syncActive(flat());
     setOpen(true);
     props.onOpenChange?.(true);
@@ -357,6 +363,7 @@ export default function Combobox(props: ComboboxProps) {
             value={query()}
             onInput={(value) => {
               setQuery(value);
+              props.onQueryChange?.(value);
               syncActive(filtered());
             }}
             onKeyDown={searchKeyDown}

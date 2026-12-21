@@ -54,7 +54,7 @@ export function modelFieldSource(
     return model.overrides?.enabled === false ? "custom" : "fallback";
   }
   const recorded = model.field_sources?.[field as keyof typeof model.field_sources];
-  if (recorded === "legacy") return "custom";
+  if (recorded === "legacy" || recorded === "operator") return "custom";
   if (
     recorded === "catalog" ||
     recorded === "discovered" ||
@@ -83,6 +83,26 @@ export function metadataUnavailable(
   vendor?: string | null,
 ): boolean {
   return model.metadata_unavailable ?? sourceOf(model, vendor).kind === "fallback";
+}
+
+/** Protocols whose wire request omits max output when no ceiling was stated. */
+export function protocolAllowsUnsetMaxOutput(protocol: string | null | undefined): boolean {
+  return protocol === "chat_completions" || protocol === "openai_responses";
+}
+
+/**
+ * Whether this Model currently leaves max output to the Provider's own default
+ * (an optional-cap protocol whose max_output field is still on fallback).
+ */
+export function maxOutputIsAuto(
+  model: Pick<Model, "name" | "source" | "overrides" | "field_sources">,
+  vendor: string | null | undefined,
+  protocol: string | null | undefined,
+): boolean {
+  return (
+    protocolAllowsUnsetMaxOutput(protocol) &&
+    modelFieldSource(model, vendor, "max_output") === "fallback"
+  );
 }
 
 export function deprecated(model: Pick<PreviewModel, "status"> | Pick<Model, "status">): boolean {

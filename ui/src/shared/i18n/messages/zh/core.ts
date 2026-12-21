@@ -551,6 +551,9 @@ const core: Record<CoreKey, string> = {
   "locale.label": "语言",
   "model.deprecated": "已弃用",
   "model.metadataUnavailable": "模型信息不可用",
+  "model.metadataUnavailable.autoOutput":
+    "未匹配到目录规格，当前使用默认设置，最大输出跟随服务端。",
+  "model.metadataUnavailable.defaults": "未匹配到目录规格，当前部分规格使用默认设置。",
   "notify.rowMenu": "{name} 的操作",
   "roster.modelUnavailable": "模型不可用",
   "roster.needsModel": "待配置模型",
@@ -813,8 +816,9 @@ const core: Record<CoreKey, string> = {
   "settings.providers.connect.invalid": "没有连接成功。检查地址、协议和密钥后重试。",
   "settings.providers.connect.required": "选择一个模型提供商并输入它的 API 密钥。",
   "settings.providers.metadataVendor": "模型信息提供方（可选）",
-  "settings.providers.metadataVendor.hint": "只有这一项继承模型目录的元数据，客户端不会解析 URL。",
-  "settings.providers.metadataVendor.none": "不继承模型目录模型信息",
+  "settings.providers.metadataVendor.hint":
+    "可选。留空时会按模型 ID 自动匹配目录规格；重名时可指定参考厂商。",
+  "settings.providers.metadataVendor.none": "自动匹配（默认）",
   "settings.providers.metadataVendor.official":
     "这个地址属于 {vendor}。请切换到内置模型目录，或显式选择它的模型信息。",
   "settings.providers.metadataVendor.use": "使用 {vendor} 模型信息",

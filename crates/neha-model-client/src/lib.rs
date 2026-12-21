@@ -41,7 +41,8 @@ mod openai_chat;
 mod openai_responses;
 
 pub use catalog::{
-    Catalog, CatalogCache, CatalogError, CatalogModel, CatalogProvider, CatalogStore,
+    Catalog, CatalogCache, CatalogError, CatalogLookup, CatalogModel, CatalogModelSearchHit,
+    CatalogProvider, CatalogStore,
 };
 #[doc(hidden)]
 pub use discovery::{
@@ -220,8 +221,9 @@ pub struct ChatRequest<'a> {
     pub messages: Vec<ChatMessage>,
     /// The tools the Model may call.
     pub tools: Vec<ChatTool>,
-    /// The largest reply in tokens.
-    pub max_output: u32,
+    /// The largest reply in tokens, or `None` to let optional-cap protocols
+    /// use the Model's own native output ceiling.
+    pub max_output: Option<u32>,
     /// The protocol the Provider speaks.
     pub protocol: ProviderProtocol,
     /// How much thought the Model should give this reply.
@@ -821,7 +823,7 @@ fn estimate_request(request: &ChatRequest<'_>) -> neha::billing::CallEstimate {
     let estimated_input_tokens = u64::try_from(chars / 4).unwrap_or(u64::MAX).max(1);
     neha::billing::CallEstimate {
         estimated_input_tokens,
-        max_output_tokens: request.max_output,
+        max_output_tokens: request.max_output.unwrap_or(0),
     }
 }
 
@@ -2101,7 +2103,7 @@ mod tests {
                 ChatMessage::new(ChatRole::System, "be brief"),
                 ChatMessage::new(ChatRole::User, "hello"),
             ],
-            max_output: 128,
+            max_output: Some(128),
             protocol: ProviderProtocol::ChatCompletions,
             thinking: None,
             thinking_map: None,

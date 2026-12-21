@@ -177,6 +177,7 @@ command_specs! {
         CommandCall::SubagentShow { .. } => Spec::read(),
         CommandCall::CatalogList => Spec::read(),
         CommandCall::CatalogShow { .. } => Spec::read(),
+        CommandCall::CatalogSearch(_) => Spec::read(),
         CommandCall::CatalogStatus => Spec::read(),
         CommandCall::ProviderList => Spec::read(),
         CommandCall::ModelList => Spec::read(),

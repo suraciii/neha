@@ -21,6 +21,7 @@ pub(super) struct RequestConfig<'a> {
     pub(super) step: u32,
     pub(super) tools: &'a [ToolSpec],
     pub(super) max_output: u32,
+    pub(super) max_output_stated: bool,
     pub(super) context_window: u32,
     pub(super) thinking: Option<ThinkingLevel>,
     pub(super) allow_empty: bool,
@@ -63,6 +64,7 @@ where
         step,
         tools,
         max_output,
+        max_output_stated,
         context_window,
         thinking,
         allow_empty,
@@ -163,7 +165,11 @@ where
         // Model declared with an output limit as large as its window would
         // otherwise be refused for `prompt + max_tokens > window` on every
         // step, and the retry below reads the compaction's shorter projection.
-        let wire_output = wire_max_output(context_window, max_output, projection.estimate);
+        // When `max_output` was not stated by any authoritative source, leave
+        // the wire limit unset so optional-cap protocols use the Model's own
+        // native ceiling instead of truncating at a guessed fallback.
+        let wire_output = max_output_stated
+            .then(|| wire_max_output(context_window, max_output, projection.estimate));
         match model
             .complete(ModelRequest {
                 messages: projection.messages.clone(),

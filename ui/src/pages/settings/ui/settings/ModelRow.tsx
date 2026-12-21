@@ -1,7 +1,7 @@
 import { createEffect, createSignal, Show } from "solid-js";
 import type { Model, ModelOverrideField, ModelOverrides } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { deprecated, metadataUnavailable } from "@/shared/lib/domain";
+import { deprecated, maxOutputIsAuto, metadataUnavailable } from "@/shared/lib/domain";
 import { modelEnabled } from "@/shared/lib/models";
 import Badge from "@/shared/ui/Badge";
 import Button from "@/shared/ui/Button";
@@ -10,6 +10,7 @@ import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import ModelCaps from "@/shared/ui/ModelCaps";
 import Switch from "@/shared/ui/Switch";
+import Tooltip from "@/shared/ui/Tooltip";
 
 // One Model inside its Provider: its name, what it can do, and the two actions
 // a reader takes on it. The configuration dialog owns every editable field, so
@@ -79,14 +80,35 @@ export default function ModelRow(props: {
           </Show>
           <ModelCaps model={model()} />
           <Show when={metadataUnavailable(model(), props.vendor)}>
-            <span
-              class="model-note"
-              role="img"
-              aria-label={t("model.metadataUnavailable")}
-              title={t("model.metadataUnavailable")}
-            >
-              <Icon name="info" size="sm" />
-            </span>
+            {(() => {
+              const hint = () =>
+                maxOutputIsAuto(model(), props.vendor, props.protocol)
+                  ? t("model.metadataUnavailable.autoOutput")
+                  : t("model.metadataUnavailable.defaults");
+              return (
+                <Show
+                  when={props.admin && props.configurable !== false && props.onConfigure}
+                  fallback={
+                    <Tooltip content={hint()}>
+                      <span class="model-note" role="img" aria-label={hint()}>
+                        <Icon name="info" size="sm" />
+                      </span>
+                    </Tooltip>
+                  }
+                >
+                  <Tooltip content={hint()}>
+                    <button
+                      type="button"
+                      class="model-note model-note--action"
+                      aria-label={`${hint()} ${t("settings.models.config.open", { name: name() })}`}
+                      onClick={() => props.onConfigure?.(model())}
+                    >
+                      <Icon name="info" size="sm" />
+                    </button>
+                  </Tooltip>
+                </Show>
+              );
+            })()}
           </Show>
         </div>
       </div>

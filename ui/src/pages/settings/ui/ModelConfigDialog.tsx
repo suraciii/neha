@@ -3,8 +3,9 @@
 // resolves to; a field the Admin has already stated says so. Save compares the
 // form with what the Model held and sends one sparse set of overrides, so an
 // untouched field keeps inheriting.
-import { createMemo, createSignal, For, Show, untrack } from "solid-js";
+import { createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import type {
+  CatalogModelMatch,
   Model,
   ModelOverrideField,
   ModelOverrides,
@@ -13,7 +14,13 @@ import type {
   ThinkingLevel,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { hasOverrides, sourceOf } from "@/shared/lib/domain";
+import {
+  hasOverrides,
+  maxOutputIsAuto,
+  metadataUnavailable,
+  protocolAllowsUnsetMaxOutput,
+  sourceOf,
+} from "@/shared/lib/domain";
 import {
   canSaveMapping,
   rowsFromThinking,
@@ -24,9 +31,11 @@ import {
 import { microUsdToInput, parseUsdInputToMicroUsd, pricingIsFree } from "@/shared/lib/usage";
 import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
+import Combobox, { type ComboboxOption } from "@/shared/ui/Combobox";
 import { Input } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import { shortTokens } from "@/shared/ui/ModelCaps";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import "./ModelConfigDialog.css";
 
@@ -40,9 +49,20 @@ export interface ModelConfigDialogProps {
   onClose: () => void;
   onSet: (model: string, overrides: ModelOverrides) => Promise<boolean>;
   onReset: (model: string, fields: ModelOverrideField[]) => Promise<boolean>;
+  onSearchCatalog?: (query: string, protocol: ProviderProtocol) => Promise<CatalogModelMatch[]>;
 }
 
 const CONTEXT_PRESETS = [128_000, 200_000, 1_000_000];
+const MAX_OUTPUT_PRESETS: readonly { value: number; label: string }[] = [
+  { value: 16_384, label: "16K" },
+  { value: 65_536, label: "64K" },
+  { value: 131_072, label: "128K" },
+];
+
+function normalizedProtocol(protocol: ProviderProtocol | string): ProviderProtocol {
+  if (protocol === "openai_responses" || protocol === "anthropic_messages") return protocol;
+  return "chat_completions";
+}
 
 function tokenLabel(tokens: number): string {
   return tokens >= 1_000_000 ? "1M" : `${tokens / 1_000}K`;
@@ -90,6 +110,11 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
   };
 
   const hasThinkingField = () => "thinking" in model();
+  const supportsAutoOutput = () => protocolAllowsUnsetMaxOutput(props.protocol);
+  const autoOutput = () => maxOutputIsAuto(model(), props.vendor, props.protocol);
+  const fallbackMetadata = () => metadataUnavailable(model(), props.vendor);
+  const showCatalogFill = () =>
+    props.onSearchCatalog !== undefined && (props.vendor === null || fallbackMetadata());
   const pricing = () => model().pricing;
   type ThinkingMode = "inherit" | "disabled" | "mapping";
   const initial = untrack(() => {
@@ -102,9 +127,10 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
           ? "mapping"
           : "inherit";
     const pricing = current.pricing;
+    const initialAuto = maxOutputIsAuto(current, props.vendor, props.protocol);
     return {
       context: String(current.context_limit),
-      maxOutput: String(current.max_output),
+      maxOutput: initialAuto ? "" : String(current.max_output),
       readsImages: current.reads_images,
       tools: current.tools,
       thinkingMode: mode,
@@ -127,6 +153,91 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
   const [tools, setTools] = createSignal(initial.tools);
   const [thinkingMode, setThinkingMode] = createSignal<ThinkingMode>(initial.thinkingMode);
   const [rows, setRows] = createSignal<ThinkingRows>(initial.rows);
+  const [catalogHits, setCatalogHits] = createSignal<CatalogModelMatch[]>([]);
+  const [catalogLoading, setCatalogLoading] = createSignal(false);
+  const [catalogApplied, setCatalogApplied] = createSignal(false);
+  const [appliedCatalogName, setAppliedCatalogName] = createSignal<string | null>(null);
+  let catalogSearchSeq = 0;
+  let catalogSearchTimer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => {
+    catalogSearchSeq += 1;
+    if (catalogSearchTimer !== undefined) clearTimeout(catalogSearchTimer);
+  });
+
+  function queryCatalog(query: string): void {
+    const search = props.onSearchCatalog;
+    if (!search) return;
+    if (catalogSearchTimer !== undefined) clearTimeout(catalogSearchTimer);
+    const seq = ++catalogSearchSeq;
+    setCatalogLoading(true);
+    const run = async () => {
+      try {
+        const hits = await search(query, normalizedProtocol(props.protocol));
+        if (seq === catalogSearchSeq) setCatalogHits(hits);
+      } catch {
+        if (seq === catalogSearchSeq) setCatalogHits([]);
+      } finally {
+        if (seq === catalogSearchSeq) setCatalogLoading(false);
+      }
+    };
+    if (query.trim() === "") {
+      void run();
+    } else {
+      catalogSearchTimer = setTimeout(() => {
+        void run();
+      }, 150);
+    }
+  }
+
+  const catalogOptions = createMemo<ComboboxOption[]>(() =>
+    catalogHits().map((hit) => {
+      const parts: string[] = [];
+      if (hit.context_limit != null) parts.push(shortTokens(hit.context_limit));
+      if (hit.max_output != null)
+        parts.push(`${t("setup.maxOutput")} ${shortTokens(hit.max_output)}`);
+      if (hit.reads_images) parts.push(t("bot.model.readsImages"));
+      if (hit.thinking && hit.thinking.levels.some((option) => option.level !== "off")) {
+        parts.push(t("bot.model.thinking.supported"));
+      }
+      const label =
+        hit.display_name && hit.display_name !== hit.id
+          ? `${hit.display_name} (${hit.id})`
+          : hit.id;
+      return {
+        value: `${hit.vendor}/${hit.id}`,
+        label,
+        description: parts.join(" · "),
+      };
+    }),
+  );
+
+  function applyCatalogMatch(key: string): void {
+    const hit = catalogHits().find((entry) => `${entry.vendor}/${entry.id}` === key);
+    if (!hit) return;
+    setResets((current) => {
+      const next = new Set(current);
+      next.delete("context_limit");
+      next.delete("max_output");
+      next.delete("reads_images");
+      next.delete("tools");
+      next.delete("thinking");
+      return next;
+    });
+    setContext(hit.context_limit != null ? String(hit.context_limit) : initial.context);
+    setMaxOutput(hit.max_output != null ? String(hit.max_output) : initial.maxOutput);
+    setReadsImages(hit.reads_images);
+    if (!model().is_default) setTools(hit.tools);
+    if (hasThinkingField()) {
+      if (hit.thinking && hit.thinking.levels.some((option) => option.level !== "off")) {
+        setThinkingMode("mapping");
+        setRows(rowsFromThinking(hit.thinking));
+      } else {
+        setThinkingMode("disabled");
+      }
+    }
+    setCatalogApplied(true);
+    setAppliedCatalogName(hit.display_name ?? hit.id);
+  }
   const row = (level: ThinkingLevel) => rows()[level] ?? { offered: false, api: "" };
   const patchRow = (level: ThinkingLevel, patch: Partial<{ offered: boolean; api: string }>) =>
     setRows((current) => ({ ...current, [level]: { ...row(level), ...patch } }));
@@ -150,8 +261,18 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
     const parsed = Number(value);
     return Number.isInteger(parsed) && parsed > 0;
   };
+  // Blank max output means "Auto (provider default)" only when clearing the
+  // override actually returns the Model to fallback (unstated) max output.
+  // Catalog-backed and discovered Models restore their known cap via Reset.
+  const fallbackAutoEligible = () =>
+    autoOutput() ||
+    (supportsAutoOutput() &&
+      customized("max_output") &&
+      sourceOf(model(), props.vendor).kind === "fallback");
   const contextValid = () => reset("context_limit") || numberValid(context());
-  const outputValid = () => reset("max_output") || numberValid(maxOutput());
+  const outputValid = () =>
+    reset("max_output") ||
+    (maxOutput().trim() === "" ? fallbackAutoEligible() : numberValid(maxOutput()));
   const thinkingValid = () =>
     reset("thinking") || thinkingMode() !== "mapping" || canSaveMapping(rows(), props.protocol);
 
@@ -216,21 +337,30 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
     if (saveDisabled()) return;
     const cleared: ModelOverrideField[] = [...resets()];
     const stated: ModelOverrides = {};
-    if (!reset("context_limit") && Number(context()) !== model().context_limit) {
+    const applied = catalogApplied();
+    if (!reset("context_limit") && (applied || Number(context()) !== model().context_limit)) {
       stated.context_limit = Number(context());
     }
-    if (!reset("max_output") && Number(maxOutput()) !== model().max_output) {
-      stated.max_output = Number(maxOutput());
+    if (!reset("max_output")) {
+      const trimmedOutput = maxOutput().trim();
+      if (trimmedOutput === "") {
+        if (customized("max_output")) cleared.push("max_output");
+      } else {
+        const parsedOutput = Number(trimmedOutput);
+        if (applied || autoOutput() || parsedOutput !== model().max_output) {
+          stated.max_output = parsedOutput;
+        }
+      }
     }
-    if (!reset("reads_images") && readsImages() !== model().reads_images) {
+    if (!reset("reads_images") && (applied || readsImages() !== model().reads_images)) {
       stated.reads_images = readsImages();
     }
-    if (!reset("tools") && tools() !== model().tools) stated.tools = tools();
-    if (hasThinkingField() && thinkingChanged()) {
+    if (!reset("tools") && (applied || tools() !== model().tools)) stated.tools = tools();
+    if (hasThinkingField() && !reset("thinking") && (applied || thinkingChanged())) {
       if (thinkingMode() === "inherit") {
         // The Model held an override and the form asks for the inherited
         // levels: clearing the field is the write, not a second override.
-        cleared.push("thinking");
+        if (model().overrides?.thinking != null) cleared.push("thinking");
       } else if (thinkingMode() === "disabled") {
         stated.thinking = { mode: "disabled" };
       } else {
@@ -311,6 +441,45 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
         <p class="model-config__subtitle mono">{model().name}</p>
       </Show>
       <p class="caption">{t("settings.models.config.description")}</p>
+      <Show when={fallbackMetadata()}>
+        <p class="caption model-config__fallback">{t("settings.models.config.fallbackHint")}</p>
+      </Show>
+
+      <Show when={showCatalogFill()}>
+        <div class="model-config__catalog-fill">
+          <div class="field">
+            <span class="field__label">{t("settings.models.config.catalogFill")}</span>
+            <Combobox
+              label={t("settings.models.config.catalogFill")}
+              value=""
+              items={catalogOptions()}
+              placeholder={
+                appliedCatalogName() ?? t("settings.models.config.catalogFill.placeholder")
+              }
+              searchPlaceholder={t("settings.models.config.catalogFill.search")}
+              emptyLabel={(query) => {
+                if (catalogLoading()) return t("common.loading");
+                const trimmed = query.trim();
+                return trimmed === ""
+                  ? t("settings.models.config.catalogFill.emptyAll")
+                  : t("settings.models.config.catalogFill.empty", { query: trimmed });
+              }}
+              remoteFilter
+              disabled={props.busy}
+              onQueryChange={queryCatalog}
+              onChange={applyCatalogMatch}
+              maxWidth={440}
+            />
+            <span class="field__hint">
+              {appliedCatalogName()
+                ? t("settings.models.config.catalogFill.applied", {
+                    name: appliedCatalogName() as string,
+                  })
+                : t("settings.models.config.catalogFill.hint")}
+            </span>
+          </div>
+        </div>
+      </Show>
 
       <section class="model-config__section" aria-label={t("settings.models.config.specs")}>
         <h3 class="model-config__heading">{t("settings.models.config.specs")}</h3>
@@ -361,12 +530,46 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
                 class="mono"
                 name="model_max_output"
                 inputmode="numeric"
+                placeholder={
+                  fallbackAutoEligible() ? t("settings.models.config.maxOutput.auto") : undefined
+                }
                 value={reset("max_output") ? "" : maxOutput()}
                 ariaInvalid={!outputValid()}
                 disabled={props.busy || reset("max_output")}
                 onInput={(event) => setMaxOutput(event.currentTarget.value)}
               />
             </label>
+            <Show when={!reset("max_output")}>
+              <span class="model-config__presets">
+                <Show when={fallbackAutoEligible()}>
+                  <button
+                    class="model-config__preset"
+                    type="button"
+                    disabled={props.busy}
+                    onClick={() => setMaxOutput("")}
+                  >
+                    {t("settings.models.config.maxOutput.autoPreset")}
+                  </button>
+                </Show>
+                <For each={MAX_OUTPUT_PRESETS}>
+                  {(preset) => (
+                    <button
+                      class="model-config__preset"
+                      type="button"
+                      disabled={props.busy}
+                      onClick={() => setMaxOutput(String(preset.value))}
+                    >
+                      {preset.label}
+                    </button>
+                  )}
+                </For>
+              </span>
+            </Show>
+            <Show
+              when={fallbackAutoEligible() && maxOutput().trim() === "" && !reset("max_output")}
+            >
+              <span class="field__hint">{t("settings.models.config.maxOutput.autoHint")}</span>
+            </Show>
             {resetButton("max_output", t("model.field.max_output"))}
           </div>
         </div>

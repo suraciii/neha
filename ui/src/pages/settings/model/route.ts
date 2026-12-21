@@ -4,6 +4,7 @@
 // add flow. The shell's route and the Settings dialog read the same rules, so
 // these live apart from the Settings page's model and views.
 import { createSignal } from "solid-js";
+import type { ProviderScope } from "@/shared/api";
 
 // What the Settings dialog lists: the Providers, the Models, the Computers, the
 // Vault, the People, the Devices, the catalog, the reader's own account, or the
@@ -111,4 +112,39 @@ export function consumeComputerAdd(requested: number): boolean {
 export function clearComputerAddRequest(): void {
   setComputerAddRequest(0);
   computerAddConsumed = 0;
+}
+
+// A one-shot request from a failure link or image warning to open a specific
+// Model's configuration page inside Settings → Models.
+export interface ModelConfigRequest {
+  seq: number;
+  model: string;
+  scope?: ProviderScope;
+}
+
+const [modelConfigRequestSignal, setModelConfigRequest] = createSignal<ModelConfigRequest | null>(
+  null,
+);
+let modelConfigSeq = 0;
+let modelConfigConsumed = 0;
+
+export function requestModelConfig(model: string, scope?: ProviderScope): void {
+  modelConfigSeq += 1;
+  setModelConfigRequest({ seq: modelConfigSeq, model, ...(scope ? { scope } : {}) });
+}
+
+export function modelConfigRequest(): ModelConfigRequest | null {
+  return modelConfigRequestSignal();
+}
+
+export function consumeModelConfig(seq: number): boolean {
+  if (seq <= modelConfigConsumed) return false;
+  modelConfigConsumed = seq;
+  return true;
+}
+
+/** Drops any pending Model configuration target when the signed-in session leaves. */
+export function clearModelConfigRequest(): void {
+  setModelConfigRequest(null);
+  modelConfigConsumed = modelConfigSeq;
 }

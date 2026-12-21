@@ -3,9 +3,11 @@ import { lazy } from "solid-js";
 
 export {
   clearComputerAddRequest,
+  clearModelConfigRequest,
   effectiveSettingsSection,
   normalizeSettingsSection,
   requestComputerAdd,
+  requestModelConfig,
   type SettingsSection,
 } from "./model/route";
 export type { SettingsState, SharedSettingsReads } from "./model/store";

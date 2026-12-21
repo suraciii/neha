@@ -6,6 +6,7 @@
 import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type {
+  CatalogModelMatch,
   CatalogPreview,
   CatalogStatus,
   CatalogVendor,
@@ -44,6 +45,7 @@ import ProviderConnectForm, {
 } from "@/shared/ui/ProviderConnectForm";
 import { LoadingState } from "@/shared/ui/Spinner";
 import SubpageHeader from "@/shared/ui/SubpageHeader";
+import { consumeModelConfig, modelConfigRequest } from "../model/route";
 import type { SettingsReadStatus } from "../model/store";
 import ModelConfigDialog from "./ModelConfigDialog";
 import type { SettingsSectionHead } from "./SettingsDialog";
@@ -123,6 +125,7 @@ export interface ModelSectionProps {
   onSet: (model: string, overrides: ModelOverrides) => Promise<boolean>;
   onReset: (model: string, fields: ModelOverrideField[]) => Promise<boolean>;
   onPreviewCatalog: (vendor: string, protocol: ProviderProtocol | null) => Promise<CatalogPreview>;
+  onSearchCatalog?: (query: string, protocol: ProviderProtocol) => Promise<CatalogModelMatch[]>;
   onPreviewProvider: (input: ProviderPreviewInput) => Promise<ProviderPreviewResult>;
 }
 
@@ -244,6 +247,27 @@ export default function ModelSection(props: ModelSectionProps) {
   createEffect(
     () => props.onHead,
     (onHead) => (onHead ? () => onHead(null) : undefined),
+  );
+  createEffect(
+    () => [modelConfigRequest(), props.providersStatus, props.models, props.admin] as const,
+    ([request, status, list, isAdmin]) => {
+      if (!request || status !== "ready") return;
+      if (request.scope === "personal") return;
+      const spaceTarget =
+        request.model === "__default__"
+          ? list.find((entry) => entry.is_default && entry.scope !== "personal")
+          : (list.find((entry) => entry.id === request.model && entry.scope !== "personal") ??
+            list.find((entry) => entry.name === request.model && entry.scope !== "personal"));
+      const personalTarget =
+        request.model === "__default__"
+          ? undefined
+          : (list.find((entry) => entry.id === request.model && entry.scope === "personal") ??
+            list.find((entry) => entry.name === request.model && entry.scope === "personal"));
+      if (!spaceTarget && personalTarget) return;
+      if (!consumeModelConfig(request.seq)) return;
+      if (!isAdmin || !spaceTarget || spaceTarget.scope === "deployment") return;
+      openConfig(spaceTarget);
+    },
   );
 
   const deploymentProviders = createMemo(() =>
@@ -412,6 +436,7 @@ export default function ModelSection(props: ModelSectionProps) {
               onClose={closeConfig}
               onSet={props.onSet}
               onReset={props.onReset}
+              onSearchCatalog={props.onSearchCatalog}
             />
           </div>
         )}

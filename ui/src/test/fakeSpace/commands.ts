@@ -1284,6 +1284,7 @@ export class FakeCommands {
       case "catalog_status":
       case "catalog_refresh":
       case "catalog_show":
+      case "catalog_search":
       case "provider_preview":
       case "provider_add":
       case "provider_connect":

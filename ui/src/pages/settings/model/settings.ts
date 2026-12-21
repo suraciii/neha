@@ -8,6 +8,7 @@ import { createEffect, onCleanup, untrack } from "solid-js";
 import type {
   Account,
   ApprovalMode,
+  CatalogModelMatch,
   CatalogPreview,
   Computer,
   ComputerSshCreate,
@@ -811,6 +812,17 @@ export function createSettings(deps: SettingsDeps) {
     return await commands.command("catalog_show", {
       vendor,
       ...(protocol === null ? {} : { protocol }),
+    });
+  }
+
+  async function searchCatalog(
+    query: string,
+    protocol: ProviderProtocol,
+  ): Promise<CatalogModelMatch[]> {
+    return await commands.command("catalog_search", {
+      query,
+      protocol,
+      limit: 20,
     });
   }
 
@@ -1687,6 +1699,7 @@ export function createSettings(deps: SettingsDeps) {
     setModelOverrides,
     resetModelFields,
     previewCatalog,
+    searchCatalog,
     previewProvider,
     refreshCatalog,
     createInvitation,
