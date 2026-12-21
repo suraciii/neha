@@ -224,8 +224,8 @@ use crate::commands::runs::{load_resume_continuation, verify_recovered_action};
 #[cfg(test)]
 use crate::commands::runs::{record_recovered_action, run_access, unrecoverable_action_reply};
 use crate::commands::standing::{
-    history as standing_history, list as standing_list, remove as standing_remove,
-    run_now as standing_run, update as standing_update,
+    create as standing_create, history as standing_history, list as standing_list,
+    remove as standing_remove, run_now as standing_run, update as standing_update,
 };
 #[cfg(test)]
 use crate::plugins::PackageView;
@@ -663,6 +663,9 @@ async fn execute_inner(
         CommandCall::SubagentStop { subagent } => {
             crate::commands::subagents::stop(context, account, command_id, fingerprint, subagent)
                 .await
+        }
+        CommandCall::StandingWorkCreate(arguments) => {
+            standing_create(context, account, command_id, fingerprint, arguments).await
         }
         CommandCall::StandingWorkUpdate(arguments) => {
             standing_update(context, account, command_id, fingerprint, arguments).await

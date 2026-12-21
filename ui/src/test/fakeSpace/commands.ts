@@ -1331,6 +1331,7 @@ export class FakeCommands {
           | "process_session_list"
           | "process_session_inspect"
           | "process_session_stop"
+          | "standing_work_create"
           | "subagent_show"
           | "subagent_stop";
         const unsupported: UnsupportedCommandName = name;

@@ -26,7 +26,8 @@ fn provider_key_aad(provider_id: Id) -> Vec<u8> {
 
 pub use neha_host_api::providers::{
     AdminAddProviderRequest, AdminCatalogVendor, AdminModelDeclaration, AdminModelView,
-    AdminPreviewModelView, AdminPreviewProviderRequest, AdminProviderView, AdminUpdateModelRequest,
+    AdminPreviewModelView, AdminPreviewProviderRequest, AdminProviderTestResponse,
+    AdminProviderView, AdminUpdateModelRequest, AdminUpdateProviderRequest,
 };
 
 impl ControlPlane {
@@ -573,6 +574,151 @@ impl ControlPlane {
                 }
             })
             .collect())
+    }
+
+    /// Updates one Deployment Provider's label, base URL, API key, or enabled state (Operator only).
+    pub async fn admin_update_deployment_provider(
+        &self,
+        operator: &HostAccount,
+        provider_id: Id,
+        patch: AdminUpdateProviderRequest,
+    ) -> Result<AdminProviderView, HostingError> {
+        self.require_fresh_operator(operator, "only an Operator manages Deployment Providers")
+            .await?;
+        self.reject_single_origin_mutation()?;
+        if patch.name.is_none()
+            && patch.base_url.is_none()
+            && patch.api_key.is_none()
+            && patch.enabled.is_none()
+        {
+            return Err(HostingError::Message(
+                "specify at least one field to update (name, base_url, api_key, or enabled)"
+                    .to_owned(),
+            ));
+        }
+        let mut provider = self
+            .store
+            .host_provider(provider_id)
+            .await?
+            .ok_or(HostingError::NotFound("no such Deployment Provider"))?;
+        if let Some(name) = patch.name {
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                return Err(HostingError::Message(
+                    "a Deployment Provider name cannot be empty".to_owned(),
+                ));
+            }
+            provider.name = trimmed.to_owned();
+        }
+        if let Some(base_url) = patch.base_url {
+            let trimmed = base_url.trim();
+            self.validate_deployment_provider_url(trimmed)?;
+            provider.base_url = trimmed.to_owned();
+        }
+        if let Some(api_key) = patch.api_key {
+            let trimmed = api_key.trim();
+            if trimmed.is_empty() {
+                return Err(HostingError::Message(
+                    "a Deployment Provider API key cannot be empty".to_owned(),
+                ));
+            }
+            provider.sealed_api_key = self.seal_provider_key(provider.id, trimmed)?;
+        }
+        if let Some(enabled) = patch.enabled {
+            provider.enabled = enabled;
+        }
+        provider.updated_at = Timestamp::now().as_microseconds();
+        let updated = self.store.update_host_provider(&provider).await?;
+        if !updated {
+            return Err(HostingError::NotFound("no such Deployment Provider"));
+        }
+        let models = self.store.list_host_models(Some(provider.id)).await?;
+        let model_count = models.len();
+        let published_count = models.iter().filter(|m| m.published).count();
+        Ok(AdminProviderView {
+            id: provider.id,
+            name: provider.name,
+            protocol: provider.protocol,
+            base_url: provider.base_url,
+            vendor: provider.vendor,
+            enabled: provider.enabled,
+            created_at: provider.created_at,
+            updated_at: provider.updated_at,
+            model_count,
+            published_count,
+        })
+    }
+
+    /// Tests one Deployment Provider's stored endpoint and sealed API key (Operator only).
+    pub async fn admin_test_deployment_provider(
+        &self,
+        operator: &HostAccount,
+        provider_id: Id,
+    ) -> Result<AdminProviderTestResponse, HostingError> {
+        self.require_fresh_operator(operator, "only an Operator manages Deployment Providers")
+            .await?;
+        let provider = self
+            .store
+            .host_provider(provider_id)
+            .await?
+            .ok_or(HostingError::NotFound("no such Deployment Provider"))?;
+        let protocol: neha::surface::ProviderProtocol = serde_json::from_value(
+            serde_json::Value::String(provider.protocol.clone()),
+        )
+        .map_err(|_| {
+            HostingError::Message(format!(
+                "unsupported Deployment Provider protocol {:?}",
+                provider.protocol
+            ))
+        })?;
+        let api_key = self.open_provider_key(provider.id, &provider.sealed_api_key)?;
+        let trimmed_key = api_key.trim();
+        match discover_models_with_timeout(
+            &provider.base_url,
+            trimmed_key,
+            protocol,
+            self.policy.security.trusted_operator(),
+            std::time::Duration::from_secs(10),
+        )
+        .await
+        {
+            Ok(discovered) => {
+                if !trimmed_key.is_empty()
+                    && discovered.iter().any(|model| {
+                        model.name.contains(trimmed_key)
+                            || model
+                                .display_name
+                                .as_deref()
+                                .is_some_and(|name| name.contains(trimmed_key))
+                    })
+                {
+                    return Ok(AdminProviderTestResponse {
+                        ok: false,
+                        model_count: 0,
+                        error: Some(
+                            "the endpoint echoed the credential in its Model list; check it before trusting the address"
+                                .to_owned(),
+                        ),
+                    });
+                }
+                Ok(AdminProviderTestResponse {
+                    ok: true,
+                    model_count: discovered.len(),
+                    error: None,
+                })
+            }
+            Err(error) => {
+                let mut text = error.to_string();
+                if !trimmed_key.is_empty() {
+                    text = text.replace(trimmed_key, "<redacted>");
+                }
+                Ok(AdminProviderTestResponse {
+                    ok: false,
+                    model_count: 0,
+                    error: Some(text),
+                })
+            }
+        }
     }
 
     /// Deletes one Deployment Provider and its Models (Operator only).

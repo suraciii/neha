@@ -246,6 +246,30 @@ impl HostStore {
         Ok(default_model_id)
     }
 
+    pub async fn update_host_provider(
+        &self,
+        provider: &HostProviderRecord,
+    ) -> Result<bool, HostError> {
+        let mut tx = self.begin_write().await?;
+        let mut exec = tx.exec();
+        let mut q = exec.sql();
+        q.push("UPDATE host_providers SET name = ")
+            .bind(&provider.name)
+            .push(", base_url = ")
+            .bind(&provider.base_url)
+            .push(", sealed_api_key = ")
+            .bind(&provider.sealed_api_key)
+            .push(", enabled = ")
+            .bind_flag(provider.enabled)
+            .push(", updated_at = ")
+            .bind(provider.updated_at)
+            .push(" WHERE id = ")
+            .bind(provider.id);
+        let updated = exec.execute(q).await?;
+        tx.commit().await?;
+        Ok(updated > 0)
+    }
+
     pub async fn delete_host_provider(&self, id: Id) -> Result<bool, HostError> {
         let mut tx = self.begin_write().await?;
         let mut exec = tx.exec();

@@ -16,12 +16,12 @@ fn the_command_spec_classifies_every_variant_once() {
     );
     assert_eq!(
         super::super::admission::SPEC_WRITE_ARMS,
-        123,
-        "every other command is a write, including Labs toggles, the digest watermark, and Library pins"
+        124,
+        "every other command is a write, including Labs toggles, Standing Work creation, the digest watermark, and Library pins"
     );
     assert_eq!(
         super::super::admission::SPEC_ARMS,
-        195,
+        196,
         "CommandCall's variant count"
     );
 }

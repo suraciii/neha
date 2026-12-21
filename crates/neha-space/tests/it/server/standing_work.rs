@@ -3932,3 +3932,53 @@ async fn a_waiting_watcher_run_stays_tainted_without_its_check_row() {
     );
     fixture.shutdown().await;
 }
+
+/// Creating Standing Work through `CommandCall::StandingWorkCreate` defaults to
+/// the caller's Chat with the Bot, returns the recorded creation result, and
+/// replays idempotently under the same command id.
+#[tokio::test(flavor = "multi_thread")]
+async fn standing_work_create_command_opens_chat_and_replays_idempotently() {
+    let fixture = fixture(vec![]).await;
+    let mut socket = open_socket_with(
+        &fixture.running,
+        &fixture.local.token,
+        &[STANDING_WORK_CAPABILITY],
+    )
+    .await;
+
+    let cmd_id = Id::new();
+    let call = CommandCall::StandingWorkCreate(neha::surface::StandingWorkCreate {
+        bot: fixture.local.bot,
+        conversation: None,
+        name: "Daily brief".to_owned(),
+        trigger: neha::record::StandingTrigger::Schedule(neha::record::StandingSchedule {
+            every_seconds: Some(3600),
+            ..neha::record::StandingSchedule::default()
+        }),
+        prompt: "Summarize overnight activity.".to_owned(),
+        time_zone: Some("UTC".to_owned()),
+    });
+    let first = command(&mut socket, cmd_id, call.clone()).await;
+    let work_id: Id = first["work"].as_str().unwrap().parse().unwrap();
+    assert!(first["next_due"].is_string(), "{first}");
+
+    // Replaying the same command id returns the identical result without creating a second item.
+    let second = command(&mut socket, cmd_id, call).await;
+    assert_eq!(first, second);
+
+    let listed = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::StandingWorkList {
+            bot: Some(fixture.local.bot),
+        },
+    )
+    .await;
+    let rows = listed.as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{listed}");
+    assert_eq!(rows[0]["work"], json!(work_id));
+    assert_eq!(rows[0]["name"], json!("Daily brief"));
+    assert_eq!(rows[0]["conversation"], json!(fixture.local.chat));
+
+    fixture.shutdown().await;
+}

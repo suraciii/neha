@@ -583,6 +583,8 @@ pub enum CommandCall {
         #[ts(optional)]
         bot: Option<Id>,
     },
+    /// Creates a Standing Work (Automation) for a Bot the caller may use.
+    StandingWorkCreate(StandingWorkCreate),
     /// Changes a Standing Work. Only its creator or the Bot owner may.
     StandingWorkUpdate(crate::record::StandingWorkUpdate),
     /// Removes a Standing Work. Only its creator or the Bot owner may.
@@ -2228,6 +2230,30 @@ pub struct ProviderConnect {
     /// Connect this Provider as a Personal Provider owned by the caller.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub personal: bool,
+}
+
+/// The parameters of `standing_work_create`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields)]
+pub struct StandingWorkCreate {
+    /// The Bot that performs the Automation.
+    pub bot: Id,
+    /// The Chat or Group its results return to; absent uses or opens the
+    /// caller's direct Chat with the Bot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub conversation: Option<Id>,
+    /// Its short display name.
+    pub name: String,
+    /// Its schedule or Watcher.
+    pub trigger: crate::record::StandingTrigger,
+    /// The instruction a normal run receives.
+    pub prompt: String,
+    /// The IANA time zone for schedule evaluation; absent defaults to `UTC`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub time_zone: Option<String>,
 }
 
 /// The parameters of `provider_update`.

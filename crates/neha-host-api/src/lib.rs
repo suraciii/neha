@@ -25,20 +25,21 @@ pub use plugins::{
 };
 pub use providers::{
     AdminAddProviderRequest, AdminCatalogVendor, AdminModelDeclaration, AdminModelView,
-    AdminPreviewModelView, AdminPreviewProviderRequest, AdminProviderView, AdminUpdateModelRequest,
+    AdminPreviewModelView, AdminPreviewProviderRequest, AdminProviderTestResponse,
+    AdminProviderView, AdminUpdateModelRequest, AdminUpdateProviderRequest,
 };
 pub use routes::{
     AcceptInvitationResponse, AcceptReceivedSpaceInvitationRequest, AdminAccountView,
     AdminAccountsResponse, AdminCatalogResponse, AdminModelUpdatedResponse, AdminModelsResponse,
-    AdminPreviewModelsResponse, AdminProviderCreatedResponse, AdminProvidersResponse,
-    AdminSpaceView, AdminSpacesResponse, AdminSystemView, AuthenticatorSetup,
-    BillingConfigResponse, BrowserConnectPolled, BrowserConnectStart, BrowserConnectStarted,
-    ConnectPairResponse, ConnectPairState, ConsoleAccountCapability, ConsoleAdminCapabilities,
-    ConsoleCapabilities, ConsoleInvitationsCapability, ConsoleSection, ConsoleSpacesCapability,
-    CreatedInvitation, CreatedSpaceResponse, DeploymentConfig, DeviceApprovalResponse,
-    EmailChangeResponse, EnterDestination, EnterSpaceRequest, ExternalProviderView, HostMe,
-    IdentitiesResponse, ImportedSpace, InvitationsResponse, LinkedIdentityResponse,
-    LinkedIdentityView, MailTestResponse, ReceivedSpaceInvitationAccepted,
+    AdminPreviewModelsResponse, AdminProviderCreatedResponse, AdminProviderUpdatedResponse,
+    AdminProvidersResponse, AdminSpaceView, AdminSpacesResponse, AdminSystemView,
+    AuthenticatorSetup, BillingConfigResponse, BrowserConnectPolled, BrowserConnectStart,
+    BrowserConnectStarted, ConnectPairResponse, ConnectPairState, ConsoleAccountCapability,
+    ConsoleAdminCapabilities, ConsoleCapabilities, ConsoleInvitationsCapability, ConsoleSection,
+    ConsoleSpacesCapability, CreatedInvitation, CreatedSpaceResponse, DeploymentConfig,
+    DeviceApprovalResponse, EmailChangeResponse, EnterDestination, EnterSpaceRequest,
+    ExternalProviderView, HostMe, IdentitiesResponse, ImportedSpace, InvitationsResponse,
+    LinkedIdentityResponse, LinkedIdentityView, MailTestResponse, ReceivedSpaceInvitationAccepted,
     ReceivedSpaceInvitationView, ReceivedSpaceInvitationsResponse, SessionView,
     SpaceInvitationComplete, SpaceView, SpacesResponse, UrlResponse,
 };

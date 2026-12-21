@@ -1,7 +1,8 @@
 //! Standing Work command and Bot-tool entry points.
 
 use neha::id::Id;
-use neha::record::StandingWorkUpdate;
+use neha::record::{GroupRole, StandingWorkUpdate};
+use neha::surface::StandingWorkCreate;
 use serde_json::{Value, json};
 
 use crate::error::ApiError;
@@ -69,6 +70,113 @@ pub(crate) fn list(
             .collect();
         work.sort_by_key(|work| work.seq);
         serde_json::to_value(work).map_err(json_error)
+    })
+}
+
+/// Creates Standing Work for a Bot the caller may use.
+pub(crate) async fn create(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command: Id,
+    fingerprint: String,
+    arguments: StandingWorkCreate,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) = replay_owned(context.store, command, &fingerprint, account).await? {
+        return Ok(outcome);
+    }
+    let resolved_conversation = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if state.can_use_bot(arguments.bot, account.id).is_none() {
+            return Err(ApiError::not_found("no such Bot"));
+        }
+        match arguments.conversation {
+            Some(conversation) => {
+                if state
+                    .owned_chat(conversation, account.id)
+                    .is_some_and(|chat| chat.bot == arguments.bot)
+                {
+                    Some(conversation)
+                } else if state.groups.contains_key(&conversation) {
+                    if !state
+                        .group_role(conversation, account.id)
+                        .is_some_and(|role| role.includes(GroupRole::Post))
+                    {
+                        return Err(ApiError::forbidden("you cannot post to that Group"));
+                    }
+                    if !state
+                        .bot_role(conversation, arguments.bot)
+                        .is_some_and(|role| role.includes(GroupRole::Post))
+                    {
+                        return Err(ApiError::invalid_argument(
+                            "that Bot cannot post to the chosen Group",
+                        ));
+                    }
+                    Some(conversation)
+                } else {
+                    return Err(ApiError::not_found("no such Conversation"));
+                }
+            }
+            None => state
+                .chats
+                .values()
+                .find(|chat| chat.owner == account.id && chat.bot == arguments.bot)
+                .map(|chat| chat.id),
+        }
+    };
+
+    let conversation = match resolved_conversation {
+        Some(conversation) => conversation,
+        None => {
+            let chat_cmd =
+                Id::from_deterministic(0, &[b"standing-create-chat", command.as_uuid().as_bytes()]);
+            let chat_fp = format!("standing-create-chat:{command}");
+            let opened = crate::commands::chats::chat_open(
+                context,
+                account,
+                chat_cmd,
+                chat_fp,
+                arguments.bot,
+            )
+            .await?;
+            opened
+                .result
+                .get("chat")
+                .and_then(|chat| chat.get("id"))
+                .and_then(Value::as_str)
+                .and_then(|raw| raw.parse::<Id>().ok())
+                .ok_or_else(|| ApiError::internal("opened Chat had no identifier"))?
+        }
+    };
+
+    let time_zone = arguments.time_zone.unwrap_or_else(|| "UTC".to_owned());
+    ops(context)
+        .create(
+            command,
+            fingerprint,
+            arguments.bot,
+            conversation,
+            account.id,
+            arguments.name,
+            arguments.trigger,
+            arguments.prompt,
+            time_zone,
+        )
+        .await?;
+    let result = context
+        .store
+        .command(command)
+        .await
+        .map_err(crate::commands::store_error)?
+        .and_then(|record| record.result)
+        .ok_or_else(|| ApiError::internal("the Standing Work create has no recorded result"))?;
+    Ok(Outcome {
+        committed: None,
+        result,
+        queued: Vec::new(),
+        events: Vec::new(),
     })
 }
 

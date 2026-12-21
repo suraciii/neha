@@ -78,6 +78,48 @@ pub struct AdminModelDeclaration {
     pub published: Option<bool>,
 }
 
+/// Request payload for updating one Deployment hosted Provider.
+#[derive(Clone, Default, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct AdminUpdateProviderRequest {
+    /// New human-readable Provider label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// New endpoint base URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    /// New upstream API key (re-sealed at rest; never returned).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    /// Whether the Provider is enabled for Space Model resolution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+}
+
+impl std::fmt::Debug for AdminUpdateProviderRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdminUpdateProviderRequest")
+            .field("name", &self.name)
+            .field("base_url", &self.base_url)
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("enabled", &self.enabled)
+            .finish()
+    }
+}
+
+/// Response payload for testing one Deployment hosted Provider's connection.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct AdminProviderTestResponse {
+    /// Whether the upstream endpoint accepted the sealed API key.
+    pub ok: bool,
+    /// Number of Models discovered from the endpoint when `ok` is true.
+    pub model_count: usize,
+    /// Optional error summary when `ok` is false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 /// Request payload for updating one Deployment hosted Model.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
 #[ts(export_to = "host.ts")]
