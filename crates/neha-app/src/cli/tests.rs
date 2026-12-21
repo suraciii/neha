@@ -4142,6 +4142,8 @@ fn cli_exposes_every_user_facing_command_call() {
             DigestAck { .. } => "Web/Desktop home digest acknowledgement",
             McpAppCall(_) => "sandboxed iframe MCP App widget RPC bridge",
             McpAppResource(_) => "sandboxed iframe MCP App ui:// HTML resource loader",
+            ComputerMcpConfigGet { .. } => "owner-only Computer MCP editing lives in Settings; no CLI surface",
+            ComputerMcpConfigSet { .. } => "owner-only Computer MCP editing lives in Settings; no CLI surface",
             PluginInstall { .. } => "legacy unpinned package install superseded by TOCTOU-safe PluginInstallPinned/Index/Url",
         ],
     }

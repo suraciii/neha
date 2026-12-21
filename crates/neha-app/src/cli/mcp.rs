@@ -855,15 +855,34 @@ fn mcp_connection_label(server: &McpServer) -> &'static str {
     }
 }
 
-/// The credential an `mcp add` sends, which only the environment carries.
+/// The credential an `mcp add` or `mcp connect` sends, which only the
+/// environment carries.
 ///
 /// A credential argument would outlive the command in a shell history and a
-/// process listing, so `NEHA_MCP_TOKEN` is its only source. Absent, the command
-/// opens a browser sign-in for the credential instead.
+/// process listing, so `NEHA_MCP_TOKEN` is its only method without a prompt.
+/// An HTTP add probes anonymously first; `mcp connect` asks on the terminal
+/// when the environment carries none.
 fn mcp_credential() -> Option<String> {
     std::env::var("NEHA_MCP_TOKEN")
         .ok()
         .filter(|token| !token.is_empty())
+}
+
+/// The MCP credential `mcp connect` asks for when the environment carries none.
+///
+/// A non-interactive run must set `NEHA_MCP_TOKEN`: a prompt would read nothing
+/// and block.
+fn read_mcp_credential() -> Result<String> {
+    if !std::io::stdin().is_terminal() {
+        bail!("connecting an MCP server needs NEHA_MCP_TOKEN when stdin is not a terminal");
+    }
+    let token = rpassword::prompt_password("MCP access token: ")
+        .context("cannot read the MCP credential")?;
+    let token = token.trim().to_owned();
+    if token.is_empty() {
+        bail!("an MCP server's credential is not empty");
+    }
+    Ok(token)
 }
 
 /// The OAuth client secret a `mcp oauth set` sends, when the client has one.
