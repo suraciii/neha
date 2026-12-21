@@ -356,7 +356,7 @@
     pointer-events: auto;
   }
 
-  .roster__item:has(> .roster__row-more--always) > .roster__row {
+  .roster__item:not(.roster__item--primary):has(> .roster__row-more--always) > .roster__row {
     padding-inline-end: 56px;
   }
 
@@ -375,10 +375,8 @@
     place-items: center;
   }
 
-  /* The Primary Bot is the one centred card above the list: a 96px square of
-     picture, name, and star. Only that square is the row, so the blank space
-     beside it never opens the Chat; the selected fill is local to the square
-     too. Its preview under a pointer or the keyboard lives beside it. */
+  /* The Primary Bot sits alone above the list. The blank space beside it
+     never opens its Chat. */
 
   .roster__item--primary {
     width: 96px;
@@ -398,11 +396,11 @@
     text-align: center;
   }
 
-  @media (width > 900px) {
-    .roster__row--primary.is-active .roster__name {
-      font-weight: 600;
-    }
+  .roster__row--primary.is-active .roster__name {
+    font-weight: 600;
+  }
 
+  @media (width > 900px) {
     .roster__item--primary.is-peeking .roster__row:not(.is-active) {
       background: var(--ink-hover-soft);
     }
@@ -648,11 +646,8 @@
     color: var(--ink-3);
   }
 
-  /* The account row is the roster's last line: the account on the left and one
-     Workspace entry on the right. The entry is a quiet text button like the
-     account beside it, named in words next to its stacked-layers mark, and
-     opens one single-column menu for the views beside the Chat; it carries no
-     count. */
+  /* The account stays on the left, Workspace on the right. The desktop
+     labels the layers mark; phones and the folded rail keep just the mark. */
 
   .roster__foot {
     display: flex;
@@ -684,8 +679,6 @@
     white-space: nowrap;
   }
 
-  /* The mark is one step larger than a menu row's icon: 18px on the desktop
-     and the 20px navigation size on a phone. */
   .roster__apps-mark {
     width: 18px;
     height: 18px;
@@ -990,14 +983,38 @@
     .roster__search,
     .roster__new {
       width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
+      border-color: transparent;
+      background: transparent;
+    }
+    .roster__search .icon,
+    .roster__new .icon,
+    .roster__apps-mark {
+      width: 22px;
+      height: 22px;
+    }
+    .roster__apps {
+      justify-content: center;
+      width: var(--h-ctl-lg);
+      padding: 0;
+    }
+    .roster__apps-label,
+    .roster__apps-caret {
+      display: none;
+    }
+    .roster__account {
+      width: fit-content;
+      max-width: 100%;
+    }
+    .roster__account .icon {
+      margin-inline-start: 0;
     }
     /* The phone reads the Workspace menu as full 44px rows and draws the
        navigation icons at the 20px size. */
     .roster__launcher .action-menu__item {
       min-height: var(--h-ctl-lg);
     }
-    .roster__launcher .action-menu__item > .icon,
-    .roster__apps-mark {
+    .roster__launcher .action-menu__item > .icon {
       width: 20px;
       height: 20px;
     }
@@ -1016,44 +1033,58 @@
       padding: 8px 12px;
       border-radius: var(--r-lg);
     }
+    .roster__name {
+      font-size: var(--text-lg);
+      line-height: 22px;
+    }
+    .roster__time {
+      color: var(--ink-time);
+      line-height: 20px;
+    }
+    .roster__preview,
+    .roster__row:not(.roster__row--primary) .roster__state {
+      margin-top: 2px;
+      font-size: var(--text-md);
+      line-height: 21px;
+    }
+    .roster__row:not(.roster__row--primary) .roster__avatar > .bav {
+      --bav-size: 38px;
+    }
+    .roster__row-more .icon {
+      width: 18px;
+      height: 18px;
+    }
+    /* Keep the menu in flow. Mirror its touch width on the left so that
+       both the picture and the name stay on the roster's centre line. */
     .roster__item--primary {
-      width: 96px;
-      align-self: center;
-      margin: 4px 0 12px;
+      display: flex;
+      width: 144px;
+      border-radius: var(--r-card-phone);
+      background: var(--accent-wash);
+    }
+    .roster__item--primary:has(> .roster__row.is-active) {
+      background: var(--accent-soft);
     }
     .roster__row--primary {
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      gap: 1px;
-      width: 96px;
-      min-height: var(--h-head-chat);
-      padding: 6px 4px 7px;
-      text-align: center;
+      flex: 1;
+      min-width: 0;
+      gap: var(--sp-1);
+      padding-inline: var(--h-ctl-md) 0;
     }
-    .roster__row--primary .bav {
-      --bav-size: 60px;
+    .roster__row--primary.is-active {
+      background: transparent;
     }
-    .roster__row--primary .roster__text {
-      flex: 0 1 auto;
-      align-items: center;
-      width: 100%;
+    .roster__item--primary .roster__row .bav {
+      --bav-ground: var(--accent-wash);
+      --bav-size: 52px;
     }
-    .roster__row--primary .roster__top {
-      justify-content: center;
-    }
-    .roster__row--primary .roster__time {
-      display: none;
-    }
-    .roster__row--primary .roster__state {
-      width: 100%;
-      font-size: var(--text-sm);
-      text-align: center;
+    .roster__row--primary .roster__name {
+      font-size: var(--text-title);
+      line-height: 23px;
     }
     .roster__item--primary > .roster__row-more {
-      top: 4px;
-      right: calc(-1 * var(--h-pill-bar));
-      transform: none;
+      position: static;
+      margin-top: var(--sp-2);
     }
     /* The row's picture stands on the white ground now, not the sidebar grey. */
     .roster__row .bav {
@@ -1069,6 +1100,7 @@
       --mp-ground: var(--accent-soft);
     }
     .roster__foot {
+      border-top: 1px solid var(--line-soft);
       padding-bottom: calc(var(--sp-2) + var(--safe-bottom));
     }
   }

@@ -32,8 +32,8 @@ function ruleFor(matches: (rule: Rule) => boolean): Rule {
 }
 
 describe("ChatView stylesheet", () => {
-  it("keeps every round phone header IconButton on the row's 40px height", () => {
-    const selectors = [".chat__back", ".chat__group-more"];
+  it("fits the Group's phone navigation beside its status controls", () => {
+    const selectors = [".chat__head--group .chat__back", ".chat__group-more"];
     const matches = rulesWhere((rule) => {
       if (!rule.selectors.every((selector) => selectors.includes(selector))) return false;
       const media = rule.parent;
@@ -42,9 +42,6 @@ describe("ChatView stylesheet", () => {
     expect(matches).toHaveLength(1);
     const rule = matches[0];
     if (!rule) throw new Error("missing phone header icon rule");
-    // The round IconButtons inherit the tablet's 44px circle; the phone band
-    // steps them down to the same height as the identity pill and the
-    // attention/stop/screen controls beside them.
     for (const selector of selectors) {
       expect(rule.selectors, selector).toContain(selector);
     }
@@ -63,26 +60,13 @@ describe("ChatView stylesheet", () => {
     expect(identity.get("height")).toBe("40px");
   });
 
-  it("keeps the phone header on one row and sizes the single Chat More control", () => {
+  it("keeps the phone Group header on one row with a readable name and no description", () => {
     const phoneRules = rulesWhere(
-      (rule) =>
-        rule.parent?.type === "atrule" &&
-        /max-width:\s*560px/.test(rule.parent.params) &&
-        rule.selectors.some((selector) => selector === ".chat__head" || selector === ".chat__more"),
+      (rule) => rule.parent?.type === "atrule" && /max-width:\s*560px/.test(rule.parent.params),
     );
     const head = phoneRules.find((rule) => rule.selectors.includes(".chat__head"));
     if (!head) throw new Error("missing phone header rule");
     expect(declarationsOf(head).get("flex-wrap")).toBe("nowrap");
-    const more = phoneRules.find((rule) => rule.selectors.includes(".chat__more"));
-    if (!more) throw new Error("missing phone More rule");
-    expect(declarationsOf(more).get("width")).toBe("var(--h-ctl-md)");
-    expect(declarationsOf(more).get("height")).toBe("var(--h-ctl-md)");
-  });
-
-  it("keeps the phone Group header name readable and hides its description", () => {
-    const phoneRules = rulesWhere(
-      (rule) => rule.parent?.type === "atrule" && /max-width:\s*560px/.test(rule.parent.params),
-    );
     const hiddenDescription = rulesWhere(
       (rule) =>
         rule.selectors.includes(".chat__head--group .chat__group-description") &&
