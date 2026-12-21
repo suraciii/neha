@@ -6,8 +6,8 @@ use neha::id::Id;
 use neha::time::Timestamp;
 use neha_record::store::InboundClaim;
 
-use super::StoredChannelConnection;
 use super::sql_error::SqlError as StoreError;
+use super::{StoredChannelConnection, StoredChannelDeliveredCard, StoredChannelMissedNotice};
 use crate::db::{DbExec, DbRow};
 
 /// The portable column list of `channel_connections`.
@@ -61,6 +61,8 @@ async fn delete_channel_connection_aux_rows(
         "channel_run_origins",
         "channel_inbound_messages",
         "channel_approval_tags",
+        "channel_delivered_cards",
+        "channel_missed_notices",
     ] {
         let mut q = exec.sql();
         q.push("DELETE FROM ")
@@ -721,6 +723,277 @@ pub async fn delete_channel_connections_for_user(
         removed.push(id);
     }
     Ok(removed)
+}
+
+/// Maximum delivered-card rows retained per connection in `channel_delivered_cards`.
+const MAX_DELIVERED_CARDS_PER_CONNECTION: usize = 200;
+
+fn delivered_card_from_row(row: &DbRow) -> Result<StoredChannelDeliveredCard, StoreError> {
+    Ok(StoredChannelDeliveredCard {
+        connection_id: required_id(row.get_str("connection_id")?)?,
+        card_kind: row.get_str("card_kind")?,
+        card_id: required_id(row.get_str("card_id")?)?,
+        chat_id: required_id(row.get_str("chat_id")?)?,
+        external_message_id: row.get_opt_str("external_message_id")?,
+        created_at: row.get_i64("created_at")?,
+    })
+}
+
+fn missed_notice_from_row(row: &DbRow) -> Result<StoredChannelMissedNotice, StoreError> {
+    Ok(StoredChannelMissedNotice {
+        id: required_id(row.get_str("id")?)?,
+        connection_id: required_id(row.get_str("connection_id")?)?,
+        kind: row.get_str("kind")?,
+        summary: row.get_str("summary")?,
+        created_at: row.get_i64("created_at")?,
+    })
+}
+
+/// Upserts delivered waiting cards and prunes each touched connection to a
+/// bounded cap of `MAX_DELIVERED_CARDS_PER_CONNECTION` newest rows.
+pub async fn save_channel_delivered_cards(
+    exec: &mut DbExec<'_>,
+    cards: &[StoredChannelDeliveredCard],
+) -> Result<(), StoreError> {
+    if cards.is_empty() {
+        return Ok(());
+    }
+    let mut connections = Vec::new();
+    for card in cards {
+        if !connections.contains(&card.connection_id) {
+            connections.push(card.connection_id);
+        }
+        let mut q = exec.sql();
+        q.insert("channel_delivered_cards")
+            .col("connection_id", card.connection_id)
+            .col("card_kind", card.card_kind.as_str())
+            .col("card_id", card.card_id)
+            .col("chat_id", card.chat_id)
+            .col("external_message_id", card.external_message_id.as_deref())
+            .col("created_at", card.created_at)
+            .finish()
+            .on_conflict(&["connection_id", "card_kind", "card_id"])
+            .push(
+                " DO UPDATE SET \
+                 chat_id = EXCLUDED.chat_id, \
+                 external_message_id = COALESCE(EXCLUDED.external_message_id, channel_delivered_cards.external_message_id), \
+                 created_at = EXCLUDED.created_at",
+            );
+        exec.execute(q).await?;
+    }
+    for connection in connections {
+        let mut list = exec.sql();
+        list.push("SELECT card_kind, card_id FROM channel_delivered_cards WHERE ")
+            .where_space()
+            .push("connection_id = ")
+            .bind(connection)
+            .push(" ORDER BY created_at DESC, card_id DESC");
+        let rows = exec.fetch_all(list).await?;
+        for stale in rows.into_iter().skip(MAX_DELIVERED_CARDS_PER_CONNECTION) {
+            let kind = stale.get_str("card_kind")?;
+            let id = required_id(stale.get_str("card_id")?)?;
+            delete_channel_delivered_card_for_connection(exec, connection, &kind, id).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Lists persisted delivered waiting cards for one connection, newest first.
+pub async fn channel_delivered_cards_for_connection(
+    exec: &mut DbExec<'_>,
+    connection: Id,
+) -> Result<Vec<StoredChannelDeliveredCard>, StoreError> {
+    let mut q = exec.sql();
+    q.push(
+        "SELECT connection_id, card_kind, card_id, chat_id, external_message_id, created_at \
+         FROM channel_delivered_cards WHERE ",
+    )
+    .where_space()
+    .push("connection_id = ")
+    .bind(connection)
+    .push(" ORDER BY created_at DESC, card_id DESC");
+    let rows = exec.fetch_all(q).await?;
+    rows.iter().map(delivered_card_from_row).collect()
+}
+
+/// Lists persisted delivered waiting cards across connections for one `(card_kind, card_id)`.
+pub async fn channel_delivered_cards_for_card(
+    exec: &mut DbExec<'_>,
+    card_kind: &str,
+    card_id: Id,
+) -> Result<Vec<StoredChannelDeliveredCard>, StoreError> {
+    let mut q = exec.sql();
+    q.push(
+        "SELECT connection_id, card_kind, card_id, chat_id, external_message_id, created_at \
+         FROM channel_delivered_cards WHERE ",
+    )
+    .where_space()
+    .push("card_kind = ")
+    .bind(card_kind)
+    .push(" AND card_id = ")
+    .bind(card_id)
+    .push(" ORDER BY created_at DESC, connection_id ASC");
+    let rows = exec.fetch_all(q).await?;
+    rows.iter().map(delivered_card_from_row).collect()
+}
+
+/// Deletes every persisted delivered-card row matching `(card_kind, card_id)`.
+pub async fn delete_channel_delivered_card(
+    exec: &mut DbExec<'_>,
+    card_kind: &str,
+    card_id: Id,
+) -> Result<(), StoreError> {
+    let mut q = exec.sql();
+    q.push("DELETE FROM channel_delivered_cards WHERE ")
+        .where_space()
+        .push("card_kind = ")
+        .bind(card_kind)
+        .push(" AND card_id = ")
+        .bind(card_id);
+    exec.execute(q).await?;
+    Ok(())
+}
+
+/// Deletes one persisted delivered-card row for one connection.
+pub async fn delete_channel_delivered_card_for_connection(
+    exec: &mut DbExec<'_>,
+    connection: Id,
+    card_kind: &str,
+    card_id: Id,
+) -> Result<(), StoreError> {
+    let mut q = exec.sql();
+    q.push("DELETE FROM channel_delivered_cards WHERE ")
+        .where_space()
+        .push("connection_id = ")
+        .bind(connection)
+        .push(" AND card_kind = ")
+        .bind(card_kind)
+        .push(" AND card_id = ")
+        .bind(card_id);
+    exec.execute(q).await?;
+    Ok(())
+}
+
+/// Appends one missed WeChat notice and trims oldest rows beyond
+/// `max_per_connection` inside the caller's transaction.
+pub async fn append_channel_missed_notice(
+    exec: &mut DbExec<'_>,
+    notice: &StoredChannelMissedNotice,
+    max_per_connection: usize,
+) -> Result<(), StoreError> {
+    if max_per_connection == 0 {
+        return Ok(());
+    }
+    let mut q = exec.sql();
+    q.insert("channel_missed_notices")
+        .col("id", notice.id)
+        .col("connection_id", notice.connection_id)
+        .col("kind", notice.kind.as_str())
+        .col("summary", notice.summary.as_str())
+        .col("created_at", notice.created_at)
+        .finish()
+        .on_conflict(&["connection_id", "id"])
+        .push(
+            " DO UPDATE SET \
+             kind = EXCLUDED.kind, \
+             summary = EXCLUDED.summary, \
+             created_at = EXCLUDED.created_at",
+        );
+    exec.execute(q).await?;
+
+    let mut list = exec.sql();
+    list.push("SELECT id FROM channel_missed_notices WHERE ")
+        .where_space()
+        .push("connection_id = ")
+        .bind(notice.connection_id)
+        .push(" ORDER BY created_at DESC, id DESC");
+    let rows = exec.fetch_all(list).await?;
+    for stale in rows.into_iter().skip(max_per_connection) {
+        let stale_id = required_id(stale.get_str("id")?)?;
+        let mut del = exec.sql();
+        del.push("DELETE FROM channel_missed_notices WHERE ")
+            .where_space()
+            .push("connection_id = ")
+            .bind(notice.connection_id)
+            .push(" AND id = ")
+            .bind(stale_id);
+        exec.execute(del).await?;
+    }
+    Ok(())
+}
+
+/// Atomically reads all missed notices for one connection (oldest first) and
+/// clears them inside the same write transaction.
+pub async fn take_channel_missed_notices(
+    exec: &mut DbExec<'_>,
+    connection: Id,
+) -> Result<Vec<StoredChannelMissedNotice>, StoreError> {
+    let mut q = exec.sql();
+    q.push(
+        "SELECT id, connection_id, kind, summary, created_at \
+         FROM channel_missed_notices WHERE ",
+    )
+    .where_space()
+    .push("connection_id = ")
+    .bind(connection)
+    .push(" ORDER BY created_at ASC, id ASC");
+    let rows = exec.fetch_all(q).await?;
+    let notices: Vec<StoredChannelMissedNotice> = rows
+        .iter()
+        .map(missed_notice_from_row)
+        .collect::<Result<_, _>>()?;
+    for notice in &notices {
+        let mut del = exec.sql();
+        del.push("DELETE FROM channel_missed_notices WHERE ")
+            .where_space()
+            .push("connection_id = ")
+            .bind(connection)
+            .push(" AND id = ")
+            .bind(notice.id);
+        exec.execute(del).await?;
+    }
+    Ok(notices)
+}
+
+/// Reads one User's persisted UI locale (`en-US` / `zh-CN`), if present.
+pub async fn user_locale(exec: &mut DbExec<'_>, user: Id) -> Result<Option<String>, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT locale FROM user_locales WHERE ")
+        .where_space()
+        .push("user_id = ")
+        .bind(user);
+    let row = exec.fetch_optional(q).await?;
+    Ok(row.map(|r| r.get_str("locale")).transpose()?)
+}
+
+/// Upserts one User's persisted UI locale (`en-US` / `zh-CN`).
+pub async fn set_user_locale(
+    exec: &mut DbExec<'_>,
+    user: Id,
+    locale: &str,
+    updated_at: i64,
+) -> Result<(), StoreError> {
+    let mut q = exec.sql();
+    q.insert("user_locales")
+        .col("user_id", user)
+        .col("locale", locale)
+        .col("updated_at", updated_at)
+        .finish()
+        .on_conflict(&["user_id"])
+        .push(" DO UPDATE SET locale = EXCLUDED.locale, updated_at = EXCLUDED.updated_at");
+    exec.execute(q).await?;
+    Ok(())
+}
+
+/// Removes one User's persisted UI locale.
+pub async fn delete_user_locale(exec: &mut DbExec<'_>, user: Id) -> Result<(), StoreError> {
+    let mut q = exec.sql();
+    q.push("DELETE FROM user_locales WHERE ")
+        .where_space()
+        .push("user_id = ")
+        .bind(user);
+    exec.execute(q).await?;
+    Ok(())
 }
 
 #[cfg(test)]

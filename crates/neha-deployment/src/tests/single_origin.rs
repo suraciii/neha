@@ -177,6 +177,24 @@ impl SingleFixture {
             .expect("a response")
     }
 
+    pub(super) async fn put(
+        &self,
+        path: &str,
+        cookie: Option<&str>,
+        body: Value,
+    ) -> reqwest::Response {
+        let mut request = self
+            .client
+            .put(format!("{}{path}", self.base))
+            .header(reqwest::header::HOST, &self.authority)
+            .header(reqwest::header::ORIGIN, &self.origin)
+            .json(&body);
+        if let Some(cookie) = cookie {
+            request = request.header(reqwest::header::COOKIE, cookie);
+        }
+        request.send().await.expect("a response")
+    }
+
     pub(super) async fn delete(&self, path: &str, cookie: &str) -> reqwest::Response {
         self.client
             .delete(format!("{}{path}", self.base))

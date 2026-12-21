@@ -609,6 +609,7 @@ describe("the desktop Connect phone entry", () => {
     vi.spyOn(api, "identities").mockResolvedValue({ identities: [] });
     vi.spyOn(api, "spaceMembers").mockResolvedValue([]);
     vi.spyOn(api, "spaceInvitations").mockResolvedValue([]);
+    vi.spyOn(api, "setMyLocale").mockImplementation(async (value) => ({ locale: value }));
   });
 
   afterEach(() => {

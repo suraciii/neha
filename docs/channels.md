@@ -1,8 +1,10 @@
 # Chat channels
 
-Neha can carry your Chat with a Bot, and the waiting requests you may answer in Boards and Groups, to WeChat through Tencent's ClawBot, the iLink Bot API. A Chat channel is a delivery layer beside the browser client, the CLI, and Web Push, and it holds no conversation of its own. WeChat is the only channel kind a Space offers.
+Neha can carry your Chat with a Bot, and the waiting requests you may answer in Boards and Groups, to **WeChat** (through Tencent's ClawBot, the iLink Bot API) and **Telegram** (through your own BotFather bot). A User may connect WeChat, Telegram, or both side by side with independent Target Bot and sync-mode settings. A Chat channel is a delivery layer beside the browser client, the CLI, and Web Push, and it holds no conversation of its own.
 
-The channel long-polls outbound over HTTPS, so it needs no Webhook and no public address. A Local Space behind a home NAT connects the same way as a Standalone or Cluster Space.
+Both channels long-poll outbound over HTTPS, so they need no Webhook, no public address, and no open inbound port. A Local Space behind a home NAT connects the same way as a Standalone or Cluster Space. Both channels strictly enforce 1:1 private messaging with your bound account—Telegram bots never participate in external group, supergroup, or channel chats, and Vault secrets are never collected or transmitted through IM.
+
+All channel system replies, waiting cards, buttons, and summaries follow your Neha UI language (`en-US` / `zh-CN`), synced automatically when you load Neha or switch languages in **Settings → Preferences**.
 
 ## What you can do in WeChat
 
@@ -17,7 +19,7 @@ The channel long-polls outbound over HTTPS, so it needs no Webhook and no public
 | A Page Card in a Run reply | A Page link, a preview image, or a short notice |
 | A typing indicator | The current target Bot works on the request |
 
-An inbound attachment larger than 32 MiB is refused and records no File. A WeChat reply carries at most 3500 Unicode characters; a longer reply is split into parts that end with `[i/N]`.
+An inbound attachment larger than 32 MiB on WeChat (or 20 MiB download / 50 MiB upload on Telegram) is refused and records no File. Multi-file messages (including Telegram photo albums via `media_group_id`) are combined into a single Message carrying up to 10 Files, and a Bot's reply delivers all generated Files, App Cards, and View Cards cleanly. A WeChat reply carries at most 3500 Unicode characters (4000 on Telegram); a longer reply is split into parts that end with `[i/N]`.
 
 A card from a Board starts with `[看板名 · 任务标题]` (Board name · task title); one from a Group starts with `[群名 · 主题]` (Group name · topic). Only an Approval or Question the User may answer comes from a Board or Group. Ordinary Board and Group results stay in Neha, and a Control or Credential request comes only from the target Bot's Chat.
 
@@ -54,9 +56,37 @@ The section then shows green **已连接**. Until the first WeChat message, it a
 ```bash
 neha channel connect wechat
 neha channel connect wechat --bot <bot>
+neha channel connect telegram
+neha channel connect telegram --bot <bot>
 ```
 
-The command repeats the WeChat 8.0.70 and ClawBot path requirement, prints the QR code and the address it encodes, then waits until the phone confirms, the code expires, or the lifetime the Space reports passes. `--bot` names the target Bot; without it a first connection follows your Primary Bot, and a later scan keeps the target choice the connection already has. Only `--bot` on that scan changes the target. A Bot may be named by its name or its id.
+For WeChat, the command repeats the WeChat 8.0.70 and ClawBot path requirement, prints the QR code and the address it encodes, then waits until the phone confirms, the code expires, or the lifetime the Space reports passes. For Telegram, the command reads your `@BotFather` token from `NEHA_TELEGRAM_BOT_TOKEN` or a hidden terminal prompt (never a shell flag), validates the bot via `getMe`, clears any conflicting webhook, registers `/status`, `/stop`, and `/help`, and prints a one-time `https://t.me/<bot>?start=<code>` pairing link (plus a terminal QR code). Open the link in a private 1:1 chat with your bot and tap **Start** to finish binding.
+
+`--bot` names the target Bot; without it a first connection follows your Primary Bot, and a later bind keeps the target choice the connection already has. Only `--bot` on that bind changes the target. A Bot may be named by its name or its id.
+
+## Connect your Telegram bot
+
+### In the browser
+
+1. Open `@BotFather` in Telegram, run `/newbot`, and copy the Bot Token.
+2. Open **Settings → Channels** in Neha.
+3. Paste the token in the **Telegram** section and choose **Verify token**.
+4. Open the generated `https://t.me/<your_bot>?start=<code>` link (or scan its QR code) and tap **Start** in a 1:1 private chat with the bot.
+
+Neha ignores any `/start` or message sent in a group, supergroup, or channel chat, and ignores messages from any Telegram user other than the paired account.
+
+### What you can do in Telegram
+
+| In Telegram | In Neha |
+| --- | --- |
+| A typed message or reply quote | A User Message in the target Bot's Chat (with quoted context preserved) |
+| A photo album (`media_group_id`) | Batched (~500 ms, up to 10 items) into a single User Message carrying all Files |
+| A voice note (`audio/ogg`) or audio file | Saved as a File attachment for the Bot, with a short localized duration echo |
+| A document or video (up to 20 MiB inbound / 50 MiB outbound) | A File in the Chat |
+| A waiting Approval, Question, Control, or Credential card | Native **Inline Keyboard** buttons (`Allow once`, `Always allow`, `Deny`, option buttons, `Skip`, or `Decline` + secure client link for Vault/Takeover) |
+| Tapping an Inline Keyboard button | Immediately dismisses the button spinner (`answerCallbackQuery`), executes the decision idempotently, and updates the card in place (`editMessageText`) removing old buttons |
+| Settling a card in Web/Desktop/CLI | Automatically clears the stale Telegram Inline Keyboard in place via `editMessageText` |
+| Proactive results & Automations | Delivered immediately without a 24-hour window restriction, with `typing` indicators while the Bot runs |
 
 ## Answer a waiting request
 
@@ -73,8 +103,10 @@ Waiting cards pass through a four-second window. One card then arrives on its ow
 | Approval, when it is the only item that waits | `1`, `2`, or `0` alone; `同意`, `可以`, or `好` allows once; `不用` or `取消` denies; `允许`, `总是允许`, `拒绝`, `allow`, `always`, and `deny` also work |
 | Question, when it is the only item that waits | An option number or answer text; `/skip` or `跳过` skips |
 | Several waiting items | Include the card's tag; `全部允许` allows every pending Approval in the target Bot's Chat once |
-| Control request | `0`, `暂不`, or `skip` declines |
-| Credential request | `0`, `拒绝`, or `decline` declines; enter the value in a Neha client |
+| Control request | `0`, `0 #T<tag>`, `暂不`, or `skip` declines |
+| Credential request | `0`, `0 #V<tag>`, `拒绝`, or `decline` declines; enter the value in a Neha client |
+
+Delivered waiting cards are persisted in the Space database, so bare replies to a lone delivered card continue to work even after a Space restart or Cluster passivation. On Telegram, you can tap the card's native Inline Keyboard buttons directly instead of typing tags.
 
 A Board or Group card asks for its tag. A bare reply still settles its item only under two rules. When exactly one item waits in your Chat with the target Bot, a bare number, synonym, or answer text settles it, even when a Board or Group also waits. When that Chat has nothing waiting, a bare reply settles the single item waiting for you in a Board or Group; another Bot's private Chat never takes a bare reply, and with two or more waiting items include the tag. A Credential or Control request is bare-answerable only in the target Bot's Chat.
 
@@ -132,13 +164,13 @@ With a public HTTPS address—a Hosted Space, or a Local Space with Remote Acces
 
 On a Local Space with no public address and the desktop app running, the desktop app renders a sandboxed preview image and WeChat receives that image. The preview cannot reach the network or Node, times out after five seconds, has a width of 1080 pixels, and is a PNG of at most 2 MiB. If the desktop app is offline or the render times out, Neha sends `已生成页面：<标题>（<要点摘要>），请打开 Neha 客户端查看。`
 
-### The 24-hour window
+### The 24-hour window (WeChat)
 
-A proactive message is one WeChat did not just ask for, and it needs a WeChat message in the last 24 hours. Outside that window the message is skipped, not queued, and the result stays in the Chat. Web Push and the desktop app remain the fallback.
+A proactive WeChat message is one WeChat did not just ask for, and it needs a WeChat message in the last 24 hours. Outside that window, individual proactive messages are skipped rather than flooded, and a bounded, desensitized summary (up to 20 items) is recorded; the next time you send a WeChat message to reopen the 24-hour window, Neha sends one concise digest of what happened while you were away and clears it atomically. Web Push, Telegram, and the desktop app remain available without a 24-hour window.
 
 When the window is closed, Settings keeps the green **已连接** pill and adds a quiet line: `主动推送已暂时休眠：在微信发任意消息，即可恢复未来 24 小时的推送。` Any WeChat message opens a new 24-hour window. A connection that needs a new scan or is paused hides that line, because its real recovery is elsewhere.
 
-When about two hours of the window remain—between 1.5 and 2.5 hours—and your own Run is still queued, working, or waiting after more than 120 seconds, or an unpaused Schedule Automation you created is due within the next 24 hours, an active smart-sync connection sends one reminder: `微信主动推送窗口约 2 小时后到期；回复任意消息即可再延长 24 小时。` A Watcher Automation does not count, 仅微信对话 sends no reminder, and a mute covering the Bot or Space suppresses it. The reminder is sent once in each 24-hour window and any incoming WeChat message renews the window and resets it; a failed attempt is tried again on a later check. The once-per-window mark lives in memory, so a Space restart can send the same window's reminder once more.
+When about two hours of the window remain—between 1.5 and 2.5 hours—and your own Run is still queued, working, or waiting after more than 120 seconds, or an unpaused Schedule or Watcher Automation you created is active/due within the next 24 hours, an active smart-sync connection sends one reminder: `微信主动推送窗口约 2 小时后到期；回复任意消息即可再延长 24 小时。` 仅微信对话 sends no reminder, and a mute covering the Bot or Space suppresses it. The reminder is sent once in each 24-hour window and any incoming WeChat message renews the window and resets it; a failed attempt is tried again on a later check. The once-per-window mark lives in memory, so a Space restart can send the same window's reminder once more.
 
 A browser client on a desktop can report an Active lease for the Chat, Group, or Board it is being used for. A fresh lease suppresses notifications for another client. [Notifications](notifications.md#desktop-activity) covers the lease and the mutes.
 
@@ -146,13 +178,13 @@ A browser client on a desktop can report an Active lease for the Chat, Group, or
 
 | Action | In Settings | From the CLI |
 | --- | --- | --- |
-| Read the connection | The section shows its state, addressee, sync mode, and window | `neha channel list`, `neha channel status wechat` |
-| Read every connection | The section shows the signed-in User's connection | `neha channel status` prints every connected channel |
-| Change the target Bot | Not offered; the section shows the addressee read-only and offers **恢复跟随主 Bot** only when you named another Bot | `neha channel target wechat <bot>`, naming a Bot by name before its id; `neha channel target wechat --follow` follows the Primary Bot again |
-| Change the sync mode | Choose **智能同步** or **仅微信对话** | `neha channel set wechat --sync smart` or `--sync wechat-only` |
-| Disconnect | Choose the disconnect action twice | `neha channel disconnect wechat`, then confirm; `--yes` skips the prompt |
+| Read the connection | Each channel section shows its state, target Bot selector, sync mode, and (for WeChat) 24-hour window | `neha channel list`, `neha channel status wechat`, `neha channel status telegram` |
+| Read every connection | The section shows both WeChat and Telegram connections side by side | `neha channel status` prints every connected channel |
+| Change the target Bot | Choose **Follow Primary Bot** or any usable Bot from the **Target Bot** dropdown | `neha channel target <wechat\|telegram> <bot>`, or `--follow` to follow the Primary Bot again |
+| Change the sync mode | Choose **Smart sync** or **WeChat only / Channel only** | `neha channel set <wechat\|telegram> --sync smart\|channel-only\|wechat-only` |
+| Disconnect | Choose the disconnect action twice | `neha channel disconnect <wechat\|telegram>`, then confirm; `--yes` skips the prompt |
 
-When the connection follows your Primary Bot, Settings reads **当前对话对象：主 Bot · <名称>** (Talking to: Primary Bot · <name>). When you named another Bot, it reads **当前对话对象：<名称>** with **恢复跟随主 Bot** (Follow the Primary Bot again). Settings has no target chooser.
+When the connection follows your Primary Bot, the Target Bot dropdown selects **Follow Primary Bot · <name>**. Choosing another Bot updates the target immediately without re-scanning or re-pairing.
 
 The CLI shows a following target as `主 Bot（<名称>）`, or `主 Bot（当前无可用 Bot）` while you have no usable Bot, and an explicit target as that Bot's name.
 
@@ -164,19 +196,19 @@ Choosing or clearing an explicit target needs no new scan. Your Primary Bot cann
 
 ## Security and privacy
 
-Messages, files, and media travel through Tencent's WeChat servers. Neha stores an ordinary Message in the Chat, but the copy inside WeChat is outside Neha's control.
+Messages, files, and media travel through Tencent's WeChat servers (for WeChat) or Telegram's Bot API servers (for Telegram). Neha stores an ordinary Message in the Chat, but the copy inside the external IM platform is outside Neha's control.
 
 The bot token stays sealed in the Space's secrets. It never appears in the Record, a Message, or an API response.
 
-The Space answers only a message whose sender is the bound WeChat account. A message from any other WeChat user is dropped without starting a Run.
+The Space answers only a private 1:1 message whose sender is the bound WeChat or Telegram account. Messages from any other user, or from external group, supergroup, or channel chats, are dropped without starting a Run.
 
-A Board or Group card reaches a WeChat connection only when that connection's User may answer it. A card from a Board or Group you cannot answer never reaches your WeChat.
+A Board or Group card reaches a channel connection only when that connection's User may answer it. A card from a Board or Group you cannot answer never reaches your IM client.
 
-No [Vault](vault.md) value passes through WeChat. A Credential request sends only a reminder, and the User enters the value in a Neha client. Never type a credential into WeChat.
+No [Vault](vault.md) value passes through WeChat or Telegram. A Credential request sends only a reminder, and the User enters the value in a Neha client. Never type a credential into WeChat or Telegram.
 
-The WeChat account is your security trust zone: anyone who can use it can answer an Approval or Question for your Chat, Board, or Group. Keep the phone and the account secure, and disconnect when you no longer use them.
+The bound IM account is your security trust zone: anyone who can use it can answer an Approval or Question for your Chat, Board, or Group. Keep the phone and the account secure, and disconnect when you no longer use them.
 
-A disconnect removes the connection, its sealed token, and the record of which Runs came from WeChat. The deployment's channel manager stops polling it on its next reconcile, within about five seconds.
+A disconnect removes the connection, its sealed token, its persisted delivered cards and missed notices, and the record of which Runs came from that connection. The deployment's channel manager stops polling it on its next reconcile, within about five seconds.
 
 ## Troubleshooting
 
@@ -203,11 +235,10 @@ A disconnect removes the connection, its sealed token, and the record of which R
 
 | Not offered | What happens instead |
 | --- | --- |
-| WeChat group chats | Each connection is one User's WeChat conversation with the target Bot; Board and Group cards come through that conversation. |
-| Several Bots in the same WeChat conversation | One target Bot per connection: the Primary Bot by default, or an explicit Bot set with `neha channel target`. |
-| Changing the target Bot in Settings | Settings shows the addressee read-only; set or clear a target from the CLI. |
-| Ordinary Board or Group results | Only a waiting Approval or Question from a Board or Group reaches WeChat. |
+| External group, supergroup, or channel chats | Each connection is strictly one User's private 1:1 IM conversation with their Bot; Neha Group and Board waiting cards come through that private conversation. |
+| Several Bots in the same IM conversation | One target Bot per connection: the Primary Bot by default, or an explicit Bot chosen in Settings or with `neha channel target`. |
+| Ordinary Board or Group results | Only a waiting Approval or Question from a Board or Group reaches the channel. |
 | Page version updates | Only a Page Card in a Run reply is sent; a later version is not sent again. |
-| Vault values in WeChat | A reminder reaches WeChat, and the value is entered in a Neha client. |
+| Vault values in WeChat or Telegram | A reminder reaches the channel, and the value is entered in a Neha client. |
 | A Webhook or a public address | The channel long-polls outbound over HTTPS. |
 | Mid-run progress | The channel sends results and waiting cards only. |

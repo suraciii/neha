@@ -23,7 +23,8 @@ pub(super) async fn deliver_file(
     let max_mib = max_bytes / (1024 * 1024);
     let locale = server
         .channels
-        .locale_for(&connection, delivery.locale.as_deref());
+        .resolve_locale(&connection, delivery.locale.as_deref())
+        .await;
     if file.size > max_bytes {
         let hint = copy::file_too_large(locale, &file.name, max_mib);
         let _ = send_text_inner(server, &connection, &hint).await;
@@ -439,7 +440,8 @@ pub(super) async fn deliver_page(
     }
     let locale = server
         .channels
-        .locale_for(&connection, delivery.locale.as_deref());
+        .resolve_locale(&connection, delivery.locale.as_deref())
+        .await;
     if let Some(origin) = deep_link_origin(server) {
         let text = page_link_text_for(origin.trim_end_matches('/'), page, locale);
         if let Err(error) = send_text_inner(server, &connection, &text).await {
@@ -638,7 +640,8 @@ pub(super) async fn deliver_invitation(
     };
     let locale = server
         .channels
-        .locale_for(&current, delivery.locale.as_deref());
+        .resolve_locale(&current, delivery.locale.as_deref())
+        .await;
     let text = copy::invitation_link(locale, &url);
     if let Err(error) = send_text_inner(server, &current, &text).await {
         tracing::warn!(

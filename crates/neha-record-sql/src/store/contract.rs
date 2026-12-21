@@ -2191,6 +2191,188 @@ async fn channel_inbound_stale_inflight_can_be_reclaimed<F: ContractFixture>() {
     );
 }
 
+async fn channel_delivered_cards_missed_notices_and_user_locales_round_trip<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let user = Id::new();
+    let conn = channel_connection(user, "weixin");
+    let tg_conn = channel_connection(user, "telegram");
+    fixture
+        .store
+        .save_channel_connection(conn.clone())
+        .await
+        .unwrap();
+    fixture
+        .store
+        .save_channel_connection(tg_conn.clone())
+        .await
+        .unwrap();
+
+    // 1. Delivered cards persist and index by both connection and (card_kind, card_id).
+    let card_id = Id::new();
+    let chat_id = Id::new();
+    fixture
+        .store
+        .save_channel_delivered_cards(vec![
+            crate::store::StoredChannelDeliveredCard {
+                connection_id: conn.id,
+                card_kind: "approval".to_owned(),
+                card_id,
+                chat_id,
+                external_message_id: None,
+                created_at: 100,
+            },
+            crate::store::StoredChannelDeliveredCard {
+                connection_id: tg_conn.id,
+                card_kind: "approval".to_owned(),
+                card_id,
+                chat_id,
+                external_message_id: Some("9001".to_owned()),
+                created_at: 101,
+            },
+        ])
+        .await
+        .unwrap();
+    let by_conn = fixture
+        .store
+        .channel_delivered_cards_for_connection(conn.id)
+        .await
+        .unwrap();
+    assert_eq!(by_conn.len(), 1);
+    assert_eq!(by_conn[0].card_id, card_id);
+
+    let by_card = fixture
+        .store
+        .channel_delivered_cards_for_card("approval".to_owned(), card_id)
+        .await
+        .unwrap();
+    assert_eq!(by_card.len(), 2);
+    assert!(
+        by_card.iter().any(|row| row.connection_id == tg_conn.id
+            && row.external_message_id.as_deref() == Some("9001"))
+    );
+
+    fixture
+        .store
+        .delete_channel_delivered_card("approval".to_owned(), card_id)
+        .await
+        .unwrap();
+    assert!(
+        fixture
+            .store
+            .channel_delivered_cards_for_card("approval".to_owned(), card_id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // 2. Missed notices stay bounded at max_per_connection and clear atomically on take.
+    for index in 0..25_i64 {
+        fixture
+            .store
+            .append_channel_missed_notice(
+                crate::store::StoredChannelMissedNotice {
+                    id: Id::new(),
+                    connection_id: conn.id,
+                    kind: "task".to_owned(),
+                    summary: format!("Task #{index}"),
+                    created_at: 1_000 + index,
+                },
+                20,
+            )
+            .await
+            .unwrap();
+    }
+    let taken = fixture
+        .store
+        .take_channel_missed_notices(conn.id)
+        .await
+        .unwrap();
+    assert_eq!(taken.len(), 20, "bounded to newest 20 missed notices");
+    assert_eq!(taken[0].summary, "Task #5");
+    assert_eq!(taken[19].summary, "Task #24");
+    assert!(
+        fixture
+            .store
+            .take_channel_missed_notices(conn.id)
+            .await
+            .unwrap()
+            .is_empty(),
+        "second take is empty after atomic clear"
+    );
+
+    // 3. Disconnecting a user removes lingering delivered cards and missed notices.
+    fixture
+        .store
+        .save_channel_delivered_cards(vec![crate::store::StoredChannelDeliveredCard {
+            connection_id: conn.id,
+            card_kind: "question".to_owned(),
+            card_id: Id::new(),
+            chat_id,
+            external_message_id: None,
+            created_at: 200,
+        }])
+        .await
+        .unwrap();
+    fixture
+        .store
+        .append_channel_missed_notice(
+            crate::store::StoredChannelMissedNotice {
+                id: Id::new(),
+                connection_id: conn.id,
+                kind: "result".to_owned(),
+                summary: "cleanup check".to_owned(),
+                created_at: 201,
+            },
+            20,
+        )
+        .await
+        .unwrap();
+    fixture
+        .store
+        .delete_channel_connections_for_user(user)
+        .await
+        .unwrap();
+    assert!(
+        fixture
+            .store
+            .channel_delivered_cards_for_connection(conn.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        fixture
+            .store
+            .take_channel_missed_notices(conn.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // 4. User locales upsert, read, and delete cleanly.
+    assert_eq!(fixture.store.user_locale(user).await.unwrap(), None);
+    fixture
+        .store
+        .set_user_locale(user, "zh-CN".to_owned(), 500)
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.store.user_locale(user).await.unwrap().as_deref(),
+        Some("zh-CN")
+    );
+    fixture
+        .store
+        .set_user_locale(user, "en-US".to_owned(), 600)
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.store.user_locale(user).await.unwrap().as_deref(),
+        Some("en-US")
+    );
+    fixture.store.delete_user_locale(user).await.unwrap();
+    assert_eq!(fixture.store.user_locale(user).await.unwrap(), None);
+}
+
 async fn delete_channel_connections_for_user_removes_rows<F: ContractFixture>() {
     let fixture = F::open().await;
     let user = Id::new();
@@ -11561,6 +11743,7 @@ macro_rules! contract_tests {
             contract_case!(channel_inbound_stale_inflight_can_be_reclaimed);
 
             contract_case!(delete_channel_connections_for_user_removes_rows);
+            contract_case!(channel_delivered_cards_missed_notices_and_user_locales_round_trip);
 
             contract_case!(background_processes_round_trip_and_cascade_deletes);
 

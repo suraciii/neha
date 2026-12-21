@@ -6,7 +6,7 @@
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 60;
+pub const SCHEMA_VERSION: i64 = 61;
 
 /// Schema version that introduced the `background_processes` wakeup projection.
 ///
@@ -139,6 +139,13 @@ pub const APPROVAL_EXCEPTIONS_SCHEMA_VERSION: i64 = 59;
 /// an upgraded Space starts with the empty table.
 pub const LABS_OVERRIDES_SCHEMA_VERSION: i64 = 60;
 
+/// Space schema version that added the three independent channel/locale
+/// auxiliary tables (`channel_delivered_cards`, `channel_missed_notices`, and
+/// `user_locales`).
+///
+/// All three are written and read directly beside the record (never projected
+/// from events), so replay and projection resets leave them untouched.
+pub const CHANNEL_AUX_AND_LOCALE_SCHEMA_VERSION: i64 = 61;
 const _: () = assert!(BACKGROUND_PROCESSES_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(WORKSPACE_ARCHIVES_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(COMPUTE_POOLS_SPACE_SCHEMA_VERSION <= SCHEMA_VERSION);
@@ -155,6 +162,7 @@ const _: () = assert!(RUN_FINISHED_AT_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(LIBRARY_PINS_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(APPROVAL_EXCEPTIONS_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(LABS_OVERRIDES_SCHEMA_VERSION <= SCHEMA_VERSION);
+const _: () = assert!(CHANNEL_AUX_AND_LOCALE_SCHEMA_VERSION <= SCHEMA_VERSION);
 
 /// Returns the PostgreSQL schema version this process presents during a
 /// mixed-version rollout. Production builds always present [`SCHEMA_VERSION`].

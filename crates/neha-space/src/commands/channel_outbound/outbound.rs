@@ -191,14 +191,30 @@ async fn deliver_event(server: &Arc<SpaceServer>, event: &Event, outbound: &mut 
         return;
     }
     match event.kind {
-        EventKind::RunFinished => deliver_run_finished(server, event).await,
-        EventKind::ApprovalRequested
-        | EventKind::QuestionRequested
-        | EventKind::VaultRequested
-        | EventKind::RunWaiting => {
+        EventKind::RunFinished => {
+            settle_run_finished_cards(server, event).await;
+            deliver_run_finished(server, event).await;
+        }
+        EventKind::ApprovalRequested | EventKind::QuestionRequested | EventKind::VaultRequested => {
             let now = now_micros();
             flush_waiting(server, &mut outbound.waiting, now).await;
             enqueue_waiting(server, event, &mut outbound.waiting).await;
+        }
+        EventKind::RunWaiting => {
+            settle_takeover_wait(server, event).await;
+            let now = now_micros();
+            flush_waiting(server, &mut outbound.waiting, now).await;
+            enqueue_waiting(server, event, &mut outbound.waiting).await;
+        }
+        EventKind::ApprovalDecided
+        | EventKind::ApprovalExpired
+        | EventKind::QuestionDecided
+        | EventKind::QuestionExpired
+        | EventKind::VaultSaved
+        | EventKind::VaultRequestGranted
+        | EventKind::VaultDeclined
+        | EventKind::CredentialExpired => {
+            settle_card_event(server, event).await;
         }
         EventKind::TaskStateChanged => {
             let now = now_micros();
@@ -207,6 +223,271 @@ async fn deliver_event(server: &Arc<SpaceServer>, event: &Event, outbound: &mut 
         }
         // Bot progress, tool calls, and reasoning never reach the phone.
         _ => {}
+    }
+}
+
+/// Clears persisted delivered-card rows for a settled or expired card and, for
+/// active Telegram connections that stored an `external_message_id`, calls
+/// `editMessageText` in place to remove stale Inline Keyboard buttons.
+async fn settle_delivered_cards<F>(
+    server: &Arc<SpaceServer>,
+    kind: DeliveredCardKind,
+    card_id: Id,
+    status_for: F,
+) where
+    F: Fn(ChannelLocale) -> String + Send + Sync + 'static,
+{
+    let rows = server
+        .channels
+        .take_delivered_cards_for_card(kind, card_id)
+        .await;
+    if rows.is_empty() {
+        return;
+    }
+    let status_for = Arc::new(status_for);
+    for row in rows {
+        let Some(message_id) = row
+            .external_message_id
+            .as_deref()
+            .and_then(|raw| raw.parse::<i64>().ok())
+        else {
+            continue;
+        };
+        let Some(connection) = server.channels.connection(row.connection_id) else {
+            continue;
+        };
+        if connection.kind != ChannelKind::Telegram || connection.status != ChannelStatus::Active {
+            continue;
+        }
+        let server = Arc::clone(server);
+        let status_for = Arc::clone(&status_for);
+        tokio::spawn(async move {
+            let _send = server.channels.lock_send(connection.id).await;
+            let Some(current) = server.channels.connection(connection.id) else {
+                return;
+            };
+            if current.kind != ChannelKind::Telegram || current.status != ChannelStatus::Active {
+                return;
+            }
+            let Ok(client) = server.channels.telegram_client(&current) else {
+                return;
+            };
+            let locale = server.channels.resolve_locale(&current, None).await;
+            let text = status_for(locale);
+            let _ = client
+                .edit_message_text(
+                    &current.external_user_id,
+                    message_id,
+                    &text,
+                    Some(&InlineKeyboard::empty()),
+                )
+                .await;
+        });
+    }
+}
+
+async fn settle_card_event(server: &Arc<SpaceServer>, event: &Event) {
+    match event.kind {
+        EventKind::ApprovalDecided => {
+            if let Ok(data) =
+                serde_json::from_value::<neha::record::ApprovalDecided>(event.data.clone())
+            {
+                let allow = data.allow;
+                let lasting = data.lasting;
+                settle_delivered_cards(
+                    server,
+                    DeliveredCardKind::Approval,
+                    data.approval,
+                    move |l| copy::settled_approval_elsewhere(l, allow, lasting).to_owned(),
+                )
+                .await;
+            }
+        }
+        EventKind::ApprovalExpired => {
+            if let Ok(data) =
+                serde_json::from_value::<neha::record::ApprovalExpired>(event.data.clone())
+            {
+                settle_delivered_cards(server, DeliveredCardKind::Approval, data.approval, |l| {
+                    copy::settled_expired(l).to_owned()
+                })
+                .await;
+            }
+        }
+        EventKind::QuestionDecided => {
+            if let Ok(data) =
+                serde_json::from_value::<neha::record::QuestionDecided>(event.data.clone())
+            {
+                let (skipped, answer) = match data.decision {
+                    neha::record::QuestionDecision::Skipped => (true, None),
+                    neha::record::QuestionDecision::Answered { text, .. } => (false, Some(text)),
+                };
+                settle_delivered_cards(
+                    server,
+                    DeliveredCardKind::Question,
+                    data.question,
+                    move |l| copy::settled_question_elsewhere(l, skipped, answer.as_deref()),
+                )
+                .await;
+            }
+        }
+        EventKind::QuestionExpired => {
+            if let Ok(data) =
+                serde_json::from_value::<neha::record::QuestionExpired>(event.data.clone())
+            {
+                settle_delivered_cards(server, DeliveredCardKind::Question, data.question, |l| {
+                    copy::settled_expired(l).to_owned()
+                })
+                .await;
+            }
+        }
+        EventKind::VaultSaved => {
+            if let Ok(data) = serde_json::from_value::<neha::record::VaultSaved>(event.data.clone())
+                && let Some(request) = data.request
+            {
+                settle_delivered_cards(server, DeliveredCardKind::Vault, request, |l| {
+                    copy::settled_vault_elsewhere(l, true).to_owned()
+                })
+                .await;
+            }
+        }
+        EventKind::VaultRequestGranted => {
+            if let Ok(data) =
+                serde_json::from_value::<neha::record::VaultRequestGranted>(event.data.clone())
+            {
+                settle_delivered_cards(server, DeliveredCardKind::Vault, data.request, |l| {
+                    copy::settled_vault_elsewhere(l, true).to_owned()
+                })
+                .await;
+            }
+        }
+        EventKind::VaultDeclined => {
+            if let Ok(data) =
+                serde_json::from_value::<neha::record::VaultDeclined>(event.data.clone())
+            {
+                settle_delivered_cards(server, DeliveredCardKind::Vault, data.request, |l| {
+                    copy::settled_vault_elsewhere(l, false).to_owned()
+                })
+                .await;
+            }
+        }
+        EventKind::CredentialExpired => {
+            if let Ok(data) =
+                serde_json::from_value::<neha::record::CredentialExpired>(event.data.clone())
+            {
+                settle_delivered_cards(server, DeliveredCardKind::Vault, data.request, |l| {
+                    copy::settled_expired(l).to_owned()
+                })
+                .await;
+            }
+        }
+        _ => {}
+    }
+}
+
+async fn settle_takeover_wait(server: &Arc<SpaceServer>, event: &Event) {
+    let Ok(data) = serde_json::from_value::<RunWaiting>(event.data.clone()) else {
+        return;
+    };
+    if data.reason != RunWaitReason::Takeover {
+        return;
+    }
+    let Some(request) = data.request else {
+        return;
+    };
+    let Some(answer) = data.answer else {
+        return;
+    };
+    let taken = matches!(answer, neha::record::TakeoverAnswer::TakeControl);
+    settle_delivered_cards(server, DeliveredCardKind::Takeover, request, move |l| {
+        copy::settled_takeover_elsewhere(l, taken).to_owned()
+    })
+    .await;
+}
+
+async fn delivered_card_is_still_pending(
+    server: &Arc<SpaceServer>,
+    kind: DeliveredCardKind,
+    card_id: Id,
+) -> bool {
+    match kind {
+        DeliveredCardKind::Approval => server
+            .store
+            .reader()
+            .approval_by_id(card_id)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|view| view.decided.is_none() && !view.expired),
+        DeliveredCardKind::Question => server.state.read().ok().is_some_and(|state| {
+            state.questions.get(&card_id).is_some_and(|view| {
+                view.pending()
+                    && state.runs.get(&view.run).is_some_and(|run| {
+                        run.status == RunStatus::Waiting && run.question == Some(view.question)
+                    })
+            })
+        }),
+        DeliveredCardKind::Vault => server
+            .store
+            .reader()
+            .vault_request(card_id)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|view| view.pending()),
+        DeliveredCardKind::Takeover => server.state.read().ok().is_some_and(|state| {
+            state.runs.values().any(|run| {
+                run.status == RunStatus::Waiting
+                    && run.waiting.as_ref().is_some_and(|w| {
+                        w.reason == RunWaitReason::Takeover
+                            && w.answer.is_none()
+                            && w.request == Some(card_id)
+                    })
+            })
+        }),
+    }
+}
+
+async fn settle_run_finished_cards(server: &Arc<SpaceServer>, event: &Event) {
+    let Ok(data) = serde_json::from_value::<RunFinished>(event.data.clone()) else {
+        return;
+    };
+    // `apply_finished` retires the terminal Run from Hot `state.runs` before
+    // this event arrives, so look up `(acting, chat)` from the projected SQL
+    // store and sweep any delivered cards in that Chat that are no longer
+    // pending (e.g. a Question or Takeover closed by Run termination).
+    let Some(run) = server
+        .store
+        .reader()
+        .runs_by_ids(&[data.run])
+        .await
+        .ok()
+        .and_then(|batch| batch.runs.into_iter().next())
+        .map(|snapshot| snapshot.run)
+    else {
+        return;
+    };
+    let connections = server.channels.connections();
+    let mut candidates = std::collections::BTreeSet::new();
+    for conn in connections {
+        let rows = server
+            .channels
+            .stored_delivered_cards_for_connection(conn.id)
+            .await;
+        for row in rows {
+            if row.chat_id == run.chat
+                && let Some(kind) = DeliveredCardKind::parse(&row.card_kind)
+            {
+                candidates.insert((kind, row.card_id));
+            }
+        }
+    }
+    for (kind, id) in candidates {
+        if !delivered_card_is_still_pending(server, kind, id).await {
+            settle_delivered_cards(server, kind, id, |l| {
+                copy::callback_already_settled(l).to_owned()
+            })
+            .await;
+        }
     }
 }
 

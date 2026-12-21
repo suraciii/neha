@@ -388,7 +388,7 @@ A Chat, a Group, or a Board Thread context, named together when a rule applies t
 _Avoid_: thread, channel, room, chat (as the term for both), context window
 
 **Chat channel**:
-A delivery layer that carries one User's Chat to an external messaging account, beside the browser Client, the CLI, and Web Push. It holds no conversation or Record of its own; a Computer channel is a different thing.
+A delivery layer that carries one User's Chat and answerable waiting requests to an external messaging account (such as WeChat or Telegram, which may coexist independently per User), beside the browser Client, the CLI, and Web Push. It holds no conversation or Record of its own; a Computer channel is a different thing.
 _Avoid_: IM integration, WeChat bridge, connector
 
 **Group**:

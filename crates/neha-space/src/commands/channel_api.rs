@@ -44,6 +44,35 @@ pub(crate) struct ChannelPatchBody {
     pub follow_primary: Option<bool>,
 }
 
+#[derive(Deserialize)]
+pub(crate) struct LocalePutBody {
+    pub locale: String,
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct LocalePutResponse {
+    pub locale: &'static str,
+}
+
+/// Persists the signed-in User's UI locale (`en-US` / `zh-CN`) for external
+/// chat channels.
+pub(crate) async fn set_my_locale(
+    State(server): State<Arc<SpaceServer>>,
+    Authed { account, .. }: Authed,
+    Json(body): Json<LocalePutBody>,
+) -> Result<Json<LocalePutResponse>, ApiError> {
+    let Some(canonical) = crate::channel::copy::ChannelLocale::parse_strict(&body.locale) else {
+        return Err(ApiError::invalid_argument(
+            "locale must be one of: en-US, zh-CN",
+        ));
+    };
+    server
+        .channels
+        .set_user_locale(account.id, canonical)
+        .await?;
+    Ok(Json(LocalePutResponse { locale: canonical }))
+}
+
 /// Lists the signed-in User's channel connections.
 pub(crate) async fn list(
     State(server): State<Arc<SpaceServer>>,
