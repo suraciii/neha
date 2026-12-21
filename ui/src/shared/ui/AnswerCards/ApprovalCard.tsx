@@ -333,7 +333,13 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   // The action's summary, in the Space's own words and with its own bound: a
   // summary over 4096 bytes says how many bytes it left out, and that sentence
   // must reach the reader rather than a raw argument the Space did not send.
-  const summary = () => actionSummary(props.approval.tool, props.approval.summary, server());
+  // When `cwd` is shown separately on `.approval__cwd`, strip the duplicate
+  // trailing ` (in <cwd>)` suffix from the summary line.
+  const summary = () =>
+    actionSummary(props.approval.tool, props.approval.summary, server(), {
+      cwd: props.approval.cwd || null,
+      stripCwd: true,
+    });
   const long = () => isLongSummary(props.approval.summary);
   // A long summary is clipped only after an explicit fold on a high-risk
   // card; the default state always shows the full command.

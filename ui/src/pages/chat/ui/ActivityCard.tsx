@@ -70,6 +70,10 @@ export interface ActivityCardProps {
   // A failed Run that looks like a Model or Provider problem offers the
   // Settings → Models shortcut beside its reason.
   onOpenSettingsModels?: () => void;
+  // A failed Run in a writable Conversation offers a quick "Continue" shortcut
+  // that sends a normal follow-up message to resume from prior work.
+  onContinue?: () => unknown;
+  continueDisabled?: boolean;
   // The Computers the Chat knows, so an action on another machine names it.
   computers?: Computer[];
   computerNames?: Record<string, string>;
@@ -300,15 +304,20 @@ export default function ActivityCard(props: ActivityCardProps) {
     if (observer() || !props.failed) return null;
     return runFailure(props.activity);
   };
+  const isOfflineComputerFailure = () => {
+    const why = failure();
+    if (!why) return false;
+    const homeId = props.homeComputer ?? props.homeComputerView?.id ?? null;
+    return (
+      Boolean(props.thisComputerOffline) &&
+      offlineFailureBelongsToComputer(props.activity, homeId, props.thisComputerId) &&
+      failureLooksLikeOfflineComputer(why)
+    );
+  };
   const reason = () => {
     const why = failure();
     if (!why) return null;
-    const homeId = props.homeComputer ?? props.homeComputerView?.id ?? null;
-    if (
-      props.thisComputerOffline &&
-      offlineFailureBelongsToComputer(props.activity, homeId, props.thisComputerId) &&
-      failureLooksLikeOfflineComputer(why)
-    ) {
+    if (isOfflineComputerFailure()) {
       return t("chat.computerOfflineReason");
     }
     const code = failureCodeOf(props.activity.errorCode, why);
@@ -407,16 +416,17 @@ export default function ActivityCard(props: ActivityCardProps) {
         }
         return t("chat.activity.workingTool", { tool: actionToolName(running) });
       }
+      const after = afterActionSummary();
       const doing = plan().find((entry) => entry.state === "doing");
-      if (doing) {
+      if (doing && done() > 0) {
         return t("chat.activity.planDoing", {
           title: doing.title,
           done: done(),
           total: total(),
         });
       }
-      const after = afterActionSummary();
       if (after) return t("chat.activity.afterAction", { summary: after });
+      if (doing) return doing.title;
       return t("chat.activity.thinking");
     }
     if (props.stopped) return t("chat.stopped");
@@ -507,6 +517,12 @@ export default function ActivityCard(props: ActivityCardProps) {
   const flow = createMemo(() => buildFlow(props.activity.actions, subagentList()));
   const limit = () => visibleActionCount(narrow());
   const [earlierOpen, setEarlierOpen] = createSignal(false);
+  const [continuing, setContinuing] = createSignal(false);
+  const handleContinue = () => {
+    if (continuing() || props.continueDisabled || !props.onContinue) return;
+    setContinuing(true);
+    void Promise.resolve(props.onContinue()).finally(() => setContinuing(false));
+  };
   const earlierCount = () => Math.max(0, flow().length - limit());
   const visibleEntries = () => (earlierOpen() ? flow() : flow().slice(-limit()));
   // Only another Run folds the earlier list back; new actions keep what the
@@ -878,6 +894,16 @@ export default function ActivityCard(props: ActivityCardProps) {
                 {t("chat.activity.reason", { reason: why() })}
               </p>
             )}
+          </Show>
+          <Show when={props.failed && props.onContinue && !isOfflineComputerFailure()}>
+            <Button
+              variant="ghost"
+              class="activity__details"
+              disabled={continuing() || props.continueDisabled === true}
+              onClick={handleContinue}
+            >
+              {t("chat.activity.continue")}
+            </Button>
           </Show>
           <Show when={props.failed && needsModelsSettings() && props.onOpenSettingsModels}>
             <Button

@@ -777,7 +777,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
             run={props.activity?.run ?? null}
             onOpenRun={props.onOpenRun}
           />
-          <Show when={plan().total > 0}>
+          <Show when={plan().total > 0 && plan().done > 0}>
             <div class="computer__progress">
               <Meter
                 class="computer__bar"

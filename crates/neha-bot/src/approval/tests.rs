@@ -1522,9 +1522,20 @@ mod read_tests {
                 "{command:?} must not classify as read-only"
             );
         }
+        // On Windows, `2>/dev/null` and `2>$null` stay refused because
+        // `cmd.exe` fallback would open a file on disk, while `2>&1` merges
+        // stderr into stdout in both PowerShell and `cmd.exe`.
+        assert!(crate::approval::is_read_only_shell_command_for(
+            "ls 2>&1",
+            PathStyle::Windows
+        ));
+        assert!(crate::approval::is_read_only_shell_command_for(
+            r"Get-ChildItem C:\Users 2>&1",
+            PathStyle::Windows
+        ));
         for command in [
             "ls 2>/dev/null",
-            "ls 2>&1",
+            "Get-ChildItem 2>$null",
             "ls ~",
             "ls ~/.config",
             "find . \\( -name a \\)",
@@ -1979,6 +1990,10 @@ mod read_tests {
             "Get-ChildItem",
             "get-childitem -Name",
             r"Get-ChildItem C:\Users",
+            r"Get-ChildItem 'C:\Users'",
+            r"Get-ChildItem 'C:\Users\Ada\work' -Filter '*.docx'",
+            r"Get-ChildItem *.docx",
+            r"gci 'C:\Users' -File",
             r"Get-ChildItem C:\Users -Recurse -Depth 2",
             r"Get-ChildItem -Path C:\Users -File",
             r#"Get-ChildItem -Path "C:\Users" -File"#,
@@ -1998,10 +2013,13 @@ mod read_tests {
             "Get-ChildItem -OutFile out.txt",
             "Get-ChildItem /s",
             "dir /s",
+            r"dir 'C:\Users'",
+            r"ls 'C:\Users'",
+            "dir *.txt",
+            "ls *.txt",
             "Get-ChildItem -Path",
             "Get-ChildItem -Name:$false",
             "Get-ChildItem @args",
-            r"Get-ChildItem 'C:\Users'",
             "Get-ChildItem -Recurse; rm -rf /",
             "ls -la",
             "ls -OutFile out.txt",
@@ -2027,20 +2045,36 @@ mod read_tests {
     fn windows_powershell_read_only_cmdlets_accept_only_safe_parameters() {
         for command in [
             r"Get-Content C:\Users\Ada\notes.txt",
+            r"Get-Content 'C:\Users\Ada\notes.txt'",
+            r"gc 'C:\Users\Ada\notes.txt' -TotalCount 20",
             r#"get-content -Path "C:\Users\Ada\notes.txt" -TotalCount 10"#,
             r#"Get-Content -LiteralPath "C:\Users\""#,
             r"Get-Content C:\Users\Ada\notes.txt -Raw",
             r"Get-Content -Tail 5 C:\logs\app.log",
             r"Get-Content C:\Users\Ada\notes.txt | Select-String -Pattern foo",
+            r"sls -Path '*.md' -Pattern 'Unit 5'",
             r#"Select-String -Pattern "error" -Path C:\logs\app.log"#,
             r"Get-Location",
+            r"gl",
             r"Get-Location -Stack",
             r"Test-Path C:\Users",
+            r"Test-Path 'C:\Users\Ada\notes.txt'",
             r#"Test-Path -LiteralPath "C:\Users\Program Files" -PathType Container"#,
             r"Get-Item C:\Users\Ada\notes.txt",
+            r"gi 'C:\Users\Ada\notes.txt'",
             r"Get-Item -Path C:\Users\Ada\notes.txt -Force",
             r"Measure-Object -Line -Word -Character",
             r"Get-Content C:\Users\Ada\notes.txt | Measure-Object -Line",
+            r"Get-Content 'C:\Users\Ada\notes.txt' | measure -Line",
+            r"Get-ChildItem 'C:\Users\Ada' | Select-Object Name, Length, LastWriteTime",
+            r"gci *.docx | Sort-Object LastWriteTime -Descending | select -First 10 Name,Length",
+            r"Get-ChildItem -File | Format-Table Name, Length -AutoSize | Out-String",
+            r"gci -File | ft Name, FullName -Wrap",
+            r"Get-Item 'C:\Users\Ada\notes.txt' | fl Name, Length",
+            r"Set-Location 'C:\Users\Ada'; Get-ChildItem -File",
+            r"Set-Location -LiteralPath 'C:\Users\Ada'; gci -Name",
+            r"cd 'C:\Users\Ada'; Get-ChildItem | Select-Object Name",
+            r#"cd "C:\Users\Ada"; dir"#,
         ] {
             assert!(
                 crate::approval::is_read_only_shell_command_for(command, PathStyle::Windows),
@@ -2055,10 +2089,10 @@ mod read_tests {
             r"Get-Content -Path -OutFile x",
             r"Get-Content /s C:\Users",
             r"Get-Content @args",
-            r"Get-Content 'C:\Users\Ada\notes.txt'",
             r"Get-Content C:\Users\Ada\notes.txt; Remove-Item C:\Users\Ada\notes.txt",
             r"Get-Content C:\Users\Ada\notes.txt | Remove-Item",
             r"Get-Content C:\Users\Ada\notes.txt > out.txt",
+            r"Get-Content C:\Users\Ada\notes.txt 2>$null",
             r"Select-String -OutVariable captured -Pattern foo C:\a.txt",
             r"Select-String -OutFile out.txt -Pattern foo C:\a.txt",
             r"Select-String -Pattern -OutFile x",
@@ -2069,12 +2103,54 @@ mod read_tests {
             r"Get-Item -OutFile out.txt C:\Users\Ada",
             r"Measure-Object -OutFile out.txt",
             r"Measure-Object -OutVariable captured -Line",
+            r"Select-Object -OutFile out.txt Name",
+            r"Select-Object -OutVariable leaked Name",
+            r"Select-Object @{Name='x';Expression={calc.exe}}",
+            r"Select-Object -Property {$_.Delete()}",
+            r"Select-Object '{calc.exe}'",
+            r#"Select-Object "Name","--evil""#,
+            r"Select-Object -Property,Name",
+            r"Sort-Object {calc.exe}",
+            r"Sort-Object -OutFile out.txt",
+            r"Format-Table -OutFile out.txt",
+            r"Format-List -OutVariable leaked",
+            r"Out-String -OutFile out.txt",
+            r"Out-String Name",
+            r"Set-Location 'C:\Users\Ada'",
+            r"Set-Location 'C:\Users\Ada'; Remove-Item a.txt",
+            r"cd 'C:\Users\Ada' && dir",
+            r"Set-Location 'C:\Users\Ada' && Get-ChildItem",
+            r"cd 'x || del foo '; Get-ChildItem",
+            r"Set-Location 'x || del foo '; Get-ChildItem",
+            r"Set-Location 'x | del foo '; Get-ChildItem",
+            r"Set-Location -Path 'x || del foo '; Get-ChildItem",
+            r"Get-ChildItem a' $(Set-Content out.txt x) b'",
+            r#"Get-ChildItem a" (Set-Content out.txt x) b""#,
+            r"Set-Location a' ; Set-Content out.txt x b'; Get-ChildItem",
+            r#"cd a" ; Set-Content out.txt x b"; dir"#,
+            r"Get-Content 'a'-Wait",
+            r"Get-ChildItem 'a'-OutVariable x",
+            r"Select-Object 'a'-OutVariable x",
+            r#"fd "a"-x calc.exe"#,
+            r#"rg "a"--pre=evil.cmd b"#,
+            r#"Select-Object ,Name"#,
+            r#""dir" -Recurse"#,
+            r"fd *.txt",
+            r"rg foo *.rs",
         ] {
             assert!(
                 !crate::approval::is_read_only_shell_command_for(command, PathStyle::Windows),
                 "{command:?} must not classify as read-only"
             );
         }
+        assert!(
+            crate::approval::shell::allow_shell_first_stage(
+                r#"cargo test | Get-ChildItem a" (Set-Content out.txt x) b""#,
+                PathStyle::Windows,
+            )
+            .is_none(),
+            "mid-token quotes must never pass allow_shell_first_stage on Windows"
+        );
         for command in [
             r"Get-Content C:\Users\Ada\notes.txt",
             r"Get-Location",

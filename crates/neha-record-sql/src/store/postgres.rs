@@ -264,6 +264,17 @@ impl ReadBackend for PostgresReader {
                 .map_err(StoreError::from)
         })
     }
+    fn last_run_locale(
+        &self,
+        chat: Id,
+        acting: Id,
+    ) -> BoxFuture<'_, Result<Option<String>, StoreError>> {
+        Box::pin(async move {
+            read_last_run_locale(&self.pool, self.space_id, chat, acting)
+                .await
+                .map_err(StoreError::from)
+        })
+    }
 
     fn projection_read(
         &self,
@@ -324,6 +335,17 @@ impl ReadBackend for PostgresStore {
     ) -> BoxFuture<'_, Result<Option<neha_record::store::TaskCreatedOrigin>, StoreError>> {
         Box::pin(async move {
             read_task_created_origin(&self.pool, self.space_id, task)
+                .await
+                .map_err(StoreError::from)
+        })
+    }
+    fn last_run_locale(
+        &self,
+        chat: Id,
+        acting: Id,
+    ) -> BoxFuture<'_, Result<Option<String>, StoreError>> {
+        Box::pin(async move {
+            read_last_run_locale(&self.pool, self.space_id, chat, acting)
                 .await
                 .map_err(StoreError::from)
         })
@@ -2589,6 +2611,18 @@ async fn read_task_created_origin(
     let origin = reads::read_task_created_origin(&mut tx.exec(), task).await?;
     tx.commit().await?;
     Ok(origin)
+}
+
+async fn read_last_run_locale(
+    pool: &PgPool,
+    space_id: Id,
+    chat: Id,
+    acting: Id,
+) -> Result<Option<String>, SqlError> {
+    let mut tx = ScopedPgTx::begin_read(pool, space_id).await?;
+    let locale = reads::read_last_run_locale(&mut tx.exec(), chat, acting).await?;
+    tx.commit().await?;
+    Ok(locale)
 }
 
 async fn read_events(

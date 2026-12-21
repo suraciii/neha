@@ -840,6 +840,16 @@ pub trait ReadBackend: Send + Sync {
         Box::pin(async { Ok(None) })
     }
 
+    /// Returns the UI locale recorded on the most recent `RunQueued` event for
+    /// `(chat, acting)`, if any.
+    fn last_run_locale(
+        &self,
+        _chat: Id,
+        _acting: Id,
+    ) -> BoxFuture<'_, Result<Option<String>, StoreError>> {
+        Box::pin(async { Ok(None) })
+    }
+
     /// Reads one typed projection snapshot from the SQL read pool.
     fn projection_read(
         &self,
@@ -1684,6 +1694,19 @@ impl StoreReader {
         self.backend.task_created_origin(task).await
     }
 
+    /// Returns the UI locale recorded on the most recent `RunQueued` event for
+    /// `(chat, acting)`, if any.
+    ///
+    /// Terminal Runs leave Hot state and the `runs` projection keeps no locale
+    /// column, so this reads the durable `RunQueued` event payload once.
+    pub async fn last_run_locale(
+        &self,
+        chat: Id,
+        acting: Id,
+    ) -> Result<Option<String>, StoreError> {
+        self.backend.last_run_locale(chat, acting).await
+    }
+
     /// Reads only the projection rows needed to route one record page.
     pub async fn routing_for(&self, ids: &RoutingIds) -> Result<Routing, StoreError> {
         self.backend.routing_for(ids).await
@@ -2262,6 +2285,13 @@ impl ReadBackend for Arc<dyn RecordBackend> {
         _task: Id,
     ) -> BoxFuture<'_, Result<Option<TaskCreatedOrigin>, StoreError>> {
         (**self).task_created_origin(_task)
+    }
+    fn last_run_locale(
+        &self,
+        chat: Id,
+        acting: Id,
+    ) -> BoxFuture<'_, Result<Option<String>, StoreError>> {
+        (**self).last_run_locale(chat, acting)
     }
     fn projection_read(
         &self,

@@ -76,8 +76,8 @@ mod standing;
 pub use self::cold::{read_cold, read_cold_unchecked};
 pub use self::history::read_history_snapshot;
 pub use self::route::{
-    read_events_from, read_raw_events_from, read_routing, read_standing_prompt_source,
-    read_task_created_origin,
+    read_events_from, read_last_run_locale, read_raw_events_from, read_routing,
+    read_standing_prompt_source, read_task_created_origin,
 };
 pub use self::snapshot::read_projection_snapshot;
 pub(crate) use self::standing::read_wakeup_hydration;

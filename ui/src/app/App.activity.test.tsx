@@ -989,7 +989,7 @@ describe("App run activity", () => {
     expect(view.container.querySelector(".activity__progress")).toBeNull();
 
     record("neha.run.planned", { run: "r1", step: 1, call: "call1", entries: plan(7, 0) });
-    await waitFor(() => expect(title(view)).toBe("Line 1 · 0/7"));
+    await waitFor(() => expect(title(view)).toBe("Line 1"));
     const head = element<HTMLButtonElement>(view, ".activity__head");
     expect(head.getAttribute("aria-expanded")).toBe("false");
     expect(view.container.querySelector(".activity__plan")).toBeNull();

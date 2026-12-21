@@ -236,4 +236,52 @@ describe("action summaries", () => {
     expect(actionSummary("shell", "shell on this Computer")).toBe("Shell command on this Computer");
     expect(actionDetail("shell", "git status")).toBe("Shell command · git status");
   });
+
+  it("localizes directory suffixes, omission markers, and secret prompts in Chinese", async () => {
+    flush(() => setLocale("zh-CN"));
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      if (toolDisplayName("shell") === "终端命令") break;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(actionSummary("shell", "shell: dir (in C:\\work)")).toBe(
+      "终端命令：dir（目录：C:\\work）",
+    );
+    expect(actionSummary("shell", "shell: dir (in C:\\Program Files (x86)\\MyApp)")).toBe(
+      "终端命令：dir（目录：C:\\Program Files (x86)\\MyApp）",
+    );
+    expect(
+      actionSummary("shell", "shell: dir (in C:\\work)", false, {
+        cwd: "C:\\work",
+        stripCwd: true,
+      }),
+    ).toBe("终端命令：dir");
+    // When `cwd` is explicitly null, literal `(in ...)` inside the command is preserved.
+    expect(
+      actionSummary("shell", "shell: echo deployed (in staging)", false, {
+        cwd: null,
+        stripCwd: true,
+      }),
+    ).toBe("终端命令：echo deployed (in staging)");
+    expect(actionSummary("shell", "shell on this Computer (in C:\\Program Files (x86)\\App)")).toBe(
+      "这台电脑上的终端命令（目录：C:\\Program Files (x86)\\App）",
+    );
+    expect(actionSummary("shell", "shell: head… (812 bytes omitted) …tail")).toBe(
+      "终端命令：head…（已省略 812 字节）…tail",
+    );
+    expect(
+      actionSummary(
+        "app_type_secret",
+        'app_type_secret: type secret "Email" (password) into Settings, General',
+      ),
+    ).toBe(
+      `${toolDisplayName("app_type_secret")}：向 Settings, General 输入密钥「Email」（password）`,
+    );
+    // An external MCP tool that shares a built-in name is never rewritten as a built-in secret action.
+    expect(
+      actionSummary("app_type_secret", 'app_type_secret: type secret "Email" into Login', true, {
+        cwd: null,
+        stripCwd: true,
+      }),
+    ).toBe('app_type_secret: type secret "Email" into Login');
+  });
 });

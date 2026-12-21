@@ -231,9 +231,9 @@ pub async fn enqueue(
     if !allowed {
         return WakeOutcome::Refused;
     }
-    // Hold the state lock only for the admission checks; the record reads and
-    // the append below must not run under it.
-    let is_threaded_container = {
+    // Hold the state lock only for the admission checks and origin-Run locale
+    // lookup; the record reads and the append below must not run under it.
+    let (is_threaded_container, origin_locale) = {
         let Ok(state) = plane.state.read() else {
             return WakeOutcome::Failed;
         };
@@ -272,7 +272,18 @@ pub async fn enqueue(
             // so a second Run would only spend another provider call.
             return WakeOutcome::Refused;
         }
-        is_threaded_container
+        let origin_locale = state
+            .runs
+            .values()
+            .filter(|run| {
+                run.chat == row.chat_id
+                    && run.bot == row.bot_id
+                    && run.acting == row.acting_user_id
+                    && run.locale.is_some()
+            })
+            .max_by_key(|run| (run.message == row.origin_message_id, run.seq))
+            .and_then(|run| run.locale.clone());
+        (is_threaded_container, origin_locale)
     };
     // The anchor Message routes the Run into its Thread. Hot state keeps no
     // Message history (the reducer writes it to the cold projection), so the
@@ -375,6 +386,17 @@ pub async fn enqueue(
         }
     }
     let (command, fingerprint) = wake_command(computer, session, &tag);
+    let raw_locale = match origin_locale {
+        Some(locale) => Some(locale),
+        None => plane
+            .store
+            .reader()
+            .last_run_locale(row.chat_id, row.acting_user_id)
+            .await
+            .ok()
+            .flatten(),
+    };
+    let locale = crate::run::admission::normalize_locale(raw_locale.as_deref()).map(str::to_owned);
     let data = RunQueued {
         run,
         chat: row.chat_id,
@@ -396,7 +418,7 @@ pub async fn enqueue(
         standing_manual: false,
         standing_instruction: None,
         session_time_zone: None,
-        locale: None,
+        locale,
         subagent: None,
         subagent_title: None,
         subagent_parent,

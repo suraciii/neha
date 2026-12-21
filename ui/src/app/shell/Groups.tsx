@@ -64,7 +64,7 @@ export function GroupRow(props: GroupRowProps) {
     if (current === "unread") return t("roster.unread");
     if (current === "working") {
       const progress = props.progress;
-      return progress
+      return progress && progress.done > 0
         ? t("chat.working.plan", { done: progress.done, total: progress.total })
         : t("chat.working");
     }
