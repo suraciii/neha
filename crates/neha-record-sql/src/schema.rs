@@ -236,6 +236,91 @@ pub const V61_TABLES: [&str; 3] = [
 /// seen. It is a preference written and read directly, never an event
 /// projection: replay and projection resets leave it untouched.
 pub const V63_TABLES: [&str; 1] = ["digest_watermarks"];
+/// Tables the current schema's additive expansions create and the former
+/// current-schema repair path used to recreate.
+///
+/// `ProjectionTable::ALL` covers the projected tables (their absence is checked
+/// by `missing_core`), and this list is the single authority for the remaining
+/// auxiliary tables that a current schema-63 open must find: a missing one is
+/// corruption, not a rebuildable projection, and the open path refuses it
+/// before trust or manifest signing. `approval_exceptions` and
+/// `labs_overrides` are projected tables too, but they are listed here as well
+/// because the old ensure path recreated them with `IF NOT EXISTS`; listing
+/// them makes a current-schema `migrate`/`verify_current_reader` fail early
+/// with the same clear error. Core schema-1 record and credential tables are
+/// intentionally not listed, because restoring a backup tolerates their
+/// absence while invalidating credentials.
+pub const REQUIRED_AUXILIARY_TABLES: [&str; 19] = [
+    "approval_exceptions",
+    "background_processes",
+    "channel_approval_tags",
+    "channel_connections",
+    "channel_delivered_cards",
+    "channel_inbound_messages",
+    "channel_missed_notices",
+    "channel_run_origins",
+    "compute_usage_records",
+    "computer_workspace_archives",
+    "digest_watermarks",
+    "labs_overrides",
+    "library_pins",
+    "run_metadata",
+    "run_reasoning",
+    "space_member_quotas",
+    "space_quota_policy",
+    "usage_records",
+    "user_locales",
+];
+
+/// Required columns on auxiliary, preference, and repaired projection tables
+/// the current open path used to repair in place.
+pub const REQUIRED_AUXILIARY_COLUMNS: &[(&str, &[&str])] = &[
+    (
+        "library_pins",
+        &["user_id", "scope_id", "item_kind", "item_id", "pinned_at"],
+    ),
+    (
+        "approval_exceptions",
+        &["user_id", "id", "effect", "text", "enabled", "created_at"],
+    ),
+    (
+        "labs_overrides",
+        &["scope", "user_id", "flag_key", "enabled", "updated_seq"],
+    ),
+    (
+        "channel_delivered_cards",
+        &[
+            "connection_id",
+            "card_kind",
+            "card_id",
+            "chat_id",
+            "external_message_id",
+            "created_at",
+        ],
+    ),
+    (
+        "channel_missed_notices",
+        &["id", "connection_id", "kind", "summary", "created_at"],
+    ),
+    ("user_locales", &["user_id", "locale", "updated_at"]),
+    ("runs", &["finished_at"]),
+];
+
+/// Required indexes and their owning tables: the current open path used to
+/// repair these in place. An index is only required when its owner table is
+/// present, so a missing projection table stays a projection-layer failure
+/// instead of being masked by its cascaded indexes.
+pub const REQUIRED_AUXILIARY_INDEXES: &[(&str, &str)] = &[
+    ("channel_delivered_cards_card", "channel_delivered_cards"),
+    (
+        "channel_missed_notices_conn_created",
+        "channel_missed_notices",
+    ),
+    ("file_scopes_author_chat", "file_scopes"),
+    ("messages_bot_chat", "messages"),
+    ("messages_handoff_chat", "messages"),
+    ("runs_active_bot_chat", "runs"),
+];
 /// The projection table added by the additive schema 38 expansion.
 ///
 /// `file_scopes` keys a File by `(chat_id, file_id)`, so a cold read can
@@ -501,6 +586,75 @@ async fn read_version_and_gate(
     Ok((version, stored_min_reader_version))
 }
 
+/// Verifies that a current schema-63 SQLite Space carries every required
+/// auxiliary table, column, and index. Older schema versions are allowed to
+/// lack the additive schema 62/63 objects and are upgraded by [`migrate`], so
+/// the check is a no-op unless `PRAGMA user_version` is already current.
+pub(crate) async fn verify_current_sqlite_catalog(
+    connection: &mut SqliteConnection,
+) -> Result<(), SchemaError> {
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(schema_database)?;
+    if version != SCHEMA_VERSION {
+        return Ok(());
+    }
+    verify_sqlite_catalog(connection).await
+}
+
+/// Verifies the required auxiliary catalog without consulting the schema
+/// version; used by an in-flight upgrade before the version header advances.
+async fn verify_sqlite_catalog(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    let tables: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type IN ('table', 'view')")
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(schema_database)?;
+    let mut missing = Vec::new();
+    for table in REQUIRED_AUXILIARY_TABLES {
+        if !tables.iter().any(|present| present == table) {
+            missing.push(format!("table {table}"));
+        }
+    }
+    for (table, columns) in REQUIRED_AUXILIARY_COLUMNS {
+        if !tables.iter().any(|present| present == table) {
+            continue;
+        }
+        let present: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT name FROM pragma_table_info('{table}')"
+        )))
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(schema_database)?;
+        for column in *columns {
+            if !present.iter().any(|name| name == column) {
+                missing.push(format!("column {table}.{column}"));
+            }
+        }
+    }
+    let indexes: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'index'")
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(schema_database)?;
+    for (index, table) in REQUIRED_AUXILIARY_INDEXES {
+        if tables.iter().any(|present| present == table)
+            && !indexes.iter().any(|present| present == index)
+        {
+            missing.push(format!("index {index}"));
+        }
+    }
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(SchemaError::Database(format!(
+            "the SQLite Space schema {SCHEMA_VERSION} is missing required auxiliary objects: {}; restore a supported backup or rebuild the Space schema",
+            missing.join(", ")
+        )))
+    }
+}
+
 /// Checks whether an existing SQLite database is already at [`SCHEMA_VERSION`]
 /// and readable by this build, without opening a write transaction.
 ///
@@ -510,6 +664,9 @@ async fn read_version_and_gate(
 /// gate.
 pub async fn verify_current_reader(connection: &mut SqliteConnection) -> Result<bool, SchemaError> {
     let (version, stored_min_reader_version) = read_version_and_gate(connection).await?;
+    if version == SCHEMA_VERSION {
+        verify_current_sqlite_catalog(connection).await?;
+    }
     Ok(version == SCHEMA_VERSION && stored_min_reader_version.is_some())
 }
 
@@ -550,6 +707,7 @@ async fn record_current_reader(
 pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
     let (version, stored_min_reader_version) = read_version_and_gate(connection).await?;
     if version == SCHEMA_VERSION {
+        verify_current_sqlite_catalog(connection).await?;
         if stored_min_reader_version.is_some() {
             return Ok(());
         }
@@ -596,6 +754,7 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
                 .map_err(crate::schema::schema_database)?;
         }
     }
+    verify_sqlite_catalog(&mut transaction).await?;
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "PRAGMA user_version = {SCHEMA_VERSION}"
     )))

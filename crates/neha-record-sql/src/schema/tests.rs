@@ -276,6 +276,130 @@ async fn a_current_schema_without_a_reader_gate_records_it() {
 }
 
 #[tokio::test]
+async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
+    // A healthy current schema opens read-only and is idempotent.
+    let mut current = connection().await;
+    migrate(&mut current).await.unwrap();
+    assert!(verify_current_reader(&mut current).await.unwrap());
+    migrate(&mut current).await.unwrap();
+    assert_eq!(user_version(&mut current).await, SCHEMA_VERSION);
+    assert_eq!(min_reader_version(&mut current).await, SCHEMA_VERSION);
+
+    // Missing non-projection tables, columns, or repair indexes are refused by
+    // both the read-only verification and migrate instead of opening trust.
+    for (needle, statement) in [
+        ("digest_watermarks", "DROP TABLE digest_watermarks"),
+        ("user_locales", "DROP TABLE user_locales"),
+        ("library_pins", "DROP TABLE library_pins"),
+        ("approval_exceptions", "DROP TABLE approval_exceptions"),
+        ("labs_overrides", "DROP TABLE labs_overrides"),
+        (
+            "library_pins.pinned_at",
+            "ALTER TABLE library_pins DROP COLUMN pinned_at",
+        ),
+        (
+            "approval_exceptions.effect",
+            "ALTER TABLE approval_exceptions DROP COLUMN effect",
+        ),
+        (
+            "labs_overrides.updated_seq",
+            "ALTER TABLE labs_overrides DROP COLUMN updated_seq",
+        ),
+        (
+            "channel_missed_notices.kind",
+            "ALTER TABLE channel_missed_notices DROP COLUMN kind",
+        ),
+        (
+            "runs.finished_at",
+            "ALTER TABLE runs DROP COLUMN finished_at",
+        ),
+        ("runs_active_bot_chat", "DROP INDEX runs_active_bot_chat"),
+    ] {
+        let mut opened = connection().await;
+        migrate(&mut opened).await.unwrap();
+        sqlx::query(statement).execute(&mut opened).await.unwrap();
+
+        let error = verify_current_reader(&mut opened).await.unwrap_err();
+        assert!(
+            error.to_string().contains(needle)
+                && error
+                    .to_string()
+                    .contains("missing required auxiliary objects"),
+            "{needle}: {error}"
+        );
+        let error = migrate(&mut opened).await.unwrap_err();
+        assert!(error.to_string().contains(needle), "{needle}: {error}");
+        assert_eq!(user_version(&mut opened).await, SCHEMA_VERSION);
+        assert_eq!(min_reader_version(&mut opened).await, SCHEMA_VERSION);
+    }
+
+    // A missing reader gate is not recorded over a damaged current schema.
+    let mut opened = connection().await;
+    migrate(&mut opened).await.unwrap();
+    sqlx::query("DROP TABLE digest_watermarks")
+        .execute(&mut opened)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM meta WHERE key = 'min_reader_version'")
+        .execute(&mut opened)
+        .await
+        .unwrap();
+    let error = migrate(&mut opened).await.unwrap_err();
+    assert!(error.to_string().contains("digest_watermarks"), "{error}");
+    let reader_rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM meta WHERE key = 'min_reader_version'")
+            .fetch_one(&mut opened)
+            .await
+            .unwrap();
+    assert_eq!(
+        reader_rows, 0,
+        "a refused migrate must not record the current reader gate"
+    );
+
+    // An upgrade that would advance a schema 62 database with a missing
+    // baseline table is rolled back instead of committing schema 63 over
+    // damage.
+    let mut opened = connection().await;
+    migrate(&mut opened).await.unwrap();
+    for table in ["user_locales", "digest_watermarks"] {
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
+            .execute(&mut opened)
+            .await
+            .unwrap();
+    }
+    sqlx::query("PRAGMA user_version = 62")
+        .execute(&mut opened)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE meta SET value = '62' WHERE key = 'min_reader_version'")
+        .execute(&mut opened)
+        .await
+        .unwrap();
+    let error = migrate(&mut opened).await.unwrap_err();
+    assert!(error.to_string().contains("user_locales"), "{error}");
+    assert_eq!(user_version(&mut opened).await, 62);
+    assert_eq!(min_reader_version(&mut opened).await, 62);
+    assert!(
+        !table_exists(&mut opened, "digest_watermarks").await,
+        "the rolled-back upgrade must not keep the additive schema 63 table"
+    );
+
+    // Projection tables are not part of the auxiliary catalog: a missing
+    // projection table is handled by the projection layer's missing_core check,
+    // not by migrate.
+    for table in ["questions", "file_scopes"] {
+        let mut opened = connection().await;
+        migrate(&mut opened).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
+            .execute(&mut opened)
+            .await
+            .unwrap();
+        migrate(&mut opened).await.unwrap();
+        assert!(verify_current_reader(&mut opened).await.unwrap());
+    }
+}
+
+#[tokio::test]
 async fn refuses_a_database_from_a_newer_build() {
     let mut connection = connection().await;
     let newer = SCHEMA_VERSION + 1;

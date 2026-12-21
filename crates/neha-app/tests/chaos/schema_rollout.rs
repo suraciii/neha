@@ -113,18 +113,15 @@ impl Rollout {
         let runtime_url = database_url(&base_url, &schema, "neha_runtime", "neha_runtime");
         let admin_url = database_url(&base_url, &schema, "", "");
 
-        // The fixture starts from the current schema 63 layout and rewinds the
-        // additive schema 62 index (for the oldest-supported 61 baseline) and
-        // the schema 63 auxiliary table so the N-1 fixture matches the real
-        // schema 62 database (keeping `runs.finished_at`, `page_public_links`,
-        // `library_pins`, `approval_exceptions`, `labs_overrides`, and the v61
-        // channel/locale auxiliary tables) that the pinned N-1 schema 62 binary
-        // serves directly.
-        if space_version == OLDEST_SUPPORTED_SPACE_VERSION {
-            sqlx::query("DROP INDEX IF EXISTS runs_active_bot_chat")
-                .execute(&admin)
-                .await?;
-        }
+        // The fixture starts from the current schema 63 layout and rewinds only
+        // the additive schema 63 `digest_watermarks` table. Both the expanded
+        // oldest-supported schema 61 baseline and the schema 62 N-1 baseline
+        // already carry every baseline object plus the schema 62
+        // `runs_active_bot_chat` index that the pinned N-1 schema 62 binary
+        // validates before expand (it keeps `runs.finished_at`,
+        // `page_public_links`, `library_pins`, `approval_exceptions`,
+        // `labs_overrides`, the v61 channel/locale auxiliary tables, and that
+        // index), so the old binary can start on either fixture before expand.
         sqlx::query("DROP TABLE IF EXISTS digest_watermarks")
             .execute(&admin)
             .await?;
@@ -548,6 +545,20 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
     .bind([1_u8; 32].as_slice())
     .execute(&rollout.admin)
     .await?;
+    // The expanded oldest-supported fixture keeps the complete baseline and
+    // the schema 62 index; only the schema 63 table is missing before expand.
+    assert!(
+        rollout.baseline_objects_present().await?,
+        "the oldest supported baseline must keep every baseline object"
+    );
+    assert!(
+        rollout.v62_objects_present().await?,
+        "the expanded oldest supported baseline must keep the schema 62 runs_active_bot_chat index"
+    );
+    assert!(
+        !rollout.v63_objects_present().await?,
+        "the oldest supported fixture must not have the schema 63 digest_watermarks table before expand"
+    );
     let mut old_before = rollout
         .start_space(&rollout.old_binary, "old-before-baseline-expand")
         .await?;
@@ -570,7 +581,7 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
     );
     assert!(
         rollout.v62_objects_present().await?,
-        "expand must install the schema 62 runs_active_bot_chat index on the oldest supported baseline"
+        "expand must keep the schema 62 runs_active_bot_chat index on the oldest supported baseline"
     );
     assert!(
         rollout.v63_objects_present().await?,

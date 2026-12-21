@@ -1240,6 +1240,14 @@ async fn load_hot_active_run_entities(
 pub async fn read_projection_metadata(
     exec: &mut DbExec<'_>,
 ) -> Result<ProjectionMetadata, StoreError> {
+    // A current SQLite Space must still carry its required auxiliary catalog.
+    // Check it before reading trust markers so a missing table can never be
+    // accepted as Fresh/Trusted or sign a manifest.
+    if let Some(connection) = exec.sqlite_conn_mut() {
+        crate::schema::verify_current_sqlite_catalog(connection)
+            .await
+            .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+    }
     let last_seq = auxiliary::read_last_seq(exec).await?;
 
     let mut marker_q = exec.sql();

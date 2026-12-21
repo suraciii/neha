@@ -731,29 +731,30 @@ async fn restore_ignores_credential_tables_that_do_not_exist() {
             .join("db/neha.sqlite3"),
     )
     .await;
-    sqlx::query("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-        .execute(&mut space)
+    neha_record_sql::schema::migrate(&mut space)
         .await
-        .expect("Space metadata");
-    sqlx::query("CREATE TABLE space_secrets (name TEXT PRIMARY KEY, ciphertext BLOB NOT NULL, updated_at INTEGER NOT NULL)")
-        .execute(&mut space)
-        .await
-        .expect("Space auxiliary secrets");
-    sqlx::query("CREATE TABLE events (seq INTEGER PRIMARY KEY, data TEXT NOT NULL)")
-        .execute(&mut space)
-        .await
-        .expect("Space events");
-    sqlx::query("INSERT INTO events VALUES (1, 'keep')")
-        .execute(&mut space)
-        .await
-        .expect("an event");
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "PRAGMA user_version = {}",
-        neha_space::SCHEMA_VERSION
-    )))
+        .expect("a current Space schema");
+    // A restored current schema may predate or omit the live credential
+    // tables; restore invalidation tolerates their absence, so drop them from
+    // an otherwise valid current schema.
+    for table in SPACE_TABLES {
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
+            .execute(&mut space)
+            .await
+            .expect("drop a Space credential table");
+    }
+    sqlx::query(
+        "INSERT INTO events \
+         (seq, kind, class, version, at, author, acting, command, data) \
+         VALUES (1, 'x', 'presentation', 1, 0, '{}', NULL, NULL, 'keep')",
+    )
     .execute(&mut space)
     .await
-    .expect("the current schema version");
+    .expect("an event");
+    sqlx::query("UPDATE meta SET value = '1' WHERE key = 'last_seq'")
+        .execute(&mut space)
+        .await
+        .expect("the event cursor");
     space.close().await.expect("close the Space database");
 
     assert_success(&backup(&fixture.data, &fixture.snapshot));
@@ -864,35 +865,29 @@ async fn seeded_fixture() -> Fixture {
             .join("db/neha.sqlite3"),
     )
     .await;
+    neha_record_sql::schema::migrate(&mut space)
+        .await
+        .expect("a current Space schema");
     for statement in [
-        "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
-        "CREATE TABLE space_secrets (name TEXT PRIMARY KEY, ciphertext BLOB NOT NULL, updated_at INTEGER NOT NULL)",
-        "CREATE TABLE push_subscriptions (endpoint TEXT PRIMARY KEY, account_id TEXT NOT NULL, session_id TEXT, p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at INTEGER NOT NULL)",
-        "CREATE TABLE accounts (id TEXT PRIMARY KEY, display_name TEXT NOT NULL)",
-        "CREATE TABLE events (seq INTEGER PRIMARY KEY, data TEXT NOT NULL)",
-        "INSERT INTO accounts VALUES ('space-account', 'Owner')",
-        "INSERT INTO events VALUES (1, 'keep this event')",
+        "UPDATE meta SET value = '1' WHERE key = 'last_seq'",
+        "INSERT INTO accounts (id, display_name, password_hash, is_admin, created_at, role) \
+         VALUES ('space-account', 'Owner', 'hash', 0, 0, 'member')",
+        "INSERT INTO events \
+         (seq, kind, class, version, at, author, acting, command, data) \
+         VALUES (1, 'x', 'presentation', 1, 0, '{}', NULL, NULL, 'keep this event')",
+        "INSERT INTO computer_tokens (token_hash, computer_id, created_at, finalized) \
+         VALUES (x'01', 'computer-old', 0, 1)",
+        "INSERT INTO computer_codes \
+         (device_id, code_hash, poll_hash, token_hash, machine, workspace, owner, computer, created_at, expires_at, tries, source) \
+         VALUES ('old-code', x'02', x'03', x'01', 'machine', 'workspace', NULL, NULL, 0, 1, 0, '')",
+        "INSERT INTO computer_tickets (ticket_hash, owner, created_at, expires_at) \
+         VALUES (x'04', x'05', 0, 1)",
     ] {
         sqlx::query(statement)
             .execute(&mut space)
             .await
             .expect(statement);
     }
-    for table in SPACE_TABLES {
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "CREATE TABLE {table} (id TEXT PRIMARY KEY); INSERT INTO {table} VALUES ('old')"
-        )))
-        .execute(&mut space)
-        .await
-        .expect("a Space credential table");
-    }
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "PRAGMA user_version = {}",
-        neha_space::SCHEMA_VERSION
-    )))
-    .execute(&mut space)
-    .await
-    .expect("the current schema version");
     space.close().await.expect("close the Space database");
     set_mode(
         &fixture
