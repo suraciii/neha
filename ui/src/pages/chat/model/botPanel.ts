@@ -71,6 +71,19 @@ function defaultModel(models: Model[]): Model | undefined {
   return models.find((model) => model.is_default);
 }
 
+// The identifier shape every speech Provider accepted by the Space uses.
+export const SPEECH_VOICE_ID_PATTERN = "[A-Za-z0-9_.-]{1,64}";
+const SPEECH_VOICE_ID = new RegExp(`^${SPEECH_VOICE_ID_PATTERN}$`);
+
+// The reading voice a Bot's replies use on this device, as its settings select
+// shows it: empty means the Default voice. The Space validates the same shape
+// for every synthesis Provider, so a saved Provider-owned id stays visible
+// instead of being forced back to an OpenAI catalogue entry.
+export function botVoiceValue(voice: string | null): string {
+  const value = (voice ?? "").trim();
+  return SPEECH_VOICE_ID.test(value) ? value : "";
+}
+
 // The thinking levels a Model accepts, cheapest first.
 //
 // A Model with a mapping accepts exactly the levels it lists, so `off` is

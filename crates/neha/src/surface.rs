@@ -317,6 +317,16 @@ pub const MESSAGE_FILES_CAPABILITY: &str = "message_files_v1";
 /// advertises it, so the microphone stays hidden.
 pub const VOICE_INPUT_CAPABILITY: &str = "voice_input";
 
+/// The capability a Space advertises when it serves on-demand read-aloud
+/// (`POST /api/voice/speech`).
+///
+/// It is additive: a client that sees it offers the read-aloud action and
+/// reads the speech-synthesis Models from `GET /api/voice/config`; an older
+/// Space never advertises it, so the action stays hidden. A client that does
+/// not name it reads the `speech` usage call kind as the Auto review kind its
+/// closed vocabulary knows.
+pub const VOICE_SPEECH_CAPABILITY: &str = "voice_speech";
+
 /// The capability a caller names to read an approval's editable outgoing
 /// draft and send edited values back.
 ///

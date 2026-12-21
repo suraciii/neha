@@ -1,12 +1,12 @@
-# Voice input
+# Voice input and read-aloud
 
 Voice input turns a spoken recording into editable text at the caret of the
 current composer. It works in a Chat, a Group thread, and a Board Task thread,
 in a browser, in Neha Desktop, and in the Android app.
 
 Voice input inserts text. It does not send a message, attach an audio file, or
-create a separate conversation history. Read-aloud and real-time voice
-conversation are separate capabilities.
+create a separate conversation history. Read-aloud turns an existing Bot reply
+into speech on demand; real-time voice conversation is a separate capability.
 
 ## Dictate a message
 
@@ -78,7 +78,9 @@ Anthropic Messages Providers are skipped.
 
 Open **Settings → Models** or **Settings → Personal Models** and expand
 **Voice models (optional)**. Choose **Auto (recommended)** or one of the
-listed speech-to-text Models. The fold shows which Model Auto currently uses.
+listed speech-to-text Models. The same fold has a **Speech synthesis Model**
+section for read-aloud, with its own Auto choice and override. Each section
+shows which Model Auto currently uses.
 
 The override is stored in this browser or app profile on this device, like the
 language, theme, and time zone preferences. It does not change another device's
@@ -112,16 +114,89 @@ insertion, to replace the tidied text with the raw transcript. The offer lasts
 until the draft changes in another way, a new dictation starts, or the message
 is sent.
 
+## Read a reply aloud
+
+Bot replies in a Chat or Group thread have a **Read aloud** button beside the
+copy action. Selecting it turns the reply into speech:
+
+1. The button shows **Loading audio…** while the Space asks the speech
+   synthesis Model for audio.
+2. When the first audio arrives, it becomes **Stop reading** and plays
+   through the browser's audio engine. The same reply can be stopped at any
+   time with **Stop reading**.
+3. Selecting **Read aloud** on another reply stops the first reply and plays
+   the new one. Only one reply plays at a time.
+4. Leaving the Chat, hiding the page, or hiding Neha Desktop to its tray stops
+   playback. A calm status line under the reply explains a failure; the
+   **Read aloud** button remains available for another attempt.
+
+The Space asks the Provider for 24 kHz 16-bit mono PCM and streams the audio
+back without storing it as a file. When the browser cannot use an
+`AudioWorklet`, the client asks for MP3 instead and plays it through a normal
+audio element. The stream is never saved to the Record and no audio file is
+attached to the Message.
+
+### Long replies and code
+
+A reply is spoken as written when it is short and has no code block or table.
+A reply longer than 600 characters, or one containing a fenced code block or a
+Markdown table, is first rewritten into a short spoken script by the existing
+lightweight assist call: conclusions and key points stay, while code, tables,
+links, and Markdown syntax are left out. If the assist call is unavailable,
+times out, or replies with an unusable answer, the Space falls back to a
+lightweight Markdown-stripped version of the reply. Only the text sent to the
+speech synthesis Model changes; the Message and its Record are untouched.
+
+### Choose a speech synthesis Model
+
+The **Speech synthesis Model** section of **Settings → Models** and
+**Settings → Personal Models** lists OpenAI-compatible synthesis Models that
+serve `POST {base_url}/audio/speech`. Like speech-to-text, models are
+recognized by name (`tts`, `speech`, `cosyvoice`, `kokoro`, `fish-speech`,
+`speech-02`), and Anthropic Messages Providers never qualify.
+
+Auto chooses in this order:
+
+1. a Personal synthesis Model of the acting User;
+2. a Space synthesis Model;
+3. a Deployment hosted synthesis Model.
+
+Within one scope, `gpt-4o-mini-tts`, `tts-1`, `tts-1-hd`, `cosyvoice-v2`,
+`cosyvoice-v1`, `kokoro`, `fish-speech-1.5`, and `speech-02-hd` lead, in that
+order; remaining Models follow in name order. The chosen synthesis override
+is also stored on this device only and falls back to Auto when it is no longer
+available. The **Preview** button in the same section plays a short sample
+through the same player.
+
+### Reading voice for a Bot
+
+Open a Bot's settings in a Chat and choose **Reading voice** beside its Model.
+The default follows the speech synthesis Model's own default; OpenAI's TTS
+family uses `alloy` because that endpoint requires a voice. You can pick one
+of the common OpenAI-compatible voices or choose **Custom voice…** and enter a
+Provider-specific voice identifier. This choice is stored on this device only,
+so another browser or a shared Bot member can choose a different voice. It
+does not change the Bot's Record or its Model.
+
 ## What is stored, and what is billed
 
 - The Space does not keep the audio, the raw transcript, or a voice message.
   Only the text you edit and send becomes part of the Chat or Task Thread.
+- Read-aloud sends the reply text, or its spoken summary, to the synthesis
+  Provider and streams the returned audio to the browser. The generated audio
+  is not stored as a File, Page, or Message. The Space logs the Model, character
+  count, audio format, and optional Bot/Message identifiers, never the reply
+  text or audio bytes.
 - The Space does not log audio bytes or transcript text.
 - One recording may be at most 25 MiB. Accepted media types are `audio/webm`,
   `audio/mp4` (including `audio/m4a` and `audio/x-m4a`), `audio/ogg`,
   `audio/wav`, `audio/mpeg`, and `audio/aac`.
 - One Account may have one transcription request in flight at a time. A second
   concurrent request is refused with HTTP 429.
+- One Account may have only one speech synthesis request preparing at a time,
+  independently of dictation. A second request while the first still waits for
+  its Provider's answer is refused with HTTP 429; once audio is streaming, the
+  lock is released and another reply can start.
 - Each successful transcription writes one usage ledger row with call kind `transcribe`,
   attributed to the acting User. Token-based Providers record the tokens and
   the configured token rates. When a Provider reports audio duration in its
@@ -131,12 +206,23 @@ is sent.
   The in-flight quota reservation uses a conservative one-hour audio upper
   bound regardless of the browser's hint. An unpriced Model still records the
   call with zero cost.
+- Each accepted synthesis writes one usage ledger row with call kind `speech`,
+  attributed to the acting User and, when the request names the Bot whose reply
+  is being read, to that Bot. Cost comes from the speech synthesis Model's
+  character rate (`tts_per_million_chars`, in micro-USD per million input
+  characters) charged on the spoken text; the built-in OpenAI entries use
+  $15 per million characters for `tts-1`, $30 for `tts-1-hd`, and an effective
+  $16 per million characters for `gpt-4o-mini-tts`. A summary assist call is
+  billed separately under the `review` call kind. A synthesis is billed when
+  the Provider accepts the text, before the audio streams; disconnecting stops
+  playback but keeps that ledger row.
 - Provider admission follows the usual rules: a Personal Model is not metered
   against Space limits; a Space Model passes Space monthly limits and is
   refused when the acting User's limit is exhausted or the Model is unpriced
   under a finite limit; a Deployment Model passes Deployment credit checks.
 - Quota refusals appear as a calm failure row. No ledger row is written when
-  admission refuses the call.
+  admission refuses a transcription, or when the synthesis Provider rejects the
+  request.
 
 ## Troubleshooting
 
@@ -149,3 +235,8 @@ is sent.
 | "The transcription was not accepted. Your recording is kept, so Retry sends it again." | The Provider refused the request, for example because its key is missing or the Model is unavailable. | Update the Provider in **Settings → Models**, then select **Retry**. |
 | "The speech-to-text service is busy. Your recording is kept, so try again shortly." | The Provider rate-limited the request. | Wait a moment, then select **Retry**. |
 | "No words were recognized. Your recording is kept, so you can Retry or record again." | The Provider returned an empty transcript. | Select **Retry** with the same recording or cancel and record again. |
+| "No speech synthesis Model is connected yet. Add one in Settings → Models." | No usable synthesis Model is in scope. | Connect an OpenAI-compatible Provider with a `tts` or `speech` Model, or declare that Model on a custom Provider. |
+| "The speech service did not respond. Try again." | The synthesis Provider failed or could not be reached. | Check the Provider in **Settings → Models**, then select **Read aloud** again. |
+| "The speech service is busy. Try again shortly." | The synthesis Provider or Space rate-limited the request. | Wait a moment, then select **Read aloud** again. |
+| "Could not read this aloud. Try again." | The Provider refused the request, or the response could not be played. | Check the synthesis Model, then select **Read aloud** again. |
+| "This browser cannot play streamed speech." | The browser could not play either the PCM stream or the MP3 fallback. | Update the browser or use Neha Desktop. |

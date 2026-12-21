@@ -1,0 +1,261 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError, api } from "@/shared/api";
+import { currentSpeakId, type SpeakFailure, type SpeakState, stopSpeak } from "./pcmPlayer";
+import { setBotVoiceChoice, setSpeechVoiceChoice } from "./preferences";
+import { speakText, speechFailureMessageKey, speechStatusMessageKey } from "./speech";
+
+class FakeAudioContext {
+  state = "suspended";
+  destination = {};
+  audioWorklet = { addModule: vi.fn(async () => undefined) };
+  resume = vi.fn(async () => {
+    this.state = "running";
+  });
+  close = vi.fn(async () => {
+    this.state = "closed";
+  });
+}
+
+class FakeAudioWorkletNode {}
+
+class FakeAudio {
+  static instances: FakeAudio[] = [];
+  src: string;
+  onended: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  pause = vi.fn();
+  play = vi.fn(async () => undefined);
+
+  constructor(src?: string) {
+    this.src = src ?? "";
+    FakeAudio.instances.push(this);
+  }
+}
+
+const originalCreateObjectURL = URL.createObjectURL;
+const originalRevokeObjectURL = URL.revokeObjectURL;
+
+async function settle(): Promise<void> {
+  for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+}
+
+beforeEach(() => {
+  FakeAudio.instances = [];
+  vi.stubGlobal("AudioContext", FakeAudioContext);
+  vi.stubGlobal("AudioWorkletNode", FakeAudioWorkletNode);
+  URL.createObjectURL = vi.fn(() => "blob:neha-speech");
+  URL.revokeObjectURL = vi.fn();
+});
+
+afterEach(() => {
+  stopSpeak();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  localStorage.clear();
+  URL.createObjectURL = originalCreateObjectURL;
+  URL.revokeObjectURL = originalRevokeObjectURL;
+});
+
+describe("speakText request", () => {
+  it("sends the message context, the device Model override, and the Bot's voice", () => {
+    setSpeechVoiceChoice({ providerId: "p1", modelId: "tts-1" });
+    setBotVoiceChoice("b1", "nova");
+    const synthesize = vi
+      .spyOn(api, "synthesizeSpeech")
+      .mockReturnValue(new Promise<Response>(() => undefined));
+    const states: SpeakState[] = [];
+
+    speakText({
+      id: "msg-1",
+      text: "Hello there",
+      botId: "b1",
+      messageId: "msg-1",
+      onState: (state) => states.push(state),
+    });
+
+    expect(synthesize).toHaveBeenCalledTimes(1);
+    const [body, signal] = synthesize.mock.calls[0] ?? [];
+    expect(body).toEqual({
+      text: "Hello there",
+      format: "pcm",
+      provider: "p1",
+      model: "tts-1",
+      bot_id: "b1",
+      message_id: "msg-1",
+      voice: "nova",
+    });
+    expect(signal).toBeInstanceOf(AbortSignal);
+    expect(states).toEqual([{ status: "loading" }]);
+    expect(currentSpeakId()).toBe("msg-1");
+    stopSpeak();
+    expect(states).toEqual([{ status: "loading" }, { status: "stopped" }]);
+  });
+
+  it("keeps the body minimal and lets an explicit voice override the Bot preference", () => {
+    const synthesize = vi
+      .spyOn(api, "synthesizeSpeech")
+      .mockReturnValue(new Promise<Response>(() => undefined));
+
+    speakText({ id: "msg-1", text: "Hi" });
+    expect(synthesize.mock.calls[0]?.[0]).toEqual({ text: "Hi", format: "pcm" });
+
+    setBotVoiceChoice("b1", "nova");
+    speakText({ id: "msg-2", text: "Hi", botId: "b1", voice: "sage" });
+    expect(synthesize.mock.calls[1]?.[0]).toEqual({
+      text: "Hi",
+      format: "pcm",
+      bot_id: "b1",
+      voice: "sage",
+    });
+
+    // A blank explicit voice falls back to the Bot preference; a cleared Bot
+    // voice leaves the Space's default and sends no voice at all.
+    speakText({ id: "msg-3", text: "Hi", botId: "b1", voice: "   " });
+    expect(synthesize.mock.calls[2]?.[0]).toEqual({
+      text: "Hi",
+      format: "pcm",
+      bot_id: "b1",
+      voice: "nova",
+    });
+    setBotVoiceChoice("b1", null);
+    speakText({ id: "msg-4", text: "Hi", botId: "b1", messageId: "" });
+    expect(synthesize.mock.calls[3]?.[0]).toEqual({ text: "Hi", format: "pcm", bot_id: "b1" });
+    stopSpeak();
+  });
+
+  it("requests MP3 when the browser cannot play streamed PCM", () => {
+    vi.stubGlobal("AudioContext", undefined);
+    vi.stubGlobal("AudioWorkletNode", undefined);
+    const synthesize = vi
+      .spyOn(api, "synthesizeSpeech")
+      .mockReturnValue(new Promise<Response>(() => undefined));
+
+    speakText({ id: "msg-1", text: "Hi", botId: "b1", messageId: "msg-1" });
+    expect(synthesize.mock.calls[0]?.[0]).toEqual({
+      text: "Hi",
+      format: "mp3",
+      bot_id: "b1",
+      message_id: "msg-1",
+    });
+    stopSpeak();
+  });
+});
+
+describe("speakText failures", () => {
+  const cases: Array<{ label: string; error: unknown; failure: SpeakFailure }> = [
+    {
+      label: "spent quota",
+      error: new ApiError(429, "quota", "over quota"),
+      failure: "rate-limited",
+    },
+    {
+      label: "busy limiter",
+      error: new ApiError(429, "rate_limited", "slow down"),
+      failure: "rate-limited",
+    },
+    {
+      label: "no speech Model",
+      error: new ApiError(
+        400,
+        "bad_request",
+        "no speech synthesis Model is connected; add one in Models settings",
+      ),
+      failure: "no-model",
+    },
+    {
+      label: "invalid request",
+      error: new ApiError(400, "bad_request", "the voice is invalid"),
+      failure: "rejected",
+    },
+    {
+      label: "signed out",
+      error: new ApiError(401, "unauthorized", "sign in"),
+      failure: "rejected",
+    },
+    {
+      label: "forbidden",
+      error: new ApiError(403, "forbidden", "not allowed"),
+      failure: "rejected",
+    },
+    {
+      label: "upstream error",
+      error: new ApiError(502, "upstream", "bad gateway"),
+      failure: "upstream",
+    },
+    { label: "network down", error: new TypeError("Failed to fetch"), failure: "network" },
+  ];
+
+  it.each(cases)("maps a $label refusal to $failure", async ({ error, failure }) => {
+    vi.spyOn(api, "synthesizeSpeech").mockRejectedValue(error);
+    const states: SpeakState[] = [];
+    speakText({ id: "msg-1", text: "Hi", onState: (state) => states.push(state) });
+    await settle();
+    expect(states).toEqual([{ status: "loading" }, { status: "failed", failure }]);
+    expect(currentSpeakId()).toBeNull();
+  });
+
+  it("does not turn a stop's abort into a failure", async () => {
+    vi.spyOn(api, "synthesizeSpeech").mockImplementation(
+      (_body, signal) =>
+        new Promise<Response>((_resolve, reject) => {
+          signal?.addEventListener("abort", () => {
+            reject(new DOMException("The operation was aborted.", "AbortError"));
+          });
+        }),
+    );
+    const states: SpeakState[] = [];
+    speakText({ id: "msg-1", text: "Hi", onState: (state) => states.push(state) });
+    expect(states).toEqual([{ status: "loading" }]);
+
+    stopSpeak();
+    expect(states).toEqual([{ status: "loading" }, { status: "stopped" }]);
+    await settle();
+    expect(states).toEqual([{ status: "loading" }, { status: "stopped" }]);
+    expect(currentSpeakId()).toBeNull();
+  });
+
+  it("hands the response the Space streams back to the player", async () => {
+    vi.stubGlobal("AudioContext", undefined);
+    vi.stubGlobal("AudioWorkletNode", undefined);
+    vi.stubGlobal("Audio", FakeAudio);
+    vi.spyOn(api, "synthesizeSpeech").mockResolvedValue(
+      new Response(new Blob(["mp3"]), {
+        status: 200,
+        headers: { "content-type": "audio/mpeg" },
+      }),
+    );
+    const states: SpeakState[] = [];
+    speakText({ id: "msg-1", text: "Hi", onState: (state) => states.push(state) });
+    await settle();
+    expect(FakeAudio.instances[0]?.src).toBe("blob:neha-speech");
+    expect(states).toEqual([{ status: "loading" }, { status: "playing" }]);
+
+    FakeAudio.instances[0]?.onended?.();
+    expect(states).toEqual([{ status: "loading" }, { status: "playing" }, { status: "ended" }]);
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:neha-speech");
+  });
+});
+
+describe("speech copy keys", () => {
+  it("maps every failure to the calm key the surface shows", () => {
+    expect(speechFailureMessageKey("no-model")).toBe("chatActions.speech.noModel");
+    expect(speechFailureMessageKey("rate-limited")).toBe("chatActions.speech.rateLimited");
+    expect(speechFailureMessageKey("upstream")).toBe("chatActions.speech.upstream");
+    expect(speechFailureMessageKey("unsupported")).toBe("chatActions.speech.unsupported");
+    expect(speechFailureMessageKey("rejected")).toBe("chatActions.speech.failed");
+    expect(speechFailureMessageKey("network")).toBe("chatActions.speech.failed");
+  });
+
+  it("maps every speaking state to its button label or failure line", () => {
+    expect(speechStatusMessageKey({ status: "loading" })).toBe("chatActions.speech.loading");
+    expect(speechStatusMessageKey({ status: "playing" })).toBe("chatActions.speech.stop");
+    expect(speechStatusMessageKey({ status: "ended" })).toBe("chatActions.speech.play");
+    expect(speechStatusMessageKey({ status: "stopped" })).toBe("chatActions.speech.play");
+    expect(speechStatusMessageKey({ status: "failed", failure: "no-model" })).toBe(
+      "chatActions.speech.noModel",
+    );
+    expect(speechStatusMessageKey({ status: "failed" })).toBe("chatActions.speech.failed");
+  });
+});

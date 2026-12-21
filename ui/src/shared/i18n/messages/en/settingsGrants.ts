@@ -14,11 +14,11 @@ const settingsGrants = {
   "settingsGrants.revoke.hint": "{name} will no longer be able to use {computer}.",
   "settingsGrants.revoke.confirm": "Revoke access",
   "settingsGrants.revoke.done": "Access revoked",
-  // Voice dictation: an optional Model override kept on this device, and the
-  // on-by-default tidy-up switch for spoken input.
+  // Voice input and read-aloud: optional Model overrides kept on this device,
+  // and the on-by-default tidy-up switch for spoken input.
   "settings.voice.title": "Voice models (optional)",
   "settings.voice.note":
-    "Voice dictation turns a recording into text. It uses an available speech-to-text Model automatically, and you can choose a preferred one here.",
+    "Voice input turns a recording into text, and read-aloud speaks Bot replies. Each uses an available Model automatically, and you can choose preferred Models here.",
   "settings.voice.group": "Voice input",
   "settings.voice.group.note": "Kept on this device only.",
   "settings.voice.selectLabel": "Speech-to-text Model",
@@ -39,6 +39,16 @@ const settingsGrants = {
   "settings.voice.polish": "Tidy spoken dictation automatically",
   "settings.voice.polishHint":
     "Removes filler words and small slips from what you say; you can restore the original words in one step.",
+  // Speech synthesis: an optional read-aloud Model kept on this device, and
+  // the short sample that lets the reader hear the chosen voice.
+  "settings.voice.ttsLabel": "Speech synthesis Model",
+  "settings.voice.guideTts":
+    "No speech synthesis Model is connected yet. Add one in Settings → Models.",
+  "settings.voice.preview": "Preview",
+  "settings.voice.previewLoading": "Preparing…",
+  "settings.voice.previewStop": "Stop",
+  "settings.voice.previewFailed": "Could not play the sample. Try again.",
+  "settings.voice.previewText": "This is how I will sound when reading replies.",
 } as const;
 
 export default settingsGrants;

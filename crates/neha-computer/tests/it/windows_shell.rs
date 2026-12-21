@@ -67,6 +67,114 @@ async fn windows_shell_uses_the_common_environment_and_stdio_path() {
 }
 
 #[tokio::test]
+async fn windows_shells_export_only_the_verified_office_python() {
+    let mut env = crate::test_env::EnvGuard::lock_async().await;
+    let home = tempfile::tempdir().unwrap();
+    let office = home.path().join(".neha/runtime/office");
+    std::fs::create_dir_all(office.join("Scripts")).unwrap();
+    let interpreter = office.join("Scripts/python.exe");
+    std::fs::write(&interpreter, b"fake interpreter").unwrap();
+    std::fs::write(
+        office.join("runtime-receipt.json"),
+        r#"{"schemaVersion":1,"manifestDigest":"0123456789abcdef","pythonRelPath":"Scripts/python.exe"}"#,
+    )
+    .unwrap();
+    env.set("USERPROFILE", home.path().to_str().unwrap());
+    env.set("NEHA_OFFICE_RUNTIME", "1");
+    env.set("NEHA_OFFICE_PYTHON", "C:\\host\\forged\\python.exe");
+
+    let workspace = tempfile::tempdir().unwrap();
+    let machine = LocalRuntime::machine_with_hidden(workspace.path(), Vec::new())
+        .unwrap()
+        .with_env(vec![
+            (
+                "NEHA_OFFICE_PYTHON".to_owned(),
+                "C:\\caller\\forged\\python.exe".to_owned(),
+            ),
+            (
+                "NEHA_WORKSPACE".to_owned(),
+                "C:\\caller\\forged\\workspace".to_owned(),
+            ),
+        ]);
+    let result = machine
+        .execute(Action::Shell {
+            command: r#"$office = $env:NEHA_OFFICE_PYTHON
+if ($null -eq $office) { Write-Output 'office-absent' } else { Write-Output ((Get-Item -LiteralPath $office).FullName) }
+Write-Output $env:NEHA_WORKSPACE"#
+                .to_owned(),
+        })
+        .await;
+    assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
+    let resolved = result
+        .output
+        .shell
+        .as_ref()
+        .expect("the Machine shell returned stdout")
+        .stdout
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    assert_ne!(
+        resolved, "office-absent",
+        "a Machine exports the verified interpreter: {result:?}"
+    );
+    assert_eq!(
+        std::fs::canonicalize(&resolved).unwrap(),
+        std::fs::canonicalize(&interpreter).unwrap(),
+        "a Machine exports the verified interpreter: {result:?}"
+    );
+    assert!(
+        !result.output.text.contains("forged"),
+        "host and caller values never stand in for the verified interpreter: {result:?}"
+    );
+
+    env.set("NEHA_OFFICE_RUNTIME", "0");
+    let disabled_workspace = tempfile::tempdir().unwrap();
+    let disabled = LocalRuntime::machine_with_hidden(disabled_workspace.path(), Vec::new())
+        .unwrap()
+        .with_env(vec![(
+            "NEHA_OFFICE_PYTHON".to_owned(),
+            "C:\\caller\\forged\\python.exe".to_owned(),
+        )]);
+    let result = disabled
+        .execute(Action::Shell {
+            command: "if ($null -eq $env:NEHA_OFFICE_PYTHON) { Write-Output 'office-absent' } else { Write-Output $env:NEHA_OFFICE_PYTHON }"
+                .to_owned(),
+        })
+        .await;
+    assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
+    assert!(
+        result.output.text.contains("office-absent"),
+        "a disabled runtime exports nothing, even when the host had a value: {result:?}"
+    );
+    assert!(
+        !result.output.text.contains("forged"),
+        "a disabled runtime never falls back to a caller value: {result:?}"
+    );
+
+    let managed_workspace = tempfile::tempdir().unwrap();
+    let managed = LocalRuntime::new(managed_workspace.path().join("workspace"))
+        .unwrap()
+        .with_env(vec![(
+            "NEHA_OFFICE_PYTHON".to_owned(),
+            "C:\\caller\\forged\\python.exe".to_owned(),
+        )]);
+    let result = managed
+        .execute(Action::Shell {
+            command: "if ($null -eq $env:NEHA_OFFICE_PYTHON) { Write-Output 'office-absent' } else { Write-Output $env:NEHA_OFFICE_PYTHON }"
+                .to_owned(),
+        })
+        .await;
+    assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
+    assert!(
+        result.output.text.contains("office-absent"),
+        "a managed Windows shell never receives a caller value: {result:?}"
+    );
+}
+
+#[tokio::test]
 async fn cancelling_a_long_shell_ends_it() {
     use std::sync::Arc;
     use std::time::Duration;

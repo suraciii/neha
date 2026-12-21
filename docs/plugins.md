@@ -29,11 +29,12 @@ with `pptx.md`, `docx.md`, `xlsx.md`, and `pdf.md` references for creating,
 editing, and validating Word, PowerPoint, Excel, and PDF files with Python.
 Before the Office package is installed, a Bot still sees the read-only
 `office` Skill on demand unless an enabled Skill has the same name; installing
-the package records its own `office` Skill and hides that built-in fallback
-for the Space. The package's ordinary Bot enablement decides which Bots can
-use the recorded Skill, and disabling the package hides it. Removing the
-package restores the built-in fallback. draw.io and Excalidraw are in the
-Design category. Built-in entries use the same
+the package records its own `office` Skill, while the embedded fallback stays
+available until that recorded Skill is enabled for the Bot. The package's
+ordinary Bot enablement then decides which Bots use the recorded Skill;
+disabling the package hides the fallback for the Space so the explicit choice
+stands. Removing the package restores the built-in fallback. draw.io and
+Excalidraw are in the Design category. Built-in entries use the same
 validation, digest, preview, and installation path as external entries. They
 need no network request, and external archive rules do not apply to them.
 
@@ -476,6 +477,8 @@ It requires both `credential` and `prompt` and accepts no other field:
 
 The client uses the declaration to show whether the credential is configured
 and to offer an action that opens the prompt in the User's main Bot chat. A
+`setup` on a package that carries MCP servers is reported as a skipped part and
+ignored, since those connections use their own settings. A
 `setup` that is not an object, misses a field, has an unknown field, or carries
 an invalid value is reported as a skipped part and ignored; the Plugin still
 installs.

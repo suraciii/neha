@@ -31,6 +31,7 @@ mod tests {
             reasoning: None,
             context_over_200k: None,
             audio_input_per_minute: None,
+            tts_per_million_chars: None,
         };
         let usage = Usage {
             uncached_input: 500_000,
@@ -122,6 +123,7 @@ mod tests {
             reasoning: None,
             context_over_200k: None,
             audio_input_per_minute: None,
+            tts_per_million_chars: None,
         };
         let call_usage = Usage {
             uncached_input: 1_000, // $0.01 = 10_000 micro-USD
@@ -222,6 +224,7 @@ mod tests {
             reasoning: None,
             context_over_200k: None,
             audio_input_per_minute: None,
+            tts_per_million_chars: None,
         };
         let meter = |call_kind| {
             RunUsageMeter::new(
@@ -1659,6 +1662,211 @@ mod proptests {
     }
 
     #[tokio::test]
+    async fn speech_meter_records_every_attempt_and_bills_input_characters() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = Home::open(dir.path()).expect("open home");
+        let store = Arc::new(
+            neha_record_sql::store::Store::open(&home)
+                .await
+                .expect("sqlite store"),
+        );
+        let clock: Arc<dyn neha_record::clock::Clock> = Arc::new(neha_record::clock::SystemClock);
+        let user_id = Id::new();
+        let bot_id = Id::new();
+        let provider_id = Id::new();
+        let model_id = Id::new();
+
+        // A zero-usage, unpriced attempt still writes a Speech ledger row.
+        RunUsageMeter::speech(
+            store.clone(),
+            Arc::clone(&clock),
+            None,
+            None,
+            user_id,
+            ProviderScope::Space,
+            provider_id,
+            "Space Provider".to_owned(),
+            model_id,
+            "tts-1".to_owned(),
+            None,
+        )
+        .record_speech_attempt(0, 4_096, Usage::default(), None)
+        .await;
+
+        // Character pricing: $15 per 1M input characters, attributed to the
+        // Bot whose reply was read aloud.
+        let pricing = ModelPricing {
+            input: 0,
+            output: 0,
+            cache_read: None,
+            cache_write: None,
+            reasoning: None,
+            context_over_200k: None,
+            audio_input_per_minute: None,
+            tts_per_million_chars: Some(15_000_000),
+        };
+        let metered = RunUsageMeter::speech(
+            store.clone(),
+            Arc::clone(&clock),
+            None,
+            None,
+            user_id,
+            ProviderScope::Space,
+            provider_id,
+            "Space Provider".to_owned(),
+            model_id,
+            "tts-1".to_owned(),
+            Some(pricing.clone()),
+        )
+        .with_bot(bot_id, "Ada".to_owned());
+        // 4,096 characters at $15 per million.
+        metered
+            .record_speech_attempt(0, 4_096, Usage::default(), None)
+            .await;
+        // A Space Provider's reported exact cost wins over the rate table.
+        metered
+            .record_speech_attempt(1, 4_096, Usage::default(), Some(42_000))
+            .await;
+        // An empty text costs nothing but still leaves a row.
+        metered
+            .record_speech_attempt(2, 0, Usage::default(), None)
+            .await;
+
+        // A Deployment attempt ignores the reported cost and bills tokens
+        // plus characters from the Operator's pricing, then debits the
+        // Control Plane.
+        let space_id = Id::new();
+        let stub = Arc::new(StubDelegatedModels {
+            credit: Mutex::new(Ok(Some(build_credit_summary(100_000_000, 0, false, false)))),
+            credit_after_compute_debit: Mutex::new(None),
+            compute_policy: Mutex::new(ComputePolicy::free()),
+            debit_ok: Mutex::new(true),
+            catalog: Mutex::new(neha_space::seam::DeploymentModelCatalog::default()),
+            recorded_debits: Mutex::new(Vec::new()),
+            recorded_compute_debits: Mutex::new(Vec::new()),
+        });
+        let delegated: Arc<dyn DelegatedModels> = stub.clone();
+        let deployment = RunUsageMeter::speech(
+            store.clone(),
+            Arc::clone(&clock),
+            Some(delegated),
+            Some(space_id),
+            user_id,
+            ProviderScope::Deployment,
+            provider_id,
+            "Hosted".to_owned(),
+            model_id,
+            "gpt-4o-mini-tts".to_owned(),
+            Some(ModelPricing {
+                input: 600_000,
+                output: 12_000_000,
+                tts_per_million_chars: Some(16_000_000),
+                ..pricing
+            }),
+        );
+        deployment
+            .record_speech_attempt(
+                0,
+                4_096,
+                Usage {
+                    uncached_input: 1_000_000,
+                    output: 500_000,
+                    ..Usage::default()
+                },
+                Some(999_999),
+            )
+            .await;
+
+        let rows = store
+            .usage_records(Some(user_id), None, false)
+            .await
+            .expect("read usage_records");
+        assert_eq!(rows.len(), 5, "every attempt must persist a row");
+        assert!(
+            rows.iter()
+                .all(|row| row.call_kind == UsageCallKind::Speech),
+            "the speech kind reaches the ledger: {:?}",
+            rows.iter().map(|row| row.call_kind).collect::<Vec<_>>()
+        );
+        assert!(
+            rows.iter().all(|row| row.run_id.is_none()),
+            "a speech call runs outside a Run"
+        );
+
+        let unpriced_row = rows
+            .iter()
+            .find(|row| row.pricing_status == PricingStatus::Unpriced)
+            .expect("zero-usage attempt row");
+        assert_eq!(unpriced_row.usage, Usage::default());
+        assert_eq!(unpriced_row.cost_micro_usd, 0);
+        assert_eq!(unpriced_row.acting_user_id, user_id);
+        assert_eq!(unpriced_row.bot_id, None);
+        assert_eq!(unpriced_row.model_name, "tts-1");
+        assert!(
+            unpriced_row.idempotency_key.starts_with("assist:speech:"),
+            "{}",
+            unpriced_row.idempotency_key
+        );
+        assert!(unpriced_row.deployment_synced);
+
+        let attributed: Vec<_> = rows
+            .iter()
+            .filter(|row| row.bot_id == Some(bot_id))
+            .collect();
+        assert_eq!(
+            attributed.len(),
+            3,
+            "every attributed attempt names the Bot"
+        );
+        assert!(
+            attributed
+                .iter()
+                .all(|row| row.bot_name.as_deref() == Some("Ada"))
+        );
+        let characters = attributed
+            .iter()
+            .find(|row| row.cost_micro_usd == 61_440 && row.pricing_status == PricingStatus::Priced)
+            .expect("character-priced row");
+        assert_eq!(
+            characters.usage,
+            Usage::default(),
+            "no tokens were reported"
+        );
+        let reported = attributed
+            .iter()
+            .find(|row| row.pricing_status == PricingStatus::Reported)
+            .expect("reported row");
+        assert_eq!(reported.cost_micro_usd, 42_000);
+        let empty = attributed
+            .iter()
+            .find(|row| row.pricing_status == PricingStatus::Priced && row.cost_micro_usd == 0)
+            .expect("empty-text row");
+        assert_ne!(empty.id, characters.id);
+        assert_eq!(
+            attributed
+                .iter()
+                .map(|row| row.idempotency_key.as_str())
+                .collect::<HashSet<_>>()
+                .len(),
+            3
+        );
+
+        let deployment_row = rows
+            .iter()
+            .find(|row| row.provider_scope == ProviderScope::Deployment)
+            .expect("deployment row");
+        // $0.60 input + $6.00 output + $0.065536 for the text.
+        assert_eq!(deployment_row.cost_micro_usd, 6_665_536);
+        assert_eq!(deployment_row.pricing_status, PricingStatus::Priced);
+        assert!(deployment_row.deployment_synced);
+        let debits = stub.recorded_debits.lock().unwrap();
+        assert_eq!(debits.len(), 1);
+        assert_eq!(debits[0].space_id, space_id);
+        assert_eq!(debits[0].cost_micro_usd, 6_665_536);
+        assert_eq!(debits[0].model_name, "gpt-4o-mini-tts");
+    }
+
+    #[tokio::test]
     async fn transcription_meter_records_every_attempt_and_bills_audio() {
         let dir = tempfile::tempdir().expect("tempdir");
         let home = Home::open(dir.path()).expect("open home");
@@ -1700,6 +1908,7 @@ mod proptests {
             reasoning: None,
             context_over_200k: None,
             audio_input_per_minute: Some(6_000),
+            tts_per_million_chars: None,
         };
         let metered = RunUsageMeter::transcribe(
             store.clone(),

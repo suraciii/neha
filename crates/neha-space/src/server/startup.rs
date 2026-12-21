@@ -1290,6 +1290,7 @@ impl SpaceServer {
             workers_running: AtomicU64::new(0),
             uploads: Mutex::new(std::collections::HashMap::new()),
             voice_locks: Mutex::new(std::collections::HashMap::new()),
+            speech_locks: Mutex::new(std::collections::HashMap::new()),
             ui,
             session_cookie,
             external_origin,
@@ -1348,7 +1349,27 @@ impl SpaceServer {
     /// An Account has at most one transcription in flight; a second call
     /// while one runs is refused `429` instead of queueing behind it.
     pub(super) fn voice_lock(&self, account: Id) -> Arc<tokio::sync::Mutex<()>> {
-        let mut locks = self.voice_locks.lock().expect("voice lock");
+        Self::account_lock(&self.voice_locks, account)
+    }
+
+    /// Returns the lock that serializes read-aloud requests for one Account.
+    ///
+    /// An Account has at most one speech request in flight — from the body to
+    /// the Provider's first byte; the audio stream itself holds no lock — and
+    /// a second call meanwhile is refused `429` instead of queueing behind it.
+    /// The lock is separate from [`Self::voice_lock`], so dictating while a
+    /// reply is being read aloud is never refused.
+    pub(super) fn speech_lock(&self, account: Id) -> Arc<tokio::sync::Mutex<()>> {
+        Self::account_lock(&self.speech_locks, account)
+    }
+
+    /// Returns the per-Account lock one voice route serializes on, dropping
+    /// entries whose last holder has gone.
+    fn account_lock(
+        locks: &Mutex<std::collections::HashMap<Id, std::sync::Weak<tokio::sync::Mutex<()>>>>,
+        account: Id,
+    ) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = locks.lock().expect("voice lock");
         if let Some(lock) = locks.get(&account).and_then(std::sync::Weak::upgrade) {
             return lock;
         }
@@ -1806,6 +1827,12 @@ impl SpaceServer {
             )
             .route("/api/files/{id}", get(file_download))
             .route("/api/voice/config", get(crate::server::voice::config))
+            .route(
+                "/api/voice/speech",
+                post(crate::server::voice::speech).layer(DefaultBodyLimit::max(
+                    crate::server::voice::MAX_VOICE_SPEECH_BYTES,
+                )),
+            )
             .route(
                 "/api/voice/transcribe",
                 post(crate::server::voice::transcribe).layer(DefaultBodyLimit::max(

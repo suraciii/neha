@@ -395,10 +395,31 @@ fn the_shipped_catalog_carries_the_builtin_speech_defaults() {
     let whisper_pricing = whisper.pricing.as_ref().unwrap();
     assert_eq!(whisper_pricing.audio_input_per_minute, Some(6_000));
     assert_eq!(whisper_pricing.calculate_audio_input(60_000), 6_000);
+
+    // OpenAI's text-to-speech Models bill by input character, in the order
+    // the speech route prefers them: the mini Model first, then the tts-1
+    // pair by quality.
+    for (id, name, rate) in [
+        ("gpt-4o-mini-tts", "GPT-4o mini TTS", 16_000_000u64),
+        ("tts-1", "TTS-1", 15_000_000),
+        ("tts-1-hd", "TTS-1 HD", 30_000_000),
+    ] {
+        let tts = &openai.models[id];
+        assert_eq!(tts.name, name, "{id}");
+        assert_eq!(tts.speech, Some(SpeechRole::Synthesize), "{id}");
+        assert!(!tts.tool_call && !tts.reasoning, "{id}");
+        let pricing = tts
+            .pricing
+            .as_ref()
+            .unwrap_or_else(|| panic!("{id} pricing"));
+        assert_eq!((pricing.input, pricing.output), (0, 0), "{id}");
+        assert_eq!(pricing.tts_per_million_chars, Some(rate), "{id}");
+        assert_eq!(pricing.calculate_tts_characters(1_000_000), rate, "{id}");
+    }
     assert_eq!(
         openai.default_model_name().as_deref(),
         Some("gpt-6.2-sol"),
-        "speech entries never become the Provider's chat default"
+        "transcription and synthesis entries never become the Provider's chat default"
     );
 
     let siliconflow = catalog.provider("siliconflow").unwrap();
@@ -440,6 +461,11 @@ fn builtin_speech_defaults_never_overwrite_existing_entries_or_invent_providers(
                         "type": "transcription",
                         "name": "Vendor Override",
                         "limit": {"context": 4096, "output": 512}
+                    },
+                    "tts-1": {
+                        "id": "tts-1",
+                        "type": "speech",
+                        "name": "Vendor TTS"
                     }
                 }
             }
@@ -448,8 +474,11 @@ fn builtin_speech_defaults_never_overwrite_existing_entries_or_invent_providers(
     let openai = catalog.provider("openai").unwrap();
     assert_eq!(openai.models["gpt-4o-transcribe"].name, "Vendor Override");
     assert_eq!(openai.models["gpt-4o-transcribe"].context_limit, 4096);
+    assert_eq!(openai.models["tts-1"].name, "Vendor TTS");
     assert!(openai.models.contains_key("gpt-4o-mini-transcribe"));
     assert!(openai.models.contains_key("whisper-1"));
+    assert!(openai.models.contains_key("gpt-4o-mini-tts"));
+    assert!(openai.models.contains_key("tts-1-hd"));
     assert!(catalog.provider("siliconflow").is_none());
 }
 

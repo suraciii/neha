@@ -1,11 +1,15 @@
-//! Speech-to-text over an OpenAI-compatible transcription endpoint.
+//! Speech over OpenAI-compatible endpoints: transcription in, synthesis out.
 //!
-//! One request posts the recording's original bytes as multipart form data and
-//! normalizes the reply into the shared usage vocabulary. There is no retry
-//! loop: the caller decides whether a failed dictation is attempted again.
+//! One transcription request posts the recording's original bytes as multipart
+//! form data and normalizes the reply into the shared usage vocabulary. One
+//! synthesis request posts the text and hands the Provider's audio back as a
+//! stream. Neither has a retry loop: the caller decides whether a failed call
+//! is attempted again.
 
+use futures_util::StreamExt;
 use neha::surface::ProviderProtocol;
 use neha::usage::{ProviderScope, Usage};
+use serde::Serialize;
 use serde_json::Value;
 
 use super::{ModelClient, ModelError};
@@ -100,6 +104,166 @@ impl ModelClient {
         let bytes = read_json_body(response).await?;
         let value: Value = serde_json::from_slice(&bytes).map_err(|_| protocol_error())?;
         parse_reply(&value)
+    }
+
+    /// Synthesizes one text through the Provider's `/audio/speech` endpoint
+    /// and returns the audio as a stream.
+    ///
+    /// Only OpenAI-compatible protocols serve the endpoint. The request is
+    /// attempted once: a refused or failed status comes back as a
+    /// [`ModelError`] without a retry, and only a 2xx answer yields a stream.
+    /// The stream runs on pools without a total timeout, so a long read-aloud
+    /// is bounded by the Provider's own pace rather than the chat attempt
+    /// budget; dropping it cancels the upstream request.
+    pub async fn synthesize_stream(
+        &self,
+        request: SynthesizeRequest<'_>,
+    ) -> Result<SynthesizeStream, ModelError> {
+        match request.protocol {
+            ProviderProtocol::ChatCompletions | ProviderProtocol::OpenAiResponses => {}
+            ProviderProtocol::AnthropicMessages => {
+                return Err(request_error(
+                    "the Anthropic Messages protocol does not support speech synthesis",
+                ));
+            }
+        }
+        let url = format!("{}/audio/speech", request.base_url.trim_end_matches('/'));
+        let mut builder = self
+            .post_stream_for_scope(&url, request.provider_scope)?
+            .json(&SpeechBody {
+                model: request.model,
+                input: request.input,
+                response_format: request.format.as_str(),
+                voice: request.voice,
+            });
+        if !request.api_key.trim().is_empty() {
+            builder = builder.bearer_auth(request.api_key);
+        }
+        let response = builder
+            .send()
+            .await
+            .map_err(|error| super::transport_error(&error))?;
+        let status = response.status();
+        if !status.is_success() {
+            let retry_after = super::retry_after(response.headers());
+            let body = read_error_body(response).await;
+            let detail = super::response_detail(status, &body, request.protocol, request.base_url);
+            return Err(map_status(status, retry_after, detail, body));
+        }
+        // Some gateways answer a successful status with a JSON error body.
+        // Handing those bytes to an audio decoder would play noise, so treat
+        // a declared JSON success as a protocol mismatch before streaming.
+        let json_content = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| {
+                value
+                    .trim_start()
+                    .to_ascii_lowercase()
+                    .starts_with("application/json")
+            });
+        if json_content {
+            return Err(protocol_error());
+        }
+        Ok(SynthesizeStream {
+            format: request.format,
+            response,
+        })
+    }
+}
+
+/// The audio container one synthesis asks the Provider for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpeechAudioFormat {
+    /// Uncompressed 24 kHz 16-bit little-endian mono PCM, which a browser
+    /// plays with the least delay because it needs no decoder.
+    Pcm,
+    /// MPEG audio, which every browser plays from a plain audio element.
+    Mpeg,
+}
+
+impl SpeechAudioFormat {
+    /// The `response_format` value the endpoint names.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pcm => "pcm",
+            Self::Mpeg => "mp3",
+        }
+    }
+
+    /// Parses the format name a speech request carries.
+    #[must_use]
+    pub fn from_request(value: &str) -> Option<Self> {
+        match value {
+            "pcm" => Some(Self::Pcm),
+            "mp3" => Some(Self::Mpeg),
+            _ => None,
+        }
+    }
+}
+
+/// One text-to-speech request to an OpenAI-compatible Provider.
+pub struct SynthesizeRequest<'a> {
+    /// The Provider's base address, such as `https://api.openai.com/v1`.
+    pub base_url: &'a str,
+    /// The Provider's API key; an empty key attaches no Authorization header.
+    pub api_key: &'a str,
+    /// The Model's name at the Provider.
+    pub model: &'a str,
+    /// The Provider's identifier, for logs and native state.
+    pub provider: &'a str,
+    /// Whether this call targets an Operator-configured Deployment Provider or
+    /// a tenant-configured Space/Personal Provider.
+    pub provider_scope: ProviderScope,
+    /// The protocol the Provider speaks.
+    pub protocol: ProviderProtocol,
+    /// The text to read aloud.
+    pub input: &'a str,
+    /// The Provider's voice name; `None` lets the Provider pick its default.
+    pub voice: Option<&'a str>,
+    /// The audio container to ask for.
+    pub format: SpeechAudioFormat,
+}
+
+/// The JSON body of one synthesis request.
+#[derive(Serialize)]
+struct SpeechBody<'a> {
+    model: &'a str,
+    input: &'a str,
+    response_format: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    voice: Option<&'a str>,
+}
+
+/// A successful synthesis reply whose audio streams on demand.
+///
+/// Only a 2xx answer yields a stream; a refused or failed request comes back
+/// as a [`ModelError`] before any audio is read. The body is neither buffered
+/// nor bounded by the chat attempt timeout, so a long read-aloud streams for
+/// as long as the Provider keeps sending; dropping the stream cancels the
+/// upstream request.
+#[derive(Debug)]
+pub struct SynthesizeStream {
+    /// The audio container the Provider was asked for.
+    pub format: SpeechAudioFormat,
+    response: reqwest::Response,
+}
+
+impl SynthesizeStream {
+    /// Consumes the reply into its audio chunks, in the order the Provider
+    /// sent them, without buffering or re-framing.
+    ///
+    /// A transport failure while streaming is the last item, as an
+    /// `io::Error` that ends the body for the HTTP caller.
+    pub fn into_byte_stream(
+        self,
+    ) -> impl futures_util::Stream<Item = Result<Vec<u8>, std::io::Error>> + Send + 'static {
+        self.response.bytes_stream().map(|chunk| match chunk {
+            Ok(bytes) => Ok(bytes.to_vec()),
+            Err(error) => Err(std::io::Error::other(super::transport_error(&error))),
+        })
     }
 }
 
@@ -283,9 +447,13 @@ mod tests {
     use axum::http::{HeaderMap, StatusCode};
     use axum::response::{IntoResponse, Response};
     use axum::routing::post;
+    use futures_util::StreamExt;
     use tokio::net::TcpListener;
+    use tokio::sync::Semaphore;
 
-    use super::{TranscribeRequest, recording_media};
+    use super::{
+        SpeechAudioFormat, SynthesizeRequest, SynthesizeStream, TranscribeRequest, recording_media,
+    };
     use crate::{ModelClient, ModelError, ProviderProtocol, ProviderScope, Usage};
 
     #[derive(Clone, Debug)]
@@ -299,16 +467,23 @@ mod tests {
         fn body_text(&self) -> String {
             String::from_utf8_lossy(&self.body).into_owned()
         }
+
+        fn json(&self) -> serde_json::Value {
+            serde_json::from_slice(&self.body).expect("a JSON request body")
+        }
     }
 
-    async fn fake_provider<F, Fut>(handler: F) -> (String, tokio::task::JoinHandle<()>)
+    async fn fake_endpoint<F, Fut>(
+        route: &'static str,
+        handler: F,
+    ) -> (String, tokio::task::JoinHandle<()>)
     where
         F: Fn(Captured) -> Fut + Send + Sync + 'static,
         Fut: std::future::Future<Output = Response> + Send + 'static,
     {
         let handler = Arc::new(handler);
         let app = Router::new().route(
-            "/v1/audio/transcriptions",
+            route,
             post(
                 move |State(handler): State<Arc<F>>, headers: HeaderMap, body: Bytes| async move {
                     let captured = Captured {
@@ -334,6 +509,54 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
         (format!("http://{addr}/v1"), task)
+    }
+
+    async fn fake_provider<F, Fut>(handler: F) -> (String, tokio::task::JoinHandle<()>)
+    where
+        F: Fn(Captured) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Response> + Send + 'static,
+    {
+        fake_endpoint("/v1/audio/transcriptions", handler).await
+    }
+
+    /// A speech fake: it records each request and answers `200` with `chunks`
+    /// in order, holding every chunk after the first until `release` gains a
+    /// permit, so a reader that buffered the whole reply would never see the
+    /// first chunk.
+    async fn fake_speech_provider(
+        chunks: Vec<Bytes>,
+        release: Arc<Semaphore>,
+    ) -> (
+        Arc<Mutex<Vec<Captured>>>,
+        String,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let seen: Arc<Mutex<Vec<Captured>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&seen);
+        let (base, task) = fake_endpoint("/v1/audio/speech", move |captured| {
+            let recorded = Arc::clone(&recorded);
+            let chunks = chunks.clone();
+            let release = Arc::clone(&release);
+            async move {
+                recorded.lock().unwrap().push(captured);
+                let body = Body::from_stream(futures_util::stream::unfold(
+                    (chunks.into_iter(), false, release),
+                    |(mut chunks, held, release)| async move {
+                        let chunk = chunks.next()?;
+                        if held {
+                            let _permit = Arc::clone(&release).acquire_owned().await;
+                        }
+                        Some((Ok::<_, std::io::Error>(chunk), (chunks, true, release)))
+                    },
+                ));
+                Response::builder()
+                    .header(CONTENT_TYPE, "application/octet-stream")
+                    .body(body)
+                    .unwrap()
+            }
+        })
+        .await;
+        (seen, base, task)
     }
 
     fn json_response(body: &str) -> Response {
@@ -681,5 +904,256 @@ mod tests {
         assert_eq!(reply.text, "responses");
         assert_eq!(reply.audio_milliseconds, Some(1_000));
         task.abort();
+    }
+
+    fn speech_request<'a>(base_url: &'a str, api_key: &'a str) -> SynthesizeRequest<'a> {
+        SynthesizeRequest {
+            base_url,
+            api_key,
+            model: "tts-1",
+            provider: "test-provider",
+            provider_scope: ProviderScope::Space,
+            protocol: ProviderProtocol::ChatCompletions,
+            input: "hello world",
+            voice: None,
+            format: SpeechAudioFormat::Pcm,
+        }
+    }
+
+    #[tokio::test]
+    async fn synthesis_streams_the_audio_chunks_in_order_without_buffering() {
+        let release = Arc::new(Semaphore::new(0));
+        let (seen, base, task) = fake_speech_provider(
+            vec![
+                Bytes::from_static(&[1, 2, 3]),
+                Bytes::from_static(&[4, 5]),
+                Bytes::from_static(&[6]),
+            ],
+            Arc::clone(&release),
+        )
+        .await;
+
+        let reply = client()
+            .synthesize_stream(speech_request(&base, "sk-test"))
+            .await
+            .unwrap();
+        assert_eq!(reply.format, SpeechAudioFormat::Pcm);
+        let mut stream = reply.into_byte_stream();
+        // The first chunk arrives while the Provider still holds the rest of
+        // the body: the reply streams instead of waiting for the whole answer.
+        let first = tokio::time::timeout(Duration::from_secs(5), stream.next())
+            .await
+            .expect("the first chunk must stream before the body ends")
+            .unwrap()
+            .unwrap();
+        assert_eq!(first, vec![1, 2, 3]);
+        release.add_permits(1);
+        let rest: Vec<Vec<u8>> =
+            tokio::time::timeout(Duration::from_secs(5), stream.collect::<Vec<_>>())
+                .await
+                .expect("the held chunks arrive once released")
+                .into_iter()
+                .map(Result::unwrap)
+                .collect();
+        assert_eq!(rest, vec![vec![4, 5], vec![6]]);
+
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].authorization.as_deref(), Some("Bearer sk-test"));
+        assert!(
+            seen[0].content_type.starts_with("application/json"),
+            "unexpected content type: {}",
+            seen[0].content_type
+        );
+        assert_eq!(
+            seen[0].json(),
+            serde_json::json!({
+                "model": "tts-1",
+                "input": "hello world",
+                "response_format": "pcm",
+            }),
+            "an unset voice stays off the wire"
+        );
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn synthesis_sends_the_requested_format_and_voice() {
+        // One permit up front: nothing is held, so the body streams through.
+        let (seen, base, task) = fake_speech_provider(
+            vec![
+                Bytes::from_static(&[0xff, 0xfb]),
+                Bytes::from_static(&[0x90, 0x00]),
+            ],
+            Arc::new(Semaphore::new(1)),
+        )
+        .await;
+        let mut request = speech_request(&base, "");
+        request.format = SpeechAudioFormat::Mpeg;
+        request.voice = Some("nova");
+        request.input = "你好";
+        let reply = client().synthesize_stream(request).await.unwrap();
+        assert_eq!(reply.format, SpeechAudioFormat::Mpeg);
+        let audio = audio_bytes(reply).await;
+        assert_eq!(audio, vec![0xff, 0xfb, 0x90, 0x00]);
+
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(
+            seen[0].authorization, None,
+            "an empty key attaches no Authorization header"
+        );
+        assert_eq!(
+            seen[0].json(),
+            serde_json::json!({
+                "model": "tts-1",
+                "input": "你好",
+                "response_format": "mp3",
+                "voice": "nova",
+            })
+        );
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn failed_synthesis_statuses_map_to_the_shared_error_vocabulary() {
+        let (base, task) = fake_endpoint("/v1/audio/speech", |_| async {
+            status_response(
+                StatusCode::UNAUTHORIZED,
+                r#"{"error":{"message":"bad key"}}"#,
+            )
+        })
+        .await;
+        let error = client()
+            .synthesize_stream(speech_request(&base, "sk-test"))
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            ModelError::Unauthorized { status: 401, ref detail } if detail.contains("bad key")
+        ));
+        task.abort();
+
+        let (base, task) = fake_endpoint("/v1/audio/speech", |_| async {
+            Response::builder()
+                .status(StatusCode::TOO_MANY_REQUESTS)
+                .header(CONTENT_TYPE, "application/json")
+                .header("retry-after", "3")
+                .body(Body::from(r#"{"error":{"message":"slow down"}}"#))
+                .unwrap()
+        })
+        .await;
+        let error = client()
+            .synthesize_stream(speech_request(&base, "sk-test"))
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            ModelError::RateLimited {
+                status: 429,
+                retry_after: Some(delay),
+                ..
+            } if delay == Duration::from_secs(3)
+        ));
+        task.abort();
+
+        let (base, task) = fake_endpoint("/v1/audio/speech", |_| async {
+            status_response(StatusCode::INTERNAL_SERVER_ERROR, "oops")
+        })
+        .await;
+        assert!(matches!(
+            client()
+                .synthesize_stream(speech_request(&base, "sk-test"))
+                .await
+                .unwrap_err(),
+            ModelError::Server { status: 500, .. }
+        ));
+        task.abort();
+
+        // A plain 4xx stays a `Request` refusal, which is what a speech route
+        // reads as "try the other audio format".
+        let (base, task) = fake_endpoint("/v1/audio/speech", |_| async {
+            status_response(
+                StatusCode::BAD_REQUEST,
+                r#"{"error":{"message":"pcm is not supported"}}"#,
+            )
+        })
+        .await;
+        assert!(matches!(
+            client()
+                .synthesize_stream(speech_request(&base, "sk-test"))
+                .await
+                .unwrap_err(),
+            ModelError::Request { status: 400, ref detail, .. }
+                if detail.contains("pcm is not supported")
+        ));
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_json_success_reply_is_a_protocol_mismatch_not_audio() {
+        let (base, task) = fake_endpoint("/v1/audio/speech", |_| async {
+            json_response(r#"{"error":{"message":"that voice is not available"}}"#)
+        })
+        .await;
+        assert!(matches!(
+            client()
+                .synthesize_stream(speech_request(&base, "sk-test"))
+                .await
+                .unwrap_err(),
+            ModelError::Protocol { .. }
+        ));
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn anthropic_synthesis_is_refused_before_any_request() {
+        let mut anthropic = speech_request("http://127.0.0.1:1/v1", "sk-test");
+        anthropic.protocol = ProviderProtocol::AnthropicMessages;
+        assert!(matches!(
+            client().synthesize_stream(anthropic).await,
+            Err(ModelError::Request { status: 400, .. })
+        ));
+    }
+
+    #[test]
+    fn speech_format_names_round_trip() {
+        for (format, name) in [
+            (SpeechAudioFormat::Pcm, "pcm"),
+            (SpeechAudioFormat::Mpeg, "mp3"),
+        ] {
+            assert_eq!(format.as_str(), name);
+            assert_eq!(SpeechAudioFormat::from_request(name), Some(format));
+        }
+        for rejected in ["", " PCM", "wav", "opus", "mpeg"] {
+            assert_eq!(
+                SpeechAudioFormat::from_request(rejected),
+                None,
+                "{rejected:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn openai_responses_protocol_reuses_the_speech_endpoint() {
+        let (seen, base, task) =
+            fake_speech_provider(vec![Bytes::from_static(&[9])], Arc::new(Semaphore::new(1))).await;
+        let mut responses = speech_request(&base, "sk-test");
+        responses.protocol = ProviderProtocol::OpenAiResponses;
+        let reply = client().synthesize_stream(responses).await.unwrap();
+        let audio = audio_bytes(reply).await;
+        assert_eq!(audio, vec![9]);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        task.abort();
+    }
+
+    /// Reads one reply to the end as the audio bytes it carried, in order.
+    async fn audio_bytes(reply: SynthesizeStream) -> Vec<u8> {
+        reply
+            .into_byte_stream()
+            .then(|chunk| async move { chunk.expect("a streamed audio chunk") })
+            .collect::<Vec<Vec<u8>>>()
+            .await
+            .concat()
     }
 }

@@ -29,6 +29,8 @@ pub struct CallEstimate {
     pub max_output_tokens: u32,
     /// Estimated milliseconds of audio input for a speech-to-text call.
     pub audio_milliseconds: u64,
+    /// Input characters a text-to-speech call will synthesize.
+    pub tts_characters: u64,
 }
 
 /// Fallback token counts used to estimate a reservation when a caller supplies
@@ -71,6 +73,9 @@ pub fn estimate_call_reservation_micro_usd(
         })
         .cost_micro_usd
         .saturating_add(rates.calculate_audio_input(estimate.audio_milliseconds));
+    // A speech synthesis call bills its input text by the character on top of
+    // the token fallback, so the exact text length sizes the reservation.
+    let cost = cost.saturating_add(rates.calculate_tts_characters(estimate.tts_characters));
     cost.max(1)
 }
 
@@ -413,6 +418,7 @@ mod tests {
                     estimated_input_tokens: 1,
                     max_output_tokens: 1,
                     audio_milliseconds: 0,
+                    tts_characters: 0,
                 }
             ),
             1
@@ -443,6 +449,43 @@ mod tests {
             ),
             360_000,
             "the voice route reserves a full hour of audio, never the client hint"
+        );
+
+        // A speech synthesis call adds the exact input text length at the
+        // per-character rate to the token fallback a priced Model reserves.
+        let speech_only = crate::usage::ModelPricing {
+            tts_per_million_chars: Some(15_000_000),
+            ..crate::usage::ModelPricing::free()
+        };
+        assert_eq!(
+            estimate_call_reservation_micro_usd(
+                Some(&speech_only),
+                CallEstimate {
+                    tts_characters: 4_096,
+                    ..CallEstimate::default()
+                }
+            ),
+            61_440,
+            "4,096 characters at $15 per million, with nothing to fall back to on tokens"
+        );
+        assert_eq!(
+            estimate_call_reservation_micro_usd(Some(&speech_only), CallEstimate::default()),
+            1,
+            "an empty estimate on a non-free Model still reserves one micro-USD"
+        );
+        let free_speech = crate::usage::ModelPricing {
+            tts_per_million_chars: Some(0),
+            ..crate::usage::ModelPricing::free()
+        };
+        assert_eq!(
+            estimate_call_reservation_micro_usd(
+                Some(&free_speech),
+                CallEstimate {
+                    tts_characters: 4_096,
+                    ..CallEstimate::default()
+                }
+            ),
+            0
         );
     }
 

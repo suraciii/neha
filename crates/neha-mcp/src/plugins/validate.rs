@@ -428,6 +428,21 @@ pub fn validate(files: &BTreeMap<String, Vec<u8>>) -> Result<Package, PluginErro
     for server in &mut servers {
         server.auth_required = client.auth_required_servers.contains(&server.key);
     }
+    // Setup is connection guidance for a pure-Skill package. A package with
+    // MCP servers has its own connection UI, so a setup declaration beside
+    // servers would be accepted but invisible; report and ignore it instead.
+    let setup = if servers.is_empty() {
+        client.setup
+    } else {
+        if client.setup.is_some() {
+            skipped.push(
+                "plugin.json: `extensions[\"ai.neha\"].setup` is only for a package with no MCP \
+                 servers, so it is ignored"
+                    .to_owned(),
+            );
+        }
+        None
+    };
 
     Ok(Package {
         manifest,
@@ -438,7 +453,7 @@ pub fn validate(files: &BTreeMap<String, Vec<u8>>) -> Result<Package, PluginErro
         engines: client.engines,
         mcp_outgoing_drafts: client.mcp_outgoing_drafts.0,
         mcp_outgoing_drafts_forced: client.mcp_outgoing_drafts.1,
-        setup: client.setup,
+        setup,
         skipped,
     })
 }
