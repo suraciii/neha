@@ -387,10 +387,8 @@ impl LocalRuntime {
                     {
                         return ActionResult::failed("the script command line is too long");
                     }
-                    let has_env = |target: &str| {
-                        environment
-                            .iter()
-                            .any(|(key, _)| key.eq_ignore_ascii_case(target))
+                    let has_env = |env: &[(String, String)], target: &str| {
+                        env.iter().any(|(key, _)| key.eq_ignore_ascii_case(target))
                             || (matches!(self.mode, Mode::Machine)
                                 && std::env::vars_os().any(|(key, value)| {
                                     !value.is_empty()
@@ -399,10 +397,10 @@ impl LocalRuntime {
                                             .is_some_and(|key| key.eq_ignore_ascii_case(target))
                                 }))
                     };
-                    if !has_env("PYTHONUTF8") {
+                    if !has_env(&environment, "PYTHONUTF8") {
                         environment.push(("PYTHONUTF8".to_owned(), "1".to_owned()));
                     }
-                    if !has_env("PYTHONIOENCODING") {
+                    if !has_env(&environment, "PYTHONIOENCODING") {
                         environment.push(("PYTHONIOENCODING".to_owned(), "utf-8".to_owned()));
                     }
                     let mut command = Command::new(&interpreter);
@@ -3476,7 +3474,10 @@ mod windows_command {
     }
 
     /// Formats one Win32 `lpCommandLine` string for `CreateProcessW`.
-    pub(super) fn build_windows_command_line(program: &str, arguments: &[String]) -> String {
+    pub(in super::super) fn build_windows_command_line(
+        program: &str,
+        arguments: &[String],
+    ) -> String {
         let mut line = String::new();
         // Windows always quotes argv[0], even when the path has no spaces.
         append_windows_argument(&mut line, program, true);
@@ -3517,7 +3518,7 @@ mod windows_command {
 
     /// Builds a `CREATE_UNICODE_ENVIRONMENT` UTF-16 block sorted
     /// case-insensitively by variable name, terminated by a double NUL.
-    pub(super) fn build_windows_environment_block(
+    pub(in super::super) fn build_windows_environment_block(
         host_vars: &[(OsString, OsString)],
         env_clear: bool,
         env_remove: &[OsString],
