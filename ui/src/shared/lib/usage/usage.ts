@@ -280,7 +280,8 @@ export function pricingIsFree(pricing: ModelPricing | null | undefined): boolean
     (pricing.cache_read ?? 0) === 0 &&
     (pricing.cache_write ?? 0) === 0 &&
     (pricing.reasoning ?? 0) === 0 &&
-    (pricing.audio_input_per_minute ?? 0) === 0
+    (pricing.audio_input_per_minute ?? 0) === 0 &&
+    (pricing.tts_per_million_chars ?? 0) === 0
   );
 }
 
@@ -297,15 +298,16 @@ export function formatModelRate(pricing: ModelPricing | null | undefined): strin
     if (micro % 10_000 === 0) return `$${usd.toFixed(2)}`;
     return `$${Number(usd.toFixed(4))}`;
   };
-  const audio = pricing.audio_input_per_minute ?? 0;
-  if (audio > 0) {
-    const tokens =
-      pricing.input !== 0 || pricing.output !== 0
-        ? `${rate(pricing.input)} / ${rate(pricing.output)} · `
-        : "";
-    return `${tokens}${rate(audio)}/min`;
+  const parts: string[] = [];
+  if (pricing.input !== 0 || pricing.output !== 0) {
+    parts.push(`${rate(pricing.input)} / ${rate(pricing.output)}`);
   }
-  return `${rate(pricing.input)} / ${rate(pricing.output)}`;
+  const audio = pricing.audio_input_per_minute ?? 0;
+  if (audio > 0) parts.push(`${rate(audio)}/min`);
+  const tts = pricing.tts_per_million_chars ?? 0;
+  if (tts > 0) parts.push(`${rate(tts)}/1M chars`);
+  if (parts.length === 0) return `${rate(pricing.input)} / ${rate(pricing.output)}`;
+  return parts.join(" · ");
 }
 
 /** Total budgeted tokens across the normalized five counters. */
