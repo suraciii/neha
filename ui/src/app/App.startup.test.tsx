@@ -32,7 +32,12 @@ import {
 } from "@/test/view";
 import { chooseWorkspace } from "@/test/workspace";
 
-const fault = vi.hoisted(() => ({ boards: false, runReader: false }));
+const fault = vi.hoisted(() => ({
+  boards: false,
+  runReader: false,
+  taskDialog: false,
+  taskDialogRenders: 0,
+}));
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -57,6 +62,11 @@ vi.mock("@/pages/boards", async (importOriginal) => {
     BoardsPage: (props: Parameters<typeof actual.BoardsPage>[0]) => {
       if (fault.boards) throw new Error("the Boards surface failed");
       return actual.BoardsPage(props);
+    },
+    TaskDialog: (props: Parameters<typeof actual.TaskDialog>[0]) => {
+      fault.taskDialogRenders += 1;
+      if (fault.taskDialog) throw new Error("the Task dialog failed");
+      return actual.TaskDialog(props);
     },
   };
 });
@@ -1126,6 +1136,8 @@ describe("App fault isolation", () => {
   afterEach(() => {
     fault.boards = false;
     fault.runReader = false;
+    fault.taskDialog = false;
+    fault.taskDialogRenders = 0;
   });
 
   it("keeps the shell mounted when a surface throws and Retry brings it back", async () => {
@@ -1177,6 +1189,71 @@ describe("App fault isolation", () => {
       expect(view.container.textContent).not.toContain("This part could not be shown");
     } finally {
       fault.runReader = false;
+    }
+  });
+
+  it("shows a failing TaskDialog in a visible modal alertdialog and closes cleanly on mobile", async () => {
+    mobile();
+    fault.taskDialog = true;
+    space.boards = [
+      {
+        board: "board1",
+        owner: "u1",
+        name: "Alpha Board",
+        claimants: [],
+        tags: [],
+        created: "2026-01-01T00:00:00.000Z",
+        standalone: true,
+        members: [{ member: { kind: "bot", id: "b1" }, added_by: "u1", role: "post" }],
+        archived: false,
+      },
+    ];
+    space.tasks = [
+      {
+        task: "t1",
+        group: "board1",
+        root_message: "m-task-1",
+        thread: "m-task-1",
+        owner: "u1",
+        assignee: null,
+        tags: [],
+        needs: [],
+        state: "ready",
+        active_run: null,
+        claimed_by: null,
+        created: "2026-01-01T09:00:00.000Z",
+        changed_seq: "1",
+      },
+    ];
+    const view = renderApp();
+    try {
+      await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+      await chooseWorkspace(view, "All Tasks");
+      await waitFor(() => expect(element(view, ".board-lanes__card")).toBeTruthy());
+
+      flush(() => fireEvent.click(element(view, ".board-lanes__card")));
+      const alertDialog = await waitFor(() => {
+        const dialog = document.querySelector<HTMLElement>('.dialog-layer [role="alertdialog"]');
+        expect(dialog).toBeTruthy();
+        return dialog as HTMLElement;
+      });
+      expect(alertDialog.textContent).toContain("This part could not be shown");
+      expect(view.container.querySelector(".all-tasks")).toBeTruthy();
+      const rendersBeforeClose = fault.taskDialogRenders;
+
+      const closeButton = Array.from(
+        alertDialog.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((known) => known.textContent?.trim() === "Close");
+      expect(closeButton).toBeTruthy();
+      flush(() => fireEvent.click(closeButton as HTMLButtonElement));
+
+      await waitFor(() =>
+        expect(document.querySelector('.dialog-layer [role="alertdialog"]')).toBeNull(),
+      );
+      expect(fault.taskDialogRenders).toBe(rendersBeforeClose);
+      expect(view.container.querySelector(".all-tasks")).toBeTruthy();
+    } finally {
+      fault.taskDialog = false;
     }
   });
 });

@@ -1253,7 +1253,8 @@ impl DbRead {
     }
 }
 
-/// Active write transaction across SQLite (`BEGIN IMMEDIATE`) or PostgreSQL.
+/// Active transaction across SQLite (`BEGIN IMMEDIATE` for writes, `BEGIN` for
+/// read snapshots) or PostgreSQL.
 pub enum DbTx {
     Sqlite(sqlx::Transaction<'static, sqlx::Sqlite>),
     #[cfg(feature = "postgres")]
@@ -1271,10 +1272,26 @@ impl DbTx {
         Ok(Self::Sqlite(tx))
     }
 
+    /// Starts a deferred read snapshot transaction on SQLite (`BEGIN`).
+    pub async fn begin_sqlite_read(pool: &SqlitePool) -> Result<Self, sqlx::Error> {
+        Ok(Self::Sqlite(pool.begin().await?))
+    }
+
     /// Starts an unscoped PostgreSQL transaction (for Control Plane tables).
     #[cfg(feature = "postgres")]
     pub async fn begin_postgres(pool: &PgPool) -> Result<Self, sqlx::Error> {
         Ok(Self::Postgres(pool.begin().await?))
+    }
+
+    /// Starts an unscoped `REPEATABLE READ READ ONLY` PostgreSQL snapshot
+    /// transaction (for multi-query Control Plane read aggregates).
+    #[cfg(feature = "postgres")]
+    pub async fn begin_postgres_repeatable_read(pool: &PgPool) -> Result<Self, sqlx::Error> {
+        let mut tx = pool.begin().await?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .execute(&mut *tx)
+            .await?;
+        Ok(Self::Postgres(tx))
     }
 
     /// Starts an unfenced Space-scoped PostgreSQL transaction.

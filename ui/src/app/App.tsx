@@ -82,10 +82,10 @@ import { spacePageBridge } from "@/shared/desktop";
 import { t, useCatalog } from "@/shared/i18n";
 import {
   browserConnectHintApplies,
+  createPushSyncCoordinator,
   currentPushEnvironment,
   dismissBrowserConnectHint,
   lastKnownDeploymentMode,
-  syncExistingPushSubscription,
   takeBrowserConnectHint,
 } from "@/shared/lib/browser";
 import { isSoloOwnerBoard, isSoloOwnerContainer } from "@/shared/lib/domain";
@@ -167,7 +167,9 @@ export default function App() {
     clearForSignedOut,
     resetHostedInvitationCount,
     invalidateComputers,
+    sharedSettingsReads,
   } = reads;
+  const pushSync = createPushSyncCoordinator();
 
   let chatRuntime!: ReturnType<typeof createChatRuntime>;
   let recordFeed!: ReturnType<typeof createRecordFeed>;
@@ -915,12 +917,16 @@ export default function App() {
 
   // Re-post the browser's existing Web Push subscription as soon as the
   // signed-in page opens, before (and without) the User visiting Settings.
-  // The Notifications section still owns its inline state when opened.
+  // The Notifications section shares this coordinator so opening Settings does
+  // not repeat the subscribe POST and turning notifications off cancels any
+  // older startup sync still in flight.
   createEffect(
     () => (hostFallback() ? null : (shellState.account?.id ?? null)),
     (account, previous) => {
-      if (account === null || account === previous) return;
-      void syncExistingPushSubscription(currentPushEnvironment());
+      if (account === previous) return;
+      pushSync.reset();
+      if (account === null) return;
+      void pushSync.syncExisting(currentPushEnvironment());
     },
   );
 
@@ -1119,6 +1125,7 @@ export default function App() {
 
   onCleanup(() => {
     invalidateComputers();
+    pushSync.reset();
     navigation.dispose();
     clearGroupMembersRequest();
     clearBoardFocus();
@@ -1760,6 +1767,8 @@ export default function App() {
                                   updateShell({ providers, models })
                                 }
                                 readComputers={readComputers}
+                                sharedReads={sharedSettingsReads}
+                                pushSync={pushSync}
                                 refreshVault={refreshVault}
                                 computerEvents={computerEvents}
                                 ruleEvents={ruleEvents}
@@ -1865,55 +1874,57 @@ export default function App() {
                       navigation it starts. The cold dialog loads on demand. */}
                       <Show keyed when={taskCard.state()}>
                         {(card) => (
-                          <Loading fallback={null}>
-                            <TaskDialog
-                              target={card.target}
-                              initialTask={card.initialTask}
-                              initialTitle={card.initialTitle}
-                              account={account()}
-                              boards={taskDialogBoards()}
-                              groups={chatState.groups}
-                              users={chatState.users}
-                              bots={chatState.bots}
-                              computers={chatState.computers}
-                              credentials={Object.values(chatState.requests)}
-                              vaultEntries={settingsState.vault}
-                              approvalDecisions={() => chatState.approvalDecisions}
-                              commands={commands}
-                              events={() => boardEvents() + boardContentEvents() + taskEvents()}
-                              pageEvents={pageEvents()}
-                              peopleEvents={peopleEvents()}
-                              soloLocal={soloLocal()}
-                              publicPagesEnabled={publicPagesEnabled()}
-                              onVaultChanged={refreshVault}
-                              onOpenBotChat={(bot) => {
-                                const known = chatState.bots.find((row) => row.id === bot);
-                                if (!known) return;
-                                void taskCard.closeThen(() => {
-                                  void openBotChat(known);
-                                });
-                              }}
-                              onOpenApprovalsSettings={() => {
-                                void taskCard.closeThen(() => {
-                                  openApprovalsSettings();
-                                });
-                              }}
-                              onOpenAction={(target) => {
-                                if (target.kind === "remote_access") {
-                                  return openActionTarget(target);
-                                }
-                                return taskCard.closeThen(() => openActionTarget(target));
-                              }}
-                              onOpenSource={(target) => revealTaskSource(target)}
-                              onClose={() => taskCard.close()}
-                              onTaskChanged={() => {
-                                refreshAttention();
-                              }}
-                              outsideFilter={card.options.outsideFilter}
-                              onRegisterBack={(handler) => taskCard.registerBack(handler)}
-                              nextRequest={null}
-                            />
-                          </Loading>
+                          <FaultBoundary modal onClose={() => taskCard.close()}>
+                            <Loading fallback={null}>
+                              <TaskDialog
+                                target={card.target}
+                                initialTask={card.initialTask}
+                                initialTitle={card.initialTitle}
+                                account={account()}
+                                boards={taskDialogBoards()}
+                                groups={chatState.groups}
+                                users={chatState.users}
+                                bots={chatState.bots}
+                                computers={chatState.computers}
+                                credentials={Object.values(chatState.requests)}
+                                vaultEntries={settingsState.vault}
+                                approvalDecisions={() => chatState.approvalDecisions}
+                                commands={commands}
+                                events={() => boardEvents() + boardContentEvents() + taskEvents()}
+                                pageEvents={pageEvents()}
+                                peopleEvents={peopleEvents()}
+                                soloLocal={soloLocal()}
+                                publicPagesEnabled={publicPagesEnabled()}
+                                onVaultChanged={refreshVault}
+                                onOpenBotChat={(bot) => {
+                                  const known = chatState.bots.find((row) => row.id === bot);
+                                  if (!known) return;
+                                  void taskCard.closeThen(() => {
+                                    void openBotChat(known);
+                                  });
+                                }}
+                                onOpenApprovalsSettings={() => {
+                                  void taskCard.closeThen(() => {
+                                    openApprovalsSettings();
+                                  });
+                                }}
+                                onOpenAction={(target) => {
+                                  if (target.kind === "remote_access") {
+                                    return openActionTarget(target);
+                                  }
+                                  return taskCard.closeThen(() => openActionTarget(target));
+                                }}
+                                onOpenSource={(target) => revealTaskSource(target)}
+                                onClose={() => taskCard.close()}
+                                onTaskChanged={() => {
+                                  refreshAttention();
+                                }}
+                                outsideFilter={card.options.outsideFilter}
+                                onRegisterBack={(handler) => taskCard.registerBack(handler)}
+                                nextRequest={null}
+                              />
+                            </Loading>
+                          </FaultBoundary>
                         )}
                       </Show>
                       <Show keyed when={groupSettings()}>

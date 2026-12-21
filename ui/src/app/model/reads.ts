@@ -3,13 +3,13 @@
 // identity factors, and the Console links/operator posture. Signals live here
 // so the shell and Settings observe the same answers; writes stay with the
 // app that owns the stores.
-import { createEffect, createSignal, untrack } from "solid-js";
+import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
 import { type ConsoleLinks, fetchSpaceInvitationCount } from "@/app/shell/consoleLinks";
 import type { ChatState } from "@/pages/chat";
-import type { SettingsState } from "@/pages/settings";
+import type { SettingsState, SharedSettingsReads } from "@/pages/settings";
 import { lockedOutIfSignedOut as lockedOutRule } from "@/shared/account";
 import type { Commands, Computer, DeploymentConfig, HostMe, User } from "@/shared/api";
-import { api, consoleUrl, isLocalDeployment, isSoloLocal } from "@/shared/api";
+import { api, consoleUrl, isLocalDeployment, isSoloLocal, resolveDeployment } from "@/shared/api";
 import { spacePageBridge } from "@/shared/desktop";
 import { computerDisplayName } from "@/shared/lib/computers";
 import { failureLooksLikeOfflineComputer, messageFor } from "@/shared/lib/errors";
@@ -247,6 +247,7 @@ export function createAppReads(inputs: AppReadsInputs) {
   function clearForSignedOut() {
     hostedSpaceRead += 1;
     hostIdentityRead += 1;
+    invalidateSharedSettingsReads();
     setHostedSpace(null);
     setHostIdentity(null);
   }
@@ -260,18 +261,32 @@ export function createAppReads(inputs: AppReadsInputs) {
     computersGeneration += 1;
   }
 
-  // The record events other clients raise for People and Providers. They live
-  // here, above the lazily loaded Settings page, so a changed role, member
-  // list, or Model list still reaches the shell while the dialog has never
-  // been opened (or is closed again). The Settings model owns the same reads
-  // for its own Retry controls when it is open.
+  // The Space-wide Settings reads and the record events other clients raise
+  // for People and Providers. They live here, above the lazily loaded Settings
+  // page, so a changed role, member list, or Model list still reaches the
+  // shell while the dialog has never been opened (or is closed again), and
+  // Settings shares the exact same monotonic counters when it is open.
   const [peopleEvents, setPeopleEvents] = createSignal(0);
   const [providerEvents, setProviderEvents] = createSignal(0);
   let peopleSyncRead = 0;
   let policiesSyncRead = 0;
+  let desktopCapabilitySyncRead = 0;
   let invitationsSyncRead = 0;
   let providersSyncRead = 0;
   let defaultThinkingSyncRead = 0;
+
+  function invalidateSharedSettingsReads(): void {
+    peopleSyncRead += 1;
+    policiesSyncRead += 1;
+    desktopCapabilitySyncRead += 1;
+    invitationsSyncRead += 1;
+    providersSyncRead += 1;
+    defaultThinkingSyncRead += 1;
+  }
+
+  function invalidateInvitations(): void {
+    invitationsSyncRead += 1;
+  }
 
   // A sign-out or account change retires every in-flight event read exactly
   // as the Settings page's cleanup did before these syncs moved above it.
@@ -279,13 +294,17 @@ export function createAppReads(inputs: AppReadsInputs) {
     () => shellState.account?.id ?? null,
     (account, previous) => {
       if (previous === undefined || account === previous) return;
-      peopleSyncRead += 1;
-      policiesSyncRead += 1;
-      invitationsSyncRead += 1;
-      providersSyncRead += 1;
-      defaultThinkingSyncRead += 1;
+      invalidateSharedSettingsReads();
     },
   );
+
+  onCleanup(() => {
+    computersGeneration += 1;
+    hostedSpaceRead += 1;
+    hostIdentityRead += 1;
+    hostedInvitationCountRead += 1;
+    invalidateSharedSettingsReads();
+  });
 
   function applyMembers(members: Awaited<ReturnType<typeof api.spaceMembers>>): void {
     const users: User[] = members.map((member) => ({
@@ -294,7 +313,7 @@ export function createAppReads(inputs: AppReadsInputs) {
       role: member.role === "owner" || member.role === "admin" ? member.role : "member",
       authenticator: member.has_authenticator,
     }));
-    const me = shellState.account;
+    const me = untrack(() => shellState.account);
     const self = me ? users.find((known) => known.id === me.id) : undefined;
     const patch: Partial<SettingsState> = { members, users, usersStatus: "ready" };
     if (me && self && (me.role !== self.role || me.is_admin !== (self.role !== "member"))) {
@@ -315,19 +334,18 @@ export function createAppReads(inputs: AppReadsInputs) {
     updateSettings({ policiesStatus: "loading" });
     try {
       const space = await commands.command("space_settings");
+      const resolved = await resolveDeployment(space);
       if (read !== policiesSyncRead) return false;
-      const known = settingsState.deployment ?? deployment();
-      const patch: Partial<SettingsState> = {
+      updateSettings({
+        deployment: resolved,
         standingWorkPaused: space.standing_work_paused,
         allowPersonalProviders: space.allow_personal_providers ?? true,
         spaceSettingsLoaded: true,
         policiesStatus: "ready",
-        defaultThinking: space.default_thinking ?? null,
-      };
-      if (known !== null) {
-        patch.deployment = space.space_name ? { ...known, space_name: space.space_name } : known;
-      }
-      updateSettings(patch);
+      });
+      // The level belongs to the default Model, so it is read against the
+      // Model list rather than from this policy answer alone.
+      void syncDefaultThinking();
       return true;
     } catch {
       if (read === policiesSyncRead) updateSettings({ policiesStatus: "error" });
@@ -336,8 +354,10 @@ export function createAppReads(inputs: AppReadsInputs) {
   }
 
   async function syncDesktopCapability(): Promise<void> {
+    const read = ++desktopCapabilitySyncRead;
     try {
       const capabilities = await commands.command("computer_capabilities");
+      if (read !== desktopCapabilitySyncRead) return;
       updateSettings({ computersCapability: capabilities });
     } catch {
       // The next Settings open reads the capability again.
@@ -346,11 +366,11 @@ export function createAppReads(inputs: AppReadsInputs) {
 
   async function syncInvitations(): Promise<void> {
     const read = ++invitationsSyncRead;
-    if (soloLocal()) {
+    if (untrack(soloLocal)) {
       updateSettings({ invitations: [], invitationsStatus: "idle" });
       return;
     }
-    if (shellState.account?.is_admin !== true) {
+    if (untrack(() => shellState.account?.is_admin) !== true) {
       updateSettings({ invitations: [], invitationsStatus: "idle" });
       return;
     }
@@ -364,33 +384,50 @@ export function createAppReads(inputs: AppReadsInputs) {
     }
   }
 
+  async function readUsers(read: number): Promise<boolean> {
+    try {
+      const members = await api.spaceMembers();
+      if (read !== peopleSyncRead) return false;
+      applyMembers(members);
+      return true;
+    } catch {
+      if (read === peopleSyncRead) updateSettings({ usersStatus: "error" });
+      return false;
+    }
+  }
+
+  // Members owns a Retry for its list alone. It must not turn that retry into
+  // a policy or invitation read, nor publish those companion failures globally.
+  async function syncUsers(): Promise<void> {
+    const read = ++peopleSyncRead;
+    updateSettings({ usersStatus: "loading" });
+    await readUsers(read);
+  }
+
   // A User joined, moved role, or an Admin changed the Space's settings or
   // Desktop quotas: the People list, the Space policies, the Desktop
   // capability, and an Admin's invitations read again. The signed-in Account
   // takes its own role from the same answer.
-  async function syncPeople(): Promise<void> {
+  async function syncPeople(readPolicies = true): Promise<void> {
     const read = ++peopleSyncRead;
     updateSettings({ usersStatus: "loading" });
-    const readDeployment = untrack(() => settingsState.deployment) === null;
+    const readDeployment = readPolicies && untrack(() => settingsState.deployment) === null;
     if (readDeployment) await syncSpacePolicies();
     if (read !== peopleSyncRead) return;
-    let members: Awaited<ReturnType<typeof api.spaceMembers>>;
-    try {
-      members = await api.spaceMembers();
-    } catch {
-      if (read === peopleSyncRead) updateSettings({ usersStatus: "error" });
-      return;
+    const usersLoaded = await readUsers(read);
+    if (read !== peopleSyncRead) return;
+    if (usersLoaded) {
+      // The answer is in the store; let one settle turn pass so the invitation
+      // read sees the Account role and member posture it just produced.
+      await Promise.resolve();
+      if (read !== peopleSyncRead) return;
     }
-    if (read !== peopleSyncRead) return;
-    applyMembers(members);
-    // The answer is in the store; let one settle turn pass so the invitation
-    // read sees the Account role and member posture it just produced.
-    await Promise.resolve();
-    if (read !== peopleSyncRead) return;
+    // Each companion read owns its status; a refused Users list does not
+    // suppress their independent refreshes or Retry states.
     await Promise.all([
-      !readDeployment ? syncSpacePolicies() : Promise.resolve(),
-      syncDesktopCapability(),
-      shellState.account?.is_admin === true ? syncInvitations() : Promise.resolve(),
+      readPolicies && !readDeployment ? syncSpacePolicies() : Promise.resolve(),
+      readPolicies ? syncDesktopCapability() : Promise.resolve(),
+      untrack(() => shellState.account?.is_admin === true) ? syncInvitations() : Promise.resolve(),
     ]);
   }
 
@@ -424,6 +461,17 @@ export function createAppReads(inputs: AppReadsInputs) {
       if (read === providersSyncRead) updateSettings({ providersStatus: "error" });
     }
   }
+
+  const sharedSettingsReads: SharedSettingsReads = {
+    refreshUsers: syncUsers,
+    refreshPeople: syncPeople,
+    refreshSpacePolicies: syncSpacePolicies,
+    refreshDesktopCapability: syncDesktopCapability,
+    refreshInvitations: syncInvitations,
+    refreshProviders: syncProviders,
+    refreshDefaultThinking: syncDefaultThinking,
+    invalidateInvitations,
+  };
 
   createEffect(
     () => peopleEvents(),
@@ -464,6 +512,7 @@ export function createAppReads(inputs: AppReadsInputs) {
     clearForSignedOut,
     resetHostedInvitationCount,
     invalidateComputers,
+    sharedSettingsReads,
     peopleEvents,
     setPeopleEvents,
     providerEvents,

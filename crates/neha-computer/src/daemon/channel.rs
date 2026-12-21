@@ -1146,15 +1146,12 @@ pub(super) async fn serve_channel(deps: ChannelDeps<'_>) -> Result<()> {
             .take()
             .expect("the completed control worker result")
     } else {
-        match finish_channel_task(&mut control_worker).await {
-            Ok(result) => result,
-            Err(error) => {
-                if error.is_panic() {
-                    panic = true;
-                }
-                Err(channel_join_error(error))
-            }
+        let (result, panicked) =
+            joined_control_result(finish_channel_task(&mut control_worker).await);
+        if panicked {
+            panic = true;
         }
+        result
     };
     // The reader and worker are gone, so the executor is too: stop its
     // blocking worker (which holds an answer sender) and close any portal
@@ -2148,6 +2145,19 @@ fn joined_reader_result(
     match result {
         Ok(result) => result,
         Err(error) => Err(channel_join_error(error)),
+    }
+}
+
+fn joined_control_result(
+    result: Result<Result<(), anyhow::Error>, tokio::task::JoinError>,
+) -> (Result<(), anyhow::Error>, bool) {
+    match result {
+        Ok(result) => (result, false),
+        Err(error) if error.is_panic() => (Err(channel_join_error(error)), true),
+        // Teardown aborts a slow control operation after `CANCEL_GRACE`; do not
+        // let that synthetic abort overwrite a clean daemon stop (`ChannelStopped`).
+        Err(error) if error.is_cancelled() => (Ok(()), false),
+        Err(error) => (Err(channel_join_error(error)), false),
     }
 }
 
@@ -6609,5 +6619,26 @@ mod permission_tests {
             "{}",
             output.text
         );
+    }
+
+    #[tokio::test]
+    async fn cancelled_control_worker_during_teardown_does_not_override_clean_stop() {
+        let task = tokio::spawn(async { std::future::pending::<anyhow::Result<()>>().await });
+        task.abort();
+        let (result, panicked) = super::joined_control_result(task.await);
+        assert!(result.is_ok(), "teardown abort must not surface an error");
+        assert!(!panicked);
+
+        let (result, panicked) =
+            super::joined_control_result(Ok(Err(anyhow::anyhow!("geometry failed"))));
+        assert!(result.is_err());
+        assert!(!panicked);
+
+        let panic_task: tokio::task::JoinHandle<anyhow::Result<()>> = tokio::spawn(async {
+            panic!("boom");
+        });
+        let (result, panicked) = super::joined_control_result(panic_task.await);
+        assert!(result.is_err());
+        assert!(panicked);
     }
 }

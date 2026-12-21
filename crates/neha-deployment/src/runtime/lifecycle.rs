@@ -215,18 +215,24 @@ impl DeploymentRuntime {
             let Some(pool) = self.cp.store.control_pool() else {
                 return Ok(());
             };
-            let rows = sqlx::query_as::<_, (String, i64, bool, i64)>(
-                "SELECT d.space_id::text, d.epoch, d.keep_data, d.current_epoch \
-                 FROM neha_pending_worker_cleanups() AS d \
-                 JOIN host_spaces hs ON hs.id = d.space_id::text \
-                 WHERE hs.compute_pool = $1 \
-                   AND ((hs.deleted_at IS NULL AND hs.status <> 'deleted') \
-                        OR (hs.status = 'deleted' AND hs.deleted_at IS NOT NULL)) \
-                 ORDER BY hs.created_at, hs.id",
+            let rows = tokio::time::timeout(
+                neha_host::types::BACKGROUND_STEP_TIMEOUT,
+                sqlx::query_as::<_, (String, i64, bool, i64)>(
+                    "SELECT d.space_id::text, d.epoch, d.keep_data, d.current_epoch \
+                     FROM neha_pending_worker_cleanups() AS d \
+                     JOIN host_spaces hs ON hs.id = d.space_id::text \
+                     WHERE hs.compute_pool = $1 \
+                       AND ((hs.deleted_at IS NULL AND hs.status <> 'deleted') \
+                            OR (hs.status = 'deleted' AND hs.deleted_at IS NOT NULL)) \
+                     ORDER BY hs.created_at, hs.id",
+                )
+                .bind(self.compute_pool.as_str())
+                .fetch_all(&pool),
             )
-            .bind(self.compute_pool.as_str())
-            .fetch_all(&pool)
-            .await;
+            .await
+            .map_err(|_| {
+                HostingError::Message("the pending Worker cleanup scan timed out".to_owned())
+            })?;
             match rows {
                 Ok(rows) => {
                     for (space_id, epoch, keep_data, current_epoch) in rows {

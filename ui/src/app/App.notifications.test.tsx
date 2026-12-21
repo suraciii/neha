@@ -532,5 +532,16 @@ describe("the signed-in page's push lifecycle", () => {
       }),
     );
     expect(view.container.querySelector(".settings")).toBeNull();
+
+    // Opening Settings -> Notifications reuses the confirmed startup sync
+    // instead of sending a duplicate subscribe POST for the same subscription.
+    await openSettingsSection(view, "Notifications");
+    await waitFor(() => {
+      const toggle = view.baseElement.querySelector<HTMLInputElement>(
+        '.settings-notifications__device input[role="switch"]',
+      );
+      expect(toggle?.checked).toBe(true);
+    });
+    expect(subscribe).toHaveBeenCalledTimes(1);
   });
 });

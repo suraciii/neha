@@ -8,7 +8,7 @@ export {
   requestComputerAdd,
   type SettingsSection,
 } from "./model/route";
-export type { SettingsState } from "./model/store";
+export type { SettingsState, SharedSettingsReads } from "./model/store";
 export { emptySettingsState } from "./model/store";
 export { mergeEntries } from "./model/vault";
 // The Settings dialog is a cold path: its model, views, and styles load on first open.
