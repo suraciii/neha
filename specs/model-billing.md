@@ -17,7 +17,7 @@ Separating who supplies a resource from who consumes it keeps Personal keys priv
 
 - **Cost follows the Acting User for Models, and the owner for Compute**: Runs, Subagents, Automations, Board Tasks, and compaction bill Model spend to the Acting User. Hosted Compute bills the Computer's owner so shared-Bot machine costs stay predictable.
 - **Immutable ledger history**: Recorded charges snapshot their rate and stay stable across later price edits, Bot deletions, and Member departures.
-- **Refuse before waking**: Credit and quota admission run before starting a Hosted Worker or upstream Model call; draining stops compute cleanly while preserving Workspace files.
+- **Refuse before waking**: Credit and quota admission run before starting a Hosted Worker or upstream Model call; draining stops compute cleanly while preserving the working directory's files.
 - **Keys and Personal Models stay strictly isolated**: Deployment keys live strictly on the Control Plane. Personal Providers stay private, run only in the owner's solo containers, and are refused at a shared container's Run boundary while the Bot's 1:1 Chat keeps working.
 
 ## Gaps
