@@ -67,11 +67,13 @@ import {
   emptyChatState,
   RunDetailsView,
   requestPageOpen,
+  setDraft,
 } from "@/pages/chat";
 import { clearPendingPluginFocus, LibraryPage } from "@/pages/library";
 import { SearchPage } from "@/pages/search";
 import {
   clearComputerAddRequest,
+  clearComputerDetailRequest,
   clearModelConfigRequest,
   emptySettingsState,
   mergeEntries,
@@ -79,10 +81,10 @@ import {
   type SettingsState,
 } from "@/pages/settings";
 import { type VaultHead, VaultPage } from "@/pages/vault";
-import { type Bot, Commands, type Group, isLocalDeployment } from "@/shared/api";
+import { api, type Bot, Commands, type Group, isLocalDeployment } from "@/shared/api";
 import { normalizeDeviceCode, returnToFromLocation } from "@/shared/authentication";
 import { spacePageBridge } from "@/shared/desktop";
-import { t, useCatalog } from "@/shared/i18n";
+import { locale, t, useCatalog } from "@/shared/i18n";
 import {
   browserConnectHintApplies,
   createPushSyncCoordinator,
@@ -212,6 +214,29 @@ export default function App() {
       setSignOutError(null);
     },
   );
+  // Silently sync the User's active UI locale (`en-US` / `zh-CN`) to the Space
+  // so external chat channels (WeChat and Telegram) follow the client language.
+  let lastSyncedLocaleKey: string | null = null;
+  createEffect(
+    () => {
+      const account = shellState.account;
+      const currentLocale = locale();
+      return account && shellState.workspace === "ready"
+        ? { key: `${account.id}:${currentLocale}`, locale: currentLocale }
+        : null;
+    },
+    (next) => {
+      if (!next) {
+        lastSyncedLocaleKey = null;
+        return;
+      }
+      if (next.key === lastSyncedLocaleKey) return;
+      lastSyncedLocaleKey = next.key;
+      if (typeof api.setMyLocale === "function") {
+        void api.setMyLocale(next.locale).catch(() => {});
+      }
+    },
+  );
   // The shell's "Connect phone…" request: either the Local Space URL's
   // `#connect-phone` fragment or the menu event on an already-open page. Both
   // open Settings at Account and ask that pane to open its Connect phone
@@ -288,6 +313,7 @@ export default function App() {
     screen,
     screenOf,
     openSettings,
+    openSettingsLink,
     closeSettings,
     requestAccountFocus,
     leaveSettingsTo,
@@ -307,6 +333,14 @@ export default function App() {
     taskEvents,
   });
   const [newBoardOpen, setNewBoardOpen] = createSignal(false);
+  // A tick for the Automations page: Standing Work and Run events can change
+  // the rows and an open history without a manual reload.
+  const [automationEvents, setAutomationEvents] = createSignal(0);
+  // The Task form waiting for the Board it asked to create. It stays mounted
+  // while the Board form covers it, so the answer returns straight to it.
+  const [boardReturn, setBoardReturn] = createSignal<((created: string | null) => void) | null>(
+    null,
+  );
   // The Group whose settings sheet is open, read once when the row menu opens
   // it so the sheet's fields start from that Group.
   const [groupSettings, setGroupSettings] = createSignal<Group | null>(null);
@@ -319,6 +353,7 @@ export default function App() {
       if (previous === true && !open) {
         clearPendingPluginFocus();
         clearComputerAddRequest();
+        clearComputerDetailRequest();
         clearModelConfigRequest();
       }
     },
@@ -513,6 +548,12 @@ export default function App() {
   });
   recordFeed = createRecordFeed({
     ...chatRuntime.recordHooks,
+    applyRecordEvent: (event) => {
+      chatRuntime.recordHooks.applyRecordEvent(event);
+      if (event.kind.startsWith("neha.standing_work.") || event.kind === "neha.run.finished") {
+        setAutomationEvents((count) => count + 1);
+      }
+    },
     updateFlags: updateShell,
     onSpaceSettings: acceptSpaceSettings,
     applyLabFlag: (lab) => {
@@ -611,6 +652,24 @@ export default function App() {
     selectGroup,
   } = chatRuntime;
 
+  // Starts a package's setup in the Primary Bot's Chat with its setup sentence
+  // waiting in the composer. Nothing is sent until the User presses Enter.
+  async function startBotPrompt(prompt: string): Promise<void> {
+    const accountId = shellState.account?.id;
+    if (accountId === undefined) return;
+    const owned = chatState.bots.filter((bot) => bot.owner === accountId);
+    const bot = owned.find((known) => known.primary === true) ?? owned[0];
+    if (bot === undefined) return;
+    await openBotChat(bot, {
+      leaveSettingsTo: (chat) => setDraft(setChatState, chat.id, prompt, true),
+    });
+    queueMicrotask(() =>
+      document
+        .querySelector<HTMLTextAreaElement>(".chat-pane:not(.chat-pane--retiring) .composer__input")
+        ?.focus(),
+    );
+  }
+
   // One projection feeds the roster entry, the waiting sheet, and the Primary
   // Bot's digest card, so all three render the same counts for the same data.
   const attentionGroups = createMemo<AttentionGroups>(() => {
@@ -687,12 +746,14 @@ export default function App() {
       clearBoardFocus();
       clearPendingPluginFocus();
       clearComputerAddRequest();
+      clearComputerDetailRequest();
       clearModelConfigRequest();
       taskCard.reset();
       route.reset();
     },
     resetBoards: () => {
       setNewBoardOpen(false);
+      setBoardReturn(null);
       boards.reset();
     },
     deviceRouteOwnsScreen: () => readDeviceRoute() !== undefined,
@@ -839,6 +900,7 @@ export default function App() {
     openPersonalModelsSettings,
     openApprovalsSettings,
     openComputerPairing,
+    openComputerSettings,
     openDeviceSessions,
     openDeviceEntry,
     signOutEverywhere,
@@ -1174,6 +1236,7 @@ export default function App() {
   onSettled(() => () => {
     clearPendingPluginFocus();
     clearComputerAddRequest();
+    clearComputerDetailRequest();
     clearModelConfigRequest();
   });
 
@@ -1218,6 +1281,31 @@ export default function App() {
     },
   });
 
+  // A Task form waiting on the Board form gets the answer (the created Board,
+  // or null when the reader cancelled or navigated somewhere else).
+  function closeBoardForm(created: string | null): void {
+    setNewBoardOpen(false);
+    const answer = untrack(boardReturn);
+    setBoardReturn(null);
+    answer?.(created);
+  }
+
+  // Automations are created and changed in conversation. Open the Bot's Chat
+  // and leave a prompt the reader finishes; never send on their behalf or
+  // replace an unfinished message.
+  async function composeAutomation(bot: Bot, prefill: string): Promise<void> {
+    await openBotChat(bot);
+    const chat = chatState.chats.find((known) => known.bot === bot.id);
+    if (chat === undefined) return;
+    const draft = chatState.drafts[chat.id] ?? "";
+    if (!draft.endsWith(prefill)) {
+      setDraft(setChatState, chat.id, draft ? `${draft}\n${prefill}` : prefill, true);
+    }
+    queueMicrotask(() => {
+      document.querySelector<HTMLTextAreaElement>(".composer__input")?.focus();
+    });
+  }
+
   const chatShellPorts = (account: ChatShellPorts["session"]["account"]): ChatShellPorts => {
     const surfaces = createChatSurfaces({
       shellBusy: () => shellState.busy,
@@ -1253,17 +1341,22 @@ export default function App() {
       navigate: {
         openBotPanel,
         onCreatedBot: openCreatedBot,
-        onCreateBoard: () => setNewBoardOpen(true),
+        onCreateBoard: (onFinished) => {
+          setBoardReturn(() => onFinished ?? null);
+          setNewBoardOpen(true);
+        },
         onOpenBoardTask: openBoardTaskFromChat,
         onOpenRun: runDetails.open,
         onOpenPlugins: () => openPluginsTab("added"),
         onOpenModelsSettings: openModelsSettings,
         onOpenPersonalModelsSettings: openPersonalModelsSettings,
         onOpenApprovalsSettings: openApprovalsSettings,
+        onAutomations: () => selectView("automations"),
         onOpenComputers: openComputerPairing,
         onOpenAttentionSheet: () => boardInbox.show(),
         peopleEvents,
         onOpenAction: openActionTarget,
+        onGroupSettings: (group) => setGroupSettings(group),
         groupMembersRequest,
         clearGroupMembersRequest,
       },
@@ -1383,7 +1476,10 @@ export default function App() {
                           boardSummaries={boardSummaries()}
                           activeBoardId={view() === "board" ? board() : null}
                           boardsOpen={view() === "boards"}
-                          onCreateBoard={() => setNewBoardOpen(true)}
+                          onCreateBoard={() => {
+                            setBoardReturn(null);
+                            setNewBoardOpen(true);
+                          }}
                           allTasksOpen={view() === "all-tasks"}
                           automationsOpen={view() === "automations"}
                           computers={chatState.computers}
@@ -1647,6 +1743,8 @@ export default function App() {
                                   account={account()}
                                   soloLocal={soloLocal()}
                                   spacePaused={chatState.spacePolicy.standingWorkPaused}
+                                  events={automationEvents}
+                                  onCompose={(bot, prefill) => void composeAutomation(bot, prefill)}
                                   onOpenBot={(bot) => void openBotDetails(bot, "standing")}
                                   onBack={() => selectView("chats")}
                                 />
@@ -1703,6 +1801,7 @@ export default function App() {
                                   }}
                                   onOpenModelsSettings={openModelsSettings}
                                   onOpenPersonalModelsSettings={openPersonalModelsSettings}
+                                  onOpenComputerSettings={openComputerSettings}
                                   settingsOpen={settingsOpen()}
                                   onRequestDelete={() => {
                                     const bot = chatState.pageBot;
@@ -1714,6 +1813,7 @@ export default function App() {
                                   onReadGrantAdd={(path) => grantReadFolder(path)}
                                   onReadGrantRemove={(path) => dropReadGrant(path)}
                                   onOpenApprovals={openApprovalsSettings}
+                                  onOpenAutomations={() => selectView("automations")}
                                   onFullAccess={(on) => setFullAccess(on)}
                                   onMove={(computer) => moveBotTo(computer)}
                                   onReset={() => resetWorkspace()}
@@ -1808,6 +1908,14 @@ export default function App() {
                                 events={libraryEvents}
                                 openings={libraryOpenings}
                                 onNavigate={selectView}
+                                vaultEntries={settingsState.vault}
+                                vaultLoading={
+                                  settingsState.vaultStatus === "idle" ||
+                                  settingsState.vaultStatus === "loading"
+                                }
+                                onRefreshVault={() => void refreshVault()}
+                                onOpenVaultSettings={() => openSettingsLink("vault")}
+                                onStartBotPrompt={(prompt) => void startBotPrompt(prompt)}
                               />
                             </Loading>
                           </Show>
@@ -1928,19 +2036,26 @@ export default function App() {
                                 onOpenBotMemory={(botId) => {
                                   const known = chatState.bots.find((bot) => bot.id === botId);
                                   if (known) {
-                                    setNewBoardOpen(false);
+                                    closeBoardForm(null);
                                     void openBotDetails(known, "memory");
                                   }
                                 }}
                                 onOpenBotModel={(botId) => {
                                   const known = chatState.bots.find((bot) => bot.id === botId);
                                   if (known) {
-                                    setNewBoardOpen(false);
+                                    closeBoardForm(null);
                                     void openBotDetails(known, "info");
                                   }
                                 }}
-                                onClose={() => setNewBoardOpen(false)}
+                                onClose={() => closeBoardForm(null)}
                                 onCreated={(createdBoard) => {
+                                  // A Board created from the Task form returns to
+                                  // that form with the new Board selected instead
+                                  // of navigating away.
+                                  if (untrack(boardReturn)) {
+                                    void boards.refresh().then(() => closeBoardForm(createdBoard));
+                                    return;
+                                  }
                                   setNewBoardOpen(false);
                                   void boards.refresh().then(() => openBoard(createdBoard));
                                 }}

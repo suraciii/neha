@@ -11,10 +11,10 @@ pub use neha_record::store::{
     PageRouting, PlannedAppend, ProjectedStore, Projection, QuotaPolicyWrite, RawEvent,
     RawEventPage, ReadBackend, ReasoningRow, ReasoningSummary, ReasoningWrite, RecordBackend,
     Routing, RoutingIds, RunMetadataWrite, RunRouting, SecretWrite, StoreError, StoreReader,
-    StoredChannelConnection, StoredPushSubscription, StoredReasoning, StoredRunMetadata,
-    StoredSecret, StoredVaultValue, TaskRouting, ThreadSnapshot, VaultRequestRouting,
-    VaultValueWrite, WakeupBaseProvider, WakeupContext, projected, thinking_level_from_text,
-    thinking_level_to_text,
+    StoredChannelConnection, StoredChannelDeliveredCard, StoredChannelMissedNotice,
+    StoredPushSubscription, StoredReasoning, StoredRunMetadata, StoredSecret, StoredVaultValue,
+    TaskRouting, ThreadSnapshot, VaultRequestRouting, VaultValueWrite, WakeupBaseProvider,
+    WakeupContext, projected, thinking_level_from_text, thinking_level_to_text,
 };
 
 pub mod append;

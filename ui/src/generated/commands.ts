@@ -7,7 +7,7 @@ import type { DeploymentMode } from "./deployment";
 import type { FlagReason, FlagStage, LabsScope } from "./flags";
 import type { PathStyle } from "./folder";
 import type { ActionStatus, ApprovalMode, ApprovalReason, ApprovalScope, Author, BotAccess, Caution, GroupBotSubscription, GroupPrincipal, GroupRole, InFlightMode, McpScope, McpTransport, MemoryKind, MemoryScope, MemorySourceKind, NotificationScope, OAuthTokenAuthMethod, OutgoingDraft, OutgoingDraftValues, PageAccess, PlanEntry, QuestionDecision, RuleEffect, RunOrigin, RunStatus, SkillFile, SkillLibrary, SkillScript, StandingOutcome, TaskState, VaultBots, VaultKind, VaultSchema, VaultTemplate, VaultVariable } from "./record";
-import type { ApprovalAudienceView, ApprovalExceptionView, BotUsage, BotView, ChatView, ComputerAccess, ComputerView, MessageView, QuestionView, RunWaitView, StandingWorkView, StepView, TaskView, UserView } from "./state";
+import type { ApprovalAudienceView, ApprovalExceptionView, BotUsage, BotView, ChatView, ComputerAccess, ComputerMcpServerConfig, ComputerView, MessageView, QuestionView, RunWaitView, StandingWorkView, StepView, TaskView, UserView } from "./state";
 import type { BotPicture, BotResponseMode, FileSummary, LibraryPinKey, LibraryPinKind, McpOAuthClientSource, McpOAuthClientView, ModelFieldSources, ModelOverrides, ModelSource, PagePublicLinkView, PageSummary, ProviderDiscoveryMode, ProviderProtocol, Thinking, ThinkingLevel } from "./surface";
 import type { ModelPricing, ProviderScope, Usage } from "./usage";
 
@@ -1340,6 +1340,28 @@ export type ComputerMachineResult = {
 computer: ComputerView, };
 
 /**
+ * What one `computer_mcp_config_get` or `computer_mcp_config_set` answered.
+ *
+ * The Computer's local server table travels only in this owner-only answer:
+ * the Space never records it, and a non-owner is refused the command itself.
+ * `error` carries the daemon's readable refusal (for example an unusable
+ * configuration file or a validation failure) while `servers` keeps the
+ * configuration the machine currently serves, so Settings can show the
+ * reason beside the existing server list.
+ */
+export type ComputerMcpConfigResult = {
+/**
+ * The servers the Computer currently serves; empty when none is
+ * configured or when the configuration could not be read.
+ */
+servers: Array<ComputerMcpServerConfig>,
+/**
+ * Why the Computer refused to read or save its configuration; absent on
+ * success.
+ */
+error?: string, };
+
+/**
  * What a `computer_permission_request` opened on a Local Computer.
  */
 export type ComputerPermissionRequestResult = {
@@ -1861,7 +1883,7 @@ server: string,
  */
 name: string,
 /**
- * Its address; null for a stdio server.
+ * Its address; null for a historical stdio server.
  */
 url: string | null,
 /**
@@ -3625,9 +3647,14 @@ plan: Array<PlanEntry>,
  */
 waiting?: RunWaitView | null,
 /**
- * The Run's place in its Bot's queue; only a queued Run has one.
+ * The Run's place in its Conversation's queue; only a queued Run has one.
  */
 position?: number,
+/**
+ * Whether this Run is queued at place 1 because the Bot already executes
+ * `max_concurrent_runs_per_bot` Runs in other Conversations.
+ */
+busy_elsewhere?: boolean,
 /**
  * Whether the answer was bounded.
  */
@@ -4660,6 +4687,8 @@ export type CommandResultMap = {
   computer_update: ComputerView;
   computer_execution_policy_set: ComputerView;
   computer_permission_request: ComputerPermissionRequestResult;
+  computer_mcp_config_get: ComputerMcpConfigResult;
+  computer_mcp_config_set: ComputerMcpConfigResult;
   computer_rename: ComputerView;
   computer_reset: ComputerResetResult;
   computer_revoke: ComputerView;

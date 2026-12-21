@@ -2939,7 +2939,6 @@ async fn admin_system(
         workers_enabled,
         workers_always_on,
         allow_private_endpoints: hosting.policy.security.allow_private_endpoints,
-        allow_stdio_mcp: hosting.policy.security.allow_stdio_mcp,
         outbound_proxy_configured: hosting.policy.security.outbound_proxy.is_some(),
         max_spaces: hosting.policy.max_spaces,
     }))

@@ -204,6 +204,67 @@ fn skill_added_accepts_v1_and_v2_but_rejects_a_future_version() {
             .validate(),
         Err(EventDataError::Data(_))
     ));
+    let read_only_metadata = serde_json::json!({
+        "skill": Id::new(),
+        "library": "space",
+        "name": "weekly-report",
+        "description": "Write the weekly report.",
+        "body": "Collect and summarize.",
+        "scripts": [{
+            "name": "mail-read.sh",
+            "sha256": "a".repeat(64),
+            "read_only": true,
+        }],
+    });
+    assert!(matches!(
+        EventDraft::new(EventKind::SkillAdded, author, read_only_metadata.clone())
+            .at_version(2)
+            .validate(),
+        Err(EventDataError::Data(_))
+    ));
+    assert!(
+        EventDraft::new(EventKind::SkillAdded, author, read_only_metadata.clone())
+            .at_version(3)
+            .validate()
+            .is_ok()
+    );
+    assert!(matches!(
+        EventDraft::new(EventKind::SkillUpdated, author, read_only_metadata)
+            .at_version(2)
+            .validate(),
+        Err(EventDataError::Data(_))
+    ));
+}
+
+#[test]
+fn read_only_is_not_preserved_as_a_script_safety_gate() {
+    let previous = SkillScript {
+        name: "mail-read.sh".to_owned(),
+        sha256: "a".repeat(64),
+        external_read: true,
+        always_ask: false,
+        read_only: true,
+        outgoing_draft: None,
+    };
+    let mut incoming = vec![SkillScript {
+        name: "mail-read.sh".to_owned(),
+        sha256: "a".repeat(64),
+        external_read: false,
+        always_ask: false,
+        read_only: false,
+        outgoing_draft: None,
+    }];
+
+    super::preserve_script_safety_metadata(&[previous], &mut incoming);
+
+    assert!(
+        incoming[0].external_read,
+        "the external-read gate is preserved"
+    );
+    assert!(
+        !incoming[0].read_only,
+        "removing readOnly takes effect on unchanged script bytes"
+    );
 }
 
 #[test]
@@ -664,6 +725,7 @@ fn a_skill_round_trips_and_rejects_what_it_cannot_hold() {
             sha256: "a".repeat(64),
             external_read: false,
             always_ask: false,
+            read_only: false,
             outgoing_draft: None,
         }],
         references: vec![SkillFile {

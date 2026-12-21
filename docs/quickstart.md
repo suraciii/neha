@@ -1,6 +1,6 @@
 # Quick start: chat with a Bot
 
-This guide starts a Space on one machine, joins it as the Space Owner, connects an OpenAI-compatible Provider, and chats with a Bot. The result is one Chat where a Bot answers a User and can work in its own directory inside its Computer's Workspace with tools.
+This guide starts a Space on one machine, joins it as the Space Owner, connects an OpenAI-compatible Provider, and chats with a Bot. The result is one Chat where a Bot answers a User and can work in its own directory inside its Computer's working directory with tools.
 
 Everything runs on the local machine. The Space listens on loopback and stores its record in `NEHA_HOME`. To reach it from a phone over HTTPS, [reach it from a phone or another computer](remote-access.md); [Serve a Space on a domain](deploying.md) covers a Hosted Space.
 
@@ -123,7 +123,7 @@ target/debug/neha model list
 
 Every Member has one built-in Primary Bot, and the Space creates it when you join, whatever Providers, Models, or default Model the Space has. It is named `Neha` at first and sits at the top of the roster. Your Primary Bot stays with you while you are in the Space: you cannot delete it, switch it to another Bot, or share it one-to-one with other Users, and sharing a Bot never shares Space management. It still joins Groups and Boards, and you customize it like any Bot you own.
 
-A new Bot gets its own Chat and starts on your Default Computer. That is normally the shared Hosted Computer every User receives, and the Space creates it the first time a Bot needs one. On a machine where Neha cannot provide a Hosted Computer (for example the packaged desktop app on macOS or Windows), your Default Computer is the machine running the Space: Neha appears as soon as you sign in, and the desktop app starts and pairs its Local Computer automatically. A new Local Computer starts at Ask first, so the Bot's first action on it asks in Chat; choose **Only {Bot}** for that Bot, or **Allow all Bots on {Computer}** to set Allow for every Bot. Its Workspace defaults to `~/.neha/local` (`%USERPROFILE%\.neha\local` on Windows); change the working directory in **Settings → Computers** (or **Settings → Personal → Personal Computers** on a multi-member or Hosted Space). Chat works before the daemon connects; Computer tools answer offline only until it does.
+A new Bot gets its own Chat and starts on your Default Computer. That is normally the shared Hosted Computer every User receives, and the Space creates it the first time a Bot needs one. On a machine where Neha cannot provide a Hosted Computer (for example the packaged desktop app on macOS or Windows), your Default Computer is the machine running the Space: Neha appears as soon as you sign in, and the desktop app starts and pairs its Local Computer automatically. A new Local Computer starts at Ask once, so the Bot's first action on it asks in Chat; choose **Only {Bot}** for that Bot, or **Allow all Bots on {Computer}** to set Run directly for every Bot. Its working directory defaults to `~/.neha/local` (`%USERPROFILE%\.neha\local` on Windows); change the working directory in **Settings → Computers** (or **Settings → Personal → Personal Computers** on a multi-member or Hosted Space). Chat works before the daemon connects; Computer tools answer offline only until it does.
 
 Neha is already your Primary Bot, so `neha bot create Scout` adds a second Bot. The commands keep its ids in the shell for the rest of this guide:
 
@@ -141,13 +141,13 @@ A Bot uses the Space's default Model and thinking level. Choose its own with `--
 
 Your Primary Bot manages the Space: it lists metadata and can create, update, or delete your Bots and manage your Groups and Boards. Routine changes in an attended private Chat you started may run without a card, including setting a new Bot's first instructions and binding your own Bot to your own Computer that still asks before it runs; deletion, changing an existing Bot's instructions, Grants, adding or removing a person, and writes in a Group, Board, or Run you did not start ask for Approval. The capability belongs to your Primary Bot alone and never moves to another Bot. The tools never read another Bot's private Chat or Memory.
 
-The output names the Bot, its Chat, and its Computer. Show them again, including the Bot's Workspace folder:
+The output names the Bot, its Chat, and its Computer. Show them again, including the Bot's working directory folder:
 
 ```bash
 target/debug/neha bot show "$BOT_ID"
 ```
 
-For a Hosted Computer, `neha bot show` prints the Bot's own folder as `Workspace:`: `$NEHA_HOME/spaces/<space_id>/workspaces/<computer-id>/<bot-folder>`. A Bot created before readable folder names keeps `<bot-id>` as its folder. A new Bot's folder name comes from its name and stays locked when the Bot is renamed or moved.
+For a Hosted Computer, `neha bot show` prints the Bot's own folder as `Working directory:`: `$NEHA_HOME/spaces/<space_id>/workspaces/<computer-id>/<bot-folder>`. A Bot created before readable folder names keeps `<bot-id>` as its folder. A new Bot's folder name comes from its name and stays locked when the Bot is renamed or moved.
 
 Send a Message and wait for the Bot's reply, including any steps it took on its Computer. Without `--bot` or `--chat`, the command uses your Primary Bot, which is Neha here:
 
@@ -172,7 +172,7 @@ Give the Bot its instructions under **Working instructions** in its settings, th
 
 A long Chat is summarized as it grows: the Chat keeps every Message and shows the marker **Earlier Messages were compacted** where a compacted part ends. [Memory](memory.md#long-chats-and-groups) covers it.
 
-A Bot can also write files, read them back, and run shell commands in its own folder inside its Computer's Workspace; on a Local Computer, the Workspace root is the working directory you set for that machine. [Let a Bot work on its Computer](tools.md) shows how.
+A Bot can also write files, read them back, and run shell commands in its own folder inside its Computer's working directory; on a Local Computer, the working directory root is the one you set for that machine. [Let a Bot work on its Computer](tools.md) shows how.
 
 ## A Bot does one thing at a time
 
@@ -214,7 +214,7 @@ The command prints `Plan for run <id>: 1 of 3 done`, then one line per entry wit
 
 ## Put a Bot on a Local Computer
 
-A Local Computer is the machine where Neha runs: a Neha process that connects out to the Space and runs each Bot's actions in the Bot's own folder inside that Computer's Workspace on the machine.
+A Local Computer is the machine where Neha runs: a Neha process that connects out to the Space and runs each Bot's actions in the Bot's own folder inside that Computer's working directory on the machine.
 
 The Space runs in one terminal. Open another terminal and pair this machine. A Space on this machine shares direct loopback with the command, so the Space offers a Local ticket and the command asks you to confirm; no code is typed:
 
@@ -230,7 +230,7 @@ Then start the daemon and keep this terminal open:
 target/debug/neha computer run
 ```
 
-In another terminal, list the Computers and create a Bot on the Local one. `computer list` prints each Computer's id, name, kind, sharing, state, and workspace; this machine shows `local` and the Space's Hosted Computers show `hosted`. The workspace column shows this machine's Workspace root, and the daemon's `Workspace root:` line names the root it serves:
+In another terminal, list the Computers and create a Bot on the Local one. `computer list` prints each Computer's id, name, kind, sharing, state, and working directory; this machine shows `local` and the Space's Hosted Computers show `hosted`. The working directory column shows this machine's working directory root, and the daemon's `Working directory:` line names the root it serves:
 
 ```bash
 target/debug/neha computer list
@@ -240,7 +240,7 @@ RUNNER_ID=$(target/debug/neha bot list | awk '$2 == "Runner" {print $1; exit}')
 
 Without `--computer`, a new Bot goes on your Default Computer; `--computer local` puts it on your paired Local Computer. `--computer hosted` gives the Bot a new exclusive Hosted Computer of its own, and a Computer id names any Computer you own.
 
-A Local Computer has one working directory: the root of its Workspace on the machine. Set it in **Settings → Computers** (or **Settings → Personal → Personal Computers** on a multi-member or Hosted Space), or with `neha computer update <computer-id> --workspace <path>`. A new pairing defaults the Local Space to `~/.neha/local` (`%USERPROFILE%\.neha\local` on Windows) and another paired Space to `~/.neha/<space-slug>` (Windows `%USERPROFILE%\.neha\<space-slug>`). New Bots get a readable folder inside it, locked at creation; older Bots keep `<bot-id>`. Changing the working directory moves no files and applies to later runs. [Computers](computer.md#working-directory) covers validation, the folder layout, and the missing-directory behavior.
+A Local Computer has one working directory on the machine. Set it in **Settings → Computers** (or **Settings → Personal → Personal Computers** on a multi-member or Hosted Space), or with `neha computer update <computer-id> --workspace <path>`. A new pairing defaults the Local Space to `~/.neha/local` (`%USERPROFILE%\.neha\local` on Windows) and another paired Space to `~/.neha/<space-slug>` (Windows `%USERPROFILE%\.neha\<space-slug>`). New Bots get a readable folder inside it, locked at creation; older Bots keep `<bot-id>`. Changing the working directory moves no files and applies to later runs. [Computers](computer.md#working-directory) covers validation, the folder layout, and the missing-directory behavior.
 
 Ask the new Bot to work:
 
@@ -248,9 +248,9 @@ Ask the new Bot to work:
 target/debug/neha chat send --bot "$RUNNER_ID" "pwd; echo hi > a.txt"
 ```
 
-The first action on this Local Computer follows its execution policy. A machine paired with `neha computer pair`, from a remote Space, or by a desktop Local Space starts at Ask first, so type `a` at the card to allow it; a desktop Local Space asks on that first action in Chat instead of at startup. [Approvals](approvals.md) covers the other answers.
+The first action on this Local Computer follows its execution policy. A machine paired with `neha computer pair`, from a remote Space, or by a desktop Local Space starts at Ask once, so type `a` at the card to allow it; a desktop Local Space asks on that first action in Chat instead of at startup. [Approvals](approvals.md) covers the other answers.
 
-The Bot works in its own folder on the machine, `~/.neha/local/<bot-folder>` for a Local Space (Windows `%USERPROFILE%\.neha\local\<bot-folder>`) and `~/.neha/<space-slug>/<bot-folder>` for another paired Space, and `pwd` prints that folder. A new Bot's folder name comes from its name; a Bot created before readable folder names keeps `<bot-id>`. A pairing saved before this change keeps its recorded root, such as `~/.neha/computer-workspaces/<slug>` or the version 1 `~/.neha/workspaces/<bot-id>`; [Computers](computer.md#the-local-computers-workspace) covers the layout. The machine needs no sandbox: after your consent, commands and file tools run natively with your `PATH` and installed tools, at any directory depth, and a path you name in the Chat works directly. Files move through the Bot's shell with `neha file get` and `neha chat send --file`. [Computers](computer.md) covers [the execution policy](computer.md#the-execution-policy), pairing, offline behavior, and [moving a Bot](computer.md#moving-a-bot).
+The Bot works in its own folder on the machine, `~/.neha/local/<bot-folder>` for a Local Space (Windows `%USERPROFILE%\.neha\local\<bot-folder>`) and `~/.neha/<space-slug>/<bot-folder>` for another paired Space, and `pwd` prints that folder. A new Bot's folder name comes from its name; a Bot created before readable folder names keeps `<bot-id>`. A pairing saved before this change keeps its recorded root, such as `~/.neha/computer-workspaces/<slug>` or the version 1 `~/.neha/workspaces/<bot-id>`; [Computers](computer.md#the-local-computers-working-directory) covers the layout. The machine needs no sandbox: after your consent, commands and file tools run natively with your `PATH` and installed tools, at any directory depth, and a path you name in the Chat works directly. Files move through the Bot's shell with `neha file get` and `neha chat send --file`. [Computers](computer.md) covers [the execution policy](computer.md#the-execution-policy), pairing, offline behavior, and [moving a Bot](computer.md#moving-a-bot).
 
 ## Manage a Bot in the browser
 
@@ -258,7 +258,7 @@ Choose **Search** or **+** at the top of the roster to find a conversation or cr
 
 Choose a Bot to open its Chat. Your Primary Bot sits at the top of the roster as a larger avatar, without a star. While you’re in a different Chat on a computer, hover over the Primary Bot or focus it with the keyboard to preview its latest message without switching Chats. Press Escape to dismiss the preview.
 
-Select the Bot's name in the Chat header to open its overview. On wide screens it starts closed; this browser remembers whether you leave it open or closed. When the Chat has room for both columns, the overview docks beside it; otherwise it covers only the Chat and leaves the roster usable. On phones it opens as a separate page with Back and the settings gear. Closing it keeps your draft. **Activity** shows current work, Automations, and the Computer's status. Expand **Details** for the Computer's kind, sharing, and Workspace. **Library** lists the Pages and Files you can read, grouped by date, with pinned items first.
+Select the Bot's name in the Chat header to open its overview. On wide screens it starts closed; this browser remembers whether you leave it open or closed. When the Chat has room for both columns, the overview docks beside it; otherwise it covers only the Chat and leaves the roster usable. On phones it opens as a separate page with Back and the **Bot settings** action. Closing it keeps your draft. **Activity** shows current work and the Computer's status, and the sidebar's **Scheduled tasks** card summarizes the Bot's Automations with a shortcut to the Automations page. Expand **Details** for the Computer's kind, sharing, and working directory. **Library** lists the Pages and Files you can read, grouped by date, with pinned items first.
 
 Drag a divider beside the roster or the overview to resize the columns; double-click a divider to restore its width, and this browser remembers the widths. On a wide desktop, drag the roster divider left past its list size to fold the roster into an avatar rail; drag it right to expand the list again. Drag the overview divider past its narrowest width and release to close it, or drag back before releasing to cancel. The arrow keys fine-tune a focused divider, Shift takes a larger step, Home and End reach its bounds, Enter resets it, and Escape cancels a drag.
 
@@ -275,11 +275,11 @@ target/debug/neha bot create "Scout Two"
 target/debug/neha bot create Runner --computer local
 ```
 
-The gear at the top of the overview and **Bot settings** in the Bot's roster menu open the Bot's settings. The page shows the Bot's name and picture, and the owner changes either one there. The common items come first: **Working instructions**, **Memory**, **Model**, **Notifications**, and **Who can use it**. Your Primary Bot has no **Who can use it**, because it is never shared. **Advanced settings** holds **Computer & permissions**, **Tools & credentials**, **Usage & runs**, and **Automations**. The owner also gets an **Approval rules** page. Back returns one page at a time, to the Chat or the overview it came from.
+The **Bot settings** action at the top of the overview and **Bot settings** in the Bot's roster menu open the Bot's settings. The page shows the Bot's name and picture, and the owner changes either one there. The common items come first: **Working instructions**, **Memory**, **Model**, **Notifications**, and **Who can use it**. Your Primary Bot has no **Who can use it**, because it is never shared. **Automations** is a light preview of the Bot's Automations — a count by state, each name with its state, and **Manage in Automations** — while pausing, running now, deleting, and the run history live in **Workspace → Automations**. **Advanced settings** holds **Computer & permissions**, **Tools & credentials**, and **Approval rules**, with **Usage & runs** beside them. Back returns one page at a time, to the Chat or the overview it came from.
 
 Choose another Model or thinking level in **Model** or from the Model control beside the message box. When the Bot follows the Space's default, hover over the control to see the Model and thinking level. Choosing a Model changes the Bot, not just the next Message. A Model that is no longer available stays named and marked. Move the Bot to another Computer you own from **Advanced settings → Computer & permissions**.
 
-For a Bot on a Local Computer, **Advanced settings → Computer & permissions** shows the Bot's folder in the Computer's Workspace, the Computer's execution policy with a link to **Settings → Approvals**, and the Computers the Bot may use; current native Local Computers no longer show the older folder-grant or full-access controls. **Settings → Approvals** holds the approval mode, a read-only line for the review Model that links to **Models**, and a read-only execution-policy summary of each Local Computer you own that links to the Computer's page, where the policy is chosen. **Advanced settings → Approval rules** lists the Bot's Ask and Allow rules, and you can add and remove them there.
+For a Bot on a Local Computer, **Advanced settings → Computer & permissions** shows the Bot's folder in the Computer's working directory, the Computer's execution policy with a link to **Settings → Approvals**, and the Computers the Bot may use; current native Local Computers no longer show the older folder-grant or full-access controls. **Settings → Approvals** holds the approval mode with the review Model picker in place once **Auto review** is chosen, your **Ask first** and **Never ask** exceptions with an **Advanced** fold for hand-built rules, a shortcut to **Plugins & tools**, and **Personal computers**, where each Local (three tiers) or SSH (two tiers) Computer you own switches its execution policy in place; [Approvals](approvals.md#manage-approval-settings) covers the page. **Advanced settings → Approval rules** lists the Bot's Ask and Allow rules read-only with delete and **Manage in Approvals**.
 
 **Settings → Models** shows the default Model and connected Providers (under **Space → Models** on a multi-member or Hosted Space). On a Space with more than one Member, **Space → Models** starts with **Allow Personal Providers**, the switch that lets Members connect their own Providers; an Admin also chooses the Space's **Review model** for Auto review there. Use the add action to connect another Provider. Removing a Provider removes its Models and saved key; Bots that used them keep their choice and their next request fails until you choose another Model. Turning **Allow Personal Providers** off reaches open Chats at once: a Chat on a Personal Model stops working without a reload. When another Model is usable, the Model control beside the message box reads **Choose model** and its chooser hides Personal Models; when no Model is usable, the Chat explains that Personal models are turned off in this Space and offers **Open Models settings** to an Admin or asks a Member to contact a Space Admin.
 
@@ -291,7 +291,7 @@ Desktop activity can skip push notifications while you use a desktop client. [No
 
 On a Space that runs worker-backed Hosted Computers ([container](container.md)), create one in Settings → Computers (or Settings → Personal → Personal Computers on a multi-member or Hosted Space), choosing its name and whether it is shared or exclusive. Open its details to rename it or open a Bot's Chat and Screen; its menu offers **Make exclusive (one Bot only)** while it is shared with at most one Bot, and **Share with my Bots** while it is exclusive. An Admin also sets the per-member and per-Space Hosted Computer limits in Settings → Space → Space Computers on a multi-member or Hosted Space, or with `neha space quotas set`. A Local Space creates Hosted Computers with `neha computer create` or `neha bot create --computer hosted`. Set the Space's default Model in Settings → Models.
 
-A Hosted Computer you created offers a reset in Settings → Computers (or Settings → Personal → Personal Computers on a multi-member or Hosted Space); it asks for confirmation first, and it clears every Bot's directory in the Computer's Workspace. A Bot moves under **Advanced settings → Computer & permissions** in its settings.
+A Hosted Computer you created offers a reset in Settings → Computers (or Settings → Personal → Personal Computers on a multi-member or Hosted Space); it asks for confirmation first, and it clears every Bot's directory in the Computer's working directory. A Bot moves under **Advanced settings → Computer & permissions** in its settings.
 
 The CLI does the same work. Read the ids from the lists, then rename a Bot and set the default Model:
 
@@ -306,7 +306,7 @@ target/debug/neha model default "$MODEL_ID"
 
 ## Invite someone else
 
-On a multi-member Local Space or a Hosted Deployment, an Admin opens Settings → Members & invitations and chooses **Invite member**, or creates the invitation from the CLI. A personal Local Space hides Members and invitations; use the CLI to create the invitation, after which the Space becomes multi-member and the full collaboration Settings returns. The browser shows the link and its QR code once, when the Space invitation is made; share either with the person you invite.
+On a multi-member Local Space or a Hosted Deployment, an Admin opens Settings → Members & invitations and chooses **Invite member**, or creates the invitation from the CLI. A personal Local Space hides Members and invitations; use the CLI to create the invitation, after which the Space becomes multi-member and the full collaboration Settings returns. The browser shows the link and its QR code once, when the Space invitation is made; share either with the person you invite before choosing **Done** or leaving the Members section. The list keeps the pending invitation without showing the link or QR code again.
 
 ```bash
 target/debug/neha invitation create
@@ -340,7 +340,7 @@ target/debug/neha user role <name> admin
 
 ## Share a Bot with the new Member
 
-Only a Bot's owner shares it. In the browser, open the Bot's settings and choose **Who can use it**, then set who may use the Bot: only you, everyone in the Space, or the Users you pick. From the CLI:
+Only a Bot's owner shares it. In the browser, open the Bot's settings and choose **Who can use it**, then set who may use the Bot: only you, everyone in the Space, or the Users you pick. **Done** in the member picker fills the draft; **Save access** stores it, and a refused save keeps the draft for another try. The Group response mode below the divider saves at once. From the CLI:
 
 ```bash
 target/debug/neha bot share "$BOT_ID" --everyone
@@ -469,7 +469,7 @@ for the selection flags, rollback behavior, and limits.
 
 ## Limits
 
-- The Hosted Computer runs in a `bubblewrap` sandbox on the Space's machine. The sandbox mounts the machine's system directories read-only and the Computer's Workspace root as the only place where files persist; the run starts in the Bot's own directory inside it, and Bots on the same Computer can reach each other's directories. It has its own `/tmp` and process list, and it shares the machine's network. It cannot see the Space's record, its secrets, its File store, or another Computer's Workspace.
+- The Hosted Computer runs in a `bubblewrap` sandbox on the Space's machine. The sandbox mounts the machine's system directories read-only and the Computer's working directory root as the only place where files persist; the run starts in the Bot's own directory inside it, and Bots on the same Computer can reach each other's directories. It has its own `/tmp` and process list, and it shares the machine's network. It cannot see the Space's record, its secrets, its File store, or another Computer's working directory.
 - In a Local Space, Hosted Computers run only in the Space process. Starting, stopping, or deleting one on demand, and worker containers or a Supervisor, are not available there.
 - A Vault entry reaches a Bot's shell and skill scripts on a Local Computer and a Hosted Computer. The file tools receive no Vault value. In a Local Space a Hosted Computer runs in the Space process and has no Screen, while a worker-backed Hosted Computer has a Screen its User can watch and take control of. [Approvals](approvals.md) covers the gate.
 - Boards are outside this guide. Groups support shared history, member management, mentions, replies, parallel Bots, and Approvals; [Chat in a Group](groups.md) covers their limits.

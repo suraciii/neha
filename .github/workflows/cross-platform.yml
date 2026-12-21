@@ -132,8 +132,8 @@ jobs:
       - name: Exercise the macOS platform runtime tests
         run: |
           set -euo pipefail
-          filterset='(package(neha-mcp) & test(/^mcp::stdio/)) | (package(neha-computer) & test(/^local::/)) | (package(neha-sandbox) & test(/^darwin_process::/))'
-          cargo nextest list --locked -p neha-mcp -p neha-computer -p neha-sandbox --lib \
+          filterset='(package(neha-computer) & test(/^local::/)) | (package(neha-sandbox) & test(/^darwin_process::/))'
+          cargo nextest list --locked -p neha-computer -p neha-sandbox --lib \
             -E "$filterset" --message-format json > "$RUNNER_TEMP/macos-nextest.json"
           python3 - "$RUNNER_TEMP/macos-nextest.json" <<'PY'
           import json
@@ -151,7 +151,7 @@ jobs:
                   counts[suite["package-name"]] = matched
           missing = [
               package
-              for package in ("neha-mcp", "neha-computer", "neha-sandbox")
+              for package in ("neha-computer", "neha-sandbox")
               if not counts.get(package)
           ]
           if missing:
@@ -161,7 +161,7 @@ jobs:
               + ", ".join(f"{package}={counts[package]}" for package in sorted(counts))
           )
           PY
-          cargo nextest run --locked -p neha-mcp -p neha-computer -p neha-sandbox --lib \
+          cargo nextest run --locked -p neha-computer -p neha-sandbox --lib \
             --no-tests=fail -E "$filterset"
 
       - name: Probe and request a frame without Screen Recording access

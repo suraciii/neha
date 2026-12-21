@@ -23,7 +23,7 @@ Font License, Version 1.1. The full license text is in `OFL.txt`.
   `palt`, `vhal`, `vpal`) the upstream subset carried. All its tables (CFF,
   OS/2, name, vertical metrics) stay as the upstream subset had them; its name
   table matches the upstream subset's `Noto Sans CJK SC` names. The WOFF2 is
-  262,624 bytes with CFF outlines from the installed TTC face above. The face
+  262,980 bytes with CFF outlines from the installed TTC face above. The face
   remains under the SIL Open Font License 1.1 in `OFL.txt`.
 
   It is reproducible with fontTools 4.61.1 from the upstream 842-code-point

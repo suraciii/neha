@@ -1839,6 +1839,7 @@ async fn schedule_deleted_bot_boards(
                 context.locks.groups(),
                 context.runs,
                 *board,
+                context.config.limits.max_concurrent_runs_per_bot,
             )
             .await?,
         );
@@ -2507,7 +2508,7 @@ fn refuse_computer_access_change(
         .ok_or_else(|| ApiError::internal("the Bot has no Computer"))?;
     if computer.kind != "local" && access_change {
         return Err(ApiError::invalid_argument(
-            "file access changes apply only to a Local Computer; a Hosted Computer works only in its Workspace, and an SSH Computer serves no granted folders",
+            "file access changes apply only to a Local Computer; a Hosted Computer works only in its working directory, and an SSH Computer serves no granted folders",
         ));
     }
     Ok(())
@@ -2610,7 +2611,7 @@ fn plan_update(
     if update.full_access.is_some() || grant_changes > 0 {
         if computer.kind != "local" {
             return Err(ApiError::invalid_argument(
-                "file access changes apply only to a Local Computer; a Hosted Computer works only in its Workspace, and an SSH Computer serves no granted folders",
+                "file access changes apply only to a Local Computer; a Hosted Computer works only in its working directory, and an SSH Computer serves no granted folders",
             ));
         }
         if update.full_access == Some(true) && !access.full_access {

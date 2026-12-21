@@ -228,10 +228,10 @@ A single-Space deployment can share a bucket by giving each Space its own prefix
 
 An empty `prefix` gives the Space the whole bucket. Use it only when the bucket belongs to one Space.
 
-## Archive workspaces
+## Archive working directories
 
 A Cluster deployment with the S3 File store can archive a Hosted Computer's
-Workspace and release its PVC. [Cluster operations](cluster.md#archive-silent-workspaces)
+working directory and release its PVC. [Cluster operations](cluster.md#archive-silent-working-directories)
 covers the archive switch, transfer Jobs, and failure handling. Each archive is
 one `tar.gz` object under the Space's derived prefix:
 
@@ -245,7 +245,7 @@ Space database, so back up and restore the database and object store together.
 Archive objects use the same bucket, region, endpoint, prefix, credentials,
 and SSE-KMS key as File objects. Moving the store or changing the prefix moves
 or invalidates archive objects with the Files. The ledger's `last_awake_at`
-and `unassigned_since` drive archive eligibility; [Cluster operations](cluster.md#archive-silent-workspaces)
+and `unassigned_since` drive archive eligibility; [Cluster operations](cluster.md#archive-silent-working-directories)
 covers stop handling, failure backoff, and restore retries.
 
 An archive attempt records its pending `object_key` (a nonce key) in the ledger
@@ -268,9 +268,9 @@ transfer Job only through a one-shot Kubernetes Secret; they are never written
 to a PVC annotation, Pod argument, log, or the Space database.
 
 A silent Computer releases its PVC after its archive is verified, but the
-archive object stays in the bucket until the Workspace returns or its Computer
+archive object stays in the bucket until the working directory returns or its Computer
 goes away, so bucket storage grows with live archived Workspaces. A successful
-restore deletes the obsolete object best effort after the Workspace is active
+restore deletes the obsolete object best effort after the working directory is active
 again. Resetting an archived Computer deletes its ledger row, settles the reset
 command, and refreshes the wakeup in one transaction; a missing command rolls
 the transaction back and keeps the ledger row, and an already-settled command
@@ -314,7 +314,7 @@ archive row is live. Keep Object Versioning and expire noncurrent versions as
 An active Space never deletes its File or Plugin objects, including when a Plugin is removed. It deletes an archive object after a successful restore, after a failed archive attempt, or when the archived Computer is reset or deleted, with failed deletes retried and swept as unreferenced objects. A Deleted Space keeps its File bytes through the seven-day retention, when the deployment's purge removes them:
 
 1. The deployment stops the Space's Workers and removes the record that lets it open or be restored.
-2. It deletes every object under the Space's derived prefix: `<prefix>/spaces/<space-id>/`, or `spaces/<space-id>/` with no deployment prefix, including Workspace archives under `workspaces/`.
+2. It deletes every object under the Space's derived prefix: `<prefix>/spaces/<space-id>/`, or `spaces/<space-id>/` with no deployment prefix, including working directory archives under `workspaces/`.
 3. It removes the Space home and the Hosting row that lists and reserves the Space.
 
 A File store that is temporarily unreachable keeps the Hosting row, and the next maintenance round retries the whole purge. Repeating a purge is idempotent.
@@ -403,7 +403,7 @@ Set these variables for the migration:
 | `NEHA_PG_RUNTIME_ROLE` | Name of the runtime role. |
 | `NEHA_KEK` or `NEHA_KEK_FILE` | Target deployment KEK, when the target uses one. |
 | `NEHA_SOURCE_KEK` or `NEHA_SOURCE_KEK_FILE` | Source envelope KEK when it differs from the target KEK. |
-| `NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` | Days before a silent Hosted Computer Workspace is archived; default `0` disables archiving, and `0` through `3650` is accepted. `migrate-db` reads it to include active archive deadlines in `space_next_wakeups` for a target at the fixed Space schema 45 baseline (`min_reader_version >= 45`; both `58/58` and expanded `57/57` targets already qualify). |
+| `NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` | Days before a silent Hosted Computer's working directory is archived; default `0` disables archiving, and `0` through `3650` is accepted. `migrate-db` reads it to include active archive deadlines in `space_next_wakeups` for a target at the fixed Space schema 45 baseline (`min_reader_version >= 45`; both `58/58` and expanded `57/57` targets already qualify). |
 | `NEHA_WORKER_ALWAYS_ON` | `1` disables new archive candidates for the migration too: active rows get no wakeup, but in-flight `archiving`/`restoring` rows keep their 60-second resume deadline. |
 
 `NEHA_SOURCE_KEK` defaults to `NEHA_KEK`. Set only the source override when you rotate the KEK. Do not put either key on the command line.
@@ -430,9 +430,9 @@ A single Space uses its Home directly. A multi-Space deployment uses the Hosting
 
 For a single Space, the command also writes the source `meta.space_scope` to `state/postgres-space-id`. The first PostgreSQL start then reuses the migrated identity instead of generating a different one.
 
-`neha migrate-db` accepts a stopped SQLite Space source at schema 57 or 58 on a PostgreSQL Space `58/58` or expanded `57/57` target (and a SQLite Host source at schema 15, 16, or 17 on a Host `17/17` target, or expanded `16/16` / `15/15` when no confirmed Host Authenticator is present). Certified schema 57 and 58 sources — including pruned Spaces (`meta.floor_seq > 0`) — copy rows directly without full genesis replay, verify sorted SHA-256 checksums across canonical tables and `events`, and rebuild `space_next_wakeups` through bounded wakeup hydration from Automations, queued Automation Runs, pending expiries, and the Workspace archive ledger.
+`neha migrate-db` accepts a stopped SQLite Space source at schema 57 or 58 on a PostgreSQL Space `58/58` or expanded `57/57` target (and a SQLite Host source at schema 15, 16, or 17 on a Host `17/17` target, or expanded `16/16` / `15/15` when no confirmed Host Authenticator is present). Certified schema 57 and 58 sources — including pruned Spaces (`meta.floor_seq > 0`) — copy rows directly without full genesis replay, verify sorted SHA-256 checksums across canonical tables and `events`, and rebuild `space_next_wakeups` through bounded wakeup hydration from Automations, queued Automation Runs, pending expiries, and the working directory archive ledger.
 
-Because the archive wakeup gate is fixed at Space schema 45 (`min_reader_version >= 45`), both `58/58` and expanded `57/57` targets accept Workspace archiving enabled (`NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` greater than `0` and `NEHA_WORKER_ALWAYS_ON` not `1`) and source ledger rows in `active`, `archiving`, or `restoring` state. An active archive row contributes `min(last_awake_at + NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS, unassigned_since)` only while archiving is enabled; an in-flight `archiving` or `restoring` row contributes a 60-second resume deadline from the migration time even when archiving is disabled or always-on; an `archived` row contributes nothing; a Space with no due work has no row. The first Space open after a disabled period refreshes the ledger deadline. A Host schema 15, 16, or 17 source copies `host_spaces.compute_pool` after validation, starts missing Host schema 16 plugin or OAuth tables empty, and leaves missing Host schema 17 invitation landing columns `NULL`.
+Because the archive wakeup gate is fixed at Space schema 45 (`min_reader_version >= 45`), both `58/58` and expanded `57/57` targets accept working directory archiving enabled (`NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` greater than `0` and `NEHA_WORKER_ALWAYS_ON` not `1`) and source ledger rows in `active`, `archiving`, or `restoring` state. An active archive row contributes `min(last_awake_at + NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS, unassigned_since)` only while archiving is enabled; an in-flight `archiving` or `restoring` row contributes a 60-second resume deadline from the migration time even when archiving is disabled or always-on; an `archived` row contributes nothing; a Space with no due work has no row. The first Space open after a disabled period refreshes the ledger deadline. A Host schema 15, 16, or 17 source copies `host_spaces.compute_pool` after validation, starts missing Host schema 16 plugin or OAuth tables empty, and leaves missing Host schema 17 invitation landing columns `NULL`.
 
 The target must be empty on the first run. `--resume` deletes (through the schema owner connection, without needing any runtime-role `events` delete bypass) and recopies the source Space identifiers and all Host tables inside their transactions. It refuses unknown target Spaces and refuses a target that has lease rows (or any legacy `space_snapshots` rows), because that target has already served. Do not start the target until every Space has migrated.
 
@@ -460,15 +460,15 @@ To roll back an earlier SQLite home, stop the PostgreSQL Space and restore the p
 
 ## Backup
 
-A complete backup of a SQLite Space has two parts: the Space home and the objects in the File store. The Space home holds the record, the database's KEK-sealed master key when configured, encrypted Vault values, push subscriptions, sealed Provider, MCP, VAPID, and Worker secrets, and a Workspace for each Hosted Computer; with local storage it also holds `blobs`, including installed Plugin archives.
+A complete backup of a SQLite Space has two parts: the Space home and the objects in the File store. The Space home holds the record, the database's KEK-sealed master key when configured, encrypted Vault values, push subscriptions, sealed Provider, MCP, VAPID, and Worker secrets, and a working directory for each Hosted Computer; with local storage it also holds `blobs`, including installed Plugin archives.
 
-A PostgreSQL Space keeps its record and sealed database state in PostgreSQL. Back up the database with a native consistent snapshot, and copy the File store objects. The Space home holds `config.toml` and any local Workspace or scratch data that the deployment uses. A KEK Space reads its master key from `space_master_keys`; a Space migrated from a file key can still have `secrets/master.key` for revert.
+A PostgreSQL Space keeps its record and sealed database state in PostgreSQL. Back up the database with a native consistent snapshot, and copy the File store objects. The Space home holds `config.toml` and any local working directory or scratch data that the deployment uses. A KEK Space reads its master key from `space_master_keys`; a Space migrated from a file key can still have `secrets/master.key` for revert.
 
-With S3 File storage, archived Workspace objects under `workspaces/` are part of the same Space prefix and belong in the File-store backup. A worker-backed Hosted Computer in a Cluster deployment keeps its live Workspace on its own PVC; [Archive workspaces](#archive-workspaces) covers the object-store copy.
+With S3 File storage, archived working directory objects under `workspaces/` are part of the same Space prefix and belong in the File-store backup. A worker-backed Hosted Computer in a Cluster deployment keeps its live working directory on its own PVC; [Archive working directories](#archive-working-directories) covers the object-store copy.
 
 Use `pg_dump` for a logical backup or the provider's native snapshot tool for a consistent physical backup. Include the deployment key-encryption key for every KEK-enabled Space, including Standalone. Without it, the restored Vault and auxiliary-secret ciphertext cannot be opened.
 
-A Hosted Computer keeps one Workspace root, `workspaces/<computer-id>` in the Space home. Every Bot assigned to the Computer works in its own folder inside that root, `workspaces/<computer-id>/<bot-folder>`; the folder name is locked at Bot creation from its name (a Bot created before readable folder names keeps `<bot-id>`), and a shared Computer keeps a `shared/` folder beside them. One backup copies the root and with it every Bot's files.
+A Hosted Computer keeps its working directory at `workspaces/<computer-id>` in the Space home. Every Bot assigned to the Computer works in its own folder inside that root, `workspaces/<computer-id>/<bot-folder>`; the folder name is locked at Bot creation from its name (a Bot created before readable folder names keeps `<bot-id>`), and a shared Computer keeps a `shared/` folder beside them. One backup copies the root and with it every Bot's files.
 
 A Local Computer is not part of a Space backup. Its pairing in `~/.config/neha/computer.json` and its Bots' folders under each Space's working directory sit on the machine, so back them up there. A new pairing defaults the Local Space to `~/.neha/local` and another Space to `~/.neha/<space-slug>` (Windows `%USERPROFILE%\.neha\local` and `%USERPROFILE%\.neha\<space-slug>`); a saved pairing keeps the root it recorded, such as `~/.neha/computer-workspaces/<slug>` or the version 1 `~/.neha/workspaces`.
 
@@ -486,9 +486,9 @@ For a whole deployment, use `neha deployment backup` and `neha deployment restor
 
 Copy the Space home while the Space is stopped, so the record and the objects agree.
 
-The Space never overwrites content-addressed File or installed Plugin objects. It deletes an archived Workspace object after a successful restore or failed archive generation, when its Computer is reset or deleted, and every object under a Space prefix when the Space is purged. Rebuildable derived objects and published public snapshots may be replaced in place; a later backup copies their current bytes.
+The Space never overwrites content-addressed File or installed Plugin objects. It deletes an archived working directory object after a successful restore or failed archive generation, when its Computer is reset or deleted, and every object under a Space prefix when the Space is purged. Rebuildable derived objects and published public snapshots may be replaced in place; a later backup copies their current bytes.
 
-Never delete an object from the prefix by hand. The Space reads each recorded File, each installed Plugin, and each live Workspace archive from it.
+Never delete an object from the prefix by hand. The Space reads each recorded File, each installed Plugin, and each live working directory archive from it.
 
 To restore, put the Space home and the objects back, then start the Space with the same `config.toml`.
 
@@ -504,7 +504,7 @@ An install writes the verified Plugin archive to `plugins/<digest>.tar.gz` befor
 
 Neha refuses a compressed Plugin archive larger than 64 MiB before it reads the object whole.
 
-A Local or non-containerized Standalone Space extracts a `stdio` server's Plugin into a temporary directory for that launch and removes it when the client exits. Multi-Space, containerized Standalone, and Cluster Spaces refuse `stdio` installation and launch.
+The Space no longer extracts a Plugin archive to launch a `stdio` server; the archive stays in the File store for detail reads and legacy import. A `stdio` entry in a new package is skipped with the fixed migration guidance instead of being installed. [MCP](mcp.md#plugin-servers) covers the guidance and historical rows.
 
 When an older Space starts, Neha imports a legacy installed Plugin directory when its archive object is absent. The legacy directory stays in place so a revert can still read it. Later reads use the File store object and never recreate a missing object.
 

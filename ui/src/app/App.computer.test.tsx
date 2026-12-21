@@ -108,7 +108,7 @@ describe("the Chat's Computer panel", () => {
     expect(fact(view, "Kind")).toBe("Local Computer");
     expect(fact(view, "Status")).toBe("Online");
     expect(fact(view, "Sharing")).toBe("Shared");
-    expect(fact(view, "Workspace")).toBe("/w");
+    expect(fact(view, "Working directory")).toBe("/w");
     expect(panel.querySelector(".computer__work")).toBeNull();
 
     // An idle machine the reader cannot work on is one row; the disclosure
@@ -253,7 +253,7 @@ describe("the Chat's Computer panel", () => {
     const hosted = await inspectComputer();
     expect(fact(hosted, "Name")).toBe("Default Computer");
     expect(fact(hosted, "Kind")).toBe("Hosted Computer");
-    expect(fact(hosted, "Workspace")).toBe("/hosted");
+    expect(fact(hosted, "Working directory")).toBe("/hosted");
     // A Hosted Computer has a screen of its own: the frame says where it opens.
     expect(element(hosted, ".computer__machine-row").textContent).toContain("Open screen");
     expect(element(hosted, ".computer__note").textContent).toContain("Take control pauses the Bot");
@@ -269,7 +269,7 @@ describe("the Chat's Computer panel", () => {
     cleanup();
     const local = await inspectComputer();
     expect(fact(local, "Kind")).toBe("Local Computer");
-    expect(fact(local, "Workspace")).toBeNull();
+    expect(fact(local, "Working directory")).toBeNull();
   });
 
   it("refreshes mounted Chat and Settings views after an ephemeral Computer change", async () => {
@@ -413,9 +413,9 @@ describe("the Chat's Computer panel", () => {
     space.hostedComputer.restoring = true;
     cleanup();
     const restoring = await inspectComputer();
-    expect(fact(restoring, "Status")).toBe("Restoring workspace");
+    expect(fact(restoring, "Status")).toBe("Restoring working directory");
     expect(element(restoring, ".computer__machine-row").textContent).toContain(
-      "Restoring workspace",
+      "Restoring working directory",
     );
     expect(restoring.container.querySelector(".computer__fact dd .state-text--online")).toBeNull();
     expect(restoring.container.querySelector(".computer__fact dd .state-text--danger")).toBeNull();

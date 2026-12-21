@@ -135,6 +135,9 @@ export function renderApp(
   });
   // No WeChat channel is connected in the fake Space unless a test says so.
   vi.spyOn(api, "channels").mockResolvedValue({ enabled: true, channels: [] });
+  if (!vi.isMockFunction(api.setMyLocale)) {
+    vi.spyOn(api, "setMyLocale").mockImplementation(async (value) => ({ locale: value }));
+  }
   if (!vi.isMockFunction(api.hostMe)) {
     vi.spyOn(api, "hostMe").mockRejectedValue(new ApiError(404, "not_found", "not found"));
   }

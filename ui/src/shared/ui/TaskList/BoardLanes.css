@@ -13,6 +13,81 @@
     container-name: board-lanes;
   }
 
+  /* The filter panel and the active-filter summary live above the task scroll
+     port, so a reader who scrolls the lanes can still see and clear them. */
+  .task-filter {
+    min-width: 0;
+    flex: none;
+  }
+
+  .task-filter__inner {
+    display: grid;
+    gap: var(--sp-2);
+    width: min(100%, 1380px);
+    min-width: 0;
+    margin-inline: auto;
+  }
+
+  .task-filter__summary {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .task-filter__open {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+    flex: 1;
+    min-width: 0;
+    min-height: var(--h-ctl-md);
+    padding: var(--sp-1) var(--sp-3);
+    border: 0;
+    border-radius: var(--r-md);
+    background: var(--sidebar);
+    color: var(--ink-2);
+    font: inherit;
+    font-size: var(--text-md);
+    text-align: start;
+    transition: background-color var(--dur-fast) var(--ease-soft);
+  }
+
+  .task-filter__open:hover {
+    background: var(--sunken);
+    color: var(--ink);
+  }
+
+  .task-filter__open .icon {
+    flex: none;
+    color: var(--ink-3);
+  }
+
+  .task-filter__text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    overflow-wrap: anywhere;
+  }
+
+  .task-filter__count {
+    flex: none;
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .task-filter__clear {
+    flex: none;
+  }
+
+  @media (forced-colors: none) {
+    .task-filter__open:focus-visible {
+      outline: none;
+      box-shadow: var(--focus-ring);
+    }
+  }
+
   .board-lanes__filter-toggle {
     gap: var(--sp-2);
   }
@@ -22,6 +97,7 @@
     flex-wrap: wrap;
     align-items: center;
     gap: var(--sp-3);
+    min-width: 0;
     padding: var(--sp-3) var(--sp-4);
     border: 1px solid var(--line);
     border-radius: var(--r-lg);
@@ -67,12 +143,14 @@
     position: relative;
     display: flex;
     flex-direction: column;
-    gap: var(--gap-cluster);
+    gap: 0;
     min-width: 0;
   }
 
   /* The lane title travels with its column and paints the desk ground under
-     itself, so cards scroll beneath it instead of showing through. */
+     itself, so cards scroll beneath it instead of showing through. The
+     heading's content is centered in its measured height; nothing transparent
+     extends below it to expose a card fragment. */
   .board-lanes__lane-title {
     position: sticky;
     top: 0;
@@ -82,23 +160,12 @@
     gap: var(--sp-2);
     min-height: 48px;
     margin: 0;
-    padding: var(--sp-2) 0 0;
+    padding: 0;
     background: var(--accent-wash);
     color: var(--ink-2);
-    font-size: var(--text-md);
+    font-size: var(--text-lg);
     font-weight: 600;
-    line-height: 1.5;
-  }
-
-  .board-lanes__lane-title::after {
-    position: absolute;
-    right: 0;
-    bottom: -6px;
-    left: 0;
-    height: 6px;
-    background: linear-gradient(to bottom, var(--accent-wash) 15%, transparent);
-    content: "";
-    pointer-events: none;
+    line-height: 1.4;
   }
 
   .board-lanes__lane-title.is-current {
@@ -114,67 +181,98 @@
     color: var(--ink-3);
   }
 
-  .board-lanes__lane[data-lane="done"] .board-lanes__lane-title .icon {
+  .board-lanes__lane[data-lane="attention"] .board-lanes__lane-title .icon:first-child {
+    color: var(--ink-2);
+  }
+
+  .board-lanes__lane[data-lane="done"] .board-lanes__lane-title .icon:first-child {
     color: var(--success);
+  }
+
+  .board-lanes__lane-heading,
+  .board-lanes__jump-control {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+    min-height: var(--h-ctl-md);
+    color: inherit;
+    font: inherit;
+    line-height: 1.4;
+    text-align: start;
+  }
+
+  .board-lanes__lane-heading {
+    padding: 0;
+  }
+
+  .board-lanes__jump-control {
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    font-weight: inherit;
+    cursor: pointer;
+  }
+
+  .board-lanes__jump-control:hover {
+    color: var(--ink);
+  }
+
+  .board-lanes__jump-control .icon:last-child {
+    color: var(--ink-3);
+  }
+
+  @media (forced-colors: none) {
+    .board-lanes__jump-control:focus-visible {
+      outline: none;
+      box-shadow: var(--focus-ring);
+    }
+  }
+
+  .board-lanes__lane-title > span,
+  .board-lanes__lane-title > button {
+    min-width: 0;
   }
 
   .board-lanes__count {
     color: var(--ink-4);
-    font-size: var(--text-sm);
+    font-size: var(--text-md);
     font-weight: 500;
     font-variant-numeric: tabular-nums;
   }
 
-  .board-lanes__jump-control {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--gap-detail);
-    min-height: var(--h-ctl-sm);
-    margin-inline-start: auto;
-    padding: 0 var(--sp-1);
-    border: 0;
-    border-radius: var(--r-sm);
-    background: transparent;
-    color: var(--ink-3);
-    font: inherit;
-    font-size: var(--text-sm);
-    font-weight: 400;
-    white-space: nowrap;
-    transition:
-      background-color var(--dur-fast) var(--ease-soft),
-      color var(--dur-fast) var(--ease-soft);
-  }
-
-  .board-lanes__jump-control:hover {
-    background: var(--ink-hover-soft);
-    color: var(--ink);
-  }
-
-  .board-lanes__jump-control .icon {
-    color: var(--ink-3);
-  }
-
   .board-lanes__stack {
     display: grid;
+    /* One flexible column: the stack never widens to its cards' min-content,
+       so a narrow lane or a docked Thread keeps every card inside the column. */
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--gap-item);
+    min-width: 0;
     margin: 0;
     padding: 0;
     list-style: none;
+  }
+
+  .board-lanes__stack > li {
+    min-width: 0;
   }
 
   .board-lanes__card {
     display: flex;
     flex-direction: column;
     justify-content: space-between;
-    gap: var(--gap-item);
+    gap: var(--gap-detail);
     width: 100%;
+    min-width: 0;
     min-height: 44px;
-    padding: 14px 16px 13px;
+    padding: var(--sp-3) var(--sp-4);
     border: 1px solid var(--line);
     border-radius: var(--r-card-phone);
     background: var(--raised);
     color: var(--ink);
-    line-height: 1.55;
+    font: inherit;
+    line-height: 1.5;
     text-align: start;
     transition:
       background-color var(--dur-fast) var(--ease-soft),
@@ -193,6 +291,12 @@
     }
   }
 
+  .board-lanes__card-copy {
+    display: grid;
+    gap: var(--gap-detail);
+    min-width: 0;
+  }
+
   .board-lanes__card-head {
     display: flex;
     flex-wrap: wrap;
@@ -202,12 +306,14 @@
     min-width: 0;
   }
 
-  .board-lanes__card-head .board-lanes__card-name {
+  .board-lanes__card-name {
     min-width: 0;
     flex: 1 1 132px;
     font-size: var(--text-lg);
-    line-height: 1.46;
+    font-weight: 600;
+    line-height: 1.45;
     text-wrap: pretty;
+    overflow-wrap: anywhere;
   }
 
   .board-lanes__request {
@@ -215,9 +321,87 @@
     margin-left: auto;
   }
 
+  /* A long request label wraps inside the card instead of widening the head
+     past a narrow lane or clipping the count. */
+  .board-lanes__card-head .board-lanes__request {
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
+    height: auto;
+    min-height: var(--h-badge);
+    padding-block: var(--sp-1);
+    line-height: 1.4;
+    white-space: normal;
+  }
+
   .board-lanes__request .icon {
     width: 14px;
     height: 14px;
+  }
+
+  .board-lanes__preview {
+    display: -webkit-box;
+    overflow: hidden;
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    line-height: 1.55;
+    text-wrap: pretty;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+
+  /* The reason and the people waiting on this Task travel together, directly
+     under its name; the executor and source read as a second layer. */
+  .board-lanes__reasons {
+    display: grid;
+    gap: var(--gap-detail);
+    min-width: 0;
+  }
+
+  .board-lanes__why {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--gap-cluster);
+    color: var(--ink-3);
+    font-size: var(--text-md);
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+  }
+
+  .board-lanes__why .icon {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    margin-top: 3px;
+  }
+
+  .board-lanes__why--blocked {
+    color: var(--ink);
+    font-weight: 500;
+  }
+
+  .board-lanes__why--failed {
+    color: var(--danger);
+  }
+
+  .board-lanes__ahead {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--gap-detail);
+    min-width: 0;
+    color: var(--ink-3);
+    font-size: var(--text-md);
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+  }
+
+  .board-lanes__ahead .icon {
+    flex: none;
+    width: 15px;
+    height: 15px;
   }
 
   .board-lanes__attachment {
@@ -226,7 +410,7 @@
     gap: var(--gap-detail);
     min-width: 0;
     color: var(--ink-3);
-    font-size: var(--text-sm);
+    font-size: var(--text-md);
     line-height: 1.5;
   }
 
@@ -242,86 +426,15 @@
     white-space: nowrap;
   }
 
-  .board-lanes__ahead {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--gap-detail);
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    white-space: nowrap;
-  }
-
-  .board-lanes__ahead .icon {
-    width: 14px;
-    height: 14px;
-  }
-
-  .board-lanes__card-meta .board-lanes__ahead {
-    margin-left: auto;
-  }
-
-  .board-lanes__card-meta:has(.board-lanes__labels) .board-lanes__ahead,
-  .board-lanes__card-meta:has(.board-lanes__source) .board-lanes__ahead {
-    margin-left: 0;
-  }
-
-  .board-lanes__card-copy {
-    display: grid;
-    gap: var(--gap-detail);
-    min-width: 0;
-  }
-
-  .board-lanes__card-name {
-    font-size: var(--text-md);
-    font-weight: 600;
-    overflow-wrap: anywhere;
-  }
-
-  .board-lanes__preview {
-    display: -webkit-box;
-    overflow: hidden;
-    color: var(--ink-2);
-    font-size: var(--text-md);
-    line-height: 1.57;
-    text-wrap: pretty;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
-  }
-
-  .board-lanes__why {
-    display: flex;
-    align-items: flex-start;
-    gap: var(--gap-detail);
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    line-height: 1.6;
-    overflow-wrap: anywhere;
-  }
-
-  .board-lanes__why .icon {
-    flex: none;
-    width: 15px;
-    height: 15px;
-    margin-top: 3px;
-  }
-
-  .board-lanes__why--blocked {
-    color: var(--ink);
-    font-weight: 500;
-  }
-
-  .board-lanes__why--failed {
-    color: var(--danger);
-  }
-
   .board-lanes__card-meta {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: var(--gap-cluster);
+    min-width: 0;
+    margin-top: var(--gap-item);
     color: var(--ink-3);
-    font-size: var(--text-sm);
+    font-size: var(--text-md);
     line-height: 1.5;
   }
 
@@ -335,6 +448,15 @@
 
   .board-lanes__person .bav {
     flex: none;
+  }
+
+  /* The Bot or "Unassigned" name stays on one line; a long name shortens with
+     an ellipsis instead of breaking into a single-character column. */
+  .board-lanes__person > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .board-lanes__labels {
@@ -367,12 +489,6 @@
     white-space: nowrap;
   }
 
-  .board-lanes__go {
-    display: none;
-    flex: none;
-    color: var(--ink-4);
-  }
-
   /* Canceled work stays a narrow list under the lanes, not a fifth column. */
   .board-lanes__canceled {
     margin-top: var(--sp-2);
@@ -399,6 +515,10 @@
 
   .board-lanes__canceled .board-lanes__stack {
     margin-top: var(--sp-3);
+  }
+
+  .board-lanes__canceled .board-lanes__card-name {
+    font-weight: 500;
   }
 
   @container board-lanes (min-width: 880px) {
@@ -428,40 +548,30 @@
   @container board-lanes (width < 880px) {
     .board-lanes__lanes {
       grid-template-columns: minmax(0, 1fr);
-      gap: var(--gap-cluster);
+      gap: var(--gap-group);
     }
 
     .board-lanes__lane-title {
       min-height: 52px;
-      padding: var(--sp-2) 0 0;
-      font-size: var(--text-lg);
+      font-size: var(--text-title);
+      transform: translateY(var(--board-lane-shift, 0px));
     }
 
     .board-lanes__jump-control {
       min-height: var(--h-ctl-md);
-      padding: 0 var(--sp-2);
     }
 
     .board-lanes__card {
       display: grid;
-      grid-template-columns: minmax(0, 1fr) auto;
-      align-items: center;
-      gap: 0 var(--gap-cluster);
+      grid-template-columns: minmax(0, 1fr);
+      align-items: start;
+      gap: var(--gap-detail) 0;
       min-height: 0;
       padding: var(--sp-3) var(--sp-4);
-      border: 1px solid var(--line);
-      border-radius: var(--r-card-phone);
-      background: var(--raised);
-    }
-
-    .board-lanes__card:hover {
-      border-color: var(--line-strong);
-      background: var(--raised);
     }
 
     .board-lanes__card:active {
       background: var(--accent-wash);
-      box-shadow: none;
     }
 
     .board-lanes__card-copy {
@@ -469,90 +579,143 @@
     }
 
     .board-lanes__card-head {
-      grid-column: 1;
-      grid-row: 1;
-      align-items: center;
+      align-items: flex-start;
     }
 
     .board-lanes__card-head .board-lanes__card-name {
       font-size: var(--text-lg);
-      line-height: 1.5;
+      line-height: 1.45;
     }
 
     .board-lanes__request {
       align-self: flex-start;
     }
 
-    .board-lanes__preview,
-    .board-lanes__why,
-    .board-lanes__attachment {
-      grid-column: 1 / -1;
-      margin-top: var(--gap-detail);
-    }
-
-    .board-lanes__preview {
-      font-size: var(--text-md);
-    }
-
     .board-lanes__card-meta {
-      grid-column: 1 / -1;
-      display: flex;
-      flex-direction: row;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: flex-start;
-      gap: var(--gap-cluster);
       margin-top: var(--gap-cluster);
       color: var(--ink-4);
-      font-size: var(--text-sm);
-      line-height: 20px;
     }
 
     .board-lanes__card-meta .board-lanes__labels {
-      max-width: 36%;
-      margin-left: 0;
+      max-width: 40%;
+      margin-left: auto;
       overflow: hidden;
-      color: var(--ink-4);
       text-overflow: ellipsis;
       white-space: nowrap;
     }
 
-    .board-lanes__card-meta .board-lanes__labels::before {
-      color: var(--ink-4);
-      content: "· ";
-    }
-
     .board-lanes__card-meta .board-lanes__source {
-      max-width: 55%;
+      max-width: 60%;
     }
 
-    .board-lanes__card-meta .board-lanes__ahead {
-      margin-left: auto;
-      font-size: var(--text-sm);
-    }
-
-    .board-lanes__card-meta:has(.board-lanes__labels) .board-lanes__ahead,
-    .board-lanes__card-meta:has(.board-lanes__source) .board-lanes__ahead {
-      margin-left: 0;
-    }
-
-    .board-lanes__go {
-      display: block;
-      grid-column: 2;
-      grid-row: 1;
-      color: var(--ink-4);
-    }
-
-    /* Canceled rows keep their existing phone spacing; the lane stacks above
-       keep the 12px item step. */
+    /* Completed and canceled work share one continuous ground on a phone:
+       title and executor on the first line, attachment or source beneath it,
+       with an inset divider between rows. Each row stays one full target. */
+    .board-lanes__lane[data-lane="done"] .board-lanes__stack,
     .board-lanes__canceled .board-lanes__stack {
-      gap: 10px;
+      display: block;
+      overflow: hidden;
+      border: 1px solid var(--line);
+      border-radius: var(--r-card-phone);
+      background: var(--raised);
     }
-  }
 
-  @media (max-width: 560px) {
-    .board-lanes__labels {
-      display: none;
+    .board-lanes__lane[data-lane="done"] .board-lanes__stack {
+      margin-top: 0;
+    }
+
+    .board-lanes__lane[data-lane="done"] .board-lanes__stack > li,
+    .board-lanes__canceled .board-lanes__stack > li {
+      position: relative;
+    }
+
+    .board-lanes__lane[data-lane="done"] .board-lanes__stack > li + li::before,
+    .board-lanes__canceled .board-lanes__stack > li + li::before {
+      position: absolute;
+      top: 0;
+      right: var(--sp-4);
+      left: var(--sp-4);
+      height: 1px;
+      background: var(--line);
+      content: "";
+      pointer-events: none;
+    }
+
+    .board-lanes__lane[data-lane="done"] .board-lanes__card,
+    .board-lanes__canceled .board-lanes__card {
+      position: relative;
+      grid-template-columns: minmax(0, 1fr) fit-content(50%);
+      align-items: center;
+      gap: var(--gap-detail) var(--gap-cluster);
+      min-height: var(--h-ctl-lg);
+      padding: var(--sp-3) var(--sp-4);
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+    }
+
+    .board-lanes__lane[data-lane="done"] .board-lanes__card:hover,
+    .board-lanes__canceled .board-lanes__card:hover {
+      border-color: transparent;
+      background: var(--ink-hover-soft);
+    }
+
+    .board-lanes__lane[data-lane="done"] .board-lanes__card-head,
+    .board-lanes__canceled .board-lanes__card-head {
+      grid-column: 1;
+      grid-row: 1;
+    }
+
+    .board-lanes__lane[data-lane="done"] .board-lanes__card-meta,
+    .board-lanes__canceled .board-lanes__card-meta {
+      display: contents;
+    }
+
+    .board-lanes__lane[data-lane="done"] .board-lanes__person,
+    .board-lanes__canceled .board-lanes__person {
+      grid-column: 2;
+      grid-row: 1 / span 2;
+      align-self: center;
+      justify-self: end;
+      min-width: 0;
+    }
+
+    .board-lanes__lane[data-lane="done"] .board-lanes__attachment,
+    .board-lanes__canceled .board-lanes__attachment {
+      grid-column: 1;
+      grid-row: 2;
+      min-width: 0;
+    }
+
+    .board-lanes__lane[data-lane="done"] .board-lanes__source,
+    .board-lanes__lane[data-lane="done"] .board-lanes__labels,
+    .board-lanes__canceled .board-lanes__source,
+    .board-lanes__canceled .board-lanes__labels {
+      grid-column: 1;
+      grid-row: 2;
+      justify-self: start;
+      max-width: 100%;
+      margin-left: 0;
+      text-align: start;
+    }
+
+    .board-lanes__lane[data-lane="done"]
+      .board-lanes__card:has(.board-lanes__attachment)
+      .board-lanes__source,
+    .board-lanes__lane[data-lane="done"]
+      .board-lanes__card:has(.board-lanes__attachment)
+      .board-lanes__labels,
+    .board-lanes__canceled .board-lanes__card:has(.board-lanes__attachment) .board-lanes__source,
+    .board-lanes__canceled .board-lanes__card:has(.board-lanes__attachment) .board-lanes__labels {
+      grid-row: 3;
+    }
+
+    .board-lanes__lane[data-lane="done"] .board-lanes__preview,
+    .board-lanes__lane[data-lane="done"] .board-lanes__reasons,
+    .board-lanes__canceled .board-lanes__preview,
+    .board-lanes__canceled .board-lanes__reasons {
+      grid-column: 1 / -1;
+      grid-row: 3;
     }
   }
 
@@ -562,17 +725,24 @@
     }
   }
 
+  /* A phone keeps the Task labels readable: they wrap under the meta row
+     instead of hiding, so the title above stays on its own line. */
+  @media (max-width: 560px) {
+    .board-lanes__card-meta .board-lanes__labels {
+      max-width: 100%;
+      overflow: visible;
+      white-space: normal;
+      text-overflow: clip;
+    }
+  }
+
   @media (max-width: 360px) {
     .board-lanes__card {
-      padding: 12px;
+      padding: var(--sp-3);
     }
 
     .board-lanes__card-head .board-lanes__card-name {
       font-size: 15px;
-    }
-
-    .board-lanes__card-meta .board-lanes__labels {
-      max-width: 24%;
     }
 
     .board-lanes__card-meta .board-lanes__source {

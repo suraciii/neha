@@ -3,7 +3,7 @@
 //! The destination always receives a brand-new `space_id`; no archive is ever
 //! merged into an existing Space. Secrets, Vault ciphertext, master keys,
 //! events, commands, Host tables, and runtime state are never imported: only
-//! the 40 whitelisted business tables, referenced content/Plugin blobs, and
+//! the 42 whitelisted business tables, referenced content/Plugin blobs, and
 //! the non-secret record markers travel through this module.
 //!
 //! The archive is consumed with the strict streaming reader in
@@ -78,7 +78,7 @@ struct BlobStats {
 /// What one successful import created.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImportSummary {
-    /// Number of whitelisted business tables imported (always 40).
+    /// Number of whitelisted business tables imported (always 42).
     pub tables: usize,
     /// Total number of rows across those tables.
     pub rows: u64,
@@ -1693,7 +1693,7 @@ async fn consume_archive<R: AsyncRead + Unpin>(
             ArchiveEntryKind::Blob(relative) => {
                 if next_table != EXPORT_TABLES.len() || manifest.is_some() {
                     return Err(archive_error(
-                        "blob entries must follow all 41 table entries",
+                        "blob entries must follow all 42 table entries",
                     ));
                 }
                 saw_blob = true;
@@ -1744,7 +1744,7 @@ async fn consume_archive<R: AsyncRead + Unpin>(
             ArchiveEntryKind::Manifest => {
                 if next_table != EXPORT_TABLES.len() {
                     return Err(archive_error(
-                        "manifest.json must follow all 41 table entries",
+                        "manifest.json must follow all 42 table entries",
                     ));
                 }
                 let bytes = read_entry_all(&mut reader, header.size).await?;
@@ -1785,7 +1785,7 @@ async fn consume_archive<R: AsyncRead + Unpin>(
     }
     if seen_tables.iter().any(Option::is_none) {
         return Err(archive_error(
-            "archive does not contain all 41 whitelisted table entries",
+            "archive does not contain all 42 whitelisted table entries",
         ));
     }
     if seen_blobs.len() != manifest.blobs.len() {
@@ -2789,6 +2789,6 @@ mod tests {
     #[test]
     fn marker_versions_match_the_export_contract() {
         assert_eq!(neha_record::projection::HOT_STATE_MANIFEST_VERSION, "32");
-        assert_eq!(neha_record_sql::schema::SCHEMA_VERSION, 60);
+        assert_eq!(neha_record_sql::schema::SCHEMA_VERSION, 62);
     }
 }

@@ -138,7 +138,7 @@ own choice for them.
 Starting the bundled Local Space starts this computer's Local Computer, which
 asks for the owner's consent in Chat on a Bot's first use before its Bots run
 commands natively. **Only {Bot}** allows that Bot there and **Allow all Bots on {Computer}** sets
-the Local Computer to Allow; the owner can change the policy in Settings → Approvals.
+the Local Computer to Run directly; the owner can change the policy in Settings → Approvals.
 
 The daemon starts only after the local Space has a signed-in session. The shell
 asks the Space for a one-use ticket with that session and pairs this machine.
@@ -146,15 +146,15 @@ asks the Space for a one-use ticket with that session and pairs this machine.
 A Hosted Space offers **Add this computer to {space}** in Settings → Personal →
 Personal Computers. The main process derives the Space from the page that
 asked, shows an operating-system confirmation that names the Space and the
-Workspace, and only then starts a pairing. The machine's token and polling
+working directory, and only then starts a pairing. The machine's token and polling
 secret stay in the main process; the Space page receives only the one-use code
 it approves through its signed-in session. The same explicit action repairs a
 pairing the Space dropped (for example after a Remove from another client).
 
-Each paired Space has its own daemon, credential, and Workspace. A new Local
+Each paired Space has its own daemon, credential, and working directory. A new Local
 Space uses `~/.neha/local` (`%USERPROFILE%\.neha\local` on Windows), and any
 other Space paired for the first time uses `~/.neha/<space-slug>`, under
-`NEHA_WORKSPACE_BASE` when set. A pairing that already saved a Workspace in
+`NEHA_WORKSPACE_BASE` when set. A pairing that already saved a working directory in
 `computer.json` keeps that path, including the earlier `<userData>/workspace`
 and `<userData>/workspaces/<slug>` roots; the shell starts every daemon with the
 saved root, so a Change in Settings survives restarts. A Local Space that

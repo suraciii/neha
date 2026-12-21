@@ -203,7 +203,7 @@ async function openLocal(): Promise<View> {
 function chooseNew(view: View, label: string): void {
   flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".roster__new")));
   const item = [...view.baseElement.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
-    (known) => known.textContent?.trim() === label,
+    (known) => known.textContent?.includes(label),
   );
   if (!item) throw new Error(`no ${label} item in the New menu`);
   flush(() => fireEvent.click(item));
@@ -371,7 +371,9 @@ describe("a personal Local Deployment", () => {
         (row) => !row.textContent?.includes("Everyone"),
       ),
     ).toBe(true);
-    expect(settings.querySelectorAll(".board-settings__choice").length).toBeGreaterThan(0);
+    // The newly created Board carries no Bots yet, so it has no claiming
+    // switches until a Bot joins it.
+    expect(settings.querySelectorAll(".board-settings__choice")).toHaveLength(0);
     expect(
       [...settings.querySelectorAll("label")].some((known) =>
         known.textContent?.includes("Add a User"),

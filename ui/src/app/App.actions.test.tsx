@@ -481,7 +481,8 @@ describe("action Card navigation", () => {
       expect(element(view, ".chat__name--group").textContent).toContain("Design"),
     );
     await waitFor(() => expect(document.querySelector(".group-sheet")).toBeTruthy());
-    expect(document.querySelector(".group-sheet")?.textContent).toContain("Members of Design");
+    expect(document.querySelector(".group-sheet")?.textContent).toContain("Group members");
+    expect(document.querySelector(".group-sheet")?.textContent).toContain("Design");
   });
 
   it("opens Members for a Group whose Chat is already on screen", async () => {

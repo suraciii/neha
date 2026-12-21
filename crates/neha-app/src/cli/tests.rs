@@ -1435,7 +1435,7 @@ fn a_card_words_every_recorded_range() {
     // structure carries the sentence it stated.
     assert_eq!(
         card(json!({"root": {}})).always_scope(),
-        Some("files in the Workspace root".to_owned())
+        Some("files in the working directory root".to_owned())
     );
     assert_eq!(
         card(json!({"legacy": "reads go under /work"})).always_scope(),
@@ -1647,7 +1647,7 @@ fn a_card_shows_what_always_allow_covers() {
         "{rendered}"
     );
 
-    // File scopes name the parent directory, or the Workspace root.
+    // File scopes name the parent directory, or the working directory root.
     let mut card = approval_card("read_file", ApprovalReason::Rule);
     card.arguments = json!({"path": "logs/run.txt"});
     assert!(
@@ -1659,7 +1659,7 @@ fn a_card_shows_what_always_allow_covers() {
     card.arguments = json!({"path": "note.txt"});
     assert!(
         card.render()
-            .contains("Always allow covers: files in the Workspace root"),
+            .contains("Always allow covers: files in the working directory root"),
         "{}",
         card.render()
     );
@@ -4215,6 +4215,8 @@ fn cli_exposes_every_user_facing_command_call() {
             ChatSuggestions { .. } => "ephemeral UI composer suggestion chips",
             McpAppCall(_) => "sandboxed iframe MCP App widget RPC bridge",
             McpAppResource(_) => "sandboxed iframe MCP App ui:// HTML resource loader",
+            ComputerMcpConfigGet { .. } => "owner-only Computer MCP editing lives in Settings; no CLI surface",
+            ComputerMcpConfigSet { .. } => "owner-only Computer MCP editing lives in Settings; no CLI surface",
             PluginInstall { .. } => "legacy unpinned package install superseded by TOCTOU-safe PluginInstallPinned/Index/Url",
         ],
     }

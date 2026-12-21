@@ -51,7 +51,7 @@
 //! unsupported MCP server entry — is reported in [`Package::skipped`] and the
 //! rest of the package still loads, as §7.2.2 and §11.3 require.
 //!
-//! Three readings of the specification are narrowed here:
+//! Two readings of the specification are narrowed here:
 //!
 //! - A repository source names one git commit object id, never a branch or a
 //!   tag: what a package holds may not change under the digest the record
@@ -60,19 +60,11 @@
 //!   package directory is reported in [`Package::skipped`] and not followed
 //!   instead: what it resolves to is not package data, and a package is
 //!   inspectable without following one.
-//! - §9.2 expands `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` in every `cwd`. The
-//!   record keeps the working directory symbolic: relative to the one root its
-//!   leading form names, with any further placeholder and every `..` left in
-//!   the relative text, so it stays meaningful when the home moves. The roots
-//!   the placeholders name do not exist while a package is only read, and a
-//!   synthetic stand-in would make containment depend on the stand-in's shape:
-//!   the install expands the stored expression against the root shape a launch
-//!   will use and skips a directory that leaves it, and the launch repeats that
-//!   decision against its extraction. Any other `${...}` text is not a
-//!   placeholder the client expands, so it names a directory with that literal
-//!   name and is kept as written.
 //!
-//! The `ai.neha` client extension names a package's icon and preview image
+//! Space no longer launches a package's `stdio` MCP servers: an entry that
+//! declares one is reported in [`Package::skipped`] with the fixed migration
+//! guidance and the rest of the package still loads. The `ai.neha` client
+//! extension names a package's icon and preview image
 //! under [`CLIENT_EXTENSION`], and the Neha versions it supports under
 //! `engines`. Those fields are display data: one this module refuses is
 //! reported in [`Package::skipped`] and the rest of the package still loads.
@@ -83,11 +75,7 @@ mod svg;
 mod synthesize;
 mod validate;
 
-pub use archive::{
-    PackageExtraction, decode as decode_stored_archive, encode as encode_stored_archive,
-    executable_paths as package_executable_paths, materialize as materialize_package,
-    planned_root as planned_package_root,
-};
+pub use archive::{decode as decode_stored_archive, encode as encode_stored_archive};
 #[cfg(any(test, feature = "test-support"))]
 pub use source::read_directory;
 pub use source::{

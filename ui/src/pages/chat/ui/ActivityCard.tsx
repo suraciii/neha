@@ -70,6 +70,10 @@ export interface ActivityCardProps {
   // A failed Run that looks like a Model or Provider problem offers the
   // Settings → Models shortcut beside its reason.
   onOpenSettingsModels?: () => void;
+  // A failed Run in a writable Conversation offers a quick "Continue" shortcut
+  // that sends a normal follow-up message to resume from prior work.
+  onContinue?: () => unknown;
+  continueDisabled?: boolean;
   // The Computers the Chat knows, so an action on another machine names it.
   computers?: Computer[];
   computerNames?: Record<string, string>;
@@ -300,15 +304,20 @@ export default function ActivityCard(props: ActivityCardProps) {
     if (observer() || !props.failed) return null;
     return runFailure(props.activity);
   };
+  const isOfflineComputerFailure = () => {
+    const why = failure();
+    if (!why) return false;
+    const homeId = props.homeComputer ?? props.homeComputerView?.id ?? null;
+    return (
+      Boolean(props.thisComputerOffline) &&
+      offlineFailureBelongsToComputer(props.activity, homeId, props.thisComputerId) &&
+      failureLooksLikeOfflineComputer(why)
+    );
+  };
   const reason = () => {
     const why = failure();
     if (!why) return null;
-    const homeId = props.homeComputer ?? props.homeComputerView?.id ?? null;
-    if (
-      props.thisComputerOffline &&
-      offlineFailureBelongsToComputer(props.activity, homeId, props.thisComputerId) &&
-      failureLooksLikeOfflineComputer(why)
-    ) {
+    if (isOfflineComputerFailure()) {
       return t("chat.computerOfflineReason");
     }
     const code = failureCodeOf(props.activity.errorCode, why);
@@ -407,16 +416,17 @@ export default function ActivityCard(props: ActivityCardProps) {
         }
         return t("chat.activity.workingTool", { tool: actionToolName(running) });
       }
+      const after = afterActionSummary();
       const doing = plan().find((entry) => entry.state === "doing");
-      if (doing) {
+      if (doing && done() > 0) {
         return t("chat.activity.planDoing", {
           title: doing.title,
           done: done(),
           total: total(),
         });
       }
-      const after = afterActionSummary();
       if (after) return t("chat.activity.afterAction", { summary: after });
+      if (doing) return doing.title;
       return t("chat.activity.thinking");
     }
     if (props.stopped) return t("chat.stopped");
@@ -438,16 +448,18 @@ export default function ActivityCard(props: ActivityCardProps) {
     );
   };
 
-  // The elapsed clock runs only while the Run works, and only after 30s does
-  // it take any room beside the phrase. Its start is the active segment the
-  // runtime names: a Run resumed after waiting for an approval or Question
-  // restarts `startedAt`, so the wait is never counted as thinking time.
+  // The elapsed clock runs only while the Run works, and only after 10s does
+  // it take any room beside the phrase. It counts active time: the segment
+  // since `startedAt` plus what the runtime banked before each Approval or
+  // Question wait, so a resumed Run keeps its earlier work and the wait never
+  // reads as thinking time.
   const startedMs = (): number | null => {
     const value = props.activity.startedAt;
     if (typeof value !== "string" || value.trim() === "") return null;
     const parsed = Date.parse(value);
     return Number.isFinite(parsed) ? parsed : null;
   };
+  const activeMs = () => props.activity.activeMs ?? 0;
   const [now, setNow] = createSignal(Date.now());
   createEffect(
     () => (working() ? startedMs() : null),
@@ -462,14 +474,21 @@ export default function ActivityCard(props: ActivityCardProps) {
     if (!working()) return 0;
     const start = startedMs();
     if (start === null) return 0;
-    return Math.max(0, Math.floor((now() - start) / 1000));
+    return Math.max(0, Math.floor((activeMs() + now() - start) / 1000));
   };
   const elapsedLabel = (): string | null => {
     const seconds = elapsedSeconds();
-    if (seconds < 30) return null;
+    if (seconds < 10) return null;
     if (seconds < 60) return `${seconds}s`;
     if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
     return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`;
+  };
+  // The step the Run is on, by the record's own count, shown only while the
+  // Run works: a Run that has not reached its first step, and every ended
+  // Run, names none.
+  const stepLabel = (): string | null => {
+    const step = props.activity.step;
+    return working() && step > 0 ? t("chat.activity.step", { count: step }) : null;
   };
 
   // A failed Run opens itself once when its details are first available,
@@ -498,6 +517,12 @@ export default function ActivityCard(props: ActivityCardProps) {
   const flow = createMemo(() => buildFlow(props.activity.actions, subagentList()));
   const limit = () => visibleActionCount(narrow());
   const [earlierOpen, setEarlierOpen] = createSignal(false);
+  const [continuing, setContinuing] = createSignal(false);
+  const handleContinue = () => {
+    if (continuing() || props.continueDisabled || !props.onContinue) return;
+    setContinuing(true);
+    void Promise.resolve(props.onContinue()).finally(() => setContinuing(false));
+  };
   const earlierCount = () => Math.max(0, flow().length - limit());
   const visibleEntries = () => (earlierOpen() ? flow() : flow().slice(-limit()));
   // Only another Run folds the earlier list back; new actions keep what the
@@ -591,14 +616,17 @@ export default function ActivityCard(props: ActivityCardProps) {
       <span class="activity__title" title={title()}>
         {title()}
       </span>
-      {/* The quiet clock is visual pacing only: aria-hidden keeps each second
-          out of the polite live region while the phrase still announces. */}
-      <Show when={elapsedLabel()}>
-        {(label) => (
-          <span class="activity__elapsed" aria-hidden="true">
-            {label()}
-          </span>
-        )}
+      {/* The quiet pace is visual only: aria-hidden keeps the step count and
+          each second out of the polite live region while the phrase still
+          announces. */}
+      <Show when={stepLabel() || elapsedLabel()}>
+        <span class="activity__pace" aria-hidden="true">
+          <Show when={stepLabel()}>{(step) => <span class="activity__step">{step()}</span>}</Show>
+          <Show when={stepLabel() !== null && elapsedLabel() !== null}> · </Show>
+          <Show when={elapsedLabel()}>
+            {(label) => <span class="activity__elapsed">{label()}</span>}
+          </Show>
+        </span>
       </Show>
     </>
   );
@@ -866,6 +894,16 @@ export default function ActivityCard(props: ActivityCardProps) {
                 {t("chat.activity.reason", { reason: why() })}
               </p>
             )}
+          </Show>
+          <Show when={props.failed && props.onContinue && !isOfflineComputerFailure()}>
+            <Button
+              variant="ghost"
+              class="activity__details"
+              disabled={continuing() || props.continueDisabled === true}
+              onClick={handleContinue}
+            >
+              {t("chat.activity.continue")}
+            </Button>
           </Show>
           <Show when={props.failed && needsModelsSettings() && props.onOpenSettingsModels}>
             <Button

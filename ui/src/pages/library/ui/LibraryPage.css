@@ -602,6 +602,28 @@
     border-bottom: 1px solid var(--line-soft);
   }
 
+  /* A pure Skill package's setup states its credential and offers the two
+     ways to bring it in without turning the page into a credential form. */
+  .package-detail__setup-body {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-3);
+    margin-top: var(--sp-3);
+  }
+
+  .package-detail__setup-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+
+  .package-detail__setup-checking {
+    margin-top: var(--sp-3);
+  }
+
   .package-detail__access-wrap {
     margin-top: var(--sp-4);
     padding-top: var(--sp-1);

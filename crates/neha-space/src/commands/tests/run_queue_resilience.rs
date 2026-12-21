@@ -470,7 +470,7 @@ async fn a_panicking_pump_clears_its_active_run_and_the_next_message_starts_a_ne
                 .space
                 .plane
                 .runs
-                .active_run_marker_for_test(fixture.bot)
+                .active_run_marker_for_test(fixture.bot, fixture.chat)
                 .is_none();
             let pump_finished = !fixture.space.plane.runs.has_active_run(first);
             if running && marker_cleared && pump_finished {
@@ -486,7 +486,7 @@ async fn a_panicking_pump_clears_its_active_run_and_the_next_message_starts_a_ne
             .space
             .plane
             .runs
-            .active_run_marker_for_test(fixture.bot),
+            .active_run_marker_for_test(fixture.bot, fixture.chat),
         None,
         "the panicking pump leaves no active-Run marker behind"
     );
@@ -571,7 +571,7 @@ async fn immediate_wake_during_or_right_after_pump_panic_never_strands_the_next_
                     .space
                     .plane
                     .runs
-                    .active_run_marker_for_test(fixture.bot)
+                    .active_run_marker_for_test(fixture.bot, fixture.chat)
                     .is_none();
                 if started && marker_cleared {
                     return;

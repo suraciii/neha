@@ -552,16 +552,34 @@ async fn deliver_waiting_connection_mode(
                 server
                     .presence
                     .suppresses(entry.user, NoticeKind::Waiting, entry.chat);
+            let window_open = connection.proactive_window_open(now);
             let decision = delivery_decision(DeliveryInput {
                 origin: false,
                 kind: DeliveryKind::Waiting,
                 suppressed,
                 muted: entry.muted,
                 mode: connection.sync_mode,
-                window_open: connection.proactive_window_open(now),
+                window_open,
                 active: connection.status == ChannelStatus::Active,
             });
             if decision == Delivery::Skip {
+                if connection.kind == ChannelKind::Weixin
+                    && connection.status == ChannelStatus::Active
+                    && connection.sync_mode == SyncMode::Smart
+                    && !entry.muted
+                    && !suppressed
+                    && !window_open
+                {
+                    let locale = server
+                        .channels
+                        .resolve_locale(&connection, entry.run_locale.as_deref())
+                        .await;
+                    let (kind, summary) = missed_waiting_summary(&entry, locale);
+                    server
+                        .channels
+                        .record_missed_notice(connection.id, kind, summary)
+                        .await;
+                }
                 tracing::debug!(
                     target: "neha::channel",
                     event = "channel.delivery_skipped",
@@ -704,7 +722,7 @@ async fn deliver_waiting_task(
         return;
     }
     let run_locale = live.iter().find_map(|entry| entry.run_locale.as_deref());
-    let locale = server.channels.locale_for(&current, run_locale);
+    let locale = server.channels.resolve_locale(&current, run_locale).await;
     if current.kind == ChannelKind::Telegram {
         let origin_url = deep_link_origin(&server);
         let mut sent_cards = Vec::new();
@@ -718,7 +736,11 @@ async fn deliver_waiting_task(
                 text.push_str(origin);
             }
             match send_telegram_card_inner(&server, &current, &text, &keyboard).await {
-                Ok(_) => sent_cards.push(delivered_card_for(entry)),
+                Ok(message_id) => sent_cards.push((
+                    delivered_card_for(entry),
+                    entry.chat,
+                    Some(message_id.to_string()),
+                )),
                 Err(error) => tracing::warn!(
                     target: "neha::channel",
                     event = "channel.delivery_failed",
@@ -729,7 +751,10 @@ async fn deliver_waiting_task(
             }
         }
         if !sent_cards.is_empty() {
-            server.channels.record_delivered(current.id, &sent_cards);
+            server
+                .channels
+                .record_delivered_persisted(current.id, &sent_cards)
+                .await;
         }
         return;
     }
@@ -744,8 +769,14 @@ async fn deliver_waiting_task(
     }
     match send_text_inner(&server, &current, &text).await {
         Ok(()) => {
-            let delivered: Vec<DeliveredCard> = live.iter().map(delivered_card_for).collect();
-            server.channels.record_delivered(current.id, &delivered);
+            let delivered: Vec<(DeliveredCard, Id, Option<String>)> = live
+                .iter()
+                .map(|entry| (delivered_card_for(entry), entry.chat, None))
+                .collect();
+            server
+                .channels
+                .record_delivered_persisted(current.id, &delivered)
+                .await;
             tracing::debug!(
                 target: "neha::channel",
                 event = "channel.delivery_sent",
@@ -1097,6 +1128,48 @@ pub(super) fn ready_waiting(
         approval_tag: None,
         card,
     })
+}
+
+/// Returns a short, desensitized summary of one skipped waiting card for
+/// `channel_missed_notices` (never carrying Vault values or sensitive details).
+fn missed_waiting_summary(card: &ReadyWaiting, locale: ChannelLocale) -> (&'static str, String) {
+    let source = card.source.trim();
+    match &card.card {
+        PendingCard::Approval { tool, .. } => {
+            let tool_name = short_field(tool, 40).unwrap_or_default();
+            let text = match (locale, tool_name.is_empty()) {
+                (ChannelLocale::Zh, false) => format!("[{source}] 待审批（{tool_name}）"),
+                (ChannelLocale::Zh, true) => format!("[{source}] 待审批请求"),
+                (ChannelLocale::En, false) => format!("[{source}] Approval waiting ({tool_name})"),
+                (ChannelLocale::En, true) => format!("[{source}] Approval waiting"),
+            };
+            ("approval", text)
+        }
+        PendingCard::Question { .. } => {
+            let summary = match locale {
+                ChannelLocale::Zh => format!("[{source}] 待回答提问"),
+                ChannelLocale::En => format!("[{source}] Question waiting"),
+            };
+            ("question", summary)
+        }
+        PendingCard::Credential { label, .. } => {
+            let name = short_field(label, 50).unwrap_or_default();
+            let summary = match (locale, name.is_empty()) {
+                (ChannelLocale::Zh, false) => format!("[{source}] 凭据请求：{name}"),
+                (ChannelLocale::Zh, true) => format!("[{source}] 凭据请求"),
+                (ChannelLocale::En, false) => format!("[{source}] Credential request: {name}"),
+                (ChannelLocale::En, true) => format!("[{source}] Credential request"),
+            };
+            ("credential", summary)
+        }
+        PendingCard::Takeover { .. } => {
+            let summary = match locale {
+                ChannelLocale::Zh => format!("[{source}] 请求接管屏幕"),
+                ChannelLocale::En => format!("[{source}] Screen takeover requested"),
+            };
+            ("takeover", summary)
+        }
+    }
 }
 
 /// Maps one resolved waiting card to the delivered-card registry key.

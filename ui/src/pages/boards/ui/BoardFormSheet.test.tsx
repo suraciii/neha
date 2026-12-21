@@ -67,7 +67,7 @@ afterEach(() => {
 });
 
 describe("BoardFormSheet", () => {
-  it("claims the Bot whose ID the User chose, not one sharing its name", async () => {
+  it("joins and claims the Bot whose ID the User chose, not one sharing its name", async () => {
     const command = vi.fn(async () => ({ board: "board1" }));
     const onCreated = vi.fn();
     render(() => (
@@ -82,23 +82,21 @@ describe("BoardFormSheet", () => {
       />
     ));
 
-    const labelsOf = (prefix: string) =>
-      [...document.querySelectorAll<HTMLInputElement>(`input[name^="${prefix}"]`)].map(
-        (input) => input.closest("label")?.textContent?.trim() ?? "",
-      );
-    for (const prefix of ["board_bot_", "board_claimant_"]) {
-      const labels = labelsOf(prefix);
-      expect(labels).toHaveLength(2);
-      expect(labels.every((label) => label.includes("Scout"))).toBe(true);
-      // Two options reading "Scout" would leave the choice to record order.
-      expect(new Set(labels).size).toBe(2);
-    }
+    // One Bot list: the old separate Claimants list is gone.
+    expect(document.querySelectorAll('input[name^="board_claimant_"]')).toHaveLength(0);
+    const labels = [
+      ...document.querySelectorAll<HTMLInputElement>('input[name^="board_bot_"]'),
+    ].map((input) => input.closest("label")?.textContent?.trim() ?? "");
+    expect(labels).toHaveLength(2);
+    expect(labels.every((label) => label.includes("Scout"))).toBe(true);
+    // Two options reading "Scout" would leave the choice to record order.
+    expect(new Set(labels).size).toBe(2);
 
     const name = document.querySelector<HTMLInputElement>('input[name="board_name"]');
-    const claimant = document.querySelector<HTMLInputElement>('input[name="board_claimant_bot-2"]');
-    if (!name || !claimant) throw new Error("no Board form fields");
+    const bot = document.querySelector<HTMLInputElement>('input[name="board_bot_bot-2"]');
+    if (!name || !bot) throw new Error("no Board form fields");
     flush(() => fireEvent.input(name, { target: { value: "Launch" } }));
-    flush(() => fireEvent.click(claimant));
+    flush(() => fireEvent.click(bot));
     const form = document.querySelector("form");
     if (!form) throw new Error("no Board form");
     fireEvent.submit(form);
@@ -267,12 +265,11 @@ describe("BoardFormSheet", () => {
 
     expect(document.querySelector('input[name="board_user_u2"]')).toBeNull();
     expect(document.querySelector('input[name="board_public"]')).toBeNull();
-    // The Board's own choices, its Bots and claimants, stay.
+    // The Board's own Bot choice stays; it joins and claims in one action.
     const botChoice = document.querySelector<HTMLInputElement>('input[name="board_bot_bot-1"]');
-    const claimant = document.querySelector<HTMLInputElement>('input[name="board_claimant_bot-1"]');
-    if (!botChoice || !claimant) throw new Error("no Board form choices");
+    if (!botChoice) throw new Error("no Board form choices");
+    expect(document.querySelector('input[name^="board_claimant_"]')).toBeNull();
     flush(() => fireEvent.click(botChoice));
-    flush(() => fireEvent.click(claimant));
     expect(document.querySelector("[data-local-bot-note]")).toBeNull();
 
     const name = document.querySelector<HTMLInputElement>('input[name="board_name"]');

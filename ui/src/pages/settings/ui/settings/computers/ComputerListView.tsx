@@ -9,6 +9,7 @@ import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import EmptyState from "@/shared/ui/EmptyState";
 import Icon from "@/shared/ui/Icon";
+import { kindOf, sharingOf } from "./presentation";
 import type { ComputersViewContext } from "./types";
 
 export default function ComputerListView(props: { ctx: ComputersViewContext }) {
@@ -167,6 +168,9 @@ export default function ComputerListView(props: { ctx: ComputersViewContext }) {
                     <Show when={isThisComputer(computer)}>
                       <Badge>{t("settings.computers.thisComputer")}</Badge>
                     </Show>
+                  </span>
+                  <span class="computers-row__meta">
+                    {kindOf(computer)} · {sharingOf(computer)}
                   </span>
                 </span>
                 <span class={`computer-state is-${statusTone(computer)}`}>

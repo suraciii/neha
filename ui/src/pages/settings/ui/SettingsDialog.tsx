@@ -13,6 +13,8 @@ import type {
   CatalogStatus,
   CatalogVendor,
   Computer,
+  ComputerMcpConfigResult,
+  ComputerMcpServerConfig,
   ComputerSshCreate,
   ComputerSshProbe,
   ComputerSshUpdate,
@@ -352,6 +354,13 @@ export interface SettingsDialogActions {
   onSetExecutionPolicy: (computer: Computer, policy: LocalExecutionPolicy) => Promise<boolean>;
   /** From createSettings().setComputerWorkspace. */
   onSetWorkspace: (computer: Computer, workspace: string) => Promise<WriteOutcome>;
+  /** From createSettings().getComputerMcpConfig. */
+  onGetMcpConfig: (computer: Computer) => Promise<ComputerMcpConfigResult>;
+  /** From createSettings().setComputerMcpConfig. */
+  onSetMcpConfig: (
+    computer: Computer,
+    servers: ComputerMcpServerConfig[],
+  ) => Promise<ComputerMcpConfigResult>;
   /** From createSettings().setComputerScreenGeometry. */
   onSetScreenGeometry: (computer: Computer, geometry: ScreenGeometry) => Promise<boolean>;
   /** From createSettings().requestComputerPermission; absent in older fixtures. */
@@ -617,6 +626,9 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // and revoke invitations, and only the Space Owner changes a role or
   // transfers the Space.
   const administers = () => props.state.account.is_admin;
+  // Invitations need both the management right and the Deployment's own
+  // answer: until that answer lands, the pane offers no invitation entry.
+  const managesInvitations = () => administers() && props.state.deployment != null;
   // A Local Deployment runs no Control Plane billing, so the priced Hosted
   // Compute surfaces stay hidden there. Newer Hosts name the mode; an older
   // answer leaves the surfaces in their default state.
@@ -637,7 +649,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     }
     if (section === "computers" && soloLocal()) return t("settings.solo.computers");
     if (section === "usage" && soloLocal()) return t("settings.solo.usage");
-    if (section === "members" && administers()) return t("settings.membersAndInvitations");
+    if (section === "members" && managesInvitations()) return t("settings.membersAndInvitations");
     // The retired General address lands on Preferences or Members, so its
     // title follows the same redirect and never names a missing section.
     const named = section === "general" ? (soloLocal() ? "preferences" : "members") : section;
@@ -652,7 +664,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
       case "computers":
         return computersHead();
       case "members":
-        return administers() ? invitationHead() : null;
+        return managesInvitations() ? invitationHead() : null;
       case "usage":
         return usageHead();
       case "space-usage":
@@ -1273,6 +1285,8 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               onReset={props.actions.onReset}
               onSetExecutionPolicy={props.actions.onSetExecutionPolicy}
               onSetWorkspace={props.actions.onSetWorkspace}
+              onGetMcpConfig={props.actions.onGetMcpConfig}
+              onSetMcpConfig={props.actions.onSetMcpConfig}
               onSetScreenGeometry={props.actions.onSetScreenGeometry}
               onRequestPermission={props.actions.onRequestPermission}
               onRunningProcesses={props.actions.onRunningProcesses}
@@ -1361,7 +1375,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               onNote={noteFor("members")}
               invitationsState={sections.invitations}
               onInvitationHead={setInvitationHead}
-              canManageInvitations={administers()}
+              canManageInvitations={managesInvitations()}
               invitations={props.state.invitations}
               invitationsStatus={props.state.invitationsStatus}
               onRefreshInvitations={props.actions.onRefreshInvitations}

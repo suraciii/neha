@@ -16,7 +16,6 @@ mod tests;
 
 use neha::folder::PathStyle;
 use neha::id::Id;
-#[cfg(test)]
 use neha::record::Caution;
 use neha::record::{ApprovalScope, RuleEffect};
 use neha_loop::tools::SCREEN_NAMES;
@@ -151,6 +150,54 @@ pub fn rule_covers_for_target(
             .is_some_and(|ask| path_covers_for(prefix, ask, style)),
         (None, None) => ask.command_prefix.is_none() && ask.path_prefix.is_none(),
     }
+}
+
+/// Returns whether one installed skill script declares itself read-only for
+/// the exact bytes it would run.
+///
+/// The skill identifier, script name, and digest must all match a script
+/// whose metadata explicitly declares `readOnly` without a forced ask or an
+/// outgoing draft. An unknown skill or script, a digest that differs from the
+/// installed declaration, an unmarked script, or a conflicting declaration
+/// all fail closed: a manifest cannot vouch for bytes it did not describe,
+/// and a same-named script is never a substitute.
+#[must_use]
+pub fn skill_script_is_read_only(state: &State, script: &neha_loop::ScriptIdentity) -> bool {
+    state
+        .skills
+        .iter()
+        .find(|skill| skill.id == script.skill)
+        .is_some_and(|skill| {
+            skill.scripts.iter().any(|candidate| {
+                candidate.name == script.name
+                    && candidate.sha256 == script.sha256
+                    && candidate.read_only
+                    && !candidate.always_ask
+                    && candidate.outgoing_draft.is_none()
+            })
+        })
+}
+
+/// Returns the cautions for one call whose skill-script metadata the caller
+/// resolved.
+///
+/// A built-in `run_skill_script` call for a script explicitly declared
+/// read-only carries no "cannot be undone" badge. The card, its first-use or
+/// `alwaysAsk`/outgoing-draft gate, and the external-taint chain stay as they
+/// are: only the caution wording drops. Every other call keeps
+/// [`cautions_for_call_for`]'s answer, so a read-only script flag can never
+/// relax a shell, write, or MCP tool.
+#[must_use]
+pub fn cautions_for_call_with_script(
+    tool: &str,
+    arguments: &Value,
+    style: PathStyle,
+    script_read_only: bool,
+) -> Vec<Caution> {
+    if tool == neha_loop::tools::RUN_SKILL_SCRIPT && script_read_only {
+        return Vec::new();
+    }
+    cautions_for_call_for(tool, arguments, style)
 }
 
 #[cfg(any(test, feature = "test-support"))]

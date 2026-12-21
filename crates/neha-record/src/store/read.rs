@@ -551,6 +551,24 @@ impl StoreReader {
             .active_subagent_runs()
     }
 
+    /// Reads the active (`queued` or `running`) Main-lane Runs of one Bot from
+    /// the partial active-Bot index.
+    pub async fn active_main_runs(&self, bot: Id) -> Result<Vec<ActiveMainRun>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::ActiveMainRuns { bot })
+            .await?
+            .active_main_runs()
+    }
+
+    /// Reads how many Main-lane Runs of one Bot hold a specific Conversation's
+    /// queue or execution lane (`queued` or `running`).
+    pub async fn active_lane_run_count(&self, bot: Id, chat: Id) -> Result<u64, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::ActiveLaneRunCount { bot, chat })
+            .await?
+            .active_run_count()
+    }
+
     /// Reads the Runs and cursors one finished Subagent's delivery decides with.
     pub async fn delivery_context(
         &self,
@@ -1349,7 +1367,10 @@ pub struct PendingDeliveryQuery {
 #[derive(Clone, Copy, Debug)]
 pub struct LaneRunQuery {
     pub bot: Id,
-    /// The Subagent whose lane this is; `None` is the Bot's Main lane.
+    /// The Conversation (Chat, Group, or Board) for a Main lane; `None` for
+    /// Subagent lanes.
+    pub chat: Option<Id>,
+    /// The Subagent whose lane this is; `None` is a Main lane.
     pub subagent: Option<Id>,
 }
 
@@ -1371,6 +1392,13 @@ pub struct LaneRuns {
 pub struct ActiveSubagentRun {
     pub run: Id,
     pub subagent: Id,
+}
+
+/// One active (`queued` or `running`) Main-lane Run of a Bot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ActiveMainRun {
+    pub run: Id,
+    pub chat: Id,
 }
 
 /// The Thread scope one delivery decision reads.
@@ -1417,11 +1445,13 @@ pub struct DeliveryContext {
     pub deliveries_since_user: u64,
 }
 
-/// The Bot's place in its queue for one Run the caller already holds.
+/// The Bot's place in one Conversation's queue for a Run the caller already holds.
 #[derive(Clone, Copy, Debug)]
 pub struct QueuePlaceQuery {
     pub bot: Id,
-    /// The Run's enqueue cursor: only earlier active Runs hold a place.
+    /// The Conversation (Chat, Group, or Board) whose lane is queried.
+    pub chat: Id,
+    /// The Run's enqueue cursor: only earlier active Runs in this Conversation hold a place.
     pub before: Seq,
 }
 
@@ -1634,6 +1664,13 @@ pub enum ReadRequest {
     ActiveSubagentRuns {
         bot: Id,
     },
+    ActiveMainRuns {
+        bot: Id,
+    },
+    ActiveLaneRunCount {
+        bot: Id,
+        chat: Id,
+    },
     DeliveryContext(DeliveryContextQuery),
     QueuePlace(QueuePlaceQuery),
     ActiveTaskForRun {
@@ -1843,6 +1880,7 @@ pub enum ReadResponse {
     PendingDeliveries(Vec<RunView>),
     LaneRuns(LaneRuns),
     ActiveSubagentRuns(Vec<ActiveSubagentRun>),
+    ActiveMainRuns(Vec<ActiveMainRun>),
     DeliveryContext(DeliveryContext),
     QueuePlace(u32),
     ActiveTaskForRun(Option<Id>),
@@ -2138,6 +2176,13 @@ impl ReadResponse {
         match self {
             Self::ActiveSubagentRuns(runs) => Ok(runs),
             _ => Err(Self::wrong_response("active Subagent Runs")),
+        }
+    }
+
+    pub fn active_main_runs(self) -> Result<Vec<ActiveMainRun>, StoreError> {
+        match self {
+            Self::ActiveMainRuns(runs) => Ok(runs),
+            _ => Err(Self::wrong_response("active Main Runs")),
         }
     }
 

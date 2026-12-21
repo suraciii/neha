@@ -1158,7 +1158,8 @@ impl RemoteRuntime {
                 ),
                 Ok(
                     RequestAttempt::Answered(Answer::McpTools { .. })
-                    | RequestAttempt::Answered(Answer::McpResult { .. }),
+                    | RequestAttempt::Answered(Answer::McpResult { .. })
+                    | RequestAttempt::Answered(Answer::McpConfig { .. }),
                 ) => (
                     ActionResult::failed(
                         "the Computer answered an action with a Computer MCP answer",
@@ -1448,11 +1449,11 @@ impl RemoteRuntime {
             Ok(RequestAttempt::Answered(Answer::WorkspaceUpdated { .. })) => ActionResult::failed(
                 "the Computer answered a process call with a working directory answer",
             ),
-            Ok(RequestAttempt::Answered(Answer::McpTools { .. } | Answer::McpResult { .. })) => {
-                ActionResult::failed(
-                    "the Computer answered a process call with a Computer MCP answer",
-                )
-            }
+            Ok(RequestAttempt::Answered(
+                Answer::McpTools { .. } | Answer::McpResult { .. } | Answer::McpConfig { .. },
+            )) => ActionResult::failed(
+                "the Computer answered a process call with a Computer MCP answer",
+            ),
             Ok(RequestAttempt::Answered(Answer::Failed(message))) => ActionResult::failed(message),
             Ok(RequestAttempt::Answered(Answer::Gone(message))) => ActionResult {
                 status: ActionStatus::Unknown,
@@ -1555,7 +1556,8 @@ impl ComputerRuntime for RemoteRuntime {
                 }
                 Ok(
                     RequestAttempt::Answered(Answer::McpTools { .. })
-                    | RequestAttempt::Answered(Answer::McpResult { .. }),
+                    | RequestAttempt::Answered(Answer::McpResult { .. })
+                    | RequestAttempt::Answered(Answer::McpConfig { .. }),
                 ) => Err(ByteError::Failed(
                     "the Computer answered a File take with a Computer MCP answer".to_owned(),
                 )),
@@ -1662,7 +1664,8 @@ impl ComputerRuntime for RemoteRuntime {
                 }
                 Ok(
                     RequestAttempt::Answered(Answer::McpTools { .. })
-                    | RequestAttempt::Answered(Answer::McpResult { .. }),
+                    | RequestAttempt::Answered(Answer::McpResult { .. })
+                    | RequestAttempt::Answered(Answer::McpConfig { .. }),
                 ) => Err(ByteError::Failed(
                     "the Computer answered a File delivery with a Computer MCP answer".to_owned(),
                 )),

@@ -1859,13 +1859,11 @@ async fn start_with_plan_threads_resolved_plan_through_space_open_and_offline_ch
         plan,
         listener,
         Role::All,
-        neha_space::config::PrivateRoots::default(),
     )
     .await
     .unwrap();
     assert!(running.hosting.workers.is_disabled());
     assert!(running.hosting.containerized);
-    assert!(!running.hosting.cp.policy.security.allow_stdio_mcp);
     assert_eq!(running.hosting.passivation_idle, Duration::from_secs(45));
     assert_eq!(running.hosting.gateway_url(), Some("http://127.0.0.1:7337"));
 

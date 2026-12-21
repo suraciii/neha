@@ -29,7 +29,7 @@ describe("HostedComputeCard", () => {
     await waitFor(() => expect(view.getByRole("button", { name: "Confirm pause" })).toBeTruthy());
     expect(
       view.getByText(
-        "Pausing stops every Hosted Computer, including free $0/hr ones. They sleep within 60 seconds; their Workspaces stay saved.",
+        "Pausing stops every Hosted Computer, including free $0/hr ones. They sleep within 60 seconds; their working directories stay saved.",
       ),
     ).toBeTruthy();
     expect(onTogglePause).toHaveBeenCalledTimes(1);

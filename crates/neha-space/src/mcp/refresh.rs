@@ -84,7 +84,7 @@ impl ResolvedMcpCredential {
         }
     }
 
-    /// The credential a stdio launch receives, which never refreshes.
+    /// A static token credential, which never refreshes.
     pub(crate) fn static_token(token: Option<String>) -> Self {
         Self {
             redactions: token.clone().into_iter().collect(),

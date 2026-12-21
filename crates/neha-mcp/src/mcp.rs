@@ -2,10 +2,10 @@
 //!
 //! The Space calls a Plugin's MCP server over the Streamable HTTP transport:
 //! one JSON-RPC 2.0 message per POST, answered with a JSON document or an
-//! event stream. This module owns the protocol shared by the transports:
-//! tool pagination, content and resource decoding, header policy, and Card
-//! security policy. [`McpClient`] implements the HTTP exchange in a private
-//! child module; the stdio transport lives in [`crate::stdio`].
+//! event stream. This module owns the protocol the client speaks: tool
+//! pagination, content and resource decoding, header policy, and Card security
+//! policy. [`McpClient`] implements the HTTP exchange in a private child
+//! module.
 //!
 //! A server the Space cannot reach, or whose answer does not fit the
 //! protocol, becomes an [`McpError`] that the Space reports, and the
@@ -19,7 +19,6 @@ use serde_json::{Value, json};
 
 mod http;
 pub(super) mod oauth;
-pub(super) mod stdio;
 pub use http::{McpClient, OpenDetails, ServerIcon, ServerInfo};
 
 /// The MCP protocol revision this client offers in its handshake.
@@ -42,7 +41,7 @@ pub(crate) fn supported_protocol_version(version: &str) -> Option<&'static str> 
         .find(|supported| *supported == version)
 }
 
-/// The client name every transport states in its handshake.
+/// The client name the client states in its handshake.
 pub(crate) const CLIENT_NAME: &str = "neha";
 
 /// The refusal when a server's handshake names no protocol version.
@@ -52,10 +51,10 @@ pub(crate) const VERSION_MISSING: &str = "the MCP server's handshake named no pr
 pub(crate) const VERSION_MISMATCH: &str =
     "the MCP server speaks a protocol version this Space does not";
 
-/// The `initialize` parameters every transport sends.
+/// The `initialize` parameters the client sends.
 ///
 /// The client name and the app-rendering extension never change; `version` is
-/// the transport's own handshake version.
+/// the client's own handshake version.
 pub(crate) fn initialize_params(version: &str) -> Value {
     let mut extensions = serde_json::Map::new();
     extensions.insert(
@@ -69,12 +68,16 @@ pub(crate) fn initialize_params(version: &str) -> Value {
     })
 }
 
-/// The fixed refusal a deployment that cannot host local processes gives.
+/// The fixed refusal and migration guidance for a stdio MCP server.
 ///
-/// A stdio MCP server is a process on the Space's machine; a Hosted deployment
-/// has none. The text stays stable because a client shows it.
-pub const STDIO_REFUSAL: &str = "this deployment allows only remote HTTP MCP servers; stdio MCP servers require a Local or \
-     non-containerized Standalone Space";
+/// Space no longer launches stdio MCP servers. The same sentence is reported
+/// when a package declares one, when a historical stdio server is listed,
+/// discovered, or called, and when its installation is refused. The text names
+/// the three supported paths and stays stable because a client shows it;
+/// nothing is interpolated into it.
+pub const STDIO_REFUSAL: &str = "this Space no longer supports stdio MCP servers: connect a cloud service \
+     with a remote HTTP or OAuth MCP server, use Skill scripts for a stateless short script, or \
+     use Computer MCP for a long-running local tool";
 
 /// The MCP extension that lets a tool answer with an interactive Card.
 pub const UI_EXTENSION: &str = "io.modelcontextprotocol/ui";
@@ -196,10 +199,10 @@ pub struct McpTool {
 
 /// The tools a server declares across all pages of one listing.
 ///
-/// Both transports follow the same `tools/list` pagination: a declaration
-/// counts even when the tool is not public, the last page may end exactly at
-/// the page limit, and a repeated cursor is refused. Only the RPC belongs to
-/// a transport; this owns the listing's state and limits.
+/// The listing follows `tools/list` pagination: a declaration counts even when
+/// the tool is not public, the last page may end exactly at the page limit,
+/// and a repeated cursor is refused. Only the RPC belongs to the client; this
+/// owns the listing's state and limits.
 #[derive(Default)]
 pub(crate) struct ToolPages {
     tools: Vec<McpTool>,
@@ -578,8 +581,7 @@ impl std::error::Error for McpError {}
 /// app, one that names only `"model"` or `"app"` is offered to that reader
 /// alone, and one that names neither is refused. A tool that names a `ui://`
 /// resource carries it so a call can show its answer as a Card, and a
-/// `destructiveHint` annotation marks a call an app must confirm. A stdio
-/// client reads a declaration with this same rule.
+/// `destructiveHint` annotation marks a call an app must confirm.
 pub(crate) fn tool_from_json(value: &Value) -> Result<Option<McpTool>, McpError> {
     let object = value.as_object().ok_or_else(malformed)?;
     let name = object
@@ -753,9 +755,6 @@ fn content_from_json(value: &Value) -> Result<McpContent, McpError> {
 }
 
 /// One tool result, as the server sent it.
-///
-/// The shape of a result belongs to the protocol, not to one transport, so a
-/// stdio client parses an answer with this same rule.
 pub(crate) fn answer_from_json(result: &Value) -> Result<McpAnswer, McpError> {
     let object = result.as_object().ok_or_else(malformed)?;
     let content = object
@@ -781,8 +780,7 @@ pub(crate) fn answer_from_json(result: &Value) -> Result<McpAnswer, McpError> {
 /// One resource answer, as the server sent it.
 ///
 /// The answer's `contents` may hold more than one resource; only the entries
-/// that name the requested URI count, and exactly one must. A stdio client
-/// reads a resource with this same rule.
+/// that name the requested URI count, and exactly one must.
 pub(crate) fn resource_from_answer(uri: &str, result: &Value) -> Result<McpResource, McpError> {
     let object = result.as_object().ok_or_else(malformed)?;
     let contents = object
@@ -1157,9 +1155,6 @@ pub fn sandbox_frame_sources(policy: Option<&str>) -> Vec<String> {
 }
 
 /// The failure every shape of malformed answer reports.
-///
-/// Both transports parse an answer with the same rules, so both report the
-/// same failure.
 pub(crate) fn malformed() -> McpError {
     protocol_error("the MCP server's answer did not fit the protocol")
 }

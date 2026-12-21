@@ -255,7 +255,7 @@ describe("ComputerTab Computer kinds", () => {
     const ssh = renderTab({ ...bot, computer: "s1" }, [sshHome]);
     // The Space would refuse a Workspace Reset on an SSH Computer, so the tab
     // offers none.
-    expect(ssh.view.container.textContent).not.toContain("Reset Workspace");
+    expect(ssh.view.container.textContent).not.toContain("Reset working directory");
     expect(ssh.view.container.textContent).toContain("SSH Computer");
     expect(ssh.view.container.textContent).toContain("Ready");
     // The tab names what the SSH Computer asks and the account whose rights
@@ -268,7 +268,7 @@ describe("ComputerTab Computer kinds", () => {
 
     // A Hosted Computer the User owns keeps its Workspace Reset.
     const hostedView = renderTab({ ...bot, computer: "h2" }, [hostedOwn]);
-    expect(hostedView.view.container.textContent).toContain("Reset Workspace");
+    expect(hostedView.view.container.textContent).toContain("Reset working directory");
   });
 
   it("offers an SSH Computer as a grant target and labels a granted one by kind", async () => {
@@ -302,7 +302,7 @@ describe("ComputerTab Computer kinds", () => {
 });
 
 describe("ComputerTab Hosted worker phases", () => {
-  it("shows Asleep, Restoring workspace, Setting up, and Could not start instead of Offline for Hosted Computers", () => {
+  it("shows Asleep, Restoring working directory, Setting up, and Could not start instead of Offline for Hosted Computers", () => {
     const asleep: Computer = { ...hosted, online: false, asleep: true, starting: false };
     const starting: Computer = { ...hosted, online: false, asleep: false, starting: true };
     const restoring: Computer = { ...starting, restoring: true };

@@ -84,7 +84,9 @@ export default function RosterNewMenu(props: {
                   icon="users"
                   label={t("group.new")}
                   ariaDisabled={!props.canCreateBot}
-                  hint={props.canCreateBot ? undefined : props.createBotBlockedReason}
+                  hint={
+                    props.canCreateBot ? t("roster.new.groupHint") : props.createBotBlockedReason
+                  }
                   onSelect={props.canCreateBot ? action() : undefined}
                 />
               )}
@@ -95,7 +97,9 @@ export default function RosterNewMenu(props: {
                   icon="columns"
                   label={t("boards.new")}
                   ariaDisabled={!props.canCreateBot}
-                  hint={props.canCreateBot ? undefined : props.createBotBlockedReason}
+                  hint={
+                    props.canCreateBot ? t("roster.new.boardHint") : props.createBotBlockedReason
+                  }
                   onSelect={props.canCreateBot ? action() : undefined}
                 />
               )}

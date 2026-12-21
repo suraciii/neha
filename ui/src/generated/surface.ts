@@ -4,6 +4,7 @@ import type { ProcessSessionView } from "./ProcessSessionView";
 import type { ErrorCode } from "./error";
 import type { Role } from "./identity";
 import type { ActionStatus, AppContextEntry, ApprovalMode, Author, BotAccess, ComputerSharing, Event, GroupBotSubscription, GroupMemberRef, GroupPrincipal, GroupRole, InFlightMode, LocalExecutionPolicy, McpScope, MemoryKind, MemoryScope, NotificationScope, OAuthTokenAuthMethod, OutgoingDraftValues, PageAccess, QuestionDecision, RuleEffect, RunOrigin, RunStatus, ScreenGeometry, SkillLibrary, StandingTrigger, StandingWorkUpdate, VaultBots, VaultKind, VaultSchema, VaultTemplate } from "./record";
+import type { ComputerMcpServerConfigInput } from "./state";
 import type { ModelPricing, ProviderScope, SpaceQuotaDefaultSet, SpaceQuotaMemberSet, Usage, UsageSummaryRequest } from "./usage";
 
 /**
@@ -499,7 +500,19 @@ permission: string,
  * Whether to open the operating system's settings directly instead
  * of showing the guided prompt.
  */
-open_settings: boolean, } } | { "name": "computer_rename", "args": {
+open_settings: boolean, } } | { "name": "computer_mcp_config_get", "args": {
+/**
+ * The Computer whose local MCP servers to read.
+ */
+computer: string, } } | { "name": "computer_mcp_config_set", "args": {
+/**
+ * The Computer whose local MCP servers change.
+ */
+computer: string,
+/**
+ * The complete server table the owner chose.
+ */
+servers: Array<ComputerMcpServerConfigInput>, } } | { "name": "computer_rename", "args": {
 /**
  * The Desktop.
  */
@@ -1630,13 +1643,19 @@ bot: string,
  */
 run: string,
 /**
- * The Run's place in the Bot's queue.
+ * The Run's place in this Conversation's queue for the Bot.
  */
 position: number,
 /**
  * The normalized working directory, when the Run named one.
  */
-cwd?: string | null, } | { "kind": "steered",
+cwd?: string | null,
+/**
+ * Whether this Run is queued at place 1 of its Conversation because
+ * the Bot already executes `max_concurrent_runs_per_bot` Runs in
+ * other Conversations.
+ */
+busy_elsewhere?: boolean, } | { "kind": "steered",
 /**
  * The Bot that works the Run.
  */
@@ -1864,9 +1883,8 @@ name: string,
 /**
  * The address the server speaks Streamable HTTP at.
  *
- * Empty (or absent) names no new server: it attaches the Space's
- * credential to the existing stdio server of this name, which a package
- * brought, and which only the Admin may do.
+ * An empty address is refused: Space reaches every MCP server over
+ * Streamable HTTP and no longer launches a `stdio` server.
  */
 url: string,
 /**
@@ -2337,7 +2355,7 @@ server: string | null,
  */
 name: string,
 /**
- * `streamable-http` or `stdio`.
+ * `streamable-http`, or `stdio` for a historical server row.
  */
 transport: string,
 /**
@@ -2345,9 +2363,22 @@ transport: string,
  */
 url: string | null,
 /**
- * The executable a `stdio` server launches.
+ * The executable a historical `stdio` server launched.
  */
 command: string | null, };
+
+/**
+ * How a pure-Skill package asks the User's Bot to set up its credential.
+ */
+export type PackageSetup = {
+/**
+ * The Vault entry name the Bot creates or uses.
+ */
+credential: string,
+/**
+ * The sentence the Bot receives in its Chat to start the setup.
+ */
+prompt: string, };
 
 /**
  * One skill a package brings, as a package view states it.
@@ -2439,6 +2470,10 @@ servers: Array<PackageServerView>,
  * The skills it brings.
  */
 skills: Array<PackageSkillView>,
+/**
+ * How to set up the package's credential, when it declares it.
+ */
+setup?: PackageSetup,
 /**
  * What was reported and ignored while loading, one line each.
  */

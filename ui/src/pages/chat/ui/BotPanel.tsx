@@ -38,18 +38,27 @@ import type {
 import { api } from "@/shared/api";
 import { botVoiceChoice, SPEECH_VOICES, setBotVoiceChoice } from "@/shared/audio";
 import { type MessageKey, t } from "@/shared/i18n";
+import {
+  computerDisplayName,
+  mcpConfigErrorText,
+  mcpStateKey,
+  mcpToolsLabel,
+} from "@/shared/lib/computers";
 import { openShortcutLayer } from "@/shared/lib/interaction";
 import { modelSourceLabel } from "@/shared/lib/models";
 import ActionMenu, { type ActionMenuItem } from "@/shared/ui/ActionMenu";
+import Avatar from "@/shared/ui/Avatar";
 import Banner from "@/shared/ui/Banner";
 import BotAvatar, { BotPictureDialog, describePicture } from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
 import Row from "@/shared/ui/DetailRow";
+import DialogShell from "@/shared/ui/DialogShell";
 import { Select } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import PageHeader from "@/shared/ui/PageHeader";
 import Radio from "@/shared/ui/Radio";
+import SearchInput from "@/shared/ui/SearchInput";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import SwitchControl from "@/shared/ui/Switch";
 import type { MemorySave } from "../model/botPage";
@@ -102,6 +111,33 @@ const ACCESS_CHOICES: readonly { value: BotAccess["kind"]; label: MessageKey }[]
   { value: "everyone", label: "bot.access.everyone" },
   { value: "named", label: "bot.access.named" },
 ];
+
+// One plain snapshot of an access, so a comparison in an effect never reads a
+// reactive record. A named list is copied; the other kinds keep only the kind.
+function cloneBotAccess(access: BotAccess): BotAccess {
+  return access.kind === "named"
+    ? { kind: "named", users: [...access.users] }
+    : { kind: access.kind };
+}
+
+// One comparable form of an access: the owner is never named, ids are sorted,
+// and duplicates collapse by account id — not by a display name two Users can
+// share.
+function canonicalBotAccess(access: BotAccess, owner: string | undefined): BotAccess {
+  if (access.kind !== "named") return { kind: access.kind };
+  return {
+    kind: "named",
+    users: [...new Set(access.users.filter((id) => id !== owner))].sort(),
+  };
+}
+
+function sameBotAccess(left: BotAccess, right: BotAccess, owner: string | undefined): boolean {
+  const a = canonicalBotAccess(left, owner);
+  const b = canonicalBotAccess(right, owner);
+  if (a.kind !== b.kind) return false;
+  if (a.kind !== "named" || b.kind !== "named") return true;
+  return a.users.length === b.users.length && a.users.every((id, at) => id === b.users[at]);
+}
 
 // The page a deep link names, keeping the home for an entry the Space cannot
 // show (an older Space has no Automations to link to).
@@ -185,7 +221,8 @@ interface BotPanelProps {
   onInstructions: (text: string) => Promise<boolean>;
   onPicture: (picture: BotPicture) => Promise<boolean>;
   // Changes who else may use the Bot. Only the owner's page offers it.
-  onAccess: (access: BotAccess) => void | Promise<unknown>;
+  // False, or a rejected promise, means the Space refused the change.
+  onAccess: (access: BotAccess) => unknown;
   onResponseMode: (mode: ResponseMode) => Promise<boolean>;
   onManagePlugins: () => void;
   onRequestDelete: () => void;
@@ -199,6 +236,11 @@ interface BotPanelProps {
   onOpenModelsSettings?: () => void;
   // Opens Settings → Personal Models from an empty Model chooser.
   onOpenPersonalModelsSettings?: () => void;
+  // Opens Settings → Personal Computers at the detail page of this Bot's
+  // Computer. Absent where the shell has no Settings route.
+  onOpenComputerSettings?: (computer: string) => void;
+  // Opens the Automations page, the one place an Automation is managed.
+  onOpenAutomations?: () => void;
   onGrantAdd: (path: string) => void | Promise<void>;
   onGrantRemove: (path: string) => void | Promise<void>;
   // Read-only grants: the folder is readable by the Bot's shell but never
@@ -386,11 +428,50 @@ export default function BotPanel(props: BotPanelProps) {
   // the Bot's own id moves the draft and the page: a Bot the Space read again
   // keeps what the User has typed since.
   let shown = untrack(() => props.bot?.id ?? null);
+  // What the Space last confirmed for this Bot. The draft may run ahead of it;
+  // these marks are what a fresh read is compared against, so a server change
+  // (a revoke, another client's save, a reload) moves a clean draft while a
+  // selection the owner has changed stays theirs.
+  let accessBaseline: BotAccess = untrack(() =>
+    cloneBotAccess(props.bot?.access ?? { kind: "owner_only" as const }),
+  );
+  let responseBaseline: ResponseMode = untrack(
+    () => props.bot?.response_mode ?? ("mentions" as ResponseMode),
+  );
+  // The selection the owner last left on the Named Users radio, kept while
+  // another scope is chosen so returning to it does not lose the pick.
+  let lastNamedUsers: string[] | null = null;
+  // Answers that outlive the Bot they were asked for cannot write to the page
+  // the User opened since.
+  let accessRequest = 0;
+  let responseRequest = 0;
+  const [accessError, setAccessError] = createSignal(false);
+  const [accessPending, setAccessPending] = createSignal(false);
+  const [responsePending, setResponsePending] = createSignal(false);
+  const [pickerOpen, setPickerOpen] = createSignal(false);
+  const [pickerQuery, setPickerQuery] = createSignal("");
+  const [pickerSelected, setPickerSelected] = createSignal<string[]>([]);
+  let pickerSearch: HTMLInputElement | undefined;
+  onCleanup(() => {
+    accessRequest += 1;
+    responseRequest += 1;
+  });
   createTrackedEffect(() => {
     const id = props.bot?.id ?? null;
     if (id === shown) return;
     shown = id;
     setSaving(null);
+    accessRequest += 1;
+    responseRequest += 1;
+    setAccessPending(false);
+    setResponsePending(false);
+    setAccessError(false);
+    setPickerOpen(false);
+    setPickerQuery("");
+    setPickerSelected([]);
+    lastNamedUsers = null;
+    accessBaseline = cloneBotAccess(props.bot?.access ?? { kind: "owner_only" });
+    responseBaseline = props.bot?.response_mode ?? "mentions";
     nameBaseline = props.bot?.name ?? "";
     setDraft(draftOf(props.bot));
     setSection(untrack(entry));
@@ -550,14 +631,25 @@ export default function BotPanel(props: BotPanelProps) {
   // the Bot is shared with reads the same page read-only.
   const isOwner = () => props.bot !== null && props.bot.owner === props.account.id;
 
-  // Who may use this Bot, in the reader's words. A named User the Space no
-  // longer lists keeps the identifier rather than vanishing.
-  function accessLabel(access: BotAccess): string {
+  // The name the Space gives one User, falling back to the identifier when the
+  // User is no longer listed.
+  function userName(id: string): string {
+    return props.users.find((known) => known.id === id)?.display_name ?? id;
+  }
+
+  // The bare scope of an access, for a row whose sibling names the Members.
+  function accessScopeLabel(access: BotAccess): string {
     if (access.kind === "owner_only") return t("bot.access.ownerOnly");
     if (access.kind === "everyone") return t("bot.access.everyone");
-    const names = access.users.map(
-      (id) => props.users.find((known) => known.id === id)?.display_name ?? id,
-    );
+    return t("bot.access.named");
+  }
+
+  // Who may use this Bot, in the reader's words. A named User the Space no
+  // longer lists keeps the identifier rather than vanishing, and one account
+  // never appears twice in the list.
+  function accessLabel(access: BotAccess): string {
+    if (access.kind !== "named") return accessScopeLabel(access);
+    const names = [...new Set(access.users)].map(userName);
     return t("bot.access.namedUsers", { names: names.join(", ") });
   }
 
@@ -566,56 +658,102 @@ export default function BotPanel(props: BotPanelProps) {
   function accessRowLabel(): string {
     const access = props.bot?.access;
     if (access === undefined) return "";
-    return access.kind === "named" ? t("bot.access.named") : accessLabel(access);
+    return accessScopeLabel(access);
   }
 
   function responseLabel(mode: ResponseMode): string {
     return mode === "all" ? t("bot.response.all") : t("bot.response.mentions");
   }
 
+  // The Group reply mode saves on its own and never touches the access draft.
+  // A refused write puts the switch back on what the Space still holds, so the
+  // owner can press the other choice again.
   async function chooseResponseMode(next: ResponseMode) {
-    if (props.busy || next === draft().responseMode) return;
+    if (props.busy || responsePending() || next === draft().responseMode) return;
     const botId = props.bot?.id;
+    const request = ++responseRequest;
+    setResponsePending(true);
     patch({ responseMode: next });
-    const saved = await props.onResponseMode(next);
+    let saved = false;
+    try {
+      saved = (await props.onResponseMode(next)) !== false;
+    } catch {
+      saved = false;
+    }
+    if (request !== responseRequest) return;
+    setResponsePending(false);
     if (!saved && props.bot?.id === botId) {
-      patch({ responseMode: props.bot?.response_mode ?? "mentions" });
+      patch({ responseMode: props.bot?.response_mode ?? responseBaseline });
     }
   }
 
-  // The Users the owner may name: everyone in the Space but the owner, who may
-  // always use the Bot.
-  const nameable = () => props.users.filter((known) => known.id !== props.bot?.owner);
+  // The Users the owner may name: everyone in the Space but the owner, once per
+  // account id. Two Users who share a display name are still two accounts.
+  const nameable = createMemo(() => {
+    const owner = props.bot?.owner;
+    const seen = new Set<string>();
+    const users: User[] = [];
+    for (const known of props.users) {
+      if (known.id === owner || seen.has(known.id)) continue;
+      seen.add(known.id);
+      users.push(known);
+    }
+    return users;
+  });
+  const nameableIds = createMemo(() => new Set(nameable().map((known) => known.id)));
+
+  // The named Users the draft holds: deduped by account id, without the owner,
+  // and kept only while the Space still lists them. A Member who has left drops
+  // out so the list is recalculated instead of sent and refused.
   const namedUsers = (): string[] => {
     const access = draft().access;
-    return access.kind === "named" ? access.users : [];
+    if (access.kind !== "named") return [];
+    const owner = props.bot?.owner;
+    const valid = nameableIds();
+    const seen = new Set<string>();
+    const users: string[] = [];
+    for (const id of access.users) {
+      if (id === owner || seen.has(id) || !valid.has(id)) continue;
+      seen.add(id);
+      users.push(id);
+    }
+    return users;
   };
 
+  // The named Users the Space holds, as returned: a shared reader sees them
+  // even when a Member has left, with the identifier standing in for a name.
+  function effectiveNamedIds(access: BotAccess): string[] {
+    if (access.kind !== "named") return [];
+    const owner = props.bot?.owner;
+    return [...new Set(access.users.filter((id) => id !== owner))];
+  }
+
+  // The summary on the Named Users row: who is picked, or what to do when the
+  // list is empty. A long list keeps its first two names and its total.
+  function namedSummary(): string {
+    const names = namedUsers().map(userName);
+    if (names.length === 0) return t("bot.access.named.choose");
+    if (names.length <= 2) return names.join(", ");
+    return t("bot.access.named.more", {
+      names: names.slice(0, 2).join(", "),
+      count: names.length,
+    });
+  }
+
   // The access the draft would send: the owner is always allowed, so it is
-  // never named, and the chosen Users travel sorted and without duplicates.
+  // never named, Members the Space no longer lists are left out, and the
+  // chosen Users travel sorted and without duplicates.
   function chosenAccess(): BotAccess {
     const access = draft().access;
     if (access.kind !== "named") return access;
-    const users = [...new Set(access.users.filter((id) => id !== props.bot?.owner))].sort();
-    return { kind: "named", users };
+    return { kind: "named", users: [...namedUsers()].sort() };
   }
 
   // Whether the draft names a different access from the one the Space holds.
   function accessChanged(): boolean {
     const held = props.bot?.access ?? { kind: "owner_only" as const };
-    const want = chosenAccess();
-    if (held.kind !== want.kind) return true;
-    if (held.kind !== "named" || want.kind !== "named") return false;
-    const before = [...held.users].sort();
-    const after = [...want.users].sort();
-    return before.length !== after.length || before.some((id, at) => id !== after[at]);
+    return !sameBotAccess(chosenAccess(), held, props.bot?.owner);
   }
-
-  // Sharing a Bot on a Local or SSH Computer tells the owner the machine risk:
-  // the people who may use the Bot make it act on that machine and approve
-  // those actions themselves.
-  const sharingRisk = () =>
-    isOwner() && computerIsOwnMachine(props.computer) && draft().access.kind !== "owner_only";
 
   const personalModelInUse = () => {
     const selectedId = draft().model;
@@ -633,11 +771,14 @@ export default function BotPanel(props: BotPanelProps) {
   // choosing "Named Users" alone does not.
   const willShare = () => {
     const access = draft().access;
-    return (
-      access.kind === "everyone" ||
-      (access.kind === "named" && access.users.some((id) => id !== props.bot?.owner))
-    );
+    if (access.kind === "everyone") return true;
+    return access.kind === "named" && namedUsers().length > 0;
   };
+  // Sharing a Bot on a Local or SSH Computer tells the owner the machine risk:
+  // the people who may use the Bot make it act on that machine and approve
+  // those actions themselves. Here "this machine" is the run target, not a
+  // one-person Local Deployment.
+  const sharingRisk = () => isOwner() && computerIsOwnMachine(props.computer) && willShare();
   const personalModelConflict = () => isOwner() && willShare() && personalModelInUse();
   // A dedicated Bot keeps its owner's saved memories when it replies to other
   // people. The owner reads the count; other readers learn neither the count
@@ -661,38 +802,177 @@ export default function BotPanel(props: BotPanelProps) {
   }
 
   function setAccess(kind: BotAccess["kind"]) {
+    if (props.busy || kind === draft().access.kind) return;
+    if (draft().access.kind === "named") lastNamedUsers = namedUsers();
     if (kind === "named") {
       const held = props.bot?.access;
-      const users = held !== undefined && held.kind === "named" ? held.users : [];
-      patch({
-        access: {
-          kind: "named",
-          users: users.filter((id) => id !== props.bot?.owner),
-        },
-      });
+      const preferred =
+        lastNamedUsers ??
+        (held !== undefined && held.kind === "named" ? [...new Set(held.users)] : []);
+      const valid = nameableIds();
+      const owner = props.bot?.owner;
+      const users = [...new Set(preferred.filter((id) => id !== owner && valid.has(id)))];
+      patch({ access: { kind: "named", users } });
       return;
     }
     patch({ access: { kind } });
   }
 
-  function toggleNamed(id: string) {
-    const users = namedUsers();
-    patch({
-      access: {
-        kind: "named",
-        users: users.includes(id) ? users.filter((known) => known !== id) : [...users, id],
-      },
+  function openPicker() {
+    if (props.busy) return;
+    setPickerQuery("");
+    setPickerSelected(namedUsers());
+    setPickerOpen(true);
+  }
+
+  function closePicker() {
+    setPickerOpen(false);
+    setPickerQuery("");
+    setPickerSelected([]);
+  }
+
+  const filteredNameable = () => {
+    const needle = pickerQuery().trim().toLowerCase();
+    if (needle === "") return nameable();
+    return nameable().filter(
+      (known) =>
+        known.display_name.toLowerCase().includes(needle) ||
+        known.id.toLowerCase().includes(needle),
+    );
+  };
+
+  // The picker's checked ids: still current Members, once each, never the owner.
+  const pickedIds = (): string[] => {
+    const owner = props.bot?.owner;
+    const valid = nameableIds();
+    const seen = new Set<string>();
+    const ids: string[] = [];
+    for (const id of pickerSelected()) {
+      if (id === owner || seen.has(id) || !valid.has(id)) continue;
+      seen.add(id);
+      ids.push(id);
+    }
+    return ids;
+  };
+
+  function togglePicker(id: string, checked: boolean) {
+    if (id === props.bot?.owner || !nameableIds().has(id)) return;
+    setPickerSelected((current) => {
+      const without = current.filter((known) => known !== id);
+      return checked ? [...without, id] : without;
     });
   }
 
+  // Done writes the picker's choice into the draft only; saving the range is a
+  // separate press. Closing or cancelling leaves the draft as it was.
+  function commitPicker() {
+    const ids = pickedIds();
+    if (ids.length === 0) return;
+    patch({ access: { kind: "named", users: ids } });
+    closePicker();
+  }
+
   async function saveAccess() {
-    if (props.busy || !accessChanged() || personalModelConflict()) return;
+    if (props.busy || accessPending() || !accessChanged() || personalModelConflict()) return;
     const access = chosenAccess();
     // A named access that names nobody is the same as the owner alone, and the
     // Space refuses it: the control asks for a name instead.
     if (access.kind === "named" && access.users.length === 0) return;
-    await props.onAccess(access);
+    const botId = props.bot?.id;
+    const request = ++accessRequest;
+    setAccessError(false);
+    setAccessPending(true);
+    let saved = false;
+    try {
+      saved = (await props.onAccess(access)) !== false;
+    } catch {
+      saved = false;
+    }
+    if (request !== accessRequest) return;
+    setAccessPending(false);
+    if (props.bot?.id !== botId) return;
+    setAccessError(!saved);
   }
+
+  // A Member who leaves the Space, or a fresh Users read, recalculates a named
+  // draft: ids the Space no longer lists drop out, duplicates collapse by
+  // account id, and the owner is never named.
+  createEffect(
+    () => {
+      if (!isOwner()) return null;
+      const access = draft().access;
+      if (access.kind !== "named") return null;
+      return { current: [...access.users], valid: namedUsers() };
+    },
+    (state) => {
+      if (state === null) return;
+      const { current, valid } = state;
+      if (current.length === valid.length && current.every((id, at) => id === valid[at])) {
+        return;
+      }
+      patch({ access: { kind: "named", users: valid } });
+    },
+  );
+
+  // While the picker is open, the same recalculation prunes its checked ids.
+  createEffect(
+    () => (pickerOpen() ? pickedIds() : null),
+    (valid) => {
+      if (valid === null) return;
+      setPickerSelected((current) =>
+        current.length === valid.length && current.every((id, at) => id === valid[at])
+          ? current
+          : valid,
+      );
+    },
+  );
+
+  // What the Space holds is the authority for access and the Group reply mode.
+  // A draft that still matched the old server state follows the new one (a
+  // revoke, another client's save, a reload); a selection the owner already
+  // changed stays theirs to save or discard.
+  createEffect(
+    () => ({
+      id: props.bot?.id,
+      owner: props.bot?.owner,
+      access: cloneBotAccess(props.bot?.access ?? { kind: "owner_only" as const }),
+      responseMode: props.bot?.response_mode ?? ("mentions" as ResponseMode),
+      error: accessError(),
+    }),
+    ({ id, owner, access, responseMode, error }) => {
+      if (!id || id !== shown) return;
+      if (!sameBotAccess(access, accessBaseline, owner)) {
+        const previous = accessBaseline;
+        accessBaseline = cloneBotAccess(access);
+        if (untrack(() => sameBotAccess(draft().access, previous, owner))) {
+          patch({ access: cloneBotAccess(access) });
+        }
+        if (error) setAccessError(false);
+      }
+      if (responseMode !== responseBaseline) {
+        const previous = responseBaseline;
+        responseBaseline = responseMode;
+        if (untrack(() => draft().responseMode) === previous) patch({ responseMode });
+      }
+    },
+  );
+
+  // A failed save stops being news once the draft matches what the Space holds
+  // again.
+  createEffect(
+    () => ({ error: accessError(), changed: accessChanged(), pending: accessPending() }),
+    ({ error, changed, pending }) => {
+      if (error && !changed && !pending) setAccessError(false);
+    },
+  );
+
+  // The picker belongs to the access page; leaving it discards an open choice.
+  createEffect(
+    () => section() !== "share",
+    (away) => {
+      if (away) closePicker();
+    },
+  );
 
   // The Model and the thinking level the Bot uses, in the reader's words. A Bot
   // that follows the Space's default says so.
@@ -729,6 +1009,18 @@ export default function BotPanel(props: BotPanelProps) {
     (props.bot?.mcps ?? []).map(
       (id) => props.mcps.find((known) => known.server === id)?.name ?? id,
     );
+  // The Computer's own local MCP servers, when its daemon reported any or
+  // refused its configuration. The server rows stay on that machine; Tools
+  // names them quietly beside the Space's own plugins and links to the machine.
+  const computerMcpServers = () => props.computer?.mcp_servers ?? [];
+  const computerMcpError = () => {
+    const error = props.computer?.mcp_error;
+    return error !== undefined && error !== "" ? mcpConfigErrorText(error) : null;
+  };
+  const computerMcpName = () =>
+    props.computer === null ? "" : computerDisplayName(props.computer, props.computers);
+  const hasComputerMcp = () =>
+    props.computer !== null && (computerMcpServers().length > 0 || computerMcpError() !== null);
 
   // Choosing a Model saves at once. The level stays one the new Model accepts:
   // the nearest one it offers to what the panel holds, or the Space's default
@@ -1008,18 +1300,22 @@ export default function BotPanel(props: BotPanelProps) {
   // access page, so its settings home carries this one setting instead: its
   // multi-Bot Groups still choose between mentions and every message.
   const groupResponseSection = () => (
-    <section class="bot-section" aria-label={t("bot.response.group")}>
-      <h2 class="bot-section__title">{t("bot.response.group")}</h2>
+    <section class="bot-section bot-section--reply" aria-label={t("bot.response.group")}>
       <Show
         when={isOwner()}
         fallback={
-          <p class="bot-section__note">{responseLabel(props.bot?.response_mode ?? "mentions")}</p>
+          <div class="detail-list">
+            <Row label={t("bot.response.group")}>
+              <span>{responseLabel(props.bot?.response_mode ?? "mentions")}</span>
+            </Row>
+          </div>
         }
       >
+        <h2 class="bot-section__title">{t("bot.response.group")}</h2>
         <SegmentedControl<ResponseMode>
           label={t("bot.response.group")}
           value={draft().responseMode}
-          disabled={props.busy}
+          disabled={props.busy || responsePending()}
           items={[
             { value: "mentions", label: t("bot.response.mentions") },
             { value: "all", label: t("bot.response.all") },
@@ -1601,16 +1897,45 @@ export default function BotPanel(props: BotPanelProps) {
                       <Show
                         when={isOwner()}
                         fallback={
-                          <div class="detail-list">
-                            <Row label={t("bot.access.mode")}>
-                              <span>{accessLabel(bot().access)}</span>
-                            </Row>
-                            <Row label={t("bot.info.owner")} note={t("bot.info.owner.note")}>
-                              <span>{ownerName()}</span>
-                            </Row>
-                          </div>
+                          <>
+                            <div class="detail-list">
+                              <Row label={t("bot.access.mode")}>
+                                <span>{accessScopeLabel(bot().access)}</span>
+                              </Row>
+                              <Row label={t("bot.info.owner")} note={t("bot.info.owner.note")}>
+                                <span>{ownerName()}</span>
+                              </Row>
+                            </div>
+                            <Show when={bot().access.kind === "named"}>
+                              <div class="bot-access__members" data-bot-access-members>
+                                <h3 class="bot-access__members-title">
+                                  {t("bot.access.named")}
+                                  <span class="bot-access__members-count">
+                                    {effectiveNamedIds(bot().access).length}
+                                  </span>
+                                </h3>
+                                <ul class="bot-access__members-list">
+                                  <For each={effectiveNamedIds(bot().access)}>
+                                    {(id) => (
+                                      <li class="bot-access__member" data-bot-access-member={id}>
+                                        <Avatar name={userName(id)} small />
+                                        <span class="bot-access__member-name">
+                                          {id === props.account.id
+                                            ? t("bot.access.member.you", { name: userName(id) })
+                                            : userName(id)}
+                                        </span>
+                                      </li>
+                                    )}
+                                  </For>
+                                </ul>
+                              </div>
+                            </Show>
+                          </>
                         }
                       >
+                        <Row label={t("bot.info.owner")} note={t("bot.info.owner.note")}>
+                          <span>{ownerName()}</span>
+                        </Row>
                         <div class="bot-form">
                           <Show when={draft().access.kind !== "owner_only"}>
                             <p class="detail-row__note">{t("bot.access.note")}</p>
@@ -1638,26 +1963,33 @@ export default function BotPanel(props: BotPanelProps) {
                             </div>
                           </Row>
                           <Show when={draft().access.kind === "named"}>
-                            <div class="detail-list">
-                              <span class="field__label">{t("bot.access.named.pick")}</span>
-                              <Show
-                                when={nameable().length > 0}
-                                fallback={<p class="rows__empty">{t("bot.access.named.empty")}</p>}
-                              >
-                                <div class="rows">
-                                  <For each={nameable()}>
-                                    {(user) => (
-                                      <Checkbox
-                                        name={`access_user_${user.id}`}
-                                        checked={namedUsers().includes(user.id)}
-                                        disabled={props.busy}
-                                        onChange={() => toggleNamed(user.id)}
-                                      >
-                                        <span>{user.display_name}</span>
-                                      </Checkbox>
-                                    )}
-                                  </For>
-                                </div>
+                            <button
+                              class="bot-access__pick"
+                              type="button"
+                              data-bot-access-pick
+                              title={t("bot.access.named.pick")}
+                              disabled={props.busy}
+                              onClick={openPicker}
+                            >
+                              <Icon name="users" size="sm" />
+                              <span class="bot-access__pick-text">{namedSummary()}</span>
+                              <Icon
+                                name="chevron-right"
+                                size="sm"
+                                class="bot-access__pick-chevron"
+                              />
+                            </button>
+                          </Show>
+                          {/* W96: opening a Bot on a Local or SSH Computer to other
+                              Users carries the machine risk, and the record
+                              cannot limit what they make it do there. */}
+                          <Show when={sharingRisk()}>
+                            <div class="bot-settings__risk" role="note" data-sharing-risk-note>
+                              <p class="bot-section__note">
+                                {t("bot.access.risk", { owner: props.account.display_name })}
+                              </p>
+                              <Show when={props.computer?.kind === "local"}>
+                                <p class="bot-section__note">{t("bot.access.collaboration")}</p>
                               </Show>
                             </div>
                           </Show>
@@ -1681,40 +2013,121 @@ export default function BotPanel(props: BotPanelProps) {
                               </Button>
                             </div>
                           </Show>
-                          {/* W96: opening a Bot on a Local Computer to other
-                              Users carries the machine risk, and the record
-                              cannot limit what they make it do there. */}
-                          <Show when={sharingRisk()}>
-                            <div class="bot-settings__risk" role="note">
-                              <p class="bot-section__note">
-                                {t("bot.access.risk", { owner: props.account.display_name })}
-                              </p>
-                              <Show when={props.computer?.kind === "local"}>
-                                <p class="bot-section__note">{t("bot.access.collaboration")}</p>
-                              </Show>
-                            </div>
+                          <Show when={accessError() && accessChanged()}>
+                            <p
+                              class="field__error bot-access__error"
+                              role="alert"
+                              data-bot-access-error
+                            >
+                              {t("bot.access.save.error", {
+                                access: accessLabel(bot().access),
+                              })}
+                            </p>
                           </Show>
                           <div class="bot-section__foot">
                             <Button
                               variant="primary"
+                              data-bot-access-save
                               disabled={
                                 props.busy ||
+                                accessPending() ||
                                 !accessChanged() ||
                                 personalModelConflict() ||
                                 (draft().access.kind === "named" && namedUsers().length === 0)
                               }
                               onClick={() => void saveAccess()}
                             >
-                              {props.busy ? t("bot.access.saving") : t("bot.access.save")}
+                              {props.busy || accessPending()
+                                ? t("bot.access.saving")
+                                : accessError()
+                                  ? t("bot.access.save.retry")
+                                  : t("bot.access.save")}
                             </Button>
                           </div>
-                          <Row label={t("bot.info.owner")} note={t("bot.info.owner.note")}>
-                            <span>{ownerName()}</span>
-                          </Row>
                         </div>
                       </Show>
                     </section>
                     {groupResponseSection()}
+                    <Show when={pickerOpen()}>
+                      <DialogShell
+                        title={t("bot.access.named.pick")}
+                        closeLabel={t("common.close")}
+                        size="sm"
+                        class="bot-picker"
+                        bodyClass="bot-picker__body"
+                        onClose={closePicker}
+                        initialFocus={() => pickerSearch}
+                        customFooter={
+                          <footer class="dialog__foot bot-picker__foot">
+                            <p class="bot-picker__count" role="status" aria-live="polite">
+                              {t("bot.access.picker.selected", { count: pickedIds().length })}
+                            </p>
+                            <div class="bot-picker__actions">
+                              <Button variant="quiet" onClick={closePicker}>
+                                {t("common.cancel")}
+                              </Button>
+                              <Button
+                                variant="primary"
+                                data-bot-picker-done
+                                disabled={props.busy || pickedIds().length === 0}
+                                onClick={commitPicker}
+                              >
+                                {t("bot.access.picker.done")}
+                              </Button>
+                            </div>
+                          </footer>
+                        }
+                      >
+                        <SearchInput
+                          ref={(element) => {
+                            pickerSearch = element;
+                          }}
+                          name="bot_access_member_search"
+                          spellcheck={false}
+                          value={pickerQuery()}
+                          onInput={(value) => setPickerQuery(value)}
+                          placeholder={t("bot.access.picker.search")}
+                          ariaLabel={t("bot.access.picker.search")}
+                          clearLabel={t("common.clearSearch")}
+                        />
+                        <Show
+                          when={nameable().length > 0}
+                          fallback={
+                            <p class="rows__empty bot-picker__empty">
+                              {t("bot.access.named.empty")}
+                            </p>
+                          }
+                        >
+                          <Show
+                            when={filteredNameable().length > 0}
+                            fallback={
+                              <p class="rows__empty bot-picker__empty">
+                                {t("bot.access.picker.noMatch")}
+                              </p>
+                            }
+                          >
+                            <div class="rows bot-picker__list">
+                              <For each={filteredNameable()}>
+                                {(known) => (
+                                  <Checkbox
+                                    class="bot-picker__row"
+                                    name={`access_user_${known.id}`}
+                                    checked={pickedIds().includes(known.id)}
+                                    disabled={props.busy}
+                                    onChange={(checked) => togglePicker(known.id, checked)}
+                                  >
+                                    <span class="bot-picker__who">
+                                      <Avatar name={known.display_name} small />
+                                      <span class="bot-picker__name">{known.display_name}</span>
+                                    </span>
+                                  </Checkbox>
+                                )}
+                              </For>
+                            </div>
+                          </Show>
+                        </Show>
+                      </DialogShell>
+                    </Show>
                   </Match>
 
                   <Match when={section() === "computer"}>
@@ -1777,6 +2190,58 @@ export default function BotPanel(props: BotPanelProps) {
                           {t("plugins.managePlugins")}
                         </Button>
                       </Show>
+                      <Show when={hasComputerMcp() && props.computer}>
+                        {(computer) => (
+                          <section
+                            class="bot-tools-computer"
+                            aria-label={t("bot.tools.computer.title", {
+                              computer: computerMcpName(),
+                            })}
+                          >
+                            <h3 class="bot-section__sub">
+                              {t("bot.tools.computer.title", { computer: computerMcpName() })}
+                            </h3>
+                            <Show when={computerMcpServers().length > 0}>
+                              <p class="bot-section__note">{t("bot.tools.computer.note")}</p>
+                              <ul class="bot-tools-computer__list">
+                                <For each={computerMcpServers()}>
+                                  {(server) => (
+                                    <li class="bot-tools-computer__row">
+                                      <span class="bot-tools-computer__name">{server.name}</span>
+                                      <span class={`bot-tools-computer__state is-${server.state}`}>
+                                        {t(mcpStateKey(server.state))}
+                                      </span>
+                                      <span class="bot-tools-computer__tools">
+                                        {mcpToolsLabel(server.tool_count)}
+                                      </span>
+                                    </li>
+                                  )}
+                                </For>
+                              </ul>
+                            </Show>
+                            <Show when={computerMcpError()}>
+                              {(error) => (
+                                <p class="bot-tools-computer__error" role="alert">
+                                  {error()}
+                                </p>
+                              )}
+                            </Show>
+                            <Show when={props.onOpenComputerSettings}>
+                              {(open) => (
+                                <Button
+                                  variant="link"
+                                  class="bot-tools-computer__open"
+                                  onClick={() => open()(computer().id)}
+                                >
+                                  {t("bot.tools.computer.open", {
+                                    computer: computerMcpName(),
+                                  })}
+                                </Button>
+                              )}
+                            </Show>
+                          </section>
+                        )}
+                      </Show>
                     </section>
                     {/* The Vault is read when the page opens, so a page the
                         reader is not looking at asks the Space for nothing. It
@@ -1826,16 +2291,10 @@ export default function BotPanel(props: BotPanelProps) {
                   <Match when={section() === "standing"}>
                     <BotStandingWork
                       bot={bot()}
-                      account={props.account}
                       soloLocal={props.soloLocal}
-                      users={props.users}
                       standing={props.standing}
                       onLoad={props.onStandingLoad}
-                      onHistory={props.onStandingHistory}
-                      onPause={props.onStandingPause}
-                      onRun={props.onStandingRun}
-                      onRemove={props.onStandingRemove}
-                      onEdit={props.onStandingEdit}
+                      onManage={props.onOpenAutomations}
                     />
                   </Match>
                 </Switch>

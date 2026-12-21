@@ -274,8 +274,10 @@ export interface ChatViewProps {
   // Opens one Bot's Memory or Model settings from a sharing notice.
   onOpenBotMemory?: (botId: string) => void;
   onOpenBotModel?: (botId: string) => void;
-  // Opens the New Board form from Group promotion when the User has no active Board yet.
-  onCreateBoard?: () => void;
+  // Opens the New Board form from Group promotion when the User has no active
+  // Board yet. The answer names the created Board (`null` on cancel) so the
+  // promotion form stays on screen and selects it instead of navigating away.
+  onCreateBoard?: (onFinished: (created: string | null) => void) => void;
   // Navigates to a Task promoted from a Group root onto a standalone Board.
   onOpenBoardTask?: (board: string, task: string) => void;
   // The reader chooses whether to open a new Bot or finish setting it up.
@@ -303,6 +305,9 @@ export interface ChatViewProps {
   onPreviewProvider?: ProviderConnectFormProps["onPreviewProvider"];
   onTestProvider?: ProviderConnectFormProps["onTestProvider"];
   onGroupAction?: (action: GroupAction) => Promise<string | null>;
+  // Opens the Group's settings sheet (name and description) from the Group
+  // header, so changing them never needs the Roster row menu.
+  onGroupSettings?: (group: Group) => void;
   notificationBusy?: (scope: NotificationScope) => boolean;
   notificationMuted?: (scope: NotificationScope) => boolean;
   onNotificationMute?: (scope: NotificationScope, muted: boolean) => Promise<boolean>;

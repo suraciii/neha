@@ -653,7 +653,7 @@ describe("ApprovalCard", () => {
   it("words every recorded range, and keeps one it cannot read as written", () => {
     const root = card({ ...byRule, lasting_scope: { root: {} } });
     expect(element(root.container, ".approval__scope").textContent).toBe(
-      "Always allow covers: files in the Workspace root",
+      "Always allow covers: files in the working directory root",
     );
 
     const legacy = card({
@@ -715,7 +715,7 @@ describe("ApprovalCard", () => {
       summary: "write_file: notes.txt",
     });
     expect(element(derived.container, ".approval__scope").textContent).toBe(
-      "Always allow covers: files in the Workspace root",
+      "Always allow covers: files in the working directory root",
     );
     expect(buttons(derived.container).map((button) => button.textContent)).toEqual([
       "Allow once",

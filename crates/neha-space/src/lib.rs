@@ -69,7 +69,6 @@ pub mod remote;
 pub mod screens;
 mod vision;
 pub use neha_mcp::skills;
-pub use neha_mcp::stdio;
 pub mod workers;
 
 // Tier 3 (app): cross-context coordination, command handlers, HTTP/WebSocket delivery, and isolated leaves.
@@ -85,9 +84,9 @@ mod vault;
 
 pub use config::{
     AddressMode, AuthConfig, Config, ConfigError, DatabasePlan, DeploymentMode, DeploymentPlan,
-    DeploymentPolicy, ExternalProvider, ExternalProviderKind, PrivateRoots, S3Storage,
-    SecurityPolicy, SpaceConfig, Storage, UxMode, WorkerPlan, default_space_quota_from_env,
-    deployment_auth, deployment_feature_seed, outbound_allowlist_from_env, outbound_proxy_from_env,
+    DeploymentPolicy, ExternalProvider, ExternalProviderKind, S3Storage, SecurityPolicy,
+    SpaceConfig, Storage, UxMode, WorkerPlan, default_space_quota_from_env, deployment_auth,
+    deployment_feature_seed, outbound_allowlist_from_env, outbound_proxy_from_env,
     private_endpoints_override_from_env, validate_startup_config,
     validate_startup_config_with_resources,
 };

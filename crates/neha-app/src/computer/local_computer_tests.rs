@@ -226,7 +226,7 @@ fn a_workspace_inside_the_configuration_directory_is_refused() {
         .unwrap_err()
         .to_string();
     assert!(
-        error.contains("configuration directory") && error.contains("inside the workspace"),
+        error.contains("configuration directory") && error.contains("inside the working directory"),
         "{error}"
     );
 }

@@ -47,7 +47,7 @@ import PageHeader from "@/shared/ui/PageHeader";
 import { LoadingState } from "@/shared/ui/Spinner";
 import TabBar, { Tab } from "@/shared/ui/TabBar";
 import TaskFormSheet from "@/shared/ui/TaskFormSheet";
-import { BoardTaskLanes } from "@/shared/ui/TaskList";
+import { BoardTaskFilter, BoardTaskLanes } from "@/shared/ui/TaskList";
 import { boardCommandError } from "../model/errors";
 import BoardCanvas from "./BoardCanvas";
 import BoardLibrary from "./BoardLibrary";
@@ -593,14 +593,17 @@ export default function BoardView(props: BoardViewProps) {
   // already-open Board still responds to a new share target.
   let appliedShare = 0;
   createEffect(
-    () => [props.focus, board() !== null, manage()] as const,
-    ([focus, readable, canManage]) => {
+    () => [props.focus, board() !== null, manage(), props.soloLocal] as const,
+    ([focus, readable, canManage, soloLocal]) => {
       if (focus?.openShare !== true) return;
       if (focus.request === appliedShare) return;
       if (!readable) return;
       appliedShare = focus.request;
       props.onClearBoardFocus?.();
-      if (canManage) setSettingsOpen(true);
+      // A reader who asks for the Board's sharing surface sees the Board
+      // information instead of an authorization sheet they cannot use.
+      if (canManage) openBoardSettings(soloLocal ? "settings" : "share");
+      else setInfoOpen(true);
     },
   );
 
@@ -813,13 +816,6 @@ export default function BoardView(props: BoardViewProps) {
           <div class="board-view__mainpane">
             <PageHeader
               class="board-view__head"
-              sub={
-                current().description ? (
-                  <span class="board-view__description" data-board-description>
-                    {current().description}
-                  </span>
-                ) : undefined
-              }
               measure="wide"
               backClass="board-head__back"
               backLabel={t("boards.back")}
@@ -907,7 +903,14 @@ export default function BoardView(props: BoardViewProps) {
                     <Badge tone="accent" class="board-view__request-count">
                       {boardRequests().length}
                     </Badge>
-                    <span class="board-view__request-label">{t("boards.requests.title")}</span>
+                    <span class="board-view__request-label">
+                      <span class="board-view__request-label-full">
+                        {t("boards.requests.title")}
+                      </span>
+                      <span class="board-view__request-label-short">
+                        {t("boards.requests.shortTitle")}
+                      </span>
+                    </span>
                     <span class="board-view__request-cue">{firstRequestSummary()}</span>
                     <Icon name="chevron-right" size="sm" class="board-view__request-go" />
                   </Button>
@@ -1041,6 +1044,17 @@ export default function BoardView(props: BoardViewProps) {
                   />
                 </Show>
               </div>
+              <Show when={tab() === "tasks"}>
+                <BoardTaskFilter
+                  tasks={tasks()}
+                  bots={props.bots}
+                  deletedBots={current().deleted_bots}
+                  filter={taskFilter()}
+                  open={filtersOpen()}
+                  onOpenChange={setFiltersOpen}
+                  onFilterChange={setTaskFilter}
+                />
+              </Show>
             </div>
             <div
               class="board-view__body"
@@ -1098,8 +1112,6 @@ export default function BoardView(props: BoardViewProps) {
                       bots={props.bots}
                       deletedBots={current().deleted_bots}
                       filter={taskFilter()}
-                      filtersOpen={filtersOpen()}
-                      onFiltersOpenChange={setFiltersOpen}
                       requestEntries={requestEntries()}
                       dependentsByTask={dependentsByTask()}
                       attachmentOf={(task) => attachmentByTask()[task.task] ?? null}
@@ -1211,13 +1223,21 @@ export default function BoardView(props: BoardViewProps) {
               onClose={() => setInfoOpen(false)}
             >
               <div class="board-view__info">
+                <div class="board-view__info-head">
+                  <span class="board-view__info-icon" aria-hidden="true">
+                    <Icon name="kanban" size="lg" />
+                  </span>
+                  <div class="board-view__info-titles">
+                    <strong class="board-view__info-name">{current().name}</strong>
+                    <p class="board-view__info-line">
+                      <Show when={!props.soloLocal}>{userName(current().owner)} · </Show>
+                      {t("boards.created", { when: dateTimeLabel(current().created) })}
+                    </p>
+                  </div>
+                </div>
                 <Show when={current().description}>
                   {(description) => <p class="board-view__info-description">{description()}</p>}
                 </Show>
-                <p class="board-view__info-line">
-                  <Show when={!props.soloLocal}>{userName(current().owner)} · </Show>
-                  {t("boards.created", { when: dateTimeLabel(current().created) })}
-                </p>
                 <Show when={archived() || current().tags.length > 0}>
                   <div class="board-view__tags">
                     <Show when={archived()}>

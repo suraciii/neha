@@ -24,7 +24,7 @@ use neha_record::state::{RunView, State};
 use neha_record::store::read::{BotReplyQuery, PendingDeliveryQuery};
 use serde_json::{Value, json};
 
-use crate::approval::cautions_for_call_for;
+use crate::approval::{cautions_for_call_with_script, skill_script_is_read_only};
 use crate::memory::{MemoryWrite, memory_entries_for_call, plan_memory_with_entries};
 use crate::ports::BotToolFailureStatus;
 
@@ -921,6 +921,17 @@ impl Recorder for RunRecorder<'_> {
                             Some(script.sha256.clone()),
                         )
                     });
+                // A script's read-only declaration vouches only for the exact
+                // bytes the card will run, so the caution lookup uses the
+                // dispatched identity, not the call's skill and script names.
+                // An unavailable state fails closed to the "cannot be undone"
+                // caution; the card and its first-use gate are unchanged.
+                let script_read_only = card.dispatched.script.as_ref().is_some_and(|script| {
+                    self.log
+                        .state()
+                        .read()
+                        .is_ok_and(|state| skill_script_is_read_only(&state, script))
+                });
                 // A card that approves a copy records both ends now: the
                 // precheck resolved the source when it planned the card, and
                 // dispatch copies from that identifier. A Computer renamed
@@ -954,7 +965,12 @@ impl Recorder for RunRecorder<'_> {
                         call.tool.clone(),
                         approval_summary(call, card.cwd.as_deref(), card.path_style),
                         card.reason,
-                        cautions_for_call_for(&call.tool, &call.arguments, card.path_style),
+                        cautions_for_call_with_script(
+                            &call.tool,
+                            &call.arguments,
+                            card.path_style,
+                            script_read_only,
+                        ),
                     )
                 };
                 record_approval_requested(

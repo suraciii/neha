@@ -715,8 +715,7 @@ async fn the_package_page_rejects_an_archive_that_changed_under_its_digest() {
         )
         .into_bytes(),
     );
-    let tampered =
-        crate::plugins::encode_stored_archive(&files, &std::collections::BTreeSet::new()).unwrap();
+    let tampered = crate::plugins::encode_stored_archive(&files).unwrap();
     std::fs::write(
         space
             .home
@@ -1085,6 +1084,7 @@ fn a_page_drops_images_that_would_outgrow_its_frame() {
             preview,
             servers: Vec::new(),
             skills: Vec::new(),
+            setup: None,
             skipped: Vec::new(),
         }
     };
@@ -1277,6 +1277,135 @@ async fn the_admin_installs_a_package_from_a_directory() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
+async fn a_package_passes_setup_and_read_only_through_and_can_remove_read_only() {
+    let mut space = TestSpace::open().await;
+    let package = space.home.root().join("packages").join("mail-demo");
+    std::fs::create_dir_all(package.join("skills/mail/scripts")).unwrap();
+    std::fs::write(
+        package.join("skills/mail/SKILL.md"),
+        "---\nname: mail\ndescription: Read mail.\n---\nUse mail-read.sh.",
+    )
+    .unwrap();
+    std::fs::write(
+        package.join("skills/mail/scripts/mail-read.sh"),
+        "#!/bin/sh\necho inbox\n",
+    )
+    .unwrap();
+    let write_manifest = |version: &str, read_only: bool| {
+        let manifest = json!({
+            "$schema": crate::plugins::PLUGIN_SCHEMA,
+            "name": "mail-demo",
+            "version": version,
+            "extensions": {
+                "ai.neha": {
+                    "engines": {"neha": ">=2026.12.0"},
+                    "setup": {
+                        "credential": "himalaya-password",
+                        "prompt": "Connect my mailbox."
+                    },
+                    "scripts": {
+                        "mail/mail-read.sh": {"externalRead": true, "readOnly": read_only}
+                    }
+                }
+            }
+        });
+        std::fs::write(package.join("plugin.json"), manifest.to_string()).unwrap();
+    };
+    write_manifest("1.0.0", true);
+    space.set_plugins_config(PluginsConfig {
+        sources: vec![format!("{}/", package.parent().unwrap().display())],
+        indexes: Vec::new(),
+        builtin_index: true,
+        ..PluginsConfig::default()
+    });
+    let context = space.context();
+    let admin = account(true);
+    let expected_setup = json!({
+        "credential": "himalaya-password",
+        "prompt": "Connect my mailbox."
+    });
+
+    let preview = plugin_preview(&context, &admin, package.display().to_string())
+        .await
+        .unwrap();
+    assert_eq!(preview.result["setup"], expected_setup);
+
+    let installed = plugin_install(
+        &context,
+        &admin,
+        Id::new(),
+        "install-mail".to_owned(),
+        package.display().to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let plugin: Id = serde_json::from_value(installed.result["plugin"].clone()).unwrap();
+    let detail = plugin_detail(&context, &admin, plugin).await.unwrap();
+    assert_eq!(detail.result["setup"], expected_setup);
+    let skill = {
+        let state = space.plane.state.read().unwrap();
+        let view = state
+            .plugins
+            .iter()
+            .find(|view| view.plugin == plugin)
+            .unwrap();
+        state.skill(view.skills[0]).unwrap().clone()
+    };
+    assert_eq!(skill.scripts[0].name, "mail-read.sh");
+    assert!(skill.scripts[0].read_only);
+    assert!(skill.scripts[0].external_read);
+    let added = space
+        .plane
+        .store
+        .events_from(Seq::ZERO, 100)
+        .await
+        .unwrap()
+        .events
+        .into_iter()
+        .find(|event| event.kind == EventKind::SkillAdded)
+        .unwrap();
+    assert_eq!(
+        added.version, 3,
+        "readOnly is safety metadata recorded at version 3"
+    );
+
+    // Removing readOnly from the manifest takes effect on unchanged script
+    // bytes, while the external-read gate stays.
+    write_manifest("1.0.1", false);
+    plugin_install(
+        &context,
+        &admin,
+        Id::new(),
+        "remove-read-only".to_owned(),
+        package.display().to_string(),
+        None,
+    )
+    .await
+    .unwrap();
+    let skill_id = skill.id;
+    let skill = {
+        let state = space.plane.state.read().unwrap();
+        state.skill(skill_id).unwrap().clone()
+    };
+    assert!(!skill.scripts[0].read_only);
+    assert!(skill.scripts[0].external_read, "the safety gate stays");
+    let updated = space
+        .plane
+        .store
+        .events_from(Seq::ZERO, 100)
+        .await
+        .unwrap()
+        .events
+        .into_iter()
+        .rev()
+        .find(|event| event.kind == EventKind::SkillUpdated)
+        .unwrap();
+    assert_eq!(updated.version, 3);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
 async fn a_long_directory_source_identity_survives_preview_and_install() {
     let mut space = TestSpace::open().await;
     let mut package = space.home.root().join("packages");
@@ -1340,8 +1469,8 @@ async fn a_long_directory_source_identity_survives_preview_and_install() {
     );
 }
 
-/// Writes a package that brings an HTTP server, a stdio server, and an
-/// invalid stdio entry, and answers its directory.
+/// Writes a package that brings one Streamable HTTP server and two retired
+/// stdio entries, and answers its directory.
 #[cfg(target_os = "linux")]
 fn write_stdio_package_source(space: &TestSpace) -> std::path::PathBuf {
     let package = space.home.root().join("packages").join("stdio");
@@ -1360,12 +1489,12 @@ fn write_stdio_package_source(space: &TestSpace) -> std::path::PathBuf {
             "local": {
                 "type": "stdio",
                 "command": "./bin/server",
-                "args": ["--data", "${PLUGIN_DATA}/work"],
-                "env": {"CONFIG": "${PLUGIN_ROOT}/config.json"},
+                "args": ["--secret-arg", "${PLUGIN_DATA}/work"],
+                "env": {"API_KEY": "secret-env-value"},
                 "cwd": "${PLUGIN_DATA}/work",
             },
+            "shaped": {"command": "npx", "args": ["-y", "@example/server"]},
             "remote": {"type": "streamable-http", "url": "https://example.com/mcp"},
-            "broken": {"type": "stdio", "command": "../bin/broken"},
         },
     });
     std::fs::write(package.join("mcp.json"), mcp.to_string()).unwrap();
@@ -1375,7 +1504,7 @@ fn write_stdio_package_source(space: &TestSpace) -> std::path::PathBuf {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn the_admin_installs_a_package_with_a_stdio_server() {
+async fn installing_a_package_skips_stdio_servers_with_migration_guidance() {
     let mut space = TestSpace::open().await;
     let package = write_stdio_package_source(&space);
     let sources = vec![format!("{}/", package.parent().unwrap().display())];
@@ -1387,598 +1516,84 @@ async fn the_admin_installs_a_package_with_a_stdio_server() {
     });
     let admin = account(true);
     let context = space.context();
+    let source = package.display().to_string();
 
-    let installed = super::super::plugin_install(
-        &context,
-        &admin,
-        Id::new(),
-        "install".to_owned(),
-        package.display().to_string(),
-        None,
-    )
-    .await
-    .unwrap();
-
-    let plugin: Id = serde_json::from_value(installed.result["plugin"].clone()).unwrap();
-    assert_eq!(installed.result["name"], json!("stdio.tools"));
-    // The contract skips a stdio server a machine cannot sandbox. A Linux
-    // machine whose sandbox cannot start a process reports the skip instead
-    // of registering a server that can never run; the HTTP server still
-    // installs.
-    if !crate::stdio::sandbox_smoke() {
-        let servers = installed.result["servers"].as_array().unwrap();
-        assert_eq!(servers.len(), 1, "{:?}", installed.result["servers"]);
-        assert_eq!(servers[0]["name"], json!("stdio-tools-remote"));
-        assert_eq!(servers[0]["transport"], json!("streamable-http"));
-        let skipped = installed.result["skipped"].as_array().unwrap();
-        assert_eq!(skipped.len(), 2, "{skipped:?}");
-        assert!(
-            skipped.iter().any(|report| {
-                report
-                    .as_str()
-                    .is_some_and(|report| report.contains("`local`") && report.contains("sandbox"))
-            }) && skipped.iter().any(|report| {
-                report
-                    .as_str()
-                    .is_some_and(|report| report.contains("`broken`"))
-            }),
-            "{skipped:?}"
-        );
-        assert!(
-            !space.home.plugin_data_dir("stdio.tools").is_dir(),
-            "a package with no registered stdio server leaves no data directory"
-        );
-        let state = space.plane.state.read().unwrap();
-        assert_eq!(state.mcps.len(), 1, "only the HTTP server is registered");
-        assert_eq!(state.mcps[0].name, "stdio-tools-remote");
-        return;
-    }
-    // A package that brings both transports registers both servers, and
-    // the invalid stdio entry is skipped with a report.
-    let servers = installed.result["servers"].as_array().unwrap();
-    assert_eq!(servers.len(), 2, "{:?}", installed.result["servers"]);
-    assert_eq!(servers[0]["name"], json!("stdio-tools-local"));
-    assert_eq!(servers[0]["transport"], json!("stdio"));
-    assert_eq!(servers[0]["command"], json!("./bin/server"));
-    assert!(servers[0].get("url").is_none(), "a stdio row names no url");
-    assert_eq!(servers[1]["name"], json!("stdio-tools-remote"));
-    assert_eq!(servers[1]["transport"], json!("streamable-http"));
-    assert_eq!(servers[1]["url"], json!("https://example.com/mcp"));
-    let skipped = installed.result["skipped"].as_array().unwrap();
-    assert_eq!(skipped.len(), 1, "{skipped:?}");
-    assert!(skipped[0].as_str().unwrap().contains("`broken`"));
-
-    // The data directory a stdio server writes its state under exists
-    // before the record names the server.
-    assert!(space.home.plugin_data_dir("stdio.tools").is_dir());
-
-    // The projection keeps the transport's fields: an HTTP address, or a
-    // launch configuration relative to the roots the launch resolves.
-    let (local, remote) = {
-        let state = space.plane.state.read().unwrap();
-        assert_eq!(state.plugins.len(), 1);
-        let view = &state.plugins[0];
-        assert_eq!(view.servers.len(), 2);
-        let local = state.mcp(view.servers[0]).unwrap().clone();
-        let remote = state.mcp(view.servers[1]).unwrap().clone();
-        (local, remote)
-    };
-    assert_eq!(local.name, "stdio-tools-local");
-    assert_eq!(local.transport(), neha::record::McpTransport::Stdio);
-    assert_eq!(local.url, None);
-    assert_eq!(local.scope, neha::record::McpScope::Space);
-    assert_eq!(local.plugin, Some(plugin));
-    assert_eq!(local.command.as_deref(), Some("./bin/server"));
-    assert_eq!(local.args, ["--data", "${PLUGIN_DATA}/work"]);
-    assert_eq!(
-        local.env.get("CONFIG").map(String::as_str),
-        Some("${PLUGIN_ROOT}/config.json")
-    );
-    assert_eq!(local.cwd.as_deref(), Some("work"));
-    assert!(local.data_cwd);
-    assert_eq!(local.by, admin.id);
-    assert_eq!(remote.url.as_deref(), Some("https://example.com/mcp"));
-    assert_eq!(
-        remote.transport(),
-        neha::record::McpTransport::StreamableHttp
-    );
-
-    // The record holds one `neha.mcp.server.added` per server, and the
-    // stdio event carries no address and leaves the placeholders for the
-    // launch to expand.
-    let page = space.plane.store.events_from(Seq::ZERO, 100).await.unwrap();
-    let added: Vec<_> = page
-        .events
-        .iter()
-        .filter(|event| event.kind == EventKind::McpServerAdded)
-        .collect();
-    assert_eq!(added.len(), 2);
-    assert_eq!(added[0].data["server"], json!(local.server));
-    assert_eq!(added[0].data["command"], json!("./bin/server"));
-    assert_eq!(added[0].data["cwd"], json!("work"));
-    assert_eq!(added[0].data["data_cwd"], json!(true));
-    assert!(added[0].data.get("url").is_none(), "{:?}", added[0].data);
-    assert_eq!(
-        added[0].data["env"],
-        json!({"CONFIG": "${PLUGIN_ROOT}/config.json"})
-    );
-    assert_eq!(added[1].data["url"], json!("https://example.com/mcp"));
-
-    // A different stdio command is a different server: its id, credential,
-    // Bot bindings, and Approval Rules do not follow the new executable.
-    space
-        .plane
-        .secrets
-        .store_mcp_credential(local.server, None, "old-stdio-token")
+    let preview = super::super::plugin_preview(&context, &admin, source.clone())
         .await
         .unwrap();
-    std::fs::write(
-        package.join("mcp.json"),
-        json!({
-            "$schema": crate::plugins::MCP_SCHEMA,
-            "mcpServers": {
-                "local": {
-                    "type": "stdio",
-                    "command": "node",
-                    "args": ["--new"],
-                    "env": {"NEW": "yes"},
-                },
-                "remote": {"type": "streamable-http", "url": "https://example.com/mcp"},
-                "broken": {"type": "stdio", "command": "../bin/broken"},
-            },
-        })
-        .to_string(),
-    )
-    .unwrap();
-    let upgraded = super::super::plugin_install(
-        &context,
-        &admin,
-        Id::new(),
-        "upgrade-stdio".to_owned(),
-        package.display().to_string(),
-        None,
-    )
-    .await
-    .unwrap();
-    let local_v2: Id =
-        serde_json::from_value(upgraded.result["servers"][0]["server"].clone()).unwrap();
-    assert_eq!(upgraded.result["plugin"], json!(plugin));
-    assert_ne!(local_v2, local.server);
-    assert_eq!(upgraded.result["servers"][0]["command"], json!("node"));
-    {
-        let state = space.plane.state.read().unwrap();
-        assert!(state.mcp(local.server).is_none());
-        let updated = state.mcp(local_v2).unwrap();
-        assert_eq!(updated.command.as_deref(), Some("node"));
-        assert_eq!(updated.args, ["--new"]);
-        assert_eq!(updated.env.get("NEW").map(String::as_str), Some("yes"));
-        assert!(!updated.env.contains_key("CONFIG"));
-        assert_eq!(updated.cwd, None);
-        assert!(!updated.data_cwd);
-    }
     assert_eq!(
-        space
-            .plane
-            .secrets
-            .mcp_credential(local.server, None)
-            .await
-            .unwrap(),
-        None
+        preview.result["servers"].as_array().unwrap().len(),
+        1,
+        "a preview shows only the server the install registers: {:?}",
+        preview.result["servers"]
     );
-    assert_eq!(
-        space
-            .plane
-            .secrets
-            .mcp_credential(local_v2, None)
-            .await
-            .unwrap(),
-        None
-    );
-    let page = space.plane.store.events_from(Seq::ZERO, 100).await.unwrap();
-    assert!(page.events.iter().any(|event| {
-        event.kind == EventKind::McpServerRemoved && event.data["server"] == json!(local.server)
-    }));
-    assert!(page.events.iter().any(|event| {
-        event.kind == EventKind::McpServerAdded
-            && event.data["server"] == json!(local_v2)
-            && event.data["command"] == json!("node")
-    }));
-
-    // Environment and working-directory changes also name a different stdio
-    // server even when the command and arguments stay the same.
-    space
-        .plane
-        .secrets
-        .store_mcp_credential(local_v2, None, "second-stdio-token")
-        .await
-        .unwrap();
-    std::fs::write(
-        package.join("mcp.json"),
-        json!({
-            "$schema": crate::plugins::MCP_SCHEMA,
-            "mcpServers": {
-                "local": {
-                    "type": "stdio",
-                    "command": "node",
-                    "args": ["--new"],
-                    "env": {"NEW": "changed"},
-                    "cwd": "${PLUGIN_DATA}/work",
-                },
-                "remote": {"type": "streamable-http", "url": "https://example.com/mcp"},
-                "broken": {"type": "stdio", "command": "../bin/broken"},
-            },
-        })
-        .to_string(),
-    )
-    .unwrap();
-    let upgraded_again = super::super::plugin_install(
-        &context,
-        &admin,
-        Id::new(),
-        "upgrade-stdio-env".to_owned(),
-        package.display().to_string(),
-        None,
-    )
-    .await
-    .unwrap();
-    let local_v3: Id =
-        serde_json::from_value(upgraded_again.result["servers"][0]["server"].clone()).unwrap();
-    assert_ne!(local_v3, local_v2);
-    {
-        let state = space.plane.state.read().unwrap();
-        assert!(state.mcp(local_v2).is_none());
-        let updated = state.mcp(local_v3).unwrap();
-        assert_eq!(updated.command.as_deref(), Some("node"));
-        assert_eq!(updated.args, ["--new"]);
-        assert_eq!(updated.env.get("NEW").map(String::as_str), Some("changed"));
-        assert_eq!(updated.cwd.as_deref(), Some("work"));
-        assert!(updated.data_cwd);
-    }
-    assert_eq!(
-        space
-            .plane
-            .secrets
-            .mcp_credential(local_v2, None)
-            .await
-            .unwrap(),
-        None
-    );
-    assert_eq!(
-        space
-            .plane
-            .secrets
-            .mcp_credential(local_v3, None)
-            .await
-            .unwrap(),
-        None
-    );
-}
-
-#[cfg(target_os = "linux")]
-#[tokio::test]
-async fn a_containerized_space_refuses_stdio_install_and_keeps_http_packages_working() {
-    let mut space = TestSpace::open().await;
-    let stdio = write_stdio_package_source(&space);
-    space.set_plugins_config(PluginsConfig {
-        sources: vec![format!("{}/", stdio.parent().unwrap().display())],
-        indexes: Vec::new(),
-        builtin_index: true,
-        ..PluginsConfig::default()
-    });
-    space.update_config(|config| config.policy.security.allow_stdio_mcp = false);
-    let admin = account(true);
-    let context = space.context();
-
-    let preview =
-        refused(super::super::plugin_preview(&context, &admin, stdio.display().to_string()).await);
-    assert_eq!(preview.code(), ErrorCode::InvalidArgument);
-    let install = refused(
-        super::super::plugin_install(
-            &context,
-            &admin,
-            Id::new(),
-            "install-stdio".to_owned(),
-            stdio.display().to_string(),
-            None,
-        )
-        .await,
-    );
-    assert_eq!(install.code(), ErrorCode::InvalidArgument);
-    assert!(space.plane.state.read().unwrap().plugins.is_empty());
-    assert!(space.plane.store.last_seq().await.unwrap() == Seq::ZERO);
-
-    let http = write_package_source(&space, "1.0.0");
-    let installed = super::super::plugin_install(
-        &context,
-        &admin,
-        Id::new(),
-        "install-http".to_owned(),
-        http.display().to_string(),
-        None,
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        installed.result["servers"][0]["transport"],
-        json!("streamable-http")
-    );
-}
-
-#[cfg(target_os = "linux")]
-#[tokio::test]
-async fn a_package_stdio_working_directory_is_checked_against_the_published_roots() {
-    if !crate::stdio::sandbox_smoke() {
-        eprintln!(
-            "skipping the package working directory test: this machine cannot start a \
-             sandboxed process"
-        );
-        return;
-    }
-    let mut space = TestSpace::open().await;
-    let package = space.home.root().join("packages").join("cwd");
-    std::fs::create_dir_all(&package).unwrap();
-    std::fs::write(
-        package.join("plugin.json"),
-        format!(
-            "{{\"$schema\":\"{}\",\"name\":\"cwd.tools\"}}",
-            crate::plugins::PLUGIN_SCHEMA
-        ),
-    )
-    .unwrap();
-    // The real roots are `plugins/cwd.tools@{digest}` and
-    // `plugin-data/cwd.tools`, both several components below the Space's
-    // home. The contained expression is inside the data root only because
-    // the second placeholder contributes those components; the escaping
-    // one adds one `..` beyond that count.
-    let home_components = space
-        .home
-        .root()
-        .components()
-        .filter(|component| matches!(component, std::path::Component::Normal(_)))
-        .count();
-    let escaping = format!(
-        "${{PLUGIN_DATA}}/${{PLUGIN_ROOT}}/{}x",
-        "../".repeat(home_components + 3)
-    );
-    let mcp = json!({
-        "$schema": crate::plugins::MCP_SCHEMA,
-        "mcpServers": {
-            "contained": {
-                "type": "stdio",
-                "command": "node",
-                "cwd": "${PLUGIN_DATA}/${PLUGIN_ROOT}/../../work",
-            },
-            "escaping": {
-                "type": "stdio",
-                "command": "node",
-                "cwd": escaping,
-            },
-        },
-    });
-    std::fs::write(package.join("mcp.json"), mcp.to_string()).unwrap();
-    let sources = vec![format!("{}/", package.parent().unwrap().display())];
-    space.set_plugins_config(PluginsConfig {
-        sources,
-        indexes: Vec::new(),
-        builtin_index: true,
-        ..PluginsConfig::default()
-    });
-    let admin = account(true);
-    let context = space.context();
-
-    let installed = super::super::plugin_install(
-        &context,
-        &admin,
-        Id::new(),
-        "install".to_owned(),
-        package.display().to_string(),
-        None,
-    )
-    .await
-    .unwrap();
-
-    // The contained directory registers; only the escaping server is
-    // skipped, with a fixed report that repeats no path.
-    let servers = installed.result["servers"].as_array().unwrap();
-    assert_eq!(servers.len(), 1, "{:?}", installed.result["servers"]);
-    assert_eq!(servers[0]["name"], json!("cwd-tools-contained"));
-    assert_eq!(servers[0]["transport"], json!("stdio"));
-    let skipped: Vec<&str> = installed.result["skipped"]
+    let preview_skipped = preview.result["skipped"]
         .as_array()
         .unwrap()
         .iter()
         .filter_map(Value::as_str)
-        .collect();
-    assert_eq!(skipped.len(), 1, "{skipped:?}");
+        .collect::<Vec<_>>();
+    assert_eq!(preview_skipped.len(), 2, "{preview_skipped:?}");
+    let guidance = format!("mcp.json: {}", crate::mcp::STDIO_REFUSAL);
     assert!(
-        skipped[0].contains("`escaping`") && skipped[0].contains("`cwd`"),
-        "{skipped:?}"
+        preview_skipped.iter().all(|line| *line == guidance),
+        "{preview_skipped:?}"
     );
-    assert!(
-        !skipped[0].contains("${") && !skipped[0].contains(".."),
-        "the fixed report names no path: {skipped:?}"
-    );
-
-    // The record keeps the symbolic expression, and resolving it with the
-    // roots the install published starts the server inside the data
-    // directory.
-    let plugin_root = crate::plugins::planned_package_root();
-    let plugin_data = space.home.plugin_data_dir("cwd.tools");
-    let recorded = {
-        let state = space.plane.state.read().unwrap();
-        assert_eq!(state.mcps.len(), 1, "only the contained server registers");
-        state.mcps[0]
-            .stdio()
-            .expect("the registered server is a stdio server")
-    };
-    assert_eq!(recorded.cwd.as_deref(), Some("${PLUGIN_ROOT}/../../work"));
-    assert!(recorded.data_cwd);
-    assert_eq!(recorded.command, "node");
-    let cwd = super::super::recorded_working_directory(&recorded, &plugin_root, &plugin_data)
-        .expect("the recorded directory resolves against the published roots");
-    assert!(cwd.starts_with(&plugin_data), "{cwd:?}");
-    assert!(cwd.ends_with("work"), "{cwd:?}");
-}
-
-/// The permissions of one file, as the install left them.
-#[cfg(target_os = "linux")]
-fn mode_of(path: &std::path::Path) -> u32 {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    std::fs::metadata(path).unwrap().permissions().mode() & 0o777
-}
-
-/// Extracts one installed archive exactly as a stdio launch does.
-#[cfg(target_os = "linux")]
-async fn materialized_package(
-    space: &TestSpace,
-    digest: &str,
-) -> (
-    std::path::PathBuf,
-    std::sync::Arc<crate::plugins::PackageExtraction>,
-) {
-    let bytes = space.plane.blobs.get_plugin_archive(digest).await.unwrap();
-    let files = crate::plugins::decode_stored_archive(&bytes).unwrap();
-    let package = crate::plugins::validate(&files).unwrap();
-    crate::plugins::materialize_package(
-        &files,
-        &crate::plugins::package_executable_paths(&package.servers),
-    )
-    .unwrap()
-}
-
-/// Writes a package that carries an executable `bin/server.sh`, another
-/// executable-looking file, and a plain file, and answers its directory.
-///
-/// A package source has no file modes of its own: `bin/server.sh` and
-/// `bin/helper.sh` are written executable in the source directory, as a
-/// tar would carry them, and only the stdio command decides which one the
-/// install publishes as a program.
-#[cfg(target_os = "linux")]
-fn write_bundled_executable_package_source(
-    space: &TestSpace,
-    name: &str,
-    command: &str,
-) -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    let package = space
-        .home
-        .root()
-        .join("packages")
-        .join(name.replace('.', "-"));
-    std::fs::create_dir_all(package.join("bin")).unwrap();
-    std::fs::write(
-        package.join("plugin.json"),
-        format!(
-            "{{\"$schema\":\"{}\",\"name\":\"{name}\"}}",
-            crate::plugins::PLUGIN_SCHEMA
-        ),
-    )
-    .unwrap();
-    std::fs::write(
-        package.join("mcp.json"),
-        json!({
-            "$schema": crate::plugins::MCP_SCHEMA,
-            "mcpServers": {"local": {"type": "stdio", "command": command}},
-        })
-        .to_string(),
-    )
-    .unwrap();
-    for (path, mode) in [
-        ("bin/server.sh", 0o755),
-        ("bin/helper.sh", 0o755),
-        ("config.json", 0o644),
-    ] {
-        let target = package.join(path);
-        std::fs::write(&target, "#!/bin/sh\nexit 0\n").unwrap();
-        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode)).unwrap();
-    }
-
-    package
-}
-
-#[cfg(target_os = "linux")]
-#[tokio::test]
-async fn the_install_stores_a_package_stdio_command_as_an_executable() {
-    let mut space = TestSpace::open().await;
-    let admin = account(true);
-    let package = write_bundled_executable_package_source(&space, "exec.tools", "./bin/server.sh");
-    space.set_plugins_config(PluginsConfig {
-        sources: vec![format!("{}/", package.parent().unwrap().display())],
-        indexes: Vec::new(),
-        builtin_index: true,
-        ..PluginsConfig::default()
-    });
-    let context = space.context();
 
     let installed = super::super::plugin_install(
         &context,
         &admin,
         Id::new(),
         "install".to_owned(),
-        package.display().to_string(),
+        source,
         None,
     )
     .await
     .unwrap();
-    let digest = installed.result["digest"].as_str().unwrap().to_owned();
-    let (published, _extraction) = materialized_package(&space, &digest).await;
-    assert_eq!(
-        mode_of(&published.join("bin").join("server.sh")),
-        0o700,
-        "the package's stdio command is published executable"
-    );
-    assert_eq!(
-        mode_of(&published.join("bin").join("helper.sh")),
-        0o600,
-        "another executable-looking file the package carries stays private"
-    );
-    assert_eq!(
-        mode_of(&published.join("config.json")),
-        0o600,
-        "an ordinary package file stays private"
-    );
-    // The command the install publishes resolves to the executable file.
-    assert_eq!(
-        crate::stdio::resolve_command("./bin/server.sh", &published).unwrap(),
-        published.join("bin").join("server.sh")
-    );
-    // When this machine can launch one, the projected server names that
-    // same command.
-    if let Some(server) = installed.result["servers"]
+    assert_eq!(installed.result["name"], json!("stdio.tools"));
+    let servers = installed.result["servers"].as_array().unwrap();
+    assert_eq!(servers.len(), 1, "{:?}", installed.result["servers"]);
+    assert_eq!(servers[0]["name"], json!("stdio-tools-remote"));
+    assert_eq!(servers[0]["transport"], json!("streamable-http"));
+    assert_eq!(servers[0]["url"], json!("https://example.com/mcp"));
+    let skipped = installed.result["skipped"]
         .as_array()
-        .and_then(|servers| servers.first())
-    {
-        assert_eq!(server["command"], json!("./bin/server.sh"));
-        assert_eq!(
-            crate::stdio::resolve_command(server["command"].as_str().unwrap(), &published).unwrap(),
-            published.join("bin").join("server.sh")
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>();
+    assert_eq!(skipped.len(), 2, "{skipped:?}");
+    assert!(skipped.iter().all(|line| *line == guidance), "{skipped:?}");
+    for path in ["HTTP or OAuth MCP server", "Skill scripts", "Computer MCP"] {
+        assert!(guidance.contains(path), "{guidance}");
+    }
+    for echoed in [
+        "secret-arg",
+        "secret-env-value",
+        "./bin/server",
+        "npx",
+        "@example/server",
+        "shaped",
+        "stdio.tools",
+    ] {
+        assert!(
+            !skipped.join("\n").contains(echoed),
+            "the report repeats package data `{echoed}`: {skipped:?}"
         );
     }
-
-    // A bare-name command names a program this machine provides: the
-    // install marks no package file executable for it.
-    let bare = write_bundled_executable_package_source(&space, "bare.tools", "node");
-    let installed = super::super::plugin_install(
-        &context,
-        &admin,
-        Id::new(),
-        "install".to_owned(),
-        bare.display().to_string(),
-        None,
-    )
-    .await
-    .unwrap();
-    let digest = installed.result["digest"].as_str().unwrap().to_owned();
-    let (published, _extraction) = materialized_package(&space, &digest).await;
-    for path in ["bin/server.sh", "bin/helper.sh"] {
-        assert_eq!(
-            mode_of(&published.join(path)),
-            0o600,
-            "a bare command marks no package file executable: {path}"
-        );
-    }
+    let state = space.plane.state.read().unwrap();
+    assert_eq!(state.plugins.len(), 1);
+    assert_eq!(state.mcps.len(), 1, "only the HTTP server is registered");
+    assert_eq!(state.mcps[0].name, "stdio-tools-remote");
+    assert_eq!(
+        state.mcps[0].transport(),
+        neha::record::McpTransport::StreamableHttp
+    );
+    drop(state);
+    assert!(
+        !space.home.root().join("plugin-data").exists(),
+        "Space no longer creates a stdio package's data directory"
+    );
 }
 
 #[cfg(target_os = "linux")]
@@ -7829,8 +7444,7 @@ async fn install_list_icon_package(space: &TestSpace, admin: Id, order: usize, i
     );
     files.insert("assets/icon.png".to_owned(), icon);
     let digest = crate::plugins::digest(&files);
-    let archive =
-        crate::plugins::encode_stored_archive(&files, &std::collections::BTreeSet::new()).unwrap();
+    let archive = crate::plugins::encode_stored_archive(&files).unwrap();
     space
         .plane
         .blobs

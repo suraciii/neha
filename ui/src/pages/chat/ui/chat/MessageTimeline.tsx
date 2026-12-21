@@ -137,6 +137,7 @@ type MessageTimelineProps = Pick<
   | "onDecideQuestion"
   | "onAllowAll"
   | "onSend"
+  | "submitting"
   | "draft"
   | "onCreatedBot"
   | "onOpenRun"
@@ -1234,6 +1235,30 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             ? () => props.onOpenModelsSettings?.(bot()?.model ?? "__default__")
             : undefined
         }
+        onContinue={
+          !props.retiring &&
+          !props.group &&
+          !unavailable() &&
+          props.bot &&
+          !props.status.questionWaiting() &&
+          (props.modelReadiness === undefined || props.modelReadiness === "ready")
+            ? () => props.onSend(t("chat.activity.continuePrompt"), [])
+            : !props.retiring &&
+                props.group &&
+                !props.onOpenThread &&
+                canPostGroup(props.group, props.account) &&
+                !props.status.questionWaiting() &&
+                bot()
+              ? () => {
+                  const target = bot();
+                  if (!target) return;
+                  return props.onSend(`@${target.name} ${t("chat.activity.continuePrompt")}`, [], {
+                    mentions: [target.id],
+                  });
+                }
+              : undefined
+        }
+        continueDisabled={props.submitting}
         onOpenRun={
           canReadRun(props.messages, props.account.id, run())
             ? (runId, trigger, focusAction) => props.onOpenRun?.(runId, trigger, focusAction)

@@ -890,24 +890,69 @@ pub(super) async fn read_lane_runs(
         }
         None => {
             let mut queued_q = exec.sql();
-            queued_q
-                .push("SELECT run_id FROM runs")
-                .indexed_by("runs_active_bot")
-                .push(" WHERE ")
-                .where_space()
-                .push("bot_id = ")
-                .bind(query.bot)
-                .push(
-                    " AND subagent IS NULL \
-                     AND status IN ('queued', 'running') AND status = 'queued' \
-                     ORDER BY seq ASC LIMIT 1",
-                );
+            if let Some(chat) = query.chat {
+                queued_q
+                    .push("SELECT run_id FROM runs")
+                    .indexed_by("runs_active_bot_chat")
+                    .push(" WHERE ")
+                    .where_space()
+                    .push("bot_id = ")
+                    .bind(query.bot)
+                    .push(" AND chat_id = ")
+                    .bind(chat)
+                    .push(
+                        " AND subagent IS NULL \
+                         AND status IN ('queued', 'running') AND status = 'queued' \
+                         ORDER BY seq ASC LIMIT 1",
+                    );
+            } else {
+                queued_q
+                    .push("SELECT run_id FROM runs")
+                    .indexed_by("runs_active_bot")
+                    .push(" WHERE ")
+                    .where_space()
+                    .push("bot_id = ")
+                    .bind(query.bot)
+                    .push(
+                        " AND subagent IS NULL \
+                         AND status IN ('queued', 'running') AND status = 'queued' \
+                         ORDER BY seq ASC LIMIT 1",
+                    );
+            }
             let queued_id = exec.fetch_opt_str(queued_q).await?;
             // A Main lane does not block its own queue on a working Run.
             (parse_id(queued_id)?, None)
         }
     };
     Ok(LaneRuns { queued, active_run })
+}
+
+pub(super) async fn read_active_main_runs(
+    exec: &mut DbExec<'_>,
+    bot: Id,
+) -> Result<Vec<ActiveMainRun>, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT run_id, chat_id FROM runs")
+        .indexed_by("runs_active_bot")
+        .push(" WHERE ")
+        .where_space()
+        .push("bot_id = ")
+        .bind(bot)
+        .push(
+            " AND subagent IS NULL \
+             AND status IN ('queued', 'running') \
+             ORDER BY seq ASC",
+        );
+    exec.fetch_all(q)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(ActiveMainRun {
+                run: required_id(row.col_str(0)?)?,
+                chat: required_id(row.col_str(1)?)?,
+            })
+        })
+        .collect()
 }
 
 pub(super) async fn read_active_subagent_runs(
@@ -1040,11 +1085,13 @@ pub(super) async fn read_queue_place(
 ) -> Result<u32, StoreError> {
     let mut q = exec.sql();
     q.push("SELECT COUNT(*) FROM runs")
-        .indexed_by("runs_active_bot")
+        .indexed_by("runs_active_bot_chat")
         .push(" WHERE ")
         .where_space()
         .push("bot_id = ")
         .bind(query.bot)
+        .push(" AND chat_id = ")
+        .bind(query.chat)
         .push(" AND subagent IS NULL AND status IN ('queued', 'running') AND seq < ")
         .bind(query.before.as_i64());
     let active = exec.fetch_i64(q).await?;

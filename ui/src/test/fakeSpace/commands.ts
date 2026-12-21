@@ -105,6 +105,9 @@ function contextFor(commands: FakeCommands): FakeContext {
         name as CommandName,
         args,
       ),
+    onComputerChanged: (computer) => {
+      queueMicrotask(() => commands.onComputerChanged?.(computer));
+    },
     botFor: (id) => botFor(space, id),
     computerFor: (id) => computerFor(space, id),
     canUseBot,
@@ -424,6 +427,8 @@ export class FakeCommands {
       case "computer_rename":
       case "computer_reset":
       case "computer_revoke":
+      case "computer_mcp_config_get":
+      case "computer_mcp_config_set":
         return computersCommand(ctx, name, args);
       case "bot_sharing":
       case "chat_open":
@@ -1155,6 +1160,7 @@ export class FakeCommands {
           cwd: null,
           once_grant: null,
           position: known.position,
+          ...(known.busy_elsewhere ? { busy_elsewhere: true } : {}),
           approval: known.status === "waiting" ? (known.approval ?? null) : null,
           reply: null,
           error: known.error ?? null,

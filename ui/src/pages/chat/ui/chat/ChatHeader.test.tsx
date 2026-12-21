@@ -119,6 +119,7 @@ function header(
     onGroupView?: HeaderProps["onGroupView"];
     canvasOpen?: boolean;
     onCanvasToggle?: HeaderProps["onCanvasToggle"];
+    onGroupSettings?: HeaderProps["onGroupSettings"];
     computer?: Computer | null;
     localComputerId?: string | null;
     processes?:
@@ -165,6 +166,7 @@ function header(
   const shownChat = { ...chat, background: options.background ?? chat.background };
   const onGroupView = options.onGroupView ?? vi.fn();
   const onCanvasToggle = options.onCanvasToggle ?? vi.fn();
+  const onGroupSettings = options.onGroupSettings ?? vi.fn();
   const base = {
     account: viewer,
     users: [],
@@ -187,6 +189,7 @@ function header(
     canJumpToWait: () => options.canJump ?? true,
     onOpenMembers: vi.fn(),
     onGroupAction: vi.fn(),
+    onGroupSettings,
     groupView: options.groupView ?? ("stream" as const),
     onGroupView,
     canvasOpen: options.canvasOpen ?? false,
@@ -240,6 +243,7 @@ function header(
     setConversationId,
     onGroupView,
     onCanvasToggle,
+    onGroupSettings,
     onScreenToggle: base.onScreenToggle,
     onStop: base.onStop,
   };
@@ -576,6 +580,45 @@ describe("ChatHeader Group surface controls", () => {
       ),
     );
     expect(view.onGroupView).toHaveBeenCalledWith("threads");
+  });
+
+  it("opens Group settings from the Group menu for a manager only", async () => {
+    const onGroupSettings = vi.fn();
+    const shown = group();
+    const managed = header({ group: shown, onGroupSettings });
+    flush(() =>
+      fireEvent.click(element<HTMLButtonElement>(managed.container, ".chat__group-more")),
+    );
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        element(managed.baseElement, '[data-group-action="threads"]'),
+      ),
+    );
+    const settings = element<HTMLButtonElement>(
+      managed.baseElement,
+      '[data-group-action="settings"]',
+    );
+    expect(settings.textContent?.trim()).toBe(t("group.settings.open"));
+    flush(() => fireEvent.click(settings));
+    expect(onGroupSettings).toHaveBeenCalledWith(shown);
+
+    // A member without Manage authority does not see the entry.
+    const readOnly = header({
+      group: {
+        ...group(),
+        owner: "u2",
+        members: [{ member: { kind: "user", id: "u1" }, role: "post" }],
+      },
+    });
+    flush(() =>
+      fireEvent.click(element<HTMLButtonElement>(readOnly.container, ".chat__group-more")),
+    );
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        element(readOnly.baseElement, '[data-group-action="threads"]'),
+      ),
+    );
+    expect(readOnly.baseElement.querySelector('[data-group-action="settings"]')).toBeNull();
   });
 });
 

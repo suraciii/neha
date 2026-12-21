@@ -3,6 +3,7 @@ use std::sync::Arc;
 use super::super::fixtures::{TestSpace, account};
 use super::*;
 mod lifecycle;
+mod mcp;
 mod workspace;
 use super::reset::{ResetClaim, ResetOwner, ResetRun};
 use serde_json::json;

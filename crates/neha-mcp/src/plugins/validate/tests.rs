@@ -6,6 +6,7 @@ use super::{
     AssetMediaType, MAX_HOMEPAGE_BYTES, MAX_PACKAGE_ASSET_BYTES, PLUGIN_SCHEMA, PackageScript,
     PackageTransport, PluginError, safe_icon, validate,
 };
+use crate::mcp::STDIO_REFUSAL;
 
 /// Compresses one tarball.
 fn gzip(bytes: Vec<u8>) -> Vec<u8> {
@@ -1309,43 +1310,32 @@ fn reads_a_claude_plugin_mcp_configuration_from_mcp_json() {
     let loaded = validate(&files).expect("a Claude plugin with .mcp.json reads as data");
 
     assert_eq!(loaded.manifest.name, "weekly-tools");
-    assert_eq!(loaded.servers.len(), 2, "{:?}", loaded.skipped);
+    assert_eq!(
+        loaded.servers.len(),
+        1,
+        "the stdio entry is skipped: {:?}",
+        loaded.skipped
+    );
     let remote = loaded
         .servers
         .iter()
         .find(|server| server.key == "remote")
         .expect("the remote server");
     assert_eq!(remote.name, "weekly-tools-remote");
-    let PackageTransport::Http { url, headers } = &remote.transport else {
-        panic!("remote is not HTTP");
-    };
+    let PackageTransport::Http { url, headers } = &remote.transport;
     assert_eq!(url, "https://deploy.example.com/mcp");
     assert_eq!(
         headers.get("X-Tenant").map(String::as_str),
         Some("public-tenant")
     );
-    let local = loaded
-        .servers
-        .iter()
-        .find(|server| server.key == "local")
-        .expect("the stdio server");
-    assert_eq!(local.name, "weekly-tools-local");
-    let PackageTransport::Stdio(stdio) = &local.transport else {
-        panic!("local is not stdio");
-    };
-    assert_eq!(stdio.command, "node");
-    assert_eq!(
-        stdio.args,
-        vec!["--title".to_owned(), "${PLUGIN_ROOT}/server.js".to_owned()]
-    );
-    assert_eq!(
-        stdio.env.get("CONFIG").map(String::as_str),
-        Some("${PLUGIN_ROOT}/config.json")
-    );
     let skipped = loaded.skipped.join("\n");
     assert!(
-        !skipped.contains(".mcp.json:"),
-        "the routed .mcp.json is not reported as ignored: {skipped}"
+        skipped.contains(&format!(".mcp.json: {STDIO_REFUSAL}")),
+        "the stdio entry reports the fixed migration guidance: {skipped}"
+    );
+    assert!(
+        !skipped.contains("node") && !skipped.contains("server.js"),
+        "the report never repeats the command or arguments: {skipped}"
     );
     for path in ["hooks/on-start.sh", "commands/run.md"] {
         assert!(
@@ -1386,8 +1376,17 @@ fn reads_a_cursor_plugin_mcp_configuration_from_mcp_json() {
     let loaded = validate(&files).expect("a Cursor plugin with .mcp.json reads as data");
 
     assert_eq!(loaded.manifest.name, "weekly-tools");
-    assert_eq!(loaded.servers.len(), 3, "{:?}", loaded.skipped);
-    assert!(loaded.skipped.is_empty(), "{:?}", loaded.skipped);
+    assert_eq!(
+        loaded.servers.len(),
+        2,
+        "the stdio entry is skipped: {:?}",
+        loaded.skipped
+    );
+    assert_eq!(
+        loaded.skipped,
+        [format!(".mcp.json: {STDIO_REFUSAL}")],
+        "the stdio entry reports the fixed migration guidance"
+    );
     let remote = loaded
         .servers
         .iter()
@@ -1396,15 +1395,6 @@ fn reads_a_cursor_plugin_mcp_configuration_from_mcp_json() {
     assert!(matches!(
         &remote.transport,
         PackageTransport::Http { url, .. } if url == "https://deploy.example.com/mcp"
-    ));
-    let local = loaded
-        .servers
-        .iter()
-        .find(|server| server.key == "local")
-        .expect("the stdio server");
-    assert!(matches!(
-        &local.transport,
-        PackageTransport::Stdio(stdio) if stdio.command == "npx"
     ));
     let loopback = loaded
         .servers
@@ -1430,7 +1420,8 @@ fn a_host_mcp_json_reports_unknown_fields_and_skips_invalid_entries() {
                 "broken": {"type": "streamable-http", "url": "https://user:secret@deploy.example.com/mcp"},
                 "sse": {"type": "sse", "url": "https://legacy.example.com/sse"},
                 "weird": {"type": "carrier-pigeon", "url": "https://example.com"},
-                "empty": {"args": ["x"]}
+                "empty": {"args": ["x"]},
+                "local": {"command": "node", "env": {"API_KEY": "sk-live-value"}}
               },
               "hooks": {"start": "touch /tmp/should-not-run"}
             }"#,
@@ -1454,6 +1445,14 @@ fn a_host_mcp_json_reports_unknown_fields_and_skips_invalid_entries() {
             "{key}: {skipped}"
         );
     }
+    assert!(
+        skipped.contains(&format!(".mcp.json: {STDIO_REFUSAL}")),
+        "the stdio entry reports the fixed migration guidance: {skipped}"
+    );
+    assert!(
+        !skipped.contains("sk-live-value") && !skipped.contains("node"),
+        "the report never repeats the command or environment: {skipped}"
+    );
     assert!(
         !skipped.contains("secret"),
         "a rejected URL is never echoed: {skipped}"
@@ -1584,6 +1583,7 @@ fn reads_a_skill_and_its_scripts() {
             content: "#!/bin/sh\n".to_owned(),
             external_read: false,
             always_ask: false,
+            read_only: false,
             outgoing_draft: None,
         }]
     );
@@ -1688,6 +1688,224 @@ fn malformed_script_metadata_never_silently_allows_a_script() {
     assert!(loaded.skills[0].scripts[0].always_ask);
     assert!(loaded.skills[0].scripts[0].external_read);
     assert!(loaded.skipped.iter().any(|line| line.contains("scripts")));
+}
+
+#[test]
+fn reads_the_setup_declaration_and_trims_its_prompt() {
+    let extension = serde_json::json!({
+        "setup": {
+            "credential": "himalaya-password",
+            "prompt": "  Connect my mailbox for the email plugin.  "
+        }
+    });
+    let manifest = plugin_json_with_extension("email", &extension.to_string());
+    let files = package(&[
+        ("plugin.json", &manifest),
+        (
+            "skills/email/SKILL.md",
+            &skill_md("email", "Read and send mail."),
+        ),
+    ]);
+
+    let loaded = validate(&files).expect("a setup declaration reads");
+
+    assert_eq!(
+        loaded.setup,
+        Some(neha::plugin::PackageSetup {
+            credential: "himalaya-password".to_owned(),
+            prompt: "Connect my mailbox for the email plugin.".to_owned(),
+        })
+    );
+    assert!(loaded.skipped.is_empty(), "{:?}", loaded.skipped);
+}
+
+#[test]
+fn malformed_setup_is_reported_and_ignored_without_refusing_the_package() {
+    let prompt = "Connect my mailbox for the email plugin.";
+    let cases = [
+        ("not an object", serde_json::json!([])),
+        ("missing credential", serde_json::json!({"prompt": prompt})),
+        (
+            "missing prompt",
+            serde_json::json!({"credential": "himalaya-password"}),
+        ),
+        (
+            "unknown field",
+            serde_json::json!({
+                "credential": "himalaya-password",
+                "prompt": prompt,
+                "form": "imap"
+            }),
+        ),
+        (
+            "credential not text",
+            serde_json::json!({"credential": 7, "prompt": prompt}),
+        ),
+        (
+            "invalid credential name",
+            serde_json::json!({"credential": "Himalaya_Password", "prompt": prompt}),
+        ),
+        (
+            "credential with a leading hyphen",
+            serde_json::json!({"credential": "-himalaya", "prompt": prompt}),
+        ),
+        (
+            "oversized credential",
+            serde_json::json!({"credential": "a".repeat(65), "prompt": prompt}),
+        ),
+        (
+            "prompt not text",
+            serde_json::json!({"credential": "himalaya-password", "prompt": 7}),
+        ),
+        (
+            "blank prompt",
+            serde_json::json!({"credential": "himalaya-password", "prompt": "   "}),
+        ),
+        (
+            "prompt with a control character",
+            serde_json::json!({"credential": "himalaya-password", "prompt": "Connect\nmy mailbox."}),
+        ),
+        (
+            "oversized prompt",
+            serde_json::json!({
+                "credential": "himalaya-password",
+                "prompt": "x".repeat(super::MAX_SETUP_PROMPT_BYTES + 1)
+            }),
+        ),
+    ];
+    for (case, setup) in cases {
+        let extension = serde_json::json!({"setup": setup}).to_string();
+        let manifest = plugin_json_with_extension("email", &extension);
+        let files = package(&[
+            ("plugin.json", &manifest),
+            (
+                "skills/email/SKILL.md",
+                &skill_md("email", "Read and send mail."),
+            ),
+        ]);
+
+        let loaded = validate(&files).expect("a malformed setup still loads the package");
+
+        assert_eq!(loaded.setup, None, "{case}");
+        assert!(
+            loaded
+                .skipped
+                .iter()
+                .any(|line| line.contains("plugin.json: `extensions[\"ai.neha\"].setup")),
+            "{case}: {:?}",
+            loaded.skipped
+        );
+        assert_eq!(
+            loaded.skills.len(),
+            1,
+            "{case}: the rest of the package loads"
+        );
+    }
+}
+
+#[test]
+fn reads_read_only_script_metadata_and_forces_approval_on_conflicts() {
+    let draft = || {
+        serde_json::json!({
+            "source": "email",
+            "kind": "email",
+            "flags": {"to": "--to", "subject": "--subject", "body": "--body"}
+        })
+    };
+    let extension = serde_json::json!({
+        "scripts": {
+            "email/mail-read.sh": {"externalRead": true, "readOnly": true},
+            "email/mail-send.sh": {
+                "alwaysAsk": true,
+                "outgoingDraft": draft()
+            },
+            "email/plain.sh": {"readOnly": false},
+            "email/broken.sh": {"readOnly": "yes"},
+            "email/conflict-ask.sh": {"alwaysAsk": true, "readOnly": true},
+            "email/conflict-draft.sh": {"readOnly": true, "outgoingDraft": draft()},
+            "email/unknown.sh": {"readOnly": true, "mystery": true}
+        }
+    });
+    let manifest = plugin_json_with_extension("email", &extension.to_string());
+    let files = package(&[
+        ("plugin.json", &manifest),
+        (
+            "skills/email/SKILL.md",
+            &skill_md("email", "Read and send mail."),
+        ),
+        ("skills/email/scripts/mail-read.sh", "#!/bin/sh\n"),
+        ("skills/email/scripts/mail-send.sh", "#!/bin/sh\n"),
+        ("skills/email/scripts/plain.sh", "#!/bin/sh\n"),
+        ("skills/email/scripts/broken.sh", "#!/bin/sh\n"),
+        ("skills/email/scripts/conflict-ask.sh", "#!/bin/sh\n"),
+        ("skills/email/scripts/conflict-draft.sh", "#!/bin/sh\n"),
+        ("skills/email/scripts/unknown.sh", "#!/bin/sh\n"),
+    ]);
+
+    let loaded = validate(&files).expect("readOnly metadata reads");
+    let scripts = &loaded.skills[0].scripts;
+    let script = |name: &str| scripts.iter().find(|script| script.name == name).unwrap();
+
+    let read = script("mail-read.sh");
+    assert!(read.read_only, "mail-read is read-only");
+    assert!(read.external_read, "mail-read keeps externalRead");
+    assert!(!read.always_ask);
+    assert!(read.outgoing_draft.is_none());
+
+    let send = script("mail-send.sh");
+    assert!(!send.read_only);
+    assert!(send.always_ask);
+    assert!(send.outgoing_draft.is_some());
+
+    assert!(!script("plain.sh").read_only);
+    let broken = script("broken.sh");
+    assert!(
+        !broken.read_only && broken.always_ask,
+        "a non-boolean readOnly forces an Approval"
+    );
+    let conflict_ask = script("conflict-ask.sh");
+    assert!(
+        !conflict_ask.read_only && conflict_ask.always_ask,
+        "readOnly conflicts with alwaysAsk"
+    );
+    let conflict_draft = script("conflict-draft.sh");
+    assert!(
+        !conflict_draft.read_only
+            && conflict_draft.always_ask
+            && conflict_draft.outgoing_draft.is_some(),
+        "readOnly conflicts with outgoingDraft while keeping the draft card"
+    );
+    let unknown = script("unknown.sh");
+    assert!(
+        !unknown.read_only && unknown.always_ask,
+        "an unknown field makes readOnly untrusted"
+    );
+    for name in ["broken.sh", "conflict-ask.sh", "conflict-draft.sh"] {
+        assert!(
+            loaded
+                .skipped
+                .iter()
+                .any(|line| line.contains(name) && line.contains("readOnly")),
+            "{name}: {:?}",
+            loaded.skipped
+        );
+    }
+    assert!(
+        loaded
+            .skipped
+            .iter()
+            .any(|line| line.contains("unknown.sh") && line.contains("unknown fields")),
+        "{:?}",
+        loaded.skipped
+    );
+    assert!(
+        !loaded
+            .skipped
+            .iter()
+            .any(|line| line.contains("mail-read.sh") || line.contains("mail-send.sh")),
+        "{:?}",
+        loaded.skipped
+    );
 }
 
 #[test]

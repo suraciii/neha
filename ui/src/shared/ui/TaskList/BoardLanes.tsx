@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import type { Bot, BotPicture, TaskView } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import { botDisplayName } from "@/shared/lib/computers";
@@ -27,6 +27,7 @@ import EmptyState from "@/shared/ui/EmptyState";
 import { Select } from "@/shared/ui/Field";
 import FilterChip from "@/shared/ui/FilterChip";
 import Icon, { type IconName } from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
 import "./BoardLanes.css";
 
@@ -61,9 +62,6 @@ interface BoardTaskLanesProps {
   emptyTitle?: string;
   emptyDescription?: string;
   onFilterChange: (filter: TaskFilter) => void;
-  // The Board toolbar owns the one Filter entry; the panel stays with the list.
-  filtersOpen: boolean;
-  onFiltersOpenChange: (open: boolean) => void;
   onOpen: (task: TaskView) => void;
   // The Task the reader came back from. Focus lands on its card, or on the
   // list itself when the Task left the lanes.
@@ -74,6 +72,18 @@ interface BoardTaskLanesProps {
 export interface BoardTaskAttachment {
   icon: "image" | "file" | "book";
   label: string;
+}
+
+export interface BoardTaskFilterProps {
+  // Every Task the list holds, used for the options and the filtered count.
+  tasks: TaskView[];
+  bots: Bot[];
+  deletedBots?: Array<{ bot: string; name: string }>;
+  filter: TaskFilter;
+  // The expanded panel, owned by the page that also owns the Filter toggle.
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onFilterChange: (filter: TaskFilter) => void;
 }
 
 // The lanes stack when the Board's content area is this narrow. It is the
@@ -108,6 +118,179 @@ interface TaskReason {
   icon: IconName | null;
 }
 
+// A readable name for one Bot id, or null when this page cannot resolve it.
+// The same lookup feeds the filter panel, so its choices and a card's person
+// never disagree or leak the internal id.
+function botNameOf(
+  id: string,
+  bots: Bot[],
+  deletedBots?: Array<{ bot: string; name: string }>,
+): string | null {
+  const known = bots.find((bot) => bot.id === id);
+  if (known) return botDisplayName(known, bots, []);
+  const deleted = deletedBots?.find((bot) => bot.bot === id);
+  if (deleted) return t("group.botDeleted", { name: deleted.name });
+  return null;
+}
+
+// The filter panel and its compact summary. The page renders this above the
+// task scroll port so the narrowing stays in view while the lanes scroll; the
+// summary repeats the active choice and the visible count once the panel folds.
+export function BoardTaskFilter(props: BoardTaskFilterProps) {
+  let root: HTMLDivElement | undefined;
+  let focusPanel = false;
+  const filtered = () => taskFilterActive(props.filter);
+  const tags = createMemo(() => taskFilterTags(props.tasks));
+  const assignees = createMemo(() => taskFilterAssignees(props.tasks));
+  const retainedAssignee = () => {
+    const chosen = props.filter.assignee;
+    return chosen !== null && chosen !== "" && !assignees().includes(chosen) ? chosen : null;
+  };
+  const assigneeValue = () => {
+    const chosen = props.filter.assignee;
+    return chosen === null ? "any" : chosen === "" ? "none" : chosen;
+  };
+  const botOption = (id: string) =>
+    botNameOf(id, props.bots, props.deletedBots) ?? t("boards.task.botUnavailable");
+  const activeParts = () => {
+    const parts: string[] = [];
+    const chosen = props.filter.assignee;
+    if (chosen !== null) {
+      parts.push(chosen === "" ? t("task.unassigned") : botOption(chosen));
+    }
+    parts.push(...props.filter.tags);
+    return parts;
+  };
+  const summary = () => activeParts().join(" · ");
+  const visibleCount = () =>
+    props.tasks.filter((task) => taskMatchesFilter(task, props.filter)).length;
+
+  function toggleTag(tag: string) {
+    const chosen = props.filter.tags;
+    props.onFilterChange({
+      ...props.filter,
+      tags: chosen.includes(tag) ? chosen.filter((value) => value !== tag) : [...chosen, tag],
+    });
+  }
+
+  function chooseAssignee(value: string) {
+    props.onFilterChange({
+      ...props.filter,
+      assignee: value === "any" ? null : value === "none" ? "" : value,
+    });
+  }
+
+  function clearFilters() {
+    props.onFilterChange({ tags: [], assignee: null });
+  }
+
+  // The summary disappears when it opens the panel, so the keyboard moves to
+  // the panel's first control the way a menu hands focus to its first item.
+  createEffect(
+    () => props.open,
+    (open) => {
+      if (!open || !focusPanel) return;
+      focusPanel = false;
+      queueMicrotask(() => {
+        const panel = root?.querySelector<HTMLElement>(".board-lanes__filter-panel");
+        const first = panel?.querySelector<HTMLElement>(
+          "button:not(:disabled), select:not(:disabled)",
+        );
+        first?.focus();
+      });
+    },
+  );
+
+  return (
+    <Show when={filtered() || props.open}>
+      <div
+        class="task-filter"
+        ref={(element) => {
+          root = element;
+        }}
+      >
+        <div class="task-filter__inner">
+          <Show when={props.open}>
+            <div class="board-lanes__filter-panel" id="board-task-filter-panel">
+              <Show when={tags().length > 0}>
+                <fieldset class="board-lanes__tags" aria-label={t("task.filter.tags")}>
+                  <FilterChip
+                    active={props.filter.tags.length === 0}
+                    onClick={() => props.onFilterChange({ ...props.filter, tags: [] })}
+                  >
+                    {t("task.filter.allTags")}
+                  </FilterChip>
+                  <For each={tags()}>
+                    {(tag) => (
+                      <FilterChip
+                        active={props.filter.tags.includes(tag)}
+                        onClick={() => toggleTag(tag)}
+                      >
+                        {tag}
+                      </FilterChip>
+                    )}
+                  </For>
+                </fieldset>
+              </Show>
+              <Show
+                when={assignees().length > 0 || props.tasks.some((task) => task.assignee === null)}
+              >
+                <label class="board-lanes__assignee" for="board-task-assignee">
+                  <span>{t("task.filter.assignee")}</span>
+                  <Select
+                    id="board-task-assignee"
+                    value={assigneeValue()}
+                    onChange={(event) => chooseAssignee(event.currentTarget.value)}
+                  >
+                    <option value="any">{t("task.filter.anyone")}</option>
+                    <option value="none">{t("task.unassigned")}</option>
+                    <Show when={retainedAssignee()}>
+                      {(id) => <option value={id()}>{botOption(id())}</option>}
+                    </Show>
+                    <For each={assignees()}>
+                      {(id) => <option value={id}>{botOption(id)}</option>}
+                    </For>
+                  </Select>
+                </label>
+              </Show>
+              <Show when={filtered()}>
+                <Button variant="quiet" class="board-lanes__clear" onClick={clearFilters}>
+                  {t("task.filter.clear")}
+                </Button>
+              </Show>
+            </div>
+          </Show>
+          <Show when={filtered() && !props.open}>
+            <div class="task-filter__summary">
+              <button
+                type="button"
+                class="task-filter__open"
+                aria-label={t("task.filter.edit", { summary: summary() })}
+                onClick={() => {
+                  focusPanel = true;
+                  props.onOpenChange(true);
+                }}
+              >
+                <Icon name="filter" size="sm" />
+                <span class="task-filter__text">{summary()}</span>
+                <span class="task-filter__count">
+                  {t("task.filter.resultCount", { count: visibleCount() })}
+                </span>
+              </button>
+              <IconButton
+                icon="x"
+                label={t("task.filter.clear")}
+                class="task-filter__clear"
+                onClick={clearFilters}
+              />
+            </div>
+          </Show>
+        </div>
+      </div>
+    </Show>
+  );
+}
+
 // The scroll container the sticky lane titles travel inside. The list may sit
 // in a Board page or the All Tasks desk; both own the vertical scroll.
 function scrollHostOf(element: HTMLElement): HTMLElement | Window {
@@ -136,51 +319,80 @@ function atScrollEnd(host: HTMLElement | Window): boolean {
   return scrollHeight > height + 1 && window.scrollY + height >= scrollHeight - 2;
 }
 
+function nextFrame(callback: () => void): number {
+  if (typeof requestAnimationFrame === "function") return requestAnimationFrame(() => callback());
+  return window.setTimeout(callback, 0) as unknown as number;
+}
+
+function cancelFrame(id: number): void {
+  if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(id);
+  else window.clearTimeout(id);
+}
+
+interface LaneGeometry {
+  lane: BoardTaskLane;
+  top: number;
+  bottom: number;
+  height: number;
+  heading: HTMLElement;
+}
+
 // A Board's own Task rows, grouped into four reading lanes. A Task has one
 // entry, one assignee, and at most one dependency sentence; the lane count and
 // the cards always describe the same visible set.
 export default function BoardTaskLanes(props: BoardTaskLanesProps) {
-  const filtersOpen = () => props.filtersOpen;
   const [canceledOpen, setCanceledOpen] = createSignal(false);
   const [width, setWidth] = createSignal(0);
-  const [topmost, setTopmost] = createSignal<BoardTaskLane | null>(null);
+  const [current, setCurrent] = createSignal<BoardTaskLane | null>(null);
   const [jumpOpen, setJumpOpen] = createSignal(false);
   const [jumpAnchor, setJumpAnchor] = createSignal<HTMLButtonElement>();
   const narrowViewport = createNarrowViewport();
   const reducedMotion = useReducedMotion();
   let root: HTMLDivElement | undefined;
   let scrollHost: HTMLElement | Window = window;
+  let frame = 0;
+  let stopListening: (() => void) | undefined;
   let lastRestored: string | null = null;
   let pendingFocus: string | null = null;
   const laneElements = new Map<BoardTaskLane, HTMLElement>();
 
+  onCleanup(() => {
+    stopListening?.();
+    if (frame !== 0) cancelFrame(frame);
+    frame = 0;
+  });
+
   onSettled(() => {
     if (!root) return;
     scrollHost = scrollHostOf(root);
-    const measure = () => {
-      setWidth(root?.getBoundingClientRect().width ?? 0);
-      markTopmost();
-    };
-    measure();
     const doc = root.ownerDocument;
-    const onScroll = () => markTopmost();
+    const onScroll = () => scheduleMeasure();
+    const onResize = () => scheduleMeasure();
+    const onFonts = () => scheduleMeasure();
     scrollHost.addEventListener("scroll", onScroll, { passive: true });
     // A scroll event does not bubble, so a capture listener on the document
     // hears every ancestor that scrolls, even one whose overflow style is not
     // observable from here.
     doc.addEventListener("scroll", onScroll, { capture: true, passive: true });
-    window.addEventListener("resize", onScroll);
+    window.addEventListener("resize", onResize);
+    window.addEventListener("orientationchange", onResize);
+    doc.fonts?.addEventListener?.("loadingdone", onFonts);
+    void doc.fonts?.ready?.then(() => scheduleMeasure());
     let observer: ResizeObserver | undefined;
     if (typeof ResizeObserver !== "undefined") {
-      observer = new ResizeObserver(measure);
+      observer = new ResizeObserver(() => scheduleMeasure());
       observer.observe(root);
+      if (scrollHost instanceof HTMLElement) observer.observe(scrollHost);
     }
-    return () => {
+    stopListening = () => {
       observer?.disconnect();
       scrollHost.removeEventListener("scroll", onScroll);
       doc.removeEventListener("scroll", onScroll, { capture: true });
-      window.removeEventListener("resize", onScroll);
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("orientationchange", onResize);
+      doc.fonts?.removeEventListener?.("loadingdone", onFonts);
     };
+    measure();
   });
 
   // Lane order, the folded Canceled list, and the jump menu follow the
@@ -197,8 +409,6 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
   };
 
   const byTask = createMemo(() => tasksById(props.tasks));
-  const tags = createMemo(() => taskFilterTags(props.tasks));
-  const assignees = createMemo(() => taskFilterAssignees(props.tasks));
   const visible = createMemo(() =>
     props.tasks.filter((task) => taskMatchesFilter(task, props.filter)),
   );
@@ -227,67 +437,143 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
   });
   const canceled = createMemo(() => laneTasks().get("canceled") ?? []);
   const filtered = () => taskFilterActive(props.filter);
-  const retainedAssignee = () => {
-    const chosen = props.filter.assignee;
-    return chosen !== null && chosen !== "" && !assignees().includes(chosen) ? chosen : null;
-  };
-  const assigneeValue = () => {
-    const chosen = props.filter.assignee;
-    return chosen === null ? "any" : chosen === "" ? "none" : chosen;
-  };
 
-  // The group the jump control lives on is always the one at the top of the
-  // viewport now; scrolling recomputes it, so no earlier selection stays lit.
+  // The group the jump control lives on is recomputed from the measured lane
+  // positions, so no earlier selection stays lit after a scroll or refresh.
   const currentLane = () => {
     const list = lanes();
-    const current = topmost();
-    return current !== null && list.includes(current) ? current : (list[0] ?? null);
+    const active = current();
+    return active !== null && list.includes(active) ? active : (list[0] ?? null);
   };
   const jumpable = () => stacked() && lanes().length > 1;
 
-  function computeTopmost(list: BoardTaskLane[], isStacked: boolean): void {
-    if (!root || !isStacked) {
-      setTopmost(null);
+  function currentShifts(entries: LaneGeometry[]): void {
+    for (const entry of entries) entry.heading.style.removeProperty("--board-lane-shift");
+    if (!stacked()) return;
+    // The pinned header is the last lane whose top has reached its own header's
+    // height. Pulling an incoming header up by its measured distance keeps the
+    // top edge opaque with one complete current title; holding the pinned
+    // header down by its own lane's remaining height keeps it complete while
+    // the next lane approaches from below.
+    let pinnedIndex = -1;
+    for (let index = 0; index < entries.length; index += 1) {
+      const entry = entries[index];
+      if (entry !== undefined && entry.top <= entry.height) pinnedIndex = index;
+    }
+    if (pinnedIndex < 0) return;
+    const pinned = entries[pinnedIndex];
+    if (pinned === undefined) return;
+    let shift = 0;
+    if (pinned.top > 0) {
+      // A lane that approaches from below is pulled flush to the scroll port.
+      // The first lane never jumps over content above it (a banner, for
+      // example); its own sticky position handles reaching the top.
+      if (pinnedIndex > 0) shift = -pinned.top;
+    } else if (pinnedIndex < entries.length - 1 && pinned.bottom < pinned.height) {
+      // Hold the title down while the next group approaches from below; the
+      // last group has nothing to hand off to, so its title leaves with its
+      // own rows and never covers the folded section beneath the lanes.
+      shift = pinned.height - pinned.bottom;
+    }
+    if (shift !== 0) {
+      entryShift(pinned, shift);
+    }
+  }
+
+  function entryShift(entry: LaneGeometry, shift: number): void {
+    const rounded = Math.round(shift * 100) / 100;
+    entry.heading.style.setProperty("--board-lane-shift", `${rounded}px`);
+  }
+
+  function computeLanes(): void {
+    if (!root?.isConnected) return;
+    const list = lanes();
+    if (!stacked() || list.length === 0) {
+      for (const heading of root.querySelectorAll<HTMLElement>(".board-lanes__lane-title")) {
+        heading.style.removeProperty("--board-lane-shift");
+      }
+      setCurrent(null);
       return;
     }
     const hostRect = scrollHost instanceof HTMLElement ? scrollHost.getBoundingClientRect() : null;
-    const top = hostRect?.top ?? 0;
-    const headings = list.flatMap((lane) => {
-      const heading = laneElements
-        .get(lane)
-        ?.querySelector<HTMLElement>(".board-lanes__lane-title");
-      if (!heading) return [];
-      const rect = heading.getBoundingClientRect();
-      return [{ lane, top: rect.top, height: rect.height }];
-    });
-    if (headings.length === 0) {
-      setTopmost(null);
+    const hostTop = hostRect?.top ?? 0;
+    const entries: LaneGeometry[] = [];
+    for (const lane of list) {
+      const element = laneElements.get(lane);
+      const heading = element?.querySelector<HTMLElement>(".board-lanes__lane-title");
+      if (!element || !heading) continue;
+      const laneRect = element.getBoundingClientRect();
+      const headingRect = heading.getBoundingClientRect();
+      entries.push({
+        lane,
+        top: laneRect.top - hostTop,
+        bottom: laneRect.bottom - hostTop,
+        height: headingRect.height,
+        heading,
+      });
+    }
+    if (entries.length === 0) {
+      setCurrent(list[0] ?? null);
       return;
     }
     // A test DOM without layout reports every rect as zero; the first lane is
     // then the honest current group until a real scroll reports positions.
     const laidOut =
-      (hostRect !== null && hostRect.height > 0) ||
-      headings.some((heading) => heading.top !== 0 || heading.height !== 0);
+      entries.some((entry) => entry.top !== 0 || entry.bottom !== 0 || entry.height !== 0) ||
+      (hostRect !== null && hostRect.height > 0);
     if (!laidOut) {
-      setTopmost(headings[0]?.lane ?? null);
+      for (const entry of entries) entry.heading.style.removeProperty("--board-lane-shift");
+      setCurrent(list[0] ?? null);
       return;
     }
-    if (atScrollEnd(scrollHost)) {
-      setTopmost(list.at(-1) ?? headings[0]?.lane ?? null);
-      return;
+    let pinned: BoardTaskLane | null = null;
+    for (const entry of entries) {
+      if (entry.top <= entry.height) pinned = entry.lane;
     }
-    const atTop = headings.filter((heading) => heading.top <= top + 2).at(-1);
-    setTopmost(atTop?.lane ?? headings[0]?.lane ?? null);
+    const nextCurrent = atScrollEnd(scrollHost)
+      ? (list[list.length - 1] ?? list[0] ?? null)
+      : (pinned ?? list[0] ?? null);
+    currentShifts(entries);
+    if (nextCurrent !== current()) {
+      setCurrent(nextCurrent);
+      if (jumpOpen()) setJumpOpen(false);
+    }
   }
 
-  function markTopmost(): void {
-    computeTopmost(lanes(), stacked());
+  function measure(): void {
+    if (!root?.isConnected) return;
+    const nextWidth = root.getBoundingClientRect().width ?? 0;
+    setWidth(nextWidth);
+    computeLanes();
   }
 
+  function scheduleMeasure(): void {
+    if (frame !== 0) return;
+    frame = nextFrame(() => {
+      frame = 0;
+      measure();
+    });
+  }
+
+  // Lane geometry, card heights, and the measured width all move when the
+  // visible set, font, or layout changes; re-measure after each change.
   createEffect(
-    () => ({ lanes: lanes(), stacked: stacked() }),
-    ({ lanes: list, stacked: isStacked }) => computeTopmost(list, isStacked),
+    () => ({
+      lanes: lanes(),
+      stacked: stacked(),
+      visible: visible().length,
+      canceled: canceled().length,
+    }),
+    () => scheduleMeasure(),
+  );
+
+  // A wide layout has no jump control, so an open menu cannot stay anchored
+  // to a control that no longer exists.
+  createEffect(
+    () => jumpable(),
+    (available) => {
+      if (!available) setJumpOpen(false);
+    },
   );
 
   function titleOf(task: TaskView): string {
@@ -304,12 +590,6 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
     const deleted = props.deletedBots?.find((bot) => bot.bot === id);
     if (deleted) return { name: t("group.botDeleted", { name: deleted.name }), picture: null };
     return null;
-  }
-
-  // Filter options keep the same ID tail the rest of the client uses for
-  // same-named Bots, so two Bots never collapse into one choice.
-  function botOption(id: string): string {
-    return botOf(id)?.name ?? t("boards.task.botUnavailable");
   }
 
   function reasonFor(task: TaskView): TaskReason | null {
@@ -365,21 +645,6 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
 
   function sourceFor(task: TaskView): BoardTaskSource | null {
     return props.sourceOf?.(task) ?? null;
-  }
-
-  function toggleTag(tag: string) {
-    const chosen = props.filter.tags;
-    props.onFilterChange({
-      ...props.filter,
-      tags: chosen.includes(tag) ? chosen.filter((value) => value !== tag) : [...chosen, tag],
-    });
-  }
-
-  function chooseAssignee(value: string) {
-    props.onFilterChange({
-      ...props.filter,
-      assignee: value === "any" ? null : value === "none" ? "" : value,
-    });
   }
 
   function clearFilters() {
@@ -470,11 +735,11 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
     props.tasks.every((task) => boardTaskLane(task.state) === "todo") &&
     !stacked();
 
-  // "Jump to group" only scrolls: the sticky current group is recomputed from
-  // scroll position, so an earlier jump never stays highlighted.
+  // "Jump to group" only scrolls: the current group is recomputed from the
+  // measured scroll position, so an earlier jump never stays highlighted.
   function jumpTo(lane: BoardTaskLane): void {
     if (!lanes().includes(lane)) return;
-    setTopmost(lane);
+    setCurrent(lane);
     const element = laneElements.get(lane);
     element?.scrollIntoView?.({
       block: "start",
@@ -510,6 +775,94 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
     );
   }
 
+  function LaneHeading(props: { lane: BoardTaskLane }) {
+    return (
+      <>
+        <Show when={LANE_ICONS[props.lane]}>{(icon) => <Icon name={icon()} size="sm" />}</Show>
+        <span>{t(LANE_LABELS[props.lane])}</span>
+        <span class="board-lanes__count">{count(props.lane)}</span>
+      </>
+    );
+  }
+
+  function Card(card: { task: TaskView }) {
+    const dependents = () => props.dependentsByTask?.[card.task.task] ?? 0;
+    return (
+      <button
+        class="board-lanes__card"
+        type="button"
+        data-task={card.task.task}
+        onClick={() => props.onOpen(card.task)}
+      >
+        <span class="board-lanes__card-copy">
+          <span class="board-lanes__card-head">
+            <span class="board-lanes__card-name">{titleOf(card.task)}</span>
+            <Show when={itemsFor(card.task).length > 0}>
+              <Badge
+                tone="accent"
+                class="board-lanes__request"
+                icon={itemsFor(card.task)[0]?.kind === "approval" ? "shield" : "message"}
+              >
+                {requestChipLabel(itemsFor(card.task))}
+              </Badge>
+            </Show>
+          </span>
+          <Show when={requestSummary(card.task)}>
+            {(summary) => <span class="board-lanes__preview">{summary()}</span>}
+          </Show>
+          <Show when={reasonFor(card.task) !== null || dependents() > 0}>
+            <span class="board-lanes__reasons">
+              <Show when={reasonFor(card.task)}>
+                {(reason) => (
+                  <Show when={!(requestCount(card.task) > 0 && reason().tone === "blocked")}>
+                    <span class={`board-lanes__why board-lanes__why--${reason().tone}`}>
+                      <Show when={reason().icon}>{(icon) => <Icon name={icon()} size="sm" />}</Show>
+                      <span>{reason().text}</span>
+                    </span>
+                  </Show>
+                )}
+              </Show>
+              <Show when={dependents() > 0}>
+                <span class="board-lanes__ahead">
+                  <Icon name="branch" size="sm" />
+                  {t("boards.task.dependents", { count: dependents() })}
+                </span>
+              </Show>
+            </span>
+          </Show>
+          <Show when={props.attachmentOf?.(card.task)}>
+            {(attachment) => (
+              <span class="board-lanes__attachment">
+                <Icon name={attachment().icon} size="sm" />
+                <span>{attachment().label}</span>
+              </span>
+            )}
+          </Show>
+        </span>
+        <span class="board-lanes__card-meta">
+          <TaskPerson task={card.task} />
+          <Show
+            when={props.sourceOf !== undefined}
+            fallback={
+              <Show when={card.task.tags.length > 0}>
+                <span class="board-lanes__labels">{card.task.tags.join(" · ")}</span>
+              </Show>
+            }
+          >
+            <Show when={sourceFor(card.task)}>
+              {(source) => (
+                <span class="board-lanes__source">
+                  <Icon name={source().icon} size="sm" />
+                  <span class="board-lanes__source-name">{source().label}</span>
+                </span>
+              )}
+            </Show>
+          </Show>
+        </span>
+      </button>
+    );
+  }
+
   return (
     <section
       class={`board-lanes${sparse() ? " board-lanes--sparse" : ""}`}
@@ -517,53 +870,6 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
       tabindex="-1"
       aria-label={t("boards.tab.tasks")}
     >
-      <Show when={filtersOpen()}>
-        <div class="board-lanes__filter-panel" id="board-task-filter-panel">
-          <Show when={tags().length > 0}>
-            <fieldset class="board-lanes__tags" aria-label={t("task.filter.tags")}>
-              <FilterChip
-                active={props.filter.tags.length === 0}
-                onClick={() => props.onFilterChange({ ...props.filter, tags: [] })}
-              >
-                {t("task.filter.allTags")}
-              </FilterChip>
-              <For each={tags()}>
-                {(tag) => (
-                  <FilterChip
-                    active={props.filter.tags.includes(tag)}
-                    onClick={() => toggleTag(tag)}
-                  >
-                    {tag}
-                  </FilterChip>
-                )}
-              </For>
-            </fieldset>
-          </Show>
-          <Show when={assignees().length > 0 || props.tasks.some((task) => task.assignee === null)}>
-            <label class="board-lanes__assignee" for="board-task-assignee">
-              <span>{t("task.filter.assignee")}</span>
-              <Select
-                id="board-task-assignee"
-                value={assigneeValue()}
-                onChange={(event) => chooseAssignee(event.currentTarget.value)}
-              >
-                <option value="any">{t("task.filter.anyone")}</option>
-                <option value="none">{t("task.unassigned")}</option>
-                <Show when={retainedAssignee()}>
-                  {(id) => <option value={id()}>{botOption(id())}</option>}
-                </Show>
-                <For each={assignees()}>{(id) => <option value={id}>{botOption(id)}</option>}</For>
-              </Select>
-            </label>
-          </Show>
-          <Show when={filtered()}>
-            <Button variant="quiet" class="board-lanes__clear" onClick={clearFilters}>
-              {t("task.filter.clear")}
-            </Button>
-          </Show>
-        </div>
-      </Show>
-
       <Show
         when={visible().length > 0}
         fallback={
@@ -599,23 +905,29 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
                     id={`board-lane-${lane}`}
                     data-current={currentLane() === lane ? "true" : undefined}
                   >
-                    <Show when={LANE_ICONS[lane]}>
-                      {(icon) => <Icon name={icon()} size="sm" />}
-                    </Show>
-                    <span>{t(LANE_LABELS[lane])}</span>
-                    <span class="board-lanes__count">{count(lane)}</span>
-                    <Show when={jumpable() && currentLane() === lane}>
+                    <Show
+                      when={jumpable() && currentLane() === lane}
+                      fallback={
+                        <span class="board-lanes__lane-heading">
+                          <LaneHeading lane={lane} />
+                        </span>
+                      }
+                    >
                       <button
                         type="button"
                         class="board-lanes__jump-control"
                         aria-haspopup="menu"
                         aria-expanded={jumpOpen() ? "true" : "false"}
+                        aria-label={t("boards.lanes.jumpTo", {
+                          lane: t(LANE_LABELS[lane]),
+                          count: count(lane),
+                        })}
                         onClick={(event) => {
                           setJumpAnchor(event.currentTarget);
-                          setJumpOpen(true);
+                          setJumpOpen((open) => !open);
                         }}
                       >
-                        <span>{t("boards.lanes.jumpButton")}</span>
+                        <LaneHeading lane={lane} />
                         <Icon name="chevron-down" size="sm" />
                       </button>
                     </Show>
@@ -624,85 +936,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
                     <For each={laneTasks().get(lane) ?? []}>
                       {(task) => (
                         <li>
-                          <button
-                            class="board-lanes__card"
-                            type="button"
-                            data-task={task.task}
-                            onClick={() => props.onOpen(task)}
-                          >
-                            <span class="board-lanes__card-copy">
-                              <span class="board-lanes__card-head">
-                                <span class="board-lanes__card-name">{titleOf(task)}</span>
-                                <Show when={itemsFor(task).length > 0}>
-                                  <Badge
-                                    tone="accent"
-                                    class="board-lanes__request"
-                                    icon={
-                                      itemsFor(task)[0]?.kind === "approval" ? "shield" : "message"
-                                    }
-                                  >
-                                    {requestChipLabel(itemsFor(task))}
-                                  </Badge>
-                                </Show>
-                              </span>
-                              <Show when={requestSummary(task)}>
-                                {(summary) => <span class="board-lanes__preview">{summary()}</span>}
-                              </Show>
-                              <Show when={reasonFor(task)}>
-                                {(reason) => (
-                                  <Show
-                                    when={!(requestCount(task) > 0 && reason().tone === "blocked")}
-                                  >
-                                    <span
-                                      class={`board-lanes__why board-lanes__why--${reason().tone}`}
-                                    >
-                                      <Show when={reason().icon}>
-                                        {(icon) => <Icon name={icon()} size="sm" />}
-                                      </Show>
-                                      <span>{reason().text}</span>
-                                    </span>
-                                  </Show>
-                                )}
-                              </Show>
-                              <Show when={props.attachmentOf?.(task)}>
-                                {(attachment) => (
-                                  <span class="board-lanes__attachment">
-                                    <Icon name={attachment().icon} size="sm" />
-                                    <span>{attachment().label}</span>
-                                  </span>
-                                )}
-                              </Show>
-                            </span>
-                            <span class="board-lanes__card-meta">
-                              <TaskPerson task={task} />
-                              <Show when={(props.dependentsByTask?.[task.task] ?? 0) > 0}>
-                                <span class="board-lanes__ahead">
-                                  <Icon name="branch" size="sm" />
-                                  {t("boards.task.dependents", {
-                                    count: props.dependentsByTask?.[task.task] ?? 0,
-                                  })}
-                                </span>
-                              </Show>
-                              <Show
-                                when={props.sourceOf !== undefined}
-                                fallback={
-                                  <Show when={task.tags.length > 0}>
-                                    <span class="board-lanes__labels">{task.tags.join(" · ")}</span>
-                                  </Show>
-                                }
-                              >
-                                <Show when={sourceFor(task)}>
-                                  {(source) => (
-                                    <span class="board-lanes__source">
-                                      <Icon name={source().icon} size="sm" />
-                                      <span class="board-lanes__source-name">{source().label}</span>
-                                    </span>
-                                  )}
-                                </Show>
-                              </Show>
-                            </span>
-                            <Icon name="chevron-right" size="sm" class="board-lanes__go" />
-                          </button>
+                          <Card task={task} />
                         </li>
                       )}
                     </For>
@@ -729,37 +963,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
               <For each={canceled()}>
                 {(task) => (
                   <li>
-                    <button
-                      class="board-lanes__card"
-                      type="button"
-                      data-task={task.task}
-                      onClick={() => props.onOpen(task)}
-                    >
-                      <span class="board-lanes__card-copy">
-                        <span class="board-lanes__card-name">{titleOf(task)}</span>
-                      </span>
-                      <span class="board-lanes__card-meta">
-                        <TaskPerson task={task} />
-                        <Show
-                          when={props.sourceOf !== undefined}
-                          fallback={
-                            <Show when={task.tags.length > 0}>
-                              <span class="board-lanes__labels">{task.tags.join(" · ")}</span>
-                            </Show>
-                          }
-                        >
-                          <Show when={sourceFor(task)}>
-                            {(source) => (
-                              <span class="board-lanes__source">
-                                <Icon name={source().icon} size="sm" />
-                                <span class="board-lanes__source-name">{source().label}</span>
-                              </span>
-                            )}
-                          </Show>
-                        </Show>
-                      </span>
-                      <Icon name="chevron-right" size="sm" class="board-lanes__go" />
-                    </button>
+                    <Card task={task} />
                   </li>
                 )}
               </For>
@@ -785,6 +989,8 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
                 icon={LANE_ICONS[lane] ?? undefined}
                 label={t(LANE_LABELS[lane])}
                 count={count(lane)}
+                ariaCurrent={currentLane() === lane ? "page" : undefined}
+                iconEnd={currentLane() === lane ? "check" : undefined}
                 data-lane-jump={lane}
                 onSelect={() => jumpTo(lane)}
               />

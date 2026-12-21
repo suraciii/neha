@@ -84,6 +84,9 @@ pub struct LimitsConfig {
     pub standing_work_auto_pause_failures: u32,
     /// How many automatic Thread handoffs may follow one human Message.
     pub max_thread_handoffs: u32,
+    /// How many Main-lane Runs one Bot may execute concurrently across
+    /// distinct Chats, Groups, and Boards.
+    pub max_concurrent_runs_per_bot: u32,
     /// How many Subagents one Bot may run at once.
     pub max_concurrent_subagents: u32,
     /// How deep Subagents may nest.
@@ -110,6 +113,7 @@ impl Default for LimitsConfig {
             standing_work_max_actions: 200,
             standing_work_auto_pause_failures: 5,
             max_thread_handoffs: 8,
+            max_concurrent_runs_per_bot: 3,
             max_concurrent_subagents: 4,
             max_subagent_depth: 1,
             max_subagent_deliveries: 8,
@@ -781,17 +785,13 @@ impl OutboundAllowEntry {
     }
 }
 
-/// Policy flags controlling private network egress, stdio MCP execution, and
-/// account sign-in identifiers.
+/// Policy flags controlling private network egress and account sign-in
+/// identifiers.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SecurityPolicy {
     /// Whether an Account signs in with an email address. Local deployments
     /// sign in with a username instead.
     pub require_email: bool,
-    /// Whether this deployment may install and launch a local stdio MCP
-    /// server. A containerized or multi-Space deployment keeps no supported
-    /// local-process sandbox, so neither may.
-    pub allow_stdio_mcp: bool,
     /// Whether a tenant-configured Provider, MCP server, or package index may
     /// name a private or loopback address. A multi-Space deployment reaches
     /// public addresses only and follows no redirect unless overridden by
@@ -813,7 +813,6 @@ impl fmt::Debug for SecurityPolicy {
         formatter
             .debug_struct("SecurityPolicy")
             .field("require_email", &self.require_email)
-            .field("allow_stdio_mcp", &self.allow_stdio_mcp)
             .field("allow_private_endpoints", &self.allow_private_endpoints)
             .field(
                 "outbound_proxy",
@@ -826,12 +825,11 @@ impl fmt::Debug for SecurityPolicy {
 
 impl SecurityPolicy {
     /// Returns an Operator-trusted egress policy for Deployment-owned
-    /// Providers, keeping the sign-in and `stdio` MCP rules unchanged.
+    /// Providers, keeping the sign-in rules unchanged.
     #[must_use]
     pub fn trusted_operator(&self) -> Self {
         Self {
             require_email: self.require_email,
-            allow_stdio_mcp: self.allow_stdio_mcp,
             allow_private_endpoints: true,
             outbound_proxy: None,
             outbound_allowlist: Arc::from([]),
@@ -843,7 +841,6 @@ impl Default for SecurityPolicy {
     fn default() -> Self {
         Self {
             require_email: false,
-            allow_stdio_mcp: true,
             allow_private_endpoints: true,
             outbound_proxy: None,
             outbound_allowlist: Arc::from([]),
@@ -871,23 +868,16 @@ impl DeploymentPolicy {
     /// Resolves the policy a deployment runs under before it opens a listener.
     ///
     /// `multi_space` is the Operator's request to host many Spaces, `domain`
-    /// is the public host that request needs, `worker_backed` is whether a
-    /// Supervisor supplies the deployment's Hosted Computers, and
-    /// `containerized` is whether this Space runs in its container image
-    /// (`NEHA_CONTAINERIZED=1`).
-    ///
-    /// The two last values answer different questions and both are needed: a
-    /// containerized Space has no supported local-process sandbox even when it
-    /// disables its Workers, and a Local Space keeps its local `stdio` sandbox
-    /// even when a Supervisor supplies its Hosted Computers. A missing value
-    /// never widens the policy: a containerized Space and a Worker-backed
-    /// Hosted Space both refuse `stdio` MCP servers.
+    /// is the public host that request needs, and `max_spaces` is its Space
+    /// limit. `worker_backed` and `containerized` no longer change any policy
+    /// rule now that Space keeps no local-process MCP sandbox; callers keep
+    /// passing them so their deployment plans stay one shape.
     pub fn resolve(
         deployment: DeploymentMode,
         multi_space: bool,
         domain: Option<&str>,
-        worker_backed: bool,
-        containerized: bool,
+        _worker_backed: bool,
+        _containerized: bool,
         max_spaces: Option<u32>,
     ) -> Result<Self, ConfigError> {
         if multi_space {
@@ -906,7 +896,6 @@ impl DeploymentPolicy {
                 },
                 security: SecurityPolicy {
                     require_email: true,
-                    allow_stdio_mcp: false,
                     allow_private_endpoints: false,
                     outbound_proxy: None,
                     outbound_allowlist: Arc::from([]),
@@ -921,9 +910,6 @@ impl DeploymentPolicy {
             },
             security: SecurityPolicy {
                 require_email: deployment != DeploymentMode::Local,
-                allow_stdio_mcp: !deployment.is_cluster()
-                    && !containerized
-                    && (deployment == DeploymentMode::Local || !worker_backed),
                 allow_private_endpoints: true,
                 outbound_proxy: None,
                 outbound_allowlist: Arc::from([]),

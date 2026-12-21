@@ -26,7 +26,7 @@ Every User member must be allowed to use every Bot member. Share a Bot with thos
 
 ## Manage members
 
-The Group header's members control opens the Group's Users and Bots. In a personal Local Space it lists Bots only. The record names the member who added each Bot.
+The Group header's members control opens **Group members**. The sheet names the Group, its Owner, and the **Threads** entry once, then separates **Everyone** (`Read` or `Post`, never `Manage`) from **Individual access** for Users and Bots. A User's row shows the higher of their individual Grant and Everyone, with a short note when Everyone supplies the higher role; the role menu marks the individual Grant, and removing it states whether the person still has access through Everyone or loses access to the Group. Adding a User or Bot previews the target with the default `Post` access before the write, and a new member's role can be changed only after they join. A Bot always holds `Post`; a Group manager changes its **Bot replies** subscription (`Addressed Messages` or `Every new Thread`) or revokes it, while an ordinary member can remove only a Bot they own or added. The Group Owner can never be removed through an individual Grant, and the current User cannot revoke their own individual Grant while Everyone still grants access. In a personal Local Space the sheet lists Bots only and offers **Remove**. A Space Owner or Admin who also manages the Group can copy a one-use outside invitation; the recipient joins the Space first, and receives `Post` only if the Group is still available and the inviter still manages it on acceptance. The record names the member who added each Bot.
 
 | Change | Who can make it |
 | --- | --- |
@@ -57,7 +57,7 @@ Deleting a Bot removes it from the Group, but its Messages stay. The stream show
 
 A removed member loses access to the record at once. Adding that member again restores the same complete history and sends no Notifications for old Messages.
 
-Every Group opens on its Messages. Open **Threads** from the Group's more menu or its members sheet to browse them; the directory can show all Threads, the ones you took part in, those waiting for an answer, or those with an unsent draft. Each Message links to its Thread, and a reply can quote a particular Message in it.
+Every Group opens on its Messages. A Group manager opens **Group settings** from the Group header's **…** menu to change its name or description; the roster row's menu keeps the same sheet. Open **Threads** from the Group's more menu or its members sheet to browse them; the directory can show all Threads, the ones you took part in, those waiting for an answer, or those with an unsent draft. Each Message links to its Thread, and a reply can quote a particular Message in it.
 
 On a wide workspace, opening a Thread keeps it beside the Group, and the control beside the Thread title expands it while leaving a narrow edge of the Group to return through. When the window or the workspace left for the Chat is too narrow for two panes, the Thread opens in place and Back returns to where you came from. The Group's own composer stays available while a Thread is open; while a Question waits for your answer, that Question takes the Thread's composer spot until it is answered or skipped. Closing or switching a Thread keeps its unsent draft, chosen file, mentions, and quoted Message for this visit.
 
@@ -111,13 +111,13 @@ The mention picker sends resolved member ids. A handwritten `@Name` resolves onl
 
 An explicit address takes precedence over a Reply. The picker can still choose every Bot explicitly when a member is named `all`.
 
-The Bot owner can set its Group response mode to `mentions` or `all`. In `all`, an unaddressed Message also starts that Bot; an explicit `@User` still starts no Bot. A Bot in `all` can finish silently without an empty Message.
+The Bot owner can set its Group response mode to `mentions` or `all` in the Bot's settings page; the switch saves at once and is separate from a Group's Bot subscription. In `all`, an unaddressed Message also starts that Bot; an explicit `@User` still starts no Bot. A Bot in `all` can finish silently without an empty Message.
 
 ## Several Bots work in parallel
 
-A Bot works on one request at a time. Different Bots work in parallel, and their answers appear in the order they arrive. Every Bot answers `@all`.
+A Bot runs at most one active Run in each Chat, Group, or Board, while its Runs in different conversations run in parallel up to the Bot's concurrency limit. Different Bots also work in parallel in the same Group, and their answers appear in the order they arrive. Every Bot answers `@all`.
 
-A Message from any User queues behind the Bot's active Runs without stopping them. Only the Acting User can stop a Run; Group membership gives no other User that authority.
+A Message from any User queues behind the Bot's active Run in that Group without stopping it. Only the Acting User can stop a Run; Group membership gives no other User that authority.
 
 ## Approvals in a Group
 

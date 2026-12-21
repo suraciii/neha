@@ -4,7 +4,7 @@
 import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
-import type { Chat, Group, Message } from "@/shared/api";
+import { type Chat, type Group, type Message, ProtocolError } from "@/shared/api";
 import { space } from "@/test/fakeSpace";
 import {
   anyPanelText,
@@ -66,6 +66,26 @@ function ordinaryBot(): void {
 // Presses a button by what it says.
 function press(view: View, text: string) {
   flush(() => fireEvent.click(button(view, text)));
+}
+
+function accessRadio(view: View, value: string): HTMLInputElement {
+  return element<HTMLInputElement>(view, `input[name="bot_access"][value="${value}"]`);
+}
+
+function saveAccessButton(view: View): HTMLButtonElement {
+  return element<HTMLButtonElement>(view, "[data-bot-access-save]");
+}
+
+// Opens the member picker from the Named Users row, ticks one User, and
+// commits the draft with Done.
+function pickNamed(view: View, id: string): void {
+  flush(() => fireEvent.click(element(view, "[data-bot-access-pick]")));
+  const input = document.querySelector<HTMLInputElement>(`input[name="access_user_${id}"]`);
+  if (!input) throw new Error(`no picker checkbox ${id}`);
+  flush(() => fireEvent.click(input));
+  const done = document.querySelector<HTMLButtonElement>("[data-bot-picker-done]");
+  if (!done) throw new Error("no picker Done");
+  flush(() => fireEvent.click(done));
 }
 
 describe("a shared Bot", () => {
@@ -276,14 +296,23 @@ describe("who may use a Bot", () => {
     await waitFor(() =>
       expect(space.sharings).toEqual([{ bot: "b1", access: { kind: "everyone" } }]),
     );
+    await waitFor(() => expect(button(view, "Save access").textContent).toBe("Save access"));
 
-    // Named Users: the Space's other Users are checkboxes, and the owner picks
-    // the one the Bot is shared with.
+    // Named Users: the row opens the picker, and only Done writes the draft.
     flush(() => fireEvent.click(accessRadio("named")));
-    await waitFor(() => expect(element(view, 'input[name="access_user_u2"]')).toBeTruthy());
+    await waitFor(() => expect(element(view, "[data-bot-access-pick]")).toBeTruthy());
     // A named access with no name is not worth sending.
     await waitFor(() => expect(button(view, "Save access").disabled).toBe(true));
-    flush(() => fireEvent.click(element(view, 'input[name="access_user_u2"]')));
+    flush(() => fireEvent.click(element(view, "[data-bot-access-pick]")));
+    await waitFor(() =>
+      expect(document.querySelector<HTMLInputElement>('input[name="access_user_u2"]')).toBeTruthy(),
+    );
+    flush(() =>
+      fireEvent.click(document.querySelector<HTMLInputElement>('input[name="access_user_u2"]')!),
+    );
+    flush(() =>
+      fireEvent.click(document.querySelector<HTMLButtonElement>("[data-bot-picker-done]")!),
+    );
     await waitFor(() => expect(button(view, "Save access").disabled).toBe(false));
     press(view, "Save access");
     await waitFor(() =>
@@ -295,7 +324,10 @@ describe("who may use a Bot", () => {
     // The owner's page reads the access it saved back, with Grace named.
     await waitFor(() => expect(space.bot.access).toEqual({ kind: "named", users: ["u2"] }));
     await waitFor(() => expect(accessRadio("named").checked).toBe(true));
-    expect(element<HTMLInputElement>(view, 'input[name="access_user_u2"]').checked).toBe(true);
+    await waitFor(() =>
+      expect(element(view, "[data-bot-access-pick]").textContent).toContain("Grace"),
+    );
+    expect(document.querySelector(".bot-picker")).toBeNull();
   });
 
   it("lets the owner take back an earlier share on the Primary Bot in one press", async () => {
@@ -349,7 +381,8 @@ describe("who may use a Bot", () => {
     // The access the owner chose is on the page that explains who may use the
     // Bot, read-only here.
     await openBotTab(view, "share");
-    expect(panelText(view, "Who can use it")).toContain("Named Users: Ada");
+    expect(panelText(view, "Who can use it")).toContain("Named Users");
+    expect(panelText(view, "Who can use it")).toContain("Ada (you)");
     expect(view.container.querySelector('input[name="bot_access"]')).toBeNull();
     expect(() => button(view, "Save access")).toThrow();
 
@@ -395,6 +428,98 @@ describe("who may use a Bot", () => {
     expect(element(view, '[data-bot-row="model"]').textContent).not.toContain(
       "No longer available",
     );
+  });
+
+  it("keeps a refused share as a draft and saves the Group reply mode independently", async () => {
+    ordinaryBot();
+    const view = await openChat();
+    await openBotPanel(view);
+    await openBotTab(view, "share");
+
+    // The owner picks a named User; the picker only fills the draft.
+    flush(() => fireEvent.click(accessRadio(view, "named")));
+    await waitFor(() => expect(element(view, "[data-bot-access-pick]")).toBeTruthy());
+    pickNamed(view, "u2");
+    await waitFor(() => expect(document.querySelector(".bot-picker")).toBeNull());
+    expect(space.sharings).toEqual([]);
+    expect(saveAccessButton(view).disabled).toBe(false);
+
+    // The Space refuses the share: the selection stays and the panel names the
+    // range the Space still holds. Nothing is shown as shared yet.
+    space.refuse.bot_sharing = new ProtocolError("unavailable", "sharing is unavailable");
+    press(view, "Save access");
+    await waitFor(() => expect(element(view, "[data-bot-access-error]")).toBeTruthy());
+    expect(element(view, "[data-bot-access-error]").textContent).toBe(
+      "Not saved. Your selection is kept. Currently: Only the owner.",
+    );
+    expect(space.bot.access).toEqual({ kind: "owner_only" });
+    expect(space.sharings).toEqual([]);
+    expect(element(view, "[data-bot-access-pick]").textContent).toContain("Grace");
+    expect(button(view, "Save again").disabled).toBe(false);
+
+    // The Group reply mode writes on its own: it saves no range, clears neither
+    // the refused draft nor its message, and the range stays unsaved.
+    const group = element(view, 'fieldset[aria-label="Group response mode"]');
+    const modes = () => Array.from(group.querySelectorAll<HTMLButtonElement>("button"));
+    flush(() => fireEvent.click(modes()[1] as HTMLButtonElement));
+    await waitFor(() => expect(space.updates).toContainEqual({ bot: "b1", response_mode: "all" }));
+    await waitFor(() => expect(modes()[1]?.getAttribute("aria-pressed")).toBe("true"));
+    await waitFor(() => expect(button(view, "Save again").disabled).toBe(false));
+    expect(space.sharings).toEqual([]);
+    expect(element(view, "[data-bot-access-error]")).toBeTruthy();
+    expect(element(view, "[data-bot-access-pick]").textContent).toContain("Grace");
+
+    // Once the Space accepts it, the retry saves the range and only then does
+    // the page read it back as shared.
+    delete space.refuse.bot_sharing;
+    press(view, "Save again");
+    await waitFor(() => expect(space.bot.access).toEqual({ kind: "named", users: ["u2"] }));
+    await waitFor(() =>
+      expect(space.sharings).toEqual([{ bot: "b1", access: { kind: "named", users: ["u2"] } }]),
+    );
+    await waitFor(() => expect(view.container.querySelector("[data-bot-access-error]")).toBeNull());
+    await waitFor(() =>
+      expect(element(view, "[data-bot-access-pick]").textContent).toContain("Grace"),
+    );
+    await waitFor(() => expect(saveAccessButton(view).textContent).toBe("Save access"));
+    expect(saveAccessButton(view).disabled).toBe(true);
+  });
+
+  it("rolls the Group reply switch back on a refused write without clearing the range draft", async () => {
+    ordinaryBot();
+    const view = await openChat();
+    await openBotPanel(view);
+    await openBotTab(view, "share");
+
+    flush(() => fireEvent.click(accessRadio(view, "named")));
+    await waitFor(() => expect(element(view, "[data-bot-access-pick]")).toBeTruthy());
+    pickNamed(view, "u2");
+    await waitFor(() => expect(document.querySelector(".bot-picker")).toBeNull());
+    expect(saveAccessButton(view).disabled).toBe(false);
+
+    const group = element(view, 'fieldset[aria-label="Group response mode"]');
+    const modes = () => Array.from(group.querySelectorAll<HTMLButtonElement>("button"));
+    expect(modes()[0]?.getAttribute("aria-pressed")).toBe("true");
+
+    space.refuse.bot_update = new ProtocolError("unavailable", "update is unavailable");
+    flush(() => fireEvent.click(modes()[1] as HTMLButtonElement));
+    await waitFor(() => expect(space.asked).toContain("bot_update"));
+    await waitFor(() => expect(modes()[1]?.getAttribute("aria-pressed")).toBe("false"));
+    expect(modes()[0]?.getAttribute("aria-pressed")).toBe("true");
+    expect(space.bot.response_mode).toBe("mentions");
+    expect(element(view, "[data-bot-access-pick]").textContent).toContain("Grace");
+    expect(saveAccessButton(view).disabled).toBe(false);
+    expect(space.sharings).toEqual([]);
+
+    // The retry succeeds; the unsaved nested range is still only a draft.
+    delete space.refuse.bot_update;
+    flush(() => fireEvent.click(modes()[1] as HTMLButtonElement));
+    await waitFor(() => expect(space.updates).toContainEqual({ bot: "b1", response_mode: "all" }));
+    await waitFor(() => expect(modes()[1]?.getAttribute("aria-pressed")).toBe("true"));
+    await waitFor(() => expect(saveAccessButton(view).disabled).toBe(false));
+    expect(space.sharings).toEqual([]);
+    expect(element(view, "[data-bot-access-pick]").textContent).toContain("Grace");
+    expect(saveAccessButton(view).disabled).toBe(false);
   });
 });
 

@@ -9,6 +9,7 @@ import type {
   McpServer,
   McpTool,
   PackageBrowseView,
+  PackageSetup,
   PackageView,
   Skill,
   SkillDetail,
@@ -74,6 +75,9 @@ export function pluginsState() {
     // The lines `plugin_detail` reports as skipped, by package name. A test sets
     // them when an install leaves content out, such as a same-name Space Skill.
     packageSkips: {} as Record<string, string[]>,
+    // The setup a package declares, by package name, as `plugin_detail` reports
+    // it. A test sets this when the package's page should show its setup slot.
+    packageSetups: {} as Record<string, PackageSetup>,
     // The connection result an installed preview server starts with, by
     // `${index} ${package} ${server}`. Context7 is public by default; another
     // server starts at sign-in required unless a test says otherwise.
@@ -125,6 +129,7 @@ export function resetPlugins(space: FakeSpace): void {
   space.browse = defaultBrowse();
   space.indexPreviews = {};
   space.packageSkips = {};
+  space.packageSetups = {};
   space.indexServerStates = {};
   space.sourcePreviews = {};
   space.lostIndexInstalls = new Map();

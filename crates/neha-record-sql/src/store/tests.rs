@@ -2285,6 +2285,97 @@ async fn a_task_created_origin_reads_the_event_and_old_records_default() {
 }
 
 #[tokio::test]
+async fn last_run_locale_reads_latest_recorded_locale_for_chat_and_acting() {
+    let (_dir, home, store) = open().await;
+    let chat = Id::new();
+    let other_chat = Id::new();
+    let user = Id::new();
+    let other_user = Id::new();
+    let mut connection = sqlx::SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(home.as_path())
+            .create_if_missing(false),
+    )
+    .await
+    .unwrap();
+    insert_raw_event(
+        &mut connection,
+        1,
+        EventKind::RunQueued,
+        Some(user),
+        serde_json::json!({
+            "run": Id::new(),
+            "chat": chat,
+            "bot": Id::new(),
+            "locale": "en-US",
+        }),
+    )
+    .await;
+    // A later Run without a locale must not erase the last recorded locale.
+    insert_raw_event(
+        &mut connection,
+        2,
+        EventKind::RunQueued,
+        Some(user),
+        serde_json::json!({
+            "run": Id::new(),
+            "chat": chat,
+            "bot": Id::new(),
+        }),
+    )
+    .await;
+    // Another chat or user must not affect `(chat, user)`.
+    insert_raw_event(
+        &mut connection,
+        3,
+        EventKind::RunQueued,
+        Some(user),
+        serde_json::json!({
+            "run": Id::new(),
+            "chat": other_chat,
+            "bot": Id::new(),
+            "locale": "zh-CN",
+        }),
+    )
+    .await;
+    insert_raw_event(
+        &mut connection,
+        4,
+        EventKind::RunQueued,
+        Some(other_user),
+        serde_json::json!({
+            "run": Id::new(),
+            "chat": chat,
+            "bot": Id::new(),
+            "locale": "zh-CN",
+        }),
+    )
+    .await;
+    connection.close().await.unwrap();
+
+    assert_eq!(
+        store.reader().last_run_locale(chat, user).await.unwrap(),
+        Some("en-US".to_owned()),
+    );
+    assert_eq!(
+        store
+            .reader()
+            .last_run_locale(other_chat, user)
+            .await
+            .unwrap(),
+        Some("zh-CN".to_owned()),
+    );
+    assert_eq!(
+        store
+            .reader()
+            .last_run_locale(Id::new(), user)
+            .await
+            .unwrap(),
+        None,
+    );
+}
+
+#[tokio::test]
 async fn a_message_row_without_files_json_reads_its_single_file() {
     let (_dir, home, store) = open().await;
     let owner = Id::new();

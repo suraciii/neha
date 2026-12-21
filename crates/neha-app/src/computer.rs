@@ -33,18 +33,6 @@ use std::time::Duration;
 use neha_computer::daemon::{self, Config, MachineControls, config_directory, refused_credential};
 pub(crate) use neha_computer::daemon::{is_loopback_space_url, normalized_any_space_url};
 
-/// Returns the directories this machine's Computer credentials live in.
-///
-/// This is the same resolution the Computer daemon uses for its hidden roots:
-/// the Computer configuration directory (`computer.json` with the channel
-/// token), the standard configuration directory (the CLI's session credential
-/// and Space tickets), and the directory `NEHA_CREDENTIAL` names. `neha serve`
-/// adds them to the Space's private roots so a local `stdio` MCP server cannot
-/// read them. Nothing is created.
-pub(crate) fn credential_private_roots() -> neha_space::config::PrivateRoots {
-    pairing::private_roots_without_creating()
-}
-
 use anyhow::{Context as _, Result, bail};
 use neha::diagnostics::scrub_error;
 
@@ -140,7 +128,7 @@ pub async fn run(space: Option<String>, workspace: Option<PathBuf>) -> Result<()
             "Computer {} is running for {}.",
             config.computer, config.space_url
         );
-        println!("Workspace root: {}", config.workspace.display());
+        println!("Working directory: {}", config.workspace.display());
     }
     println!("Press Ctrl-C to stop.");
 
@@ -1357,7 +1345,10 @@ mod tests {
         // daemon creates anything.
         let nested = second.join("nested");
         let error = store.check(&nested).unwrap_err();
-        assert!(error.contains("another Space's workspace"), "{error}");
+        assert!(
+            error.contains("another Space's working directory"),
+            "{error}"
+        );
         assert!(!nested.exists(), "the check creates no directory");
 
         // A candidate clear of every paired Workspace passes.

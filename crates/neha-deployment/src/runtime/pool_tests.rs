@@ -3042,7 +3042,6 @@ async fn a_plan_gateway_url_with_a_path_prefix_is_refused_at_start() {
         plan,
         listener,
         Role::All,
-        neha_space::config::PrivateRoots::default(),
     )
     .await
     .expect_err("a Gateway path prefix is refused at startup");

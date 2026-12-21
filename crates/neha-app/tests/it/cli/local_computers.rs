@@ -199,7 +199,7 @@ async fn a_bot_runs_on_a_local_computer() {
         "{shown}"
     );
     assert!(
-        shown.contains(&format!("Workspace: {}", folder.display())),
+        shown.contains(&format!("Working directory: {}", folder.display())),
         "bot show names the Bot's folder in the Local Computer's Workspace:\n{shown}"
     );
 
@@ -422,7 +422,7 @@ async fn a_local_computer_pairs_without_a_code_and_takes_a_bot_on_it() {
     // A Local Computer names its Workspace and the Bot's locked folder.
     let folder = computer.workspace.join("Scout");
     assert!(
-        shown.contains(&format!("Workspace: {}", folder.display())),
+        shown.contains(&format!("Working directory: {}", folder.display())),
         "bot show names the Bot's folder in the Computer's Workspace:\n{shown}"
     );
 
@@ -498,7 +498,7 @@ async fn computer_update_moves_a_local_workspace_and_a_restart_keeps_it() {
     let canonical =
         std::fs::canonicalize(&moved).expect("computer update creates the working directory");
     assert!(
-        updated.contains(&format!("Workspace: {}", canonical.display())),
+        updated.contains(&format!("Working directory: {}", canonical.display())),
         "{updated}"
     );
     assert_eq!(
@@ -541,7 +541,7 @@ async fn computer_update_moves_a_local_workspace_and_a_restart_keeps_it() {
     } = computer;
     drop(daemon);
     let mut restarted = ComputerDaemon::spawn(&machine, &credential, &["computer", "run"]);
-    restarted.expect_line(&format!("Workspace root: {}", canonical.display()));
+    restarted.expect_line(&format!("Working directory: {}", canonical.display()));
     let listed = wait_for_computer_online(&home, &credential, &computer_id);
     assert!(
         listed.contains(canonical.to_str().unwrap()),
@@ -667,7 +667,10 @@ async fn a_message_waits_while_a_local_computer_is_offline() {
         "Computer {} is running for {}.",
         computer.computer, computer.url
     ));
-    restarted.expect_line(&format!("Workspace root: {}", computer.workspace.display()));
+    restarted.expect_line(&format!(
+        "Working directory: {}",
+        computer.workspace.display()
+    ));
     let (ok, output) = finish(send, lines, output);
     assert!(
         ok,
@@ -845,7 +848,7 @@ async fn a_bot_moves_to_another_local_computer() {
         "{shown}"
     );
     assert!(
-        shown.contains(&format!("Workspace: {}", a_folder.display())),
+        shown.contains(&format!("Working directory: {}", a_folder.display())),
         "bot show names the Bot's folder on A:\n{shown}"
     );
 
@@ -869,7 +872,7 @@ async fn a_bot_moves_to_another_local_computer() {
     );
     let b_folder = b.workspace.join("Scout");
     assert!(
-        shown.contains(&format!("Workspace: {}", b_folder.display())),
+        shown.contains(&format!("Working directory: {}", b_folder.display())),
         "`bot show` names the Bot's folder on B:\n{shown}"
     );
 
@@ -1580,7 +1583,7 @@ fn computer_run_keeps_a_saved_workspace_spelling_with_a_trailing_space() {
     daemon.expect_line(&format!(
         "Computer {computer} is running for https://a.example.com."
     ));
-    daemon.expect_line(&format!("Workspace root: {}", spaced.display()));
+    daemon.expect_line(&format!("Working directory: {}", spaced.display()));
     drop(daemon);
 }
 
@@ -1796,7 +1799,7 @@ fn a_desktop_origin_with_space_selects_one_pairing_and_takes_a_workspace() {
         "Computer {computer} is running for https://a.example.com."
     ));
     daemon.expect_line(&format!(
-        "Workspace root: {}",
+        "Working directory: {}",
         std::fs::canonicalize(&workspace).unwrap().display()
     ));
 }

@@ -131,7 +131,9 @@ export function createChatStatus(props: ChatStatusProps, identity: ChatIdentity)
     if (queue?.status !== "queued") return null;
     // The running run holds place 1, so place N has N - 1 requests ahead.
     const ahead = Math.max((queue.position ?? 1) - 1, 0);
-    if (ahead === 0) return t("chat.queue.queued");
+    if (ahead === 0) {
+      return queue.busyElsewhere ? t("chat.queue.busyElsewhere") : t("chat.queue.queued");
+    }
     return t(ahead === 1 ? "chat.queue.waiting.one" : "chat.queue.waiting.many", { count: ahead });
   };
 

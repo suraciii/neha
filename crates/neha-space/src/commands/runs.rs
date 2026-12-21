@@ -20,8 +20,6 @@ mod summary;
 pub(crate) use self::execution::offered_tools;
 pub(crate) use self::execution::{CommandMcp, finish_quiet_run, finish_run};
 #[cfg(test)]
-pub(crate) use self::mcp::McpCallClient;
-#[cfg(test)]
 pub(crate) use self::mcp::discover_computer_mcp;
 #[cfg(test)]
 pub(crate) use self::mcp::{
@@ -29,8 +27,8 @@ pub(crate) use self::mcp::{
     declaration_carries, mcp_declaration_fits, run_may_manage_space,
 };
 pub(crate) use self::mcp::{
-    McpCredentialFuture, McpDiscoveryFailure, RunMcpCapabilities, StdioSpecFuture,
-    discover_server_tools, discover_tools, mcp_tool_fits_run, server_secret_set,
+    McpCredentialFuture, McpDiscoveryFailure, RunMcpCapabilities, discover_server_tools,
+    discover_tools, mcp_tool_fits_run, server_secret_set,
 };
 pub(crate) use self::read::{fill_run_summaries, run_item_detail, run_list, run_trace};
 #[cfg(not(test))]
@@ -342,6 +340,7 @@ pub(crate) async fn run_stop(
                     context.locks.groups(),
                     context.runs,
                     target.bot,
+                    context.config.limits.max_concurrent_runs_per_bot,
                 )
                 .await
                 {
@@ -368,6 +367,19 @@ pub(crate) async fn run_stop(
 /// same batch, so every `RunFinished` the batch wrote is read.
 pub(crate) fn release_ended_executions(context: &CommandContext<'_>, events: &[Event]) {
     release_ended_runs(context.runs, events);
+    release_ended_screen_leases(context.screens, events);
+}
+
+/// Releases Run-level screen leases for every `RunFinished` event written in a
+/// committed batch.
+pub(crate) fn release_ended_screen_leases(screens: &crate::screens::Screens, events: &[Event]) {
+    for ended in events
+        .iter()
+        .filter(|event| event.kind == EventKind::RunFinished)
+        .filter_map(|event| serde_json::from_value::<Id>(event.data["run"].clone()).ok())
+    {
+        screens.release_run_lease(ended);
+    }
 }
 
 /// Cancels and releases first-use claims for every `RunFinished` event written
@@ -857,6 +869,7 @@ pub(crate) async fn run_show(
                 .reader()
                 .queue_place(neha_record_sql::store::read::QueuePlaceQuery {
                     bot: selected.bot,
+                    chat: selected.chat,
                     before: selected.seq,
                 })
                 .await
@@ -865,7 +878,18 @@ pub(crate) async fn run_show(
     } else {
         None
     };
-    Ok(run_outcome(show_run_value(&selected, position, &charms)?))
+    let busy_elsewhere = position == Some(1)
+        && selected.subagent.is_none()
+        && context
+            .runs
+            .executing_main_count(selected.bot, Some(selected.id))
+            >= context.config.limits.max_concurrent_runs_per_bot as usize;
+    Ok(run_outcome(show_run_value(
+        &selected,
+        position,
+        busy_elsewhere,
+        &charms,
+    )?))
 }
 
 fn run_outcome(result: Value) -> Outcome {
@@ -880,11 +904,15 @@ fn run_outcome(result: Value) -> Outcome {
 fn show_run_value(
     run: &RunView,
     position: Option<u32>,
+    busy_elsewhere: bool,
     charms: &[summary::Charms],
 ) -> Result<Value, ApiError> {
     let mut value = bounded_run(run, charms)?;
     if let Some(position) = position {
         value["position"] = json!(position);
+    }
+    if busy_elsewhere {
+        value["busy_elsewhere"] = json!(true);
     }
     Ok(value)
 }

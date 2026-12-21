@@ -9,7 +9,7 @@
 //! linearizations of that order:
 //!
 //! - `roles -> management -> library -> provider_writes -> approvals`
-//! - `approvals -> board_attachments -> groups -> signin_start`
+//! - `approvals -> groups -> signin_start`
 //! - `groups -> admit -> provider_commit -> revocations -> screen_geometry ->
 //!   workspace_change -> gate -> computer_assignments`
 //!
@@ -84,8 +84,6 @@ pub enum Rank {
     ProviderWrites,
     /// Approval answers, rules, questions, and Vault writes.
     Approvals,
-    /// Board attachments and Board deletion.
-    BoardAttachments,
     /// Group membership, sends, and Canvas saves, in Group-id order.
     Groups,
     /// The planning of a browser sign-in start (never covers the library).
@@ -159,7 +157,6 @@ pub struct Locks {
     library: tokio::sync::Mutex<()>,
     provider_writes: tokio::sync::Mutex<()>,
     approvals: tokio::sync::Mutex<()>,
-    board_attachments: tokio::sync::Mutex<()>,
     groups: GroupLocks,
     signin_start: tokio::sync::Mutex<()>,
     provider_commit: tokio::sync::Mutex<()>,
@@ -192,11 +189,6 @@ impl Locks {
     /// Serializes approval answers, rules, questions, and Vault writes.
     pub async fn approvals(&self) -> LockGuard<'_> {
         LockGuard::single(&self.approvals, Rank::Approvals).await
-    }
-
-    /// Serializes Board attachments and deletion.
-    pub async fn board_attachments(&self) -> LockGuard<'_> {
-        LockGuard::single(&self.board_attachments, Rank::BoardAttachments).await
     }
 
     /// Returns the per-Group locks.
@@ -737,12 +729,6 @@ mod tests {
         })
         .await;
         command_root(async {
-            // A Board deletion holds the attachment lock before every Group.
-            let _attachments = locks.board_attachments().await;
-            let _groups = locks.groups().lock_many(&[Id::new()]).await;
-        })
-        .await;
-        command_root(async {
             // A Page save holds the library lock before the Bot's admit lock.
             let _library = locks.library().await;
             let _admit = runs.admit(bot).await;
@@ -918,7 +904,7 @@ mod tests {
             // Drop the Groups rank before the Roles rank. A stale entry would
             // make the next acquisition look like an inversion.
             drop(groups);
-            let _attachments = locks.board_attachments().await;
+            let _approvals = locks.approvals().await;
         })
         .await;
     }

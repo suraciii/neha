@@ -794,6 +794,7 @@ const core = {
   "settings.account.session.current": "Current session",
   "settings.account.session.end": "Sign out {name}",
   "settings.account.session.lastSeen": "Last seen {time}",
+  "settings.account.session.others": "Other sessions",
   "settings.account.session.signOut": "Sign out",
   "settings.account.session.signOut.done": "Session signed out",
   "settings.account.session.signedIn": "Signed in {time}",
@@ -816,7 +817,7 @@ const core = {
   "settings.account.signOut.others.confirm": "Sign out others",
   "settings.account.signOut.others.done": "Other sessions signed out",
   "settings.account.signOut.others.hint":
-    "Sign out all other sessions across Spaces? You’ll stay signed in here.",
+    "Sign out all {count} other sessions across Spaces? You’ll stay signed in here.",
   "settings.accountDevices": "Devices & security",
   "settings.account.yourSpaces.failed": "Your Spaces could not be opened.",
   "settings.account.yourSpaces.note":
@@ -992,8 +993,10 @@ const core = {
   "task.filter.anyone": "Anyone",
   "task.filter.assignee": "Narrow by assignee",
   "task.filter.clear": "Clear filters",
+  "task.filter.edit": "Change filters: {summary}",
   "task.filter.empty": "No Tasks match these filters.",
   "task.filter.entry": "Filter",
+  "task.filter.resultCount": "{count} shown",
   "task.filter.tags": "Filter by tags",
   "task.group.empty": "No Tasks on this Board.",
   "task.list.empty": "No Tasks yet.",

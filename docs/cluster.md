@@ -24,7 +24,7 @@ them.
 | Host | Serve the root domain, Accounts, Space membership, and cross-Pod control; place new Spaces in a compute pool | PostgreSQL Host tables |
 | Space | Own one Space at a time, commit Events, run Bots, and serve clients | PostgreSQL and S3 |
 | Supervisor | Create, reset, stop, purge, archive, and restore Worker Pods, Jobs, and PVCs | Kubernetes resources and epoch tombstones |
-| Worker | Run one Hosted Computer's tools and screen | Its Workspace PVC, or its archived Workspace in the object store |
+| Worker | Run one Hosted Computer's tools and screen | Its working directory PVC, or its archived working directory in the object store |
 
 The Gateway buffers no request body. It retries a `421 Misdirected Request`
 once only when the request is replayable. A client reconnects from its last
@@ -265,7 +265,7 @@ LimitRanger admission for both the Worker Pod and the cleanup Job shapes.
 These boundaries apply to Worker Pods created after the upgrade. A Worker that
 is already running keeps its previous resource shape until it stops; the
 Supervisor rebuilds a stopped Worker whose resources differ on its next wake,
-so no existing Workspace is lost and no running Worker is replaced under a
+so no existing working directory is lost and no running Worker is replaced under a
 Bot. Stop a long-lived `always_on` Worker once after the upgrade if it must
 pick up the new limits.
 
@@ -416,11 +416,11 @@ everything the allowlists do not mention, and the audit rejects that render.
 Workers keep only those three destinations and that no rule permits a direct
 internet `ipBlock` or an SMTP port.
 
-## Archive silent Workspaces
+## Archive silent working directories
 
 A Cluster deployment with an S3-compatible File store can archive the
-Workspace of a Hosted Computer that stays unused for a configured number of
-days and release its PVC. The next wake restores the Workspace into a new PVC
+working directory of a Hosted Computer that stays unused for a configured number of
+days and release its PVC. The next wake restores the working directory into a new PVC
 in any available availability zone before the Worker starts. The switch is
 `NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` on the `neha-space` Deployment: `0`, the
 default, disables archiving, and a SaaS production deployment usually sets `7`
@@ -428,7 +428,7 @@ or `14`. All shipped overlays keep the switch at `0`; set it in a
 deployment-owned patch to enable archiving. Values from 0 through 3650 are
 accepted, and a malformed value refuses startup. `NEHA_WORKER_ALWAYS_ON=1`
 disables archiving even when the day count is set. See
-[Storage](storage.md#archive-workspaces) for the object layout and lifecycle.
+[Storage](storage.md#archive-working-directories) for the object layout and lifecycle.
 
 Enable archiving in a deployment-owned patch over the Cluster overlay:
 
@@ -609,16 +609,16 @@ after the normal Billing admission check. The restore Job's 300-second deadline
 matches that timeout, so the Job is terminal when the Space gives up and cleans
 it up. Unpacking verifies the archive SHA-256 and refuses
 path traversal, escaping links, and special files, so an untrusted or damaged
-object fails closed instead of producing a half-restored Workspace. The Space
+object fails closed instead of producing a half-restored working directory. The Space
 records `active` and starts the Worker only after the restore completes, then
 deletes the obsolete archive object best effort. A failed restore returns the
 Computer to `archived`, deletes the partial PVC, and starts the next restore
 generation; after three consecutive failed restore attempts it pauses for five
 minutes. An older Supervisor that returns `404` pauses restore attempts for one
-hour. See [Storage](storage.md#archive-workspaces) for object cleanup and the
+hour. See [Storage](storage.md#archive-working-directories) for object cleanup and the
 orphan sweep.
 
-A wake demanded while the Workspace is `archiving` waits for the archive to
+A wake demanded while the working directory is `archiving` waits for the archive to
 reach a terminal state and for the restore or rollback that follows; that wake
 budget is the 40-minute Space archive timeout plus the 5-minute restore budget.
 A wake of an `archived` or `restoring` Computer uses the 5-minute restore
@@ -628,7 +628,7 @@ An older Supervisor does not implement the independent restore endpoint and
 answers `404`. The Space keeps the Computer `archived` and the wake fails
 closed; it never falls back to creating an empty PVC. During client display,
 the wake still reports the existing starting state; a client that reads the
-optional `restoring` field shows that the Workspace is restoring, and an older
+optional `restoring` field shows that the working directory is restoring, and an older
 client keeps showing starting.
 
 The state machine self-heals a Space or Supervisor crash in every intermediate
@@ -648,9 +648,9 @@ and deletes the S3 object best effort; a failed object delete is queued for
 retry and removed by the orphan sweep or Space Purge. A reset first clears any
 residual PVC and fails closed while the Supervisor cannot confirm it gone. A
 Space Purge deletes `<prefix>/spaces/<space-id>/`, which includes every
-Workspace archive under `workspaces/<computer-id>/`.
+Working directory archive under `workspaces/<computer-id>/`.
 
-### Workspace archive schema gates and migration
+### Working directory archive schema gates and migration
 
 The archive ledger (`computer_workspace_archives`) was introduced in Space
 schema 45, compute-pool placement (`cluster_nodes.compute_pool`) in Space
@@ -674,7 +674,7 @@ during rolling upgrades. Only a historical target older than schema 45 needs
 be a schema `58/58` baseline or an expanded schema `57/57` baseline with the
 schema 58 objects present. The migration copies `computer_workspace_archives`
 with the other rows and verifies its sorted SHA-256 checksum. Both `58/58` and
-expanded `57/57` targets accept Workspace archiving enabled
+expanded `57/57` targets accept working directory archiving enabled
 (`NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` greater than 0 and `NEHA_WORKER_ALWAYS_ON`
 not set to 1) and a source ledger containing `active`, `archiving`, or
 `restoring` rows, writing active archive deadlines only while archiving is
@@ -1510,9 +1510,9 @@ start the new image before the expand Job commits.
    the retired Space tables (the 7 Space-local identity tables,
    `proj_message_cursors`, `space_entities`, the 14 legacy `proj_*` tables, and
    any lingering `space_snapshots` table) and advance the physical and minimum
-   reader versions. Workspace archiving is gated on the fixed Space schema 45
+   reader versions. Working directory archiving is gated on the fixed Space schema 45
    baseline, not on the contract; see
-   [Archive silent Workspaces](#archive-silent-workspaces). Then clean up the
+   [Archive silent working directories](#archive-silent-working-directories). Then clean up the
    completed migration Jobs:
 
    ```bash
@@ -1833,7 +1833,7 @@ without operator action.
 Read both versions in the refusal and do not lower the gate by hand while old
 Pods run.
 
-### An archived Workspace does not restore
+### An archived working directory does not restore
 
 A wake that fails with a missing restore route means the Supervisor is older
 than the Space build; roll the Supervisor to the release build. The Computer
@@ -1871,7 +1871,7 @@ pg_dump --format=custom --file=neha.dump "$NEHA_PG_INIT_DATABASE_URL"
 
 Restore in this order: create the empty database and bucket, restore the KEK to
 the Secret, restore PostgreSQL, restore S3 objects, run the expand Job, then
-start the Cluster. Verify a Space, a File, a Vault entry, and a Worker Workspace
+start the Cluster. Verify a Space, a File, a Vault entry, and a Worker working directory
 before you route traffic.
 
 `neha migrate-db --data <path>` moves a stopped SQLite Home or deployment to
@@ -1888,7 +1888,7 @@ already has the Host schema 12, 13, 14, 15, 16, and 17 objects, is also accepted
 Other version matrices are refused before any row moves. The per-Space
 `meta.min_reader_version` follows the target Space matrix. Because the archive
 wakeup gate is fixed at Space schema 45, both the 58/58 and expanded 57/57
-targets accept Workspace archiving enabled and source ledger rows in `active`,
+targets accept working directory archiving enabled and source ledger rows in `active`,
 `archiving`, or `restoring` state during the v57 to v58 rolling upgrade. Both
 write active archive deadlines only while archiving is enabled and keep
 in-flight `archiving`/`restoring` resume deadlines even when it is off; a

@@ -65,7 +65,7 @@ fn validate(config: &Config) -> Result<()> {
         bail!("the saved computer configuration has an unusable token");
     }
     if let Err(error) = recorded_workspace_path(&config.workspace) {
-        bail!("the saved computer configuration has an unusable Workspace: {error}");
+        bail!("the saved computer configuration has an unusable working directory: {error}");
     }
 
     Ok(())
@@ -528,7 +528,7 @@ pub async fn pair(
 
     let workspace_text = workspace
         .to_str()
-        .context("the Workspace path is not valid UTF-8; pairing needs a text path")?;
+        .context("the working directory path is not valid UTF-8; pairing needs a text path")?;
     // Windows `canonicalize` returns a verbatim `\\?\C:\...` path, which the
     // Space refuses; its drive-letter spelling names the same directory.
     #[cfg(windows)]
@@ -648,7 +648,7 @@ async fn pair_with_code(
     )?;
     let workspace_text = workspace
         .to_str()
-        .context("the Workspace path is not valid UTF-8; pairing needs a text path")?;
+        .context("the working directory path is not valid UTF-8; pairing needs a text path")?;
 
     let machine = machine_name();
     let token = client::random_secret();
@@ -818,7 +818,7 @@ fn apply_pairing_update_at(
                 bail!("the pairing token is empty or carries surrounding whitespace");
             }
             if let Err(error) = recorded_workspace_path(&workspace) {
-                bail!("the pairing Workspace is not usable: {error}");
+                bail!("the pairing working directory is not usable: {error}");
             }
             let expected_key = space_key.clone();
             let config = normalized(Config {
@@ -1217,105 +1217,8 @@ mod session_name_tests {
 }
 
 #[cfg(test)]
-mod private_root_tests {
-    use super::{denied_paths_for, private_roots_for, resolved_path, with_neha_home_root};
-
-    /// `neha serve` hands this list to the Space's `stdio` sandbox, so the
-    /// Computer configuration directory must be one of its roots.
-    #[test]
-    fn the_private_roots_include_the_computer_and_standard_directories() {
-        let root = tempfile::tempdir().unwrap();
-        let computer = root.path().join("computer");
-        let standard = root.path().join("config").join("neha");
-        std::fs::create_dir_all(&computer).unwrap();
-        std::fs::create_dir_all(&standard).unwrap();
-        let credential = standard.join("credential.json");
-
-        let roots = private_roots_for(
-            Some(computer.clone()),
-            Some(standard.clone()),
-            Some(&credential),
-        );
-
-        assert!(roots.is_complete());
-        assert_eq!(roots.roots().len(), 2, "{roots:?}");
-        assert!(
-            roots
-                .roots()
-                .contains(&std::fs::canonicalize(&computer).unwrap())
-        );
-        assert!(
-            roots
-                .roots()
-                .contains(&std::fs::canonicalize(&standard).unwrap())
-        );
-    }
-
-    #[test]
-    fn an_explicit_computer_home_is_kept_when_other_roots_do_not_resolve() {
-        let root = tempfile::tempdir().unwrap();
-        let computer = root.path().join("computer");
-        std::fs::create_dir_all(&computer).unwrap();
-
-        let roots = private_roots_for(Some(computer.clone()), None, None);
-
-        assert!(!roots.is_complete());
-        assert_eq!(
-            roots.roots(),
-            &[std::fs::canonicalize(&computer).unwrap()],
-            "a resolvable Computer directory is not lost when the standard directories are missing"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_neha_home_with_a_symlinked_prefix_resolves_even_when_missing() {
-        let root = tempfile::tempdir().unwrap();
-        let real = root.path().join("real");
-        std::fs::create_dir(&real).unwrap();
-        let link = root.path().join("link");
-        std::os::unix::fs::symlink(&real, &link).unwrap();
-        let home = link.join("space").join("data");
-
-        let roots = with_neha_home_root(private_roots_for(None, None, None), Some(home));
-        let expected = std::fs::canonicalize(&real)
-            .unwrap()
-            .join("space")
-            .join("data");
-        assert!(
-            roots.roots().contains(&expected),
-            "the existing prefix resolves through the symlink: {roots:?}"
-        );
-        assert!(
-            !roots
-                .roots()
-                .iter()
-                .any(|path| path == &link.join("space").join("data")),
-            "the symlink spelling is not kept beside its target: {roots:?}"
-        );
-    }
-
-    #[test]
-    fn a_private_root_that_does_not_exist_yet_keeps_its_path() {
-        let root = tempfile::tempdir().unwrap();
-        let computer = root.path().join("missing").join("computer");
-        let credential = root.path().join("credential.json");
-
-        let roots = private_roots_for(Some(computer), None, Some(&credential));
-
-        assert!(!roots.is_complete(), "the standard directory is missing");
-        assert!(
-            roots
-                .roots()
-                .iter()
-                .any(|path| path.ends_with("missing/computer")),
-            "{roots:?}"
-        );
-        assert!(
-            roots.roots().iter().any(|path| path == root.path()),
-            "{roots:?}"
-        );
-    }
+mod denied_path_tests {
+    use super::{denied_paths_for, resolved_path};
 
     /// The daemon's deny list treats NEHA_HOME like its other configuration
     /// roots: a missing home resolves its existing prefix lexically, and a
@@ -1825,7 +1728,10 @@ fn space_workspace_among(
     others: &[PathBuf],
 ) -> Result<PathBuf> {
     let Some(user_home) = user_home else {
-        bail!("the user home is not set; pass --workspace to choose where the Bot Workspaces live");
+        bail!(
+            "the user home is not set; pass --workspace to choose where the Bot working \
+             directories live"
+        );
     };
     let root = user_home.join(".neha");
     if is_loopback_space_url(space_key) {
@@ -1936,12 +1842,12 @@ fn workspace_spelling(path: &Path) -> PathBuf {
 /// sentence naming the Workspace.
 pub(super) fn normalized_workspace_path(workspace: &Path) -> Result<PathBuf> {
     let spelling = workspace_spelling(workspace);
-    let text = spelling
-        .to_str()
-        .context("the Workspace path is not valid UTF-8; choose a path this machine can name")?;
+    let text = spelling.to_str().context(
+        "the working directory path is not valid UTF-8; choose a path this machine can name",
+    )?;
     let style = neha::folder::workspace_path_style(text);
     let normalized = neha::folder::normalize_workspace_for(text, style)
-        .map_err(|error| anyhow::anyhow!("the workspace {text} {}", error.reason()))?;
+        .map_err(|error| anyhow::anyhow!("the working directory {text} {}", error.reason()))?;
 
     Ok(PathBuf::from(normalized))
 }
@@ -1955,12 +1861,12 @@ pub(super) fn normalized_workspace_path(workspace: &Path) -> Result<PathBuf> {
 /// `..`, control characters, and unsafe Windows components are refused.
 pub(super) fn recorded_workspace_path(workspace: &Path) -> Result<PathBuf> {
     let spelling = workspace_spelling(workspace);
-    let text = spelling
-        .to_str()
-        .context("the Workspace path is not valid UTF-8; choose a path this machine can name")?;
+    let text = spelling.to_str().context(
+        "the working directory path is not valid UTF-8; choose a path this machine can name",
+    )?;
     let style = neha::folder::workspace_path_style(text);
     neha::folder::normalize_recorded_workspace_for(text, style)
-        .map_err(|error| anyhow::anyhow!("the workspace {text} {}", error.reason()))?;
+        .map_err(|error| anyhow::anyhow!("the working directory {text} {}", error.reason()))?;
 
     Ok(spelling)
 }
@@ -2086,79 +1992,11 @@ pub(super) fn hidden_roots() -> Result<Vec<PathBuf>> {
     )
 }
 
-/// Returns the credential directories a local `stdio` server must not read.
-///
-/// This is the same resolution the daemon uses for its hidden roots, without
-/// creating anything: the Computer configuration directory that holds
-/// `computer.json` with the channel token, the standard configuration
-/// directory that holds the CLI's session credential and Space tickets, and
-/// the directory `NEHA_CREDENTIAL` names. Each location resolves on its own, so
-/// a missing standard directory does not drop an explicitly named Computer
-/// directory from the fence; the result says whether the set is complete.
-pub(super) fn private_roots_without_creating() -> neha_space::config::PrivateRoots {
-    let roots = private_roots_for(
-        config_directory().ok(),
-        standard_config_from_env(),
-        credential_path().ok().as_deref(),
-    );
-    with_neha_home_root(roots, neha_home_root())
-}
-
-/// Adds a Space's `NEHA_HOME` to resolved private roots without creating it.
-fn with_neha_home_root(
-    roots: neha_space::config::PrivateRoots,
-    neha_home: Option<PathBuf>,
-) -> neha_space::config::PrivateRoots {
-    let mut all = roots.roots().to_vec();
-    if let Some(home) = neha_home {
-        // `resolved_path` resolves the existing prefix through symlinks and
-        // keeps a missing tail, while `canonicalize` would fail as soon as the
-        // directory has not been created yet.
-        let home = resolved_path(&home);
-        if !all.contains(&home) {
-            all.push(home);
-        }
-    }
-    neha_space::config::PrivateRoots::resolved(all, roots.is_complete())
-}
-
 /// Returns the Space home this process's environment names, if any.
 fn neha_home_root() -> Option<PathBuf> {
     std::env::var_os("NEHA_HOME")
         .map(PathBuf::from)
         .filter(|path| !path.as_os_str().is_empty())
-}
-
-/// Returns the private roots for already resolved inputs, without creating
-/// anything.
-///
-/// A directory that does not exist yet keeps its resolved path, so a
-/// credential written there later is already denied. A resolver that failed
-/// contributes no root but makes the result incomplete.
-pub(super) fn private_roots_for(
-    config_directory: Option<PathBuf>,
-    standard_config: Option<PathBuf>,
-    credential: Option<&Path>,
-) -> neha_space::config::PrivateRoots {
-    let mut roots = Vec::new();
-    let mut complete = true;
-    match config_directory {
-        Some(directory) => roots.push(directory),
-        None => complete = false,
-    }
-    match standard_config {
-        Some(directory) => roots.push(directory),
-        None => complete = false,
-    }
-    match credential.and_then(|credential| {
-        credential
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-    }) {
-        Some(parent) => roots.push(parent.to_path_buf()),
-        None => complete = false,
-    }
-    neha_space::config::PrivateRoots::resolved(deduplicate_resolved(roots), complete)
 }
 
 /// Returns the directories a Bot must not reach, resolved and de-duplicated.
@@ -2219,19 +2057,6 @@ fn private_candidates(
         })?;
     candidates.push(parent);
     Ok(candidates)
-}
-
-/// Resolves the candidates and removes duplicates.
-fn deduplicate_resolved(candidates: Vec<PathBuf>) -> Vec<PathBuf> {
-    let mut seen = std::collections::HashSet::new();
-    let mut roots = Vec::new();
-    for candidate in candidates {
-        let root = resolved_path(&candidate);
-        if seen.insert(root.clone()) {
-            roots.push(root);
-        }
-    }
-    roots
 }
 
 /// Returns the files the file tools must refuse even when they appear later.
@@ -2391,14 +2216,16 @@ fn refuse_containment(
     };
     if inside {
         bail!(
-            "the workspace {} is inside {label} {}; choose a workspace outside it",
+            "the working directory {} is inside {label} {}; choose a working directory \
+             outside it",
             workspace.display(),
             protected.display()
         );
     }
     if contains {
         bail!(
-            "{label} {} is inside the workspace {}; choose a workspace that does not contain it",
+            "{label} {} is inside the working directory {}; choose a working directory \
+             that does not contain it",
             protected.display(),
             workspace.display()
         );
@@ -2574,20 +2401,23 @@ fn refuse_workspace_pair(left: &Path, right: &Path) -> Result<()> {
     };
     if same {
         bail!(
-            "the workspace {} is used by more than one Space; give each Space its own --workspace",
+            "the working directory {} is used by more than one Space; give each Space its \
+             own --workspace",
             left.display()
         );
     }
     if left_inside {
         bail!(
-            "the workspace {} is inside another Space's workspace {}; give each Space its own --workspace",
+            "the working directory {} is inside another Space's working directory {}; give \
+             each Space its own --workspace",
             left.display(),
             right.display()
         );
     }
     if right_inside {
         bail!(
-            "the workspace {} contains another Space's workspace {}; give each Space its own --workspace",
+            "the working directory {} contains another Space's working directory {}; give \
+             each Space its own --workspace",
             left.display(),
             right.display()
         );
@@ -3466,7 +3296,7 @@ mod pairings_tests {
             .unwrap_err()
             .to_string();
             assert!(
-                error.contains("another Space's workspace"),
+                error.contains("another Space's working directory"),
                 "{}: {error}",
                 candidate.display()
             );
@@ -3585,8 +3415,14 @@ mod pairings_tests {
         // Another Space's Workspace still refuses nesting beside protection.
         let other = root.join("spaces/one");
         for (workspace, words) in [
-            (other.join("nested"), "inside another Space's workspace"),
-            (root.join("spaces"), "contains another Space's workspace"),
+            (
+                other.join("nested"),
+                "inside another Space's working directory",
+            ),
+            (
+                root.join("spaces"),
+                "contains another Space's working directory",
+            ),
         ] {
             let error = refuse_protected_workspace_against(
                 &protected,
@@ -3695,7 +3531,7 @@ mod pairings_tests {
             std::fs::write(&path, document(bad).to_string()).unwrap();
             let error = format!("{:#}", Pairings::load_from(&path).unwrap_err());
             assert!(
-                error.contains("unusable Workspace") && error.contains(bad),
+                error.contains("unusable working directory") && error.contains(bad),
                 "{bad}: {error}"
             );
         }
@@ -3741,8 +3577,10 @@ mod pairings_tests {
             )
             .unwrap_err()
             .to_string();
+            let shown = bad.display().to_string();
             assert!(
-                error.contains("Workspace") || error.contains("workspace"),
+                error.contains("the pairing working directory is not usable")
+                    && error.contains(&shown),
                 "{bad:?}: {error}"
             );
         }

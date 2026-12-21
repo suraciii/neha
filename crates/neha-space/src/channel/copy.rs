@@ -3,11 +3,10 @@
 //! All user-visible strings sent to WeChat and Telegram live here so inbound
 //! replies, waiting cards, batches, errors, and summaries follow one consistent
 //! locale resolution rule:
-//! 1. Current Run `locale` (when available)
-//! 2. Cached inbound BCP-47 `language_code` (e.g. Telegram `from.language_code`)
-//! 3. Channel default (`Zh` for WeChat, `En` for Telegram)
-//!
-//! (PR 4B inserts persistent `user_locales` at priority 1.)
+//! 1. Persisted User UI locale (`user_locales`, `en-US` / `zh-CN`)
+//! 2. Current Run `locale` (when available)
+//! 3. Cached inbound BCP-47 `language_code` (e.g. Telegram `from.language_code`)
+//! 4. Channel default (`Zh` for WeChat, `En` for Telegram)
 
 use neha::record::{
     ActionTarget, ApprovalScope, BoardOpen, Caution, GroupOpen, OutgoingDraft, PluginsTab,
@@ -36,6 +35,15 @@ impl ChannelLocale {
         }
     }
 
+    /// Strictly validates one persisted UI locale value (`en-US` or `zh-CN`).
+    pub(crate) fn parse_strict(tag: &str) -> Option<&'static str> {
+        match tag.trim() {
+            "en-US" | "en-us" | "EN-US" => Some("en-US"),
+            "zh-CN" | "zh-cn" | "ZH-CN" => Some("zh-CN"),
+            _ => None,
+        }
+    }
+
     /// Returns the fallback language for one channel kind.
     pub(crate) const fn default_for(kind: ChannelKind) -> Self {
         match kind {
@@ -44,17 +52,30 @@ impl ChannelLocale {
         }
     }
 
+    /// Resolves the effective language from an optional persisted user locale,
+    /// optional Run locale, optional inbound language tag, and channel kind.
+    pub(crate) fn resolve_with_user(
+        user_locale: Option<&str>,
+        run_locale: Option<&str>,
+        inbound_language: Option<&str>,
+        kind: ChannelKind,
+    ) -> Self {
+        user_locale
+            .and_then(Self::from_tag)
+            .or_else(|| run_locale.and_then(Self::from_tag))
+            .or_else(|| inbound_language.and_then(Self::from_tag))
+            .unwrap_or_else(|| Self::default_for(kind))
+    }
+
     /// Resolves the effective language from an optional Run locale, optional
     /// inbound language tag, and channel kind.
+    #[cfg(test)]
     pub(crate) fn resolve(
         run_locale: Option<&str>,
         inbound_language: Option<&str>,
         kind: ChannelKind,
     ) -> Self {
-        run_locale
-            .and_then(Self::from_tag)
-            .or_else(|| inbound_language.and_then(Self::from_tag))
-            .unwrap_or_else(|| Self::default_for(kind))
+        Self::resolve_with_user(None, run_locale, inbound_language, kind)
     }
 
     /// Returns the BCP-47 tag recorded on inbound `MessageSend.locale`.
@@ -691,7 +712,7 @@ pub(crate) fn scope_text(locale: ChannelLocale, scope: &ApprovalScope) -> String
         ChannelLocale::Zh => match scope {
             ApprovalScope::Shell { prefix } => format!("以“{prefix}”开头的 shell 命令"),
             ApprovalScope::Files { path } => format!("“{path}”下的文件"),
-            ApprovalScope::Root {} => "Workspace 根目录下的文件".to_owned(),
+            ApprovalScope::Root {} => "工作目录根目录下的文件".to_owned(),
             ApprovalScope::Tool { tool } => format!("{tool} 这个工具的所有动作"),
             ApprovalScope::Script { skill, script } => format!("技能“{skill}”的脚本“{script}”"),
             ApprovalScope::Server { server } => {
@@ -707,7 +728,7 @@ pub(crate) fn scope_text(locale: ChannelLocale, scope: &ApprovalScope) -> String
         ChannelLocale::En => match scope {
             ApprovalScope::Shell { prefix } => format!("shell commands starting with \"{prefix}\""),
             ApprovalScope::Files { path } => format!("files under \"{path}\""),
-            ApprovalScope::Root {} => "files in the Workspace root".to_owned(),
+            ApprovalScope::Root {} => "files in the working directory root".to_owned(),
             ApprovalScope::Tool { tool } => format!("all actions of tool {tool}"),
             ApprovalScope::Script { skill, script } => {
                 format!("script \"{script}\" in skill \"{skill}\"")
@@ -838,12 +859,111 @@ pub(crate) fn callback_already_settled(locale: ChannelLocale) -> &'static str {
     }
 }
 
+pub(crate) fn settled_approval_elsewhere(
+    locale: ChannelLocale,
+    allow: bool,
+    lasting: bool,
+) -> &'static str {
+    match (locale, allow, lasting) {
+        (ChannelLocale::Zh, true, true) => "已在 Neha 客户端总是允许。",
+        (ChannelLocale::Zh, true, false) => "已在 Neha 客户端允许本次操作。",
+        (ChannelLocale::Zh, false, _) => "已在 Neha 客户端拒绝。",
+        (ChannelLocale::En, true, true) => "Always allowed in Neha.",
+        (ChannelLocale::En, true, false) => "Allowed once in Neha.",
+        (ChannelLocale::En, false, _) => "Denied in Neha.",
+    }
+}
+
+pub(crate) fn settled_expired(locale: ChannelLocale) -> &'static str {
+    match locale {
+        ChannelLocale::Zh => "该请求已过期。",
+        ChannelLocale::En => "This request expired.",
+    }
+}
+
+pub(crate) fn settled_question_elsewhere(
+    locale: ChannelLocale,
+    skipped: bool,
+    answer: Option<&str>,
+) -> String {
+    match (
+        locale,
+        skipped,
+        answer.map(str::trim).filter(|s| !s.is_empty()),
+    ) {
+        (ChannelLocale::Zh, true, _) => "已在 Neha 客户端跳过该提问。".to_owned(),
+        (ChannelLocale::En, true, _) => "Skipped in Neha.".to_owned(),
+        (ChannelLocale::Zh, false, Some(text)) => format!("已在 Neha 客户端回答：{text}"),
+        (ChannelLocale::En, false, Some(text)) => format!("Answered in Neha: {text}"),
+        (ChannelLocale::Zh, false, None) => "已在 Neha 客户端回答该提问。".to_owned(),
+        (ChannelLocale::En, false, None) => "Answered in Neha.".to_owned(),
+    }
+}
+
+pub(crate) fn settled_vault_elsewhere(locale: ChannelLocale, saved: bool) -> &'static str {
+    match (locale, saved) {
+        (ChannelLocale::Zh, true) => "凭据已在 Neha 客户端安全提交。",
+        (ChannelLocale::Zh, false) => "凭据请求已在 Neha 客户端拒绝。",
+        (ChannelLocale::En, true) => "Credential submitted securely in Neha.",
+        (ChannelLocale::En, false) => "Credential request declined in Neha.",
+    }
+}
+
+pub(crate) fn settled_takeover_elsewhere(locale: ChannelLocale, taken: bool) -> &'static str {
+    match (locale, taken) {
+        (ChannelLocale::Zh, true) => "已在 Neha 客户端接管屏幕。",
+        (ChannelLocale::Zh, false) => "接管请求已在 Neha 客户端暂不处理。",
+        (ChannelLocale::En, true) => "Screen takeover started in Neha.",
+        (ChannelLocale::En, false) => "Screen takeover declined in Neha.",
+    }
+}
+
+pub(crate) fn missed_notices_digest(locale: ChannelLocale, summaries: &[String]) -> String {
+    let count = summaries.len();
+    let header = match locale {
+        ChannelLocale::Zh => format!("你离开期间有 {count} 条未送达动态："),
+        ChannelLocale::En if count == 1 => {
+            "While your WeChat push window was closed, 1 update arrived:".to_owned()
+        }
+        ChannelLocale::En => {
+            format!("While your WeChat push window was closed, {count} updates arrived:")
+        }
+    };
+    let mut lines = Vec::with_capacity(count + 1);
+    lines.push(header);
+    for summary in summaries {
+        let trimmed = summary.trim();
+        if !trimmed.is_empty() {
+            lines.push(format!("• {trimmed}"));
+        }
+    }
+    lines.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn locale_resolution_follows_priority_and_channel_default() {
+        assert_eq!(
+            ChannelLocale::resolve_with_user(
+                Some("zh-CN"),
+                Some("en-US"),
+                Some("en"),
+                ChannelKind::Telegram
+            ),
+            ChannelLocale::Zh
+        );
+        assert_eq!(
+            ChannelLocale::resolve_with_user(
+                Some("en-US"),
+                Some("zh-CN"),
+                Some("zh"),
+                ChannelKind::Weixin
+            ),
+            ChannelLocale::En
+        );
         assert_eq!(
             ChannelLocale::resolve(Some("en-US"), Some("zh-hans"), ChannelKind::Weixin),
             ChannelLocale::En
@@ -864,5 +984,8 @@ mod tests {
             ChannelLocale::resolve(None, None, ChannelKind::Telegram),
             ChannelLocale::En
         );
+        assert_eq!(ChannelLocale::parse_strict("en-US"), Some("en-US"));
+        assert_eq!(ChannelLocale::parse_strict("zh-CN"), Some("zh-CN"));
+        assert_eq!(ChannelLocale::parse_strict("fr-FR"), None);
     }
 }

@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::computer::ComputerMcpServerConfigInput;
 use crate::error::ErrorCode;
 use crate::id::Id;
 use crate::memory::{MemoryKind, MemoryScope};
@@ -743,6 +744,30 @@ pub enum CommandCall {
         /// Whether to open the operating system's settings directly instead
         /// of showing the guided prompt.
         open_settings: bool,
+    },
+    /// Reads the Computer-local MCP servers one of the caller's Computers
+    /// has configured.
+    ///
+    /// Only the Computer's owner may read its local configuration; another
+    /// Member, including an Admin, is refused as if the Computer did not
+    /// exist. The configuration never enters the Space's Record.
+    ComputerMcpConfigGet {
+        /// The Computer whose local MCP servers to read.
+        computer: Id,
+    },
+    /// Replaces the Computer-local MCP servers one of the caller's Computers
+    /// has configured.
+    ///
+    /// Only the Computer's owner may change its local configuration. The
+    /// complete table travels, so a field the editing form does not change
+    /// (such as a working directory or a timeout override) survives a round
+    /// trip. The daemon validates, saves, and hot-reloads the configuration;
+    /// nothing is written to the Space's Record.
+    ComputerMcpConfigSet {
+        /// The Computer whose local MCP servers change.
+        computer: Id,
+        /// The complete server table the owner chose.
+        servers: Vec<ComputerMcpServerConfigInput>,
     },
     /// Renames a Desktop.
     ComputerRename {
@@ -1977,9 +2002,8 @@ pub struct McpAdd {
     pub name: String,
     /// The address the server speaks Streamable HTTP at.
     ///
-    /// Empty (or absent) names no new server: it attaches the Space's
-    /// credential to the existing stdio server of this name, which a package
-    /// brought, and which only the Admin may do.
+    /// An empty address is refused: Space reaches every MCP server over
+    /// Streamable HTTP and no longer launches a `stdio` server.
     #[serde(default)]
     pub url: String,
     /// Where the credential touches the record.
@@ -3641,17 +3665,23 @@ pub struct GroupUpdate {
 #[ts(export_to = "surface.ts")]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DispatchTarget {
-    /// A new Run queued behind the Bot's active Run.
+    /// A new Run queued behind the Bot's active Run in this Conversation.
     Queued {
         /// The Bot that works the Run.
         bot: Id,
         /// The Run.
         run: Id,
-        /// The Run's place in the Bot's queue.
+        /// The Run's place in this Conversation's queue for the Bot.
         position: u32,
         /// The normalized working directory, when the Run named one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cwd: Option<String>,
+        /// Whether this Run is queued at place 1 of its Conversation because
+        /// the Bot already executes `max_concurrent_runs_per_bot` Runs in
+        /// other Conversations.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        busy_elsewhere: Option<bool>,
     },
     /// A Message steered a Run that was already active.
     Steered {

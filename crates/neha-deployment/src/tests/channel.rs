@@ -2179,6 +2179,19 @@ async fn telegram_pairing_media_group_voice_inline_keyboard_and_wechat_coexisten
         }
         let _ = tokio::time::timeout(Duration::from_millis(200), tg.notify.notified()).await;
     }
+    // Give any racing outbound settle hook a moment to fire, then prove the
+    // Telegram callback produced exactly ONE editMessageText call (never double-edited).
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let card_edits: Vec<_> = tg
+        .edited_messages()
+        .into_iter()
+        .filter(|e| e["message_id"] == card_message_id)
+        .collect();
+    assert_eq!(
+        card_edits.len(),
+        1,
+        "Telegram callback must produce exactly 1 editMessageText call without double-editing: {card_edits:?}"
+    );
 
     // 8. Send a voice note -> verify it downloads as a file attachment with localized voice echo.
     tg.push_updates(vec![json!({
@@ -2219,6 +2232,351 @@ async fn telegram_pairing_media_group_voice_inline_keyboard_and_wechat_coexisten
             );
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    fixture.shutdown().await;
+    provider_task.abort();
+    tg_server.abort();
+    ilink_server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pr4b_persisted_delivered_cards_cross_client_telegram_edit_missed_digest_and_user_locale() {
+    let _channel_test = CHANNEL_TEST_LOCK.lock().await;
+    let _globals = ChannelGlobals;
+    let (ilink, ilink_server) = start_mock_ilink().await;
+    let (tg, tg_server) = start_mock_telegram().await;
+    let (provider_base, provider_task) = question_provider().await;
+
+    let fixture = SingleFixture::start(neha_space::config::DeploymentMode::Local, false).await;
+    let cookie = fixture.set_up(false).await;
+    let space_id = fixture
+        ._running
+        .hosting
+        .cp
+        .default_space_id()
+        .await
+        .expect("a default Space")
+        .expect("the default Space id");
+    let space = fixture
+        ._running
+        .hosting
+        .cp
+        .store()
+        .space(space_id)
+        .await
+        .expect("the Space row")
+        .expect("the Space");
+    let host_account = fixture
+        ._running
+        .hosting
+        .cp
+        .store()
+        .account(space.owner_account_id)
+        .await
+        .expect("the owner row")
+        .expect("the owner");
+    let server = fixture
+        ._running
+        .space_server_for_test(space_id)
+        .await
+        .expect("the default Space is open");
+    let subject = fixture
+        ._running
+        .hosting
+        .cp
+        .subject(space_id, host_account.id);
+    let owner = server
+        .identity
+        .delegated_account(neha_space::server::DELEGATED_ISSUER, &subject)
+        .await
+        .expect("the Owner identity")
+        .expect("the Owner joined the default Space");
+
+    let created = execute_test_command(
+        &server,
+        &owner,
+        CommandCall::BotCreate(BotCreate {
+            description: None,
+            name: "Persist Bot".to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+            picture: None,
+            instructions: None,
+        }),
+    )
+    .await
+    .expect("the Bot");
+    let chat_id: Id = created["chat"]["id"].as_str().unwrap().parse().unwrap();
+    execute_test_command(
+        &server,
+        &owner,
+        CommandCall::ProviderAdd(ProviderAdd {
+            name: Some("Scripted".to_owned()),
+            protocol: ProviderProtocol::ChatCompletions,
+            base_url: provider_base,
+            api_key: "sk-test".to_owned(),
+            models: Vec::new(),
+            declarations: vec![ModelDeclaration {
+                name: "fake-model".to_owned(),
+                overrides: ModelOverrides::default(),
+            }],
+            default_model: Some("fake-model".to_owned()),
+            thinking: None,
+            vendor: None,
+            metadata_vendor: None,
+            discover: false,
+            selected_models: Vec::new(),
+            enabled_models: Vec::new(),
+            personal: false,
+        }),
+    )
+    .await
+    .expect("the scripted Provider");
+
+    // 1. Validate PUT /api/me/locale (rejects invalid locale, accepts en-US & zh-CN).
+    let bad_locale = fixture
+        .put(
+            "/api/me/locale",
+            Some(&cookie),
+            json!({ "locale": "fr-FR" }),
+        )
+        .await;
+    assert_eq!(bad_locale.status(), StatusCode::BAD_REQUEST);
+    let en_locale = fixture
+        .put(
+            "/api/me/locale",
+            Some(&cookie),
+            json!({ "locale": "en-US" }),
+        )
+        .await;
+    assert_eq!(en_locale.status(), StatusCode::OK);
+    assert_eq!(
+        server.store.user_locale(owner.id).await.unwrap().as_deref(),
+        Some("en-US")
+    );
+
+    // 2. Connect WeChat and Telegram.
+    let wx_conn_id = bind_confirmed_connection(&fixture, &cookie, &server).await;
+    let tg_start = fixture
+        .post(
+            "/api/channels/telegram/auth/start",
+            Some(&cookie),
+            json!({ "bot_token": "9001:mock-tg-secret-token" }),
+        )
+        .await;
+    let tg_start: Value = tg_start.json().await.unwrap();
+    let auth_id: Id = tg_start["auth_id"].as_str().unwrap().parse().unwrap();
+    let start_code = tg_start["deep_link"]
+        .as_str()
+        .unwrap()
+        .split("?start=")
+        .nth(1)
+        .unwrap()
+        .to_owned();
+    tg.push_updates(vec![json!({
+        "update_id": 1,
+        "message": {
+            "message_id": 1,
+            "date": 1_700_000_000,
+            "chat": {"id": 777, "type": "private"},
+            "from": {"id": 777, "is_bot": false, "language_code": "zh"},
+            "text": format!("/start {start_code}"),
+        }
+    })]);
+    let tg_confirmed: Value = fixture
+        .get(
+            &format!("/api/channels/telegram/auth/{auth_id}"),
+            Some(&cookie),
+        )
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(tg_confirmed["status"], "confirmed");
+
+    // Because user_locales is en-US (priority 1), even WeChat /help answers in English
+    // and delivers a one-time missed-notice digest recorded while the 24h window was closed.
+    server
+        .store
+        .append_channel_missed_notice(
+            neha_record_sql::store::StoredChannelMissedNotice {
+                id: Id::new(),
+                connection_id: wx_conn_id,
+                kind: "task".to_owned(),
+                summary: "[Ops] Task completed: Nightly backup".to_owned(),
+                created_at: 1_000,
+            },
+            20,
+        )
+        .await
+        .unwrap();
+    ilink.push_batch(vec![json!({
+        "seq": 1,
+        "message_id": "wx-reopen-1",
+        "from_user_id": "wx-user",
+        "message_type": 1,
+        "context_token": "ctx-1",
+        "create_time_ms": 1_700_000_000_100u64,
+        "item_list": [{"type": 1, "text_item": {"text": "/help"}}],
+    })]);
+    let digest_and_help = wait_for_sent_where(&ilink, Duration::from_secs(20), |text| {
+        text.contains("Nightly backup")
+    })
+    .await;
+    assert!(
+        digest_and_help.iter().any(|text| text
+            .contains("While your WeChat push window was closed")
+            && text.contains("Nightly backup")),
+        "WeChat received English missed-notice digest on window reopen: {digest_and_help:?}"
+    );
+    // Ensure missed notices were cleared atomically (never repeated).
+    assert!(
+        server
+            .store
+            .take_channel_missed_notices(wx_conn_id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // 3. Switch user_locales to zh-CN -> Telegram Question card renders in Chinese,
+    // and settling it from Web/Desktop triggers editMessageText clearing Telegram's keyboard!
+    let zh_locale = fixture
+        .put(
+            "/api/me/locale",
+            Some(&cookie),
+            json!({ "locale": "zh-CN" }),
+        )
+        .await;
+    assert_eq!(zh_locale.status(), StatusCode::OK);
+
+    execute_test_command(
+        &server,
+        &owner,
+        CommandCall::MessageSend(MessageSend {
+            chat: chat_id,
+            text: "ask me now".to_owned(),
+            file: None,
+            files: Vec::new(),
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+            locale: None,
+        }),
+    )
+    .await
+    .expect("desktop message");
+    neha_space::server::test_support::wake_runtime_for_test(&server);
+
+    // Wait for Telegram Question card (rendered in Chinese per user_locales = zh-CN).
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    let tg_card = loop {
+        if let Some(msg) = tg.sent_messages().into_iter().find(|m| {
+            m["text"]
+                .as_str()
+                .is_some_and(|t| t.contains("Which region?"))
+        }) {
+            break msg;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            panic!(
+                "Telegram did not receive Question card: {:?}",
+                tg.sent_messages()
+            );
+        }
+        let _ = tokio::time::timeout(Duration::from_millis(200), tg.notify.notified()).await;
+    };
+    assert!(
+        tg_card["text"].as_str().unwrap().contains("提问"),
+        "Telegram card followed persisted user_locales = zh-CN: {}",
+        tg_card["text"]
+    );
+    let tg_msg_id = tg_card["assigned_message_id"].as_i64().unwrap();
+
+    // Also wait for WeChat to persist the delivered Question card, then wipe memory
+    // (simulating a Space restart / 5-min Cluster passivation) and prove the SQL row
+    // is present!
+    let _wx_card = wait_for_sent_where(&ilink, Duration::from_secs(20), |text| {
+        text.contains("Which region?")
+    })
+    .await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let persisted_wx = server
+            .store
+            .channel_delivered_cards_for_connection(wx_conn_id)
+            .await
+            .unwrap();
+        if !persisted_wx.is_empty() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "WeChat delivered card persisted in channel_delivered_cards"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    // Wipe in-memory delivered cache to simulate restart/passivation.
+    server.channels.retain_delivered(wx_conn_id, &[]);
+    assert!(server.channels.delivered_cards(wx_conn_id).is_empty());
+
+    // Now answer the Question via bare WeChat reply (`2`) AFTER in-memory cache was wiped:
+    // proves SQL-persisted `channel_delivered_cards` restores bare-reply routing AND
+    // proves settling the Question triggers Telegram `editMessageText` clearing the keyboard!
+    ilink.push_batch(vec![json!({
+        "seq": 2,
+        "message_id": "wx-bare-after-restart",
+        "from_user_id": "wx-user",
+        "message_type": 1,
+        "context_token": "ctx-2",
+        "create_time_ms": 1_700_000_000_200u64,
+        "item_list": [{"type": 1, "text_item": {"text": "2"}}],
+    })]);
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    loop {
+        let tg_edited = tg.edited_messages().into_iter().any(|edit| {
+            edit["message_id"] == tg_msg_id
+                && edit["reply_markup"]["inline_keyboard"] == json!([])
+                && edit["text"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("已在 Neha 客户端回答") && t.contains("US"))
+        });
+        let wx_settled = ilink
+            .sent_texts()
+            .iter()
+            .any(|text| text.contains("已提交你的选择"));
+        let chat_finished = server
+            .store
+            .reader()
+            .messages_after(chat_id, None, neha::seq::Seq::ZERO, None)
+            .await
+            .unwrap_or_default()
+            .iter()
+            .any(|m| m.text.contains("Picked US and finished."));
+        let wx_cards_cleared = server
+            .store
+            .channel_delivered_cards_for_connection(wx_conn_id)
+            .await
+            .unwrap_or_default()
+            .is_empty();
+        if tg_edited && wx_settled && chat_finished && wx_cards_cleared {
+            break;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            panic!(
+                "expected post-restart bare reply + Telegram editMessageText clear: tg_edited={:?}, wx_sent={:?}",
+                tg.edited_messages(),
+                ilink.sent_texts()
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
     }
 
     fixture.shutdown().await;

@@ -373,29 +373,6 @@ pub struct Startup {
     kek: Option<Arc<dyn neha_crypto::kek::KekProvider>>,
     containerized: bool,
     database_plan: crate::config::DatabasePlan,
-    /// Credential directories outside the Space home that the `stdio`
-    /// sandbox must deny, resolved by the caller that knows them.
-    private_roots: crate::config::PrivateRoots,
-}
-
-impl Startup {
-    /// Adds private roots the Space's `stdio` sandbox must deny.
-    ///
-    /// The start resolves the Space's own roots. A caller adds locations it
-    /// alone knows how to resolve, such as this machine's Computer
-    /// configuration directory and CLI session credential.
-    #[must_use]
-    pub fn with_private_roots(mut self, private_roots: crate::config::PrivateRoots) -> Self {
-        self.private_roots = private_roots;
-        self
-    }
-
-    /// Returns the extra private roots this start carries, for tests.
-    #[cfg(any(test, feature = "test-support"))]
-    #[must_use]
-    pub fn private_roots_for_test(&self) -> &[PathBuf] {
-        self.private_roots.roots()
-    }
 }
 
 /// A point-in-time snapshot of a Space's User roles and roster sequence.
@@ -1287,19 +1264,6 @@ pub mod test_support {
         server.worker_runtime.is_some()
     }
 
-    /// Returns whether the resolved policy allows `stdio` MCP servers.
-    pub fn stdio_allowed_for_test(server: &SpaceServer) -> bool {
-        server.config.policy.security.allow_stdio_mcp
-    }
-
-    /// Returns which local roots the real startup path created.
-    pub fn local_roots_for_test(server: &SpaceServer) -> (bool, bool) {
-        (
-            server.local_hosted.is_some(),
-            server.local_plugins.is_some(),
-        )
-    }
-
     /// Opens an independent PostgreSQL runtime for multi-owner tests.
     #[cfg(feature = "postgres")]
     pub async fn open_postgres(
@@ -1929,13 +1893,25 @@ pub mod test_support {
         bot: neha::id::Id,
         run: neha::id::Id,
     ) {
-        server.runs.set_active_run(bot, run, None);
+        let chat = server
+            .state
+            .read()
+            .ok()
+            .and_then(|state| {
+                state
+                    .runs
+                    .get(&run)
+                    .map(|view| view.chat)
+                    .or_else(|| state.bots.get(&bot).map(|view| view.chat))
+            })
+            .unwrap_or(bot);
+        server.runs.set_active_run(bot, chat, run, None);
         server.runs.enqueue_deps(&server.run_deps(), bot);
     }
 
-    /// Returns the active Run currently recorded on a Bot's main lane.
+    /// Returns an active Main-lane Run currently recorded on a Bot.
     pub fn active_run_for_test(server: &SpaceServer, bot: neha::id::Id) -> Option<neha::id::Id> {
-        server.runs.active_run(bot)
+        server.runs.any_active_main_run_for_test(bot)
     }
 
     /// Wakes one Bot's Run pump.
@@ -2686,11 +2662,6 @@ pub mod test_support {
 
     /// The most frame sources one Card's sandbox policy keeps.
     pub const MAX_FRAME_SOURCES: usize = crate::mcp::MAX_FRAME_SOURCES;
-
-    /// Whether this machine's sandbox can start a stdio server.
-    pub fn sandbox_smoke() -> bool {
-        crate::stdio::sandbox_smoke()
-    }
 
     /// The cookie name one browser sign-in's binding uses.
     pub fn sign_in_cookie_name(sign_in: neha::id::Id) -> String {

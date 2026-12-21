@@ -945,7 +945,7 @@ async fn computer_delete_with_space(
         )
     {
         return Err(ApiError::conflict(
-            "this Computer's Workspace is being archived or restored; retry once it finishes",
+            "this Computer's working directory is being archived or restored; retry once it finishes",
         ));
     }
     let secret_write = if kind == "ssh" {
@@ -1003,8 +1003,8 @@ async fn computer_delete_with_space(
                 ) =>
             {
                 return Err(ApiError::conflict(
-                    "this Computer's Workspace is being archived or restored; retry once it \
-                     finishes",
+                    "this Computer's working directory is being archived or restored; retry \
+                     once it finishes",
                 ));
             }
             _ => {

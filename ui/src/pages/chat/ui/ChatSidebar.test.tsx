@@ -83,29 +83,31 @@ afterEach(() => {
 });
 
 describe("ChatSidebar", () => {
-  it("opens Bot settings from the gear and closes the overview", () => {
+  it("opens Bot settings from the named action and closes the overview", () => {
     const { container, onBot, onClose } = view();
     expect(container.querySelector("#bot-overview")).toBe(container.querySelector(".computer"));
-    const gear = element<HTMLButtonElement>(container, ".computer__settings");
-    expect(gear.getAttribute("aria-label")).toBe("Bot settings");
-    fireEvent.click(gear);
+    const settings = element<HTMLButtonElement>(container, ".computer__settings");
+    expect(settings.textContent?.trim()).toBe("Bot settings");
+    expect(settings.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-gear");
+    fireEvent.click(settings);
     expect(onBot).toHaveBeenCalledWith("info");
 
     fireEvent.click(element<HTMLButtonElement>(container, ".computer__close"));
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("uses Back on the left and the settings gear on the right in full-page details", () => {
+  it("uses Back on the left and the named settings action on the right in full-page details", () => {
     const { container, onBot, onClose } = view({ fullPage: true });
     expect(container.querySelector(".computer__close")).toBeNull();
     expect(container.querySelector(".computer__back use")?.getAttribute("href")).toBe(
       "/sprite.svg#i-chevron-left",
     );
-    const gear = element<HTMLButtonElement>(container, ".computer__settings");
-    expect(gear.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-gear");
+    const settings = element<HTMLButtonElement>(container, ".computer__settings");
+    expect(settings.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-gear");
+    expect(settings.textContent?.trim()).toBe("Bot settings");
     fireEvent.click(element<HTMLButtonElement>(container, ".computer__back"));
     expect(onClose).toHaveBeenCalledTimes(1);
-    fireEvent.click(gear);
+    fireEvent.click(settings);
     expect(onBot).toHaveBeenCalledWith("info");
   });
 

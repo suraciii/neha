@@ -584,16 +584,16 @@ describe("the screen panel's starting note", () => {
       restoring: true,
     } as Computer;
     const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} computer={restoring} />);
-    expect(note(view)).toBe("Restoring workspace…");
+    expect(note(view)).toBe("Restoring working directory…");
     // The Space's ordinary wake and desktop stages do not replace the restore
     // note while the record still says the Workspace is restoring.
     flush(() => current().callbacks.onPhase?.("waking"));
-    expect(note(view)).toBe("Restoring workspace…");
+    expect(note(view)).toBe("Restoring working directory…");
     flush(() => current().callbacks.onPhase?.("starting_desktop"));
-    expect(note(view)).toBe("Restoring workspace…");
+    expect(note(view)).toBe("Restoring working directory…");
 
     flush(() => setLocale("zh-CN"));
-    expect(note(view)).toBe("正在恢复工作区…");
+    expect(note(view)).toBe("正在恢复工作目录…");
     live();
     expect(view.container.querySelector(".screen__note")).toBeNull();
   });

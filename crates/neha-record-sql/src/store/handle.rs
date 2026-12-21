@@ -40,8 +40,8 @@ use super::{
     AppendPlanner, AppendRequest, AppendResult, CommandRecord, EventPage, InboundClaim,
     MemberQuotaWrite, PlannedAppend, Projection, QuotaPolicyWrite, ReadBackend, ReasoningSummary,
     RecordBackend, Routing, RoutingIds, StoreError, StoreReader, StoredChannelConnection,
-    StoredPushSubscription, StoredReasoning, StoredRunMetadata, StoredSecret, StoredVaultValue,
-    WakeupContext, projected, read, sqlite,
+    StoredChannelDeliveredCard, StoredChannelMissedNotice, StoredPushSubscription, StoredReasoning,
+    StoredRunMetadata, StoredSecret, StoredVaultValue, WakeupContext, projected, read, sqlite,
 };
 use neha_record::state::cold_read;
 
@@ -498,6 +498,13 @@ impl ReadBackend for Store {
     ) -> BoxFuture<'_, Result<Option<neha_record::store::TaskCreatedOrigin>, StoreError>> {
         self.backend.task_created_origin(task)
     }
+    fn last_run_locale(
+        &self,
+        chat: Id,
+        acting: Id,
+    ) -> BoxFuture<'_, Result<Option<String>, StoreError>> {
+        self.backend.last_run_locale(chat, acting)
+    }
     fn projection_read(
         &self,
         request: read::ReadRequest,
@@ -820,6 +827,72 @@ impl RecordBackend for Store {
         user: Id,
     ) -> BoxFuture<'_, Result<Vec<Id>, StoreError>> {
         self.backend.delete_channel_connections_for_user(user)
+    }
+    fn save_channel_delivered_cards(
+        &self,
+        cards: Vec<StoredChannelDeliveredCard>,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        self.backend.save_channel_delivered_cards(cards)
+    }
+    fn channel_delivered_cards_for_connection(
+        &self,
+        connection: Id,
+    ) -> BoxFuture<'_, Result<Vec<StoredChannelDeliveredCard>, StoreError>> {
+        self.backend
+            .channel_delivered_cards_for_connection(connection)
+    }
+    fn channel_delivered_cards_for_card(
+        &self,
+        card_kind: String,
+        card_id: Id,
+    ) -> BoxFuture<'_, Result<Vec<StoredChannelDeliveredCard>, StoreError>> {
+        self.backend
+            .channel_delivered_cards_for_card(card_kind, card_id)
+    }
+    fn delete_channel_delivered_card(
+        &self,
+        card_kind: String,
+        card_id: Id,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        self.backend
+            .delete_channel_delivered_card(card_kind, card_id)
+    }
+    fn delete_channel_delivered_card_for_connection(
+        &self,
+        connection: Id,
+        card_kind: String,
+        card_id: Id,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        self.backend
+            .delete_channel_delivered_card_for_connection(connection, card_kind, card_id)
+    }
+    fn append_channel_missed_notice(
+        &self,
+        notice: StoredChannelMissedNotice,
+        max_per_connection: usize,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        self.backend
+            .append_channel_missed_notice(notice, max_per_connection)
+    }
+    fn take_channel_missed_notices(
+        &self,
+        connection: Id,
+    ) -> BoxFuture<'_, Result<Vec<StoredChannelMissedNotice>, StoreError>> {
+        self.backend.take_channel_missed_notices(connection)
+    }
+    fn user_locale(&self, user: Id) -> BoxFuture<'_, Result<Option<String>, StoreError>> {
+        self.backend.user_locale(user)
+    }
+    fn set_user_locale(
+        &self,
+        user: Id,
+        locale: String,
+        updated_at: i64,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        self.backend.set_user_locale(user, locale, updated_at)
+    }
+    fn delete_user_locale(&self, user: Id) -> BoxFuture<'_, Result<(), StoreError>> {
+        self.backend.delete_user_locale(user)
     }
     fn background_processes_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         self.backend.background_processes_ready()

@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Account, Bot, Commands, StandingWorkView } from "@/shared/api";
-import { setLocale } from "@/shared/i18n";
+import { setLocale, t } from "@/shared/i18n";
 import AutomationsPage from "./AutomationsPage";
 
 const bot = {
@@ -60,6 +60,7 @@ describe("AutomationsPage", () => {
         commands={transport}
         bots={[bot]}
         onOpenBot={onOpenBot}
+        onCompose={() => {}}
         onBack={() => {}}
       />
     ));
@@ -97,6 +98,7 @@ describe("AutomationsPage", () => {
         commands={transport}
         bots={[bot]}
         onOpenBot={() => {}}
+        onCompose={() => {}}
         onBack={() => {}}
       />
     ));
@@ -118,6 +120,7 @@ describe("AutomationsPage", () => {
         commands={transport}
         bots={[bot]}
         onOpenBot={() => {}}
+        onCompose={() => {}}
         onBack={() => {}}
       />
     ));
@@ -138,6 +141,7 @@ describe("AutomationsPage", () => {
         commands={transport}
         bots={[bot]}
         onOpenBot={() => {}}
+        onCompose={() => {}}
         onBack={() => {}}
       />
     ));
@@ -171,6 +175,7 @@ describe("AutomationsPage", () => {
         commands={transport}
         bots={[bot]}
         onOpenBot={() => {}}
+        onCompose={() => {}}
         onBack={() => {}}
       />
     ));
@@ -202,6 +207,7 @@ describe("AutomationsPage", () => {
         bots={[bot]}
         account={admin}
         onOpenBot={() => {}}
+        onCompose={() => {}}
         onBack={() => {}}
       />
     ));
@@ -251,6 +257,7 @@ describe("AutomationsPage", () => {
         bots={[bot]}
         account={member}
         onOpenBot={() => {}}
+        onCompose={() => {}}
         onBack={() => {}}
       />
     ));
@@ -279,6 +286,7 @@ describe("AutomationsPage", () => {
         account={admin}
         soloLocal
         onOpenBot={() => {}}
+        onCompose={() => {}}
         onBack={() => {}}
       />
     ));
@@ -306,6 +314,7 @@ describe("AutomationsPage", () => {
         account={admin}
         spacePaused={livePaused()}
         onOpenBot={() => {}}
+        onCompose={() => {}}
         onBack={() => {}}
       />
     ));
@@ -327,5 +336,199 @@ describe("AutomationsPage", () => {
     flush(() => setLivePaused(false));
     await waitFor(() => expect(runNow().disabled).toBe(false));
     expect(view.container.textContent).toContain("Automations are running");
+  });
+});
+
+describe("AutomationsPage management", () => {
+  const quill = { ...bot, id: "b2", name: "Quill" } as Bot;
+
+  function menuItem(label: string): HTMLButtonElement {
+    const item = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(
+      (candidate) => candidate.textContent?.trim() === label,
+    );
+    if (!item) throw new Error(`no menu item ${label}`);
+    return item;
+  }
+
+  it("filters the list by Bot from the filter chips", async () => {
+    const { commands: transport } = commands((name) => {
+      if (name === "standing_work_list") {
+        return [work(), work({ work: "w2", bot: "b2", name: "weekly review", seq: "2" })];
+      }
+      if (name === "space_settings") return { standing_work_paused: false };
+      return {};
+    });
+    const view = render(() => (
+      <AutomationsPage
+        open
+        commands={transport}
+        bots={[bot, quill]}
+        onCompose={() => {}}
+        onOpenBot={() => {}}
+        onBack={() => {}}
+      />
+    ));
+    await waitFor(() => expect(view.container.textContent).toContain("weekly review"));
+    const rowIds = () =>
+      [...view.container.querySelectorAll<HTMLElement>(".automations-page__row")].map((row) =>
+        row.getAttribute("data-work"),
+      );
+    expect(rowIds()).toEqual(["w1", "w2"]);
+    const chip = (label: string) => {
+      const found = [
+        ...view.container.querySelectorAll<HTMLButtonElement>(".automations-page__filters button"),
+      ].find((candidate) => candidate.textContent?.includes(label));
+      if (!found) throw new Error(`no filter chip ${label}`);
+      return found;
+    };
+    flush(() => fireEvent.click(chip("Quill")));
+    await waitFor(() => expect(rowIds()).toEqual(["w2"]));
+    expect(view.container.textContent).not.toContain("every morning");
+    flush(() => fireEvent.click(chip(t("automations.filterAll"))));
+    await waitFor(() => expect(rowIds()).toEqual(["w1", "w2"]));
+  });
+
+  it("expands a row's recent history and retries a failed read", async () => {
+    let fail = true;
+    const { commands: transport } = commands((name) => {
+      if (name === "standing_work_list") return [work()];
+      if (name === "space_settings") return { standing_work_paused: false };
+      if (name === "standing_work_history") {
+        if (fail) {
+          fail = false;
+          throw new Error("history read failed");
+        }
+        return [
+          {
+            scheduled_at: "2026-01-01T00:05:00Z",
+            fired_at: "2026-01-01T00:05:01Z",
+            outcome: { kind: "started", run: "r1" },
+            run_status: "succeeded",
+          },
+        ];
+      }
+      return {};
+    });
+    const view = render(() => (
+      <AutomationsPage
+        open
+        commands={transport}
+        bots={[bot]}
+        onCompose={() => {}}
+        onOpenBot={() => {}}
+        onBack={() => {}}
+      />
+    ));
+    await waitFor(() => expect(view.container.textContent).toContain("every morning"));
+    flush(() =>
+      fireEvent.click(
+        view.getByRole("button", { name: t("notify.rowMenu", { name: "every morning" }) }),
+      ),
+    );
+    await waitFor(() => expect(document.querySelector('[role="menuitem"]')).toBeTruthy());
+    flush(() => fireEvent.click(menuItem(t("bot.standing.action.history"))));
+    const history = () =>
+      view.container.querySelector<HTMLElement>('[data-automations-history="w1"]');
+    await waitFor(() =>
+      expect(history()?.querySelector(".automations-page__history-failed")).toBeTruthy(),
+    );
+    flush(() => fireEvent.click(history()!.querySelector("button")!));
+    await waitFor(() => expect(history()?.textContent).toContain("Run succeeded"));
+    expect(history()?.textContent).toContain("Started");
+  });
+
+  it("deletes an Automation only after an inline confirmation", async () => {
+    const { commands: transport, calls } = commands((name) => {
+      if (name === "standing_work_list") return [work()];
+      if (name === "space_settings") return { standing_work_paused: false };
+      return {};
+    });
+    const view = render(() => (
+      <AutomationsPage
+        open
+        commands={transport}
+        bots={[bot]}
+        onCompose={() => {}}
+        onOpenBot={() => {}}
+        onBack={() => {}}
+      />
+    ));
+    await waitFor(() => expect(view.container.textContent).toContain("every morning"));
+    flush(() =>
+      fireEvent.click(
+        view.getByRole("button", { name: t("notify.rowMenu", { name: "every morning" }) }),
+      ),
+    );
+    await waitFor(() => expect(document.querySelector('[role="menuitem"]')).toBeTruthy());
+    flush(() => fireEvent.click(menuItem(t("bot.standing.action.delete"))));
+    await waitFor(() =>
+      expect(
+        view.getByRole("button", { name: t("bot.standing.action.confirmDelete") }),
+      ).toBeTruthy(),
+    );
+    expect(calls.some((call) => call.name === "standing_work_remove")).toBe(false);
+    flush(() =>
+      fireEvent.click(view.getByRole("button", { name: t("bot.standing.action.confirmDelete") })),
+    );
+    await waitFor(() =>
+      expect(calls).toContainEqual({
+        name: "standing_work_remove",
+        args: { work: "w1" },
+      }),
+    );
+  });
+
+  it("opens the Bot's Chat with a ready prompt for new and changed Automations", async () => {
+    const { commands: transport } = commands((name) => {
+      if (name === "standing_work_list") {
+        return [work(), work({ work: "w2", bot: "b2", name: "weekly review", seq: "2" })];
+      }
+      return { standing_work_paused: false };
+    });
+    const onCompose = vi.fn();
+    const view = render(() => (
+      <AutomationsPage
+        open
+        commands={transport}
+        bots={[bot, quill]}
+        onCompose={onCompose}
+        onOpenBot={() => {}}
+        onBack={() => {}}
+      />
+    ));
+    await waitFor(() => expect(view.container.textContent).toContain("weekly review"));
+
+    // The page-level entry names the Bot through a small menu.
+    flush(() => fireEvent.click(view.getByRole("button", { name: t("automations.new") })));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    const scout = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(
+      (item) => item.textContent?.includes("Scout"),
+    );
+    if (!scout) throw new Error("no Scout menu item");
+    flush(() => fireEvent.click(scout));
+    expect(onCompose).toHaveBeenCalledWith(bot, t("chat.sidebar.scheduleDraft"));
+    onCompose.mockClear();
+
+    // Each Bot row starts the same creation for its own Bot.
+    flush(() =>
+      fireEvent.click(
+        view.getByRole("button", { name: t("automations.newFor", { name: "Scout" }) }),
+      ),
+    );
+    expect(onCompose).toHaveBeenCalledWith(bot, t("chat.sidebar.scheduleDraft"));
+    onCompose.mockClear();
+
+    // A row's menu starts a change for that Automation.
+    flush(() =>
+      fireEvent.click(
+        view.getByRole("button", { name: t("notify.rowMenu", { name: "every morning" }) }),
+      ),
+    );
+    await waitFor(() => expect(document.querySelector('[role="menuitem"]')).toBeTruthy());
+    flush(() => fireEvent.click(menuItem(t("automations.editInChat"))));
+    expect(onCompose).toHaveBeenCalledWith(
+      bot,
+      t("automations.draft.edit", { name: "every morning" }),
+    );
   });
 });

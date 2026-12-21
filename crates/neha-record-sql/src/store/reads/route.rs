@@ -207,6 +207,40 @@ pub async fn read_task_created_origin(
     }))
 }
 
+/// Returns the UI locale recorded on the most recent `RunQueued` event for
+/// `(chat, acting)`, if any.
+///
+/// The `runs` projection keeps no locale column and terminal Runs leave Hot
+/// state, so the durable `RunQueued` event payload is the authoritative source.
+pub async fn read_last_run_locale(
+    exec: &mut DbExec<'_>,
+    chat: Id,
+    acting: Id,
+) -> Result<Option<String>, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT ")
+        .json_text_field("data", "locale")
+        .push(" AS locale FROM events WHERE ")
+        .where_space()
+        .push("kind = ")
+        .bind(EventKind::RunQueued.as_str())
+        .push(" AND acting = ")
+        .bind(acting)
+        .push(" AND ")
+        .json_text_field("data", "chat")
+        .push(" = ")
+        .bind(chat)
+        .push(" AND ")
+        .json_text_field("data", "locale")
+        .push(" IS NOT NULL ORDER BY seq DESC LIMIT 1");
+    let Some(row) = exec.fetch_optional(q).await? else {
+        return Ok(None);
+    };
+    Ok(row
+        .get_opt_str("locale")?
+        .filter(|value| !value.trim().is_empty()))
+}
+
 /// Reads one event page, filtering out unknown presentation-class rows.
 ///
 /// Reads the physical event page BEFORE checking `meta.floor_seq` so that

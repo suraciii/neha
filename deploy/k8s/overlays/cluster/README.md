@@ -94,7 +94,7 @@ holds no S3 or PostgreSQL credentials. The base `allow-transfer-https-ipv4` and
 private, CGNAT, link-local, metadata, loopback, unspecified, IPv4-mapped, and
 NAT64 ranges. The Supervisor-created transfer Jobs match neither `allow-space`
 nor the `neha-system` `allow-workers` ingress selector. See
-[Archive silent Workspaces](../../../../docs/cluster.md#archive-silent-workspaces)
+[Archive silent working directories](../../../../docs/cluster.md#archive-silent-working-directories)
 for the transfer Job contract, failure semantics, and the schema 45 and 46
 rollout gates.
 

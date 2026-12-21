@@ -19,13 +19,12 @@ use serde_json::json;
 
 use crate::commands::plane::CommandPlane;
 use crate::commands::runs::{
-    McpCredentialFuture, RunMcpCapabilities, RunRuntime, StdioSpecFuture, discover_tools,
-    ssh_runtime,
+    McpCredentialFuture, RunMcpCapabilities, RunRuntime, discover_tools, ssh_runtime,
 };
-use crate::commands::{selected_mcp_credential, stdio_spec, store_error};
+use crate::commands::{selected_mcp_credential, store_error};
 use crate::computer_link::ComputerLinks;
 use crate::error::ApiError;
-use crate::local::{LocalPluginRoot, LocalSandboxRoot};
+use crate::local::LocalSandboxRoot;
 use crate::remote::{RemoteConnector, RemoteRuntime, TIMEOUT_GRACE};
 use crate::secrets::Secrets;
 use crate::workers::DemandKind;
@@ -94,7 +93,6 @@ pub(crate) async fn finish_quiet_run(
     let state: neha_record::state::StateRef<'_> = &plane.state;
     let blobs: &Blobs = &plane.blobs;
     let local: Option<&LocalSandboxRoot> = plane.local_hosted.as_ref();
-    let local_plugins: Option<&LocalPluginRoot> = plane.local_plugins.as_ref();
     let instructions_only: bool = plane.config.skills.instructions_only;
     let secrets: &Secrets = &plane.secrets;
     let model: &dyn BotModelPort = deps.model.as_ref();
@@ -320,7 +318,6 @@ pub(crate) async fn finish_quiet_run(
         computer: pending.computer,
         state,
         store,
-        local_plugins,
         blobs,
         bot: pending.bot.id,
         run: pending.run,
@@ -750,8 +747,6 @@ pub(crate) async fn finish_run(
 ) -> Result<Finished, ApiError> {
     let store: &ProjectedStore = plane.store.as_ref();
     let state: neha_record::state::StateRef<'_> = &plane.state;
-    let blobs: &Blobs = &plane.blobs;
-    let local_plugins: Option<&LocalPluginRoot> = plane.local_plugins.as_ref();
     let instructions_only: bool = plane.config.skills.instructions_only;
     let secrets: &Secrets = &plane.secrets;
     let model: &dyn BotModelPort = deps.model.as_ref();
@@ -778,9 +773,7 @@ pub(crate) async fn finish_run(
     // the prompt they shape, and the run itself uses the same offer.
     let mut offered = offered_tools(
         state,
-        local_plugins,
         store,
-        blobs,
         plane.config.policy.security.clone(),
         &plane.oauth,
         &deployment_oauth_clients,
@@ -917,7 +910,6 @@ pub(crate) async fn finish_run_with(
     let state: neha_record::state::StateRef<'_> = &plane.state;
     let blobs: &Blobs = &plane.blobs;
     let local: Option<&LocalSandboxRoot> = plane.local_hosted.as_ref();
-    let local_plugins: Option<&LocalPluginRoot> = plane.local_plugins.as_ref();
     let instructions_only: bool = plane.config.skills.instructions_only;
     let secrets: &Secrets = &plane.secrets;
     let model: &dyn BotModelPort = deps.model.as_ref();
@@ -927,6 +919,7 @@ pub(crate) async fn finish_run_with(
     let screens: &crate::screens::Screens = &plane.screens;
     let locks: &crate::commands::Locks = &plane.locks;
     let runs: &RunQueue = &plane.runs;
+    let mut screen_lease_guard = crate::screens::RunScreenLeaseGuard::new(screens, pending.run);
 
     let computer = pending.computer;
     // A Vault entry that cannot be read no longer stops the run: each
@@ -1011,7 +1004,7 @@ pub(crate) async fn finish_run_with(
         (Some("local"), _) | (Some("hosted"), true) => {
             if kind.as_deref() == Some("hosted") && pending.cwd.is_some() {
                 let outcome = RunOutcome::Reply {
-                    text: "I could not start my Computer: a Hosted Computer works only in its Workspace."
+                    text: "I could not start my Computer: a Hosted Computer works only in its working directory."
                         .to_owned(),
                     usage: neha::usage::Usage::default(),
                     succeeded: false,
@@ -1072,7 +1065,7 @@ pub(crate) async fn finish_run_with(
         _ => {
             if pending.cwd.is_some() {
                 let outcome = RunOutcome::Reply {
-                    text: "I could not start my Computer: a Hosted Computer works only in its Workspace."
+                    text: "I could not start my Computer: a Hosted Computer works only in its working directory."
                         .to_owned(),
                     usage: neha::usage::Usage::default(),
                     succeeded: false,
@@ -1215,7 +1208,6 @@ pub(crate) async fn finish_run_with(
         computer,
         state,
         store,
-        local_plugins,
         blobs,
         bot: pending.bot.id,
         run: pending.run,
@@ -1235,7 +1227,7 @@ pub(crate) async fn finish_run_with(
         plane: Some(plane),
     };
     let meter = meter.unwrap_or_else(|| build_run_usage_meter(plane, &pending));
-    Box::pin(execute_run(RunExecution {
+    let result = Box::pin(execute_run(RunExecution {
         store,
         state,
         model,
@@ -1257,7 +1249,11 @@ pub(crate) async fn finish_run_with(
         meter: Some(meter),
     }))
     .await
-    .map_err(ApiError::from)
+    .map_err(ApiError::from);
+    if matches!(result, Ok(Finished::Waiting | Finished::SteersPending)) {
+        screen_lease_guard.keep();
+    }
+    result
 }
 
 /// Reads the Deployment's preconfigured OAuth clients only when the Bot has
@@ -1288,9 +1284,7 @@ pub(super) async fn deployment_oauth_clients_for_run(
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn offered_tools(
     state: neha_record::state::StateRef<'_>,
-    local_plugins: Option<&LocalPluginRoot>,
     store: &dyn neha_record_sql::store::RecordBackend,
-    blobs: &Blobs,
     security: crate::config::SecurityPolicy,
     oauth: &crate::oauth::OAuthClient,
     deployment: &[crate::config::OAuthClientConfig],
@@ -1307,7 +1301,6 @@ pub(crate) async fn offered_tools(
 ) -> OfferedTools {
     let mut offered = discover_tools(
         state,
-        local_plugins,
         store,
         secrets,
         bot,
@@ -1320,7 +1313,6 @@ pub(crate) async fn offered_tools(
         links,
         run_token,
         &CommandMcp {
-            blobs,
             security,
             oauth,
             deployment,
@@ -1430,7 +1422,6 @@ pub(crate) fn offer_multi_computer_tools(
 }
 
 pub(crate) struct CommandMcp<'a> {
-    pub(crate) blobs: &'a Blobs,
     pub(crate) security: crate::config::SecurityPolicy,
     /// The OAuth client that refreshes a sign-in's credential.
     pub(crate) oauth: &'a crate::oauth::OAuthClient,
@@ -1464,27 +1455,6 @@ impl RunMcpCapabilities for CommandMcp<'_> {
             self.security.clone(),
             server,
             acting,
-        ))
-    }
-
-    fn stdio_spec<'a>(
-        &'a self,
-        state: neha_record::state::StateRef<'a>,
-        local_plugins: Option<&'a LocalPluginRoot>,
-        secrets: &'a Secrets,
-        bot: Id,
-        acting: Id,
-        server: &'a neha_record::state::McpServerView,
-    ) -> StdioSpecFuture<'a> {
-        Box::pin(stdio_spec(
-            state,
-            local_plugins,
-            self.blobs,
-            self.security.allow_stdio_mcp,
-            secrets,
-            bot,
-            acting,
-            server,
         ))
     }
 }

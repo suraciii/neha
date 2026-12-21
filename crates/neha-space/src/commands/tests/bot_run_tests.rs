@@ -2575,7 +2575,7 @@ mod approval {
         let panel = panel_with("local", false, None).await;
         panel.set_policy(LocalExecutionPolicy::Allow);
         panel.allow_first_use();
-        let skill = add_script_skill(&panel, "email", "mail-read.sh", false, true, false);
+        let skill = add_script_skill(&panel, "email", "mail-read.sh", false, true, false, true);
         {
             let mut state = panel.space.state.write().expect("the Space state");
             state
@@ -3049,6 +3049,7 @@ mod approval {
         always_ask: bool,
         external_read: bool,
         outgoing_draft: bool,
+        read_only: bool,
     ) -> Id {
         let skill_id = Id::new();
         let spec = outgoing_draft.then(|| neha::record::OutgoingDraftSpec {
@@ -3076,6 +3077,7 @@ mod approval {
                 sha256: "a".repeat(64),
                 external_read,
                 always_ask,
+                read_only,
                 outgoing_draft: spec,
             }],
             script_safety_history: Default::default(),
@@ -3101,7 +3103,7 @@ mod approval {
         use neha::record::ApprovalMode;
 
         let panel = panel_with("hosted", false, None).await;
-        let skill_id = add_script_skill(&panel, "email", "mail-send.sh", true, false, false);
+        let skill_id = add_script_skill(&panel, "email", "mail-send.sh", true, false, false, false);
         for mode in [
             ApprovalMode::Standard,
             ApprovalMode::Auto,
@@ -3135,7 +3137,7 @@ mod approval {
         use neha::record::ApprovalMode;
 
         let panel = panel_with("local", false, None).await;
-        let skill_id = add_script_skill(&panel, "email", "mail-send.sh", false, false, true);
+        let skill_id = add_script_skill(&panel, "email", "mail-send.sh", false, false, true, false);
         {
             let mut state = panel.space.state.write().expect("the Space state");
             state.rules.push(neha_record::state::RuleView {
@@ -3203,6 +3205,89 @@ mod approval {
         };
         assert!(card.outgoing_draft.is_none());
         assert!(card.lasting_scope.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_read_only_mail_script_keeps_its_card_without_the_not_undoable_caution() {
+        let panel = panel_with("local", false, None).await;
+        panel.set_policy(LocalExecutionPolicy::AskEvery);
+        panel.allow_first_use();
+        let read_skill =
+            add_script_skill(&panel, "email", "mail-read.sh", false, true, false, true);
+        let read_arguments = json!({
+            "skill": "email",
+            "script": "mail-read.sh",
+            "arguments": ["folders"],
+        });
+        let ApprovalPlan::Wait(card) = panel.plan("run_skill_script", read_arguments.clone())
+        else {
+            panic!("the first read-only script run still asks");
+        };
+        assert_eq!(card.reason, ApprovalReason::FirstScriptRun);
+        let script = card
+            .dispatched
+            .script
+            .as_ref()
+            .expect("the dispatched script");
+        assert_eq!(script.skill, read_skill);
+        let read_only = {
+            let state = panel.space.state.read().expect("the Space state");
+            neha_bot::approval::skill_script_is_read_only(&state, script)
+        };
+        assert!(read_only);
+        assert!(
+            neha_bot::approval::cautions_for_call_with_script(
+                neha_loop::tools::RUN_SKILL_SCRIPT,
+                &read_arguments,
+                neha::folder::PathStyle::Posix,
+                read_only,
+            )
+            .is_empty(),
+            "a read-only mail script carries no NotUndoable caution"
+        );
+
+        let send_panel = panel_with("local", false, None).await;
+        send_panel.set_policy(LocalExecutionPolicy::AskEvery);
+        send_panel.allow_first_use();
+        let send_skill = add_script_skill(
+            &send_panel,
+            "email",
+            "mail-send.sh",
+            true,
+            false,
+            true,
+            false,
+        );
+        let send_arguments = json!({
+            "skill": "email",
+            "script": "mail-send.sh",
+            "arguments": ["--to", "ada@example.com", "--subject", "Hi", "--body", "Hello"],
+        });
+        let ApprovalPlan::Wait(card) = send_panel.plan("run_skill_script", send_arguments.clone())
+        else {
+            panic!("an outgoing-draft script always asks");
+        };
+        assert!(card.outgoing_draft.is_some());
+        let script = card
+            .dispatched
+            .script
+            .as_ref()
+            .expect("the dispatched script");
+        assert_eq!(script.skill, send_skill);
+        let read_only = {
+            let state = send_panel.space.state.read().expect("the Space state");
+            neha_bot::approval::skill_script_is_read_only(&state, script)
+        };
+        assert!(!read_only);
+        assert_eq!(
+            neha_bot::approval::cautions_for_call_with_script(
+                neha_loop::tools::RUN_SKILL_SCRIPT,
+                &send_arguments,
+                neha::folder::PathStyle::Posix,
+                read_only,
+            ),
+            vec![neha::record::Caution::NotUndoable]
+        );
     }
 
     #[tokio::test]
@@ -5851,7 +5936,7 @@ mod lifecycle {
         pending.cwd = Some("/home/ada/project".to_owned());
         pending.cwd_configured = true;
 
-        assert!(
+        assert!(matches!(
             start_run(
                 space.plane.store.as_ref(),
                 &space.plane.state,
@@ -5862,9 +5947,9 @@ mod lifecycle {
                 &space.plane.standing,
             )
             .await
-            .unwrap()
-            .is_some()
-        );
+            .unwrap(),
+            neha_bot::run::StartRunOutcome::Started(_)
+        ));
 
         let run_view = space.state.read().unwrap().runs[&run].clone();
         assert_eq!(run_view.status, RunStatus::Running);

@@ -135,43 +135,164 @@ export function toolDisplayName(tool: string, external = false): string {
   return t(key);
 }
 
+const SECRET_ACTION_TOOLS = new Set(["screen_act", "app_act", "app_type_secret"]);
+
+function localizeSummaryClauses(tool: string, text: string, external: boolean): string {
+  let out = text.replace(/… \((\d+) bytes omitted\) …/g, (_match, count: string) =>
+    t("tool.summary.bytesOmitted", { count }),
+  );
+  if (namesBuiltIn(tool, external) && SECRET_ACTION_TOOLS.has(tool)) {
+    if (tool === "app_type_secret") {
+      // `app_type_secret` formats one single secret action and never joins
+      // multiple secrets with commas, so keep commas inside window/control
+      // target names intact.
+      out = out.replace(
+        /^type secret "([^"]+)" \(([^)]+)\) into (.+)$/,
+        (_match, entry: string, field: string, target: string) =>
+          t("tool.summary.typeSecretFieldInto", { entry, field, target: target.trim() }),
+      );
+      out = out.replace(
+        /^type secret "([^"]+)" into (.+)$/,
+        (_match, entry: string, target: string) =>
+          t("tool.summary.typeSecretInto", { entry, target: target.trim() }),
+      );
+    }
+    out = out.replace(
+      /type secret "([^"]+)" \(([^)]+)\)/g,
+      (_match, entry: string, field: string) => t("tool.summary.typeSecretField", { entry, field }),
+    );
+    out = out.replace(/type secret "([^"]+)"/g, (_match, entry: string) =>
+      t("tool.summary.typeSecret", { entry }),
+    );
+  }
+  return out;
+}
+
+export interface ActionSummaryOptions {
+  /**
+   * The approval's recorded `cwd` when the caller knows it (`null` when the
+   * action had no `cwd`). When provided, directory suffix stripping/localization
+   * only touches an actual recorded `cwd` suffix and never rewrites literal
+   * command text such as `echo deployed (in staging)`.
+   */
+  cwd?: string | null;
+  /** Strip a matching ` (in <cwd>)` suffix instead of localizing it inline. */
+  stripCwd?: boolean;
+}
+
+function splitSummaryDirectory(
+  text: string,
+  options?: ActionSummaryOptions,
+): { body: string; dirSuffix: string } {
+  const hasExplicitCwd = options !== undefined && "cwd" in options;
+  if (hasExplicitCwd) {
+    const cleanCwd = options.cwd ? escapeControls(options.cwd) : null;
+    if (!cleanCwd) return { body: text, dirSuffix: "" };
+    const exactSuffix = ` (in ${cleanCwd})`;
+    if (text.endsWith(exactSuffix)) {
+      return {
+        body: text.slice(0, -exactSuffix.length),
+        dirSuffix: options.stripCwd ? "" : t("tool.summary.inDir", { dir: cleanCwd }),
+      };
+    }
+    // `browser_act` clips long recorded working directories at 128 bytes with
+    // a trailing `…`, so match a clipped prefix of the known `cwd` as well.
+    if (text.endsWith(")")) {
+      const marker = text.lastIndexOf(" (in ");
+      if (marker >= 0) {
+        const inner = text.slice(marker + 5, -1);
+        if (inner.endsWith("…")) {
+          const prefix = inner.slice(0, -1);
+          if (prefix.length > 0 && cleanCwd.startsWith(prefix)) {
+            return {
+              body: text.slice(0, marker),
+              dirSuffix: options.stripCwd ? "" : t("tool.summary.inDir", { dir: inner }),
+            };
+          }
+        }
+      }
+    }
+    return { body: text, dirSuffix: "" };
+  }
+  // Callers without a separate `cwd` field locate the last ` (in ...)` suffix
+  // by scanning for `lastIndexOf(" (in ")` + trailing `)`, which preserves
+  // directories containing parentheses like `C:\Program Files (x86)\MyApp`.
+  if (text.endsWith(")")) {
+    const marker = text.lastIndexOf(" (in ");
+    if (marker >= 0) {
+      const dir = text.slice(marker + 5, -1);
+      if (dir.length > 0) {
+        return {
+          body: text.slice(0, marker),
+          dirSuffix: t("tool.summary.inDir", { dir }),
+        };
+      }
+    }
+  }
+  return { body: text, dirSuffix: "" };
+}
+
 /**
  * The Space's one-line action summary, with the built-in tool's identifier
  * replaced by the reader's word for it. The Space writes two shapes:
- * `"{tool}: {detail}"` and `"{tool} on this Computer"`.
+ * `"{tool}: {detail}"` and `"{tool} on this Computer"`, optionally followed by
+ * `" (in {cwd})"`.
  */
-export function actionSummary(tool: string, summary: string, external = false): string {
-  if (!namesBuiltIn(tool, external)) return escapeControls(summary);
+export function actionSummary(
+  tool: string,
+  summary: string,
+  external = false,
+  options?: ActionSummaryOptions,
+): string {
+  const escaped = escapeControls(summary);
+  const { body, dirSuffix } = splitSummaryDirectory(escaped, options);
+  if (!namesBuiltIn(tool, external)) {
+    return `${localizeSummaryClauses(tool, body, external)}${dirSuffix}`;
+  }
   const name = toolDisplayName(tool);
-  if (summary === tool) return name;
-  const detail = summary.startsWith(`${tool}:`) ? summary.slice(tool.length + 1) : null;
+  if (body === tool) return `${name}${dirSuffix}`;
+  const detail = body.startsWith(`${tool}:`) ? body.slice(tool.length + 1) : null;
   if (detail !== null) {
-    return t("tool.summary", { tool: name, detail: escapeControls(detail.trim()) });
+    return `${t("tool.summary", {
+      tool: name,
+      detail: localizeSummaryClauses(tool, detail.trim(), external),
+    })}${dirSuffix}`;
   }
-  if (summary === `${tool} on this Computer`) {
-    return t("tool.summary.computer", { tool: name });
+  if (body === `${tool} on this Computer`) {
+    return `${t("tool.summary.computer", { tool: name })}${dirSuffix}`;
   }
-  return escapeControls(summary);
+  return `${localizeSummaryClauses(tool, body, external)}${dirSuffix}`;
 }
 
 /**
  * A waiting line's name for one action: the Space's summary when it already
  * names the tool, and the tool followed by that summary when it does not.
  */
-export function actionDetail(tool: string, summary: string, external = false): string {
-  if (!namesBuiltIn(tool, external)) return escapeControls(summary);
+export function actionDetail(
+  tool: string,
+  summary: string,
+  external = false,
+  options?: ActionSummaryOptions,
+): string {
+  const escaped = escapeControls(summary);
+  const { body, dirSuffix } = splitSummaryDirectory(escaped, options);
+  if (!namesBuiltIn(tool, external)) {
+    return `${localizeSummaryClauses(tool, body, external)}${dirSuffix}`;
+  }
   const name = toolDisplayName(tool);
-  if (summary.startsWith(`${tool}:`)) {
-    return t("tool.summary", {
+  if (body.startsWith(`${tool}:`)) {
+    return `${t("tool.summary", {
       tool: name,
-      detail: escapeControls(summary.slice(tool.length + 1).trim()),
-    });
+      detail: localizeSummaryClauses(tool, body.slice(tool.length + 1).trim(), external),
+    })}${dirSuffix}`;
   }
-  if (summary === `${tool} on this Computer`) {
-    return t("tool.summary.computer", { tool: name });
+  if (body === `${tool} on this Computer`) {
+    return `${t("tool.summary.computer", { tool: name })}${dirSuffix}`;
   }
-  if (summary === tool) return name;
-  return summary === "" ? name : `${name} · ${escapeControls(summary)}`;
+  if (body === tool) return `${name}${dirSuffix}`;
+  return body === ""
+    ? `${name}${dirSuffix}`
+    : `${name} · ${localizeSummaryClauses(tool, body, external)}${dirSuffix}`;
 }
 
 /**

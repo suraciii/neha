@@ -838,8 +838,14 @@ pub(super) async fn task_promote(
         queued: Vec::new(),
         events: appended.events,
     };
-    outcome.queued =
-        schedule_container_locked(context.store, context.state, context.runs, group).await?;
+    outcome.queued = schedule_container_locked(
+        context.store,
+        context.state,
+        context.runs,
+        group,
+        context.config.limits.max_concurrent_runs_per_bot,
+    )
+    .await?;
     drop(_group_lock);
     Ok(outcome)
 }
@@ -1514,7 +1520,6 @@ pub(crate) async fn board_create(
     } else {
         Some(context.locks.management().await)
     };
-    let _attachments = context.locks.board_attachments().await;
     if let Some(outcome) = replay_owned(
         context.store,
         command.command_id,
@@ -1630,7 +1635,6 @@ async fn board_grant_inner(
     } else {
         Some(context.locks.management().await)
     };
-    let _attachments = context.locks.board_attachments().await;
     let _group = context.locks.groups().lock_many(&[board]).await;
     if let Some(mut outcome) = replay_owned(
         context.store,
@@ -1644,14 +1648,7 @@ async fn board_grant_inner(
         // before the client saw the answer. A retry repeats that tail so a
         // ready Task is still woken.
         drop(_group);
-        outcome.queued = schedule_container(
-            context.store,
-            context.state,
-            context.locks.groups(),
-            context.runs,
-            board,
-        )
-        .await?;
+        outcome.queued = schedule_ready(context, board).await?;
         return Ok(outcome);
     }
     let was_shared;
@@ -1821,14 +1818,7 @@ async fn board_grant_inner(
     // for the next unrelated commit would leave it ready indefinitely, so the
     // Board is scheduled once its lock is released.
     drop(_group);
-    outcome.queued = schedule_container(
-        context.store,
-        context.state,
-        context.locks.groups(),
-        context.runs,
-        board,
-    )
-    .await?;
+    outcome.queued = schedule_ready(context, board).await?;
     Ok(outcome)
 }
 
@@ -2002,7 +1992,6 @@ pub(crate) async fn board_archive(
     archived: bool,
 ) -> Result<Outcome, ApiError> {
     let context = command.context;
-    let _attachments = context.locks.board_attachments().await;
     let _group = context.locks.groups().lock_many(&[board]).await;
     if let Some(mut outcome) = replay_owned(
         context.store,
@@ -2016,14 +2005,7 @@ pub(crate) async fn board_archive(
         // scheduling tail instead of returning a recorded, unwoken answer.
         if !archived {
             drop(_group);
-            outcome.queued = schedule_container(
-                context.store,
-                context.state,
-                context.locks.groups(),
-                context.runs,
-                board,
-            )
-            .await?;
+            outcome.queued = schedule_ready(context, board).await?;
         }
         return Ok(outcome);
     }
@@ -2045,8 +2027,14 @@ pub(crate) async fn board_archive(
     let mut outcome =
         append_board_change(command, vec![draft], json!({"board": board}), None).await?;
     // Restoration already holds the container lock; no second scheduler is needed.
-    outcome.queued =
-        schedule_container_locked(context.store, context.state, context.runs, board).await?;
+    outcome.queued = schedule_container_locked(
+        context.store,
+        context.state,
+        context.runs,
+        board,
+        context.config.limits.max_concurrent_runs_per_bot,
+    )
+    .await?;
     Ok(outcome)
 }
 
@@ -2196,7 +2184,6 @@ pub(crate) async fn board_update(
     } else {
         Some(context.locks.management().await)
     };
-    let _attachments = context.locks.board_attachments().await;
     let _group = context.locks.groups().lock_many(&[board]).await;
     if let Some(mut outcome) =
         replay_owned(context.store, command_id, &fingerprint, account).await?
@@ -2205,14 +2192,7 @@ pub(crate) async fn board_update(
         // before the client saw the answer. A retry repeats that tail so a
         // ready Task is still woken.
         drop(_group);
-        outcome.queued = schedule_container(
-            context.store,
-            context.state,
-            context.locks.groups(),
-            context.runs,
-            board,
-        )
-        .await?;
+        outcome.queued = schedule_ready(context, board).await?;
         return Ok(outcome);
     }
     if name.is_none()
@@ -2271,14 +2251,7 @@ pub(crate) async fn board_update(
     if appended.existing {
         let mut outcome = recorded_outcome(context.store, command_id).await?;
         drop(_group);
-        outcome.queued = schedule_container(
-            context.store,
-            context.state,
-            context.locks.groups(),
-            context.runs,
-            board,
-        )
-        .await?;
+        outcome.queued = schedule_ready(context, board).await?;
         return Ok(outcome);
     }
     let mut outcome = Outcome {
@@ -2290,14 +2263,7 @@ pub(crate) async fn board_update(
     // A changed claimant set or tag filter can make an already ready Task
     // runnable. Scheduling happens once the Board lock is released.
     drop(_group);
-    outcome.queued = schedule_container(
-        context.store,
-        context.state,
-        context.locks.groups(),
-        context.runs,
-        board,
-    )
-    .await?;
+    outcome.queued = schedule_ready(context, board).await?;
     Ok(outcome)
 }
 
@@ -2311,9 +2277,8 @@ pub(crate) async fn board_delete(
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
-    // Serialize with Board management. The reducer clears only references that
-    // still point to this Board, never a replacement made after this read.
-    let _attachments = context.locks.board_attachments().await;
+    // The reducer clears only references that still point to this Board, never
+    // a replacement made after this read.
     let group_ids = {
         let state = context
             .state
@@ -2440,7 +2405,7 @@ pub(super) fn board_show(
     })
 }
 
-/// Claims ready Tasks for idle Bots and records each claim with its Run.
+/// Claims ready Tasks for eligible Bots and records each claim with its Run.
 async fn schedule_ready(context: &CommandContext<'_>, group: Id) -> Result<Vec<Id>, ApiError> {
     schedule_container(
         context.store,
@@ -2448,6 +2413,7 @@ async fn schedule_ready(context: &CommandContext<'_>, group: Id) -> Result<Vec<I
         context.locks.groups(),
         context.runs,
         group,
+        context.config.limits.max_concurrent_runs_per_bot,
     )
     .await
 }
@@ -2460,6 +2426,7 @@ pub(crate) async fn schedule_container(
     groups: &crate::commands::GroupLocks,
     runs: &neha_bot::run::RunQueue,
     group: Id,
+    max_concurrent_runs: u32,
 ) -> Result<Vec<Id>, ApiError> {
     if take_schedule_failure(group) {
         return Err(ApiError::unavailable(
@@ -2467,22 +2434,66 @@ pub(crate) async fn schedule_container(
         ));
     }
     let _group_lock = groups.lock_many(&[group]).await;
-    schedule_container_locked(store, state, runs, group).await
+    schedule_container_locked(store, state, runs, group, max_concurrent_runs).await
 }
 
-/// Offers one Bot the Ready Tasks it may claim once nothing else holds it.
+/// Returns `(lane_active, total_active_lanes)` for `bot` in `group`:
+/// - `lane_active`: how many `queued` or `running` Main Runs `bot` currently
+///   holds in `group` (`0` means this container's lane is idle).
+/// - `total_active_lanes`: how many distinct Conversations currently hold a
+///   `queued` or `running` Main Run of `bot` (waiting Runs and Subagents are
+///   excluded).
+async fn bot_main_load(
+    store: &neha_record_sql::store::ProjectedStore,
+    bot: Id,
+    group: Id,
+) -> Result<(u64, usize), ApiError> {
+    let active = store
+        .reader()
+        .active_main_runs(bot)
+        .await
+        .map_err(store_error)?;
+    let mut lane_active = 0_u64;
+    let mut chats = HashSet::new();
+    for entry in active {
+        if entry.chat == group {
+            lane_active += 1;
+        }
+        chats.insert(entry.chat);
+    }
+    Ok((lane_active, chats.len()))
+}
+
+/// Returns how many distinct Conversations currently hold an active Main Run
+/// of `bot`.
+async fn bot_active_main_lanes(
+    store: &neha_record_sql::store::ProjectedStore,
+    bot: Id,
+) -> Result<HashSet<Id>, ApiError> {
+    let active = store
+        .reader()
+        .active_main_runs(bot)
+        .await
+        .map_err(store_error)?;
+    Ok(active.into_iter().map(|entry| entry.chat).collect())
+}
+
+/// Offers one Bot the Ready Tasks it may claim whenever a lane or concurrency
+/// slot opens up.
 ///
-/// A Task can turn Ready while its Bot works in a Chat or another container;
-/// no later event in the Task's own container wakes it. This pass visits the
-/// containers where the Bot is a Ready Task's assignee or a claimant, oldest
-/// Ready Task first, and stops at the first claim of this Bot. Each container
-/// is scheduled under its own lock, never two at once.
+/// A Task can turn Ready while its Bot is busy in the same container or at its
+/// per-Bot concurrency cap elsewhere; no later event in the Task's container
+/// wakes it. This pass visits open containers where the Bot's lane is idle and
+/// it is a Ready Task's assignee or a claimant, oldest Ready Task first, until
+/// the Bot reaches `max_concurrent_runs`. Each container is scheduled under its
+/// own lock, never two at once.
 pub(crate) async fn schedule_for_bot(
     store: &neha_record_sql::store::ProjectedStore,
     state: neha_record::state::StateRef<'_>,
     groups: &crate::commands::GroupLocks,
     runs: &neha_bot::run::RunQueue,
     bot: Id,
+    max_concurrent_runs: u32,
 ) -> Result<Vec<Id>, ApiError> {
     let containers = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
@@ -2495,19 +2506,23 @@ pub(crate) async fn schedule_for_bot(
                 .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
         })
     };
-    if containers.is_empty()
-        || store
-            .reader()
-            .active_run_count(bot)
-            .await
-            .map_err(store_error)?
-            != 0
-    {
+    if containers.is_empty() {
+        return Ok(Vec::new());
+    }
+    let active_lanes = bot_active_main_lanes(store, bot).await?;
+    if active_lanes.len() >= max_concurrent_runs as usize {
+        return Ok(Vec::new());
+    }
+    let candidate_containers: Vec<Id> = containers
+        .into_iter()
+        .filter(|id| !active_lanes.contains(id))
+        .collect();
+    if candidate_containers.is_empty() {
         return Ok(Vec::new());
     }
     let ready = store
         .reader()
-        .tasks_for_groups(&containers, true)
+        .tasks_for_groups(&candidate_containers, true)
         .await
         .map_err(store_error)?;
     let targets = {
@@ -2526,12 +2541,17 @@ pub(crate) async fn schedule_for_bot(
         targets
     };
     let mut queued = Vec::new();
+    let mut occupied = active_lanes.len();
     for container in targets {
-        let claimed = schedule_container(store, state, groups, runs, container).await?;
+        let claimed =
+            schedule_container(store, state, groups, runs, container, max_concurrent_runs).await?;
         let mine = claimed.contains(&bot);
         queued.extend(claimed);
         if mine {
-            break;
+            occupied += 1;
+            if occupied >= max_concurrent_runs as usize {
+                break;
+            }
         }
     }
     Ok(queued)
@@ -2546,6 +2566,7 @@ pub(crate) async fn schedule_ready_containers(
     state: neha_record::state::StateRef<'_>,
     groups: &crate::commands::GroupLocks,
     runs: &neha_bot::run::RunQueue,
+    max_concurrent_runs: u32,
 ) -> Result<Vec<Id>, ApiError> {
     let containers = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
@@ -2566,7 +2587,9 @@ pub(crate) async fn schedule_ready_containers(
     ready.dedup();
     let mut queued = Vec::new();
     for container in ready {
-        queued.extend(schedule_container(store, state, groups, runs, container).await?);
+        queued.extend(
+            schedule_container(store, state, groups, runs, container, max_concurrent_runs).await?,
+        );
     }
     Ok(queued)
 }
@@ -2632,6 +2655,7 @@ async fn schedule_container_locked(
     state: neha_record::state::StateRef<'_>,
     runs: &neha_bot::run::RunQueue,
     group: Id,
+    max_concurrent_runs: u32,
 ) -> Result<Vec<Id>, ApiError> {
     // An archived Board can still have ready Tasks from before the archive.
     {
@@ -2710,25 +2734,25 @@ async fn schedule_container_locked(
                 None => break,
             }
         };
-        // The projection counts a Bot's active Runs without scanning Hot.
-        // The Run pump records every new Run under the same admit lock, so the
-        // count this pass confirms after taking the lock is the one the claim
-        // joins.
-        let mut idle = None;
+        // A Bot is eligible for this container when its lane in `group` is
+        // idle and its total active Main lanes are below `max_concurrent_runs`.
+        // Spread work across multiple claimants by picking the eligible Bot
+        // with the fewest active Main lanes (`bots` is already sorted stably
+        // by Id, so ties break deterministically).
+        let mut chosen: Option<(Id, usize)> = None;
         for bot in bots {
-            let active = store
-                .reader()
-                .active_run_count(bot)
-                .await
-                .map_err(store_error)?;
-            if active == 0 {
-                idle = Some(bot);
-                break;
+            let (lane_active, total_lanes) = bot_main_load(store, bot, group).await?;
+            if lane_active == 0
+                && total_lanes < max_concurrent_runs as usize
+                && chosen.is_none_or(|(_, best)| total_lanes < best)
+            {
+                chosen = Some((bot, total_lanes));
             }
         }
-        let Some(bot) = idle else {
-            // Every eligible Bot works another Run; try the next ready Task
-            // and let a later pass claim this one.
+        let Some((bot, _)) = chosen else {
+            // Every eligible Bot either holds this container's lane or is at
+            // its concurrency limit; try the next ready Task and let a later
+            // pass claim this one.
             candidates[index] = None;
             continue;
         };
@@ -2736,11 +2760,7 @@ async fn schedule_container_locked(
             .take()
             .ok_or_else(|| ApiError::internal("the Board candidate disappeared"))?;
         let _admit = runs.admit(bot).await;
-        let active = store
-            .reader()
-            .active_run_count(bot)
-            .await
-            .map_err(store_error)?;
+        let (lane_active, total_lanes) = bot_main_load(store, bot, group).await?;
         let current_task = store
             .reader()
             .task_by_id(task_id)
@@ -2755,14 +2775,15 @@ async fn schedule_container_locked(
                 || state.container_archived(group)
                 || !state.can_act_in_conversation(group, bot, task.owner)
                 || !state.bots.contains_key(&bot)
-                || active != 0
+                || lane_active != 0
+                || total_lanes >= max_concurrent_runs as usize
             {
                 continue;
             }
         }
         let run = Id::new();
         let command = Id::new();
-        let position = active
+        let position = lane_active
             .checked_add(1)
             .and_then(|position| u32::try_from(position).ok())
             .ok_or_else(|| ApiError::internal("too many runs are active"))?;
@@ -3240,7 +3261,15 @@ async fn write_bot_tasks(
         return Ok((stored, Vec::new()));
     }
     drop(gate);
-    let queued = schedule_container(store, state, groups, runs, group).await?;
+    let queued = schedule_container(
+        store,
+        state,
+        groups,
+        runs,
+        group,
+        plane.standing.limits.max_concurrent_runs_per_bot,
+    )
+    .await?;
     Ok((result, queued))
 }
 
@@ -3401,7 +3430,15 @@ pub(crate) async fn settle_from_bot(
     }
     drop(gate);
     let queued = if target == TaskState::Ready {
-        schedule_container(store, state, groups, runs, view.group).await?
+        schedule_container(
+            store,
+            state,
+            groups,
+            runs,
+            view.group,
+            plane.standing.limits.max_concurrent_runs_per_bot,
+        )
+        .await?
     } else {
         Vec::new()
     };

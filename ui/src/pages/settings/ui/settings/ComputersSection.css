@@ -376,8 +376,8 @@
     border-top: 1px solid var(--line);
   }
 
-  /* Computer MCP servers are read-only here: the owner edits them on the
-     machine itself, so this section names state and tool count only. */
+  /* Computer MCP servers belong to the machine's owner: the section lists what
+     the daemon reported and offers one light form to change the table. */
   .computer-mcp {
     display: grid;
     gap: var(--sp-2);
@@ -399,11 +399,6 @@
     font-weight: 600;
   }
 
-  .computer-mcp__badge {
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-  }
-
   .computer-mcp__hint,
   .computer-mcp__empty,
   .computer-mcp__unknown {
@@ -421,6 +416,13 @@
     overflow-wrap: anywhere;
   }
 
+  .computer-mcp__status {
+    margin: 0;
+    color: var(--success);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
   .computer-mcp__list {
     display: grid;
     gap: 2px;
@@ -430,15 +432,35 @@
   }
 
   .computer-mcp__row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: var(--sp-2);
+    display: grid;
+    gap: var(--sp-1);
     min-width: 0;
     padding: 4px 0;
     color: var(--ink-2);
     font-size: var(--text-sm);
     line-height: 1.45;
+  }
+
+  .computer-mcp__row-main {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .computer-mcp__row-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .computer-mcp__row-actions .inline-confirm {
+    flex-basis: 100%;
+    min-width: 0;
+    margin-top: 0;
   }
 
   .computer-mcp__name {
@@ -461,6 +483,64 @@
   .computer-mcp__tools {
     margin-inline-start: auto;
     color: var(--ink-3);
+  }
+
+  .computer-mcp__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .computer-mcp__form {
+    display: grid;
+    gap: var(--sp-3);
+    min-width: 0;
+    padding-top: var(--sp-3);
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .computer-mcp__form-title {
+    margin: 0;
+    font-size: var(--text-md);
+    font-weight: 600;
+  }
+
+  .computer-mcp__env {
+    display: grid;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .computer-mcp__env-head {
+    display: grid;
+    gap: var(--sp-1);
+    min-width: 0;
+  }
+
+  .computer-mcp__env-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .computer-mcp__env-row .input {
+    flex: 1 1 140px;
+    min-width: 0;
+  }
+
+  /* The Advanced fold keeps an unconfigured machine's MCP section off the
+     first screen while its owner can still find and edit it. Its trigger wears
+     the shared details row so both folds open the same way. */
+  .computer-advanced > .disclosure__content {
+    padding: var(--sp-2) 0 var(--sp-3);
+  }
+
+  .computer-advanced .computer-mcp {
+    padding-top: 0;
+    border-top: 0;
   }
 
   .computer-device__details > .disclosure__trigger {
@@ -909,6 +989,14 @@
     font-size: var(--text-lg);
     font-weight: 500;
     line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+
+  .computers-row__meta {
+    min-width: 0;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.4;
     overflow-wrap: anywhere;
   }
 

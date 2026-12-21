@@ -296,7 +296,7 @@ static PACKAGES: LazyLock<[BuiltinPackage; 11]> = LazyLock::new(|| {
         ),
         package(
             "email",
-            "1.0.0",
+            "1.1.0",
             "Read, search, and draft mail in any IMAP/SMTP mailbox, and send only after you approve the draft.",
             "communication",
             &["email", "mail", "inbox", "imap", "smtp"],

@@ -222,6 +222,8 @@ function defaults(): Props {
       onReset: async () => true,
       onSetExecutionPolicy: async () => true,
       onSetWorkspace: async () => ({ ok: true }),
+      onGetMcpConfig: async () => ({ servers: [] }),
+      onSetMcpConfig: async () => ({ servers: [] }),
       onSetScreenGeometry: async () => true,
       onRunningProcesses: async () => 0,
       onWatchProcessChanges: () => () => {},
@@ -423,7 +425,11 @@ describe("SettingsDialog section boundaries", () => {
     });
 
     expect(view.baseElement.querySelector(".settings-section__title")?.textContent).toBe("Members");
-    expect(view.baseElement.querySelector('[aria-label="Invitations"]')).toBeTruthy();
+    // Without the Deployment's own answer the invitation entry is not offered:
+    // no list, no action, and the title does not promise invitations.
+    expect(view.baseElement.querySelector('[aria-label="Invitations"]')).toBeNull();
+    expect(screen.queryByRole("button", { name: "Invite member" })).toBeNull();
+    expect(view.baseElement.querySelector(".settings__heading")?.textContent).toBe("Members");
     expect(view.baseElement.textContent).toContain("Grace");
     expect(view.baseElement.textContent).toContain("Member");
     expect(view.baseElement.textContent).not.toContain("Authenticator on");
@@ -786,7 +792,7 @@ describe("SettingsDialog section boundaries", () => {
     flush(() =>
       fireEvent.click(element(view.baseElement, '.computers-detail [aria-haspopup="menu"]')),
     );
-    fireEvent.click(screen.getByRole("menuitem", { name: /Reset Workspace/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Reset working directory/ }));
     flush();
     expect(button(view.baseElement, "Reset Nova's Computer?")).toBeTruthy();
 
@@ -941,6 +947,32 @@ describe("SettingsDialog section boundaries", () => {
     expect(view.baseElement.querySelector(".settings__pane")).toBeNull();
     view.open("members");
     expect(view.baseElement.querySelector(".invite__link,.invite__qr")).toBeNull();
+  });
+
+  it("retires the one-time invitation link when the reader switches sections", async () => {
+    const view = renderDialog("members", {
+      state: { invitations: [invitation] },
+      actions: {
+        onInvite: async () => ({
+          invitation,
+          url: `${location.origin}/space-invite#one-time-secret`,
+        }),
+      },
+    });
+
+    flush(() => fireEvent.click(button(view.baseElement, "Invite member")));
+    fireEvent.click(button(view.baseElement, "Create invitation"));
+    await waitFor(() => expect(view.baseElement.querySelector(".invite__link")).toBeTruthy());
+    expect(view.baseElement.querySelector(".invite__qr")).toBeTruthy();
+
+    view.open("models");
+    view.open("members");
+    expect(view.baseElement.querySelector(".invite__link")).toBeNull();
+    expect(view.baseElement.querySelector(".invite__qr")).toBeNull();
+    expect(button(view.baseElement, "Invite member")).toBeTruthy();
+    expect(view.baseElement.querySelector(".row.settings-invite")?.textContent).toContain(
+      "For Grace",
+    );
   });
 
   it("keeps a phone's Account drafts after Back", () => {

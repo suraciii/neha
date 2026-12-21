@@ -2,11 +2,16 @@
 import { lazy } from "solid-js";
 
 export {
+  type ComputerDetailRequest,
   clearComputerAddRequest,
+  clearComputerDetailRequest,
   clearModelConfigRequest,
+  computerDetailRequest,
+  consumeComputerDetail,
   effectiveSettingsSection,
   normalizeSettingsSection,
   requestComputerAdd,
+  requestComputerDetail,
   requestModelConfig,
   type SettingsSection,
 } from "./model/route";

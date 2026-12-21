@@ -6,6 +6,7 @@ import {
   api,
   type Commands,
   type Computer,
+  type ComputerMcpServerConfig,
   type ComputerSshCreate,
   type CreatedSpaceInvitation,
   type DeploymentConfig,
@@ -930,6 +931,99 @@ describe("Local Computer working directory", () => {
 
     expect(state.managing).toBe(false);
     expect(state.manageError).toBeNull();
+  });
+});
+
+describe("Computer MCP configuration", () => {
+  const server: ComputerMcpServerConfig = {
+    name: "alpha",
+    command: "node",
+    args: ["server.js"],
+    env: { TOKEN: "x" },
+    cwd: "/srv/app",
+    idle_timeout_secs: 900,
+    startup_timeout_secs: 30,
+    call_timeout_secs: 120,
+  };
+  const local = {
+    id: "c1",
+    owner: "u1",
+    kind: "local",
+    online: true,
+    workspace: "/w",
+    name: "Work",
+    sharing: "exclusive",
+    space: false,
+    screen: false,
+    app_control: false,
+    permissions: [],
+    asleep: false,
+    starting: false,
+    supports_grants: true,
+    supports_full_access: true,
+    supports_cwd: true,
+    path_style: "posix",
+    sandboxed: true,
+    mcp_servers: [{ name: "alpha", state: "running", tool_count: 2 }],
+    mcp_error: "mcp.json must be private to its owner",
+  } satisfies Computer;
+
+  it("reads the complete table over the owner-only command", async () => {
+    const { settings, command } = harness(account, config, (name) => {
+      if (name === "computer_mcp_config_get") return { servers: [server] };
+      return undefined;
+    });
+    await expect(settings.getComputerMcpConfig({ id: "c1" } as Computer)).resolves.toEqual({
+      servers: [server],
+    });
+    expect(command).toHaveBeenCalledWith("computer_mcp_config_get", { computer: "c1" });
+  });
+
+  it("saves the whole table and applies the refreshed inventory at once", async () => {
+    const gamma: ComputerMcpServerConfig = {
+      name: "gamma",
+      command: "uvx",
+      args: ["mcp-gamma"],
+      cwd: "/srv/gamma",
+      idle_timeout_secs: 60,
+      startup_timeout_secs: 20,
+      call_timeout_secs: 10,
+    };
+    const { settings, command, onComputerUpdated } = harness(account, config, (name) => {
+      if (name === "computer_mcp_config_set") return { servers: [server, gamma] };
+      return undefined;
+    });
+    await expect(settings.setComputerMcpConfig(local, [server, gamma])).resolves.toEqual({
+      servers: [server, gamma],
+    });
+    expect(command).toHaveBeenCalledWith("computer_mcp_config_set", {
+      computer: "c1",
+      servers: [server, gamma],
+    });
+    expect(onComputerUpdated).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: "c1",
+        mcp_servers: [
+          { name: "alpha", state: "running", tool_count: 2 },
+          { name: "gamma", state: "idle" },
+        ],
+      }),
+    );
+    expect(onComputerUpdated.mock.calls[0]?.[0]).not.toHaveProperty("mcp_error");
+  });
+
+  it("keeps the shared list untouched when the daemon refuses the table", async () => {
+    const { settings, onComputerUpdated } = harness(account, config, (name) => {
+      if (name === "computer_mcp_config_set") {
+        return { servers: [], error: "mcp.json configures more than 32 MCP servers" };
+      }
+      return undefined;
+    });
+    await expect(settings.setComputerMcpConfig(local, [])).resolves.toEqual({
+      servers: [],
+      error: "mcp.json configures more than 32 MCP servers",
+    });
+    expect(onComputerUpdated).not.toHaveBeenCalled();
   });
 });
 

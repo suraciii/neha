@@ -1,7 +1,7 @@
 // One Board's management sheet grants and revokes Bots by ID. Two Bots named
 // alike must read apart wherever the sheet lets the User act on one.
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Account, BoardView, Bot, Commands, Computer, User } from "@/shared/api";
 import { api, ProtocolError } from "@/shared/api";
@@ -91,7 +91,7 @@ function renderSheet(
     onOpenBotModel?: (botId: string) => void;
   } = {},
 ) {
-  const command = vi.fn(async (_name: string, ..._args: unknown[]) => ({}));
+  const command = vi.fn(async (_name: string, ..._args: unknown[]): Promise<unknown> => ({}));
   const onRefresh = vi.fn(async () => {});
   const view = render(() => (
     <BoardSettingsSheet
@@ -111,6 +111,39 @@ function renderSheet(
   ));
   return { command, onRefresh, view };
 }
+
+function renderLiveSheet(initial: BoardView, options: { users?: User[]; bots?: Bot[] } = {}) {
+  const [board, setBoard] = createSignal(initial);
+  const command = vi.fn(async (_name: string, ..._args: unknown[]): Promise<unknown> => ({}));
+  const onRefresh = vi.fn(async () => {});
+  const view = render(() => (
+    <BoardSettingsSheet
+      board={board}
+      account={account}
+      users={options.users ?? []}
+      bots={options.bots ?? twins}
+      computers={[localComputer]}
+      commands={{ command } as unknown as Commands}
+      initialTab="share"
+      onRefresh={onRefresh}
+      onClose={() => {}}
+    />
+  ));
+  return { board, setBoard, command, onRefresh, view };
+}
+
+function deferred<T>() {
+  let resolve: (value: T) => void = () => {};
+  let reject: (reason: unknown) => void = () => {};
+  const promise = new Promise<T>((done, fail) => {
+    resolve = done;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+
+const grace: User = { id: "u2", display_name: "Grace" } as User;
+const linus: User = { id: "u3", display_name: "Linus" } as User;
 
 afterEach(() => {
   cleanup();
@@ -205,18 +238,433 @@ describe("BoardSettingsSheet", () => {
     archivedSheet.view.unmount();
   });
 
+  it("keeps an archived Board free of new access and role changes while revoking survives", async () => {
+    const { command } = renderSheet(
+      boardOf({
+        archived: true,
+        everyone: "post",
+        members: [{ member: { kind: "user", id: "u2" }, role: "read" }],
+      }),
+      {
+        users: [grace],
+        initialTab: "share",
+      },
+    );
+    expect(document.body.textContent).not.toContain(t("boards.grants.addUser"));
+    expect(document.body.textContent).not.toContain(t("boards.grants.addBot"));
+    const everyone = within(document.body).getByRole<HTMLButtonElement>("button", {
+      name: t("boards.grants.removeEveryone"),
+    });
+    flush(() => fireEvent.click(everyone));
+    await waitFor(() =>
+      expect(document.querySelector(".inline-confirm")?.textContent).toContain(
+        t("grants.removeEveryone.hint", { container: t("grants.container.board") }),
+      ),
+    );
+    flush(() =>
+      fireEvent.click(document.querySelector<HTMLButtonElement>(".inline-confirm .btn--danger")!),
+    );
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("board_grant_revoke", {
+        board: "board1",
+        principal: { kind: "everyone" },
+      }),
+    );
+    expect(
+      command.mock.calls.some(
+        ([name, payload]) => name === "board_grant_set" && JSON.stringify(payload).includes("read"),
+      ),
+    ).toBe(false);
+
+    // The User's role menu opens read-only, while its remove action stays live.
+    const role = within(document.body).getByRole<HTMLButtonElement>("button", {
+      name: t("boards.grants.roleFor", { name: "Grace" }),
+    });
+    await waitFor(() => expect(role.disabled).toBe(false));
+    flush(() => fireEvent.click(role));
+    const management = await waitFor(() =>
+      within(document.body).getByRole("menuitem", {
+        name: new RegExp(`^${t("group.role.manage")}`),
+      }),
+    );
+    expect(management.getAttribute("aria-disabled")).toBe("true");
+    const remove = within(document.body).getByRole("menuitem", {
+      name: t("grants.roleMenu.remove"),
+    });
+    flush(() => fireEvent.click(remove));
+    flush(() =>
+      fireEvent.click(document.querySelector<HTMLButtonElement>(".inline-confirm .btn--danger")!),
+    );
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("board_grant_revoke", {
+        board: "board1",
+        principal: { kind: "user", id: "u2" },
+      }),
+    );
+    expect(command.mock.calls.map(([name]) => name)).toEqual([
+      "board_grant_revoke",
+      "board_grant_revoke",
+    ]);
+  });
+
+  it("states the Board and Owner once in the sharing header", () => {
+    renderSheet(
+      boardOf({
+        name: "Launch Board",
+        owner: "u1",
+        members: [{ member: { kind: "user", id: "u2" }, role: "read" }],
+      }),
+      { initialTab: "share", users: [{ id: "u1", display_name: "Ada" } as User, grace] },
+    );
+    expect(
+      within(document.body).getByRole("heading", { name: t("boards.share.title") }),
+    ).toBeTruthy();
+    const text = document.querySelector(".board-settings")?.textContent ?? "";
+    expect(text.split("Launch Board")).toHaveLength(2);
+    expect(text.split("Ada").length - 1).toBe(1);
+  });
+
+  it("shows the effective role while the role menu marks the personal grant", async () => {
+    const { command } = renderSheet(
+      boardOf({
+        everyone: "post",
+        members: [{ member: { kind: "user", id: "u2" }, role: "read" }],
+      }),
+      { initialTab: "share", users: [grace] },
+    );
+    const row = [...document.querySelectorAll<HTMLElement>(".board-settings__grant")].find(
+      (known) => known.textContent?.includes("Grace"),
+    );
+    if (!row) throw new Error("no Grace row");
+    expect(row.textContent).toContain(
+      t("grants.source.everyone", {
+        personal: t("group.role.read"),
+        everyone: t("group.role.post"),
+      }),
+    );
+
+    const trigger = within(row).getByRole<HTMLButtonElement>("button", {
+      name: t("boards.grants.roleFor", { name: "Grace" }),
+    });
+    expect(trigger.textContent).toContain(t("group.role.post"));
+    flush(() => fireEvent.click(trigger));
+    const menu = await waitFor(() => document.querySelector<HTMLElement>("[role='menu']"));
+    expect(menu?.textContent).toContain(
+      t("grants.roleMenu.everyoneNote", { role: t("group.role.post") }),
+    );
+    const read = within(menu!).getByRole("menuitem", {
+      name: new RegExp(`^${t("group.role.read")}`),
+    });
+    const manage = within(menu!).getByRole("menuitem", {
+      name: new RegExp(`^${t("group.role.manage")}`),
+    });
+    expect(read.querySelector("svg use")?.getAttribute("href")).toBe("/sprite.svg#i-check");
+    expect(manage.querySelector("svg use")).toBeNull();
+
+    flush(() => fireEvent.click(manage));
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("board_grant_set", {
+        board: "board1",
+        principal: { kind: "user", id: "u2" },
+        role: "manage",
+      }),
+    );
+  });
+
+  it("confirms removal with the remaining Everyone role, or that access is lost", async () => {
+    const { command } = renderSheet(
+      boardOf({
+        everyone: "post",
+        members: [{ member: { kind: "user", id: "u2" }, role: "read" }],
+      }),
+      { initialTab: "share", users: [grace] },
+    );
+    const row = [...document.querySelectorAll<HTMLElement>(".board-settings__grant")].find(
+      (known) => known.textContent?.includes("Grace"),
+    )!;
+    flush(() =>
+      fireEvent.click(
+        within(row).getByRole("button", { name: t("boards.grants.roleFor", { name: "Grace" }) }),
+      ),
+    );
+    const remove = await waitFor(() =>
+      within(document.body).getByRole("menuitem", { name: t("grants.roleMenu.remove") }),
+    );
+    flush(() => fireEvent.click(remove));
+    await waitFor(() =>
+      expect(row.querySelector(".inline-confirm")?.textContent).toContain(
+        t("grants.remove.stillEveryone", { name: "Grace", role: t("group.role.post") }),
+      ),
+    );
+    expect(command).not.toHaveBeenCalled();
+    flush(() =>
+      fireEvent.click(row.querySelector<HTMLButtonElement>(".inline-confirm .btn--danger")!),
+    );
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("board_grant_revoke", {
+        board: "board1",
+        principal: { kind: "user", id: "u2" },
+      }),
+    );
+    expect(command.mock.calls).toHaveLength(1);
+    cleanup();
+    document.body.replaceChildren();
+
+    const solo = renderSheet(
+      boardOf({ members: [{ member: { kind: "user", id: "u2" }, role: "post" }] }),
+      {
+        initialTab: "share",
+        users: [grace],
+      },
+    );
+    const lone = [...document.querySelectorAll<HTMLElement>(".board-settings__grant")].find(
+      (known) => known.textContent?.includes("Grace"),
+    )!;
+    flush(() =>
+      fireEvent.click(
+        within(lone).getByRole("button", {
+          name: t("boards.grants.roleFor", { name: "Grace" }),
+        }),
+      ),
+    );
+    const loneRemove = await waitFor(() =>
+      within(document.body).getByRole("menuitem", { name: t("grants.roleMenu.remove") }),
+    );
+    flush(() => fireEvent.click(loneRemove));
+    await waitFor(() =>
+      expect(lone.querySelector(".inline-confirm")?.textContent).toContain(
+        t("grants.remove.loses", { name: "Grace", container: t("grants.container.board") }),
+      ),
+    );
+    solo.view.unmount();
+  });
+
+  it("asks before removing Everyone and keeps individual grants in place", async () => {
+    const { command } = renderSheet(
+      boardOf({
+        everyone: "post",
+        members: [{ member: { kind: "user", id: "u2" }, role: "read" }],
+      }),
+      { initialTab: "share", users: [grace] },
+    );
+    const everyone = within(document.body).getByRole<HTMLSelectElement>("combobox", {
+      name: t("boards.grants.roleFor", { name: t("boards.grants.everyone") }),
+    });
+    flush(() => fireEvent.change(everyone, { target: { value: "none" } }));
+    await waitFor(() =>
+      expect(document.querySelector(".inline-confirm")?.textContent).toContain(
+        t("grants.removeEveryone.hint", { container: t("grants.container.board") }),
+      ),
+    );
+    expect(command).not.toHaveBeenCalled();
+    flush(() =>
+      fireEvent.click(document.querySelector<HTMLButtonElement>(".inline-confirm .btn--danger")!),
+    );
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("board_grant_revoke", {
+        board: "board1",
+        principal: { kind: "everyone" },
+      }),
+    );
+    expect(command.mock.calls).toHaveLength(1);
+  });
+
+  it("previews the new member and default Post before adding a User or Bot", async () => {
+    const { command } = renderSheet(boardOf(), {
+      initialTab: "share",
+      users: [grace, linus],
+      bots: [botOf("bot-1", "Scout")],
+    });
+    const addUser = within(document.body).getByRole<HTMLSelectElement>("combobox", {
+      name: t("boards.grants.addUser"),
+    });
+    flush(() => fireEvent.change(addUser, { target: { value: "u2" } }));
+    expect(document.body.textContent).toContain(
+      t("grants.add.userPreview", { name: "Grace", container: t("grants.container.board") }),
+    );
+    expect(command).not.toHaveBeenCalled();
+    const add = within(document.body).getByRole<HTMLButtonElement>("button", {
+      name: t("boards.grants.addUser"),
+    });
+    flush(() => fireEvent.click(add));
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("board_grant_set", {
+        board: "board1",
+        principal: { kind: "user", id: "u2" },
+        role: "post",
+      }),
+    );
+
+    const addBot = within(document.body).getByRole<HTMLSelectElement>("combobox", {
+      name: t("boards.grants.addBot"),
+    });
+    await waitFor(() => expect(addBot.disabled).toBe(false));
+    flush(() => fireEvent.change(addBot, { target: { value: "bot-1" } }));
+    expect(document.body.textContent).toContain(
+      t("grants.add.botPreview", { name: "Scout", container: t("grants.container.board") }),
+    );
+    flush(() =>
+      fireEvent.click(
+        within(document.body).getByRole<HTMLButtonElement>("button", {
+          name: t("boards.grants.addBot"),
+        }),
+      ),
+    );
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("board_grant_set", {
+        board: "board1",
+        principal: { kind: "bot", id: "bot-1" },
+        role: "post",
+      }),
+    );
+  });
+
+  it("keeps Bots on Post and hides every control from a non-manager", () => {
+    renderSheet(
+      boardOf({
+        everyone: "read",
+        members: [
+          { member: { kind: "user", id: "u2" }, role: "post" },
+          { member: { kind: "bot", id: "bot-1" }, role: "post" },
+        ],
+      }),
+      { initialTab: "share", users: [grace] },
+    );
+    expect(
+      within(document.body).queryByRole("button", {
+        name: t("boards.grants.roleFor", { name: "Scout" }),
+      }),
+    ).toBeNull();
+    expect(
+      within(document.body).getByRole("heading", { name: t("boards.share.title") }),
+    ).toBeTruthy();
+    cleanup();
+    document.body.replaceChildren();
+
+    const member: Account = { id: "u9", display_name: "Guest", is_admin: false, role: "member" };
+    renderSheet(
+      boardOf({
+        everyone: "read",
+        members: [
+          { member: { kind: "user", id: "u2" }, role: "post" },
+          { member: { kind: "bot", id: "bot-1" }, role: "post" },
+        ],
+      }),
+      { initialTab: "share", users: [grace], account: member },
+    );
+    expect(document.body.textContent).toContain(t("boards.grants.readOnly"));
+    expect(
+      within(document.body).queryByRole("button", {
+        name: t("boards.grants.roleFor", { name: "Grace" }),
+      }),
+    ).toBeNull();
+    expect(
+      within(document.body).queryByRole("button", { name: t("boards.grants.removeShort") }),
+    ).toBeNull();
+    expect(document.body.textContent).not.toContain(t("boards.grants.addUser"));
+  });
+
+  it("keeps a late Add answer from clearing a newer target and writes once", async () => {
+    const pending = deferred<unknown>();
+    const { command, view } = renderLiveSheet(boardOf(), { users: [grace, linus] });
+    command.mockImplementation(async () => pending.promise);
+    const select = within(document.body).getByRole<HTMLSelectElement>("combobox", {
+      name: t("boards.grants.addUser"),
+    });
+    flush(() => fireEvent.change(select, { target: { value: "u2" } }));
+    const add = within(document.body).getByRole<HTMLButtonElement>("button", {
+      name: t("boards.grants.addUser"),
+    });
+    flush(() => fireEvent.click(add));
+    expect(command).toHaveBeenCalledTimes(1);
+    flush(() => fireEvent.click(add));
+    expect(command).toHaveBeenCalledTimes(1);
+    // A newer target chosen while the first write is in flight stays chosen.
+    flush(() => fireEvent.change(select, { target: { value: "u3" } }));
+    pending.resolve({});
+    await waitFor(() => expect(select.disabled).toBe(false));
+    expect(select.value).toBe("u3");
+    expect(document.body.textContent).toContain(
+      t("grants.add.userPreview", { name: "Linus", container: t("grants.container.board") }),
+    );
+    view.unmount();
+  });
+
+  it("moves focus to a remaining row after a revoke removes the armed row", async () => {
+    const { command, setBoard, view } = renderLiveSheet(
+      boardOf({
+        members: [
+          { member: { kind: "user", id: "u2" }, role: "read" },
+          { member: { kind: "user", id: "u3" }, role: "post" },
+        ],
+      }),
+      { users: [grace, linus] },
+    );
+    const refresh = vi.fn(async () => {
+      setBoard((known) => ({
+        ...known,
+        members: known.members.filter(
+          (member) => !(member.member.kind === "user" && member.member.id === "u2"),
+        ),
+      }));
+    });
+    // The command publishes the Board without Grace before the write settles.
+    command.mockImplementation(async (name: string) => {
+      if (name === "board_grant_revoke") await refresh();
+      return {};
+    });
+    const graceRow = [...document.querySelectorAll<HTMLElement>(".board-settings__grant")].find(
+      (known) => known.textContent?.includes("Grace"),
+    )!;
+    flush(() =>
+      fireEvent.click(
+        within(graceRow).getByRole("button", {
+          name: t("boards.grants.roleFor", { name: "Grace" }),
+        }),
+      ),
+    );
+    const remove = await waitFor(() =>
+      within(document.body).getByRole("menuitem", { name: t("grants.roleMenu.remove") }),
+    );
+    flush(() => fireEvent.click(remove));
+    flush(() =>
+      fireEvent.click(graceRow.querySelector<HTMLButtonElement>(".inline-confirm .btn--danger")!),
+    );
+    await waitFor(() =>
+      expect(
+        within(document.body).queryByRole("button", {
+          name: t("boards.grants.roleFor", { name: "Grace" }),
+        }),
+      ).toBeNull(),
+    );
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute("aria-label")).toBe(
+        t("boards.grants.roleFor", { name: "Linus" }),
+      ),
+    );
+    view.unmount();
+  });
+
+  it("keeps an old Board test's Everyone role select and Remove hooks", () => {
+    renderSheet(boardOf({ everyone: "read" }), { initialTab: "share", users: [grace] });
+    expect(
+      within(document.body).getByRole<HTMLSelectElement>("combobox", {
+        name: t("boards.grants.roleFor", { name: t("boards.grants.everyone") }),
+      }).value,
+    ).toBe("read");
+  });
+
   it("lets an archived Board remove Everyone access without granting new access", async () => {
     const { command } = renderSheet(boardOf({ archived: true, everyone: "post" }), {
       initialTab: "share",
     });
-    const everyone = within(document.body).getByRole<HTMLSelectElement>("combobox", {
-      name: t("boards.grants.roleFor", { name: t("boards.grants.everyone") }),
+    const removeEveryone = within(document.body).getByRole<HTMLButtonElement>("button", {
+      name: t("boards.grants.removeEveryone"),
     });
-    expect(everyone.disabled).toBe(false);
-    expect(everyone.querySelector<HTMLOptionElement>('option[value="read"]')?.disabled).toBe(true);
-    expect(everyone.querySelector<HTMLOptionElement>('option[value="post"]')?.disabled).toBe(true);
-
-    flush(() => fireEvent.change(everyone, { target: { value: "none" } }));
+    flush(() => fireEvent.click(removeEveryone));
+    flush(() =>
+      fireEvent.click(document.querySelector<HTMLButtonElement>(".inline-confirm .btn--danger")!),
+    );
     await waitFor(() =>
       expect(command).toHaveBeenCalledWith("board_grant_revoke", {
         board: "board1",
@@ -297,39 +745,54 @@ describe("BoardSettingsSheet", () => {
     await waitFor(() => expect(document.body.textContent).toContain(t("settings.people.copied")));
   });
 
-  it("grants the Bot whose ID the User chose, not one sharing its name", async () => {
-    const { command } = renderSheet(boardOf());
+  it("turns claiming off per Bot in Advanced and names same-named Bots apart", async () => {
+    const { command } = renderSheet(
+      boardOf({
+        members: [
+          { member: { kind: "bot", id: "bot-1" }, role: "post" },
+          { member: { kind: "bot", id: "bot-2" }, role: "post" },
+        ],
+        claimants: ["bot-1", "bot-2"],
+      }),
+    );
 
-    const choices = [...document.querySelectorAll<HTMLLabelElement>(".board-settings__choice")];
+    // Every Bot on the Board can claim by default, and the two same-named
+    // Bots stay distinguishable by their row text.
+    const choices = [...document.querySelectorAll<HTMLElement>(".board-settings__choice")];
     const labels = choices.map((choice) => choice.textContent?.trim() ?? "");
     expect(labels).toHaveLength(2);
     expect(labels.every((label) => label.includes("Scout"))).toBe(true);
     expect(new Set(labels).size).toBe(2);
 
-    const claimant = choices[1]?.querySelector<HTMLInputElement>("input");
-    if (!claimant) throw new Error("no claimant checkbox");
-    flush(() => fireEvent.click(claimant));
-    // Checking a Bot only changes the draft. No Grant exists until save.
+    // The claiming switches live under Advanced.
+    const summary = document.querySelector<HTMLElement>(".board-settings__advanced summary");
+    if (!summary) throw new Error("no Advanced disclosure");
+    expect(summary.textContent?.trim()).toBe(t("boards.advanced.title"));
+    flush(() => fireEvent.click(summary));
+    const switches = choices.map(
+      (choice) => choice.querySelector<HTMLInputElement>('input[role="switch"]')!,
+    );
+    expect(switches.every((input) => input.checked)).toBe(true);
+    // The same-named Bots get distinct accessible names, each naming its claim
+    // switch.
+    const names = switches.map((input) => input.getAttribute("aria-label") ?? "");
+    expect(
+      names.every((name) => name.includes("Scout") && name.includes("claims ready Tasks")),
+    ).toBe(true);
+    expect(new Set(names).size).toBe(2);
+    flush(() => fireEvent.click(switches[1]!));
+    // Flipping a switch only changes the draft. No Grant is written.
     expect(command).not.toHaveBeenCalled();
-    const form = document.querySelector("form");
+    const form = document.querySelector<HTMLFormElement>(".board-settings__form");
     if (!form) throw new Error("no Board settings form");
     flush(() => fireEvent.submit(form));
     await waitFor(() =>
-      expect(command).toHaveBeenCalledWith("board_grant_set", {
-        board: "board1",
-        principal: { kind: "bot", id: "bot-2" },
-        role: "post",
-      }),
-    );
-
-    await waitFor(() => expect(claimant.disabled).toBe(false));
-    await waitFor(() =>
       expect(command).toHaveBeenCalledWith(
         "board_update",
-        expect.objectContaining({ claimants: ["bot-2"] }),
+        expect.objectContaining({ claimants: ["bot-1"] }),
       ),
     );
-    expect(command.mock.calls.map(([name]) => name)).toEqual(["board_grant_set", "board_update"]);
+    expect(command.mock.calls.map(([name]) => name)).toEqual(["board_update"]);
   });
 
   it("names same-named Bot grants apart, including their remove controls", async () => {
@@ -544,8 +1007,8 @@ describe("BoardSettingsSheet", () => {
     // The Board's own controls and its Bots stay.
     expect(document.querySelector('input[name="settings_name"]')).toBeTruthy();
     expect(document.querySelector("[data-local-bot-note]")).toBeNull();
-    const choices = [...document.querySelectorAll<HTMLLabelElement>(".board-settings__choice")];
-    expect(choices).toHaveLength(2);
+    const choices = [...document.querySelectorAll<HTMLElement>(".board-settings__choice")];
+    expect(choices).toHaveLength(1);
     expect(
       within(document.body).getByRole<HTMLSelectElement>("combobox", {
         name: t("boards.grants.addBot"),
@@ -564,15 +1027,14 @@ describe("BoardSettingsSheet", () => {
     ).toBeTruthy();
   });
 
-  it("keeps a newly granted permission visible when saving the Board fails and can revoke it", async () => {
-    const { command } = renderSheet(boardOf());
+  it("keeps a legacy claimant grant visible when saving the Board fails and can revoke it", async () => {
+    const { command } = renderSheet(boardOf({ claimants: ["bot-1"] }));
     command.mockImplementation(async (name: string) => {
       if (name === "board_update") throw new Error("save failed");
       return {};
     });
     const claimant = document.querySelector<HTMLInputElement>(".board-settings__choice input");
-    if (!claimant) throw new Error("no claimant checkbox");
-    flush(() => fireEvent.click(claimant));
+    if (!claimant) throw new Error("no claimant switch");
     const form = document.querySelector<HTMLFormElement>(".board-settings__form");
     if (!form) throw new Error("no Board settings form");
     flush(() => fireEvent.submit(form));
@@ -606,7 +1068,7 @@ describe("BoardSettingsSheet", () => {
   });
 
   it("retries only the Board update after a permission was already granted", async () => {
-    const { command } = renderSheet(boardOf());
+    const { command } = renderSheet(boardOf({ claimants: ["bot-1"] }));
     let failed = true;
     command.mockImplementation(async (name: string) => {
       if (name === "board_update" && failed) {
@@ -615,9 +1077,6 @@ describe("BoardSettingsSheet", () => {
       }
       return {};
     });
-    const claimant = document.querySelector<HTMLInputElement>(".board-settings__choice input");
-    if (!claimant) throw new Error("no claimant checkbox");
-    flush(() => fireEvent.click(claimant));
     const form = document.querySelector<HTMLFormElement>(".board-settings__form");
     if (!form) throw new Error("no Board settings form");
     flush(() => fireEvent.submit(form));
@@ -638,53 +1097,6 @@ describe("BoardSettingsSheet", () => {
     ]);
   });
 
-  it("asks for an explicit grant when another Bot is checked after a partial failure", async () => {
-    const { command } = renderSheet(boardOf(), {
-      bots: [botOf("bot-1", "Scout"), botOf("bot-2", "Quill")],
-    });
-    let failed = true;
-    command.mockImplementation(async (name: string) => {
-      if (name === "board_update" && failed) {
-        failed = false;
-        throw new Error("save failed");
-      }
-      return {};
-    });
-    const boxes = [...document.querySelectorAll<HTMLInputElement>(".board-settings__choice input")];
-    if (boxes.length !== 2) throw new Error("no two Bot choices");
-    flush(() => fireEvent.click(boxes[0]!));
-    const form = document.querySelector<HTMLFormElement>(".board-settings__form");
-    if (!form) throw new Error("no Board settings form");
-    flush(() => fireEvent.submit(form));
-    await waitFor(() =>
-      expect(document.body.textContent).toContain(t("boards.settings.partialTitle")),
-    );
-
-    expect(boxes[1]!.disabled).toBe(false);
-    flush(() => fireEvent.click(boxes[1]!));
-    expect(
-      within(document.body).queryByRole("button", { name: t("boards.settings.retrySave") }),
-    ).toBeNull();
-    expect(document.querySelector(".board-settings__grant-warning")?.textContent).toContain(
-      "Quill",
-    );
-    expect(command.mock.calls.map(([name]) => name)).toEqual(["board_grant_set", "board_update"]);
-
-    const grant = within(document.body).getByRole<HTMLButtonElement>("button", {
-      name: t("boards.settings.saveGrant"),
-    });
-    flush(() => fireEvent.click(grant));
-    await waitFor(() =>
-      expect(document.body.textContent).not.toContain(t("boards.settings.partialTitle")),
-    );
-    expect(command.mock.calls.map(([name]) => name)).toEqual([
-      "board_grant_set",
-      "board_update",
-      "board_grant_set",
-      "board_update",
-    ]);
-  });
-
   it("asks before discarding an unsaved Board draft", () => {
     renderSheet(boardOf());
     const field = document.querySelector<HTMLInputElement>('[name="settings_name"]');
@@ -694,5 +1106,156 @@ describe("BoardSettingsSheet", () => {
     if (!close) throw new Error("no Close button");
     flush(() => fireEvent.click(close));
     expect(document.body.textContent).toContain(t("boards.settings.closeDirtyTitle"));
+  });
+
+  it("keeps a higher personal Grant without a source note and still reads through Everyone", async () => {
+    const { command } = renderSheet(
+      boardOf({
+        everyone: "read",
+        members: [{ member: { kind: "user", id: "u2" }, role: "post" }],
+      }),
+      { initialTab: "share", users: [grace] },
+    );
+    const row = [...document.querySelectorAll<HTMLElement>(".board-settings__grant")].find(
+      (known) => known.textContent?.includes("Grace"),
+    )!;
+    for (const role of ["read", "post", "manage"] as const) {
+      expect(row.textContent).not.toContain(
+        t("grants.source.everyone", { personal: t(`group.role.${role}`) }),
+      );
+    }
+    const trigger = within(row).getByRole<HTMLButtonElement>("button", {
+      name: t("boards.grants.roleFor", { name: "Grace" }),
+    });
+    expect(trigger.textContent).toContain(t("group.role.post"));
+    flush(() => fireEvent.click(trigger));
+    const remove = await waitFor(() =>
+      within(document.body).getByRole("menuitem", { name: t("grants.roleMenu.remove") }),
+    );
+    flush(() => fireEvent.click(remove));
+    await waitFor(() =>
+      expect(row.querySelector(".inline-confirm")?.textContent).toContain(
+        t("grants.remove.stillEveryone", { name: "Grace", role: t("group.role.read") }),
+      ),
+    );
+    flush(() =>
+      fireEvent.click(row.querySelector<HTMLButtonElement>(".inline-confirm .btn--danger")!),
+    );
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("board_grant_revoke", {
+        board: "board1",
+        principal: { kind: "user", id: "u2" },
+      }),
+    );
+    expect(command.mock.calls).toHaveLength(1);
+  });
+
+  it("shows the held Everyone role again after cancelling a removal", async () => {
+    renderSheet(boardOf({ everyone: "post" }), { initialTab: "share" });
+    const everyone = within(document.body).getByRole<HTMLSelectElement>("combobox", {
+      name: t("boards.grants.roleFor", { name: t("boards.grants.everyone") }),
+    });
+    flush(() => fireEvent.change(everyone, { target: { value: "none" } }));
+    await waitFor(() => expect(document.querySelector(".inline-confirm")).toBeTruthy());
+    expect(everyone.value).toBe("post");
+    const cancel = [...document.querySelectorAll<HTMLButtonElement>(".inline-confirm button")].find(
+      (button) => button.textContent?.trim() === t("common.cancel"),
+    )!;
+    flush(() => fireEvent.click(cancel));
+    await waitFor(() => expect(document.querySelector(".inline-confirm")).toBeNull());
+    expect(everyone.value).toBe("post");
+  });
+
+  it("returns focus to the third row's role trigger after cancelling or escaping its removal", async () => {
+    const muse: User = { id: "u4", display_name: "Muse" } as User;
+    renderSheet(
+      boardOf({
+        members: [
+          { member: { kind: "user", id: "u2" }, role: "read" },
+          { member: { kind: "user", id: "u3" }, role: "post" },
+          { member: { kind: "user", id: "u4" }, role: "manage" },
+        ],
+      }),
+      {
+        initialTab: "share",
+        users: [{ id: "u1", display_name: "Ada" } as User, grace, linus, muse],
+      },
+    );
+    const row = [...document.querySelectorAll<HTMLElement>(".board-settings__grant")].find(
+      (known) => known.textContent?.includes("Muse"),
+    )!;
+    const trigger = within(row).getByRole<HTMLButtonElement>("button", {
+      name: t("boards.grants.roleFor", { name: "Muse" }),
+    });
+    const openRemoval = async () => {
+      flush(() => fireEvent.click(trigger));
+      const remove = await waitFor(() =>
+        within(document.body).getByRole("menuitem", { name: t("grants.roleMenu.remove") }),
+      );
+      flush(() => fireEvent.click(remove));
+      await waitFor(() => expect(row.querySelector(".inline-confirm")).toBeTruthy());
+    };
+    await openRemoval();
+    const cancel = [...row.querySelectorAll<HTMLButtonElement>(".inline-confirm button")].find(
+      (button) => button.textContent?.trim() === t("common.cancel"),
+    )!;
+    flush(() => fireEvent.click(cancel));
+    await waitFor(() => expect(row.querySelector(".inline-confirm")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    expect(row.textContent).toContain(t("group.role.manage"));
+
+    await openRemoval();
+    const cancelButton = row.querySelector<HTMLButtonElement>(".inline-confirm button")!;
+    await waitFor(() => expect(document.activeElement).toBe(cancelButton));
+    flush(() => fireEvent.keyDown(cancelButton, { key: "Escape" }));
+    await waitFor(() => expect(row.querySelector(".inline-confirm")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+
+  it("shows no access for Everyone on an archived Board without an Everyone Grant", () => {
+    renderSheet(boardOf({ archived: true }), { initialTab: "share" });
+    const row = [...document.querySelectorAll<HTMLElement>(".board-settings__grant")].find(
+      (known) => known.textContent?.includes(t("boards.grants.everyone")),
+    );
+    if (!row) throw new Error("no Everyone row");
+    expect(row.textContent).toContain(t("boards.grants.noneRole"));
+    expect(row.querySelector(".board-settings__remove")).toBeNull();
+    expect(within(row).queryByRole("combobox")).toBeNull();
+  });
+
+  it("keeps the row and shows the refusal when a role write is rejected", async () => {
+    const { command } = renderSheet(
+      boardOf({ members: [{ member: { kind: "user", id: "u2" }, role: "read" }] }),
+      { initialTab: "share", users: [grace] },
+    );
+    command.mockImplementation(async (name: string) => {
+      if (name === "board_grant_set") {
+        throw new ProtocolError("forbidden", "only a Board manager may change the Board");
+      }
+      return {};
+    });
+    const row = [...document.querySelectorAll<HTMLElement>(".board-settings__grant")].find(
+      (known) => known.textContent?.includes("Grace"),
+    )!;
+    const trigger = within(row).getByRole<HTMLButtonElement>("button", {
+      name: t("boards.grants.roleFor", { name: "Grace" }),
+    });
+    flush(() => fireEvent.click(trigger));
+    const manage = await waitFor(() =>
+      within(document.body).getByRole("menuitem", {
+        name: new RegExp(`^${t("group.role.manage")}`),
+      }),
+    );
+    flush(() => fireEvent.click(manage));
+    await waitFor(() =>
+      expect(document.querySelector(".board-settings [role=alert]")?.textContent).toContain(
+        t("boards.error.forbidden"),
+      ),
+    );
+    expect(row.isConnected).toBe(true);
+    expect(row.textContent).toContain(t("group.role.read"));
+    expect(trigger.isConnected).toBe(true);
+    await waitFor(() => expect(trigger.disabled).toBe(false));
+    expect(command).toHaveBeenCalledTimes(1);
   });
 });

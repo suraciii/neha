@@ -203,6 +203,13 @@ impl ReadBackend for SqliteReader {
     ) -> BoxFuture<'_, Result<Option<neha_record::store::TaskCreatedOrigin>, StoreError>> {
         Box::pin(read_task_created_origin(&self.pool, task))
     }
+    fn last_run_locale(
+        &self,
+        chat: Id,
+        acting: Id,
+    ) -> BoxFuture<'_, Result<Option<String>, StoreError>> {
+        Box::pin(read_last_run_locale(&self.pool, chat, acting))
+    }
 
     fn projection_read(
         &self,
@@ -246,6 +253,13 @@ impl ReadBackend for SqliteStore {
         task: Id,
     ) -> BoxFuture<'_, Result<Option<neha_record::store::TaskCreatedOrigin>, StoreError>> {
         Box::pin(read_task_created_origin(&self.reader, task))
+    }
+    fn last_run_locale(
+        &self,
+        chat: Id,
+        acting: Id,
+    ) -> BoxFuture<'_, Result<Option<String>, StoreError>> {
+        Box::pin(read_last_run_locale(&self.reader, chat, acting))
     }
 
     fn projection_read(
@@ -1578,6 +1592,17 @@ async fn read_task_created_origin(
 ) -> Result<Option<neha_record::store::TaskCreatedOrigin>, StoreError> {
     let mut read = DbRead::acquire_sqlite(pool).await.map_err(sql_error)?;
     reads::read_task_created_origin(&mut read.exec(), task)
+        .await
+        .map_err(StoreError::from)
+}
+
+async fn read_last_run_locale(
+    pool: &SqlitePool,
+    chat: Id,
+    acting: Id,
+) -> Result<Option<String>, StoreError> {
+    let mut read = DbRead::acquire_sqlite(pool).await.map_err(sql_error)?;
+    reads::read_last_run_locale(&mut read.exec(), chat, acting)
         .await
         .map_err(StoreError::from)
 }
@@ -3221,10 +3246,23 @@ mod runtime_read_tests {
             .await
             .unwrap();
 
+        let other_chat = Id::new();
+        let other_chat_run = Id::new();
+        insert_run(
+            &pool,
+            other_chat_run,
+            &RunSeed {
+                status: "queued",
+                ..RunSeed::main(other_chat, None, bot, acting, 2)
+            },
+        )
+        .await;
+
         let main = read_projection(
             &pool,
             ReadRequest::LaneRuns(LaneRunQuery {
                 bot,
+                chat: Some(chat),
                 subagent: None,
             }),
         )
@@ -3238,10 +3276,65 @@ mod runtime_read_tests {
             "a Main lane never blocks its own queue"
         );
 
+        let main_other_chat = read_projection(
+            &pool,
+            ReadRequest::LaneRuns(LaneRunQuery {
+                bot,
+                chat: Some(other_chat),
+                subagent: None,
+            }),
+        )
+        .await
+        .unwrap()
+        .lane_runs()
+        .unwrap();
+        assert_eq!(main_other_chat.queued, Some(other_chat_run));
+
+        assert_eq!(
+            read_projection(&pool, ReadRequest::ActiveLaneRunCount { bot, chat })
+                .await
+                .unwrap()
+                .active_run_count()
+                .unwrap(),
+            3
+        );
+        assert_eq!(
+            read_projection(
+                &pool,
+                ReadRequest::ActiveLaneRunCount {
+                    bot,
+                    chat: other_chat,
+                },
+            )
+            .await
+            .unwrap()
+            .active_run_count()
+            .unwrap(),
+            1
+        );
+        let active_mains = read_projection(&pool, ReadRequest::ActiveMainRuns { bot })
+            .await
+            .unwrap()
+            .active_main_runs()
+            .unwrap();
+        assert_eq!(
+            active_mains
+                .iter()
+                .map(|entry| (entry.run, entry.chat))
+                .collect::<Vec<_>>(),
+            vec![
+                (running, chat),
+                (other_chat_run, other_chat),
+                (earliest, chat),
+                (later, chat),
+            ]
+        );
+
         let other = read_projection(
             &pool,
             ReadRequest::LaneRuns(LaneRunQuery {
                 bot,
+                chat: None,
                 subagent: Some(other_subagent),
             }),
         )
@@ -3274,6 +3367,7 @@ mod runtime_read_tests {
             &pool,
             ReadRequest::LaneRuns(LaneRunQuery {
                 bot,
+                chat: None,
                 subagent: Some(subagent),
             }),
         )
@@ -3309,6 +3403,7 @@ mod runtime_read_tests {
             &pool,
             ReadRequest::LaneRuns(LaneRunQuery {
                 bot: Id::new(),
+                chat: Some(chat),
                 subagent: None,
             }),
         )
@@ -3355,19 +3450,49 @@ mod runtime_read_tests {
         )
         .await;
 
-        let place = |bot: Id, before: i64| {
+        // Another Conversation's earlier active Run does not affect this
+        // Conversation's queue place.
+        let other_chat = Id::new();
+        insert_run(
+            &pool,
+            Id::new(),
+            &RunSeed {
+                status: "running",
+                ..RunSeed::main(other_chat, None, bot, acting, 0)
+            },
+        )
+        .await;
+
+        let place = |bot: Id, chat: Id, before: i64| {
             read_projection(
                 &pool,
                 ReadRequest::QueuePlace(QueuePlaceQuery {
                     bot,
+                    chat,
                     before: Seq::from_i64(before).unwrap(),
                 }),
             )
         };
-        // A Running Run holds a place; a Waiting Run and a Subagent Run do not.
-        assert_eq!(place(bot, 5).await.unwrap().queue_place().unwrap(), 3);
-        assert_eq!(place(bot, 1).await.unwrap().queue_place().unwrap(), 1);
-        assert_eq!(place(Id::new(), 0).await.unwrap().queue_place().unwrap(), 1);
+        // A Running Run holds a place; a Waiting Run, a Subagent Run, and
+        // Runs in other Conversations do not.
+        assert_eq!(place(bot, chat, 5).await.unwrap().queue_place().unwrap(), 3);
+        assert_eq!(place(bot, chat, 1).await.unwrap().queue_place().unwrap(), 1);
+        assert_eq!(
+            place(bot, other_chat, 1)
+                .await
+                .unwrap()
+                .queue_place()
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            place(Id::new(), chat, 0)
+                .await
+                .unwrap()
+                .queue_place()
+                .unwrap(),
+            1
+        );
         pool.close().await;
     }
 
@@ -3820,6 +3945,7 @@ mod runtime_read_tests {
             &pool,
             ReadRequest::LaneRuns(LaneRunQuery {
                 bot,
+                chat: Some(chat),
                 subagent: None,
             }),
         )
@@ -3833,6 +3959,7 @@ mod runtime_read_tests {
             &pool,
             ReadRequest::LaneRuns(LaneRunQuery {
                 bot,
+                chat: None,
                 subagent: Some(active_subagent),
             }),
         )
@@ -3867,6 +3994,7 @@ mod runtime_read_tests {
                 &pool,
                 ReadRequest::QueuePlace(QueuePlaceQuery {
                     bot,
+                    chat,
                     before: Seq::from_i64(3).unwrap(),
                 }),
             )

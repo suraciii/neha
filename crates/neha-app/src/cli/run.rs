@@ -1616,6 +1616,7 @@ mod tests {
             plan,
             waiting: None,
             position: None,
+            busy_elsewhere: None,
             truncated: None,
         }
     }

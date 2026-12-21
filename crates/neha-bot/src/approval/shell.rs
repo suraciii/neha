@@ -66,21 +66,28 @@ const READ_ONLY_COMMANDS: [&str; 37] = [
 const READ_ONLY_LONG_OPTIONS: &[&str] = &[
     "all",
     "after-context",
+    "apparent-size",
     "before-context",
     "binary",
+    "bytes",
     "cached",
+    "chars",
     "charset",
     "classify",
     "color",
     "colour",
+    "column",
     "context",
     "count",
+    "count-matches",
     "decorate",
     "dereference",
     "diff-filter",
     "directory",
     "extended-regexp",
     "files",
+    "files-with-matches",
+    "files-without-match",
     "filelimit",
     "find-renames",
     "first-parent",
@@ -94,16 +101,20 @@ const READ_ONLY_LONG_OPTIONS: &[&str] = &[
     "heading",
     "hidden",
     "human-readable",
+    "iglob",
     "ignore-case",
     "ignore-matching-lines",
     "invert-match",
     "json",
     "line-number",
+    "lines",
     "list",
     "literal",
     "long",
     "max-count",
     "max-depth",
+    "max-filesize",
+    "max-line-length",
     "merge-base",
     "merges",
     "name-only",
@@ -117,8 +128,11 @@ const READ_ONLY_LONG_OPTIONS: &[&str] = &[
     "no-pager",
     "no-patch",
     "noreport",
+    "number",
+    "number-nonblank",
     "numstat",
     "numeric-uid-gid",
+    "one-file-system",
     "only-matching",
     "oneline",
     "patch",
@@ -129,19 +143,29 @@ const READ_ONLY_LONG_OPTIONS: &[&str] = &[
     "recursive",
     "relative",
     "reverse",
+    "show-all",
+    "show-ends",
+    "show-nonprinting",
+    "show-tabs",
     "silent",
     "since",
     "sort",
+    "squeeze-blank",
     "staged",
     "stat",
+    "stats",
+    "summarize",
     "text",
     "time-style",
+    "total",
     "type",
+    "type-not",
     "unified",
     "until",
     "verbose",
     "version",
     "word-regexp",
+    "words",
 ];
 
 /// Returns whether one long option names an option this classifier trusts.
@@ -178,15 +202,15 @@ pub fn is_read_only_shell_command(command: &str) -> bool {
 /// Windows shells differ from POSIX shells in ways an ASCII reader cannot see:
 /// PowerShell treats an unquoted comma as an array separator and an unquoted
 /// `@` as splatting, while `cmd.exe` does not treat an ASCII single quote as
-/// quoting at all. The classifier fails closed on those forms: unquoted `,`
-/// and `@` are refused everywhere, and on Windows any single quote is refused
-/// because PowerShell read-only commands need no quoting that `cmd.exe` would
-/// misread, while a POSIX shell's single-quoted literal remains allowed.
+/// quoting at all. The classifier fails closed on those forms: unquoted `@`
+/// and script blocks are refused everywhere, native binaries and `cmd.exe`-shared
+/// names (`dir`, `ls`) still refuse single quotes, wildcards, and commas, while
+/// PowerShell-only read-only cmdlets (`Get-ChildItem`/`gci`, `Get-Content`/`gc`,
+/// `Select-Object`/`select`, `Sort-Object`, `Format-Table`/`ft`,
+/// `Format-List`/`fl`, `Out-String`, etc.) allow single-quoted literals, safe
+/// path wildcards, and plain property lists.
 #[must_use]
 pub fn is_read_only_shell_command_for(command: &str, style: PathStyle) -> bool {
-    if style == PathStyle::Windows && command.contains('\'') {
-        return false;
-    }
     // These characters change how a shell reads the same text, or escape out
     // of the whitelist's view of it. Check the untrimmed text so a non-ASCII
     // space at an edge is refused rather than trimmed away.
@@ -206,16 +230,11 @@ pub fn is_read_only_shell_command_for(command: &str, style: PathStyle) -> bool {
             .filter(|line| !line.is_empty())
             .all(|line| is_read_only_shell_command_for(line, style));
     }
-    // POSIX shells can discard stderr or merge it into stdout without
-    // writing a file; those two standalone tokens are removed before the
-    // fail-closed redirection check, and only on POSIX. `find` grouping uses
-    // the same narrow token removal, limited to segments that start with
-    // `find`.
-    let redirection_stripped = if style == PathStyle::Posix {
-        strip_posix_safe_redirections(command)
-    } else {
-        command.to_owned()
-    };
+    // POSIX shells can discard stderr (`2>/dev/null`) or merge it into stdout
+    // (`2>&1`); on Windows only `2>&1` is stripped because `cmd.exe` fallback
+    // would open `2>/dev/null` or `2>$null` as a file on disk. `find` grouping
+    // stays limited to POSIX `find` segments.
+    let redirection_stripped = strip_safe_redirections(command, style);
     let command = if style == PathStyle::Posix {
         strip_find_group_tokens(&redirection_stripped)
     } else {
@@ -226,6 +245,7 @@ pub fn is_read_only_shell_command_for(command: &str, style: PathStyle) -> bool {
         || command.contains(['`', '>', '<'])
         || has_unquoted_parentheses(command)
         || odd_quotes(command)
+        || (style == PathStyle::Windows && has_windows_mid_token_quote(command))
         || unquoted_expansion(command, style)
     {
         return false;
@@ -235,9 +255,9 @@ pub fn is_read_only_shell_command_for(command: &str, style: PathStyle) -> bool {
     if command.replace("&&", "").contains('&') {
         return false;
     }
-    // A leading `cd <dir> &&` sets the directory for the read-only remainder.
-    // The directory takes no option, the separator must be `&&`, and the
-    // remainder still passes every segment rule below.
+    // A leading `cd <dir> &&` (or on Windows, `cd <dir>;` / `Set-Location
+    // [-Path|-LiteralPath] <dir>;`) sets the directory for the read-only
+    // remainder. The remainder still passes every segment rule below.
     let command = strip_leading_cd_prefix(command, style).unwrap_or(command);
     let mut saw_segment = false;
     for segment in command.split([';', '|', '&']) {
@@ -280,49 +300,164 @@ fn has_unquoted_parentheses(command: &str) -> bool {
     false
 }
 
-/// Returns the command after a safe leading `cd <dir> &&`, when present.
+/// Returns the command after a safe leading directory change, when present.
 ///
-/// Only the first statement may be `cd` with one non-option directory, and
-/// only `&&` may join it to the read-only remainder; `;`, `|`, a lone `&`, or
-/// redirection around the `cd` stays refused.
+/// On POSIX, only `cd <dir> && <rest>` is recognized. On Windows, PowerShell
+/// `Set-Location [-Path|-LiteralPath] <dir>` and `cd <dir>` may join the
+/// read-only remainder with `;` or `&&`, refusing separators (`;`, `|`, `&`)
+/// anywhere inside `prefix` (even inside quotes) and refusing single quotes
+/// with `&&` so `cmd.exe` fallback can never split on an unquoted operator
+/// inside a single-quoted path.
 fn strip_leading_cd_prefix(command: &str, style: PathStyle) -> Option<&str> {
-    let index = find_unquoted_double_amp(command, style)?;
+    let (index, sep_len, is_semicolon) = match style {
+        PathStyle::Posix => (find_unquoted_double_amp(command, style)?, 2, false),
+        PathStyle::Windows => find_unquoted_windows_cd_separator(command)?,
+    };
     let prefix = command[..index].trim();
-    let rest = command[index + 2..].trim();
-    if rest.is_empty() || has_unquoted_separator(prefix) {
+    let rest = command[index + sep_len..].trim();
+    if rest.is_empty()
+        || prefix.is_empty()
+        || prefix.starts_with(['\'', '"'])
+        || prefix.contains([';', '|', '&'])
+        || (style == PathStyle::Windows && prefix.contains(['(', ')']))
+        || has_unquoted_chars(prefix, style, &['*', '?', ','])
+    {
         return None;
     }
     let words = shell_words(prefix, style)?;
-    let [cd, directory] = words.as_slice() else {
-        return None;
-    };
-    if cd != "cd" || directory.is_empty() || directory.starts_with('-') {
-        return None;
+    match style {
+        PathStyle::Posix => {
+            let [cd, directory] = words.as_slice() else {
+                return None;
+            };
+            if cd != "cd" || directory.is_empty() || directory.starts_with('-') {
+                return None;
+            }
+            Some(rest)
+        }
+        PathStyle::Windows => {
+            if !is_semicolon && prefix.contains('\'') {
+                return None;
+            }
+            match words.as_slice() {
+                [cmd, directory]
+                    if (cmd.eq_ignore_ascii_case("set-location")
+                        || cmd.eq_ignore_ascii_case("cd"))
+                        && !directory.is_empty()
+                        && !directory.starts_with('-')
+                        && !directory.starts_with('/') =>
+                {
+                    Some(rest)
+                }
+                [cmd, flag, directory]
+                    if cmd.eq_ignore_ascii_case("set-location")
+                        && (flag.eq_ignore_ascii_case("-path")
+                            || flag.eq_ignore_ascii_case("-literalpath"))
+                        && !directory.is_empty()
+                        && !directory.starts_with('-')
+                        && !directory.starts_with('/') =>
+                {
+                    Some(rest)
+                }
+                _ => None,
+            }
+        }
     }
-    Some(rest)
 }
 
-/// Returns whether `text` carries a shell separator outside quotes.
-fn has_unquoted_separator(text: &str) -> bool {
+/// Returns whether a Windows command places an ASCII quote mid-token rather
+/// than opening and closing cleanly at token boundaries.
+///
+/// In PowerShell argument mode, a quote after a bareword character (`a' ...'`)
+/// does not begin a quoted string, and an unquoted suffix immediately after a
+/// closing quote (`'a'-Wait`) splits into a second argument. Requiring every
+/// quote pair on Windows to start and end at whitespace or a command separator
+/// closes both parser desyncs.
+fn has_windows_mid_token_quote(command: &str) -> bool {
+    let chars: Vec<char> = command.chars().collect();
+    let is_boundary = |character: Option<char>| match character {
+        None => true,
+        Some(ch) => matches!(ch, ' ' | '\t' | ';' | '|' | '&'),
+    };
     let mut single = false;
     let mut double = false;
-    for character in text.chars() {
+    for (index, &character) in chars.iter().enumerate() {
+        let previous = index.checked_sub(1).map(|i| chars[i]);
+        let next = chars.get(index + 1).copied();
         if single {
-            single = character != '\'';
+            if character == '\'' {
+                if !is_boundary(next) {
+                    return true;
+                }
+                single = false;
+            }
             continue;
         }
         if double {
-            double = character != '"';
+            if character == '"' {
+                if !is_boundary(next) {
+                    return true;
+                }
+                double = false;
+            }
             continue;
         }
         match character {
-            '\'' => single = true,
-            '"' => double = true,
-            ';' | '|' | '&' => return true,
+            '\'' => {
+                if !is_boundary(previous) {
+                    return true;
+                }
+                single = true;
+            }
+            '"' => {
+                if !is_boundary(previous) {
+                    return true;
+                }
+                double = true;
+            }
             _ => {}
         }
     }
-    false
+    single || double
+}
+
+/// Finds the first unquoted `&&` or `;` in a Windows command.
+fn find_unquoted_windows_cd_separator(command: &str) -> Option<(usize, usize, bool)> {
+    let bytes = command.as_bytes();
+    let mut single = false;
+    let mut double = false;
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if single {
+            if byte == b'\'' {
+                single = false;
+            }
+            index += 1;
+            continue;
+        }
+        if double {
+            if byte == b'"' {
+                double = false;
+            }
+            index += 1;
+            continue;
+        }
+        match byte {
+            b'\'' => {
+                single = true;
+                index += 1;
+            }
+            b'"' => {
+                double = true;
+                index += 1;
+            }
+            b';' => return Some((index, 1, true)),
+            b'&' if bytes.get(index + 1) == Some(&b'&') => return Some((index, 2, false)),
+            _ => index += 1,
+        }
+    }
+    None
 }
 
 /// Finds the first `&&` outside quotes.
@@ -372,13 +507,18 @@ fn find_unquoted_double_amp(command: &str, style: PathStyle) -> Option<usize> {
     None
 }
 
-/// Removes POSIX-safe stderr redirect tokens from one command.
+/// Removes safe stderr redirect tokens from one command for `style`.
 ///
-/// Only the standalone tokens `2>/dev/null` and `2>&1` at a word boundary
-/// outside quotes disappear. Every other `>` or `<`, a token attached to
-/// another word or quoted, stays in the text for the caller to refuse.
-fn strip_posix_safe_redirections(command: &str) -> String {
-    const SAFE: [&str; 2] = ["2>/dev/null", "2>&1"];
+/// On POSIX, standalone `2>/dev/null` and `2>&1` at a word boundary outside
+/// quotes disappear. On Windows, only standalone `2>&1` disappears (merging
+/// stderr into stdout never opens a file in either PowerShell or `cmd.exe`,
+/// while `2>/dev/null` and `2>$null` stay refused because `cmd.exe` would open
+/// a file on disk). Every other `>` or `<` stays for the caller to refuse.
+fn strip_safe_redirections(command: &str, style: PathStyle) -> String {
+    let safe: &[&str] = match style {
+        PathStyle::Posix => &["2>/dev/null", "2>&1"],
+        PathStyle::Windows => &["2>&1"],
+    };
     let chars: Vec<char> = command.chars().collect();
     let mut out = String::with_capacity(command.len());
     let mut single = false;
@@ -394,7 +534,7 @@ fn strip_posix_safe_redirections(command: &str) -> String {
         }
         if double {
             out.push(character);
-            if character == '\\' {
+            if character == '\\' && style == PathStyle::Posix {
                 if let Some(&next) = chars.get(i + 1) {
                     out.push(next);
                     i += 2;
@@ -417,7 +557,7 @@ fn strip_posix_safe_redirections(command: &str) -> String {
                 out.push(character);
                 i += 1;
             }
-            '\\' => {
+            '\\' if style == PathStyle::Posix => {
                 out.push(character);
                 if let Some(&next) = chars.get(i + 1) {
                     out.push(next);
@@ -428,7 +568,7 @@ fn strip_posix_safe_redirections(command: &str) -> String {
             }
             _ => {
                 let previous = i.checked_sub(1).map(|index| chars[index]);
-                let stripped = SAFE.iter().find_map(|token| {
+                let stripped = safe.iter().find_map(|token| {
                     let token: Vec<char> = token.chars().collect();
                     (chars.get(i..i + token.len()) == Some(token.as_slice())
                         && is_redirection_boundary(previous)
@@ -445,6 +585,11 @@ fn strip_posix_safe_redirections(command: &str) -> String {
         }
     }
     out
+}
+
+/// Removes POSIX-safe stderr redirect tokens from one command.
+fn strip_posix_safe_redirections(command: &str) -> String {
+    strip_safe_redirections(command, PathStyle::Posix)
 }
 
 /// Returns whether one character separates a bare shell token that a
@@ -629,19 +774,49 @@ fn read_only_shell_segment(segment: &str, style: PathStyle) -> bool {
     };
     let command = command.as_str();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    // Windows PowerShell's directory listing (including the `ls` alias) is
-    // read-only with its safe parameters; `cmd.exe` switches and unknown
-    // parameters stay refused.
+    // PowerShell-only directory listing (`Get-ChildItem`, `gci`) accepts
+    // single-quoted literals and safe path wildcards (`*`, `?`), while
+    // `cmd.exe`-shared / native names (`dir`, `ls`) stay stricter and refuse
+    // single quotes, wildcards, and commas.
+    let raw_head_plain = segment
+        .split_whitespace()
+        .next()
+        .is_some_and(|head| !head.contains(['\'', '"', '*', '?', ',']));
     if style == PathStyle::Windows
-        && (command.eq_ignore_ascii_case("get-childitem")
-            || command.eq_ignore_ascii_case("dir")
-            || command.eq_ignore_ascii_case("ls"))
+        && raw_head_plain
+        && (command.eq_ignore_ascii_case("get-childitem") || command.eq_ignore_ascii_case("gci"))
     {
+        if has_unquoted_chars(segment, PathStyle::Windows, &[',']) {
+            return false;
+        }
         return powershell_directory_list_is_read_only(&args);
     }
     if style == PathStyle::Windows
+        && raw_head_plain
+        && (command.eq_ignore_ascii_case("dir") || command.eq_ignore_ascii_case("ls"))
+    {
+        if segment.contains('\'')
+            || has_unquoted_chars(segment, PathStyle::Windows, &['*', '?', ','])
+        {
+            return false;
+        }
+        return powershell_directory_list_is_read_only(&args);
+    }
+    if style == PathStyle::Windows
+        && raw_head_plain
         && let Some(cmdlet) = PowerShellReadOnlyCmdlet::parse(command)
     {
+        if !cmdlet.allows_wildcards()
+            && has_unquoted_chars(segment, PathStyle::Windows, &['*', '?'])
+        {
+            return false;
+        }
+        if has_unquoted_chars(segment, PathStyle::Windows, &[','])
+            && !(cmdlet.allows_property_commas()
+                && powershell_commas_are_safe_property_lists(segment))
+        {
+            return false;
+        }
         return cmdlet.arguments_are_read_only(&args);
     }
     if style == PathStyle::Windows {
@@ -650,11 +825,14 @@ fn read_only_shell_segment(segment: &str, style: PathStyle) -> bool {
         // PowerShell and `cmd.exe` treat `\` as a path separator. Windows
         // PowerShell 5.1 also collapses `""` inside a double-quoted argument
         // into an unescaped literal `"` when forwarding to native binaries
-        // (turning `fd "a"" -x calc.exe ""b"` into `fd.exe "a" -x calc.exe "b"`).
-        // Refusing both sequences here closes those parser desyncs for `neha`
-        // and every native command while keeping PowerShell cmdlet paths like
-        // `Get-ChildItem "C:\Users\"` allowed above.
-        if segment.contains("\\\"") || segment.contains("\"\"") {
+        // (turning `fd "a"" -x calc.exe ""b"` into `fd.exe "a" -x calc.exe "b"`),
+        // and `cmd.exe` does not treat `'` as quoting. Native binaries also
+        // stay closed to unquoted `*`, `?`, and `,`.
+        if segment.contains('\'')
+            || segment.contains("\\\"")
+            || segment.contains("\"\"")
+            || has_unquoted_chars(segment, PathStyle::Windows, &['*', '?', ','])
+        {
             return false;
         }
         // PowerShell parses single-dash words as parameter names on its
@@ -838,7 +1016,7 @@ fn powershell_directory_list_is_read_only(args: &[&str]) -> bool {
 ///
 /// Each cmdlet carries its own small parameter whitelist below: a switch that
 /// can write (`-OutFile`), capture output into a variable (`-OutVariable`), or
-/// is unknown fails closed.
+/// is unknown fails closed. None of these names exist as built-ins in `cmd.exe`.
 #[derive(Clone, Copy)]
 enum PowerShellReadOnlyCmdlet {
     GetContent,
@@ -847,6 +1025,11 @@ enum PowerShellReadOnlyCmdlet {
     TestPath,
     GetItem,
     MeasureObject,
+    SelectObject,
+    SortObject,
+    FormatTable,
+    FormatList,
+    OutString,
 }
 
 /// The parameters one read-only PowerShell cmdlet accepts.
@@ -857,18 +1040,45 @@ struct PowerShellParameters {
 }
 
 impl PowerShellReadOnlyCmdlet {
-    /// Reads one cmdlet name, ignoring ASCII case as PowerShell does.
+    /// Reads one PowerShell-only cmdlet name or alias, ignoring ASCII case.
     fn parse(command: &str) -> Option<Self> {
         [
             ("get-content", Self::GetContent),
+            ("gc", Self::GetContent),
             ("select-string", Self::SelectString),
+            ("sls", Self::SelectString),
             ("get-location", Self::GetLocation),
+            ("gl", Self::GetLocation),
             ("test-path", Self::TestPath),
             ("get-item", Self::GetItem),
+            ("gi", Self::GetItem),
             ("measure-object", Self::MeasureObject),
+            ("measure", Self::MeasureObject),
+            ("select-object", Self::SelectObject),
+            ("select", Self::SelectObject),
+            ("sort-object", Self::SortObject),
+            ("format-table", Self::FormatTable),
+            ("ft", Self::FormatTable),
+            ("format-list", Self::FormatList),
+            ("fl", Self::FormatList),
+            ("out-string", Self::OutString),
         ]
         .into_iter()
         .find_map(|(name, cmdlet)| command.eq_ignore_ascii_case(name).then_some(cmdlet))
+    }
+
+    /// Whether this cmdlet accepts path/filter/property wildcards (`*`, `?`).
+    const fn allows_wildcards(self) -> bool {
+        !matches!(self, Self::GetLocation | Self::OutString)
+    }
+
+    /// Whether this cmdlet accepts bare comma-separated property lists
+    /// (`Name, Length, LastWriteTime`).
+    const fn allows_property_commas(self) -> bool {
+        matches!(
+            self,
+            Self::SelectObject | Self::SortObject | Self::FormatTable | Self::FormatList
+        )
     }
 
     /// Returns whether the arguments stay inside this cmdlet's read-only
@@ -969,15 +1179,55 @@ impl PowerShellReadOnlyCmdlet {
                 values: &["property", "erroraction"],
                 positional: true,
             },
+            Self::SelectObject => PowerShellParameters {
+                switches: &["unique"],
+                values: &[
+                    "property",
+                    "first",
+                    "last",
+                    "skip",
+                    "skiplast",
+                    "index",
+                    "excludeproperty",
+                    "expandproperty",
+                    "erroraction",
+                ],
+                positional: true,
+            },
+            Self::SortObject => PowerShellParameters {
+                switches: &["descending", "unique", "casesensitive", "stable"],
+                values: &["property", "top", "bottom", "culture", "erroraction"],
+                positional: true,
+            },
+            Self::FormatTable => PowerShellParameters {
+                switches: &["autosize", "wrap", "hidetableheaders"],
+                values: &["property", "groupby", "view", "erroraction"],
+                positional: true,
+            },
+            Self::FormatList => PowerShellParameters {
+                switches: &["force"],
+                values: &["property", "groupby", "view", "erroraction"],
+                positional: true,
+            },
+            Self::OutString => PowerShellParameters {
+                switches: &["stream"],
+                values: &["width", "erroraction"],
+                positional: false,
+            },
         }
     }
 
     /// Returns whether one cmdlet call names only read-only parameters.
     fn arguments_are_read_only(self, args: &[&str]) -> bool {
         let spec = self.parameters();
+        let forbid_braces = self.allows_property_commas();
         let mut index = 0;
         while let Some(arg) = args.get(index).copied() {
-            if arg.is_empty() || arg.starts_with('/') || arg.starts_with("--") {
+            if arg.is_empty()
+                || arg.starts_with('/')
+                || arg.starts_with("--")
+                || (forbid_braces && arg.contains(['{', '}']))
+            {
                 return false;
             }
             if let Some(name) = arg.strip_prefix('-') {
@@ -988,7 +1238,7 @@ impl PowerShellReadOnlyCmdlet {
                     let Some(value) = args.get(index + 1).copied() else {
                         return false;
                     };
-                    if !safe_cli_value(value) {
+                    if !safe_cli_value(value) || (forbid_braces && value.contains(['{', '}'])) {
                         return false;
                     }
                     index += 2;
@@ -1003,6 +1253,121 @@ impl PowerShellReadOnlyCmdlet {
         }
         true
     }
+}
+
+/// Returns whether `text` carries any character in `targets` outside quotes.
+fn has_unquoted_chars(text: &str, style: PathStyle, targets: &[char]) -> bool {
+    let mut single = false;
+    let mut double = false;
+    let mut characters = text.chars();
+    while let Some(character) = characters.next() {
+        if single {
+            if character == '\'' {
+                single = false;
+            }
+            continue;
+        }
+        if double {
+            if character == '\\' && style == PathStyle::Posix {
+                let _ = characters.next();
+            } else if character == '"' {
+                double = false;
+            }
+            continue;
+        }
+        match character {
+            '\'' => single = true,
+            '"' => double = true,
+            '\\' if style == PathStyle::Posix => {
+                let _ = characters.next();
+            }
+            ch if targets.contains(&ch) => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Returns whether every unquoted comma in a PowerShell formatting/selection
+/// segment joins plain ASCII property names (`Name, Length, LastWriteTime` or
+/// `Name,Length`), never quoted tokens, flags, or expressions.
+fn powershell_commas_are_safe_property_lists(segment: &str) -> bool {
+    let chars: Vec<char> = segment.chars().collect();
+    let mut single = false;
+    let mut double = false;
+    let is_prop_char = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '*';
+    for (index, &character) in chars.iter().enumerate() {
+        if single {
+            if character == '\'' {
+                single = false;
+            }
+            continue;
+        }
+        if double {
+            if character == '"' {
+                double = false;
+            }
+            continue;
+        }
+        match character {
+            '\'' => single = true,
+            '"' => double = true,
+            ',' => {
+                // Both sides of an unquoted comma (skipping spaces/tabs) must
+                // belong to a bare ASCII property token: never quotes, flags,
+                // slashes, script blocks, or segment boundaries.
+                let left = chars[..index]
+                    .iter()
+                    .rev()
+                    .find(|&&ch| ch != ' ' && ch != '\t')
+                    .copied();
+                let right = chars[index + 1..]
+                    .iter()
+                    .find(|&&ch| ch != ' ' && ch != '\t')
+                    .copied();
+                if !left.is_some_and(is_prop_char) || !right.is_some_and(is_prop_char) {
+                    return false;
+                }
+                // Walk the full token on each side of the comma so a flag like
+                // `-Property,Name` or quoted `"a",Name` fails closed.
+                let left_end = chars[..index]
+                    .iter()
+                    .rposition(|&ch| ch != ' ' && ch != '\t')
+                    .unwrap_or(0);
+                let left_start = chars[..=left_end]
+                    .iter()
+                    .rposition(|&ch| ch.is_whitespace() || ch == ',')
+                    .map_or(0, |pos| pos + 1);
+                if left_start == 0
+                    || left_start > left_end
+                    || !chars[left_start..=left_end]
+                        .iter()
+                        .all(|&ch| is_prop_char(ch))
+                {
+                    return false;
+                }
+                let right_start = index
+                    + 1
+                    + chars[index + 1..]
+                        .iter()
+                        .position(|&ch| ch != ' ' && ch != '\t')
+                        .unwrap_or(0);
+                let right_end = chars[right_start..]
+                    .iter()
+                    .position(|&ch| ch.is_whitespace() || ch == ',')
+                    .map_or(chars.len(), |offset| right_start + offset);
+                if right_start >= right_end
+                    || !chars[right_start..right_end]
+                        .iter()
+                        .all(|&ch| is_prop_char(ch))
+                {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    true
 }
 
 /// Returns whether a CLI argument is a plain value rather than an option.
@@ -1176,8 +1541,12 @@ fn unquoted_expansion(command: &str, style: PathStyle) -> bool {
             }
             // A Windows shell uses backslash as a path separator rather than
             // an escape, so a Windows path stays allowed; POSIX keeps refusing
-            // a backslash outside quotes.
+            // a backslash outside quotes. On Windows, `*`, `?`, and `,` are
+            // checked per segment so PowerShell-only read-only cmdlets may use
+            // safe wildcards and plain property lists while native binaries
+            // keep refusing all three.
             '\\' if style == PathStyle::Windows => word_start = false,
+            '*' | '?' | ',' if style == PathStyle::Windows => word_start = false,
             '$' | '*' | '?' | '[' | ']' | '{' | '}' | '~' | '\\' | ',' | '@' => return true,
             _ => word_start = false,
         }
@@ -1320,7 +1689,9 @@ fn fold_first_word(text: &str) -> String {
 /// Any other statement separator, backgrounding, substitution, redirection,
 /// parenthesis, or unbalanced quote is refused rather than judged by a prefix.
 pub(super) fn allow_shell_first_stage(command: &str, style: PathStyle) -> Option<String> {
-    if style == PathStyle::Windows && command.contains('\'') {
+    if style == PathStyle::Windows
+        && (command.contains('\'') || has_windows_mid_token_quote(command))
+    {
         return None;
     }
     if has_ambiguous_shell_character(command) {
@@ -1590,4 +1961,59 @@ pub(super) fn lasting_shell_prefix(command: &str, style: PathStyle) -> Option<St
         return Some(format!("{word} {subcommand}"));
     }
     Some(word)
+}
+
+#[cfg(test)]
+mod long_option_tests {
+    #[test]
+    fn safe_high_frequency_long_options_are_trusted_and_write_or_exec_options_fail_closed() {
+        for option in [
+            "--files-with-matches",
+            "--files-without-match",
+            "--count-matches",
+            "--iglob",
+            "--type-not",
+            "--stats",
+            "--column",
+            "--max-filesize",
+            "--max-line-length",
+            "--summarize",
+            "--total",
+            "--apparent-size",
+            "--one-file-system",
+            "--lines",
+            "--bytes",
+            "--words",
+            "--chars",
+            "--number",
+            "--number-nonblank",
+            "--show-ends",
+            "--show-all",
+            "--show-tabs",
+            "--show-nonprinting",
+            "--squeeze-blank",
+        ] {
+            assert!(
+                super::long_option_is_read_only(option),
+                "{option} names a safe long option"
+            );
+        }
+        for option in [
+            "--files0-from",
+            "--files0-from=-",
+            "--pre",
+            "--pre=cat",
+            "--out",
+            "--out=report.txt",
+            "--output",
+            "--output=out.txt",
+            "--exec=rm",
+            "--bogus",
+        ] {
+            assert!(
+                !super::long_option_is_read_only(option),
+                "{option} must fail closed"
+            );
+        }
+    }
 }

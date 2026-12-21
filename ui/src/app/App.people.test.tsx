@@ -3,8 +3,9 @@ import qrcode from "qrcode-generator";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { SpaceInvitation } from "@/shared/api";
-import { ProtocolError } from "@/shared/api";
+import { ApiError, api, ProtocolError } from "@/shared/api";
 import { closeShortcutLayer } from "@/shared/lib/interaction";
+import { browserLocation } from "@/shared/lib/navigation";
 import { space } from "@/test/fakeSpace";
 import {
   button,
@@ -101,6 +102,11 @@ describe("Settings Members and Invitations", () => {
     expect(userRow(view, "Linus").textContent).toContain("Member");
     // Every signed-in User reads the list.
     expect(space.asked).toContain("user_list");
+    // The Owner cannot remove or leave themselves; they transfer ownership instead.
+    expect(() => button(view, "Leave Space")).toThrow();
+    expect(() =>
+      within(userRow(view, "Ada")).getByRole("button", { name: "Manage Ada" }),
+    ).toThrow();
   });
 
   it("offers no switch that turns off a new Member's Primary Bot", async () => {
@@ -486,6 +492,11 @@ describe("Settings Members and Invitations", () => {
       fireEvent.click(within(view.baseElement).getByRole("button", { name: "Manage Linus" })),
     );
     expect(within(view.baseElement).queryByRole("menuitem", { name: /^Make / })).toBeNull();
+    expect(
+      within(view.baseElement).getByRole("menuitem", { name: "Remove from Space Linus" }),
+    ).toBeTruthy();
+    expect(within(view.baseElement).queryByRole("button", { name: "Manage Ada" })).toBeNull();
+    expect(within(view.baseElement).queryByRole("button", { name: "Manage Grace" })).toBeNull();
     expect(() => button(view, "Transfer Space")).toThrow();
     // The Admin may invite and revoke right inside Members.
     await waitFor(() => expect(button(view, "Revoke")).toBeTruthy());
@@ -511,6 +522,10 @@ describe("Settings Members and Invitations", () => {
     expect(() => button(view, "Invite member")).toThrow();
     expect(() => button(view, "Create invitation")).toThrow();
     expect(() => button(view, "Revoke")).toThrow();
+    expect(() => button(view, "Transfer Space")).toThrow();
+    expect(() => button(view, "Edit")).toThrow();
+    expect(within(view.baseElement).queryByRole("button", { name: "Manage Ada" })).toBeNull();
+    expect(within(view.baseElement).queryByRole("button", { name: "Manage Grace" })).toBeNull();
     expect(space.asked).toContain("user_list");
     // A Member reads the policies but is offered no control for them.
     expect(space.asked).toContain("space_settings");
@@ -604,5 +619,210 @@ describe("Settings Members and Invitations", () => {
         "That record is no longer available.",
       ),
     );
+  });
+
+  it("previews what removing a Member cleans up, then removes them", async () => {
+    const impact = {
+      owned_bots: 2,
+      shared_bots: 1,
+      affected_other_standing_work: 1,
+      shared_pages_to_archive: 3,
+      private_pages_deleted: 2,
+      groups_needing_successor: 1,
+    };
+    const preview = vi.spyOn(api, "memberRemoveImpact").mockResolvedValue(impact);
+    const remove = vi.spyOn(api, "removeMember").mockImplementation(async (id) => {
+      space.users = space.users.filter((known) => known.id !== id);
+    });
+    const view = await openSettings("Members");
+
+    flush(() =>
+      fireEvent.click(within(userRow(view, "Linus")).getByRole("button", { name: "Manage Linus" })),
+    );
+    flush(() =>
+      fireEvent.click(
+        within(view.baseElement).getByRole("menuitem", { name: "Remove from Space Linus" }),
+      ),
+    );
+    await waitFor(() => expect(button(view, "Confirm remove")).toBeTruthy());
+    expect(preview).toHaveBeenCalledWith("u3");
+    expect(remove).not.toHaveBeenCalled();
+    const confirmation = element(view, ".settings-members__confirm");
+    expect(confirmation.textContent).toContain("Remove Linus from");
+    expect(confirmation.textContent).toContain("Owned Bots: 2 Bots, 1 shared");
+    expect(confirmation.textContent).toContain("Other Members' Automations: 1 affected");
+    expect(confirmation.textContent).toContain("Shared Pages: 3 moved to read-only");
+    expect(confirmation.textContent).toContain("Private Pages: 2 will be deleted");
+    expect(confirmation.textContent).toContain("Groups needing a new owner: 1 Group");
+    expect(confirmation.textContent).toContain("Their account and other Spaces are unaffected.");
+
+    press(view, "Confirm remove");
+    await waitFor(() => expect(remove).toHaveBeenCalledWith("u3"));
+    await waitFor(() => expect(() => userRow(view, "Linus")).toThrow());
+    await waitFor(() => expect(element(view, ".dialog__note").textContent).toBe("Member removed"));
+  });
+
+  it("offers only retry and cancel when the removal preview cannot be read", async () => {
+    const impact = {
+      owned_bots: 1,
+      shared_bots: 0,
+      affected_other_standing_work: 0,
+      shared_pages_to_archive: 0,
+      private_pages_deleted: 0,
+      groups_needing_successor: 0,
+    };
+    const preview = vi
+      .spyOn(api, "memberRemoveImpact")
+      .mockRejectedValueOnce(new Error("no impact"))
+      .mockResolvedValueOnce(impact);
+    const remove = vi.spyOn(api, "removeMember").mockResolvedValue(undefined);
+    const view = await openSettings("Members");
+
+    flush(() =>
+      fireEvent.click(within(userRow(view, "Linus")).getByRole("button", { name: "Manage Linus" })),
+    );
+    flush(() =>
+      fireEvent.click(
+        within(view.baseElement).getByRole("menuitem", { name: "Remove from Space Linus" }),
+      ),
+    );
+    await waitFor(() =>
+      expect(view.baseElement.textContent).toContain(
+        "Could not load what removing Linus will clean up. Linus is still in this Space.",
+      ),
+    );
+    expect(() => button(view, "Confirm remove")).toThrow();
+    expect(remove).not.toHaveBeenCalled();
+    expect(preview).toHaveBeenCalledTimes(1);
+
+    press(view, "Try again");
+    await waitFor(() => expect(button(view, "Confirm remove")).toBeTruthy());
+    expect(preview).toHaveBeenCalledTimes(2);
+    press(view, "Cancel");
+    await waitFor(() => expect(() => button(view, "Confirm remove")).toThrow());
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it("treats a cleanup-pending removal as done and does not offer it again", async () => {
+    vi.spyOn(api, "memberRemoveImpact").mockResolvedValue({
+      owned_bots: 0,
+      shared_bots: 0,
+      affected_other_standing_work: 0,
+      shared_pages_to_archive: 0,
+      private_pages_deleted: 0,
+      groups_needing_successor: 0,
+    });
+    const remove = vi
+      .spyOn(api, "removeMember")
+      .mockRejectedValue(new ApiError(503, "cleanup_pending", "cleanup continues"));
+    const view = await openSettings("Members");
+
+    flush(() =>
+      fireEvent.click(within(userRow(view, "Linus")).getByRole("button", { name: "Manage Linus" })),
+    );
+    flush(() =>
+      fireEvent.click(
+        within(view.baseElement).getByRole("menuitem", { name: "Remove from Space Linus" }),
+      ),
+    );
+    await waitFor(() => expect(button(view, "Confirm remove")).toBeTruthy());
+    press(view, "Confirm remove");
+    await waitFor(() => expect(remove).toHaveBeenCalledWith("u3"));
+    await waitFor(() =>
+      expect(element(view, ".dialog__note").textContent).toBe(
+        "Member removed; cleanup will finish in the background.",
+      ),
+    );
+
+    // The roster read lags behind the departure; the row must not offer removal again.
+    const row = userRow(view, "Linus");
+    flush(() => fireEvent.click(within(row).getByRole("button", { name: "Manage Linus" })));
+    expect(
+      within(view.baseElement).queryByRole("menuitem", { name: "Remove from Space Linus" }),
+    ).toBeNull();
+  });
+
+  it("leaves a subdomain Space for the root Space list with the cleanup notice", async () => {
+    space.hosted = true;
+    space.yourSpacesUrl = "https://neha.test";
+    space.spaceName = "Work";
+    space.account.role = "member";
+    space.account.is_admin = false;
+    space.users = [
+      { id: "u1", display_name: "Ada", role: "member", authenticator: false },
+      { id: "u2", display_name: "Grace", role: "owner", authenticator: false },
+      { id: "u3", display_name: "Linus", role: "member", authenticator: false },
+    ];
+    vi.spyOn(api, "leaveImpact").mockResolvedValue({
+      owned_bots: 0,
+      shared_bots: 0,
+      affected_other_standing_work: 0,
+      shared_pages_to_archive: 0,
+      private_pages_deleted: 0,
+      groups_needing_successor: 0,
+    });
+    const leave = vi
+      .spyOn(api, "leaveSpace")
+      .mockRejectedValue(new ApiError(503, "cleanup_pending", "cleanup continues"));
+    const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
+    const view = await openSettings("Members");
+
+    flush(() => fireEvent.click(button(view, "Leave Space")));
+    await waitFor(() => expect(button(view, "Confirm leave")).toBeTruthy());
+    expect(element(view, ".settings-members__leave").textContent).toContain("Leave “Work”?");
+    press(view, "Confirm leave");
+    await waitFor(() => expect(leave).toHaveBeenCalledOnce());
+    await waitFor(() =>
+      expect(assign).toHaveBeenCalledWith("https://neha.test/console/spaces?notice=leave_pending"),
+    );
+  });
+
+  it("does not re-show a one-time invitation link after leaving the Members section", async () => {
+    const view = await openSettings("Invitations");
+    press(view, "Create invitation");
+    await waitFor(() => expect(view.baseElement.querySelector(".invite__link")).toBeTruthy());
+    expect(view.baseElement.querySelector(".invite__qr")).toBeTruthy();
+
+    flush(() => fireEvent.click(settingsSection(view, "Models")));
+    await waitFor(() => expect(panelText(view, "Models")).toBeTruthy());
+    flush(() => fireEvent.click(settingsSection(view, "Members")));
+    await waitFor(() => expect(panelText(view, "Members")).toBeTruthy());
+
+    expect(view.baseElement.querySelector(".invite__link")).toBeNull();
+    expect(view.baseElement.querySelector(".invite__qr")).toBeNull();
+    expect(button(view, "Invite member")).toBeTruthy();
+    expect(view.baseElement.textContent).not.toContain("secret1");
+    expect(space.invitations).toHaveLength(1);
+  });
+
+  it("sends a direct invitation by email without showing a link", async () => {
+    const view = renderApp({
+      deployment: { require_email: true, direct_invitations: true },
+    });
+    await openSettingsSection(view, "Members");
+    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
+    flush(() => press(view, "Invite member"));
+    flush(() => press(view, "By email"));
+    const recipient = view.baseElement.querySelector<HTMLInputElement>(
+      'input[name="invite_recipient"]',
+    );
+    if (!recipient) throw new Error("no direct invitation recipient field");
+    flush(() => fireEvent.input(recipient, { target: { value: "grace@example.com" } }));
+    press(view, "Create invitation");
+
+    await waitFor(() =>
+      expect(view.baseElement.textContent).toContain("Invitation sent to grace@example.com"),
+    );
+    expect(space.invitationCreates).toContainEqual({
+      label: "",
+      secret: "secret1",
+      recipient: "grace@example.com",
+    });
+    expect(view.baseElement.querySelector(".invite__link")).toBeNull();
+    expect(view.baseElement.querySelector(".invite__qr")).toBeNull();
+    press(view, "Done");
+    await waitFor(() => expect(() => button(view, "Done")).toThrow());
+    expect(userRow(view, "grace@example.com").textContent).toContain("Pending");
+    expect(userRow(view, "grace@example.com").textContent).not.toContain("secret1");
   });
 });

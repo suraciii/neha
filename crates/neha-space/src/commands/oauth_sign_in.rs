@@ -661,9 +661,7 @@ pub(super) async fn mcp_sign_in_start(
                 }
             };
             let Some(url) = existing.url else {
-                return Err(ApiError::invalid_argument(
-                    "a stdio MCP server has no address to sign in to",
-                ));
+                return Err(ApiError::invalid_argument(crate::mcp::STDIO_REFUSAL));
             };
             (
                 Some(server),

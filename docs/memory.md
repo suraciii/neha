@@ -25,7 +25,7 @@ Memory belongs to the Bot, not to a Chat. It stays with the Bot when the owner [
 
 ## Instructions
 
-The owner sets the Bot's instructions under **Working instructions** in its settings. Instructions apply in every Chat and Group, and they are not memory entries: they use no memory capacity. Only the owner changes them. Your Primary Bot asks for approval before it changes an existing Bot's instructions through its management tools. In a clean, attended private Chat, a new Bot's first instructions are part of its creation and do not ask. They still ask in a tainted Run, in a Group or Board, in a Run you did not start, when the new Bot's Computer is set to Allow, or under an Ask rule.
+The owner sets the Bot's instructions under **Working instructions** in its settings. Instructions apply in every Chat and Group, and they are not memory entries: they use no memory capacity. Only the owner changes them. Your Primary Bot asks for approval before it changes an existing Bot's instructions through its management tools. In a clean, attended private Chat, a new Bot's first instructions are part of its creation and do not ask. They still ask in a tainted Run, in a Group or Board, in a Run you did not start, when the new Bot's Computer is set to Run directly, or under an Ask rule.
 
 ## Where an entry applies
 

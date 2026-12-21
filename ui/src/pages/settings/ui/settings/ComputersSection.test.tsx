@@ -5,6 +5,7 @@ import type {
   Account,
   Bot,
   Computer,
+  ComputerMcpServerConfig,
   ComputerSshProbe,
   LocalExecutionPolicy,
   ScreenGeometry,
@@ -14,7 +15,7 @@ import { ProtocolError } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer } from "@/shared/lib/interaction";
 import { botUsageOf } from "@/test/fakeSpace";
-import { requestComputerAdd } from "../../model/route";
+import { requestComputerAdd, requestComputerDetail } from "../../model/route";
 import type { DesktopCapability } from "../../model/store";
 import ComputersSection from "./ComputersSection";
 import { createComputersSectionState } from "./sectionState";
@@ -118,6 +119,8 @@ function defaults(overrides: Partial<Props> = {}): Props {
     onReset: async () => true,
     onSetExecutionPolicy: async () => true,
     onSetWorkspace: async () => ({ ok: true }),
+    onGetMcpConfig: async () => ({ servers: [] }),
+    onSetMcpConfig: async () => ({ servers: [] }),
     onSetScreenGeometry: async () => true,
     onRunningProcesses: async () => 0,
     onWatchProcessChanges: () => () => {},
@@ -142,6 +145,12 @@ function renderSection(overrides: Partial<Props> = {}) {
 function press(element: Element) {
   fireEvent.click(element);
   flush();
+}
+
+function openAdvanced(detail: HTMLElement) {
+  const summary = detail.querySelector<HTMLElement>(".computer-advanced > summary");
+  if (!summary) throw new Error("no Advanced fold");
+  press(summary);
 }
 
 function openDetail(view: { container: HTMLElement }, name: string) {
@@ -278,9 +287,9 @@ const destructiveCases: Array<{
   },
   {
     name: "Hosted reset",
-    trigger: "Reset Workspace",
+    trigger: "Reset working directory",
     confirm: "Reset Work?",
-    hint: "This clears every Bot's directory in this Computer's Workspace. Each Bot keeps its memory and Chats.",
+    hint: "This clears every Bot's directory in this Computer's working directory. Each Bot keeps its memory and Chats.",
     command: "onReset",
     via: "menu",
     computers: [makeComputer()],
@@ -300,7 +309,7 @@ const destructiveCases: Array<{
     name: "owner Hosted Computer Stop",
     trigger: "Stop",
     confirm: "Stop Work?",
-    hint: "Stops this Hosted Computer only when no run is active and no one is viewing its screen. Its files and Workspace stay saved.",
+    hint: "Stops this Hosted Computer only when no run is active and no one is viewing its screen. Its files and working directory stay saved.",
     command: "onStop",
     via: "menu",
     computers: [makeComputer()],
@@ -433,7 +442,7 @@ describe("ComputersSection confirmations", () => {
     });
     const row = view.container.querySelector<HTMLElement>(".computers-row");
     if (!row) throw new Error("no restoring Computer row");
-    expect(row.textContent).toContain("Restoring workspace");
+    expect(row.textContent).toContain("Restoring working directory");
     expect(row.querySelector(".computer-state")?.className).toContain("is-wait");
     expect(row.textContent).not.toContain("Asleep");
 
@@ -494,6 +503,29 @@ describe("ComputersSection confirmations", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]?.textContent).toContain("Work");
     expect(rows[0]?.querySelector(".computers-row__name")?.textContent).toBe("Work");
+  });
+
+  it("shows each Computer's kind and sharing state on its list row", () => {
+    const view = renderSection({
+      computers: [
+        makeComputer({
+          id: "hosted",
+          kind: "hosted",
+          name: "Space Computer",
+          space: true,
+          sharing: "shared",
+        }),
+        makeComputer({ id: "local", kind: "local", name: "Laptop", sharing: "exclusive" }),
+        sshComputer({ id: "ssh", name: "Build", sharing: "shared" }),
+      ],
+    });
+    const meta = (id: string) =>
+      view.container.querySelector<HTMLElement>(
+        `.computers-row[data-computer="${id}"] .computers-row__meta`,
+      )?.textContent;
+    expect(meta("hosted")).toBe("Hosted Computer · My Bots share it");
+    expect(meta("local")).toBe("Local Computer · One Bot only");
+    expect(meta("ssh")).toBe("SSH Computer · My Bots share it");
   });
 
   it("keeps a Local default Computer listed but not removable", () => {
@@ -754,7 +786,7 @@ describe("ComputersSection confirmations", () => {
     expect(openDetail(view, "Work").textContent).not.toContain("App control");
   });
 
-  it("shows a Computer's local MCP servers read-only with state and tool count", () => {
+  it("shows a Computer's local MCP servers with state, tool count, and owner controls", () => {
     const view = renderSection({
       computers: [
         makeComputer({
@@ -770,8 +802,9 @@ describe("ComputersSection confirmations", () => {
     const detail = openDetail(view, "Studio");
     const section = detail.querySelector<HTMLElement>(".computer-mcp");
     expect(section?.textContent).toContain("Computer MCP servers");
-    expect(section?.textContent).toContain("Read-only");
+    expect(section?.textContent).not.toContain("Read-only");
     expect(section?.textContent).toContain("never receive a Space Vault credential");
+    expect(section?.textContent).toContain("Changes apply right away");
     const rows = [...detail.querySelectorAll<HTMLElement>(".computer-mcp__row")];
     expect(rows.map((row) => row.textContent)).toEqual([
       expect.stringContaining("chrome-devtools"),
@@ -784,13 +817,20 @@ describe("ComputersSection confirmations", () => {
     expect(rows[1]?.textContent).toContain("Tool count unavailable");
     expect(rows[2]?.textContent).toContain("Failed");
     expect(rows[2]?.textContent).toContain("0 tools");
-    // The section is read-only: it adds no control to edit a server.
-    expect(section?.querySelector("button, input, select, textarea")).toBeNull();
+    // The owner edits and removes servers here, and adds another one.
+    expect(section).toBeTruthy();
+    if (!section) throw new Error("no MCP section");
+    expect(within(section).getByRole("button", { name: "Edit chrome-devtools" })).toBeTruthy();
+    expect(within(section).getByRole("button", { name: "Remove notes" })).toBeTruthy();
+    expect(within(section).getByRole("button", { name: "Add server" })).toBeTruthy();
+    expect(detail.querySelector(".computer-advanced")).toBeNull();
   });
 
   it("distinguishes an unknown MCP list from one known to be empty", () => {
     const unknown = renderSection({ computers: [makeComputer()] });
     const unknownDetail = openDetail(unknown, "Work");
+    expect(unknownDetail.querySelector(".computer-mcp")).toBeNull();
+    openAdvanced(unknownDetail);
     expect(unknownDetail.querySelector(".computer-mcp__unknown")?.textContent).toContain(
       "Not reported",
     );
@@ -798,6 +838,8 @@ describe("ComputersSection confirmations", () => {
     cleanup();
     const view = renderSection({ computers: [makeComputer({ mcp_servers: [] })] });
     const detail = openDetail(view, "Work");
+    expect(detail.querySelector(".computer-mcp")).toBeNull();
+    openAdvanced(detail);
     expect(detail.querySelector(".computer-mcp__empty")?.textContent).toContain(
       "No Computer MCP servers are configured on this Computer.",
     );
@@ -806,27 +848,96 @@ describe("ComputersSection confirmations", () => {
     // An SSH Computer runs no local daemon, so it shows no MCP section.
     cleanup();
     const ssh = renderSection({ computers: [sshComputer()] });
-    expect(openDetail(ssh, "Build").querySelector(".computer-mcp")).toBeNull();
+    const sshDetail = openDetail(ssh, "Build");
+    expect(sshDetail.querySelector(".computer-mcp")).toBeNull();
+    expect(sshDetail.querySelector(".computer-advanced")).toBeNull();
   });
 
-  it("shows why an unusable mcp.json was refused", () => {
+  it("shows why an unusable MCP configuration was refused without internal paths", () => {
     const view = renderSection({
       computers: [
         makeComputer({
           mcp_servers: [],
-          mcp_error: "mcp.json must be private to its owner (run `chmod 600 mcp.json`)",
+          mcp_error:
+            "mcp.json must be private to its owner (run `chmod 600 /home/ada/.neha/mcp.json`)",
         }),
       ],
     });
     const detail = openDetail(view, "Work");
-    expect(detail.querySelector(".computer-mcp__error")?.textContent).toContain(
-      "mcp.json was refused",
+    const error = detail.querySelector(".computer-mcp__error");
+    expect(error?.getAttribute("role")).toBe("alert");
+    expect(error?.textContent).toBe(
+      "The Computer's MCP configuration was refused: the MCP configuration must be private to its owner",
     );
-    expect(detail.querySelector(".computer-mcp__error")?.textContent).toContain("chmod 600");
+    expect(detail.textContent).not.toContain("mcp.json");
+    expect(detail.textContent).not.toContain("/home/ada");
+    expect(detail.textContent).not.toContain("chmod");
     expect(
       detail.querySelector(".computer-mcp__empty"),
       "an error hides the misleading 'no servers configured' message",
     ).toBeNull();
+    expect(detail.querySelector(".computer-advanced")).toBeNull();
+    expect(within(detail).getByRole("button", { name: "Edit configuration" })).toBeTruthy();
+  });
+
+  it("adds a local MCP server from the detail page and shows the new list at once", async () => {
+    const [computers, setComputers] = createSignal([
+      makeComputer({ kind: "local", name: "Studio", mcp_servers: [] }),
+    ]);
+    const onGetMcpConfig = vi.fn(async () => ({ servers: [] }));
+    const onSetMcpConfig = vi.fn(async (computer: Computer, servers: ComputerMcpServerConfig[]) => {
+      setComputers((current) =>
+        current.map((known) =>
+          known.id === computer.id
+            ? {
+                ...known,
+                mcp_servers: servers.map((server) => ({
+                  name: server.name,
+                  state: "idle" as const,
+                })),
+              }
+            : known,
+        ),
+      );
+      return { servers };
+    });
+    const props = defaults({ onGetMcpConfig, onSetMcpConfig });
+    const view = render(() => <ComputersSection {...props} computers={computers()} />);
+    const detail = openDetail(view, "Studio");
+    expect(detail.querySelector(".computer-mcp")).toBeNull();
+    openAdvanced(detail);
+    fireEvent.click(within(detail).getByRole("button", { name: "Add server" }));
+    await waitFor(() => expect(detail.querySelector('input[name="mcp_server_name"]')).toBeTruthy());
+    const name = detail.querySelector<HTMLInputElement>('input[name="mcp_server_name"]');
+    const command = detail.querySelector<HTMLInputElement>('input[name="mcp_server_command"]');
+    const args = detail.querySelector<HTMLTextAreaElement>('textarea[name="mcp_server_args"]');
+    if (!name || !command || !args) throw new Error("no MCP server form fields");
+    flush(() => fireEvent.input(name, { target: { value: "tools" } }));
+    flush(() => fireEvent.input(command, { target: { value: "node" } }));
+    flush(() => fireEvent.input(args, { target: { value: "server.js" } }));
+    fireEvent.click(within(detail).getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(onSetMcpConfig).toHaveBeenCalledWith(expect.objectContaining({ id: "c1" }), [
+        { name: "tools", command: "node", args: ["server.js"] },
+      ]),
+    );
+    await waitFor(() => expect(detail.querySelector(".computer-mcp")).toBeTruthy());
+    expect(detail.querySelector(".computer-mcp__row")?.textContent).toContain("tools");
+    expect(detail.querySelector(".computer-mcp__empty")).toBeNull();
+  });
+
+  it("opens the Computer a navigation request names", async () => {
+    requestComputerDetail("p9");
+    const view = renderSection({
+      computers: [
+        makeComputer({ id: "c1", name: "Work" }),
+        makeComputer({ id: "p9", kind: "local", name: "Laptop" }),
+      ],
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector('.computers-detail[data-computer="p9"]')).toBeTruthy(),
+    );
+    expect(view.container.querySelector(".computers-detail__name")?.textContent).toBe("Laptop");
   });
 
   it("lists a Bot's read & write and read-only paths on a Local Computer", () => {
@@ -933,7 +1044,7 @@ describe("ComputersSection confirmations", () => {
     const onNote = vi.fn();
     const view = renderSection({ computers: [makeComputer()], onReset, onNote });
     rowMenu(view, "Work");
-    const trigger = menuItem(view, "Reset Workspace Work");
+    const trigger = menuItem(view, "Reset working directory Work");
 
     press(trigger);
     press(view.getByRole("button", { name: "Reset Work?" }));
@@ -2078,8 +2189,8 @@ describe("ComputersSection SSH Computers", () => {
     // The default directory is a detail, not a first-screen line, and a
     // Computer without one shows no blank Workspace row.
     expect(build.textContent).toContain("/srv/app");
-    expect(quiet.textContent).not.toContain("Workspace");
-    expect(view.queryByRole("button", { name: "Reset Workspace Quiet" })).toBeNull();
+    expect(quiet.textContent).not.toContain("Working directory");
+    expect(view.queryByRole("button", { name: "Reset working directory Quiet" })).toBeNull();
   });
 
   it("offers Delete with the sealed-key confirmation and notes the SSH removal", async () => {
@@ -2091,7 +2202,9 @@ describe("ComputersSection SSH Computers", () => {
     const menu = document.querySelector<HTMLElement>(".action-menu");
     if (!menu) throw new Error("no SSH actions menu");
     expect(within(menu).getByRole("menuitem", { name: "Edit connection Build" })).toBeTruthy();
-    expect(within(menu).queryByRole("menuitem", { name: "Reset Workspace Build" })).toBeNull();
+    expect(
+      within(menu).queryByRole("menuitem", { name: "Reset working directory Build" }),
+    ).toBeNull();
 
     closeShortcutLayer();
     press(view.getByRole("button", { name: "Delete Build" }));
@@ -2833,7 +2946,7 @@ describe("ComputersSection pages", () => {
     const view = renderSection({ computers: [makeComputer()] });
     openDetail(view, "Work");
     rowMenu(view, "Work");
-    press(menuItem(view, "Reset Workspace Work"));
+    press(menuItem(view, "Reset working directory Work"));
     expect(view.container.querySelector(".inline-confirm")).toBeTruthy();
 
     backToList(view);
@@ -2887,7 +3000,7 @@ describe("ComputersSection background processes", () => {
 
     onRunningProcesses.mockResolvedValueOnce(1);
     rowMenu(view, "Work");
-    press(menuItem(view, "Reset Workspace Work"));
+    press(menuItem(view, "Reset working directory Work"));
     await waitFor(() =>
       expect(
         view.getByRole("button", { name: "Reset Work and 1 background process?" }),
@@ -3370,19 +3483,21 @@ describe("ComputersSection working directory", () => {
     const otherOwner = renderSection({
       computers: [localComputer({ owner: "u2" })],
     });
-    expect(within(openDetail(otherOwner, "Work")).queryByText("Working directory")).toBeNull();
+    expect(
+      within(openDetail(otherOwner, "Work")).queryByRole("heading", { name: "Working directory" }),
+    ).toBeNull();
     cleanup();
 
     const hosted = renderSection({ computers: [makeComputer()] });
     const hostedDetail = openDetail(hosted, "Work");
     expect(hostedDetail.querySelector('input[name="computer_workspace"]')).toBeNull();
-    expect(within(hostedDetail).queryByText("Working directory")).toBeNull();
+    expect(within(hostedDetail).queryByRole("heading", { name: "Working directory" })).toBeNull();
     cleanup();
 
     const ssh = renderSection({ computers: [sshComputer()] });
     const sshDetail = openDetail(ssh, "Build");
     expect(sshDetail.querySelector('input[name="computer_workspace"]')).toBeNull();
-    expect(within(sshDetail).queryByText("Working directory")).toBeNull();
+    expect(within(sshDetail).queryByRole("heading", { name: "Working directory" })).toBeNull();
   });
 
   function mountChange(detail: HTMLElement) {

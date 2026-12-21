@@ -25,6 +25,7 @@ use super::*;
 
 mod hosted;
 mod lifecycle;
+mod mcp;
 mod pairing;
 mod reset;
 mod ssh;
@@ -42,6 +43,7 @@ pub(crate) use self::lifecycle::{
     computer_delete_for_member_leave, computer_grant_add, computer_grant_remove, computer_revoke,
     computer_stop, computer_wake, stop_granted_computer_background_processes,
 };
+pub(crate) use self::mcp::{computer_mcp_config_get, computer_mcp_config_set};
 pub(crate) use self::pairing::{
     computer_add, computer_users, fill_computer_roster, list_computers, local_computer,
     normalize_pairing_workspace,

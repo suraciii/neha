@@ -523,13 +523,16 @@ proptest! {
             );
         }
 
-        // 3. Windows-specific #1166 invariants: single quotes, POSIX-only redirects/tilde,
-        //    CRT `\"` escape desync, PowerShell 5.1 `""` desync, and `cmd.exe` `/` switches.
+        // 3. Windows-specific #1166 invariants: single quotes on native/cmd.exe-shared commands,
+        //    file-opening redirects/tilde (`2>/dev/null`, `2>$null`), mid-token/attached-suffix
+        //    quotes, CRT `\"` escape desync, PowerShell 5.1 `""` desync, and `cmd.exe` `/` switches.
         for win_hazard in [
             format!("{base} '{arg}'"),
             format!("{base} 2>/dev/null"),
-            format!("{base} 2>&1"),
+            format!("{base} 2>$null"),
             format!("{base} ~/{arg}"),
+            format!("{windows_cmd_or_cmdlet} a' $(Set-Content out.txt {arg}) b'"),
+            format!("{windows_cmd_or_cmdlet} '{arg}'-OutVariable x"),
             format!("{native_cmd} \"a\\\" -x {arg} \\\"\""),
             format!("{native_cmd} \"a \\\" \" {arg} \"\""),
             format!("{native_cmd} \"a\"\" -x {arg} \"\"b\""),

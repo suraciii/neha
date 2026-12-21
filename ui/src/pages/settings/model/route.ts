@@ -117,6 +117,42 @@ export function clearComputerAddRequest(): void {
   computerAddConsumed = 0;
 }
 
+// A one-shot request from another surface (the Bot panel's Tools page) to open
+// one Computer's detail page in Settings → Personal Computers. The request
+// stays pending until the Computers section shows it, and names the Computer
+// so the dialog opens that page's detail rather than the list or the add flow.
+export interface ComputerDetailRequest {
+  request: number;
+  computer: string;
+}
+
+const [computerDetailRequestSignal, setComputerDetailRequestSignal] =
+  createSignal<ComputerDetailRequest | null>(null);
+let computerDetailRequestCount = 0;
+let computerDetailConsumed = 0;
+
+export function requestComputerDetail(computer: string): void {
+  computerDetailRequestCount += 1;
+  setComputerDetailRequestSignal({ request: computerDetailRequestCount, computer });
+}
+
+export function computerDetailRequest(): ComputerDetailRequest | null {
+  return computerDetailRequestSignal();
+}
+
+export function consumeComputerDetail(requested: number): boolean {
+  if (requested === computerDetailConsumed) return false;
+  computerDetailConsumed = requested;
+  return true;
+}
+
+/** Drops a pending Computer-detail request when the signed-in surface leaves. */
+export function clearComputerDetailRequest(): void {
+  setComputerDetailRequestSignal(null);
+  computerDetailRequestCount = 0;
+  computerDetailConsumed = 0;
+}
+
 // A one-shot request from a failure link or image warning to open a specific
 // Model's configuration page inside Settings → Models.
 export interface ModelConfigRequest {

@@ -44,7 +44,7 @@ const LOCK_FILE: &str = "space.lock";
 /// The database file an older build wrote, renamed when the home opens.
 pub(crate) const LEGACY_DATABASE_FILE: &str = "neha-1.sqlite3";
 
-const DIRECTORIES: [&str; 9] = [
+const DIRECTORIES: [&str; 8] = [
     "db",
     "secrets",
     "state",
@@ -53,7 +53,6 @@ const DIRECTORIES: [&str; 9] = [
     "logs",
     "workspaces",
     "blobs",
-    "plugin-data",
 ];
 
 /// One Space's home directory.
@@ -110,7 +109,7 @@ impl Home {
     /// Opens a home, creating the directories it needs.
     pub fn open(root: impl Into<PathBuf>) -> Result<Self, HomeError> {
         let mut home = Self::resolve(root)?;
-        home.prepare(true, true)?;
+        home.prepare(true)?;
 
         Ok(home)
     }
@@ -122,18 +121,13 @@ impl Home {
     /// lock, so they cannot disturb a Space that already serves the home.
     ///
     /// `local_hosted` says whether this Space owns a process-local Hosted
-    /// Computer sandbox and therefore its `workspaces` root; `local_plugins`
-    /// says whether it may run `stdio` MCP servers and therefore needs its
-    /// `plugin-data` root. A deployment that has neither creates neither.
-    pub(crate) fn prepare_after_lock(
-        &mut self,
-        local_hosted: bool,
-        local_plugins: bool,
-    ) -> Result<(), HomeError> {
+    /// Computer sandbox and therefore its `workspaces` root. A deployment that
+    /// does not creates no Workspace root.
+    pub(crate) fn prepare_after_lock(&mut self, local_hosted: bool) -> Result<(), HomeError> {
         if self.prepared {
             return Ok(());
         }
-        self.prepare(local_hosted, local_plugins)
+        self.prepare(local_hosted)
     }
 
     /// Opens a home whose local ticket lives at `ticket_directory`.
@@ -162,18 +156,11 @@ impl Home {
     ///
     /// Startup calls this only after taking the home lock; `Home::open` does it
     /// for callers that own the home outright.
-    fn prepare(
-        &mut self,
-        include_workspaces: bool,
-        include_plugin_data: bool,
-    ) -> Result<(), HomeError> {
+    fn prepare(&mut self, include_workspaces: bool) -> Result<(), HomeError> {
         self.validate_layout()?;
         fs::create_dir_all(&self.root)?;
         for name in DIRECTORIES {
             if name == "workspaces" && !include_workspaces {
-                continue;
-            }
-            if name == "plugin-data" && !include_plugin_data {
                 continue;
             }
             fs::create_dir_all(self.root.join(name))?;
@@ -243,12 +230,6 @@ impl Home {
     #[must_use]
     pub fn plugins_dir(&self) -> PathBuf {
         self.root.join("plugins")
-    }
-
-    /// Returns the directory that holds a package's data.
-    #[must_use]
-    pub fn plugin_data_dir(&self, name: &str) -> PathBuf {
-        self.root.join("plugin-data").join(name)
     }
 
     /// Returns the root of a Computer's Workspace.
@@ -442,7 +423,7 @@ mod tests {
             "resolution does not rename the record"
         );
 
-        home.prepare_after_lock(false, false).unwrap();
+        home.prepare_after_lock(false).unwrap();
 
         assert!(
             !dir.path().join("tmp").join("marker").exists(),
@@ -456,44 +437,25 @@ mod tests {
     }
 
     #[test]
-    fn a_hosted_sandbox_creates_only_the_workspace_root() {
+    fn a_hosted_sandbox_creates_the_workspace_root() {
         let dir = tempfile::tempdir().unwrap();
         let mut home = Home::resolve(dir.path()).unwrap();
 
-        home.prepare_after_lock(true, false).unwrap();
+        home.prepare_after_lock(true).unwrap();
 
         assert!(dir.path().join("workspaces").is_dir());
-        assert!(
-            !dir.path().join("plugin-data").exists(),
-            "a Space that may not run a stdio server has no package data root"
-        );
         assert!(dir.path().join("db").is_dir());
         assert!(dir.path().join("state").is_dir());
     }
 
     #[test]
-    fn a_stdio_host_creates_only_the_package_data_root() {
+    fn a_deployment_without_a_local_root_creates_no_workspaces() {
         let dir = tempfile::tempdir().unwrap();
         let mut home = Home::resolve(dir.path()).unwrap();
 
-        home.prepare_after_lock(false, true).unwrap();
-
-        assert!(dir.path().join("plugin-data").is_dir());
-        assert!(
-            !dir.path().join("workspaces").exists(),
-            "a Worker-backed Space keeps no local Workspace root"
-        );
-    }
-
-    #[test]
-    fn a_deployment_with_no_local_roots_creates_neither() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut home = Home::resolve(dir.path()).unwrap();
-
-        home.prepare_after_lock(false, false).unwrap();
+        home.prepare_after_lock(false).unwrap();
 
         assert!(!dir.path().join("workspaces").exists());
-        assert!(!dir.path().join("plugin-data").exists());
         assert!(dir.path().join("db").is_dir());
     }
 

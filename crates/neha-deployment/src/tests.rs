@@ -70,7 +70,6 @@ fn each_deployment_policy_states_its_own_sign_in_and_egress_rules() {
         local.security,
         SecurityPolicy {
             require_email: false,
-            allow_stdio_mcp: true,
             allow_private_endpoints: true,
             ..SecurityPolicy::default()
         }
@@ -81,33 +80,7 @@ fn each_deployment_policy_states_its_own_sign_in_and_egress_rules() {
             .expect("a Hosted single-Space policy");
     assert_eq!(hosted_single.ux_mode, UxMode::Single);
     assert!(hosted_single.security.require_email);
-    assert!(hosted_single.security.allow_stdio_mcp);
     assert_eq!(hosted_single.max_spaces, Some(1));
-
-    let worker_backed =
-        DeploymentPolicy::resolve(DeploymentMode::Standalone, false, None, true, false, None)
-            .expect("a Worker-backed Hosted policy");
-    assert!(
-        !worker_backed.security.allow_stdio_mcp,
-        "a Supervisor-backed Hosted Space refuses stdio servers"
-    );
-
-    let local_worker_backed =
-        DeploymentPolicy::resolve(DeploymentMode::Local, false, None, true, false, None)
-            .expect("a Local policy with a Supervisor");
-    assert!(
-        local_worker_backed.security.allow_stdio_mcp,
-        "a Local Space keeps its host-native stdio sandbox even when a Supervisor supplies its \
-         Hosted Computers"
-    );
-
-    let containerized =
-        DeploymentPolicy::resolve(DeploymentMode::Standalone, false, None, false, true, None)
-            .expect("a containerized policy");
-    assert!(
-        !containerized.security.allow_stdio_mcp,
-        "a container image refuses stdio servers even when Workers are disabled"
-    );
 
     let cluster_single = DeploymentPolicy::resolve(
         DeploymentMode::Cluster,
@@ -119,7 +92,6 @@ fn each_deployment_policy_states_its_own_sign_in_and_egress_rules() {
     )
     .expect("a Cluster single-Space policy");
     assert!(cluster_single.security.require_email);
-    assert!(!cluster_single.security.allow_stdio_mcp);
     assert_eq!(cluster_single.max_spaces, Some(1));
 
     let hosted_multi = DeploymentPolicy::resolve(
@@ -139,7 +111,6 @@ fn each_deployment_policy_states_its_own_sign_in_and_egress_rules() {
         }
     );
     assert!(hosted_multi.security.require_email);
-    assert!(!hosted_multi.security.allow_stdio_mcp);
     assert!(!hosted_multi.security.allow_private_endpoints);
     assert_eq!(hosted_multi.max_spaces, Some(5));
 

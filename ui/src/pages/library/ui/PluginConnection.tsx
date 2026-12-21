@@ -263,7 +263,9 @@ export default function PluginConnection(props: PluginConnectionProps) {
                       ? t("plugins.connection.authHint")
                       : server.reason === "unreachable" || server.reason === "failed"
                         ? t("plugins.connection.failedHint")
-                        : t("plugins.connection.notConnectedHint")}
+                        : server.transport === "stdio" && server.reason
+                          ? server.reason
+                          : t("plugins.connection.notConnectedHint")}
                   </p>
                 </Show>
                 <Show when={props.members > 1}>
@@ -340,7 +342,7 @@ export default function PluginConnection(props: PluginConnectionProps) {
                     {t("common.retry")}
                   </Button>
                 </Show>
-                <Show when={connectable(server)}>
+                <Show when={connectable(server) && http(server)}>
                   <Button
                     variant="quiet"
                     size="sm"

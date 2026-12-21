@@ -636,7 +636,14 @@ export default function ComputerDetailView(props: {
         onRequestPermission={sectionProps.onRequestPermission}
       />
 
-      <ComputerInfoSection computer={computer()} />
+      <ComputerInfoSection
+        computer={computer()}
+        accountId={sectionProps.account.id}
+        busy={sectionProps.busy}
+        computeSupported={ctx.model.computeSupported()}
+        onGetMcpConfig={sectionProps.onGetMcpConfig}
+        onSetMcpConfig={sectionProps.onSetMcpConfig}
+      />
 
       {renderConfirmations(computer)}
 

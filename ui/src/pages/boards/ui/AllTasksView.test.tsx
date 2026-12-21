@@ -774,4 +774,67 @@ describe("AllTasksView", () => {
     // Filter stays reachable so the empty list can still open its panel.
     expect(view.container.querySelector("[data-all-filter]")).toBeTruthy();
   });
+
+  it("keeps the filter summary above the scrolling Task list", async () => {
+    const rows = [
+      task("t1", "launch", { tags: ["design"] }),
+      task("t2", "launch", { tags: ["review"] }),
+    ];
+    const command = vi.fn(async (name: string) => {
+      if (name === "task_list") return rows;
+      if (name === "group_threads_list") {
+        return [threadSummary("m-t1", "Prep launch"), threadSummary("m-t2", "Design review")];
+      }
+      throw new Error(`unexpected ${name}`);
+    });
+    const view = render(() => (
+      <AllTasksView
+        {...baseProps}
+        commands={{ command } as unknown as Commands}
+        attention={() => []}
+        events={() => 0}
+        openings={() => 0}
+        onOpenTask={() => {}}
+      />
+    ));
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(2),
+    );
+    const body = view.container.querySelector(".all-tasks__body");
+    if (!body) throw new Error("no All Tasks body");
+
+    flush(() =>
+      fireEvent.click(view.container.querySelector<HTMLButtonElement>("[data-all-filter]")!),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector(".board-lanes__filter-panel")).toBeTruthy(),
+    );
+    expect(body.contains(view.container.querySelector(".board-lanes__filter-panel"))).toBe(false);
+    const design = [...view.container.querySelectorAll<HTMLButtonElement>(".chip")].find(
+      (known) => known.textContent?.trim() === "design",
+    );
+    flush(() => fireEvent.click(design!));
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(1),
+    );
+
+    // Folding the panel leaves the active filter and its count above the scroll
+    // port, where a long list cannot scroll them away.
+    flush(() =>
+      fireEvent.click(view.container.querySelector<HTMLButtonElement>("[data-all-filter]")!),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector(".board-lanes__filter-panel")).toBeNull(),
+    );
+    const summary = view.container.querySelector<HTMLButtonElement>(".task-filter__open");
+    expect(summary?.textContent).toContain("design");
+    expect(summary?.textContent).toContain("1 shown");
+    expect(body.contains(summary)).toBe(false);
+
+    flush(() => fireEvent.click(summary!));
+    await waitFor(() =>
+      expect(view.container.querySelector(".board-lanes__filter-panel")).toBeTruthy(),
+    );
+    expect(body.contains(view.container.querySelector(".board-lanes__filter-panel"))).toBe(false);
+  });
 });

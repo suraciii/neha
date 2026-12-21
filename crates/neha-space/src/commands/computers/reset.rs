@@ -89,7 +89,7 @@ pub(crate) async fn computer_reset(
         )
     {
         return Err(ApiError::conflict(
-            "this Computer's Workspace is being archived or restored; retry once it finishes",
+            "this Computer's working directory is being archived or restored; retry once it finishes",
         ));
     }
     // Only one delivery in this Space process may run one command id. A
@@ -397,8 +397,8 @@ pub(crate) async fn computer_reset(
                 }
                 WorkspaceArchiveState::Archiving | WorkspaceArchiveState::Restoring => {
                     return Err(ApiError::conflict(
-                        "this Computer's Workspace is being archived or restored; retry once it \
-                         finishes",
+                        "this Computer's working directory is being archived or restored; retry \
+                         once it finishes",
                     ));
                 }
                 WorkspaceArchiveState::Active => {

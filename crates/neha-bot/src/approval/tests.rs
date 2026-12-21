@@ -1522,9 +1522,20 @@ mod read_tests {
                 "{command:?} must not classify as read-only"
             );
         }
+        // On Windows, `2>/dev/null` and `2>$null` stay refused because
+        // `cmd.exe` fallback would open a file on disk, while `2>&1` merges
+        // stderr into stdout in both PowerShell and `cmd.exe`.
+        assert!(crate::approval::is_read_only_shell_command_for(
+            "ls 2>&1",
+            PathStyle::Windows
+        ));
+        assert!(crate::approval::is_read_only_shell_command_for(
+            r"Get-ChildItem C:\Users 2>&1",
+            PathStyle::Windows
+        ));
         for command in [
             "ls 2>/dev/null",
-            "ls 2>&1",
+            "Get-ChildItem 2>$null",
             "ls ~",
             "ls ~/.config",
             "find . \\( -name a \\)",
@@ -1979,6 +1990,10 @@ mod read_tests {
             "Get-ChildItem",
             "get-childitem -Name",
             r"Get-ChildItem C:\Users",
+            r"Get-ChildItem 'C:\Users'",
+            r"Get-ChildItem 'C:\Users\Ada\work' -Filter '*.docx'",
+            r"Get-ChildItem *.docx",
+            r"gci 'C:\Users' -File",
             r"Get-ChildItem C:\Users -Recurse -Depth 2",
             r"Get-ChildItem -Path C:\Users -File",
             r#"Get-ChildItem -Path "C:\Users" -File"#,
@@ -1998,10 +2013,13 @@ mod read_tests {
             "Get-ChildItem -OutFile out.txt",
             "Get-ChildItem /s",
             "dir /s",
+            r"dir 'C:\Users'",
+            r"ls 'C:\Users'",
+            "dir *.txt",
+            "ls *.txt",
             "Get-ChildItem -Path",
             "Get-ChildItem -Name:$false",
             "Get-ChildItem @args",
-            r"Get-ChildItem 'C:\Users'",
             "Get-ChildItem -Recurse; rm -rf /",
             "ls -la",
             "ls -OutFile out.txt",
@@ -2027,20 +2045,36 @@ mod read_tests {
     fn windows_powershell_read_only_cmdlets_accept_only_safe_parameters() {
         for command in [
             r"Get-Content C:\Users\Ada\notes.txt",
+            r"Get-Content 'C:\Users\Ada\notes.txt'",
+            r"gc 'C:\Users\Ada\notes.txt' -TotalCount 20",
             r#"get-content -Path "C:\Users\Ada\notes.txt" -TotalCount 10"#,
             r#"Get-Content -LiteralPath "C:\Users\""#,
             r"Get-Content C:\Users\Ada\notes.txt -Raw",
             r"Get-Content -Tail 5 C:\logs\app.log",
             r"Get-Content C:\Users\Ada\notes.txt | Select-String -Pattern foo",
+            r"sls -Path '*.md' -Pattern 'Unit 5'",
             r#"Select-String -Pattern "error" -Path C:\logs\app.log"#,
             r"Get-Location",
+            r"gl",
             r"Get-Location -Stack",
             r"Test-Path C:\Users",
+            r"Test-Path 'C:\Users\Ada\notes.txt'",
             r#"Test-Path -LiteralPath "C:\Users\Program Files" -PathType Container"#,
             r"Get-Item C:\Users\Ada\notes.txt",
+            r"gi 'C:\Users\Ada\notes.txt'",
             r"Get-Item -Path C:\Users\Ada\notes.txt -Force",
             r"Measure-Object -Line -Word -Character",
             r"Get-Content C:\Users\Ada\notes.txt | Measure-Object -Line",
+            r"Get-Content 'C:\Users\Ada\notes.txt' | measure -Line",
+            r"Get-ChildItem 'C:\Users\Ada' | Select-Object Name, Length, LastWriteTime",
+            r"gci *.docx | Sort-Object LastWriteTime -Descending | select -First 10 Name,Length",
+            r"Get-ChildItem -File | Format-Table Name, Length -AutoSize | Out-String",
+            r"gci -File | ft Name, FullName -Wrap",
+            r"Get-Item 'C:\Users\Ada\notes.txt' | fl Name, Length",
+            r"Set-Location 'C:\Users\Ada'; Get-ChildItem -File",
+            r"Set-Location -LiteralPath 'C:\Users\Ada'; gci -Name",
+            r"cd 'C:\Users\Ada'; Get-ChildItem | Select-Object Name",
+            r#"cd "C:\Users\Ada"; dir"#,
         ] {
             assert!(
                 crate::approval::is_read_only_shell_command_for(command, PathStyle::Windows),
@@ -2055,10 +2089,10 @@ mod read_tests {
             r"Get-Content -Path -OutFile x",
             r"Get-Content /s C:\Users",
             r"Get-Content @args",
-            r"Get-Content 'C:\Users\Ada\notes.txt'",
             r"Get-Content C:\Users\Ada\notes.txt; Remove-Item C:\Users\Ada\notes.txt",
             r"Get-Content C:\Users\Ada\notes.txt | Remove-Item",
             r"Get-Content C:\Users\Ada\notes.txt > out.txt",
+            r"Get-Content C:\Users\Ada\notes.txt 2>$null",
             r"Select-String -OutVariable captured -Pattern foo C:\a.txt",
             r"Select-String -OutFile out.txt -Pattern foo C:\a.txt",
             r"Select-String -Pattern -OutFile x",
@@ -2069,12 +2103,54 @@ mod read_tests {
             r"Get-Item -OutFile out.txt C:\Users\Ada",
             r"Measure-Object -OutFile out.txt",
             r"Measure-Object -OutVariable captured -Line",
+            r"Select-Object -OutFile out.txt Name",
+            r"Select-Object -OutVariable leaked Name",
+            r"Select-Object @{Name='x';Expression={calc.exe}}",
+            r"Select-Object -Property {$_.Delete()}",
+            r"Select-Object '{calc.exe}'",
+            r#"Select-Object "Name","--evil""#,
+            r"Select-Object -Property,Name",
+            r"Sort-Object {calc.exe}",
+            r"Sort-Object -OutFile out.txt",
+            r"Format-Table -OutFile out.txt",
+            r"Format-List -OutVariable leaked",
+            r"Out-String -OutFile out.txt",
+            r"Out-String Name",
+            r"Set-Location 'C:\Users\Ada'",
+            r"Set-Location 'C:\Users\Ada'; Remove-Item a.txt",
+            r"cd 'C:\Users\Ada' && dir",
+            r"Set-Location 'C:\Users\Ada' && Get-ChildItem",
+            r"cd 'x || del foo '; Get-ChildItem",
+            r"Set-Location 'x || del foo '; Get-ChildItem",
+            r"Set-Location 'x | del foo '; Get-ChildItem",
+            r"Set-Location -Path 'x || del foo '; Get-ChildItem",
+            r"Get-ChildItem a' $(Set-Content out.txt x) b'",
+            r#"Get-ChildItem a" (Set-Content out.txt x) b""#,
+            r"Set-Location a' ; Set-Content out.txt x b'; Get-ChildItem",
+            r#"cd a" ; Set-Content out.txt x b"; dir"#,
+            r"Get-Content 'a'-Wait",
+            r"Get-ChildItem 'a'-OutVariable x",
+            r"Select-Object 'a'-OutVariable x",
+            r#"fd "a"-x calc.exe"#,
+            r#"rg "a"--pre=evil.cmd b"#,
+            r#"Select-Object ,Name"#,
+            r#""dir" -Recurse"#,
+            r"fd *.txt",
+            r"rg foo *.rs",
         ] {
             assert!(
                 !crate::approval::is_read_only_shell_command_for(command, PathStyle::Windows),
                 "{command:?} must not classify as read-only"
             );
         }
+        assert!(
+            crate::approval::shell::allow_shell_first_stage(
+                r#"cargo test | Get-ChildItem a" (Set-Content out.txt x) b""#,
+                PathStyle::Windows,
+            )
+            .is_none(),
+            "mid-token quotes must never pass allow_shell_first_stage on Windows"
+        );
         for command in [
             r"Get-Content C:\Users\Ada\notes.txt",
             r"Get-Location",
@@ -2173,5 +2249,274 @@ mod read_tests {
                 "MCP tool {mcp_tool} must not emit built-in cautions"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod read_only_script_tests {
+    use neha::folder::PathStyle;
+    use neha::id::Id;
+    use neha::record::{Caution, OutgoingDraftKind, OutgoingDraftSpec, SkillLibrary, SkillScript};
+    use neha::seq::Seq;
+    use neha_record::state::{SkillView, State};
+    use serde_json::json;
+
+    use crate::approval::{
+        cautions, cautions_for_call, cautions_for_call_with_script, is_read_only_shell_command,
+        skill_script_is_read_only,
+    };
+
+    #[test]
+    fn a_read_only_shell_command_accepts_safe_high_frequency_long_options() {
+        for command in [
+            "rg --files-with-matches TODO src",
+            "rg --files-without-match TODO src",
+            "rg --count-matches TODO src",
+            "rg --iglob '*.rs' TODO src",
+            "rg --type-not rust TODO src",
+            "rg --stats --column TODO src",
+            "rg --max-filesize 1M TODO src",
+            "grep --files-with-matches TODO src",
+            "grep --files-without-match TODO src",
+            "du --summarize",
+            "du --total --apparent-size",
+            "du --one-file-system --max-depth=1 .",
+            "df --total",
+            "free --total",
+            "lsblk --bytes",
+            "head --lines=5 notes.txt",
+            "head --bytes 128 notes.txt",
+            "tail --lines 5 notes.txt",
+            "tail --bytes=128 notes.txt",
+            "wc --lines --words --bytes notes.txt",
+            "wc --chars --max-line-length notes.txt",
+            "cat --number --show-ends notes.txt",
+            "cat --show-tabs --show-nonprinting notes.txt",
+            "cat --squeeze-blank --number-nonblank --show-all notes.txt",
+        ] {
+            assert!(
+                is_read_only_shell_command(command),
+                "{command:?} is read-only"
+            );
+        }
+    }
+
+    #[test]
+    fn a_read_only_shell_command_refuses_unsafe_long_options_and_shell_forms() {
+        for command in [
+            "rg --pre cat TODO src",
+            "rg --pre=cat TODO src",
+            "rg --files-with-matches --pre cat TODO src",
+            "rg --column --pre cat TODO src",
+            "rg --files0-from=list TODO",
+            "du --files0-from=-",
+            "wc --files0-from=list",
+            "sort --files0-from=list",
+            "rg --out=out.txt TODO src",
+            "rg --output=out.txt TODO src",
+            "sort --output=out.txt",
+            "tree --out=report.txt",
+            "fd --exec=rm TODO",
+            "rg --bogus TODO src",
+            "du --bogus .",
+            "head --bogus notes.txt",
+            "wc --bogus notes.txt",
+            "cat --bogus notes.txt",
+            "rg --files-with-matches TODO src > out",
+            "du --summarize . > out",
+            "head --lines=5 notes.txt > out",
+            "wc --lines notes.txt > out",
+            "cat --number notes.txt > out",
+            "rg --files-with-matches TODO $(cmd)",
+            "du --summarize . $(cmd)",
+            "head --lines=5 notes.txt `cmd`",
+            "cat --number notes.txt | sh",
+        ] {
+            assert!(
+                !is_read_only_shell_command(command),
+                "{command:?} must not classify as read-only"
+            );
+        }
+    }
+
+    fn skill_script_state(script: SkillScript) -> (State, neha_loop::ScriptIdentity) {
+        let skill = Id::new();
+        let identity = neha_loop::ScriptIdentity {
+            skill,
+            name: script.name.clone(),
+            sha256: script.sha256.clone(),
+        };
+        let mut state = State::default();
+        state.skills.push(SkillView {
+            id: skill,
+            library: SkillLibrary::Space,
+            bot: None,
+            name: "email".to_owned(),
+            description: "Mail".to_owned(),
+            body: "Mail".to_owned(),
+            scripts: vec![script],
+            script_safety_history: Default::default(),
+            references: Vec::new(),
+            assets: Vec::new(),
+            by: Id::new(),
+            plugin: None,
+            seq: Seq::ZERO,
+        });
+        (state, identity)
+    }
+    fn script_metadata(name: &str, sha256: &str, read_only: bool) -> SkillScript {
+        SkillScript {
+            name: name.to_owned(),
+            sha256: sha256.to_owned(),
+            external_read: true,
+            always_ask: false,
+            outgoing_draft: None,
+            read_only,
+        }
+    }
+
+    #[test]
+    fn only_an_explicitly_read_only_script_drops_the_not_undoable_caution() {
+        let sha = "a".repeat(64);
+        let args = json!({"skill": "email", "script": "mail-read.sh", "arguments": ["folders"]});
+        let tool = neha_loop::tools::RUN_SKILL_SCRIPT;
+        let (state, identity) = skill_script_state(script_metadata("mail-read.sh", &sha, true));
+        assert!(skill_script_is_read_only(&state, &identity));
+        assert!(
+            cautions_for_call_with_script(
+                tool,
+                &args,
+                PathStyle::Posix,
+                skill_script_is_read_only(&state, &identity),
+            )
+            .is_empty(),
+            "an explicitly read-only script carries no NotUndoable caution"
+        );
+        // The metadata-free helpers stay conservative, so a caller that has
+        // no declaration cannot drop the caution by accident.
+        assert_eq!(cautions_for_call(tool, &args), vec![Caution::NotUndoable]);
+        assert_eq!(cautions(tool), vec![Caution::NotUndoable]);
+    }
+
+    #[test]
+    fn an_unmarked_or_unmatched_script_keeps_the_not_undoable_caution() {
+        let sha = "a".repeat(64);
+        let tool = neha_loop::tools::RUN_SKILL_SCRIPT;
+        let caution = vec![Caution::NotUndoable];
+
+        // An alwaysAsk script carrying an outgoing draft is never read-only;
+        // its card keeps the outgoing draft and the NotUndoable caution.
+        let send_args = json!({"skill": "email", "script": "mail-send.sh", "arguments": []});
+        let send = SkillScript {
+            name: "mail-send.sh".to_owned(),
+            sha256: sha.clone(),
+            external_read: true,
+            always_ask: true,
+            outgoing_draft: Some(OutgoingDraftSpec {
+                source: "email".to_owned(),
+                kind: OutgoingDraftKind::Email,
+                flags: std::collections::BTreeMap::from([
+                    ("to".to_owned(), "--to".to_owned()),
+                    ("subject".to_owned(), "--subject".to_owned()),
+                    ("body".to_owned(), "--body".to_owned()),
+                ]),
+                keys: std::collections::BTreeMap::new(),
+                reply_link: None,
+            }),
+            read_only: false,
+        };
+        let (state, identity) = skill_script_state(send.clone());
+        let read_only = skill_script_is_read_only(&state, &identity);
+        assert!(!read_only);
+        assert_eq!(
+            cautions_for_call_with_script(tool, &send_args, PathStyle::Posix, read_only),
+            caution,
+            "an alwaysAsk outgoing-draft script keeps NotUndoable"
+        );
+        // A conflicting declaration that somehow bypassed validation still
+        // fails closed at the approval boundary.
+        let (state, identity) = skill_script_state(SkillScript {
+            read_only: true,
+            ..send
+        });
+        assert!(!skill_script_is_read_only(&state, &identity));
+
+        // A read-only declaration vouches only for its exact digest, script
+        // name, and skill: every mismatch fails closed.
+        let (state, identity) = skill_script_state(script_metadata("mail-read.sh", &sha, true));
+        let other_digest = neha_loop::ScriptIdentity {
+            sha256: "b".repeat(64),
+            ..identity.clone()
+        };
+        assert!(!skill_script_is_read_only(&state, &other_digest));
+        let other_name = neha_loop::ScriptIdentity {
+            name: "mail-send.sh".to_owned(),
+            ..identity.clone()
+        };
+        assert!(!skill_script_is_read_only(&state, &other_name));
+        let other_skill = neha_loop::ScriptIdentity {
+            skill: Id::new(),
+            ..identity
+        };
+        assert!(!skill_script_is_read_only(&state, &other_skill));
+
+        // An unmarked script, or no metadata at all, keeps the caution.
+        let (state, identity) = skill_script_state(script_metadata("mail-read.sh", &sha, false));
+        assert!(!skill_script_is_read_only(&state, &identity));
+        assert_eq!(
+            cautions_for_call_with_script(
+                tool,
+                &json!({"skill": "email", "script": "mail-read.sh", "arguments": ["folders"]}),
+                PathStyle::Posix,
+                false,
+            ),
+            caution
+        );
+        assert!(!skill_script_is_read_only(&State::default(), &identity));
+    }
+
+    #[test]
+    fn a_read_only_script_never_relaxes_other_tools() {
+        for (tool, arguments) in [
+            (neha_loop::tools::SHELL, json!({"command": "rm -rf target"})),
+            (
+                neha_loop::tools::WRITE_FILE,
+                json!({"path": "notes.txt", "content": "x"}),
+            ),
+            (neha_loop::tools::PROCESS_START, json!({"program": "sh"})),
+        ] {
+            assert_eq!(
+                cautions_for_call_with_script(tool, &arguments, PathStyle::Posix, true),
+                vec![Caution::NotUndoable],
+                "{tool} keeps its caution even when a script is read-only"
+            );
+        }
+        assert_eq!(
+            cautions_for_call_with_script(
+                neha_loop::tools::RUN_SKILL_SCRIPT,
+                &json!({}),
+                PathStyle::Posix,
+                false,
+            ),
+            vec![Caution::NotUndoable]
+        );
+        assert!(
+            cautions_for_call_with_script(
+                "mcp__srv__run_skill_script",
+                &json!({"arguments": []}),
+                PathStyle::Posix,
+                false,
+            )
+            .is_empty()
+        );
+        assert!(
+            cautions_for_call_with_script(
+                neha_loop::tools::SHELL,
+                &json!({"command": "ls"}),
+                PathStyle::Posix,
+                true,
+            )
+            .is_empty()
+        );
     }
 }

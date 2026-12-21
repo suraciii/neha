@@ -9,7 +9,7 @@
 //! value refuses the start instead of being ignored.
 
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -332,11 +332,9 @@ pub use neha_net::net::SecurityPolicy;
 
 /// Whether this process runs inside the Space's container image.
 ///
-/// The image sets the variable itself, so a containerized Deployment that
-/// disables its Workers still refuses `stdio` MCP servers: the flag states the
-/// runtime boundary rather than the presence of a Supervisor, which is why a
-/// missing variable can only narrow the policy at the callers that know the
-/// Worker configuration.
+/// The image sets the variable itself. The flag records the runtime boundary
+/// on the deployment plan and startup options for diagnostics; Space no longer
+/// runs a local-process MCP sandbox that the container boundary would refuse.
 #[must_use]
 #[doc(hidden)]
 pub fn containerized_space() -> bool {
@@ -613,61 +611,6 @@ impl DeploymentPlan {
             passivation_idle,
             gateway_url,
         })
-    }
-}
-
-/// Credential directories outside the Space home that a `stdio` sandbox must
-/// deny, as a start entry resolved them.
-///
-/// The Space resolves its own roots. An entry that knows where this machine's
-/// credential files live (the Computer configuration directory, the CLI
-/// session credential, and the Space tickets) adds them here and says whether
-/// every expected location resolved. A host-native `stdio` policy refuses to
-/// start on an incomplete fence rather than run with fewer denies.
-#[derive(Clone, Debug, Default)]
-pub enum PrivateRoots {
-    /// The caller does not manage credential roots. In-process starts and
-    /// tests use this; no completeness check applies.
-    #[default]
-    Unspecified,
-    /// The caller resolved this machine's credential roots.
-    Resolved {
-        /// Every root it could resolve.
-        roots: Vec<PathBuf>,
-        /// Whether every expected credential location resolved.
-        complete: bool,
-    },
-}
-
-impl PrivateRoots {
-    /// Builds the resolved form from the roots a start entry found.
-    #[must_use]
-    pub fn resolved(roots: impl IntoIterator<Item = PathBuf>, complete: bool) -> Self {
-        Self::Resolved {
-            roots: roots.into_iter().collect(),
-            complete,
-        }
-    }
-
-    /// Returns the roots to add to the Space's own private roots.
-    #[must_use]
-    pub fn roots(&self) -> &[PathBuf] {
-        match self {
-            Self::Unspecified => &[],
-            Self::Resolved { roots, .. } => roots,
-        }
-    }
-
-    /// Whether every expected credential location resolved.
-    ///
-    /// An unspecified caller does not ask for the check, so it reads as
-    /// complete for the in-process starts that never resolved credentials.
-    #[must_use]
-    pub fn is_complete(&self) -> bool {
-        match self {
-            Self::Unspecified => true,
-            Self::Resolved { complete, .. } => *complete,
-        }
     }
 }
 
@@ -2124,6 +2067,7 @@ struct LimitsSettings {
     standing_work_max_actions: Option<u32>,
     standing_work_auto_pause_failures: Option<u32>,
     max_thread_handoffs: Option<u32>,
+    max_concurrent_runs_per_bot: Option<u32>,
     max_concurrent_subagents: Option<u32>,
     max_subagent_depth: Option<u32>,
     max_subagent_deliveries: Option<u32>,
@@ -2179,6 +2123,9 @@ impl LimitsSettings {
         let max_thread_handoffs = self
             .max_thread_handoffs
             .unwrap_or(default.max_thread_handoffs);
+        let max_concurrent_runs_per_bot = self
+            .max_concurrent_runs_per_bot
+            .unwrap_or(default.max_concurrent_runs_per_bot);
         let max_concurrent_subagents = self
             .max_concurrent_subagents
             .unwrap_or(default.max_concurrent_subagents);
@@ -2221,6 +2168,11 @@ impl LimitsSettings {
                 1_000,
             ),
             ("max_thread_handoffs", max_thread_handoffs, 32),
+            (
+                "max_concurrent_runs_per_bot",
+                max_concurrent_runs_per_bot,
+                64,
+            ),
             ("max_concurrent_subagents", max_concurrent_subagents, 64),
             ("max_subagent_depth", max_subagent_depth, 8),
             ("max_subagent_deliveries", max_subagent_deliveries, 64),
@@ -2244,6 +2196,7 @@ impl LimitsSettings {
             standing_work_max_actions,
             standing_work_auto_pause_failures,
             max_thread_handoffs,
+            max_concurrent_runs_per_bot,
             max_concurrent_subagents,
             max_subagent_depth,
             max_subagent_deliveries,

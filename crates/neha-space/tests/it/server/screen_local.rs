@@ -2328,3 +2328,342 @@ async fn a_version_21_daemon_is_refused_the_permission_guide_without_a_frame() {
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }
+
+/// Reads the next `HostFrame::Action` from a Local daemon, skipping incidental
+/// permission probes and screen-close notices.
+async fn next_local_action_frame(
+    device: &mut Socket,
+) -> (u64, String, neha_computer::channel::WireAction) {
+    loop {
+        match next_host_frame(device).await {
+            HostFrame::Action {
+                id, bot, action, ..
+            } => return (id, bot, action),
+            HostFrame::QueryPermissions | HostFrame::ScreenClose { .. } => {}
+            other => panic!("expected an Action frame, got {other:?}"),
+        }
+    }
+}
+
+// Two different Bots sharing one Local Computer cannot collide on its single
+// screen: the second Bot's screen action fails without blocking and names the
+// holding Run and Conversation, and succeeds immediately once the holder ends
+// normally, fails, or is stopped.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_bots_on_one_local_computer_share_a_screen_lease_and_release_on_end() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider_task, gates, recorded) = gated_provider(vec![
+        // Phase 1 (normal finish): Alpha grabs screen and holds.
+        tool("app_windows", json!({})),
+        hold("alpha-finished"),
+        // Beta tries screen while Alpha holds -> busy -> Beta answers.
+        tool("app_windows", json!({})),
+        text("beta-saw-busy-1"),
+        // After Alpha finishes, Beta grabs screen and succeeds.
+        tool("app_windows", json!({})),
+        text("beta-succeeded-1"),
+        // Phase 2 (abnormal failure): Alpha grabs screen and holds on non-retryable stream error.
+        tool("app_windows", json!({})),
+        hold_stream_error("invalid_request_error", "upstream boom"),
+        // Beta tries screen while Alpha holds -> busy -> Beta answers.
+        tool("app_windows", json!({})),
+        text("beta-saw-busy-2"),
+        // After Alpha fails, Beta grabs screen and succeeds.
+        tool("app_windows", json!({})),
+        text("beta-succeeded-2"),
+        // Phase 3 (cancellation via RunStop): Alpha grabs screen and holds.
+        tool("app_windows", json!({})),
+        hold("alpha-cancelled"),
+        // Beta tries screen while Alpha holds -> busy -> Beta answers.
+        tool("app_windows", json!({})),
+        text("beta-saw-busy-3"),
+        // After Alpha is stopped, Beta grabs screen and succeeds.
+        tool("app_windows", json!({})),
+        text("beta-succeeded-3"),
+    ])
+    .await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let (bot_a, chat_a) = local_bot(&mut socket, computer, "Alpha").await;
+    let (bot_b, chat_b) = local_bot(&mut socket, computer, "Beta").await;
+    let mut device = local_daemon(&running, &machine, computer, true, true).await;
+    wait_online(&mut socket, computer).await;
+
+    // --- Phase 1: contention while Alpha is active, then release on normal finish ---
+    let alpha_1 = run_of(&submit(&mut socket, chat_a, "check windows", None).await);
+    let approval_a = approval_for_run(&mut socket, alpha_1).await;
+    let approval_a_id: Id = serde_json::from_value(approval_a["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval_a_id, true, true).await;
+    let (id, named, _) = next_local_action_frame(&mut device).await;
+    assert_eq!(named, bot_a.to_string());
+    reply_action(&mut device, id, ActionStatus::Succeeded, "win-a-1").await;
+    // Alpha now holds the Local screen lease and is paused on gates[0].
+    wait_for_requests(&recorded, 2).await;
+
+    let beta_1 = run_of(&submit(&mut socket, chat_b, "check windows too", None).await);
+    let beta_1_done = tokio::select! {
+        done = wait_run(&mut socket, beta_1) => done,
+        frame = next_local_action_frame(&mut device) => {
+            panic!("Beta must not send a screen frame while Alpha holds the lease: {frame:?}");
+        }
+    };
+    assert_eq!(beta_1_done["status"], "succeeded");
+    let beta_1_actions = beta_1_done["actions"].as_array().expect("Beta actions");
+    assert_eq!(beta_1_actions.len(), 1);
+    assert_eq!(beta_1_actions[0]["status"], "failed");
+    let busy_text = beta_1_actions[0]["output"].as_str().unwrap_or_default();
+    assert!(
+        busy_text.contains(&alpha_1.to_string()) && busy_text.contains(&chat_a.to_string()),
+        "busy refusal names Alpha's Run and Chat: {busy_text}"
+    );
+
+    // Finish Alpha normally -> Beta immediately acquires the Local screen.
+    gates[0].open();
+    assert_eq!(wait_run(&mut socket, alpha_1).await["status"], "succeeded");
+
+    let beta_after_ok = run_of(&submit(&mut socket, chat_b, "retry after finish", None).await);
+    let (id, named, _) = next_local_action_frame(&mut device).await;
+    assert_eq!(named, bot_b.to_string());
+    reply_action(&mut device, id, ActionStatus::Succeeded, "win-b-1").await;
+    assert_eq!(
+        wait_run(&mut socket, beta_after_ok).await["status"],
+        "succeeded"
+    );
+
+    // --- Phase 2: release on abnormal failure ---
+    let alpha_2 = run_of(&submit(&mut socket, chat_a, "fail run", None).await);
+    let (id, named, _) = next_local_action_frame(&mut device).await;
+    assert_eq!(named, bot_a.to_string());
+    reply_action(&mut device, id, ActionStatus::Succeeded, "win-a-2").await;
+    wait_for_requests(&recorded, 8).await;
+
+    let beta_2 = run_of(&submit(&mut socket, chat_b, "contend before fail", None).await);
+    let beta_2_done = wait_run(&mut socket, beta_2).await;
+    let busy_2 = beta_2_done["actions"][0]["output"]
+        .as_str()
+        .unwrap_or_default();
+    assert_eq!(beta_2_done["actions"][0]["status"], "failed");
+    assert!(
+        busy_2.contains(&alpha_2.to_string()),
+        "busy refusal names Alpha's failing Run: {busy_2}"
+    );
+
+    gates[1].open();
+    assert_eq!(wait_run(&mut socket, alpha_2).await["status"], "failed");
+
+    let beta_after_fail = run_of(&submit(&mut socket, chat_b, "retry after fail", None).await);
+    let (id, named, _) = next_local_action_frame(&mut device).await;
+    assert_eq!(named, bot_b.to_string());
+    reply_action(&mut device, id, ActionStatus::Succeeded, "win-b-2").await;
+    assert_eq!(
+        wait_run(&mut socket, beta_after_fail).await["status"],
+        "succeeded"
+    );
+
+    // --- Phase 3: release on cancellation (RunStop) ---
+    let alpha_3 = run_of(&submit(&mut socket, chat_a, "cancel run", None).await);
+    let (id, named, _) = next_local_action_frame(&mut device).await;
+    assert_eq!(named, bot_a.to_string());
+    reply_action(&mut device, id, ActionStatus::Succeeded, "win-a-3").await;
+    wait_for_requests(&recorded, 14).await;
+
+    let beta_3 = run_of(&submit(&mut socket, chat_b, "contend before stop", None).await);
+    let beta_3_done = wait_run(&mut socket, beta_3).await;
+    let busy_3 = beta_3_done["actions"][0]["output"]
+        .as_str()
+        .unwrap_or_default();
+    assert_eq!(beta_3_done["actions"][0]["status"], "failed");
+    assert!(
+        busy_3.contains(&alpha_3.to_string()),
+        "busy refusal names Alpha's stopped Run: {busy_3}"
+    );
+
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::RunStop { run: alpha_3 },
+    )
+    .await;
+    gates[2].open();
+    assert_eq!(
+        wait_status(&mut socket, alpha_3, "cancelled").await["status"],
+        "cancelled"
+    );
+
+    let beta_after_stop = run_of(&submit(&mut socket, chat_b, "retry after stop", None).await);
+    let (id, named, _) = next_local_action_frame(&mut device).await;
+    assert_eq!(named, bot_b.to_string());
+    reply_action(&mut device, id, ActionStatus::Succeeded, "win-b-3").await;
+    assert_eq!(
+        wait_run(&mut socket, beta_after_stop).await["status"],
+        "succeeded"
+    );
+
+    device.close(None).await.ok();
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+// User takeover always takes precedence even while a Run holds the Run-level
+// screen lease: claiming control succeeds immediately, pauses the holding Run
+// for User control without losing its lease, and lets it finish once released.
+#[tokio::test(flavor = "multi_thread")]
+async fn user_takeover_takes_precedence_while_a_run_holds_the_local_screen_lease() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (base, provider_task, gates, recorded) = gated_provider(vec![
+        tool("app_windows", json!({})),
+        hold_tool("app_windows", json!({})),
+        tool("app_windows", json!({})),
+        text("alpha-resumed-and-done"),
+    ])
+    .await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let (bot_a, chat_a) = local_bot(&mut socket, computer, "Alpha").await;
+    let mut device = local_daemon(&running, &machine, computer, true, true).await;
+    wait_online(&mut socket, computer).await;
+
+    let alpha = run_of(&submit(&mut socket, chat_a, "watch windows", None).await);
+    let approval = approval_for_run(&mut socket, alpha).await;
+    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval_id, true, true).await;
+    let (id, named, _) = next_local_action_frame(&mut device).await;
+    assert_eq!(named, bot_a.to_string());
+    reply_action(&mut device, id, ActionStatus::Succeeded, "win-1").await;
+    wait_for_requests(&recorded, 2).await;
+
+    // While Alpha holds the Run-level screen lease, the User takes control.
+    let mut viewer = open_viewer(&running, bot_a, &owner).await;
+    next_screen_open(&mut device).await;
+    claim(&mut viewer).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode { controlled, .. } => assert!(controlled),
+        other => panic!("expected User control claim to succeed, got {other:?}"),
+    }
+    expect_control_state(&mut viewer, true).await;
+
+    // Releasing Alpha's next screen action pauses Alpha for User control instead
+    // of sending a frame to the daemon.
+    gates[0].open();
+    let waiting = wait_status(&mut socket, alpha, "waiting").await;
+    assert_eq!(waiting["waiting"]["reason"], "control");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), next_host_frame(&mut device))
+            .await
+            .is_err(),
+        "Alpha must not send a screen frame while User holds control"
+    );
+
+    // User releases control -> Alpha resumes and completes its second action.
+    release(&mut viewer).await;
+    match next_control_mode(&mut device).await {
+        HostFrame::ControlMode { controlled, .. } => assert!(!controlled),
+        other => panic!("expected User control release, got {other:?}"),
+    }
+    expect_control_state(&mut viewer, false).await;
+
+    let (id, named, _) = next_local_action_frame(&mut device).await;
+    assert_eq!(named, bot_a.to_string());
+    reply_action(&mut device, id, ActionStatus::Succeeded, "win-2").await;
+    assert_eq!(wait_run(&mut socket, alpha).await["status"], "succeeded");
+
+    viewer.close(None).await.ok();
+    device.close(None).await.ok();
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+// One Bot running concurrently in two Conversations (1:1 Chat and a Group)
+// shares its Screen lease exclusively between Runs: the second Run gets a
+// non-blocking busy error naming the holding Conversation, and acquires the
+// Screen once the first Run ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn same_bot_concurrent_runs_contend_on_screen_and_release_on_finish() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider_task, gates, recorded) = gated_provider(vec![
+        // Chat Run acquires screen, then holds mid-Run on gates[0].
+        tool("app_windows", json!({})),
+        hold("chat-done"),
+        // Concurrent Group Run calls app_windows -> non-blocking busy refusal, then finishes.
+        tool("app_windows", json!({})),
+        text("group-saw-busy"),
+        // Group retry after Chat Run finishes -> acquires screen and succeeds.
+        tool("app_windows", json!({})),
+        text("group-after-release"),
+    ])
+    .await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let (bot, chat) = local_bot(&mut socket, computer, "Scout").await;
+    let group = super::board::create_group_with_bot(&mut socket, bot, Vec::new()).await;
+    let mut device = local_daemon(&running, &machine, computer, true, true).await;
+    wait_online(&mut socket, computer).await;
+
+    // 1. Start Chat Run, approve first screen use permanently so later screen
+    // calls do not pause on first-use approval, and pause Chat Run on gates[0].
+    let chat_run = run_of(&submit(&mut socket, chat, "open windows", None).await);
+    let approval = approval_for_run(&mut socket, chat_run).await;
+    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    decide_approval(&mut socket, approval_id, true, true).await;
+    let (id, named, _) = next_local_action_frame(&mut device).await;
+    assert_eq!(named, bot.to_string());
+    reply_action(&mut device, id, ActionStatus::Succeeded, "chat-win").await;
+    wait_for_requests(&recorded, 2).await;
+
+    // 2. Same Bot concurrently runs in Group and contends on the Screen.
+    let send_group = |text: &str| {
+        CommandCall::MessageSend(MessageSend {
+            chat: group,
+            text: text.to_owned(),
+            file: None,
+            files: Vec::new(),
+            cwd: None,
+            cwd_writable: None,
+            mentions: vec![bot],
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+            locale: None,
+        })
+    };
+    let group_run_1 = run_of(&command(&mut socket, Id::new(), send_group("check too")).await);
+    let group_done_1 = tokio::select! {
+        done = wait_run(&mut socket, group_run_1) => done,
+        frame = next_local_action_frame(&mut device) => {
+            panic!("concurrent Run must not send a screen frame while Chat Run holds the lease: {frame:?}");
+        }
+    };
+    assert_eq!(group_done_1["status"], "succeeded");
+    assert_eq!(group_done_1["actions"][0]["status"], "failed");
+    let busy_text = group_done_1["actions"][0]["output"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        busy_text.contains(&chat_run.to_string()) && busy_text.contains(&chat.to_string()),
+        "busy refusal names the holding Chat Run and Chat: {busy_text}"
+    );
+
+    // 3. Finish Chat Run -> Group retry immediately acquires the Screen.
+    gates[0].open();
+    assert_eq!(wait_run(&mut socket, chat_run).await["status"], "succeeded");
+
+    let group_run_2 = run_of(&command(&mut socket, Id::new(), send_group("retry now")).await);
+    let (id, named, _) = next_local_action_frame(&mut device).await;
+    assert_eq!(named, bot.to_string());
+    reply_action(&mut device, id, ActionStatus::Succeeded, "group-win").await;
+    assert_eq!(
+        wait_run(&mut socket, group_run_2).await["status"],
+        "succeeded"
+    );
+
+    device.close(None).await.ok();
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}

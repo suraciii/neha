@@ -63,7 +63,7 @@ Billing starts when the Computer wakes and stops when it sleeps. Awake time incl
 
 Open **Settings → Personal → Personal Computers**, or the Chat overview's **Activity** tab, and choose **Stop** to stop paying for a Computer you are not using. A Space Owner or Admin can also stop any Hosted Computer in **Settings → Space → Space Computers**.
 
-On a multi-Space deployment, one Deployment credit balance per Space and one monthly limit per Member cover Models and Hosted Computers together. A single-Space Hosted deployment keeps no credit balance, so the Member limit alone bounds it. When either runs out, the Computer refuses new work and stops within 60 seconds, and its Workspace and files stay. Add credit or raise the limit, then send a Message to wake it again.
+On a multi-Space deployment, one Deployment credit balance per Space and one monthly limit per Member cover Models and Hosted Computers together. A single-Space Hosted deployment keeps no credit balance, so the Member limit alone bounds it. When either runs out, the Computer refuses new work and stops within 60 seconds, and its working directory and files stay. Add credit or raise the limit, then send a Message to wake it again.
 
 Pausing Hosted Compute stops every Hosted Computer the same way. Pausing Deployment hosted Models is a separate switch: it refuses Model calls and leaves Computers running. When the Space has no credit, a Local Computer and a Bot with its own model key still work.
 

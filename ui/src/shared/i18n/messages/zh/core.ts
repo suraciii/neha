@@ -735,6 +735,7 @@ const core: Record<CoreKey, string> = {
   "settings.account.session.current": "当前会话",
   "settings.account.session.end": "退出 {name}",
   "settings.account.session.lastSeen": "上次使用 {time}",
+  "settings.account.session.others": "其他会话",
   "settings.account.session.signOut": "退出登录",
   "settings.account.session.signOut.done": "已退出该会话",
   "settings.account.session.signedIn": "登录于 {time}",
@@ -755,7 +756,8 @@ const core: Record<CoreKey, string> = {
   "settings.account.signOut.others": "退出其他会话",
   "settings.account.signOut.others.confirm": "确认退出",
   "settings.account.signOut.others.done": "已退出其他会话",
-  "settings.account.signOut.others.hint": "退出所有 Space 的其他会话？当前会话将保持登录。",
+  "settings.account.signOut.others.hint":
+    "退出所有 Space 的其他 {count} 个会话？当前会话将保持登录。",
   "settings.accountDevices": "设备与连接",
   "settings.account.yourSpaces.failed": "无法打开“你的 Space”。",
   "settings.account.yourSpaces.note":
@@ -928,8 +930,10 @@ const core: Record<CoreKey, string> = {
   "task.filter.anyone": "任何 Bot",
   "task.filter.assignee": "按执行 Bot 缩小范围",
   "task.filter.clear": "清除筛选",
+  "task.filter.edit": "修改筛选：{summary}",
   "task.filter.empty": "没有符合这些筛选条件的任务。",
   "task.filter.entry": "筛选",
+  "task.filter.resultCount": "{count} 项",
   "task.filter.tags": "按标签筛选",
   "task.group.empty": "这个看板还没有任务。",
   "task.list.empty": "还没有任务。",

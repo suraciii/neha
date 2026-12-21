@@ -448,6 +448,41 @@ pub struct StoredChannelConnection {
     pub updated_at: i64,
 }
 
+/// One delivered external channel waiting card, persisted so bare replies
+/// survive Space restarts/passivations and Telegram Inline Keyboards can be
+/// cleared in place when a card settles on another client.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredChannelDeliveredCard {
+    /// The connection that received the card.
+    pub connection_id: Id,
+    /// `approval`, `question`, `credential`, or `takeover`.
+    pub card_kind: String,
+    /// The card's stable identifier.
+    pub card_id: Id,
+    /// The Conversation (Chat, Group, or Board) the card belongs to.
+    pub chat_id: Id,
+    /// Platform message identifier (e.g., Telegram `message_id`) when editable.
+    pub external_message_id: Option<String>,
+    /// When the card was delivered, in Unix microseconds.
+    pub created_at: i64,
+}
+
+/// One bounded, desensitized notice skipped while a WeChat 24-hour proactive
+/// window was closed, delivered as a single digest when the window reopens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredChannelMissedNotice {
+    /// Unique row identifier.
+    pub id: Id,
+    /// The WeChat connection that skipped delivery.
+    pub connection_id: Id,
+    /// `result`, `error`, `approval`, `question`, `credential`, `takeover`, or `task`.
+    pub kind: String,
+    /// Short, desensitized plain-text summary.
+    pub summary: String,
+    /// When delivery was skipped, in Unix microseconds.
+    pub created_at: i64,
+}
+
 /// The result of claiming one external channel message for delivery.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InboundClaim {
@@ -840,6 +875,16 @@ pub trait ReadBackend: Send + Sync {
         Box::pin(async { Ok(None) })
     }
 
+    /// Returns the UI locale recorded on the most recent `RunQueued` event for
+    /// `(chat, acting)`, if any.
+    fn last_run_locale(
+        &self,
+        _chat: Id,
+        _acting: Id,
+    ) -> BoxFuture<'_, Result<Option<String>, StoreError>> {
+        Box::pin(async { Ok(None) })
+    }
+
     /// Reads one typed projection snapshot from the SQL read pool.
     fn projection_read(
         &self,
@@ -1147,6 +1192,57 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         &self,
         user: Id,
     ) -> BoxFuture<'_, Result<Vec<Id>, StoreError>>;
+    /// Upserts delivered waiting cards for one or more connections.
+    fn save_channel_delivered_cards(
+        &self,
+        cards: Vec<StoredChannelDeliveredCard>,
+    ) -> BoxFuture<'_, Result<(), StoreError>>;
+    /// Lists persisted delivered waiting cards for one connection, newest first.
+    fn channel_delivered_cards_for_connection(
+        &self,
+        connection: Id,
+    ) -> BoxFuture<'_, Result<Vec<StoredChannelDeliveredCard>, StoreError>>;
+    /// Lists persisted delivered cards across connections matching one `(card_kind, card_id)`.
+    fn channel_delivered_cards_for_card(
+        &self,
+        card_kind: String,
+        card_id: Id,
+    ) -> BoxFuture<'_, Result<Vec<StoredChannelDeliveredCard>, StoreError>>;
+    /// Deletes every persisted delivered-card row matching `(card_kind, card_id)`.
+    fn delete_channel_delivered_card(
+        &self,
+        card_kind: String,
+        card_id: Id,
+    ) -> BoxFuture<'_, Result<(), StoreError>>;
+    /// Deletes one persisted delivered-card row for one connection.
+    fn delete_channel_delivered_card_for_connection(
+        &self,
+        connection: Id,
+        card_kind: String,
+        card_id: Id,
+    ) -> BoxFuture<'_, Result<(), StoreError>>;
+    /// Appends one missed WeChat notice, pruning oldest rows past `max_per_connection`.
+    fn append_channel_missed_notice(
+        &self,
+        notice: StoredChannelMissedNotice,
+        max_per_connection: usize,
+    ) -> BoxFuture<'_, Result<(), StoreError>>;
+    /// Atomically reads (oldest first) and clears all missed notices for one connection.
+    fn take_channel_missed_notices(
+        &self,
+        connection: Id,
+    ) -> BoxFuture<'_, Result<Vec<StoredChannelMissedNotice>, StoreError>>;
+    /// Reads one User's persisted UI locale (`en-US` / `zh-CN`), if synced.
+    fn user_locale(&self, user: Id) -> BoxFuture<'_, Result<Option<String>, StoreError>>;
+    /// Persists one User's UI locale (`en-US` / `zh-CN`).
+    fn set_user_locale(
+        &self,
+        user: Id,
+        locale: String,
+        updated_at: i64,
+    ) -> BoxFuture<'_, Result<(), StoreError>>;
+    /// Removes one User's persisted UI locale (called on member leave).
+    fn delete_user_locale(&self, user: Id) -> BoxFuture<'_, Result<(), StoreError>>;
 
     /// Reports whether this backend may persist background processes yet.
     ///
@@ -1682,6 +1778,19 @@ impl StoreReader {
         task: Id,
     ) -> Result<Option<TaskCreatedOrigin>, StoreError> {
         self.backend.task_created_origin(task).await
+    }
+
+    /// Returns the UI locale recorded on the most recent `RunQueued` event for
+    /// `(chat, acting)`, if any.
+    ///
+    /// Terminal Runs leave Hot state and the `runs` projection keeps no locale
+    /// column, so this reads the durable `RunQueued` event payload once.
+    pub async fn last_run_locale(
+        &self,
+        chat: Id,
+        acting: Id,
+    ) -> Result<Option<String>, StoreError> {
+        self.backend.last_run_locale(chat, acting).await
     }
 
     /// Reads only the projection rows needed to route one record page.
@@ -2263,6 +2372,13 @@ impl ReadBackend for Arc<dyn RecordBackend> {
     ) -> BoxFuture<'_, Result<Option<TaskCreatedOrigin>, StoreError>> {
         (**self).task_created_origin(_task)
     }
+    fn last_run_locale(
+        &self,
+        chat: Id,
+        acting: Id,
+    ) -> BoxFuture<'_, Result<Option<String>, StoreError>> {
+        (**self).last_run_locale(chat, acting)
+    }
     fn projection_read(
         &self,
         _request: read::ReadRequest,
@@ -2567,6 +2683,67 @@ impl RecordBackend for Arc<dyn RecordBackend> {
         user: Id,
     ) -> BoxFuture<'_, Result<Vec<Id>, StoreError>> {
         (**self).delete_channel_connections_for_user(user)
+    }
+    fn save_channel_delivered_cards(
+        &self,
+        cards: Vec<StoredChannelDeliveredCard>,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        (**self).save_channel_delivered_cards(cards)
+    }
+    fn channel_delivered_cards_for_connection(
+        &self,
+        connection: Id,
+    ) -> BoxFuture<'_, Result<Vec<StoredChannelDeliveredCard>, StoreError>> {
+        (**self).channel_delivered_cards_for_connection(connection)
+    }
+    fn channel_delivered_cards_for_card(
+        &self,
+        card_kind: String,
+        card_id: Id,
+    ) -> BoxFuture<'_, Result<Vec<StoredChannelDeliveredCard>, StoreError>> {
+        (**self).channel_delivered_cards_for_card(card_kind, card_id)
+    }
+    fn delete_channel_delivered_card(
+        &self,
+        card_kind: String,
+        card_id: Id,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        (**self).delete_channel_delivered_card(card_kind, card_id)
+    }
+    fn delete_channel_delivered_card_for_connection(
+        &self,
+        connection: Id,
+        card_kind: String,
+        card_id: Id,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        (**self).delete_channel_delivered_card_for_connection(connection, card_kind, card_id)
+    }
+    fn append_channel_missed_notice(
+        &self,
+        notice: StoredChannelMissedNotice,
+        max_per_connection: usize,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        (**self).append_channel_missed_notice(notice, max_per_connection)
+    }
+    fn take_channel_missed_notices(
+        &self,
+        connection: Id,
+    ) -> BoxFuture<'_, Result<Vec<StoredChannelMissedNotice>, StoreError>> {
+        (**self).take_channel_missed_notices(connection)
+    }
+    fn user_locale(&self, user: Id) -> BoxFuture<'_, Result<Option<String>, StoreError>> {
+        (**self).user_locale(user)
+    }
+    fn set_user_locale(
+        &self,
+        user: Id,
+        locale: String,
+        updated_at: i64,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        (**self).set_user_locale(user, locale, updated_at)
+    }
+    fn delete_user_locale(&self, user: Id) -> BoxFuture<'_, Result<(), StoreError>> {
+        (**self).delete_user_locale(user)
     }
     fn background_processes_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         (**self).background_processes_ready()

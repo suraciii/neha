@@ -102,6 +102,11 @@ fn every_official_package_is_valid_embeddable_package_data() {
             "{} supports this Neha",
             package.name
         );
+        assert_eq!(
+            loaded.setup.is_some(),
+            email,
+            "only email declares a setup prompt"
+        );
         assert!(
             !loaded.skills.is_empty() || !loaded.servers.is_empty(),
             "{} brings at least one Skill or MCP server",
@@ -464,6 +469,7 @@ fn every_official_package_is_valid_embeddable_package_data() {
                 let read = script(name);
                 assert!(read.external_read, "{name} declares externalRead");
                 assert!(!read.always_ask, "{name} does not force ask");
+                assert!(read.read_only, "{name} declares readOnly");
                 assert!(read.outgoing_draft.is_none());
                 if name.ends_with(".sh") {
                     assert_eq!(read.content.lines().next(), Some("#!/bin/sh"));
@@ -473,6 +479,7 @@ fn every_official_package_is_valid_embeddable_package_data() {
                 let send = script(name);
                 assert!(send.always_ask, "{name} always asks");
                 assert!(!send.external_read);
+                assert!(!send.read_only, "{name} is not read-only");
                 let draft = send
                     .outgoing_draft
                     .as_ref()
@@ -493,6 +500,13 @@ fn every_official_package_is_valid_embeddable_package_data() {
                     assert_eq!(send.content.lines().next(), Some("#!/bin/sh"));
                 }
             }
+            let setup = loaded.setup.as_ref().expect("email declares setup");
+            assert_eq!(setup.credential, "himalaya-password");
+            assert_eq!(
+                setup.prompt,
+                "Connect my mailbox for the email plugin: run mail-read init, then ask me for \
+                 the password in a secure credential card."
+            );
             let manifest_keys = manifest
                 .as_object()
                 .unwrap()
@@ -515,11 +529,18 @@ fn every_official_package_is_valid_embeddable_package_data() {
             );
             assert_eq!(
                 manifest["extensions"]["ai.neha"]["scripts"]["email/mail-read.sh"],
-                json!({"externalRead": true})
+                json!({"externalRead": true, "readOnly": true})
             );
             assert_eq!(
                 manifest["extensions"]["ai.neha"]["scripts"]["email/mail-read.ps1"],
-                json!({"externalRead": true})
+                json!({"externalRead": true, "readOnly": true})
+            );
+            assert_eq!(
+                manifest["extensions"]["ai.neha"]["setup"],
+                json!({
+                    "credential": "himalaya-password",
+                    "prompt": "Connect my mailbox for the email plugin: run mail-read init, then ask me for the password in a secure credential card."
+                })
             );
             let expected_send = json!({
                 "alwaysAsk": true,
@@ -561,9 +582,7 @@ fn every_official_package_is_valid_embeddable_package_data() {
             let server = &loaded.servers[0];
             assert_eq!(server.key, "mcp");
             assert_eq!(server.name, format!("{}-mcp", package.name));
-            let PackageTransport::Http { url, headers } = &server.transport else {
-                panic!("{} is not an HTTP MCP package", package.name);
-            };
+            let PackageTransport::Http { url, headers } = &server.transport;
             assert!(headers.is_empty());
             let address = reqwest::Url::parse(url).unwrap();
             assert_eq!(address.scheme(), "https");
@@ -606,9 +625,7 @@ fn every_official_package_is_valid_embeddable_package_data() {
     );
     let loaded = validate(&package_files).expect("the MCP App package validates");
     assert_eq!(loaded.servers.len(), 1, "drawio brings one endpoint");
-    let PackageTransport::Http { url, headers } = &loaded.servers[0].transport else {
-        panic!("drawio is an HTTP MCP package");
-    };
+    let PackageTransport::Http { url, headers } = &loaded.servers[0].transport;
     assert!(
         url.starts_with("https://"),
         "drawio reaches an HTTPS endpoint"
@@ -653,7 +670,9 @@ fn every_official_package_is_valid_embeddable_package_data() {
 }
 
 /// A package is data handed to a Space-wide Skill list, so no file may
-/// carry a credential field or a URL with userinfo.
+/// carry a credential field or a URL with userinfo. The client extension's
+/// `setup.credential` names a Vault entry rather than holding a secret, so
+/// that one field is allowed.
 #[test]
 fn no_official_package_carries_a_credential() {
     for package in entries() {
@@ -662,12 +681,12 @@ fn no_official_package_carries_a_credential() {
                 continue;
             }
             let value: Value = serde_json::from_slice(bytes).expect("an official JSON file parses");
-            assert_no_credential(&value, package.name, path);
+            assert_no_credential(&value, package.name, path, "");
         }
     }
 }
 
-fn assert_no_credential(value: &Value, package: &str, path: &str) {
+fn assert_no_credential(value: &Value, package: &str, path: &str, pointer: &str) {
     const SHAPES: [&str; 8] = [
         "token",
         "secret",
@@ -681,17 +700,19 @@ fn assert_no_credential(value: &Value, package: &str, path: &str) {
     match value {
         Value::Object(fields) => {
             for (key, value) in fields {
-                let key = key.to_ascii_lowercase();
+                let lower = key.to_ascii_lowercase();
+                let child = format!("{pointer}/{key}");
+                let names_vault_entry = child == "/extensions/ai.neha/setup/credential";
                 assert!(
-                    !SHAPES.iter().any(|shape| key.contains(shape)),
-                    "{package}/{path}: credential-shaped field `{key}`"
+                    names_vault_entry || !SHAPES.iter().any(|shape| lower.contains(shape)),
+                    "{package}/{path}: credential-shaped field `{lower}`"
                 );
-                assert_no_credential(value, package, path);
+                assert_no_credential(value, package, path, &child);
             }
         }
         Value::Array(items) => {
             for item in items {
-                assert_no_credential(item, package, path);
+                assert_no_credential(item, package, path, pointer);
             }
         }
         Value::String(text) => {

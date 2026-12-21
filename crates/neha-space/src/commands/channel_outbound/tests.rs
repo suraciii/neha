@@ -292,7 +292,7 @@ fn a_lasting_scope_is_worded_for_the_user() {
     );
     assert_eq!(
         scope_text(&ApprovalScope::Root {}),
-        "Workspace 根目录下的文件"
+        "工作目录根目录下的文件"
     );
     assert_eq!(
         scope_text(&ApprovalScope::Script {

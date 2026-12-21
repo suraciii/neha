@@ -96,6 +96,8 @@ macro_rules! with_command_results {
             "computer_update" => $crate::state::ComputerView,
             "computer_execution_policy_set" => $crate::state::ComputerView,
             "computer_permission_request" => $crate::responses::ComputerPermissionRequestResult,
+            "computer_mcp_config_get" => $crate::responses::ComputerMcpConfigResult,
+            "computer_mcp_config_set" => $crate::responses::ComputerMcpConfigResult,
             "computer_rename" => $crate::state::ComputerView,
             "computer_reset" => $crate::responses::ComputerResetResult,
             "computer_revoke" => $crate::state::ComputerView,
@@ -1237,10 +1239,15 @@ pub struct RunShowResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub waiting: Option<crate::state::RunWaitView>,
-    /// The Run's place in its Bot's queue; only a queued Run has one.
+    /// The Run's place in its Conversation's queue; only a queued Run has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub position: Option<u32>,
+    /// Whether this Run is queued at place 1 because the Bot already executes
+    /// `max_concurrent_runs_per_bot` Runs in other Conversations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub busy_elsewhere: Option<bool>,
     /// Whether the answer was bounded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -2488,6 +2495,27 @@ pub struct ComputerPermissionRequestResult {
     pub message: String,
 }
 
+/// What one `computer_mcp_config_get` or `computer_mcp_config_set` answered.
+///
+/// The Computer's local server table travels only in this owner-only answer:
+/// the Space never records it, and a non-owner is refused the command itself.
+/// `error` carries the daemon's readable refusal (for example an unusable
+/// configuration file or a validation failure) while `servers` keeps the
+/// configuration the machine currently serves, so Settings can show the
+/// reason beside the existing server list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct ComputerMcpConfigResult {
+    /// The servers the Computer currently serves; empty when none is
+    /// configured or when the configuration could not be read.
+    pub servers: Vec<neha::computer::ComputerMcpServerConfig>,
+    /// Why the Computer refused to read or save its configuration; absent on
+    /// success.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error: Option<String>,
+}
+
 /// The Desktop a reset cleared.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "commands.ts")]
@@ -3007,7 +3035,7 @@ pub enum McpAddResult {
         server: Id,
         /// Its name.
         name: String,
-        /// Its address; null for a stdio server.
+        /// Its address; null for a historical stdio server.
         #[serde(default)]
         url: Option<String>,
         /// Its scope.
@@ -4058,6 +4086,16 @@ mod tests {
                     result_type("computer_permission_request")
                         .expect("the map answers computer_permission_request");
                     "computer_permission_request"
+                }
+                CommandCall::ComputerMcpConfigGet { .. } => {
+                    result_type("computer_mcp_config_get")
+                        .expect("the map answers computer_mcp_config_get");
+                    "computer_mcp_config_get"
+                }
+                CommandCall::ComputerMcpConfigSet { .. } => {
+                    result_type("computer_mcp_config_set")
+                        .expect("the map answers computer_mcp_config_set");
+                    "computer_mcp_config_set"
                 }
                 CommandCall::ComputerRename { .. } => {
                     result_type("computer_rename").expect("the map answers computer_rename");

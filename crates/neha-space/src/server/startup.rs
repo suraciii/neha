@@ -477,8 +477,6 @@ pub struct SpaceOptions {
     pub clock: Arc<dyn neha_record::clock::Clock>,
     /// The clock presence and screen leases read.
     pub presence_clock: Box<dyn crate::presence::Clock>,
-    /// Credential directories outside the home that the `stdio` sandbox denies.
-    pub private_roots: crate::config::PrivateRoots,
     /// The Hosting-only seams, present when a Hosting process opens this Space.
     pub delegated: Option<DelegatedSpaceOptions>,
 }
@@ -501,7 +499,6 @@ impl SpaceOptions {
             database_plan: Some(plan.database.clone()),
             clock: Arc::new(neha_record::clock::SystemClock),
             presence_clock: Box::new(crate::presence::SystemClock),
-            private_roots: crate::config::PrivateRoots::default(),
             delegated: None,
         }
     }
@@ -547,7 +544,6 @@ impl SpaceOptions {
             database_plan: None,
             clock: Arc::new(neha_record::clock::SystemClock),
             presence_clock: Box::new(crate::presence::SystemClock),
-            private_roots: crate::config::PrivateRoots::default(),
             delegated: None,
         })
     }
@@ -736,7 +732,6 @@ impl SpaceServer {
             database_plan,
             clock,
             presence_clock,
-            private_roots,
             delegated,
         } = options;
         warn_workday_calendar_override(neha::workday_calendar::override_load_error());
@@ -798,10 +793,6 @@ impl SpaceServer {
             }
         };
         let deployment_mode = proxy.deployment();
-        // A host-native stdio policy needs every credential directory the
-        // sandbox must deny. A start entry that resolved some but not all of
-        // them fails closed here instead of running with a narrower fence.
-        Self::require_complete_private_roots(&policy, &private_roots)?;
         // Cluster policy tests predate the PostgreSQL requirement. Keep an
         // explicit test-only SQLite hatch; production builds ignore it.
         let sqlite_cluster_for_test = cfg!(any(test, feature = "test-support"))
@@ -834,8 +825,7 @@ impl SpaceServer {
         let hosted =
             HostedBackend::resolve(deployment_mode, workers.supervisor(), workers.is_disabled());
         let local_hosted = hosted.is_local();
-        let local_plugins = policy.security.allow_stdio_mcp;
-        home.prepare_after_lock(local_hosted, local_plugins)?;
+        home.prepare_after_lock(local_hosted)?;
         let session_cookie = authority.session_cookie_name(space_id.as_deref().unwrap_or("space"));
         let browser_host = public_url
             .as_deref()
@@ -897,10 +887,6 @@ impl SpaceServer {
         });
         crate::metrics::install_mcp_telemetry();
         let local_hosted = local_hosted.then(|| LocalSandboxRoot::from_home(&home));
-        let local_plugins = local_plugins.then(|| {
-            crate::local::local_plugin_root(&home)
-                .with_private_roots(private_roots.roots().iter().cloned())
-        });
         #[cfg(feature = "postgres")]
         let pg_pool = match &database {
             neha_record_sql::postgres::Database::Postgres(pools) => Some((*pools.business).clone()),
@@ -1191,7 +1177,6 @@ impl SpaceServer {
             plane: Arc::new(crate::commands::plane::CommandPlane {
                 config: space_config.clone(),
                 local_hosted,
-                local_plugins,
                 store: store.clone(),
                 closed: Arc::clone(&closed),
                 identity,
@@ -1526,6 +1511,7 @@ impl SpaceServer {
             &self.state,
             self.locks.groups(),
             &self.runs,
+            self.standing.limits.max_concurrent_runs_per_bot,
         )
         .await
         {
@@ -1616,7 +1602,6 @@ impl SpaceServer {
             database_plan: None,
             clock: Arc::new(neha_record::clock::SystemClock),
             presence_clock: Box::new(crate::presence::SystemClock),
-            private_roots: crate::config::PrivateRoots::default(),
             delegated: Some(DelegatedSpaceOptions {
                 authority: Arc::new(super::test_support::TestSessionAuthority),
                 directory: Arc::new(super::test_support::TestSpaceDirectory),
@@ -1685,7 +1670,6 @@ impl SpaceServer {
             database_plan: None,
             clock,
             presence_clock: Box::new(crate::presence::SystemClock),
-            private_roots: crate::config::PrivateRoots::default(),
             delegated: Some(DelegatedSpaceOptions {
                 authority: Arc::new(super::test_support::TestSessionAuthority),
                 directory: Arc::new(super::test_support::TestSpaceDirectory),
@@ -1710,27 +1694,6 @@ impl SpaceServer {
     fn local_test_policy(deployment: DeploymentMode) -> DeploymentPolicy {
         DeploymentPolicy::resolve(deployment, false, None, false, false, Some(1))
             .expect("a single-origin policy needs no domain")
-    }
-
-    /// Rejects a host-native `stdio` policy whose credential fence is
-    /// incomplete.
-    ///
-    /// The start entry that resolved the machine's credential directories
-    /// reports whether it found all of them. Running a host-native `stdio`
-    /// server with fewer denies would be a fail-open: the missing directory
-    /// would stay readable through `(allow default)`.
-    fn require_complete_private_roots(
-        policy: &DeploymentPolicy,
-        private_roots: &crate::config::PrivateRoots,
-    ) -> Result<(), ServerError> {
-        if policy.security.allow_stdio_mcp && !private_roots.is_complete() {
-            return Err(ServerError::Config(crate::config::ConfigError::Invalid(
-                "a host-native stdio MCP policy needs every local credential directory to be \
-                 resolvable; set HOME, XDG_CONFIG_HOME, NEHA_COMPUTER_HOME, and NEHA_CREDENTIAL"
-                    .to_owned(),
-            )));
-        }
-        Ok(())
     }
 
     /// Recovers Runs interrupted before this start.
@@ -1788,6 +1751,10 @@ impl SpaceServer {
             .route("/internal/spaces/{id}/wake", post(wake_space))
             .route("/metrics", any(metrics))
             .route("/api/me", get(me))
+            .route(
+                "/api/me/locale",
+                axum::routing::put(crate::commands::channel_api::set_my_locale),
+            )
             .route("/api/diagnostics", get(diagnostics))
             .route("/api/logout", post(logout))
             .route("/api/push", get(push_status))
@@ -2192,7 +2159,6 @@ pub(super) async fn prepare_start_with(
         kek,
         containerized,
         database_plan,
-        private_roots: crate::config::PrivateRoots::default(),
     })
 }
 
@@ -2255,7 +2221,6 @@ pub async fn start_with_ui_prepared(
         kek,
         containerized,
         database_plan,
-        private_roots,
     } = startup;
     let options = SpaceOptions {
         home,
@@ -2270,7 +2235,6 @@ pub async fn start_with_ui_prepared(
         database_plan: Some(database_plan),
         clock: Arc::new(neha_record::clock::SystemClock),
         presence_clock: Box::new(crate::presence::SystemClock),
-        private_roots,
         delegated: None,
     };
     start_bound(options, listener, addr).await
@@ -2295,7 +2259,6 @@ async fn start_bound(
         database_plan,
         clock,
         presence_clock,
-        private_roots,
         delegated,
     } = options;
     neha_telemetry::diagnostics::install_propagator();
@@ -2330,7 +2293,6 @@ async fn start_bound(
         database_plan,
         clock,
         presence_clock,
-        private_roots,
         delegated,
     })
     .await?;
@@ -3644,73 +3606,6 @@ mod projected_store_tests {
 }
 
 #[cfg(test)]
-mod startup_private_roots_tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn a_prepared_start_carries_the_resolved_credential_roots() {
-        let startup = prepare_start_with(0, None, WorkerPlan::LocalOnly)
-            .await
-            .expect("a prepared start");
-        let root = PathBuf::from("/credential/root");
-        let startup =
-            startup.with_private_roots(crate::config::PrivateRoots::resolved([root.clone()], true));
-
-        assert_eq!(startup.private_roots_for_test(), &[root]);
-    }
-
-    #[test]
-    fn an_incomplete_credential_fence_refuses_a_host_native_stdio_policy() {
-        let local =
-            DeploymentPolicy::resolve(DeploymentMode::Local, false, None, false, false, Some(1))
-                .expect("a Local policy");
-        assert!(local.security.allow_stdio_mcp);
-        assert!(
-            SpaceServer::require_complete_private_roots(
-                &local,
-                &crate::config::PrivateRoots::resolved([], false)
-            )
-            .is_err(),
-            "a Local Space with an unresolved credential root does not start"
-        );
-        assert!(
-            SpaceServer::require_complete_private_roots(
-                &local,
-                &crate::config::PrivateRoots::resolved([], true)
-            )
-            .is_ok()
-        );
-        assert!(
-            SpaceServer::require_complete_private_roots(
-                &local,
-                &crate::config::PrivateRoots::default()
-            )
-            .is_ok(),
-            "an in-process start that does not manage credentials keeps its behavior"
-        );
-
-        let worker_backed = DeploymentPolicy::resolve(
-            DeploymentMode::Standalone,
-            false,
-            None,
-            true,
-            false,
-            Some(1),
-        )
-        .expect("a Worker-backed Hosted policy");
-        assert!(!worker_backed.security.allow_stdio_mcp);
-        assert!(
-            SpaceServer::require_complete_private_roots(
-                &worker_backed,
-                &crate::config::PrivateRoots::resolved([], false)
-            )
-            .is_ok(),
-            "a deployment without a host-native stdio sandbox has no fence to complete"
-        );
-    }
-}
-
-#[cfg(test)]
 mod space_options_tests {
     use super::*;
 
@@ -3820,7 +3715,6 @@ mod space_options_tests {
                 .is_some()
         );
         assert!(server.local_hosted.is_none());
-        assert!(server.local_plugins.is_none());
     }
 
     #[tokio::test]

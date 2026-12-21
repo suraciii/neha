@@ -750,14 +750,8 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     element.addEventListener("focus", warmScreen);
   };
   // The memory entry belongs to the same low-frequency group as the schedule
-  // and the details. An empty schedule already offers it, so the panel adds
-  // its own only when that group does not.
-  const showMemoryLink = () => {
-    const schedule = props.schedule;
-    if (!schedule) return false;
-    const standing = schedule.standing;
-    return !standing.supported || standing.rows.length > 0 || standing.error !== null;
-  };
+  // and the details; the schedule preview no longer carries it.
+  const showMemoryLink = () => props.schedule !== undefined;
 
   return (
     <>
@@ -777,7 +771,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
             run={props.activity?.run ?? null}
             onOpenRun={props.onOpenRun}
           />
-          <Show when={plan().total > 0}>
+          <Show when={plan().total > 0 && plan().done > 0}>
             <div class="computer__progress">
               <Meter
                 class="computer__bar"
@@ -1020,15 +1014,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
         </Show>
       </section>
 
-      <Show when={props.schedule}>
-        {(schedule) => (
-          <SidebarSchedule
-            schedule={schedule()}
-            accountId={props.accountId}
-            ownerId={props.bot?.owner ?? null}
-          />
-        )}
-      </Show>
+      <Show when={props.schedule}>{(schedule) => <SidebarSchedule schedule={schedule()} />}</Show>
 
       <Show when={showMemoryLink()}>
         <button

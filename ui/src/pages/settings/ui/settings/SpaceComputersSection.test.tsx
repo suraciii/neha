@@ -445,11 +445,11 @@ describe("SpaceComputersSection managed inventory", () => {
     const starting = rows[1];
     if (!restoring || !starting) throw new Error("missing managed Computer row");
 
-    expect(within(restoring).getByText("Ada · Restoring workspace")).toBeTruthy();
+    expect(within(restoring).getByText("Ada · Restoring working directory")).toBeTruthy();
     expect(within(restoring).queryByText(/Setting up/)).toBeNull();
     expect(within(restoring).getByRole("button", { name: "Stop Restoring" })).toBeTruthy();
     expect(within(starting).getByText("Bob · Setting up")).toBeTruthy();
-    expect(within(starting).queryByText(/Restoring workspace/)).toBeNull();
+    expect(within(starting).queryByText(/Restoring working directory/)).toBeNull();
   });
 
   it("offers Stop only for online or starting managed Computers", () => {
@@ -495,7 +495,7 @@ describe("SpaceComputersSection managed inventory", () => {
     await waitFor(() => expect(document.activeElement).toBe(cancel));
     expect(
       view.getByText(
-        "This stops the Hosted Computer and its running work. Its files and Workspace stay saved.",
+        "This stops the Hosted Computer and its running work. Its files and working directory stay saved.",
       ),
     ).toBeTruthy();
 
