@@ -2173,6 +2173,7 @@ mod tests {
             "transfer_file",
             "handoff_to_bot",
             "task_create",
+            "task_plan",
             "task_list",
             "task_release",
             "task_fail",

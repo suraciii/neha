@@ -11,7 +11,7 @@ use neha::record::{
     GroupPrincipal, GroupRole, TaskCreated, TaskState, TaskStateChanged, TaskUpdated,
 };
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::error::ApiError;
 use crate::identity::Account;
@@ -124,20 +124,137 @@ fn group_post(state: &neha_record::state::State, group: Id, account: Id) -> Resu
     Ok(())
 }
 
-fn group_assignee(
+/// Who is writing a Task's assignee, which decides whether an unassigned Task
+/// on a Board without claimants is allowed and whether refusals list the
+/// container's assignable Bots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TaskWriter {
+    User,
+    Bot,
+}
+
+fn check_group_assignee(
     state: &neha_record::state::State,
     group: Id,
     account: Id,
     assignee: Id,
-) -> Result<(), ApiError> {
-    state
+) -> Result<(), &'static str> {
+    if !state
         .bot_container_role(group, assignee)
-        .filter(|role| role.includes(neha::record::GroupRole::Post))
-        .ok_or_else(|| ApiError::invalid_argument("the assignee cannot post in the Group"))?;
-    state
-        .can_use_bot(assignee, account)
-        .map(|_| ())
-        .ok_or_else(|| ApiError::invalid_argument("the User cannot use the assignee"))
+        .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
+    {
+        return Err("the assignee cannot post in the Group");
+    }
+    if state.can_use_bot(assignee, account).is_none() {
+        return Err("the User cannot use the assignee");
+    }
+    Ok(())
+}
+
+/// Lists the Bots in `container` that `account` may assign to a Task, sorted
+/// deterministically by name then id so Bot refusals stay stable and actionable.
+fn assignable_bots(state: &State, container: Id, account: Id) -> Vec<(Id, &str)> {
+    let mut bots: Vec<(Id, &str)> = state
+        .bots
+        .values()
+        .filter(|bot| {
+            state
+                .bot_container_role(container, bot.id)
+                .is_some_and(|role| role.includes(GroupRole::Post))
+                && state.can_use_bot(bot.id, account).is_some()
+        })
+        .map(|bot| (bot.id, bot.name.as_str()))
+        .collect();
+    bots.sort_by(|left, right| left.1.cmp(right.1).then_with(|| left.0.cmp(&right.0)));
+    bots
+}
+
+fn assignable_bots_suffix(state: &State, container: Id, account: Id) -> String {
+    let bots = assignable_bots(state, container, account);
+    if bots.is_empty() {
+        "; no Bot in this Group or Board can be assigned".to_owned()
+    } else {
+        let listed = bots
+            .into_iter()
+            .map(|(id, name)| format!("{name} ({id})"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("; assignable Bots here: {listed}")
+    }
+}
+
+/// The single authoritative check for who can work a Task in `container`.
+///
+/// - A plain Group (not a Board, and not attached to a legacy Board) has no
+///   claimants, so every Task written or updated there must name an assignable
+///   Bot on both User and Bot paths.
+/// - A standalone Board allows Users to leave a Task unassigned (claimants may
+///   be added later), while a Bot may leave a Task unassigned only when the
+///   Board already has a live claimant that can post there.
+/// - Legacy attached Boards keep their historical behavior.
+fn validate_task_assignee_reason(
+    state: &State,
+    container: Id,
+    account: Id,
+    assignee: Option<Id>,
+    writer: TaskWriter,
+) -> Result<(), String> {
+    let bot_suffix = || match writer {
+        TaskWriter::User => String::new(),
+        TaskWriter::Bot => assignable_bots_suffix(state, container, account),
+    };
+    if let Some(assignee) = assignee {
+        return check_group_assignee(state, container, account, assignee)
+            .map_err(|reason| format!("{reason}{}", bot_suffix()));
+    }
+    match state.container_kind(container) {
+        Some(neha_record::state::ContainerKind::Group) => {
+            if state
+                .groups
+                .get(&container)
+                .is_some_and(|group| group.board_id.is_none())
+            {
+                return Err(format!(
+                    "a Task in a Group requires an assignee{}",
+                    bot_suffix()
+                ));
+            }
+            Ok(())
+        }
+        Some(neha_record::state::ContainerKind::Board) => {
+            if writer == TaskWriter::Bot {
+                let has_claimant = state.boards.get(&container).is_some_and(|board| {
+                    board.claimants.iter().any(|bot| {
+                        state.bots.contains_key(bot)
+                            && state
+                                .bot_container_role(container, *bot)
+                                .is_some_and(|role| role.includes(GroupRole::Post))
+                    })
+                });
+                if !has_claimant {
+                    return Err(format!(
+                        "a Board without claimants requires an assignee{}",
+                        bot_suffix()
+                    ));
+                }
+            }
+            Ok(())
+        }
+        Some(neha_record::state::ContainerKind::Chat) | None => {
+            Err("a Task belongs to a Group or Board".to_owned())
+        }
+    }
+}
+
+fn validate_task_assignee(
+    state: &State,
+    container: Id,
+    account: Id,
+    assignee: Option<Id>,
+    writer: TaskWriter,
+) -> Result<(), ApiError> {
+    validate_task_assignee_reason(state, container, account, assignee, writer)
+        .map_err(ApiError::invalid_argument)
 }
 
 async fn load_task(
@@ -357,9 +474,10 @@ async fn create_task(
                 .ok_or_else(|| ApiError::not_found("no such Board"))?;
         }
         group_post(&state, group, account.id)?;
-        if let Some(assignee) = assignee {
-            group_assignee(&state, group, account.id, assignee)?;
-        }
+        // `create_task` serves direct User writes and `space_create_board` /
+        // `space_route_to_board` (which set up a User's standalone Board before
+        // claimants are added). Plain Groups still require an assignee here.
+        validate_task_assignee(&state, group, account.id, assignee, TaskWriter::User)?;
         for need in &needs {
             let need = need_views
                 .get(need)
@@ -597,9 +715,7 @@ pub(super) async fn task_promote(
         if !thread_exists {
             return Err(ApiError::not_found("no such Message"));
         }
-        if let Some(assignee) = assignee {
-            group_assignee(&state, group, account.id, assignee)?;
-        }
+        validate_task_assignee(&state, group, account.id, assignee, TaskWriter::User)?;
         for need in &needs {
             let need = projected_tasks
                 .iter()
@@ -719,12 +835,18 @@ pub(super) async fn task_update(
     }
     let initial_view = load_managed_task(context.store, context.state, task_id, account).await?;
     let (group, root_message) = (initial_view.group, initial_view.root_message);
-    if let Some(assignee) = assignee {
+    if clear_assignee || assignee.is_some() {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        group_assignee(&state, group, account.id, assignee)?;
+        validate_task_assignee(
+            &state,
+            group,
+            account.id,
+            if clear_assignee { None } else { assignee },
+            TaskWriter::User,
+        )?;
     }
     if let Some(needs) = &needs {
         for need in needs {
@@ -766,8 +888,14 @@ pub(super) async fn task_update(
         if !state.is_threaded_container(view.group) {
             return Err(ApiError::not_found("no such Group"));
         }
-        if let Some(assignee) = assignee {
-            group_assignee(&state, view.group, account.id, assignee)?;
+        if clear_assignee || assignee.is_some() {
+            validate_task_assignee(
+                &state,
+                view.group,
+                account.id,
+                if clear_assignee { None } else { assignee },
+                TaskWriter::User,
+            )?;
         }
     }
     let group_tasks: Option<std::collections::HashMap<Id, TaskView>> = if let Some(needs) = &needs {
@@ -2665,14 +2793,45 @@ async fn schedule_container_locked(
     Ok(queued)
 }
 
-/// Creates a Task from inside a Bot Run.
-pub(crate) async fn create_from_bot(
+/// How a Bot's Task write identifies and formats its result.
+enum BotTaskWriteMode<'a> {
+    /// `task_create`: a single Task with a fresh command id.
+    Single,
+    /// `task_plan`: 1..=`MAX_TASK_PLAN_TASKS` Tasks keyed by `(run, call)` for
+    /// idempotent replay.
+    Plan { call: &'a str },
+}
+
+fn plan_item_error(
+    mode: &BotTaskWriteMode<'_>,
+    index: usize,
+    key: Option<&str>,
+    field: &str,
+    reason: impl std::fmt::Display,
+) -> ApiError {
+    match mode {
+        BotTaskWriteMode::Single => ApiError::invalid_argument(reason.to_string()),
+        BotTaskWriteMode::Plan { .. } => {
+            let label = match key.map(str::trim).filter(|key| !key.is_empty()) {
+                Some(key) => format!("tasks[{index}] ({key})"),
+                None => format!("tasks[{index}]"),
+            };
+            ApiError::invalid_argument(format!("{label}: {field}: {reason}"))
+        }
+    }
+}
+
+/// Validates and writes one or more Tasks from a Bot Run in a single append,
+/// then schedules the container once.
+///
+/// Both `task_create` and `task_plan` go through this path so assignee,
+/// dependency, cycle, and provenance rules live in one place.
+async fn write_bot_tasks(
     write: BoardWrite<'_>,
     run: BoardRun,
     group: Id,
-    text: String,
-    tags: Vec<String>,
-    needs: Vec<Id>,
+    mode: BotTaskWriteMode<'_>,
+    tasks: Vec<neha_loop::tools::PlannedTask>,
 ) -> Result<(serde_json::Value, Vec<Id>), ApiError> {
     let BoardWrite {
         store,
@@ -2694,14 +2853,115 @@ pub(crate) async fn create_from_bot(
         }
     }
     // The dispatched action already checked the acting Member; this adds the
-    // Space-wide write freeze before the Task and its Message are recorded.
+    // Space-wide write freeze before any Task or Message is recorded.
     let context = plane.context(Id::new());
     super::admit_write_gate(&context, acting, true, false).await?;
-    let need_views = store
+
+    let (command, fingerprint) = match mode {
+        BotTaskWriteMode::Single => {
+            let command = Id::new();
+            (command, format!("board.tool.create:{command}"))
+        }
+        BotTaskWriteMode::Plan { call } => {
+            let command = Id::from_deterministic(
+                0,
+                &[
+                    b"board.tool.plan",
+                    run.as_uuid().as_bytes(),
+                    call.as_bytes(),
+                ],
+            );
+            let serialized = serde_json::to_string(&tasks).map_err(json_error)?;
+            let fingerprint = format!("board.tool.plan:{group}:{acting}:{serialized}");
+            if let Some(record) = store.command(command).await.map_err(store_error)? {
+                if record.fingerprint != fingerprint {
+                    return Err(ApiError::idempotency_conflict(format!(
+                        "command {command} was reused with different parameters"
+                    )));
+                }
+                return Ok((record.result.unwrap_or_else(|| json!({})), Vec::new()));
+            }
+            (command, fingerprint)
+        }
+    };
+
+    if matches!(mode, BotTaskWriteMode::Plan { .. }) {
+        if tasks.is_empty() {
+            return Err(ApiError::invalid_argument(
+                "task_plan requires at least 1 Task",
+            ));
+        }
+        if tasks.len() > neha_loop::tools::MAX_TASK_PLAN_TASKS {
+            return Err(ApiError::invalid_argument(format!(
+                "task_plan accepts at most {} Tasks",
+                neha_loop::tools::MAX_TASK_PLAN_TASKS
+            )));
+        }
+    }
+
+    let mut assigned_ids: Vec<(Id, Id)> = Vec::with_capacity(tasks.len());
+    let mut key_to_id: HashMap<&str, Id> = HashMap::new();
+    for (index, item) in tasks.iter().enumerate() {
+        let task_id = Id::new();
+        let message_id = Id::new();
+        assigned_ids.push((task_id, message_id));
+        if item.text.trim().is_empty() {
+            return Err(plan_item_error(
+                &mode,
+                index,
+                item.key.as_deref(),
+                "text",
+                "text must not be empty",
+            ));
+        }
+        if let Some(key) = item.key.as_deref() {
+            if key.trim().is_empty() {
+                return Err(plan_item_error(
+                    &mode,
+                    index,
+                    Some(key),
+                    "key",
+                    "key must not be empty",
+                ));
+            }
+            if key_to_id.insert(key, task_id).is_some() {
+                return Err(plan_item_error(
+                    &mode,
+                    index,
+                    Some(key),
+                    "key",
+                    format!("duplicate key {key:?}"),
+                ));
+            }
+        }
+    }
+
+    let mut external_need_ids: Vec<Id> = Vec::new();
+    for (index, item) in tasks.iter().enumerate() {
+        for need in &item.needs {
+            if key_to_id.contains_key(need.as_str()) {
+                continue;
+            }
+            let id = need.parse::<Id>().map_err(|_| {
+                plan_item_error(
+                    &mode,
+                    index,
+                    item.key.as_deref(),
+                    "needs",
+                    format!("{need:?} is not a key in this plan or a Task in the Group"),
+                )
+            })?;
+            external_need_ids.push(id);
+        }
+    }
+    external_need_ids.sort_unstable();
+    external_need_ids.dedup();
+    let existing_need_views = store
         .reader()
-        .tasks_by_ids(&needs)
+        .tasks_by_ids(&external_need_ids)
         .await
         .map_err(store_error)?;
+
     let (run_message, run_chat, external_taint) = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         let view = state
@@ -2725,7 +2985,19 @@ pub(crate) async fn create_from_bot(
         }
         _ => None,
     };
-    let (message, task, initial) = {
+
+    struct PreparedTask {
+        key: Option<String>,
+        task: Id,
+        message: Id,
+        text: String,
+        tags: Vec<String>,
+        needs: Vec<Id>,
+        assignee: Option<Id>,
+        initial: TaskState,
+    }
+
+    let prepared = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         // A Bot-created Task stays in its Run's threaded container.
         if !state.is_threaded_container(group) || state.container_archived(group) {
@@ -2737,54 +3009,157 @@ pub(crate) async fn create_from_bot(
         {
             return Err(ApiError::forbidden("the User cannot post in the Group"));
         }
-        for need in &needs {
-            need_views
-                .get(need)
-                .filter(|task| task.group == group)
-                .ok_or_else(|| ApiError::invalid_argument("a need is a Task in the Group"))?;
+
+        let mut prepared = Vec::with_capacity(tasks.len());
+        for (index, item) in tasks.iter().enumerate() {
+            let (task_id, message_id) = assigned_ids[index];
+            validate_task_assignee_reason(&state, group, acting, item.assignee, TaskWriter::Bot)
+                .map_err(|reason| {
+                    plan_item_error(&mode, index, item.key.as_deref(), "assignee", reason)
+                })?;
+
+            let mut resolved_needs = Vec::with_capacity(item.needs.len());
+            let mut seen_needs = HashSet::with_capacity(item.needs.len());
+            for need in &item.needs {
+                let need_id = if let Some(&planned_id) = key_to_id.get(need.as_str()) {
+                    if planned_id == task_id {
+                        return Err(plan_item_error(
+                            &mode,
+                            index,
+                            item.key.as_deref(),
+                            "needs",
+                            "a Task cannot need itself",
+                        ));
+                    }
+                    planned_id
+                } else {
+                    let existing_id = need.parse::<Id>().expect("validated above");
+                    let view = existing_need_views
+                        .get(&existing_id)
+                        .filter(|task| task.group == group)
+                        .ok_or_else(|| {
+                            plan_item_error(
+                                &mode,
+                                index,
+                                item.key.as_deref(),
+                                "needs",
+                                "a need is a Task in the Group",
+                            )
+                        })?;
+                    if view.state == TaskState::Canceled {
+                        return Err(plan_item_error(
+                            &mode,
+                            index,
+                            item.key.as_deref(),
+                            "needs",
+                            "a canceled Task cannot be a need",
+                        ));
+                    }
+                    existing_id
+                };
+                if seen_needs.insert(need_id) {
+                    resolved_needs.push(need_id);
+                }
+            }
+
+            // A plan-internal dependency is brand new and therefore not yet
+            // Completed; only existing Completed Tasks satisfy a need at
+            // creation time.
+            let initial = if resolved_needs.iter().all(|need| {
+                existing_need_views
+                    .get(need)
+                    .is_some_and(|task| task.state == TaskState::Completed)
+            }) {
+                TaskState::Ready
+            } else {
+                TaskState::Waiting
+            };
+
+            prepared.push(PreparedTask {
+                key: item.key.clone(),
+                task: task_id,
+                message: message_id,
+                text: item.text.clone(),
+                tags: item.tags.clone(),
+                needs: resolved_needs,
+                assignee: item.assignee,
+                initial,
+            });
         }
-        let initial = if needs.iter().all(|need| {
-            need_views
-                .get(need)
-                .is_some_and(|task| task.state == TaskState::Completed)
-        }) {
-            TaskState::Ready
-        } else {
-            TaskState::Waiting
-        };
-        (Id::new(), Id::new(), initial)
+        prepared
     };
-    let result = json!({"task": task, "message": message});
-    let command = Id::new();
-    append(
-        store,
-        command,
-        format!("board.tool.create:{command}"),
-        vec![
+
+    if matches!(mode, BotTaskWriteMode::Plan { .. }) {
+        // Existing Tasks cannot depend on newly-created Tasks, so any cycle
+        // sits strictly within the planned graph.
+        let planned_map: HashMap<Id, TaskView> = prepared
+            .iter()
+            .map(|item| {
+                (
+                    item.task,
+                    TaskView {
+                        task: item.task,
+                        group,
+                        root_message: item.message,
+                        origin_message,
+                        external_taint: external_taint.then_some(true),
+                        thread: item.message,
+                        owner: acting,
+                        assignee: item.assignee,
+                        tags: Vec::new(),
+                        needs: item.needs.clone(),
+                        state: item.initial,
+                        active_run: None,
+                        claimed_by: None,
+                        created: neha::time::Timestamp::UNIX_EPOCH,
+                        changed_seq: neha::seq::Seq::ZERO,
+                    },
+                )
+            })
+            .collect();
+        for (index, item) in prepared.iter().enumerate() {
+            if neha_record::state::board::forms_cycle_in_map(&planned_map, item.task, &item.needs) {
+                return Err(plan_item_error(
+                    &mode,
+                    index,
+                    item.key.as_deref(),
+                    "needs",
+                    "a Task's dependencies cannot form a cycle",
+                ));
+            }
+        }
+    }
+
+    let mut drafts = Vec::with_capacity(prepared.len() * 2);
+    let mut plan_results = Vec::with_capacity(prepared.len());
+    for item in &prepared {
+        drafts.push(
             EventDraft::new(
                 EventKind::MessageAdded,
                 Author::Bot(bot),
                 json!({
-                    "message": message,
+                    "message": item.message,
                     "chat": group,
-                    "text": text,
+                    "text": item.text,
                     "mentions": [],
                     "all_bots": false,
                 }),
             )
             .acting(acting),
+        );
+        drafts.push(
             EventDraft::new(
                 EventKind::TaskCreated,
                 Author::Bot(bot),
                 serde_json::to_value(TaskCreated {
-                    task,
+                    task: item.task,
                     group,
-                    root_message: message,
+                    root_message: item.message,
                     owner: acting,
-                    assignee: None,
-                    tags,
-                    needs,
-                    state: initial,
+                    assignee: item.assignee,
+                    tags: item.tags.clone(),
+                    needs: item.needs.clone(),
+                    state: item.initial,
                     source_group: None,
                     source_message: None,
                     origin_message,
@@ -2793,14 +3168,84 @@ pub(crate) async fn create_from_bot(
                 .map_err(json_error)?,
             )
             .acting(acting),
-        ],
+        );
+        let mut entry = json!({
+            "task": item.task,
+            "message": item.message,
+            "state": item.initial,
+        });
+        if let Some(key) = &item.key {
+            entry["key"] = json!(key);
+        }
+        plan_results.push(entry);
+    }
+
+    let result = match mode {
+        BotTaskWriteMode::Single => {
+            let item = &prepared[0];
+            json!({"task": item.task, "message": item.message})
+        }
+        BotTaskWriteMode::Plan { .. } => json!({"tasks": plan_results}),
+    };
+
+    let appended = append(
+        store,
+        command,
+        fingerprint,
+        drafts,
         Some(result.clone()),
         None,
     )
     .await?;
+    if appended.existing {
+        let stored = store
+            .command(command)
+            .await
+            .map_err(store_error)?
+            .and_then(|record| record.result)
+            .unwrap_or(result);
+        return Ok((stored, Vec::new()));
+    }
     drop(gate);
     let queued = schedule_container(store, state, groups, runs, group).await?;
     Ok((result, queued))
+}
+
+/// Creates a Task from inside a Bot Run.
+pub(crate) async fn create_from_bot(
+    write: BoardWrite<'_>,
+    run: BoardRun,
+    group: Id,
+    text: String,
+    tags: Vec<String>,
+    needs: Vec<Id>,
+    assignee: Option<Id>,
+) -> Result<(serde_json::Value, Vec<Id>), ApiError> {
+    write_bot_tasks(
+        write,
+        run,
+        group,
+        BotTaskWriteMode::Single,
+        vec![neha_loop::tools::PlannedTask {
+            key: None,
+            text,
+            tags,
+            needs: needs.into_iter().map(|id| id.to_string()).collect(),
+            assignee,
+        }],
+    )
+    .await
+}
+
+/// Creates a Bot's plan of dependent Tasks in one write.
+pub(crate) async fn plan_from_bot(
+    write: BoardWrite<'_>,
+    run: BoardRun,
+    group: Id,
+    call: &str,
+    tasks: Vec<neha_loop::tools::PlannedTask>,
+) -> Result<(serde_json::Value, Vec<Id>), ApiError> {
+    write_bot_tasks(write, run, group, BotTaskWriteMode::Plan { call }, tasks).await
 }
 
 /// Returns the Tasks a Group Bot may read.

@@ -1704,7 +1704,7 @@ async fn create_task(
                 CommandCall::TaskCreate {
                     group: base.group,
                     text: text.to_owned(),
-                    assignee: None,
+                    assignee: Some(base.bot),
                     tags,
                     needs,
                 },
@@ -1746,6 +1746,30 @@ async fn change_task_state(
 
 async fn board_readers_contract(fixture: &Fixture) {
     let base = base(fixture).await;
+    // The Board scheduler reads the projection's active-Run count, so record
+    // an active Run first to keep assigned Group Tasks `ready` while checking
+    // the readers and scheduler contract.
+    let active = Id::new();
+    fixture
+        .append(
+            vec![
+                draft(
+                    EventKind::RunQueued,
+                    Author::Bot(base.bot),
+                    json!({
+                        "run": active,
+                        "chat": base.chat,
+                        "bot": base.bot,
+                        "command": active,
+                        "message": base.message,
+                        "settles_command": false,
+                    }),
+                )
+                .acting(base.owner.account.id),
+            ],
+            None,
+        )
+        .await;
     let root = Id::new();
     let reply = Id::new();
     fixture
@@ -1774,7 +1798,7 @@ async fn board_readers_contract(fixture: &Fixture) {
                 CommandCall::TaskPromote {
                     message: root,
                     board: None,
-                    assignee: None,
+                    assignee: Some(base.bot),
                     tags: vec!["ops".to_owned()],
                     needs: Vec::new(),
                 },
@@ -1790,7 +1814,7 @@ async fn board_readers_contract(fixture: &Fixture) {
                 CommandCall::TaskPromote {
                     message: reply,
                     board: None,
-                    assignee: None,
+                    assignee: Some(base.bot),
                     tags: Vec::new(),
                     needs: Vec::new(),
                 },
@@ -1967,29 +1991,6 @@ async fn board_readers_contract(fixture: &Fixture) {
             .clone(),
     )
     .unwrap();
-    // The Board scheduler reads the projection's active-Run count, so the
-    // active Run must be recorded where a real one is: through the append.
-    let active = Id::new();
-    fixture
-        .append(
-            vec![
-                draft(
-                    EventKind::RunQueued,
-                    Author::Bot(base.bot),
-                    json!({
-                        "run": active,
-                        "chat": base.chat,
-                        "bot": base.bot,
-                        "command": active,
-                        "message": base.message,
-                        "settles_command": false,
-                    }),
-                )
-                .acting(base.owner.account.id),
-            ],
-            None,
-        )
-        .await;
     // Replay the attachment event to preserve the legacy scheduling contract.
     fixture
         .append(

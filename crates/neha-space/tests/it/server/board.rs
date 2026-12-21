@@ -281,9 +281,13 @@ async fn standalone_board_claims_require_its_own_tags_claimants_and_bot_grants()
         text: "same work".to_owned(),
         needs: vec![],
     };
+    // A plain Group refuses an unassigned Task outright.
+    let refused = try_command(&mut socket, Id::new(), create(group, tags.clone()))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.0, ErrorCode::InvalidArgument);
     let mut untouched = Vec::new();
     for (id, labels) in [
-        (group, tags.clone()),
         (no_grant, tags.clone()),
         (no_claim, tags.clone()),
         (board, vec!["other".to_owned()]),

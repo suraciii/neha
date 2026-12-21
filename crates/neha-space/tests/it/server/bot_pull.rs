@@ -67,7 +67,8 @@ async fn a_private_chat_bot_token_cannot_pull_board_context() {
 async fn a_group_bot_token_pulls_its_own_container_only() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
-    let (bot, _chat, _computer) = create_bot(&mut socket).await;
+    let (base, provider, gates, _) = gated_provider(vec![hold("working")]).await;
+    let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
     let group: Id = serde_json::from_value(
         command(
             &mut socket,
@@ -124,7 +125,7 @@ async fn a_group_bot_token_pulls_its_own_container_only() {
             CommandCall::TaskCreate {
                 group,
                 text: "the task".to_owned(),
-                assignee: None,
+                assignee: Some(bot),
                 tags: vec!["ops".to_owned()],
                 needs: Vec::new(),
             },
@@ -133,7 +134,15 @@ async fn a_group_bot_token_pulls_its_own_container_only() {
             .clone(),
     )
     .unwrap();
+    for _ in 0..100 {
+        let shown = command(&mut socket, Id::new(), CommandCall::TaskShow { task }).await;
+        if shown["state"] == json!("claimed") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
     let task_view = command(&mut socket, Id::new(), CommandCall::TaskShow { task }).await;
+    assert_eq!(task_view["state"], json!("claimed"));
     let task_thread: Id = serde_json::from_value(task_view["thread"].clone()).unwrap();
 
     // A second Board holds a Task and a Thread this Group's token must never read.
@@ -196,7 +205,6 @@ async fn a_group_bot_token_pulls_its_own_container_only() {
     .unwrap();
 
     let (run, bot_token) = bot_pull_token(&running, bot, group, owner_of(&running, bot));
-
     let board: Value = pull(&running, &bot_token, "/api/bot/board")
         .await
         .json()
@@ -230,7 +238,7 @@ async fn a_group_bot_token_pulls_its_own_container_only() {
         .unwrap();
     assert_eq!(tasks["total"], json!(1));
     assert_eq!(tasks["tasks"][0]["task"], json!(task));
-    assert_eq!(tasks["tasks"][0]["state"], json!("ready"));
+    assert_eq!(tasks["tasks"][0]["state"], json!("claimed"));
     assert_eq!(tasks["tasks"][0]["tags"], json!(["ops"]));
     assert!(
         tasks["tasks"][0].get("root_message").is_none(),
@@ -249,7 +257,10 @@ async fn a_group_bot_token_pulls_its_own_container_only() {
     assert_eq!(task_read["task"]["task"], json!(task));
     assert_eq!(task_read["task"]["thread"], json!(task_thread));
     assert_eq!(task_read["messages"].as_array().unwrap().len(), 1);
-    assert_eq!(task_read["messages"][0]["text"], json!("the task"));
+    assert_eq!(
+        task_read["messages"][0]["text"],
+        json!("Assigned to the Bot.")
+    );
 
     let thread: Value = pull(
         &running,
@@ -276,6 +287,8 @@ async fn a_group_bot_token_pulls_its_own_container_only() {
     }
 
     running.finish_run_for_test(run);
+    gates[0].open();
+    provider.abort();
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }

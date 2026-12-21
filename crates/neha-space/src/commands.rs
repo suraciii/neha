@@ -68,7 +68,7 @@ pub(crate) use crate::commit::{
 };
 pub(crate) use board::{
     BoardRun, BoardWrite, board_archive, board_canvas_save, board_create, board_delete,
-    board_grant, board_grant_landing, board_update, create_from_bot, list_from_bot,
+    board_grant, board_grant_landing, board_update, create_from_bot, list_from_bot, plan_from_bot,
     schedule_container, schedule_for_bot, schedule_ready_containers, settle_from_bot,
 };
 pub(crate) use page::{board_library, read_library_pages};
