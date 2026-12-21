@@ -74,6 +74,7 @@ const ZH_BUILTIN_ORDER = [
   "drawio",
   "excalidraw",
   "coding",
+  "github",
   "notion",
   "gmail",
   "linear",

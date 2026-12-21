@@ -87,6 +87,23 @@ const BUILT_IN_FEATURES: Record<string, readonly FeatureCopy[]> = {
       description: "plugins.features.coding.verify.description",
     },
   ],
+  github: [
+    {
+      icon: "search",
+      title: "plugins.features.github.issues.title",
+      description: "plugins.features.github.issues.description",
+    },
+    {
+      icon: "check",
+      title: "plugins.features.github.reviews.title",
+      description: "plugins.features.github.reviews.description",
+    },
+    {
+      icon: "grid",
+      title: "plugins.features.github.digest.title",
+      description: "plugins.features.github.digest.description",
+    },
+  ],
   drawio: [
     {
       icon: "branch",
