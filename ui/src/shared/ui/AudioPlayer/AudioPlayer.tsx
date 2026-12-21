@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, onCleanup, onSettled, Show } from "solid-js";
 import type { FileSummary } from "@/shared/api";
 import { formatBytes } from "@/shared/api";
 import {
@@ -7,6 +7,7 @@ import {
   spacePageBridge,
 } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
+import { type AudioPlaybackController, audioPlaybackToken } from "@/shared/lib/interaction";
 import Button from "@/shared/ui/Button";
 import FileCard from "@/shared/ui/FileCard";
 import IconButton from "@/shared/ui/IconButton";
@@ -61,8 +62,18 @@ function formatTime(seconds: number): string {
 // seeking depends on the Space's HTTP Range support, and the download control
 // keeps the original File. A File the browser cannot decode falls back to the
 // File card rather than leaving a broken player behind.
-export default function AudioPlayer(props: { id: string; file: FileSummary | null }) {
+export default function AudioPlayer(props: {
+  id: string;
+  file: FileSummary | null;
+  // The single Chat's playback registry. A player outside that Chat (a Group,
+  // a Thread, or a Task dialog) registers nothing.
+  playback?: AudioPlaybackController;
+  // The Conversation this player belongs to, so the header never pauses an
+  // instance from another Chat.
+  chatId?: string;
+}) {
   let audio: HTMLAudioElement | undefined;
+  const [root, setRoot] = createSignal<HTMLElement | undefined>();
   const [playing, setPlaying] = createSignal(false);
   const [current, setCurrent] = createSignal(0);
   const [duration, setDuration] = createSignal(0);
@@ -91,6 +102,22 @@ export default function AudioPlayer(props: { id: string; file: FileSummary | nul
   );
 
   onCleanup(() => audio?.pause());
+
+  // The top bar pauses this player's own media element while it plays out of
+  // the stream's view. The token belongs to this mounted player; the accessors
+  // follow the File it currently holds.
+  onSettled(() => {
+    const playback = props.playback;
+    if (!playback) return;
+    return playback.register({
+      token: audioPlaybackToken(),
+      conversation: () => props.chatId ?? "",
+      name: () => name(),
+      playing: () => playing(),
+      element: () => root(),
+      pause: () => audio?.pause(),
+    });
+  });
 
   createEffect(
     () => speed(),
@@ -173,7 +200,7 @@ export default function AudioPlayer(props: { id: string; file: FileSummary | nul
 
   return (
     <Show when={!failed()} fallback={<FileCard id={props.id} file={props.file} />}>
-      <div class="audio-player">
+      <div class="audio-player" ref={setRoot}>
         <IconButton
           class="audio-player__toggle"
           icon={playing() ? "pause" : "play"}
@@ -286,7 +313,10 @@ export default function AudioPlayer(props: { id: string; file: FileSummary | nul
             const value = event.currentTarget.currentTime;
             if (Number.isFinite(value)) setCurrent(value);
           }}
-          onError={() => setFailed(true)}
+          onError={() => {
+            setPlaying(false);
+            setFailed(true);
+          }}
         />
       </div>
     </Show>

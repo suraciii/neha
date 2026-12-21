@@ -46,6 +46,14 @@ export function mediaTypeOf(file: FileSummary | null | undefined): string {
   return normalizedMediaType(file?.media_type);
 }
 
+// The identity a single Chat's image group folds under: the Conversation, the
+// Message that owns the group, and its first image. The ImageGroup renders
+// with this key, and locating a hidden image in the group reads the same key
+// from the group's own data attribute — no positional or name-based lookup.
+export function imageGroupKey(chatId: string, messageId: string, firstFileId: string): string {
+  return `img:${chatId}:${messageId}:${firstFileId}`;
+}
+
 export function buildFileEntries(
   ids: readonly string[],
   files: Record<string, FileSummary>,

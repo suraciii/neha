@@ -354,4 +354,12 @@
   .message-docs__row + .message-docs__row {
     border-top: 1px solid var(--line);
   }
+
+  /* A located image or standalone File row centers in the stream without
+     letting the stream's own edges clip it; the document rows keep their
+     sticky-header margin above. */
+  .message-images[data-enhanced="true"] .message-image,
+  .message-file-item {
+    scroll-margin-block: var(--sp-6);
+  }
 }

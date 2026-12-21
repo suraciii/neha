@@ -13,7 +13,13 @@ import type {
   Group,
 } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
-import { closeShortcutLayer, shortcutLayerCount } from "@/shared/lib/interaction";
+import {
+  type AudioPlaybackController,
+  closeShortcutLayer,
+  createAudioPlaybackController,
+  shortcutLayerCount,
+} from "@/shared/lib/interaction";
+import { domRect } from "@/test/readingLayout";
 import { preloadScreenPanel } from "../preloadScreenPanel";
 import ChatHeader from "./ChatHeader";
 import { createChatIdentity } from "./identity";
@@ -118,6 +124,8 @@ function header(
     processes?:
       | CommandResultMap["process_session_list"]["sessions"]
       | (() => CommandResultMap["process_session_list"]["sessions"]);
+    audioPlayback?: AudioPlaybackController;
+    retiring?: boolean;
   } = {},
 ) {
   const command = vi.fn(async (name: string, args?: { subagent?: string; session_id?: string }) => {
@@ -183,6 +191,8 @@ function header(
     onGroupView,
     canvasOpen: options.canvasOpen ?? false,
     onCanvasToggle,
+    audioPlayback: options.audioPlayback,
+    retiring: options.retiring,
     messages: [],
     commands,
     threadRequest: null,
@@ -896,5 +906,170 @@ describe("ChatHeader narrow controls", () => {
       expect(view.container.querySelector(".chat__more")).toBeNull();
     });
     expect(view.command).not.toHaveBeenCalledWith("process_session_inspect", expect.anything());
+  });
+});
+
+describe("ChatHeader audio playing out of view", () => {
+  let tokens = 0;
+
+  function streamOf(container: HTMLElement): HTMLElement {
+    const existing = container.querySelector<HTMLElement>(".chat__stream");
+    if (existing) return existing;
+    const stream = document.createElement("div");
+    stream.className = "chat__stream";
+    stream.getBoundingClientRect = () => domRect(0, 400, 300);
+    container.append(stream);
+    return stream;
+  }
+
+  function stubAudio(
+    playback: AudioPlaybackController,
+    stream: HTMLElement,
+    options: {
+      name: string;
+      box: { top: number; bottom: number };
+      conversation?: string;
+      playing?: boolean;
+    },
+  ) {
+    const [playing, setPlaying] = createSignal(options.playing ?? true);
+    const element = document.createElement("div");
+    element.className = "audio-player";
+    element.getBoundingClientRect = () =>
+      domRect(options.box.top, options.box.bottom - options.box.top, 300);
+    stream.append(element);
+    tokens += 1;
+    const pause = vi.fn(() => setPlaying(false));
+    const unregister = playback.register({
+      token: `header-audio-${tokens}`,
+      conversation: () => options.conversation ?? "h1",
+      name: () => options.name,
+      playing,
+      element: () => element,
+      pause,
+    });
+    return { element, pause, setPlaying, unregister, box: options.box };
+  }
+
+  const offscreen = { top: -140, bottom: -60 };
+  const visible = { top: 120, bottom: 200 };
+
+  it("pauses the one off-screen playing instance by its own name and leaves the rest alone", async () => {
+    const playback = createAudioPlaybackController();
+    const view = header({ audioPlayback: playback });
+    const stream = streamOf(view.container);
+    const target = stubAudio(playback, stream, { name: "voice.mp3", box: offscreen });
+    const onScreen = stubAudio(playback, stream, { name: "shown.mp3", box: visible });
+    const paused = stubAudio(playback, stream, {
+      name: "quiet.mp3",
+      box: offscreen,
+      playing: false,
+    });
+    const otherChat = stubAudio(playback, stream, {
+      name: "elsewhere.mp3",
+      box: offscreen,
+      conversation: "h2",
+    });
+    const button = await waitFor(() =>
+      element<HTMLButtonElement>(view.container, "[data-audio-topbar-pause]"),
+    );
+    expect(button.closest(".chat__head")).toBeTruthy();
+    expect(button.getAttribute("aria-label")).toBe("Pause voice.mp3");
+    expect(button.getAttribute("title")).toBe("Pause voice.mp3");
+
+    fireEvent.click(button);
+    await waitFor(() => expect(target.pause).toHaveBeenCalledTimes(1));
+    expect(onScreen.pause).not.toHaveBeenCalled();
+    expect(paused.pause).not.toHaveBeenCalled();
+    expect(otherChat.pause).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-audio-topbar-pause]")).toBeNull(),
+    );
+  });
+
+  it("names the count and pauses every off-screen playing instance when more than one plays", async () => {
+    const playback = createAudioPlaybackController();
+    const view = header({ audioPlayback: playback });
+    const stream = streamOf(view.container);
+    const first = stubAudio(playback, stream, { name: "one.mp3", box: offscreen });
+    const second = stubAudio(playback, stream, { name: "two.mp3", box: { top: 460, bottom: 540 } });
+    const onScreen = stubAudio(playback, stream, { name: "three.mp3", box: visible });
+    const button = await waitFor(() =>
+      element<HTMLButtonElement>(view.container, "[data-audio-topbar-pause]"),
+    );
+    expect(button.getAttribute("aria-label")).toBe("Pause 2 off-screen audio players");
+
+    fireEvent.click(button);
+    await waitFor(() => expect(first.pause).toHaveBeenCalledTimes(1));
+    expect(second.pause).toHaveBeenCalledTimes(1);
+    expect(onScreen.pause).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-audio-topbar-pause]")).toBeNull(),
+    );
+  });
+
+  it("hides while the control returns to or overlaps the stream view and shows again when it leaves", async () => {
+    const playback = createAudioPlaybackController();
+    const view = header({ audioPlayback: playback });
+    const stream = streamOf(view.container);
+    const audio = stubAudio(playback, stream, { name: "voice.mp3", box: offscreen });
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-audio-topbar-pause]")).toBeTruthy(),
+    );
+    audio.box.top = 350;
+    audio.box.bottom = 450;
+    flush(() => playback.notifyViewport());
+    expect(view.container.querySelector("[data-audio-topbar-pause]")).toBeNull();
+
+    audio.box.top = 120;
+    audio.box.bottom = 200;
+    flush(() => playback.notifyViewport());
+    expect(view.container.querySelector("[data-audio-topbar-pause]")).toBeNull();
+
+    audio.box.top = -140;
+    audio.box.bottom = -60;
+    flush(() => playback.notifyViewport());
+    expect(view.container.querySelector("[data-audio-topbar-pause]")).toBeTruthy();
+
+    flush(() => audio.setPlaying(false));
+    expect(view.container.querySelector("[data-audio-topbar-pause]")).toBeNull();
+  });
+
+  it("is absent in a Group, on a retiring view, and when the Conversation changes", async () => {
+    const playback = createAudioPlaybackController();
+    const groupView = header({
+      audioPlayback: playback,
+      group: {
+        id: "g1",
+        owner: "u1",
+        name: "Launch",
+        created: "2026-01-01T00:00:00.000Z",
+        members: [{ member: { kind: "user", id: "u1" } }],
+      } as unknown as Group,
+    });
+    const groupStream = streamOf(groupView.container);
+    const grouped = stubAudio(playback, groupStream, { name: "voice.mp3", box: offscreen });
+    await waitFor(() => expect(playback.instances()).toHaveLength(1));
+    expect(groupView.container.querySelector("[data-audio-topbar-pause]")).toBeNull();
+    grouped.unregister();
+
+    const retiring = header({ audioPlayback: playback, retiring: true });
+    const retiringStream = streamOf(retiring.container);
+    const stale = stubAudio(playback, retiringStream, { name: "old.mp3", box: offscreen });
+    expect(retiring.container.querySelector("[data-audio-topbar-pause]")).toBeNull();
+    stale.unregister();
+
+    const view = header({ audioPlayback: playback });
+    const stream = streamOf(view.container);
+    const own = stubAudio(playback, stream, { name: "voice.mp3", box: offscreen });
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-audio-topbar-pause]")).toBeTruthy(),
+    );
+    flush(() => view.setConversationId("h2"));
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-audio-topbar-pause]")).toBeNull(),
+    );
+    expect(own.pause).not.toHaveBeenCalled();
+    expect(stale.pause).not.toHaveBeenCalled();
   });
 });
