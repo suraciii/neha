@@ -198,7 +198,6 @@ async fn read_cold_rows(
     let mut vault_requests: HashMap<Id, VaultRequestView> = HashMap::new();
     let mut all_sql_runs = request.sql_runs.clone();
     let mut tasks_by_active_run = request.sql_tasks_by_active_run.clone();
-    tasks_by_active_run.extend(request.chase_run_task_unlocks.iter().copied());
     let vault_req_list: Vec<Id> = request.sql_vault_requests.iter().copied().collect();
     for chunk in vault_req_list.chunks(COLD_READ_CHUNK) {
         let ids = id_strings(chunk);
@@ -552,7 +551,9 @@ async fn read_cold_rows(
             tasks.insert(view.task, view);
         }
     }
-    let mut unlock_seeds: BTreeSet<Id> = request.chase_task_unlocks.clone();
+    // Load the Tasks bound to requested Active Runs (`active_run_id = run`),
+    // for the N-1 expiry replay compatibility rule. The Tasks map
+    // deduplicates by Task ID against the explicit initial loads above.
     let active_run_list: Vec<Id> = tasks_by_active_run.into_iter().collect();
     for chunk in active_run_list.chunks(COLD_READ_CHUNK) {
         let ids = id_strings(chunk);
@@ -565,14 +566,10 @@ async fn read_cold_rows(
             .in_strings(&ids);
         for row in exec.fetch_all(q).await? {
             let view = TaskRow::from_db_row(&row)?.into_view()?;
-            if let Some(run_id) = view.active_run
-                && request.chase_run_task_unlocks.contains(&run_id)
-            {
-                unlock_seeds.insert(view.task);
-            }
             tasks.insert(view.task, view);
         }
     }
+    let unlock_seeds: BTreeSet<Id> = request.chase_task_unlocks.clone();
     let mut direct_needs: BTreeSet<Id> = BTreeSet::new();
     for tid in &request.chase_task_needs_direct {
         if let Some(task) = tasks.get(tid) {

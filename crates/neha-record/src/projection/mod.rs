@@ -13,7 +13,6 @@ pub use manifest::ProjectionTrust;
 pub use manifest::manifest_version_compatible;
 pub use manifest::runtime_rebuild_refused;
 pub use manifest::validate_append_marker;
-pub use manifest::validate_legacy_append_marker;
 pub use manifest::{
     HotProjectionRows, HydratedProjectionTrust, MAX_AUTHORITY_KIND_VERSION, ProjectionMetadata,
     StoredActiveRunChildrenRow, StoredVaultRunGrantRow,
@@ -246,21 +245,16 @@ impl ProjectionTable {
         )
     }
 
-    /// Whether a projection read may tolerate this table's absence.
+    /// Returns the first projection table `known` does not contain.
     ///
-    /// The File-scope table arrived in an additive schema 38 expansion, so a
-    /// legacy database can miss it and rebuild it. Every core projection table
-    /// is part of the baseline and a missing one is corruption, not a fresh Space.
-    pub const fn is_optional(self) -> bool {
-        matches!(self, Self::FileScopes)
-    }
-
-    /// Returns the first core projection table `known` does not contain.
+    /// Every projection table, including `file_scopes`, belongs to the schema
+    /// 60 baseline; a database missing any of them is corrupt or unverified,
+    /// never a fresh Space.
     pub fn missing_core(known: impl Fn(&str) -> bool) -> Option<&'static str> {
         Self::ALL
             .iter()
             .copied()
-            .find(|table| !table.is_optional() && !known(table.name()))
+            .find(|table| !known(table.name()))
             .map(Self::name)
     }
 
@@ -1029,39 +1023,6 @@ projection_row!(
     ]
 );
 
-impl QuestionRow {
-    pub fn from_dto(
-        dto: &crate::entities::dto::QuestionDto,
-    ) -> Result<Self, ProjectionMaterializeError> {
-        let answer_app_context_json =
-            if dto.answer_app_context.is_empty() && dto.answer_app_context_seq.is_none() {
-                None
-            } else {
-                Some(encode_sorted_json(&dto.answer_app_context)?)
-            };
-        Ok(Self {
-            question_id: dto.question.to_string(),
-            message_id: Some(dto.message.to_string()),
-            run_id: dto.run.to_string(),
-            chat_id: dto.chat.to_string(),
-            bot_id: dto.bot.to_string(),
-            acting_id: dto.acting.to_string(),
-            step: i64::from(dto.step),
-            call_index: i64::from(dto.index),
-            call: dto.call.clone(),
-            input_json: encode_json(&dto.input)?,
-            decision_json: dto.decision.as_ref().map(encode_json).transpose()?,
-            answer_id: dto.answer.map(|id| id.to_string()),
-            expired: i64::from(dto.expired),
-            closed: i64::from(dto.closed),
-            expires_at: dto.expires_at.map(|ts| ts.as_microseconds()),
-            seq: dto.seq.as_i64(),
-            answer_app_context_seq: dto.answer_app_context_seq.map(Seq::as_i64),
-            answer_app_context_json,
-        })
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct PageRow {
     pub page_id: String,
@@ -1561,25 +1522,6 @@ impl ComputerRow {
             ssh_json: view.ssh.as_ref().map(encode_json).transpose()?,
             execution_policy: view.execution_policy.as_ref().map(scalar_str).transpose()?,
             screen_geometry: view.screen_geometry.as_ref().map(scalar_str).transpose()?,
-        })
-    }
-
-    pub fn from_dto(
-        dto: &crate::entities::dto::ComputerDto,
-    ) -> Result<Self, ProjectionMaterializeError> {
-        let workspace = matches!(dto.kind.as_str(), "local" | "ssh")
-            .then(|| dto.workspace.clone().unwrap_or_default());
-        Ok(Self {
-            computer_id: dto.id.to_string(),
-            owner_id: dto.owner.to_string(),
-            kind: dto.kind.clone(),
-            workspace,
-            name: dto.name.clone(),
-            sharing: scalar_str(&dto.sharing)?,
-            is_space: i64::from(dto.space),
-            ssh_json: dto.ssh.as_ref().map(encode_json).transpose()?,
-            execution_policy: dto.execution_policy.as_ref().map(scalar_str).transpose()?,
-            screen_geometry: dto.screen_geometry.as_ref().map(scalar_str).transpose()?,
         })
     }
 }

@@ -4,8 +4,7 @@ use neha::id::Id;
 use neha::record::{
     Author, BoardArchived, BoardCanvasSaved, BoardCreated, BoardDeleted, BoardGrantRevoked,
     BoardGrantSet, BoardUpdated, Event, GroupBoardSet, GroupMemberRef, GroupPrincipal, GroupRole,
-    MAX_BOARD_CANVAS_BYTES, NotificationScope, TaskCreated, TaskState, TaskStateChanged,
-    TaskUpdated,
+    NotificationScope, TaskCreated, TaskState, TaskStateChanged, TaskUpdated,
 };
 use std::collections::HashSet;
 
@@ -108,6 +107,33 @@ fn unlock<C: ColdAccess>(cold: &mut C) {
             }
         }
     }
+}
+
+/// Reclaims the Board Task whose unattended wait an expiry event releases.
+///
+/// Records written by the N-1 build (the pinned schema 62 reactor and its
+/// schema 61 predecessor) were produced by a reactor that did not treat
+/// `ApprovalExpired`, `QuestionExpired`, or `CredentialExpired` as
+/// Task-relevant. Its reducer unblocked the bound Task
+/// while applying the expiry event instead, so those records carry no explicit
+/// `TaskStateChanged(Claimed)` before the expiry. The current reactor writes
+/// that transition ahead of the expiry event; this compatibility rule then
+/// sees an already-`Claimed` Task (or leaves the trailing `hold_draft` that
+/// keeps a Task `Blocked` for another child wait as the final state) and is a
+/// no-op for new records. It intentionally does not restore the other
+/// pre-reactor wait transitions.
+pub(super) fn reclaim_expiry_blocked_task<C: ColdAccess>(cold: &mut C, run: Id) {
+    let Some(task) = cold
+        .tasks()
+        .find(|task| task.active_run == Some(run) && task.state == TaskState::Blocked)
+        .map(|task| task.task)
+    else {
+        return;
+    };
+    let Lookup::Loaded(task) = cold.task_mut(&task) else {
+        return;
+    };
+    task.state = TaskState::Claimed;
 }
 
 /// Applies one `neha.task.created` event.
@@ -527,10 +553,7 @@ pub(super) fn apply_board_archived<S: StateAccess>(
 
 /// Saves the next revision of a Board's shared Markdown Canvas.
 ///
-/// Current saves omit `doc` and advance the Canvas strictly by one revision,
-/// mirroring `GroupCanvasSaved`. Legacy multi-document records that still carry
-/// `doc` fold monotonically onto the single Canvas so existing Space records
-/// replay cleanly.
+/// A save advances the Canvas strictly by one revision.
 pub(super) fn apply_board_canvas_saved<S: StateAccess>(
     state: &mut S,
     event: &Event,
@@ -542,41 +565,13 @@ pub(super) fn apply_board_canvas_saved<S: StateAccess>(
     let board = state
         .board_mut(&data.board)
         .expect("the writer's Board exists");
-    let current = board.canvas.as_ref();
-    let current_rev = current.map_or(0, |canvas| canvas.revision);
-    let (revision, content) = match data.doc.as_deref().map(str::trim) {
-        None => {
-            if current_rev.checked_add(1) != Some(data.revision) {
-                return Err(
-                    "a Board Canvas save must advance the Canvas by one revision".to_owned(),
-                );
-            }
-            (data.revision, data.content)
-        }
-        Some(legacy_doc) => {
-            let next_rev = current_rev
-                .checked_add(1)
-                .ok_or_else(|| "a Board Canvas revision is exhausted".to_owned())?;
-            let existing = current.map_or("", |canvas| canvas.content.as_str());
-            let folded =
-                if legacy_doc.eq_ignore_ascii_case("Overview") || existing.trim().is_empty() {
-                    data.content
-                } else if data.content.trim().is_empty() {
-                    existing.to_owned()
-                } else {
-                    let candidate = format!("{existing}\n\n## {legacy_doc}\n\n{}", data.content);
-                    if candidate.len() <= MAX_BOARD_CANVAS_BYTES {
-                        candidate
-                    } else {
-                        existing.to_owned()
-                    }
-                };
-            (next_rev, folded)
-        }
-    };
+    let current_rev = board.canvas.as_ref().map_or(0, |canvas| canvas.revision);
+    if current_rev.checked_add(1) != Some(data.revision) {
+        return Err("a Board Canvas save must advance the Canvas by one revision".to_owned());
+    }
     board.canvas = Some(CanvasView {
-        revision,
-        content,
+        revision: data.revision,
+        content: data.content,
         updated_at: event.at,
         updated_by: event.author,
     });
@@ -653,111 +648,17 @@ where
     Ok(())
 }
 
-/// Projects a Run standing aside on a person or resuming from one.
-///
-/// This is the fallback for records written before the commit reactor existed;
-/// it reads the binding alone, which is the same in Hot state and in a replay.
-/// Whether another Run of the claim still waits is not something a reducer can
-/// answer from resident Runs, so it never decides that: the reactor reads the
-/// whole claim for every record this version commits and writes the explicit
-/// `TaskStateChanged`, including the explicit `blocked` record that follows a
-/// release which leaves another participant waiting.
-pub(super) fn apply_run_waiting<S: StateAccess, C: ColdAccess>(
-    _state: &mut S,
-    cold: &mut C,
-    run: Id,
-    waiting: bool,
-) {
-    let expected = if waiting {
-        TaskState::Claimed
-    } else {
-        TaskState::Blocked
-    };
-    let Some(task) = cold
-        .tasks()
-        .find(|task| task.active_run == Some(run))
-        .filter(|task| task.state == expected)
-        .map(|task| task.task)
-    else {
-        return;
-    };
-    let Lookup::Loaded(task) = cold.task_mut(&task) else {
-        return;
-    };
-    task.state = if waiting {
-        TaskState::Blocked
-    } else {
-        TaskState::Claimed
-    };
-}
-
-/// Settles the Task one finished Run was working, for a historical record.
-///
-/// `subagents_pending` is the raw field of the `RunFinished` event: `None`
-/// when the record was written before the field existed, and the recorded
-/// answer otherwise. The commit reactor now decides every live settlement and
-/// writes the explicit `TaskStateChanged` in the same batch, so the fallback
-/// only serves records from before that rule: settling a Task the reactor
-/// already settled would overwrite its decision, and reading a missing field as
-/// `false` would settle a Task that still owns Subagents.
-pub(super) fn apply_run_finished<S: StateAccess, C: ColdAccess>(
-    state: &mut S,
-    cold: &mut C,
-    run: neha::id::Id,
-    status: neha::record::RunStatus,
-    subagents_pending: Option<bool>,
-) {
-    let Some(subagents_pending) = subagents_pending else {
-        settle_historical_run_finished(state, cold, run, status);
-        return;
-    };
-    // The field is present: this version wrote the record, and the reactor
-    // wrote its Task transition with the same commit. A `true` value means the
-    // claim continued, so either way this fallback settles nothing.
-    let _ = (run, status, subagents_pending);
-}
-
-/// Settles the Task one pre-reactor `RunFinished` was working.
-fn settle_historical_run_finished<S: StateAccess, C: ColdAccess>(
-    _state: &mut S,
-    cold: &mut C,
-    run: neha::id::Id,
-    status: neha::record::RunStatus,
-) {
-    let Some(task) = cold
-        .tasks()
-        .find(|task| task.active_run == Some(run))
-        .map(|task| task.task)
-    else {
-        return;
-    };
-    let Lookup::Loaded(task) = cold.task_mut(&task) else {
-        return;
-    };
-    match status {
-        // The field did not exist when this record was written, so the Run
-        // could not have been holding child deliveries.
-        neha::record::RunStatus::Succeeded => task.state = TaskState::Completed,
-        neha::record::RunStatus::Failed => task.state = TaskState::Failed,
-        neha::record::RunStatus::Cancelled => task.state = TaskState::Ready,
-        _ => return,
-    }
-    task.active_run = None;
-    task.claimed_by = None;
-    unlock(cold);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::state::ReplayState;
     use crate::state::tests::{a_bot, a_user, event};
     use crate::state::{ColdSnapshot, ColdStore, ReadSet, State, apply_event};
-    use neha::record::{EventKind, RunStatus};
+    use neha::record::EventKind;
     use serde_json::json;
 
     #[test]
-    fn board_canvas_saves_advance_revision_and_fold_legacy_named_docs() {
+    fn board_canvas_saves_advance_revision() {
         let mut state = ReplayState::default();
         let (owner, board) = (Id::new(), Id::new());
         a_user(&mut state, owner, 1);
@@ -805,39 +706,6 @@ mod tests {
         assert_eq!(canvas.revision, 2);
         assert_eq!(canvas.content, "second");
         assert_eq!(canvas.updated_at, update.at);
-
-        // Legacy multi-document records fold cleanly onto the single Canvas.
-        let legacy_board = Id::new();
-        state
-            .apply(&event(
-                EventKind::BoardCreated,
-                author,
-                json!({
-                    "board": legacy_board, "owner": owner, "name": "Legacy", "standalone": true,
-                    "claimants": [], "tags": [],
-                }),
-                7,
-            ))
-            .unwrap();
-        state
-            .apply(&event(
-                EventKind::BoardCanvasSaved,
-                author,
-                json!({"board": legacy_board, "doc": "Overview", "revision": 1, "content": "Intro"}),
-                8,
-            ))
-            .unwrap();
-        state
-            .apply(&event(
-                EventKind::BoardCanvasSaved,
-                author,
-                json!({"board": legacy_board, "doc": "Spec", "revision": 1, "content": "Details"}),
-                9,
-            ))
-            .unwrap();
-        let folded = state.boards[&legacy_board].canvas.as_ref().unwrap();
-        assert_eq!(folded.revision, 2);
-        assert_eq!(folded.content, "Intro\n\n## Spec\n\nDetails");
     }
 
     #[test]
@@ -1038,70 +906,6 @@ mod tests {
             assert!(state.apply(&event(kind, author, data, 6)).is_err());
         }
         assert_eq!(state.boards[&board], before);
-    }
-
-    fn claimed_task(state: &mut ReplayState, run: Id) -> Id {
-        let task = Id::new();
-        state.cold_mut().insert_task(
-            task,
-            TaskView {
-                task,
-                group: Id::new(),
-                root_message: Id::new(),
-                origin_message: None,
-                external_taint: None,
-                thread: Id::new(),
-                owner: Id::new(),
-                assignee: Some(Id::new()),
-                tags: Vec::new(),
-                needs: Vec::new(),
-                state: TaskState::Claimed,
-                active_run: Some(run),
-                claimed_by: Some(Id::new()),
-                created: neha::time::Timestamp::UNIX_EPOCH,
-                changed_seq: neha::seq::Seq::ZERO,
-            },
-        );
-        task
-    }
-
-    #[test]
-    fn the_fallback_only_settles_a_record_without_the_field() {
-        // The reactor decides every settlement of a record this version writes,
-        // and records it in the same batch. The end event carries the field, so
-        // the fallback must leave the Task to that decision: a `true` value
-        // means the claim continued, and any other value means the reactor
-        // already settled it (or will, in this batch).
-        let run = Id::new();
-        let mut state = ReplayState::default();
-        let task_id = claimed_task(&mut state, run);
-        let (hot, cold) = state.parts_mut();
-        apply_run_finished(hot, cold, run, RunStatus::Succeeded, Some(true));
-        let task = state.task(task_id).expect("the Task");
-        assert_eq!(task.state, TaskState::Claimed);
-        assert_eq!(task.active_run, Some(run));
-
-        let run = Id::new();
-        let mut state = ReplayState::default();
-        let task_id = claimed_task(&mut state, run);
-        let (hot, cold) = state.parts_mut();
-        apply_run_finished(hot, cold, run, RunStatus::Succeeded, Some(false));
-        let task = state.task(task_id).expect("the Task");
-        assert_eq!(
-            task.state,
-            TaskState::Claimed,
-            "a present field never falls back to a second settlement"
-        );
-
-        // A record written before the field existed still settles here.
-        let run = Id::new();
-        let mut state = ReplayState::default();
-        let task_id = claimed_task(&mut state, run);
-        let (hot, cold) = state.parts_mut();
-        apply_run_finished(hot, cold, run, RunStatus::Succeeded, None);
-        let task = state.task(task_id).expect("the Task");
-        assert_eq!(task.state, TaskState::Completed);
-        assert_eq!(task.active_run, None);
     }
 
     #[test]

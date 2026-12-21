@@ -2102,54 +2102,6 @@ async fn a_vault_replace_repairs_an_unreadable_entry() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_version_fifteen_database_upgrades_with_writable_vault_values() {
-    use sqlx::Connection as _;
-    use sqlx::sqlite::SqliteConnectOptions;
-
-    let (_dir, running, invite) = running().await;
-    let (_socket, _token) = admin(&running, &invite).await;
-    let home = running.server_home();
-    running.shutdown().await;
-    let mut connection = sqlx::SqliteConnection::connect_with(
-        &SqliteConnectOptions::new().filename(Home::open(&home).unwrap().db_path()),
-    )
-    .await
-    .unwrap();
-    sqlx::query("DROP TABLE vault_values")
-        .execute(&mut connection)
-        .await
-        .unwrap();
-    sqlx::query("PRAGMA user_version = 15")
-        .execute(&mut connection)
-        .await
-        .unwrap();
-    connection.close().await.unwrap();
-
-    let restarted = crate::start(test_home(&home), 0).await.unwrap();
-    let token = sign_in(&restarted, "Ada").await;
-    let mut socket = open_socket(&restarted, &token).await;
-    let entry = save_secret(
-        &mut socket,
-        "site-api-key",
-        "Site API key",
-        "Call the site",
-        "sk-upgraded-value",
-    )
-    .await;
-    let listed = command(
-        &mut socket,
-        Id::new(),
-        CommandCall::VaultList { chat: None },
-    )
-    .await;
-    assert_eq!(listed["entries"][0]["entry"], json!(entry));
-    assert_eq!(listed["entries"][0]["readable"], json!(true));
-    assert_eq!(vault_row_count(&restarted, entry).await, 1);
-    socket.close(None).await.unwrap();
-    restarted.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn run_token_encoded_forms_and_bot_page_saves_are_scrubbed() {
     use base64::Engine as _;
     use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};

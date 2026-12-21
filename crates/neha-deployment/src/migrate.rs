@@ -30,9 +30,9 @@ use neha_space::migration::{
     lock_space_roots, migrate_space, open_sqlite, parse_id, path_present, quote_ident,
     read_target_version, regular_file, require, table_columns, table_exists, target_columns_map,
     target_space_catalog_ids, target_spaces_have_data, validate_source_plan,
-    validate_spaces_resume, verify_archive_source_target_gate, verify_catalog_identity,
-    verify_runtime_identity, verify_space_read_only, verify_target_space_objects,
-    verify_target_space_version, version_label,
+    validate_spaces_resume, verify_catalog_identity, verify_runtime_identity,
+    verify_space_read_only, verify_target_space_objects, verify_target_space_version,
+    version_label,
 };
 
 /// Host tables a stopped older source may predate.
@@ -120,7 +120,7 @@ async fn migrate_locked(
     })?;
     let initialized = target_initialized(&mut owner_connection).await?;
     let existing_target = if initialized {
-        Some(verify_target_versions(&mut owner_connection, config.archive_policy).await?)
+        Some(verify_target_versions(&mut owner_connection).await?)
     } else {
         None
     };
@@ -148,23 +148,15 @@ async fn migrate_locked(
             validate_resume_target(&mut preflight, &source, &catalog).await?;
         }
     } else if initialized {
-        let versions = verify_target_versions(&mut preflight, config.archive_policy).await?;
+        verify_target_versions(&mut preflight).await?;
         postgres::verify_runtime_role(&runtime).await?;
-        for space in &source.spaces {
-            verify_archive_source_target_gate(
-                space,
-                versions.space_min_reader_version,
-                config.archive_policy,
-            )
-            .await?;
-        }
     }
     preflight.commit().await?;
 
     let target_versions = if !dry_run {
         crate::postgres::initialize(&owner).await?;
         postgres::verify_runtime_role(&runtime).await?;
-        let versions = verify_target_versions(&mut owner_connection, config.archive_policy).await?;
+        let versions = verify_target_versions(&mut owner_connection).await?;
         require_authenticator_target(&source, Some(versions))?;
         if existing_target.is_some_and(|existing| existing != versions) {
             return Err(invalid(
@@ -176,16 +168,6 @@ async fn migrate_locked(
     } else {
         None
     };
-    if let Some(versions) = &target_versions {
-        for space in &source.spaces {
-            verify_archive_source_target_gate(
-                space,
-                versions.space_min_reader_version,
-                config.archive_policy,
-            )
-            .await?;
-        }
-    }
 
     let mut report = String::new();
     writeln!(report, "Neha database migration").ok();
@@ -237,7 +219,7 @@ async fn migrate_locked(
             )
             .ok();
         } else {
-            verify_target_versions(&mut transaction, config.archive_policy).await?;
+            verify_target_versions(&mut transaction).await?;
             let host_plans = if let Some(host) = &source.host {
                 build_host_plans(&mut transaction, &host.columns).await?
             } else {
@@ -248,13 +230,8 @@ async fn migrate_locked(
                     validate_source_plan(plan, &host.columns)?;
                 }
             }
-            let dry_run_space_min = target_versions
-                .map(|versions| versions.space_min_reader_version)
-                .unwrap_or(neha_record_sql::schema::SCHEMA_VERSION);
             for space in &source.spaces {
-                let space_plans = space
-                    .build_plans(&mut transaction, dry_run_space_min)
-                    .await?;
+                let space_plans = space.build_plans(&mut transaction).await?;
                 space.validate_plans(&space_plans)?;
                 if has_data {
                     verify_space_read_only(
@@ -310,9 +287,7 @@ async fn migrate_locked(
         for space in &source.spaces {
             let space_plans = {
                 let mut connection = owner.acquire().await?;
-                space
-                    .build_plans(&mut connection, target_versions.space_min_reader_version)
-                    .await?
+                space.build_plans(&mut connection).await?
             };
             space.validate_plans(&space_plans)?;
             migrate_space(
@@ -698,10 +673,9 @@ async fn target_initialized(connection: &mut PgConnection) -> Result<bool, Migra
 
 async fn verify_target_versions(
     connection: &mut PgConnection,
-    archive_policy: WorkspaceArchivePolicy,
 ) -> Result<TargetVersions, MigrationError> {
     let (space_version, space_minimum, space_supported) =
-        verify_target_space_version(connection, archive_policy).await?;
+        verify_target_space_version(connection).await?;
     let (host_version, host_minimum) = read_target_version(connection, "host_schema").await?;
     let host_schema_ready = crate::postgres::host_v15_schema_present(connection).await?
         && crate::postgres::host_v16_schema_present(connection).await?
@@ -714,7 +688,7 @@ async fn verify_target_versions(
                 && host_minimum == Some(HOST_SCHEMA_VERSION - 2)));
     require(space_supported && host_supported, || {
         format!(
-            "unsupported PostgreSQL target schema versions: Space {}/{}, Host {}/{}; expected Space {}/{} or expanded {}/{} with schema 56/57/58/59/60/61/63 objects, and Host {}/{} or expanded {}/{} or {}/{} with Host schema 15, 16, and 17 objects; run migrate-schema --expand before migration",
+            "unsupported PostgreSQL target schema versions: Space {}/{}, Host {}/{}; expected Space {}/{} or expanded {}/{} with baseline and schema 63 objects, and Host {}/{} or expanded {}/{} or {}/{} with Host schema 15, 16, and 17 objects; run migrate-schema --expand before migration",
             space_version,
             version_label(space_minimum),
             host_version,
@@ -981,7 +955,6 @@ mod tests {
     use neha_host::HostStore;
     use neha_record_sql::store::postgres::PostgresStore;
     use neha_record_sql::store::{ProjectedStore, RecordBackend};
-    use neha_space::test_support::manifest_version;
     use neha_space::test_support::postgres::{
         RETIRED_V39_TABLES, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V44_TABLES,
         V45_TABLES, due_wakeups_in, try_wake_scanner_lock,
@@ -1845,12 +1818,16 @@ mod tests {
             "missing-v51",
             "missing-v52",
             "missing-v56",
-            "missing-v57",
             "missing-v58",
             "missing-v59",
             "missing-v60",
             "missing-v61",
             "missing-v63",
+            "missing-finished-at",
+            "token-nonunique",
+            "missing-library-pin-column",
+            "missing-approval-exception-column",
+            "missing-labs-override-column",
             "missing-v15",
             "missing-v16",
             "missing-v17",
@@ -1915,17 +1892,6 @@ mod tests {
                         .await
                         .unwrap();
                 }
-                "missing-v57" => {
-                    sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
-                        .bind(SCHEMA_VERSION - 1)
-                        .execute(&mut *transaction)
-                        .await
-                        .unwrap();
-                    sqlx::query("ALTER TABLE runs DROP COLUMN finished_at")
-                        .execute(&mut *transaction)
-                        .await
-                        .unwrap();
-                }
                 "missing-v58" => {
                     sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
                         .bind(SCHEMA_VERSION - 1)
@@ -1974,6 +1940,68 @@ mod tests {
                         .unwrap();
                     }
                 }
+                "missing-finished-at" => {
+                    sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+                        .bind(SCHEMA_VERSION - 1)
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                    sqlx::query("ALTER TABLE runs DROP COLUMN finished_at")
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                }
+                "token-nonunique" => {
+                    sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+                        .bind(SCHEMA_VERSION - 1)
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                    sqlx::query("DROP INDEX page_public_links_token")
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                    sqlx::query(
+                        "CREATE INDEX page_public_links_token \
+                         ON page_public_links(space_id, token_hash)",
+                    )
+                    .execute(&mut *transaction)
+                    .await
+                    .unwrap();
+                }
+                "missing-library-pin-column" => {
+                    sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+                        .bind(SCHEMA_VERSION - 1)
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                    sqlx::query("ALTER TABLE library_pins DROP COLUMN pinned_at")
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                }
+                "missing-approval-exception-column" => {
+                    sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+                        .bind(SCHEMA_VERSION - 1)
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                    sqlx::query("ALTER TABLE approval_exceptions DROP COLUMN effect")
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                }
+                "missing-labs-override-column" => {
+                    sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+                        .bind(SCHEMA_VERSION - 1)
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                    sqlx::query("ALTER TABLE labs_overrides DROP COLUMN updated_seq")
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                }
                 "missing-v63" => {
                     sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
                         .bind(SCHEMA_VERSION - 1)
@@ -2019,15 +2047,48 @@ mod tests {
                 }
                 other => panic!("unknown target matrix case {other}"),
             }
-            let error = verify_target_versions(&mut transaction, WorkspaceArchivePolicy::default())
+            let error = verify_target_versions(&mut transaction)
                 .await
                 .expect_err("an invalid target matrix must be refused");
+            let message = error.to_string();
             assert!(
-                error
-                    .to_string()
-                    .contains("unsupported PostgreSQL target schema"),
+                message.contains("unsupported PostgreSQL target schema"),
                 "{case}: {error}"
             );
+            let baseline_gap = matches!(
+                case,
+                "missing-v37"
+                    | "missing-v38"
+                    | "missing-v40"
+                    | "missing-v44"
+                    | "missing-v45"
+                    | "missing-v50"
+                    | "missing-v51"
+                    | "missing-v52"
+                    | "missing-v56"
+                    | "missing-v58"
+                    | "missing-v59"
+                    | "missing-v60"
+                    | "missing-v61"
+                    | "missing-finished-at"
+                    | "token-nonunique"
+                    | "missing-library-pin-column"
+                    | "missing-approval-exception-column"
+                    | "missing-labs-override-column"
+            );
+            if baseline_gap {
+                assert!(
+                    message.contains("missing required Space baseline objects")
+                        && !message.contains("--expand"),
+                    "{case}: {error}"
+                );
+            }
+            if case == "missing-v63" {
+                assert!(
+                    message.contains("migrate-schema --expand"),
+                    "{case}: {error}"
+                );
+            }
             transaction.rollback().await.unwrap();
         }
 
@@ -3078,8 +3139,8 @@ mod tests {
             .expect("a schema 37 source must be refused");
         assert!(
             refused.to_string().contains(&format!(
-                "is not the supported baseline {} or {}",
-                SCHEMA_VERSION - 1,
+                "is not a supported baseline {} through {}",
+                SCHEMA_VERSION - 2,
                 SCHEMA_VERSION
             )),
             "{refused}"
@@ -3225,139 +3286,6 @@ mod tests {
             .unwrap();
             assert_eq!(marker, "1", "{case}");
         }
-        target.cleanup().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn old_and_empty_v38_sources_rebuild_missing_additive_projections() {
-        let Some(url) = neha_record_sql::postgres::test_database_url() else {
-            eprintln!("skipping PostgreSQL old v38 test: NEHA_TEST_DATABASE_URL is not set");
-            return;
-        };
-        let directory = tempfile::tempdir().unwrap();
-        let seed = seed_space(&directory.path().join("home"), Id::new()).await;
-        let last = append_rich_migration_corpus(&seed).await;
-        let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
-        let mut source = open_sqlite_rw(&database).await;
-        sqlx::query("DROP TABLE file_scopes")
-            .execute(&mut source)
-            .await
-            .unwrap();
-        sqlx::query("UPDATE meta SET value = '2' WHERE key = 'hot_state_manifest_version'")
-            .execute(&mut source)
-            .await
-            .unwrap();
-        source.close().await.unwrap();
-
-        let target = TestTarget::fresh(&url).await;
-        let migrated = run_migration(&seed.root, &target, false, false)
-            .await
-            .unwrap()
-            .to_string();
-        assert!(migrated.contains("file_scopes: 0 -> 1"), "{migrated}");
-        assert!(migrated.contains("files: 0 -> 1"), "{migrated}");
-
-        let scoped: (String, String) =
-            sqlx::query_as("SELECT chat_id, name FROM file_scopes WHERE space_id = $1")
-                .bind(*seed.space.as_uuid())
-                .fetch_one(&target.admin)
-                .await
-                .unwrap();
-        assert_eq!(scoped.1, "Grüße.csv");
-        let files: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM files WHERE space_id = $1")
-            .bind(*seed.space.as_uuid())
-            .fetch_one(&target.admin)
-            .await
-            .unwrap();
-        assert_eq!(files, 1, "the rebuilt download projection lost its File");
-        let marker: String = sqlx::query_scalar(
-            "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
-        )
-        .bind(*seed.space.as_uuid())
-        .fetch_one(&target.admin)
-        .await
-        .unwrap();
-        assert_eq!(marker, last.to_string());
-        let manifest: String = sqlx::query_scalar(
-            "SELECT value FROM meta WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
-        )
-        .bind(*seed.space.as_uuid())
-        .fetch_one(&target.admin)
-        .await
-        .unwrap();
-        assert_eq!(manifest.as_str(), manifest_version());
-        run_migration(&seed.root, &target, true, false)
-            .await
-            .unwrap();
-        target.reset().await;
-
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().join("home");
-        let home = Home::open(&root).unwrap();
-        let space = Id::new();
-        let store = Store::open_with_space(&home, Some(&space.to_string()))
-            .await
-            .unwrap();
-        store.close().await.unwrap();
-        let mut checkpoint = open_sqlite_rw(&home.db_path()).await;
-        sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
-            .execute(&mut checkpoint)
-            .await
-            .unwrap();
-        sqlx::query("DROP TABLE file_scopes")
-            .execute(&mut checkpoint)
-            .await
-            .unwrap();
-        let markers: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM meta WHERE key IN \
-             ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version')",
-        )
-        .fetch_one(&mut checkpoint)
-        .await
-        .unwrap();
-        assert_eq!(markers, 0, "a seq0 fixture has no trust marker");
-        checkpoint.close().await.unwrap();
-
-        let dry = run_migration(&root, &target, true, false)
-            .await
-            .unwrap()
-            .to_string();
-        assert!(dry.contains("file_scopes: 0 -> -"), "{dry}");
-        assert!(
-            !dry.contains("no such table"),
-            "dry run read a missing table: {dry}"
-        );
-        let migrated = run_migration(&root, &target, false, false)
-            .await
-            .unwrap()
-            .to_string();
-        assert!(migrated.contains("space_settings: 0 -> 1"), "{migrated}");
-        assert!(migrated.contains("files: 0 -> 0"), "{migrated}");
-        assert!(migrated.contains("file_scopes: 0 -> 0"), "{migrated}");
-        let scoped: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM file_scopes WHERE space_id = $1")
-                .bind(*space.as_uuid())
-                .fetch_one(&target.admin)
-                .await
-                .unwrap();
-        assert_eq!(scoped, 0);
-        let marker: String = sqlx::query_scalar(
-            "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
-        )
-        .bind(*space.as_uuid())
-        .fetch_one(&target.admin)
-        .await
-        .unwrap();
-        assert_eq!(marker, "0");
-        let manifest: String = sqlx::query_scalar(
-            "SELECT value FROM meta WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
-        )
-        .bind(*space.as_uuid())
-        .fetch_one(&target.admin)
-        .await
-        .unwrap();
-        assert_eq!(manifest.as_str(), manifest_version());
-        run_migration(&root, &target, true, false).await.unwrap();
         target.cleanup().await;
     }
 

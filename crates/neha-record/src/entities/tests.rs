@@ -8,7 +8,7 @@ use neha::time::Timestamp;
 use serde_json::{Value, json};
 
 use crate::commit::CommitPlan;
-use crate::entities::dto::{BotDto, ENTITY_DTO_VERSION, SpaceSettingsDto};
+use crate::entities::dto::SpaceSettingsDto;
 use crate::entities::hydrate_hot_state;
 use crate::projection::{BotRow, HotProjectionRows, SpaceSettingsRow};
 use crate::state::{State, WakeupState};
@@ -69,7 +69,6 @@ fn bot_events(owner: Id, computer: Id, bot: Id, chat: Id, folder: Option<&str>) 
 
 #[test]
 fn a_deleted_bot_folder_stays_reserved_in_the_plan_and_state() {
-    assert_eq!(ENTITY_DTO_VERSION, 1);
     let owner = Id::new();
     let computer = Id::new();
     let bot = Id::new();
@@ -188,11 +187,4 @@ fn old_settings_rows_without_tombstones_still_decode() {
         encoded.get("used_bot_workspace_dirs").is_none(),
         "an empty tombstone list is omitted: {encoded}"
     );
-    let legacy: BotDto = serde_json::from_value(json!({
-        "entity": "bot",
-        "id": Id::new(),
-        "working_dir": "/home/ada/project",
-    }))
-    .expect("a historical Bot row decodes");
-    assert_eq!(legacy.workspace_dir, None);
 }

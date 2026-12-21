@@ -380,32 +380,6 @@ impl SqliteStore {
             .map_err(StoreError::from)
     }
 
-    /// Reads projection metadata for a stopped schema 58 source without the
-    /// schema 59 `approval_exceptions` table, treating the missing projection
-    /// as empty instead of corrupt.
-    pub async fn read_projection_metadata_allowing_missing_v59(
-        connection: &mut SqliteConnection,
-    ) -> Result<ProjectionMetadata, StoreError> {
-        projection_metadata::read_projection_metadata_allowing_missing_v59(&mut DbExec::Sqlite(
-            connection,
-        ))
-        .await
-        .map_err(StoreError::from)
-    }
-
-    /// Reads projection metadata for a stopped schema 59 source without the
-    /// schema 60 `labs_overrides` table, treating the missing projection as
-    /// empty instead of corrupt.
-    pub async fn read_projection_metadata_allowing_missing_v60(
-        connection: &mut SqliteConnection,
-    ) -> Result<ProjectionMetadata, StoreError> {
-        projection_metadata::read_projection_metadata_allowing_missing_v60(&mut DbExec::Sqlite(
-            connection,
-        ))
-        .await
-        .map_err(StoreError::from)
-    }
-
     async fn append_inner(
         &self,
         request: AppendRequest,
@@ -1758,66 +1732,6 @@ mod push_tests {
 }
 
 #[cfg(test)]
-mod history_tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn subagent_history_index_is_repaired_without_a_schema_bump() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        let mut connection = pool.acquire().await.unwrap();
-        schema::migrate(&mut connection).await.unwrap();
-        sqlx::query("DROP INDEX runs_subagent_history")
-            .execute(&mut *connection)
-            .await
-            .unwrap();
-        sqlx::query("DROP INDEX runs_history")
-            .execute(&mut *connection)
-            .await
-            .unwrap();
-        sqlx::query("DROP INDEX runs_subagent_thread")
-            .execute(&mut *connection)
-            .await
-            .unwrap();
-        schema::migrate(&mut connection).await.unwrap();
-        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
-            .fetch_one(&mut *connection)
-            .await
-            .unwrap();
-        assert_eq!(version, crate::schema::SCHEMA_VERSION);
-        let definition: String = sqlx::query_scalar(
-            "SELECT sql FROM sqlite_master \
-             WHERE type = 'index' AND name = 'runs_subagent_history'",
-        )
-        .fetch_one(&mut *connection)
-        .await
-        .unwrap();
-        assert!(definition.contains("subagent, chat_id, bot_id, acting_id, seq DESC"));
-        let history: String = sqlx::query_scalar(
-            "SELECT sql FROM sqlite_master \
-             WHERE type = 'index' AND name = 'runs_history'",
-        )
-        .fetch_one(&mut *connection)
-        .await
-        .unwrap();
-        assert!(history.contains("COALESCE(started_seq, seq) DESC"));
-        let thread: String = sqlx::query_scalar(
-            "SELECT sql FROM sqlite_master \
-             WHERE type = 'index' AND name = 'runs_subagent_thread'",
-        )
-        .fetch_one(&mut *connection)
-        .await
-        .unwrap();
-        assert!(thread.contains("chat_id, thread_id, bot_id, acting_id, subagent, seq DESC"));
-        drop(connection);
-        pool.close().await;
-    }
-}
-
-#[cfg(test)]
 mod standing_tests {
     use neha::id::Id;
 
@@ -2145,132 +2059,6 @@ mod search_tests {
             transaction.commit().await.unwrap();
         }
         assert!(messages(&reader, chat, "after").await.is_empty());
-        pool.close().await;
-    }
-
-    #[tokio::test]
-    async fn schema_open_backfills_legacy_nuls_once_and_reindexes_the_same_rowid() {
-        let pool = pool().await;
-        let chat = Id::new();
-        let message = Id::new();
-        let file = Id::new();
-        let author = json!({"kind": "user", "id": Id::new()}).to_string();
-        let rowid: i64 = {
-            let mut connection = pool.acquire().await.unwrap();
-            let mut transaction = connection.begin().await.unwrap();
-            let rowid = sqlx::query(
-                "INSERT INTO messages \
-                 (message_id, chat_id, author, text, text_folded, at, seq, runs_json, \
-                  mentions_json, all_bots, compacted) \
-                 VALUES (?, ?, ?, 'before' || char(0) || 'after', \
-                         'before' || char(0) || 'after', 0, 1, '[]', '[]', 0, 0) \
-                 RETURNING rowid",
-            )
-            .bind(message.to_string())
-            .bind(chat.to_string())
-            .bind(&author)
-            .fetch_one(&mut *transaction)
-            .await
-            .unwrap()
-            .try_get(0)
-            .unwrap();
-            sqlx::query(
-                "INSERT INTO messages_fts(rowid, message_id, chat_id, text_folded) \
-                 VALUES (?, ?, ?, 'before' || char(0) || 'after')",
-            )
-            .bind(rowid)
-            .bind(message.to_string())
-            .bind(chat.to_string())
-            .execute(&mut *transaction)
-            .await
-            .unwrap();
-            sqlx::query(
-                "INSERT INTO files \
-                 (file_id, chat_id, name, name_folded, media_type, sha256, size, author, at, seq) \
-                 VALUES (?, ?, 'legacy.txt', 'legacy' || char(0) || 'name.txt', \
-                         'text/plain', ?, 1, ?, 0, 2)",
-            )
-            .bind(file.to_string())
-            .bind(chat.to_string())
-            .bind("a".repeat(64))
-            .bind(&author)
-            .execute(&mut *transaction)
-            .await
-            .unwrap();
-            sqlx::query("DELETE FROM meta WHERE key = 'search_fold_nul_backfill_v1'")
-                .execute(&mut *transaction)
-                .await
-                .unwrap();
-            transaction.commit().await.unwrap();
-            rowid
-        };
-
-        let mut connection = pool.acquire().await.unwrap();
-        schema::migrate(&mut connection).await.unwrap();
-        schema::migrate(&mut connection).await.unwrap();
-        let stored: (String, String) =
-            sqlx::query_as("SELECT text, text_folded FROM messages WHERE message_id = ?")
-                .bind(message.to_string())
-                .fetch_one(&mut *connection)
-                .await
-                .unwrap();
-        assert_eq!(
-            stored,
-            ("before\0after".to_owned(), "before\u{fffd}after".to_owned())
-        );
-        let indexed: (i64, String) =
-            sqlx::query_as("SELECT rowid, text_folded FROM messages_fts WHERE message_id = ?")
-                .bind(message.to_string())
-                .fetch_one(&mut *connection)
-                .await
-                .unwrap();
-        assert_eq!(indexed, (rowid, "before\u{fffd}after".to_owned()));
-        let name_folded: String =
-            sqlx::query_scalar("SELECT name_folded FROM files WHERE file_id = ?")
-                .bind(file.to_string())
-                .fetch_one(&mut *connection)
-                .await
-                .unwrap();
-        assert_eq!(name_folded, "legacy\u{fffd}name.txt");
-        let marker: String =
-            sqlx::query_scalar("SELECT value FROM meta WHERE key = 'search_fold_nul_backfill_v1'")
-                .fetch_one(&mut *connection)
-                .await
-                .unwrap();
-        assert_eq!(marker, "1");
-
-        // The marker makes later opens skip the folded-column scans entirely.
-        sqlx::query(
-            "UPDATE messages SET text_folded = 'before' || char(0) || 'after' \
-             WHERE message_id = ?",
-        )
-        .bind(message.to_string())
-        .execute(&mut *connection)
-        .await
-        .unwrap();
-        sqlx::query(
-            "UPDATE files SET name_folded = 'legacy' || char(0) || 'name.txt' \
-             WHERE file_id = ?",
-        )
-        .bind(file.to_string())
-        .execute(&mut *connection)
-        .await
-        .unwrap();
-        schema::migrate(&mut connection).await.unwrap();
-        let skipped: (String, String) = sqlx::query_as(
-            "SELECT (SELECT text_folded FROM messages WHERE message_id = ?), \
-                    (SELECT name_folded FROM files WHERE file_id = ?)",
-        )
-        .bind(message.to_string())
-        .bind(file.to_string())
-        .fetch_one(&mut *connection)
-        .await
-        .unwrap();
-        assert_eq!(
-            skipped,
-            ("before\0after".to_owned(), "legacy\0name.txt".to_owned())
-        );
-        drop(connection);
         pool.close().await;
     }
 
@@ -4983,7 +4771,7 @@ mod sqlite_template_tests {
         .unwrap();
         assert!(
             has_event_index.is_some(),
-            "the template copy must include indexes created by ensure_v37_columns"
+            "the template copy must include the baseline indexes"
         );
         let scope: String = sqlx::query_scalar("SELECT value FROM meta WHERE key = 'space_scope'")
             .fetch_one(&pool)

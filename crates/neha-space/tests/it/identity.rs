@@ -12,14 +12,10 @@ use neha::id::Id;
 use neha::role::Role;
 use neha_space::home::Home;
 use neha_space::identity::{
-    Account, Identity, IdentityError, MAX_CODE_TRIES, MAX_LOCAL_TICKETS_PER_OWNER,
-    MAX_PENDING_PAIRINGS, MAX_PENDING_PER_SOURCE, PAIRING_TTL_SECS, PairingClaim, PairingState,
+    Identity, IdentityError, MAX_CODE_TRIES, MAX_LOCAL_TICKETS_PER_OWNER, MAX_PENDING_PAIRINGS,
+    MAX_PENDING_PER_SOURCE, PAIRING_TTL_SECS, PairingClaim, PairingState,
 };
-use neha_space::test_support::identity::{
-    CODE_ALPHABET, VERSION_ONE_STATEMENTS, VERSION_TWO_STATEMENTS, digest, pool,
-};
-use sqlx::sqlite::SqliteConnectOptions;
-use sqlx::{Connection, SqliteConnection};
+use neha_space::test_support::identity::{CODE_ALPHABET, digest, pool};
 
 async fn identity() -> (tempfile::TempDir, Home, Identity) {
     let dir = tempfile::tempdir().unwrap();
@@ -903,159 +899,6 @@ async fn pairing_codes_and_devices_have_the_expected_shape() {
     assert_eq!(start.code.len(), 8);
     assert!(start.code.bytes().all(|byte| CODE_ALPHABET.contains(&byte)));
     assert_eq!(URL_SAFE_NO_PAD.decode(&start.device).unwrap().len(), 16);
-}
-
-async fn version_one_database(path: &std::path::Path, token: &str) -> Account {
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let options = SqliteConnectOptions::new()
-        .filename(path)
-        .create_if_missing(true)
-        .busy_timeout(Duration::from_secs(5));
-    let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
-    for statement in VERSION_ONE_STATEMENTS {
-        sqlx::query(statement)
-            .execute(&mut connection)
-            .await
-            .unwrap();
-    }
-    sqlx::query(
-        "CREATE TABLE tokens (\
-            token_hash BLOB PRIMARY KEY, account_id TEXT NOT NULL, \
-            created_at INTEGER NOT NULL)",
-    )
-    .execute(&mut connection)
-    .await
-    .unwrap();
-    sqlx::query("PRAGMA user_version = 1")
-        .execute(&mut connection)
-        .await
-        .unwrap();
-    let account = Account {
-        id: Id::new(),
-        display_name: "Legacy Ada".to_owned(),
-        is_admin: true,
-        role: neha::role::Role::Owner,
-    };
-    sqlx::query(
-        "INSERT INTO accounts (id, display_name, password_hash, is_admin, created_at) \
-             VALUES (?, ?, 'unused', 1, 0)",
-    )
-    .bind(account.id.to_string())
-    .bind(&account.display_name)
-    .execute(&mut connection)
-    .await
-    .unwrap();
-    let token_hash = digest(token);
-    // A legacy token carries when it was made, and the session lifetime then
-    // applies to it like any other.
-    let created_at = neha::time::Timestamp::now().as_microseconds();
-    sqlx::query("INSERT INTO tokens (token_hash, account_id, created_at) VALUES (?, ?, ?)")
-        .bind(token_hash.as_slice())
-        .bind(account.id.to_string())
-        .bind(created_at)
-        .execute(&mut connection)
-        .await
-        .unwrap();
-    connection.close().await.unwrap();
-
-    account
-}
-
-#[tokio::test]
-async fn opening_a_version_one_database_drops_retired_tables_and_keeps_accounts() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = Home::open(dir.path()).unwrap();
-    let account = version_one_database(&home.db_path(), "legacy-token").await;
-
-    let identity = Identity::open(&home).await.unwrap();
-
-    assert!(identity.account_ids().await.unwrap().contains(&account.id));
-    for retired in ["tokens", "sessions"] {
-        let present: Option<i64> =
-            sqlx::query_scalar("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
-                .bind(retired)
-                .fetch_optional(pool(&identity))
-                .await
-                .unwrap();
-        assert!(
-            present.is_none(),
-            "schema 39 migration must drop retired {retired} table"
-        );
-    }
-}
-
-#[tokio::test]
-async fn opening_a_home_renames_and_upgrades_the_legacy_database() {
-    let dir = tempfile::tempdir().unwrap();
-    let legacy = dir.path().join("db").join("neha-1.sqlite3");
-    let account = version_one_database(&legacy, "legacy-token").await;
-
-    let home = Home::open(dir.path()).unwrap();
-    let identity = Identity::open(&home).await.unwrap();
-
-    assert!(!legacy.exists(), "the legacy file must be renamed");
-    assert!(home.db_path().exists());
-    assert!(identity.account_ids().await.unwrap().contains(&account.id));
-}
-
-async fn version_two_database(path: &std::path::Path, token: &str, computer: Id) {
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let options = SqliteConnectOptions::new()
-        .filename(path)
-        .create_if_missing(true)
-        .busy_timeout(Duration::from_secs(5));
-    let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
-    for statement in VERSION_ONE_STATEMENTS {
-        sqlx::query(statement)
-            .execute(&mut connection)
-            .await
-            .unwrap();
-    }
-    for statement in VERSION_TWO_STATEMENTS {
-        sqlx::query(statement)
-            .execute(&mut connection)
-            .await
-            .unwrap();
-    }
-    sqlx::query("PRAGMA user_version = 2")
-        .execute(&mut connection)
-        .await
-        .unwrap();
-    let token_hash = digest(token);
-    sqlx::query(
-        "INSERT INTO computer_tokens (token_hash, computer_id, created_at) \
-             VALUES (?, ?, 0)",
-    )
-    .bind(token_hash.as_slice())
-    .bind(computer.to_string())
-    .execute(&mut connection)
-    .await
-    .unwrap();
-    connection.close().await.unwrap();
-}
-
-#[tokio::test]
-async fn opening_a_version_two_database_keeps_paired_computers_active() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = Home::open(dir.path()).unwrap();
-    let computer = Id::new();
-    version_two_database(&home.db_path(), "paired-token", computer).await;
-
-    let identity = Identity::open(&home).await.unwrap();
-
-    assert_eq!(
-        identity
-            .authenticate_computer("paired-token")
-            .await
-            .unwrap(),
-        Some(computer),
-        "a token written before schema version 3 still authenticates"
-    );
-    let finalized: i64 = sqlx::query_scalar("SELECT finalized FROM computer_tokens")
-        .fetch_one(pool(&identity))
-        .await
-        .unwrap();
-    assert_eq!(finalized, 1, "the migration marks old tokens final");
 }
 
 #[tokio::test(flavor = "multi_thread")]

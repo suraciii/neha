@@ -28,9 +28,8 @@ use neha_sql::postgres::{DEFAULT_POOL_MAX_CONNECTIONS, build_pool_with, shared_p
 pub use schema::initialize;
 pub use schema::{RETIRED_SPACE_TABLES, SPACE_TABLES, existing_tables};
 pub use schema::{
-    backfill_run_finished_at, clean_space_indexes_valid, space_tables_present, v56_schema_present,
-    v57_schema_present, v58_schema_present, v59_schema_present, v60_schema_present,
-    v61_schema_present, v63_schema_present,
+    baseline_space_catalog_present, clean_space_indexes_valid, space_tables_present,
+    v63_schema_present,
 };
 
 #[cfg(any(test, feature = "test-support"))]
@@ -162,6 +161,11 @@ pub async fn verify_version_table(
         .fetch_one(&mut *connection)
         .await?;
         match minimum {
+            Some(minimum) if minimum < oldest_supported => {
+                return Err(PostgresError::Config(format!(
+                    "{table} min_reader_version {minimum} is older than {oldest_supported}; supported {table} minimum reader versions are {oldest_supported} through {current}; restore a supported backup or migrate it offline"
+                )));
+            }
             Some(minimum) if minimum <= supported => {}
             Some(minimum) => {
                 return Err(crate::schema::SchemaError::ReaderTooNew {
@@ -216,17 +220,18 @@ pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> 
     .await?;
     if supported == current {
         if !schema::space_tables_present(&mut connection).await?
-            || !schema::v56_schema_present(&mut connection).await?
-            || !schema::v57_schema_present(&mut connection).await?
-            || !schema::v58_schema_present(&mut connection).await?
-            || !schema::v59_schema_present(&mut connection).await?
-            || !schema::v60_schema_present(&mut connection).await?
-            || !schema::v61_schema_present(&mut connection).await?
-            || !schema::v63_schema_present(&mut connection).await?
+            || !schema::baseline_space_catalog_present(&mut connection).await?
+        {
+            return Err(PostgresError::Config(
+                "the PostgreSQL schema is missing required Space baseline objects (tables, columns, or the page_public_links token index); restore a supported backup or rebuild the Space schema"
+                    .to_owned(),
+            ));
+        }
+        if !schema::v63_schema_present(&mut connection).await?
             || !schema::clean_space_indexes_valid(&mut connection).await?
         {
             return Err(PostgresError::Config(
-                "the PostgreSQL schema is missing required Space tables, schema 56/57/58/59/60/61/63 objects, or valid clean indexes; run migrate-schema --expand before startup"
+                "the PostgreSQL schema is missing schema 63 objects or valid clean indexes; run migrate-schema --expand before startup"
                     .to_owned(),
             ));
         }

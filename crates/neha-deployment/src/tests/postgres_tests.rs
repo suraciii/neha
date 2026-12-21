@@ -3,9 +3,9 @@
 use std::sync::Arc;
 
 use crate::postgres::{
-    HOST_SCHEMA, HOST_V12_DIRECTORY_INDEXES, HOST_V16_SCHEMA, host_v15_schema_present,
-    host_v16_schema_present, host_v17_schema_present, initialize, test_admin_pool, test_pool,
-    test_pool_shared_host, verify_schema_versions,
+    HOST_SCHEMA, HOST_V16_SCHEMA, host_v15_schema_present, host_v16_schema_present,
+    host_v17_schema_present, initialize, test_admin_pool, test_pool, test_pool_shared_host,
+    verify_schema_versions,
 };
 use neha::id::Id;
 use neha::time::Timestamp;
@@ -81,8 +81,7 @@ async fn sqlite_and_postgres_host_schemas_agree_on_tables_and_indexes() {
     let directory = tempfile::tempdir().unwrap();
     let host = neha_host::store::schema::schema_snapshot(directory.path()).await;
     let postgres_host_tables = postgres_tables(HOST_SCHEMA);
-    let mut host_index_statements: Vec<&str> = HOST_SCHEMA.to_vec();
-    host_index_statements.extend(HOST_V12_DIRECTORY_INDEXES);
+    let host_index_statements: Vec<&str> = HOST_SCHEMA.to_vec();
     let postgres_host_indexes = postgres_indexes(&host_index_statements);
     const PG_ONLY_HOST_TABLES: [&str; 3] = ["host_schema", "auth_state", "rate_limit_attempts"];
     for table in PG_ONLY_HOST_TABLES {

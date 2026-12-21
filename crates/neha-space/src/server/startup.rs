@@ -3613,45 +3613,6 @@ mod projected_store_tests {
     }
 
     #[tokio::test]
-    async fn sqlite_recent_run_index_is_recreated_idempotently() {
-        let directory = tempfile::tempdir().unwrap();
-        let home = Home::open(directory.path()).unwrap();
-        let index_count = || async {
-            let pool = sqlx::SqlitePool::connect(home.db_path().to_str().unwrap())
-                .await
-                .unwrap();
-            let count: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM sqlite_master \
-                 WHERE type = 'index' AND name = 'runs_seq_desc'",
-            )
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-            pool.close().await;
-            count
-        };
-        let store = Store::open(&home).await.unwrap();
-        assert_eq!(index_count().await, 1);
-        {
-            let pool = sqlx::SqlitePool::connect(home.db_path().to_str().unwrap())
-                .await
-                .unwrap();
-            sqlx::query("DROP INDEX runs_seq_desc")
-                .execute(&pool)
-                .await
-                .unwrap();
-            pool.close().await;
-        }
-        store.close().await.unwrap();
-        let store = Store::open(&home).await.unwrap();
-        assert_eq!(index_count().await, 1);
-        store.close().await.unwrap();
-        let store = Store::open(&home).await.unwrap();
-        assert_eq!(index_count().await, 1);
-        store.close().await.unwrap();
-    }
-
-    #[tokio::test]
     async fn a_pod_drain_keeps_the_space_open_until_the_handoff_ends() {
         let directory = tempfile::tempdir().unwrap();
         let home = Home::open(directory.path()).unwrap();

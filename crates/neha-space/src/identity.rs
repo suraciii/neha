@@ -652,12 +652,6 @@ pub mod test_support {
     /// The characters a pairing code is drawn from.
     pub const CODE_ALPHABET: &[u8] = neha::identity::CODE_ALPHABET;
 
-    /// The statements that create a version-one record.
-    pub const VERSION_ONE_STATEMENTS: [&str; 5] = neha_record_sql::schema::VERSION_ONE_STATEMENTS;
-
-    /// The statements that upgrade a version-one record to version two.
-    pub const VERSION_TWO_STATEMENTS: [&str; 2] = neha_record_sql::schema::VERSION_TWO_STATEMENTS;
-
     /// Hashes a token the way the identity store does.
     pub fn digest(token: &str) -> [u8; 32] {
         super::digest(token)

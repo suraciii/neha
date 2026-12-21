@@ -1,15 +1,12 @@
 //! Internal persistence DTOs and Hot directory hydration from canonical SQL tables.
 //!
-//! Legacy `space_entities` rows were retired at schema 53; `dto` retains the
-//! active-run/projection JSON DTOs plus decode-only legacy DTOs required for
-//! in-place SQLite upgrades from pre-v52 databases.
+//! `dto` retains the active-run and projection JSON DTOs that canonical columns
+//! encode; legacy `space_entities` rows were retired at schema 53.
 
 pub mod dto;
 pub mod hydrate;
 
-pub use dto::EntityPayload;
-pub use dto::{AccessDto, ActionDto, ApprovalCardDto, StepDto};
-pub use dto::{ENTITY_DTO_VERSION, EntityKindName};
+pub use dto::{AccessDto, ApprovalCardDto, StepDto};
 #[cfg(any(test, feature = "test-support"))]
 pub use hydrate::hydrate_hot_state;
 pub use hydrate::hydrate_hot_state_checked;

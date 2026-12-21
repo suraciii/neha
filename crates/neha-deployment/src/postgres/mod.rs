@@ -18,7 +18,7 @@ use sqlx::postgres::PgPool;
 
 pub use migrate_schema::{SchemaMigration, SchemaMigrationReport, migrate_schema};
 #[cfg(test)]
-pub(crate) use schema::{HOST_SCHEMA, HOST_V12_DIRECTORY_INDEXES, HOST_V16_SCHEMA};
+pub(crate) use schema::{HOST_SCHEMA, HOST_V16_SCHEMA};
 pub(crate) use schema::{
     host_v15_schema_present, host_v16_schema_present, host_v17_schema_present,
 };

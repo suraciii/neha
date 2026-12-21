@@ -112,11 +112,12 @@ pub struct ColdReadRequest {
     /// Completed Task IDs whose 1-hop `Waiting` dependents (and their direct `needs`)
     /// must be loaded from `tasks` for `unlock()`.
     pub chase_task_unlocks: BTreeSet<Id>,
-    /// Run IDs whose bound Task (`active_run_id = run`) must be loaded from `tasks`.
+    /// Run IDs whose bound Task (`active_run_id = run`) must be loaded from
+    /// `tasks`.
+    ///
+    /// Only the three expiry events request this, for the N-1 replay
+    /// compatibility rule that unblocks a Task bound to an expired wait.
     pub sql_tasks_by_active_run: BTreeSet<Id>,
-    /// Legacy `RunFinished(Succeeded, subagents_pending = None)` Run IDs whose bound
-    /// Task's 1-hop `Waiting` dependents must also be loaded for `unlock()`.
-    pub chase_run_task_unlocks: BTreeSet<Id>,
     /// Approval IDs to fetch from `approvals`.
     pub sql_approvals: BTreeSet<Id>,
     /// Memory IDs to fetch from `memories`.
@@ -174,7 +175,6 @@ impl Default for ColdReadRequest {
             chase_task_needs_transitive: BTreeSet::new(),
             chase_task_unlocks: BTreeSet::new(),
             sql_tasks_by_active_run: BTreeSet::new(),
-            chase_run_task_unlocks: BTreeSet::new(),
             sql_approvals: BTreeSet::new(),
             sql_memories: BTreeSet::new(),
             sql_vault_requests: BTreeSet::new(),
@@ -214,7 +214,6 @@ impl ColdReadRequest {
             || !self.chase_task_needs_transitive.is_empty()
             || !self.chase_task_unlocks.is_empty()
             || !self.sql_tasks_by_active_run.is_empty()
-            || !self.chase_run_task_unlocks.is_empty()
             || !self.sql_approvals.is_empty()
             || !self.sql_memories.is_empty()
             || !self.sql_vault_requests.is_empty()
@@ -436,14 +435,6 @@ impl ColdReadRequest {
                 EventData::RunAccess(data) => request.run(base, &batch_runs, data.run),
                 EventData::RunFinished(finished) => {
                     request.run(base, &batch_runs, finished.run);
-                    if draft.data.get("subagents_pending").is_none() {
-                        request.task_by_active_run(base, &batch_runs, &batch_groups, finished.run);
-                        if finished.status == neha::record::RunStatus::Succeeded
-                            && request.sql_tasks_by_active_run.contains(&finished.run)
-                        {
-                            request.chase_run_task_unlocks.insert(finished.run);
-                        }
-                    }
                     if let Some(work) = base
                         .runs
                         .get(&finished.run)
@@ -495,11 +486,9 @@ impl ColdReadRequest {
                 EventData::SubagentAnswered(data) => request.run(base, &batch_runs, data.run),
                 EventData::RunWaiting(data) => {
                     request.run(base, &batch_runs, data.run);
-                    request.task_by_active_run(base, &batch_runs, &batch_groups, data.run);
                 }
                 EventData::RunResumed(data) => {
                     request.run(base, &batch_runs, data.run);
-                    request.task_by_active_run(base, &batch_runs, &batch_groups, data.run);
                 }
                 EventData::RunPlanned(data) => request.run(base, &batch_runs, data.run),
                 EventData::MemoryAdded(added) => {
@@ -516,13 +505,11 @@ impl ColdReadRequest {
                 EventData::ApprovalRequested(data) => {
                     request.run(base, &batch_runs, data.run);
                     request.approval(base, &batch_approvals, data.approval);
-                    request.task_by_active_run(base, &batch_runs, &batch_groups, data.run);
                     batch_approvals.insert(data.approval);
                 }
                 EventData::ApprovalDecided(data) => {
                     request.run(base, &batch_runs, data.run);
                     request.approval(base, &batch_approvals, data.approval);
-                    request.task_by_active_run(base, &batch_runs, &batch_groups, data.run);
                 }
                 EventData::ApprovalExpired(data) => {
                     request.run(base, &batch_runs, data.run);
@@ -533,13 +520,11 @@ impl ColdReadRequest {
                     request.run(base, &batch_runs, data.run);
                     request.question(base, &batch_questions, data.question);
                     request.message(data.chat, data.message, &batch_messages);
-                    request.task_by_active_run(base, &batch_runs, &batch_groups, data.run);
                     batch_questions.insert(data.question, data.chat);
                 }
                 EventData::QuestionDecided(data) => {
                     request.run(base, &batch_runs, data.run);
                     request.question(base, &batch_questions, data.question);
-                    request.task_by_active_run(base, &batch_runs, &batch_groups, data.run);
                     if let Some(message) = data.message {
                         if let Some(chat) = base
                             .questions
@@ -563,7 +548,6 @@ impl ColdReadRequest {
                 EventData::VaultRequested(data) => {
                     request.run(base, &batch_runs, data.run);
                     request.vault_request(base, &batch_vault_requests, data.request);
-                    request.task_by_active_run(base, &batch_runs, &batch_groups, data.run);
                     batch_vault_requests.insert(data.request, data.run);
                     batch_vault_request_calls.insert((data.run, data.step, data.call));
                 }
@@ -572,7 +556,6 @@ impl ColdReadRequest {
                         request.vault_request(base, &batch_vault_requests, req);
                         if let Some(run) = batch_vault_requests.get(&req).copied() {
                             request.run(base, &batch_runs, run);
-                            request.task_by_active_run(base, &batch_runs, &batch_groups, run);
                         }
                     }
                 }
@@ -591,12 +574,10 @@ impl ColdReadRequest {
                 EventData::VaultDeclined(data) => {
                     request.run(base, &batch_runs, data.run);
                     request.vault_request(base, &batch_vault_requests, data.request);
-                    request.task_by_active_run(base, &batch_runs, &batch_groups, data.run);
                 }
                 EventData::VaultRequestGranted(data) => {
                     request.run(base, &batch_runs, data.run);
                     request.vault_request(base, &batch_vault_requests, data.request);
-                    request.task_by_active_run(base, &batch_runs, &batch_groups, data.run);
                 }
                 EventData::CredentialExpired(data) => {
                     request.run(base, &batch_runs, data.run);
@@ -706,6 +687,11 @@ impl ColdReadRequest {
         }
     }
 
+    /// Requests the Task bound to `run`, for the N-1 expiry replay
+    /// compatibility rule.
+    ///
+    /// A Run known to belong to a non-threaded Chat outside the batch's new
+    /// Groups cannot own a Board Task, so it skips the SQL read.
     fn task_by_active_run(
         &mut self,
         base: &State,
@@ -1473,6 +1459,80 @@ mod tests {
         // Batch-created tasks are known without another lookup.
         assert!(!request.sql_tasks.contains(&Id::new()));
         let _ = (group, root, owner, bot);
+    }
+
+    #[test]
+    fn only_expiry_events_chase_their_active_run_task() {
+        let run = Id::new();
+        for (kind, data) in [
+            (
+                EventKind::ApprovalExpired,
+                json!({"approval": Id::new(), "run": run}),
+            ),
+            (
+                EventKind::QuestionExpired,
+                json!({"question": Id::new(), "run": run}),
+            ),
+            (
+                EventKind::CredentialExpired,
+                json!({"request": Id::new(), "run": run}),
+            ),
+        ] {
+            let request =
+                ColdReadRequest::for_batch(&State::default(), seq(1), &[draft(kind, data)]);
+            assert_eq!(
+                request.sql_tasks_by_active_run,
+                BTreeSet::from([run]),
+                "{kind:?} must load the Task bound to its Run"
+            );
+            assert!(request.needs_cold_read());
+        }
+
+        // Approval/Question/Vault requests and decisions no longer chase the
+        // bound Task from SQL; only the N-1 expiry replay rule does.
+        for (kind, data) in [
+            (
+                EventKind::ApprovalRequested,
+                json!({
+                    "approval": Id::new(),
+                    "run": run,
+                    "bot": Id::new(),
+                    "computer": Id::new(),
+                    "chat": Id::new(),
+                    "acting": Id::new(),
+                    "action": Id::new(),
+                    "index": 0,
+                    "step": 1,
+                    "call": "call-1",
+                    "tool": "shell",
+                    "arguments": {"command": "true"},
+                    "summary": "shell: true",
+                    "reason": "rule",
+                    "cautions": [],
+                }),
+            ),
+            (
+                EventKind::ApprovalDecided,
+                json!({
+                    "approval": Id::new(),
+                    "run": run,
+                    "allow": true,
+                    "lasting": false,
+                    "user": Id::new(),
+                }),
+            ),
+            (
+                EventKind::RunWaiting,
+                json!({"run": run, "reason": "control"}),
+            ),
+        ] {
+            let request =
+                ColdReadRequest::for_batch(&State::default(), seq(1), &[draft(kind, data)]);
+            assert!(
+                request.sql_tasks_by_active_run.is_empty(),
+                "{kind:?} must not load a Task by active Run"
+            );
+        }
     }
 
     #[test]

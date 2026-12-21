@@ -1924,132 +1924,125 @@ async fn sqlite_manifest_eighteen_rebuild_replays_historical_cli_bridges() {
 }
 
 #[tokio::test]
-async fn sqlite_missing_file_scope_table_rebuilds_both_file_projections() {
-    let (directory, home, record, projected) = sqlite_fixture().await;
-    let (chat, file, drafts) = file_corpus();
-    projected
-        .append(AppendRequest::new(
-            Id::new(),
-            "recovery:file-scope-table".to_owned(),
-            drafts,
-        ))
-        .await
-        .unwrap();
-    close_sqlite(record, projected).await;
-    let pool = sqlite_pool(&directory).await;
-    sqlx::query("DROP TABLE file_scopes")
-        .execute(&pool)
-        .await
-        .unwrap();
-    pool.close().await;
-
-    // Opening the record recreates the expanded table and drops the marker;
-    // the projected open then rebuilds from seq0.
-    let record = Arc::new(Store::open(&home).await.unwrap());
-    let projected = ProjectedStore::open(record.clone()).await.unwrap();
-    assert!(
-        projected
-            .reader()
-            .files_in_scope(chat, vec![file])
-            .await
-            .unwrap()
-            .contains_key(&file)
-    );
-    let pool = sqlite_pool(&directory).await;
-    assert_eq!(
-        marker(&pool, "hot_state_manifest_version").await.as_deref(),
-        Some(neha_record::projection::HOT_STATE_MANIFEST_VERSION)
-    );
-    let catches: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM file_scopes WHERE chat_id = ? AND file_id = ?")
-            .bind(chat.to_string())
-            .bind(file.to_string())
-            .fetch_one(&pool)
+async fn sqlite_missing_core_projection_table_refuses_open_and_cannot_sign() {
+    for table in ["questions", "file_scopes"] {
+        let (directory, home, record, projected) = sqlite_fixture().await;
+        close_sqlite(record, projected).await;
+        let pool = sqlite_pool(&directory).await;
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
+            .execute(&pool)
             .await
             .unwrap();
-    assert_eq!(catches, 1);
-    let download: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM files")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(download, 1);
-    pool.close().await;
-    close_sqlite(record, projected).await;
+        let mut connection = pool.acquire().await.unwrap();
+        let error = crate::store::sqlite::SqliteStore::read_projection_metadata(&mut connection)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains(table), "{table}: {error}");
+        drop(connection);
+
+        // The empty Space must not be certified Fresh over a missing baseline
+        // table such as file_scopes, so no serve and no manifest signature is
+        // possible.
+        let record = Arc::new(Store::open(&home).await.unwrap());
+        let error = match ProjectedStore::open(record.clone()).await {
+            Ok(_) => panic!("a missing {table} projection table was served"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains(table), "{table}: {error}");
+        let markers: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM meta WHERE key = 'projection_seq'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(markers, 0, "a refused open must not sign a manifest");
+        pool.close().await;
+        Arc::try_unwrap(record)
+            .ok()
+            .expect("the refused record is no longer shared")
+            .close()
+            .await
+            .unwrap();
+    }
 }
 
 #[tokio::test]
-async fn sqlite_empty_v38_without_file_scopes_reads_untrusted_metadata() {
-    let (directory, _home, record, projected) = sqlite_fixture().await;
-    close_sqlite(record, projected).await;
-    let pool = sqlite_pool(&directory).await;
-    sqlx::query("DROP TABLE file_scopes")
-        .execute(&pool)
-        .await
-        .unwrap();
+async fn sqlite_missing_auxiliary_table_refuses_open_and_cannot_sign() {
+    for table in ["digest_watermarks", "user_locales"] {
+        let (directory, home, record, projected) = sqlite_fixture().await;
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                format!("recovery:auxiliary:{table}"),
+                vec![joined(Id::new(), "Owner")],
+            ))
+            .await
+            .unwrap();
+        let pool = sqlite_pool(&directory).await;
+        let before_projection_seq = marker(&pool, "projection_seq").await;
+        let before_manifest = marker(&pool, "hot_state_manifest_version").await;
+        assert!(
+            before_projection_seq.is_some() && before_manifest.is_some(),
+            "the fixture append must have signed its markers"
+        );
+        drop(projected);
 
-    let mut connection = pool.acquire().await.unwrap();
-    let metadata = crate::store::sqlite::SqliteStore::read_projection_metadata(&mut connection)
-        .await
-        .unwrap();
-    assert_eq!(metadata.last_seq, Seq::ZERO);
-    assert!(!metadata.additive_projections_present);
-    assert!(matches!(
-        metadata.trust(crate::schema::build_schema_version()),
-        neha_record::projection::ProjectionTrust::Rebuild(_)
-    ));
-    drop(connection);
+        // Drop the auxiliary table while the record is open. Metadata reads and
+        // ProjectedStore::open must refuse the schema instead of rebuilding or
+        // accepting Trusted/Fresh.
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let error = record.projection_metadata().await.unwrap_err();
+        assert!(error.to_string().contains(table), "{table}: {error}");
+        let error = match ProjectedStore::open(record.clone()).await {
+            Ok(_) => panic!("a missing auxiliary {table} table was served"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains(table), "{table}: {error}");
+        assert_eq!(
+            marker(&pool, "projection_seq").await,
+            before_projection_seq,
+            "{table}: a refused open must not advance the projection cursor"
+        );
+        assert_eq!(
+            marker(&pool, "hot_state_manifest_version").await,
+            before_manifest,
+            "{table}: a refused open must not sign a new manifest"
+        );
 
-    // The probe must not skip the authority proof: a cursor that disagrees
-    // with the physical events still fails as corrupt metadata.
-    sqlx::query("UPDATE meta SET value = '1' WHERE key = 'last_seq'")
-        .execute(&pool)
-        .await
-        .unwrap();
-    let mut connection = pool.acquire().await.unwrap();
-    let error = crate::store::sqlite::SqliteStore::read_projection_metadata(&mut connection)
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("events shape"), "{error}");
-    drop(connection);
-    pool.close().await;
-}
+        let mut connection = pool.acquire().await.unwrap();
+        let error = crate::store::sqlite::SqliteStore::read_projection_metadata(&mut connection)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains(table), "{table}: {error}");
+        drop(connection);
+        Arc::try_unwrap(record)
+            .ok()
+            .expect("the refused record is no longer shared")
+            .close()
+            .await
+            .unwrap();
 
-#[tokio::test]
-async fn sqlite_missing_core_projection_table_refuses_open_and_cannot_sign() {
-    let (directory, home, record, projected) = sqlite_fixture().await;
-    close_sqlite(record, projected).await;
-    let pool = sqlite_pool(&directory).await;
-    sqlx::query("DROP TABLE questions")
-        .execute(&pool)
-        .await
-        .unwrap();
-    let mut connection = pool.acquire().await.unwrap();
-    let error = crate::store::sqlite::SqliteStore::read_projection_metadata(&mut connection)
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("questions"), "{error}");
-    drop(connection);
-
-    // The empty Space must not be certified Fresh over a missing core table,
-    // so no serve and no manifest 3 signature is possible.
-    let record = Arc::new(Store::open(&home).await.unwrap());
-    let error = match ProjectedStore::open(record.clone()).await {
-        Ok(_) => panic!("a missing core projection table was served"),
-        Err(error) => error,
-    };
-    assert!(error.to_string().contains("questions"), "{error}");
-    let markers: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM meta WHERE key = 'projection_seq'")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(markers, 0, "a refused open must not sign a manifest");
-    pool.close().await;
-    Arc::try_unwrap(record)
-        .ok()
-        .expect("the refused record is no longer shared")
-        .close()
-        .await
-        .unwrap();
+        // A fresh Store::open runs migrate on the current schema and refuses
+        // the same missing auxiliary object.
+        let error = match Store::open(&home).await {
+            Ok(_) => panic!("Store::open accepted a current schema missing {table}"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains(table), "{table}: {error}");
+        assert_eq!(
+            marker(&pool, "projection_seq").await,
+            before_projection_seq,
+            "{table}: a refused fresh open must not advance the projection cursor"
+        );
+        assert_eq!(
+            marker(&pool, "hot_state_manifest_version").await,
+            before_manifest,
+            "{table}: a refused fresh open must not sign a new manifest"
+        );
+        pool.close().await;
+    }
 }
 
 #[tokio::test]
@@ -2193,11 +2186,11 @@ async fn assert_postgres_run_scope_rows_are_gone(pool: &sqlx::PgPool, space: Id,
 
 #[cfg(feature = "postgres")]
 /// The startup gate is the real lease/manifest/trust path, not a compile-time
-/// switch: every build compiles this code. A fresh schema 38 Space and one
-/// repaired by the owner expansion open; a missing additive projection refuses
-/// and names the expansion, and adding it back lets a rolling restart proceed.
+/// switch: every build compiles this code. A fresh Space and one repaired by
+/// the owner expansion open; a missing additive object refuses and names the
+/// expansion, and adding it back lets a rolling restart proceed.
 #[tokio::test]
-async fn postgres_startup_opens_after_expand_and_refuses_without_the_additive_projection() {
+async fn postgres_startup_opens_after_expand_and_refuses_without_the_additive_objects() {
     let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
@@ -2208,8 +2201,7 @@ async fn postgres_startup_opens_after_expand_and_refuses_without_the_additive_pr
     crate::postgres::initialize(&admin).await.unwrap();
     let space = Id::new();
 
-    // A fresh schema 38 Space opens with the manifest 4 writer; the deferred
-    // v38 contract is not part of startup.
+    // A fresh Space opens with the current schema.
     Store::open_postgres((*pool).clone(), space)
         .await
         .unwrap()
@@ -2217,15 +2209,15 @@ async fn postgres_startup_opens_after_expand_and_refuses_without_the_additive_pr
         .await
         .unwrap();
 
-    // Without the additive v56 projection the runtime admission refuses and
+    // Without the additive schema 63 table the runtime admission refuses and
     // names the owner-side expansion, exactly as a Pod without the owner URL
     // sees it.
-    sqlx::query("DROP TABLE page_public_links")
+    sqlx::query("DROP TABLE digest_watermarks")
         .execute(&admin)
         .await
         .unwrap();
     let error = match Store::open_postgres((*pool).clone(), space).await {
-        Ok(_) => panic!("startup accepted a schema without page_public_links"),
+        Ok(_) => panic!("startup accepted a schema without digest_watermarks"),
         Err(error) => error,
     };
     assert!(
@@ -3053,13 +3045,20 @@ async fn postgres_missing_core_projection_table_refuses_serve_and_startup() {
         .unwrap();
 
     // A fresh startup has no owner URL, so admission must refuse the corrupt
-    // schema before any Space is served.
+    // schema before any Space is served. A missing baseline table is not a
+    // rollout object: expanding cannot recreate it.
     let refused = Store::open_postgres((*pool).clone(), space).await;
     let error = match refused {
         Ok(_) => panic!("startup accepted a missing core projection table"),
         Err(error) => error,
     };
-    assert!(error.to_string().contains("expand"), "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("missing required Space baseline objects")
+            && !error.to_string().contains("--expand"),
+        "{error}"
+    );
     admin.close().await;
     pool.close().await;
     crate::postgres::drop_test_schema(&url, &schema)
@@ -3331,6 +3330,209 @@ async fn sqlite_marker_trust_repairs_missing_stale_ahead_corrupt_and_bad_dto() {
         close_sqlite(record, projected).await;
     }
     pool.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_expiry_commit_cold_reads_the_bound_task_and_reclaims_it() {
+    let (directory, db, record, projected) = sqlite_fixture().await;
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let group = Id::new();
+    let root = Id::new();
+    let task = Id::new();
+    let run = Id::new();
+    let command = Id::new();
+    let approval = Id::new();
+    let bot_event = |kind: EventKind, data: serde_json::Value| {
+        EventDraft::new(kind, Author::Bot(bot), data).acting(owner)
+    };
+    let user_event =
+        |kind: EventKind, data: serde_json::Value| EventDraft::new(kind, Author::User(owner), data);
+
+    // Commit the N-1 shape: explicit Blocked transition with the wait request,
+    // and no reactor-derived reclaim event.
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "n-1-expiry:setup".to_owned(),
+            vec![
+                user_event(
+                    EventKind::UserJoined,
+                    json!({"display_name": "Owner", "is_admin": false}),
+                ),
+                user_event(
+                    EventKind::ComputerCreated,
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "managed",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                user_event(
+                    EventKind::BotCreated,
+                    json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": Id::new(),
+                    }),
+                ),
+                user_event(
+                    EventKind::GroupCreated,
+                    json!({"group": group, "owner": owner, "name": "Ops"}),
+                ),
+                user_event(
+                    EventKind::GroupGrantSet,
+                    json!({
+                        "group": group,
+                        "principal": {"kind": "bot", "id": bot},
+                        "role": "post",
+                    }),
+                ),
+                user_event(
+                    EventKind::MessageAdded,
+                    json!({
+                        "message": root,
+                        "chat": group,
+                        "text": "work item",
+                        "mentions": [],
+                        "all_bots": false,
+                    }),
+                ),
+                user_event(
+                    EventKind::TaskCreated,
+                    json!({
+                        "task": task,
+                        "group": group,
+                        "root_message": root,
+                        "owner": owner,
+                        "state": "ready",
+                        "tags": [],
+                        "needs": [],
+                    }),
+                ),
+                bot_event(
+                    EventKind::TaskStateChanged,
+                    json!({
+                        "task": task,
+                        "state": "claimed",
+                        "run": run,
+                        "bot": bot,
+                        "by": owner,
+                    }),
+                ),
+                bot_event(
+                    EventKind::RunQueued,
+                    json!({
+                        "run": run,
+                        "chat": group,
+                        "bot": bot,
+                        "message": root,
+                        "command": command,
+                    }),
+                ),
+                bot_event(
+                    EventKind::RunStarted,
+                    json!({
+                        "run": run,
+                        "chat": group,
+                        "bot": bot,
+                        "message": root,
+                        "command": command,
+                    }),
+                ),
+                bot_event(
+                    EventKind::TaskStateChanged,
+                    json!({
+                        "task": task,
+                        "state": "blocked",
+                        "run": run,
+                        "bot": bot,
+                        "by": owner,
+                    }),
+                ),
+                bot_event(
+                    EventKind::ApprovalRequested,
+                    json!({
+                        "approval": approval,
+                        "run": run,
+                        "bot": bot,
+                        "computer": computer,
+                        "chat": group,
+                        "acting": owner,
+                        "action": Id::new(),
+                        "index": 0,
+                        "step": 1,
+                        "call": "call-1",
+                        "tool": "shell",
+                        "arguments": {"command": "true"},
+                        "summary": "shell: true",
+                        "reason": "rule",
+                        "rule": null,
+                        "lasting_scope": null,
+                        "cautions": ["not_undoable"],
+                    }),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        projected
+            .reader()
+            .task_by_id(task)
+            .await
+            .unwrap()
+            .expect("the Task projection row")
+            .state,
+        neha::record::TaskState::Blocked
+    );
+
+    // The expiry commits alone in a later batch. Its production cold read must
+    // load the active-run-bound Task so the N-1 compatibility rule can reclaim
+    // it; without the SQL chase the Task would stay Blocked.
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "n-1-expiry:approval-expired".to_owned(),
+            vec![bot_event(
+                EventKind::ApprovalExpired,
+                json!({"approval": approval, "run": run}),
+            )],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        projected
+            .reader()
+            .task_by_id(task)
+            .await
+            .unwrap()
+            .expect("the Task projection row")
+            .state,
+        neha::record::TaskState::Claimed,
+        "the expiry cold read must reclaim the N-1 Blocked Task"
+    );
+    close_sqlite(record, projected).await;
+
+    // The reclaim is persisted in the projection row across a cold reopen.
+    let record = Arc::new(Store::open(&db).await.unwrap());
+    let reopened = ProjectedStore::open(record.clone()).await.unwrap();
+    assert_eq!(
+        reopened
+            .reader()
+            .task_by_id(task)
+            .await
+            .unwrap()
+            .expect("the persisted Task projection row")
+            .state,
+        neha::record::TaskState::Claimed
+    );
+    close_sqlite(record, reopened).await;
+    let _ = directory;
 }
 
 #[tokio::test]
@@ -6109,7 +6311,8 @@ async fn postgres_catch_up_pruned_fail_closed_and_event_batch_guards() {
         );
         tx.rollback().await.unwrap();
     }
-    sqlx::query("UPDATE neha_schema SET min_reader_version = 47")
+    sqlx::query("UPDATE neha_schema SET min_reader_version = $1")
+        .bind(crate::schema::SCHEMA_VERSION)
         .execute(&admin)
         .await
         .unwrap();
@@ -7009,11 +7212,6 @@ async fn postgres_event_retention_commands_ttl_and_batched_cold_purge() {
     let old_ts = Timestamp::from_microseconds(now.as_microseconds() - 10 * day_us).unwrap();
     let fresh_ts = Timestamp::from_microseconds(now.as_microseconds() - day_us).unwrap();
 
-    // 1. Lower min_reader_version to 46 -> both prune_events (>=47) and prune_expired_commands (>=48) are gated off.
-    sqlx::query("UPDATE neha_schema SET min_reader_version = 46")
-        .execute(&admin)
-        .await
-        .unwrap();
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
     let projected = ProjectedStore::open(record.clone()).await.unwrap();
     let old_cmd = Id::new();
@@ -7096,20 +7294,10 @@ async fn postgres_event_retention_commands_ttl_and_batched_cold_purge() {
         .await
         .unwrap();
 
-    let gated_events = projected.prune_events(7, 3, now).await.unwrap();
-    assert_eq!(gated_events.floor_seq, Seq::ZERO);
-    assert_eq!(gated_events.deleted_events, 0);
-    assert_eq!(projected.prune_expired_commands(7, now).await.unwrap(), 0);
-
-    // 2. Advance min_reader_version to 47 -> events pruning opens, commands TTL stays gated until 48.
-    sqlx::query("UPDATE neha_schema SET min_reader_version = 47")
-        .execute(&admin)
-        .await
-        .unwrap();
+    // 2. Bounded event retention prunes expired events at the current schema.
     let pruned = projected.prune_events(7, 3, now).await.unwrap();
     assert_eq!(pruned.floor_seq, Seq::from_i64(3).unwrap());
     assert_eq!(pruned.deleted_events, 3);
-    assert_eq!(projected.prune_expired_commands(7, now).await.unwrap(), 0);
 
     // Cursor < floor_seq returns CursorExpired; idempotent replay after pruning succeeds.
     assert!(matches!(
@@ -7129,11 +7317,7 @@ async fn postgres_event_retention_commands_ttl_and_batched_cold_purge() {
     assert_eq!(replay.last_seq, Seq::from_i64(3).unwrap());
     assert_eq!(replay.result, Some(json!({"ok": true})));
 
-    // 3. Advance min_reader_version to 48 -> commands TTL opens and respects PG exclusions + pg_input_is_valid.
-    sqlx::query("UPDATE neha_schema SET min_reader_version = 48")
-        .execute(&admin)
-        .await
-        .unwrap();
+    // 3. Commands TTL pruning respects PG exclusions + pg_input_is_valid.
     let cmd_in_flight = Id::new();
     let cmd_internal_null_result = Id::new();
     let cmd_unsettled = Id::new();

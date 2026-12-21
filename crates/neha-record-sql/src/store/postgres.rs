@@ -29,10 +29,6 @@ use crate::postgres::lease::SpaceLease;
 use crate::postgres::space_semaphore;
 use crate::postgres::{SPACE_TABLES, verify_runtime_role, verify_schema_versions};
 use crate::projection::ProjectionMetadata;
-use crate::schema::{
-    BACKGROUND_PROCESSES_SCHEMA_VERSION, COMMAND_TTL_SCHEMA_VERSION,
-    EVENT_RETENTION_SCHEMA_VERSION, WORKSPACE_ARCHIVES_SCHEMA_VERSION,
-};
 use neha_record::commit::CommitPlan;
 use neha_record::config::{RETENTION_DELETE_BATCH_SIZE, WorkspaceArchivePolicy};
 use neha_record::ownership::OwnershipGuard;
@@ -65,100 +61,6 @@ use super::{
     reads,
 };
 
-/// The one-way mixed-version gate for background process persistence.
-///
-/// A Pod that opens a Space while `min_reader_version` is below schema 44 must
-/// not record background processes: a reader older than
-/// [`BACKGROUND_PROCESSES_SCHEMA_VERSION`] cannot project the `ProcessEvent`
-/// Run origin those processes wake. The gate is observed lazily and latches
-/// open once the fixed baseline is observed, so the steady state performs no
-/// extra query.
-#[derive(Debug, Default)]
-struct BackgroundProcessesReady(AtomicBool);
-
-impl BackgroundProcessesReady {
-    fn is_open(&self) -> bool {
-        self.0.load(Ordering::Acquire)
-    }
-
-    fn open(&self) {
-        self.0.store(true, Ordering::Release);
-    }
-
-    /// Latches `ready` open and returns the resulting gate value.
-    fn observe(&self, ready: bool) -> bool {
-        if ready {
-            self.open();
-        }
-        self.is_open()
-    }
-}
-
-/// The one-way mixed-version gate for Workspace archive persistence.
-///
-/// A Pod that opens a Space while `min_reader_version` is below schema 45 must
-/// not create archive rows or publish an archive deadline into
-/// `space_next_wakeups`: a reader older than
-/// [`WORKSPACE_ARCHIVES_SCHEMA_VERSION`] cannot understand the table and would
-/// overwrite the wakeup with its own projection-only deadline. A schema 45
-/// reader already preserves archive wakeups, so the gate stays open during the
-/// v45 to v46 rollout. It is observed lazily and latches open once the fixed
-/// baseline is observed, so the steady state performs no extra query.
-#[derive(Debug, Default)]
-struct WorkspaceArchivesReady(AtomicBool);
-
-impl WorkspaceArchivesReady {
-    fn is_open(&self) -> bool {
-        self.0.load(Ordering::Acquire)
-    }
-
-    fn open(&self) {
-        self.0.store(true, Ordering::Release);
-    }
-
-    /// Latches `ready` open and returns the resulting gate value.
-    fn observe(&self, ready: bool) -> bool {
-        if ready {
-            self.open();
-        }
-        self.is_open()
-    }
-}
-
-/// One-way mixed-version gate for bounded `events` retention pruning (`>= 47`).
-#[derive(Debug, Default)]
-struct EventRetentionReady(AtomicBool);
-
-impl EventRetentionReady {
-    fn is_open(&self) -> bool {
-        self.0.load(Ordering::Acquire)
-    }
-
-    fn observe(&self, ready: bool) -> bool {
-        if ready {
-            self.0.store(true, Ordering::Release);
-        }
-        self.is_open()
-    }
-}
-
-/// One-way mixed-version gate for `commands` 7-day TTL pruning (`>= 48`).
-#[derive(Debug, Default)]
-struct CommandTtlReady(AtomicBool);
-
-impl CommandTtlReady {
-    fn is_open(&self) -> bool {
-        self.0.load(Ordering::Acquire)
-    }
-
-    fn observe(&self, ready: bool) -> bool {
-        if ready {
-            self.0.store(true, Ordering::Release);
-        }
-        self.is_open()
-    }
-}
-
 #[cfg(test)]
 const PG_MAX_BIND_PARAMETERS: usize = 65_535;
 #[cfg(test)]
@@ -181,14 +83,6 @@ pub struct PostgresStore {
     semaphore: Arc<Semaphore>,
     lease: SpaceLease,
     closed: AtomicBool,
-    /// Latches the mixed-version background-process gate open for this Pod.
-    background_processes_ready: BackgroundProcessesReady,
-    /// Latches the mixed-version Workspace archive gate open for this Pod.
-    workspace_archives_ready: WorkspaceArchivesReady,
-    /// Latches the mixed-version `events` retention gate open (`>= 47`).
-    event_retention_ready: EventRetentionReady,
-    /// Latches the mixed-version `commands` TTL gate open (`>= 48`).
-    command_ttl_ready: CommandTtlReady,
     /// Silent days before an eligible Workspace is archived; zero disables it.
     workspace_archive_idle_days: AtomicU64,
     /// False when `NEHA_WORKER_ALWAYS_ON` keeps every Worker awake.
@@ -419,10 +313,6 @@ impl PostgresStore {
                 semaphore: space_semaphore(space_id),
                 lease: lease.clone(),
                 closed: AtomicBool::new(false),
-                background_processes_ready: BackgroundProcessesReady::default(),
-                workspace_archives_ready: WorkspaceArchivesReady::default(),
-                event_retention_ready: EventRetentionReady::default(),
-                command_ttl_ready: CommandTtlReady::default(),
                 workspace_archive_idle_days: AtomicU64::new(0),
                 workspace_archive_enabled: AtomicBool::new(true),
                 wakeup_context: std::sync::Mutex::new(None),
@@ -618,47 +508,13 @@ impl PostgresStore {
         }
     }
 
-    /// Reads the schema 47 event-retention gate from the pool without taking
-    /// the Space semaphore.
-    async fn event_retention_gate(&self) -> Result<bool, SqlError> {
-        if self.event_retention_ready.is_open() {
-            return Ok(true);
-        }
-        let minimum: Option<Option<i64>> =
-            sqlx::query_scalar("SELECT min_reader_version FROM neha_schema")
-                .fetch_optional(&self.pool)
-                .await?;
-        Ok(self.event_retention_ready.observe(
-            minimum
-                .flatten()
-                .is_some_and(|minimum| minimum >= EVENT_RETENTION_SCHEMA_VERSION),
-        ))
-    }
-
-    /// Reads the schema 48 command-TTL gate from the pool without taking the
-    /// Space semaphore.
-    async fn command_ttl_gate(&self) -> Result<bool, SqlError> {
-        if self.command_ttl_ready.is_open() {
-            return Ok(true);
-        }
-        let minimum: Option<Option<i64>> =
-            sqlx::query_scalar("SELECT min_reader_version FROM neha_schema")
-                .fetch_optional(&self.pool)
-                .await?;
-        Ok(self.command_ttl_ready.observe(
-            minimum
-                .flatten()
-                .is_some_and(|minimum| minimum >= COMMAND_TTL_SCHEMA_VERSION),
-        ))
-    }
-
     async fn prune_events_inner(
         &self,
         retention_days: u32,
         min_keep_events: i64,
         now: Timestamp,
     ) -> Result<PruneEventsReport, SqlError> {
-        if retention_days == 0 || !self.event_retention_gate().await? {
+        if retention_days == 0 {
             let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
             let floor_seq = auxiliary::read_floor_seq(&mut tx.exec()).await?;
             tx.commit().await?;
@@ -771,7 +627,7 @@ impl PostgresStore {
         ttl_days: u32,
         now: Timestamp,
     ) -> Result<u64, SqlError> {
-        if ttl_days == 0 || !self.command_ttl_gate().await? {
+        if ttl_days == 0 {
             return Ok(0);
         }
         let ttl_us = i64::from(ttl_days).saturating_mul(86_400_000_000);
@@ -800,53 +656,10 @@ impl PostgresStore {
         Ok(deleted_total)
     }
 
-    /// Reads the schema 45 archive-baseline gate from the pool without taking
-    /// the Space semaphore, the same safe path `background_processes_ready`
-    /// uses.
-    async fn archive_gate(&self) -> Result<bool, SqlError> {
-        if self.workspace_archives_ready.is_open() {
-            return Ok(true);
-        }
-        let minimum: Option<Option<i64>> =
-            sqlx::query_scalar("SELECT min_reader_version FROM neha_schema")
-                .fetch_optional(&self.pool)
-                .await?;
-        // A missing version row or minimum is pre-baseline data: fail closed
-        // instead of publishing an archive wake an older reader cannot preserve.
-        Ok(self.workspace_archives_ready.observe(
-            minimum
-                .flatten()
-                .is_some_and(|minimum| minimum >= WORKSPACE_ARCHIVES_SCHEMA_VERSION),
-        ))
-    }
-
-    /// Reads the same gate inside a transaction that already holds the Space
-    /// scope, so a wakeup aggregation and its archive query share one snapshot.
-    async fn archive_gate_in(&self, exec: &mut DbExec<'_>) -> Result<bool, SqlError> {
-        if self.workspace_archives_ready.is_open() {
-            return Ok(true);
-        }
-        let (connection, _) = exec
-            .pg_conn_mut()
-            .expect("the PostgreSQL store always executes against PostgreSQL");
-        let minimum: Option<Option<i64>> =
-            sqlx::query_scalar("SELECT min_reader_version FROM neha_schema")
-                .fetch_optional(&mut *connection)
-                .await?;
-        Ok(self.workspace_archives_ready.observe(
-            minimum
-                .flatten()
-                .is_some_and(|minimum| minimum >= WORKSPACE_ARCHIVES_SCHEMA_VERSION),
-        ))
-    }
-
     /// Merges the earliest archive deadline into an authoritative wakeup.
     ///
     /// This is the single place the archive ledger joins `space_next_wakeups`.
-    /// Before the schema 45 gate opens it returns the projection deadline
-    /// unchanged and never reads the ledger, so a schema older than 45 cannot
-    /// schedule an archive wake. With the gate open and
-    /// archiving disabled (`idle_days == 0` or always-on), `active` rows
+    /// With archiving disabled (`idle_days == 0` or always-on), `active` rows
     /// contribute nothing but `archiving`/`restoring` rows still contribute
     /// their short resume deadline, so a policy switch or rolling restart
     /// never abandons an in-flight transfer. The default configuration with
@@ -858,9 +671,6 @@ impl PostgresStore {
         now: Timestamp,
     ) -> Result<Option<Timestamp>, SqlError> {
         let policy = self.archive_policy();
-        if !self.archive_gate_in(exec).await? {
-            return Ok(base);
-        }
         let archive_due = archive::earliest_archive_due(exec, policy, now).await?;
         Ok(match (base, archive_due) {
             (Some(base), Some(archive)) => Some(base.min(archive)),
@@ -1359,38 +1169,15 @@ impl RecordBackend for PostgresStore {
     }
 
     fn background_processes_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
-        Box::pin(async move {
-            (async move {
-                if self.background_processes_ready.is_open() {
-                    return Ok(true);
-                }
-                // `neha_schema` is rollout metadata, not tenant data: it carries
-                // no RLS scope and the runtime role may read it. Read it straight
-                // from the pool so a caller that already holds a Space-scoped
-                // transaction cannot deadlock on the fairness semaphore.
-                let minimum: Option<Option<i64>> =
-                    sqlx::query_scalar("SELECT min_reader_version FROM neha_schema")
-                        .fetch_optional(&self.pool)
-                        .await?;
-                // A missing version row or minimum is pre-baseline data: fail
-                // closed instead of admitting a wake an older reader cannot project.
-                Ok(self.background_processes_ready.observe(
-                    minimum
-                        .flatten()
-                        .is_some_and(|minimum| minimum >= BACKGROUND_PROCESSES_SCHEMA_VERSION),
-                ))
-            })
-            .await
-            .map_err(|error: SqlError| StoreError::from(error))
-        })
+        // The schema always includes the background-process projection; the
+        // runtime refuses unsupported baselines before a Space opens.
+        Box::pin(async { Ok(true) })
     }
 
     fn workspace_archives_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
-        Box::pin(async move {
-            (async move { self.archive_gate().await })
-                .await
-                .map_err(|error: SqlError| StoreError::from(error))
-        })
+        // The schema always includes the Workspace archive projection; the
+        // runtime refuses unsupported baselines before a Space opens.
+        Box::pin(async { Ok(true) })
     }
 
     fn set_wakeup_context(&self, context: Option<WakeupContext>) {
@@ -1405,7 +1192,7 @@ impl RecordBackend for PostgresStore {
                 // an earlier policy-off process did not write. With the policy off
                 // the default deployment keeps its projection-only wakeup and the
                 // first planned append still performs the initial write.
-                if !self.archive_policy().is_active() || !self.archive_gate().await? {
+                if !self.archive_policy().is_active() {
                     return Ok(());
                 }
                 let context = self.wakeup_context();
@@ -1444,9 +1231,6 @@ impl RecordBackend for PostgresStore {
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
             (async move {
-                if !self.archive_gate().await? {
-                    return Ok(());
-                }
                 let context = self.wakeup_context();
                 let _projected = match &context {
                     Some(context) => Some(context.write_lock.lock().await),
@@ -1472,9 +1256,6 @@ impl RecordBackend for PostgresStore {
     ) -> BoxFuture<'_, Result<Option<WorkspaceArchiveRow>, StoreError>> {
         Box::pin(async move {
             (async move {
-                if !self.archive_gate().await? {
-                    return Ok(None);
-                }
                 let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
                 let row = archive::computer_workspace_archive(&mut tx.exec(), computer).await?;
                 tx.commit().await?;
@@ -1490,9 +1271,6 @@ impl RecordBackend for PostgresStore {
     ) -> BoxFuture<'_, Result<Vec<WorkspaceArchiveRow>, StoreError>> {
         Box::pin(async move {
             (async move {
-                if !self.archive_gate().await? {
-                    return Ok(Vec::new());
-                }
                 let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
                 let rows = archive::computer_workspace_archives(&mut tx.exec()).await?;
                 tx.commit().await?;
@@ -1511,9 +1289,6 @@ impl RecordBackend for PostgresStore {
         Box::pin(async move {
             (async move {
                 if !archive::tracking_active(self.archive_policy()) {
-                    return Ok(());
-                }
-                if !self.archive_gate().await? {
                     return Ok(());
                 }
                 let context = self.wakeup_context();
@@ -1549,9 +1324,6 @@ impl RecordBackend for PostgresStore {
                 if !archive::tracking_active(self.archive_policy()) {
                     return Ok(());
                 }
-                if !self.archive_gate().await? {
-                    return Ok(());
-                }
                 let context = self.wakeup_context();
                 let _projected = match &context {
                     Some(context) => Some(context.write_lock.lock().await),
@@ -1585,9 +1357,6 @@ impl RecordBackend for PostgresStore {
                 if !archive::tracking_active(self.archive_policy()) {
                     return Ok(());
                 }
-                if !self.archive_gate().await? {
-                    return Ok(());
-                }
                 let context = self.wakeup_context();
                 let _projected = match &context {
                     Some(context) => Some(context.write_lock.lock().await),
@@ -1618,7 +1387,7 @@ impl RecordBackend for PostgresStore {
     ) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
             (async move {
-                if !archive::tracking_active(self.archive_policy()) || !self.archive_gate().await? {
+                if !archive::tracking_active(self.archive_policy()) {
                     return Ok(false);
                 }
                 let context = self.wakeup_context();
@@ -1657,9 +1426,6 @@ impl RecordBackend for PostgresStore {
         Box::pin(async move {
             (async move {
                 archive::validate_object_key(&object_key)?;
-                if !self.archive_gate().await? {
-                    return Ok(None);
-                }
                 let context = self.wakeup_context();
                 let _projected = match &context {
                     Some(context) => Some(context.write_lock.lock().await),
@@ -1692,7 +1458,7 @@ impl RecordBackend for PostgresStore {
     ) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
             (async move {
-                if !archive::tracking_active(self.archive_policy()) || !self.archive_gate().await? {
+                if !archive::tracking_active(self.archive_policy()) {
                     return Ok(false);
                 }
                 let context = self.wakeup_context();
@@ -1733,9 +1499,6 @@ impl RecordBackend for PostgresStore {
     ) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
             (async move {
-                if !self.archive_gate().await? {
-                    return Ok(false);
-                }
                 let context = self.wakeup_context();
                 let _projected = match &context {
                     Some(context) => Some(context.write_lock.lock().await),
@@ -1776,9 +1539,6 @@ impl RecordBackend for PostgresStore {
     ) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
             (async move {
-                if !self.archive_gate().await? {
-                    return Ok(false);
-                }
                 let context = self.wakeup_context();
                 let _projected = match &context {
                     Some(context) => Some(context.write_lock.lock().await),
@@ -1811,9 +1571,6 @@ impl RecordBackend for PostgresStore {
     ) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
             (async move {
-                if !self.archive_gate().await? {
-                    return Ok(false);
-                }
                 let context = self.wakeup_context();
                 let _projected = match &context {
                     Some(context) => Some(context.write_lock.lock().await),
@@ -1845,9 +1602,6 @@ impl RecordBackend for PostgresStore {
     ) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
             (async move {
-                if !self.archive_gate().await? {
-                    return Ok(false);
-                }
                 let context = self.wakeup_context();
                 let _projected = match &context {
                     Some(context) => Some(context.write_lock.lock().await),
@@ -1880,9 +1634,6 @@ impl RecordBackend for PostgresStore {
     ) -> BoxFuture<'_, Result<Option<WorkspaceArchiveRow>, StoreError>> {
         Box::pin(async move {
             (async move {
-                if !self.archive_gate().await? {
-                    return Ok(None);
-                }
                 let context = self.wakeup_context();
                 let _projected = match &context {
                     Some(context) => Some(context.write_lock.lock().await),
@@ -1914,9 +1665,6 @@ impl RecordBackend for PostgresStore {
     ) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
             (async move {
-                if !self.archive_gate().await? {
-                    return Ok(false);
-                }
                 let context = self.wakeup_context();
                 let _projected = match &context {
                     Some(context) => Some(context.write_lock.lock().await),
@@ -1945,29 +1693,22 @@ impl RecordBackend for PostgresStore {
     ) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
             (async move {
-                let gate = self.archive_gate().await?;
-                let context = if gate { self.wakeup_context() } else { None };
+                let context = self.wakeup_context();
                 let _projected = match &context {
                     Some(context) => Some(context.write_lock.lock().await),
                     None => None,
                 };
                 let _write = self.write_lock.lock().await;
                 let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
-                let deleted = if gate {
-                    archive::delete_computer_workspace_archive(&mut tx.exec(), computer).await?
-                } else {
-                    false
-                };
+                let deleted =
+                    archive::delete_computer_workspace_archive(&mut tx.exec(), computer).await?;
                 // Missing commands return `UnclaimedCommand` and roll back the
                 // ledger delete with the transaction; already-settled commands are
                 // a harmless no-op.
                 auxiliary::settle_command(&mut tx.exec(), command, &result).await?;
-                let wrote = if gate {
-                    self.refresh_archive_wakeup_in_tx(&mut tx, context.as_ref(), Timestamp::now())
-                        .await?
-                } else {
-                    None
-                };
+                let wrote = self
+                    .refresh_archive_wakeup_in_tx(&mut tx, context.as_ref(), Timestamp::now())
+                    .await?;
                 self.commit_archive_ledger(tx, wrote).await?;
                 Ok(deleted)
             })
@@ -1980,9 +1721,6 @@ impl RecordBackend for PostgresStore {
         Box::pin(async move {
             (async move {
                 let policy = self.archive_policy();
-                if !self.archive_gate().await? {
-                    return Ok(None);
-                }
                 let mut tx = ScopedPgTx::begin_read(&self.pool, self.space_id).await?;
                 let due =
                     archive::earliest_archive_due(&mut tx.exec(), policy, Timestamp::now()).await?;
@@ -2737,9 +2475,7 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
     use std::time::Duration;
 
-    use crate::schema::{
-        BACKGROUND_PROCESSES_SCHEMA_VERSION, SCHEMA_VERSION, WORKSPACE_ARCHIVES_SCHEMA_VERSION,
-    };
+    use crate::schema::SCHEMA_VERSION;
     use neha::record::{Author, EventDraft, EventKind};
     use neha::seq::Seq;
     use serde_json::json;
@@ -4831,128 +4567,6 @@ mod tests {
         reopened.close().await.unwrap();
     }
 
-    #[test]
-    fn the_background_processes_gate_latches_open_and_never_closes() {
-        let gate = BackgroundProcessesReady::default();
-        assert!(!gate.is_open());
-        assert!(
-            !gate.observe(false),
-            "a pre-baseline answer keeps the gate closed"
-        );
-        assert!(gate.observe(true), "the fixed baseline opens the gate");
-        assert!(
-            gate.observe(false),
-            "an opened gate never closes again, so the steady state skips the query"
-        );
-        assert!(gate.is_open());
-    }
-
-    #[test]
-    fn the_workspace_archives_gate_latches_open_and_never_closes() {
-        let gate = WorkspaceArchivesReady::default();
-        assert!(!gate.is_open());
-        assert!(
-            !gate.observe(false),
-            "a pre-baseline answer keeps the archive gate closed"
-        );
-        assert!(gate.observe(true), "the fixed baseline opens the gate");
-        assert!(
-            gate.observe(false),
-            "an opened gate never closes again, so the steady state skips the query"
-        );
-        assert!(gate.is_open());
-    }
-
-    #[tokio::test]
-    async fn workspace_archives_open_at_the_fixed_schema_45_baseline() {
-        let Some(url) = crate::postgres::test_database_url() else {
-            eprintln!(
-                "skipping PostgreSQL workspace-archive readiness test: \
-                 NEHA_TEST_DATABASE_URL is not set"
-            );
-            return;
-        };
-        // This case mutates `neha_schema`, so it needs a schema of its own.
-        let (pool, schema) = test_pool(&url).await.unwrap();
-        let space = Id::new();
-        // This build writes schema 47, but archive persistence is gated on the
-        // fixed schema 45 baseline: a reader below 45 cannot preserve an
-        // archive wakeup.
-        // Open on the supported baseline, then lower `min_reader_version` below
-        // the fixed schema 45 gate to prove archive writes stay skipped until
-        // the gate opens (mirroring the fixed schema 44 background-process test).
-        let record = open_record((*pool).clone(), space).await;
-        sqlx::query("UPDATE neha_schema SET min_reader_version = $1")
-            .bind(WORKSPACE_ARCHIVES_SCHEMA_VERSION - 1)
-            .execute(&*pool)
-            .await
-            .unwrap();
-        record.set_workspace_archive_idle_days(7);
-        assert!(
-            !record.workspace_archives_ready().await.unwrap(),
-            "a reader below schema 45 is not ready for archive wakeups"
-        );
-        let computer = Id::new();
-        let now = Timestamp::now().as_microseconds();
-        record.record_workspace_awake(computer, now).await.unwrap();
-        record
-            .record_computer_unassigned(computer, now)
-            .await
-            .unwrap();
-        assert_eq!(
-            record.computer_workspace_archive(computer).await.unwrap(),
-            None,
-            "archive writes are silently skipped before the gate opens"
-        );
-        assert_eq!(
-            record.earliest_archive_due_at().await.unwrap(),
-            None,
-            "archive wakeups are silently skipped before the fixed baseline"
-        );
-        // The fixed schema 45 baseline raises the minimum reader version; the
-        // gate latches open during the v45 to v46 rolling upgrade even though
-        // this build writes schema 46.
-        sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
-            .bind(WORKSPACE_ARCHIVES_SCHEMA_VERSION)
-            .execute(&*pool)
-            .await
-            .unwrap();
-        assert!(
-            record.workspace_archives_ready().await.unwrap(),
-            "min_reader_version 45 opens the archive gate under SCHEMA_VERSION 46"
-        );
-        record.record_workspace_awake(computer, now).await.unwrap();
-        record
-            .record_computer_unassigned(computer, now)
-            .await
-            .unwrap();
-        let row = record
-            .computer_workspace_archive(computer)
-            .await
-            .unwrap()
-            .expect("the archive row is written once the gate opens");
-        assert_eq!(
-            row.state,
-            crate::store::archive::WorkspaceArchiveState::Active
-        );
-        assert_eq!(row.unassigned_since, Some(now));
-        assert_eq!(
-            record.earliest_archive_due_at().await.unwrap(),
-            Some(Timestamp::from_microseconds(now).unwrap())
-        );
-        // Lowering the stored value again must not close the latched gate.
-        sqlx::query("UPDATE neha_schema SET min_reader_version = $1")
-            .bind(WORKSPACE_ARCHIVES_SCHEMA_VERSION - 1)
-            .execute(&*pool)
-            .await
-            .unwrap();
-        assert!(record.workspace_archives_ready().await.unwrap());
-        record.close().await.unwrap();
-        drop(record);
-        pool.close().await;
-        drop_test_schema(&url, &schema).await.unwrap();
-    }
-
     #[tokio::test]
     async fn archive_due_joins_append_refused_rebuild_and_passivation_wakeups() {
         use neha::record::{Author, EventDraft, EventKind};
@@ -5802,51 +5416,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[tokio::test]
-    async fn background_processes_readiness_latches_at_the_fixed_schema_44_baseline() {
-        let Some(url) = crate::postgres::test_database_url() else {
-            eprintln!(
-                "skipping PostgreSQL background-readiness test: NEHA_TEST_DATABASE_URL is not set"
-            );
-            return;
-        };
-        // This case mutates `neha_schema`, so it needs a schema of its own:
-        // the shared Space schema documents that its schema-global rows are
-        // read-only for the tests that share it.
-        let (pool, schema) = test_pool(&url).await.unwrap();
-        let space = Id::new();
-        let store = PostgresStore::open((*pool).clone(), space).await.unwrap();
-        let set_minimum_reader = |pool: &PgPool, minimum: i64| {
-            let pool = pool.clone();
-            async move {
-                let mut tx = ScopedPgTx::begin_space_tx(&pool, space).await.unwrap();
-                sqlx::query("UPDATE neha_schema SET min_reader_version = $1")
-                    .bind(minimum)
-                    .execute(tx.conn_mut())
-                    .await
-                    .unwrap();
-                tx.commit().await.unwrap();
-            }
-        };
-        // A reader below the fixed baseline must not receive persisted
-        // background processes, because it cannot project their wakes.
-        set_minimum_reader(&pool, BACKGROUND_PROCESSES_SCHEMA_VERSION - 1).await;
-        assert!(!store.background_processes_ready().await.unwrap());
-        // The fixed schema 44 baseline opens the gate under SCHEMA_VERSION 46,
-        // and lowering the stored value again must not close it.
-        set_minimum_reader(&pool, BACKGROUND_PROCESSES_SCHEMA_VERSION).await;
-        assert!(
-            store.background_processes_ready().await.unwrap(),
-            "min_reader_version 44 opens the background-process gate under SCHEMA_VERSION 46"
-        );
-        set_minimum_reader(&pool, BACKGROUND_PROCESSES_SCHEMA_VERSION - 1).await;
-        assert!(store.background_processes_ready().await.unwrap());
-        store.close().await.unwrap();
-        drop(store);
-        pool.close().await;
-        drop_test_schema(&url, &schema).await.unwrap();
     }
 
     #[tokio::test]

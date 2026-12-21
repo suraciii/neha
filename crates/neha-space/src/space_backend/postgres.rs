@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures_util::future::BoxFuture;
 use neha::cluster::CLUSTER_LEASE_TTL_SECS;
@@ -35,26 +34,6 @@ use super::{OfflineDirectory, OfflineRoster, SpaceBackend, SpaceBackendError, of
 pub struct PgSpaceBackend {
     pool: PgPool,
     control_pool: PgPool,
-    /// Cached once the schema 38 additive projection tables are observed,
-    /// avoiding repeated catalog queries on every offline read.
-    additive_projections_present: Arc<AtomicBool>,
-}
-
-async fn check_additive_projections_present(
-    cached: &AtomicBool,
-    connection: &mut PgConnection,
-) -> Result<bool, sqlx::Error> {
-    if cached.load(Ordering::Relaxed) {
-        return Ok(true);
-    }
-    let tables = existing_tables(connection, &["file_scopes"])
-        .await
-        .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
-    let present = tables.len() == 1;
-    if present {
-        cached.store(true, Ordering::Relaxed);
-    }
-    Ok(present)
 }
 
 fn parse_optional_meta_seq(raw: Option<String>) -> Option<Option<Seq>> {
@@ -72,7 +51,6 @@ fn parse_optional_meta_seq(raw: Option<String>) -> Option<Option<Seq>> {
 async fn read_marker(
     transaction: &mut PgConnection,
     space_id: Id,
-    additive_cached: &AtomicBool,
 ) -> Result<Option<ProjectionMetadata>, sqlx::Error> {
     let row = sqlx::query(
         "WITH marker AS ( \
@@ -105,8 +83,6 @@ async fn read_marker(
     let Some(rebuild_cursor) = parse_optional_meta_seq(row.try_get("rebuild_cursor")?) else {
         return Ok(None);
     };
-    let additive_projections_present =
-        check_additive_projections_present(additive_cached, &mut *transaction).await?;
     let used_bot_workspace_dirs: Option<String> = row.try_get("used_bot_workspace_dirs")?;
     let used_bot_workspace_dirs = used_bot_workspace_dirs
         .and_then(|value| serde_json::from_str(&value).ok())
@@ -135,7 +111,6 @@ async fn read_marker(
         projection_seq: row.try_get("projection_seq")?,
         manifest_version: row.try_get("manifest_version")?,
         max_authority_kind_version: row.try_get("max_authority_kind_version")?,
-        additive_projections_present,
         hot_projections: None,
         has_projection_rows: None,
         used_bot_workspace_dirs,
@@ -181,7 +156,6 @@ fn parse_roster_watermark_row(row: &PgRow) -> Result<Option<Seq>, sqlx::Error> {
         projection_seq: row.try_get("projection_seq")?,
         manifest_version: row.try_get("manifest_version")?,
         max_authority_kind_version: row.try_get("max_authority_kind_version")?,
-        additive_projections_present: true,
         hot_projections: None,
         has_projection_rows: None,
         used_bot_workspace_dirs: Vec::new(),
@@ -201,33 +175,10 @@ fn parse_roster_watermark_row(row: &PgRow) -> Result<Option<Seq>, sqlx::Error> {
 impl PgSpaceBackend {
     #[doc(hidden)]
     pub fn new(pool: PgPool, control_pool: PgPool) -> Self {
-        Self {
-            pool,
-            control_pool,
-            additive_projections_present: Arc::new(AtomicBool::new(false)),
-        }
-    }
-
-    async fn ensure_additive_projections_present(&self) -> Result<bool, SpaceBackendError> {
-        if self.additive_projections_present.load(Ordering::Relaxed) {
-            return Ok(true);
-        }
-        let mut conn = self
-            .pool
-            .acquire()
-            .await
-            .map_err(crate::space_backend::database)?;
-        let present =
-            check_additive_projections_present(&self.additive_projections_present, &mut conn)
-                .await
-                .map_err(crate::space_backend::database)?;
-        Ok(present)
+        Self { pool, control_pool }
     }
 
     async fn read_roster_watermark(&self, space_id: Id) -> Result<Option<Seq>, SpaceBackendError> {
-        if !self.ensure_additive_projections_present().await? {
-            return Ok(None);
-        }
         let mut tx = ScopedPgTx::begin_read(&self.pool, space_id)
             .await
             .map_err(crate::space_backend::database)?;
@@ -249,7 +200,7 @@ impl PgSpaceBackend {
         &self,
         spaces: Vec<Id>,
     ) -> Result<HashMap<Id, Seq>, SpaceBackendError> {
-        if spaces.is_empty() || !self.ensure_additive_projections_present().await? {
+        if spaces.is_empty() {
             return Ok(HashMap::new());
         }
         let mut unique = Vec::with_capacity(spaces.len());
@@ -301,10 +252,9 @@ impl PgSpaceBackend {
             .await
             .map_err(crate::space_backend::database)?;
         let result: Result<Option<DirectDirectory>, SpaceBackendError> = async {
-            let Some(metadata) =
-                read_marker(tx.conn_mut(), space_id, &self.additive_projections_present)
-                    .await
-                    .map_err(crate::space_backend::database)?
+            let Some(metadata) = read_marker(tx.conn_mut(), space_id)
+                .await
+                .map_err(crate::space_backend::database)?
             else {
                 return Ok(None);
             };
@@ -374,10 +324,9 @@ impl PgSpaceBackend {
             .await
             .map_err(crate::space_backend::database)?;
         let result: Result<Option<DepartureImpact>, SpaceBackendError> = async {
-            let Some(metadata) =
-                read_marker(tx.conn_mut(), space_id, &self.additive_projections_present)
-                    .await
-                    .map_err(crate::space_backend::database)?
+            let Some(metadata) = read_marker(tx.conn_mut(), space_id)
+                .await
+                .map_err(crate::space_backend::database)?
             else {
                 return Ok(None);
             };

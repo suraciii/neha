@@ -624,30 +624,6 @@ mod tests {
         assert_eq!(daily.workday_calendar_known, None);
         let daily_json = serde_json::to_value(&daily).expect("a daily view serializes");
         assert!(daily_json.get("workday_calendar_known").is_none());
-
-        // A persisted row written before this field existed decodes with the
-        // default and keeps its legacy representation.
-        let dto: crate::entities::dto::StandingWorkDto =
-            serde_json::from_value(serde_json::json!({
-                "work": view.work,
-                "bot": view.bot,
-                "conversation": view.conversation,
-                "creator": view.creator,
-                "name": "old",
-                "trigger": {"kind": "schedule", "workdays": {"calendar": "CN", "time": "07:30"}},
-                "prompt": "old prompt",
-                "time_zone": "Asia/Shanghai",
-                "paused": false,
-                "done": false,
-                "next_due": "2026-02-13T00:00:00Z",
-                "failures": 0,
-                "seq": "1",
-            }))
-            .expect("an old DTO row without the field decodes");
-        assert_eq!(dto.workday_calendar_known, None);
-        let stored = StandingWorkView::from(dto);
-        assert_eq!(stored.workday_calendar_known, None);
-        assert_eq!(stored.work, view.work);
     }
 
     #[test]

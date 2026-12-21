@@ -1246,12 +1246,11 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
     /// Removes one User's persisted UI locale (called on member leave).
     fn delete_user_locale(&self, user: Id) -> BoxFuture<'_, Result<(), StoreError>>;
 
-    /// Reports whether this backend may persist background processes yet.
+    /// Reports whether this backend may persist background processes.
     ///
-    /// SQLite is always ready because one process owns its database. A
-    /// PostgreSQL Space becomes ready only after `--contract` raised
-    /// `min_reader_version`, so an N-1 Pod never sees a wake event it cannot
-    /// project; the answer latches for the process lifetime.
+    /// Every supported schema carries the background-process projection, so
+    /// both backends report ready; the method stays on the store seam for the
+    /// shared background-process writers and readers.
     fn background_processes_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>>;
     /// Inserts or replaces one background process.
     fn insert_background_process(
@@ -1328,16 +1327,11 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         session: String,
     ) -> BoxFuture<'_, Result<(), StoreError>>;
 
-    /// Reports whether this backend may use the Workspace archive ledger yet.
+    /// Reports whether this backend may use the Workspace archive ledger.
     ///
-    /// SQLite is always ready because one process owns its database. A
-    /// PostgreSQL Space becomes ready once `neha_schema.min_reader_version`
-    /// reaches the fixed `WORKSPACE_ARCHIVES_SCHEMA_VERSION`
-    /// baseline (schema 45; an expanded 45/45 target already qualifies), so a
-    /// schema-45 reader never has an archive row or wakeup it cannot
-    /// understand; the answer latches for the process lifetime. Until then
-    /// every archive read and write below is a silent no-op, which is what
-    /// keeps an expanded but not yet contracted schema safe for N-1 readers.
+    /// Every supported schema carries the archive table and a reader that
+    /// preserves its wakeup, so both backends report ready; the method stays on
+    /// the store seam for the shared archive readers and writers.
     fn workspace_archives_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>>;
     /// Installs the Workspace archive idle-days and always-on policy.
     ///
@@ -1490,10 +1484,9 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
     /// Whether runtime open may rebuild projections from `seq0` when the
     /// projection trust markers are untrusted.
     ///
-    /// SQLite still upgrades Spaces created before schema 56 through this
-    /// path; PostgreSQL requires schema 56+, treats canonical tables as
-    /// authoritative, and fails closed instead. Offline `migrate-db` rebuilds
-    /// are separate from this runtime gate.
+    /// SQLite rebuilds its local cache on open; PostgreSQL treats canonical
+    /// tables as authoritative and fails closed instead. Offline `migrate-db`
+    /// rebuilds are separate from this runtime gate.
     fn runtime_projection_rebuild_supported(&self) -> bool {
         true
     }

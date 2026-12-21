@@ -316,51 +316,6 @@ async fn restore_handles_sqlite_wal_sidecars_without_restoring_stale_credentials
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn restore_migrates_a_legacy_space_database_and_rejects_its_old_token() {
-    let fixture = Fixture::new();
-    fs::create_dir_all(fixture.data.join("host")).expect("the Host directory");
-    let mut host = connect_new(&fixture.data.join("host/host.db")).await;
-    sqlx::query("CREATE TABLE host_accounts (id TEXT PRIMARY KEY, email TEXT NOT NULL)")
-        .execute(&mut host)
-        .await
-        .expect("Host accounts");
-    host.close().await.expect("close the Host database");
-
-    let legacy = fixture
-        .data
-        .join("spaces")
-        .join(SPACE_ID)
-        .join("db/neha-1.sqlite3");
-    create_legacy_space_database(&legacy, "legacy-token").await;
-    assert_success(&backup(&fixture.data, &fixture.snapshot));
-
-    let restored = fixture._root.path().join("restored");
-    assert_success(&restore(&fixture.snapshot, &restored, false));
-    let space = restored.join("spaces").join(SPACE_ID);
-    assert!(!space.join("db/neha-1.sqlite3").exists());
-    assert!(space.join("db/neha.sqlite3").is_file());
-    assert_eq!(mode(&space.join("db/neha.sqlite3")), 0o600);
-    let mut database = connect(&space.join("db/neha.sqlite3")).await;
-    for retired in ["tokens", "sessions"] {
-        let present: Option<i64> =
-            sqlx::query_scalar("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
-                .bind(retired)
-                .fetch_optional(&mut database)
-                .await
-                .expect("check retired legacy table");
-        assert!(
-            present.is_none(),
-            "schema 39 restore migration must drop retired {retired} table"
-        );
-    }
-    assert_eq!(count(&mut database, "accounts").await, 1);
-    database.close().await.expect("close the migrated database");
-
-    // Legacy Space tokens and sessions are dropped during v1 -> v39 migration;
-    // the assertions above prove neither table survives the restore.
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_real_multi_space_deployment_round_trip_rejects_the_old_cookie() {
     let root = tempfile::tempdir().expect("a deployment directory");
     let data = root.path().join("data");
@@ -776,29 +731,30 @@ async fn restore_ignores_credential_tables_that_do_not_exist() {
             .join("db/neha.sqlite3"),
     )
     .await;
-    sqlx::query("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-        .execute(&mut space)
+    neha_record_sql::schema::migrate(&mut space)
         .await
-        .expect("Space metadata");
-    sqlx::query("CREATE TABLE space_secrets (name TEXT PRIMARY KEY, ciphertext BLOB NOT NULL, updated_at INTEGER NOT NULL)")
-        .execute(&mut space)
-        .await
-        .expect("Space auxiliary secrets");
-    sqlx::query("CREATE TABLE events (seq INTEGER PRIMARY KEY, data TEXT NOT NULL)")
-        .execute(&mut space)
-        .await
-        .expect("Space events");
-    sqlx::query("INSERT INTO events VALUES (1, 'keep')")
-        .execute(&mut space)
-        .await
-        .expect("an event");
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "PRAGMA user_version = {}",
-        neha_space::SCHEMA_VERSION
-    )))
+        .expect("a current Space schema");
+    // A restored current schema may predate or omit the live credential
+    // tables; restore invalidation tolerates their absence, so drop them from
+    // an otherwise valid current schema.
+    for table in SPACE_TABLES {
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
+            .execute(&mut space)
+            .await
+            .expect("drop a Space credential table");
+    }
+    sqlx::query(
+        "INSERT INTO events \
+         (seq, kind, class, version, at, author, acting, command, data) \
+         VALUES (1, 'x', 'presentation', 1, 0, '{}', NULL, NULL, 'keep')",
+    )
     .execute(&mut space)
     .await
-    .expect("the current schema version");
+    .expect("an event");
+    sqlx::query("UPDATE meta SET value = '1' WHERE key = 'last_seq'")
+        .execute(&mut space)
+        .await
+        .expect("the event cursor");
     space.close().await.expect("close the Space database");
 
     assert_success(&backup(&fixture.data, &fixture.snapshot));
@@ -909,35 +865,29 @@ async fn seeded_fixture() -> Fixture {
             .join("db/neha.sqlite3"),
     )
     .await;
+    neha_record_sql::schema::migrate(&mut space)
+        .await
+        .expect("a current Space schema");
     for statement in [
-        "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
-        "CREATE TABLE space_secrets (name TEXT PRIMARY KEY, ciphertext BLOB NOT NULL, updated_at INTEGER NOT NULL)",
-        "CREATE TABLE push_subscriptions (endpoint TEXT PRIMARY KEY, account_id TEXT NOT NULL, session_id TEXT, p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at INTEGER NOT NULL)",
-        "CREATE TABLE accounts (id TEXT PRIMARY KEY, display_name TEXT NOT NULL)",
-        "CREATE TABLE events (seq INTEGER PRIMARY KEY, data TEXT NOT NULL)",
-        "INSERT INTO accounts VALUES ('space-account', 'Owner')",
-        "INSERT INTO events VALUES (1, 'keep this event')",
+        "UPDATE meta SET value = '1' WHERE key = 'last_seq'",
+        "INSERT INTO accounts (id, display_name, password_hash, is_admin, created_at, role) \
+         VALUES ('space-account', 'Owner', 'hash', 0, 0, 'member')",
+        "INSERT INTO events \
+         (seq, kind, class, version, at, author, acting, command, data) \
+         VALUES (1, 'x', 'presentation', 1, 0, '{}', NULL, NULL, 'keep this event')",
+        "INSERT INTO computer_tokens (token_hash, computer_id, created_at, finalized) \
+         VALUES (x'01', 'computer-old', 0, 1)",
+        "INSERT INTO computer_codes \
+         (device_id, code_hash, poll_hash, token_hash, machine, workspace, owner, computer, created_at, expires_at, tries, source) \
+         VALUES ('old-code', x'02', x'03', x'01', 'machine', 'workspace', NULL, NULL, 0, 1, 0, '')",
+        "INSERT INTO computer_tickets (ticket_hash, owner, created_at, expires_at) \
+         VALUES (x'04', x'05', 0, 1)",
     ] {
         sqlx::query(statement)
             .execute(&mut space)
             .await
             .expect(statement);
     }
-    for table in SPACE_TABLES {
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "CREATE TABLE {table} (id TEXT PRIMARY KEY); INSERT INTO {table} VALUES ('old')"
-        )))
-        .execute(&mut space)
-        .await
-        .expect("a Space credential table");
-    }
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "PRAGMA user_version = {}",
-        neha_space::SCHEMA_VERSION
-    )))
-    .execute(&mut space)
-    .await
-    .expect("the current schema version");
     space.close().await.expect("close the Space database");
     set_mode(
         &fixture
@@ -948,42 +898,6 @@ async fn seeded_fixture() -> Fixture {
         0o600,
     );
     fixture
-}
-
-async fn create_legacy_space_database(path: &Path, token: &str) {
-    fs::create_dir_all(path.parent().expect("a database parent")).expect("the database directory");
-    let mut connection = connect_new(path).await;
-    for statement in [
-        "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
-        "INSERT INTO meta (key, value) VALUES ('last_seq', '0')",
-        "CREATE TABLE events (seq INTEGER PRIMARY KEY, kind TEXT NOT NULL, class TEXT NOT NULL, version INTEGER NOT NULL, at INTEGER NOT NULL, author TEXT NOT NULL, acting TEXT, command TEXT, data TEXT NOT NULL)",
-        "CREATE INDEX events_command ON events(command)",
-        "CREATE TABLE commands (command_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, first_seq INTEGER NOT NULL, last_seq INTEGER NOT NULL, result TEXT)",
-        "CREATE TABLE accounts (id TEXT PRIMARY KEY, display_name TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, is_admin INTEGER NOT NULL, created_at INTEGER NOT NULL)",
-        "CREATE TABLE tokens (token_hash BLOB PRIMARY KEY, account_id TEXT NOT NULL, created_at INTEGER NOT NULL)",
-        "PRAGMA user_version = 1",
-    ] {
-        sqlx::query(statement)
-            .execute(&mut connection)
-            .await
-            .expect(statement);
-    }
-    sqlx::query(
-        "INSERT INTO accounts (id, display_name, password_hash, is_admin, created_at) \
-         VALUES ('22222222-2222-4222-8222-222222222222', 'Legacy Owner', 'unused', 1, 0)",
-    )
-    .execute(&mut connection)
-    .await
-    .expect("a legacy account");
-    sqlx::query("INSERT INTO tokens (token_hash, account_id, created_at) VALUES (?, ?, ?)")
-        .bind(Sha256::digest(token.as_bytes()).as_slice())
-        .bind("22222222-2222-4222-8222-222222222222")
-        .bind(neha::time::Timestamp::now().as_microseconds())
-        .execute(&mut connection)
-        .await
-        .expect("a legacy token");
-    connection.close().await.expect("close the legacy database");
-    set_mode(path, 0o600);
 }
 
 struct RunningDeployment {

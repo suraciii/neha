@@ -1128,6 +1128,20 @@ fn representative_success_prefixes_match_including_cascades() {
         seq,
     ));
     seq += 1;
+    events.push(acted_event(
+        EventKind::TaskStateChanged,
+        Author::Bot(bot),
+        owner,
+        serde_json::json!({
+            "task": task,
+            "state": "failed",
+            "run": null,
+            "bot": null,
+            "by": owner,
+        }),
+        seq,
+    ));
+    seq += 1;
     let mut former_members = vec![member, owner];
     former_members.sort_unstable();
     events.push(event(
@@ -2437,6 +2451,29 @@ fn multiple_tasks_for_one_run_keep_btree_selection_order() {
             owner,
             run_finished(run, "failed"),
             7,
+        ),
+    );
+    assert_eq!(
+        direct.task(small).unwrap().state,
+        TaskState::Claimed,
+        "a finished Run leaves the Task to its recorded transition"
+    );
+    apply_both_cold_ok(
+        &mut direct,
+        &mut overlay,
+        &mut cold,
+        &acted_event(
+            EventKind::TaskStateChanged,
+            Author::Bot(bot),
+            owner,
+            serde_json::json!({
+                "task": small,
+                "state": "failed",
+                "run": null,
+                "bot": null,
+                "by": owner,
+            }),
+            8,
         ),
     );
     assert_eq!(direct.task(small).unwrap().state, TaskState::Failed);

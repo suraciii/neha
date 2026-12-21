@@ -7810,7 +7810,6 @@ async fn int4_projections_cold_read_metadata_and_aux_parity<F: ContractFixture>(
     // projection_metadata() + rebuild_projections() parity.
     let meta = fixture.store.projection_metadata().await.unwrap();
     assert_eq!(meta.last_seq, last_seq);
-    assert!(meta.additive_projections_present);
     assert_eq!(
         meta.trust(crate::schema::build_schema_version()),
         ProjectionTrust::Trusted

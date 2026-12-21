@@ -228,6 +228,132 @@ impl ClaimSpace {
         .acting(self.owner)
     }
 
+    /// The Computer the Task's Bot works on.
+    fn computer(&self) -> Id {
+        self.space.plane.state.read().unwrap().bots[&self.bot].computer
+    }
+
+    /// An unattended Approval request that parks `run` on a person's answer.
+    fn requests_approval(&self, run: Id, approval: Id) -> EventDraft {
+        EventDraft::new(
+            EventKind::ApprovalRequested,
+            Author::Bot(self.bot),
+            json!({
+                "approval": approval,
+                "run": run,
+                "bot": self.bot,
+                "computer": self.computer(),
+                "chat": self.group,
+                "acting": self.owner,
+                "action": Id::new(),
+                "index": 0,
+                "step": 1,
+                "call": "call-approval",
+                "tool": "shell",
+                "arguments": {"command": "true"},
+                "summary": "run a shell command",
+                "reason": "rule",
+                "cautions": [],
+                "expires_at": "2030-01-01T00:00:00Z",
+            }),
+        )
+        .acting(self.owner)
+    }
+
+    /// The unattended Approval expiry that releases `run`.
+    fn approval_expires(&self, run: Id, approval: Id) -> EventDraft {
+        EventDraft::new(
+            EventKind::ApprovalExpired,
+            Author::Bot(self.bot),
+            json!({"approval": approval, "run": run}),
+        )
+        .acting(self.owner)
+    }
+
+    /// A Bot Message carrying a Question Card, followed by its Question request.
+    fn requests_question(&self, run: Id, question: Id, message: Id) -> Vec<EventDraft> {
+        vec![
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::Bot(self.bot),
+                json!({
+                    "message": message,
+                    "chat": self.group,
+                    "text": "Continue?",
+                    "run": run,
+                    "card": {
+                        "kind": "question",
+                        "question": question,
+                        "input": {"text": "Continue?"},
+                    },
+                }),
+            )
+            .acting(self.owner),
+            EventDraft::new(
+                EventKind::QuestionRequested,
+                Author::Bot(self.bot),
+                json!({
+                    "question": question,
+                    "message": message,
+                    "run": run,
+                    "chat": self.group,
+                    "bot": self.bot,
+                    "acting": self.owner,
+                    "step": 1,
+                    "index": 0,
+                    "call": "call-question",
+                    "input": {"text": "Continue?"},
+                    "expires_at": "2030-01-01T00:00:00Z",
+                }),
+            )
+            .acting(self.owner),
+        ]
+    }
+
+    /// The unattended Question expiry that releases `run`.
+    fn question_expires(&self, run: Id, question: Id) -> EventDraft {
+        EventDraft::new(
+            EventKind::QuestionExpired,
+            Author::Bot(self.bot),
+            json!({"question": question, "run": run}),
+        )
+        .acting(self.owner)
+    }
+
+    /// An unattended credential request that parks `run` on a person's answer.
+    fn requests_credential(&self, run: Id, request: Id) -> EventDraft {
+        EventDraft::new(
+            EventKind::VaultRequested,
+            Author::Bot(self.bot),
+            json!({
+                "request": request,
+                "run": run,
+                "chat": self.group,
+                "bot": self.bot,
+                "acting": self.owner,
+                "step": 1,
+                "index": 0,
+                "call": "call-credential",
+                "kind": "secret",
+                "name": "site-api-key",
+                "label": "Site API key",
+                "purpose": "Use it to call the site.",
+                "replace": null,
+            }),
+        )
+        .acting(self.owner)
+    }
+
+    /// The unattended credential expiry that releases `run`.
+    fn credential_expires(&self, run: Id, request: Id) -> EventDraft {
+        EventDraft::new(
+            EventKind::CredentialExpired,
+            Author::Bot(self.bot),
+            json!({"request": request, "run": run}),
+        )
+        .acting(self.owner)
+    }
+
     /// The acting User's Not now, which releases the wait `request` opened.
     fn releases(&self, run: Id, request: Id) -> EventDraft {
         EventDraft::new(
@@ -2391,4 +2517,81 @@ async fn bot_host_verifies_board_task_and_process_event_origin_messages() {
         !space.plane.has_pending_claim_work(child_run).await.unwrap(),
         "a Subagent Run itself never reports pending claim work"
     );
+}
+
+#[tokio::test]
+async fn an_expired_unattended_wait_reclaims_the_blocked_task() {
+    for kind in ["approval", "question", "credential"] {
+        let mut scope = ClaimSpace::open().await;
+        let request = Id::new();
+        let (requests, expiry) = match kind {
+            "approval" => (
+                vec![scope.requests_approval(scope.parent, request)],
+                scope.approval_expires(scope.parent, request),
+            ),
+            "question" => (
+                scope.requests_question(scope.parent, request, Id::new()),
+                scope.question_expires(scope.parent, request),
+            ),
+            "credential" => (
+                vec![scope.requests_credential(scope.parent, request)],
+                scope.credential_expires(scope.parent, request),
+            ),
+            other => panic!("unsupported wait kind {other}"),
+        };
+        scope.record(requests, "requests").await;
+        let (_, sql, replayed) = scope.task_everywhere().await;
+        for (where_, task) in [("SQL", &sql), ("replay", &replayed)] {
+            assert_eq!(
+                task.state,
+                neha::record::TaskState::Blocked,
+                "{kind}: {where_} blocks the Task while the wait is pending"
+            );
+            assert_eq!(task.active_run, Some(scope.parent), "{kind}: {where_}");
+        }
+
+        let expiry_kind = expiry.kind;
+        scope.record(vec![expiry], "expires").await;
+        let (_, sql, replayed) = scope.task_everywhere().await;
+        for (where_, task) in [("SQL", &sql), ("replay", &replayed)] {
+            assert_eq!(
+                task.state,
+                neha::record::TaskState::Claimed,
+                "{kind}: {where_} reclaims the Task once nobody answers"
+            );
+            assert_eq!(task.active_run, Some(scope.parent), "{kind}: {where_}");
+        }
+        let states: Vec<Value> = scope
+            .transitions()
+            .await
+            .iter()
+            .map(|event| event.data["state"].clone())
+            .collect();
+        assert_eq!(
+            states,
+            vec![json!("claimed"), json!("blocked"), json!("claimed")],
+            "{kind}: one block and one reclaim after the expiry: {states:?}"
+        );
+        // The expiry event and the reclaim commit in the same batch, with the
+        // Task transition written before the wait release it answers.
+        let events = scope
+            .space
+            .plane
+            .store
+            .events_from(Seq::ZERO, 10_000)
+            .await
+            .unwrap()
+            .events;
+        let expired = events
+            .iter()
+            .position(|event| event.kind == expiry_kind)
+            .expect("the expiry event is recorded");
+        let challenged = &events[expired - 1];
+        assert_eq!(challenged.kind, EventKind::TaskStateChanged, "{kind}");
+        assert_eq!(challenged.data["state"], json!("claimed"), "{kind}");
+        assert_eq!(
+            challenged.command, events[expired].command,
+            "{kind}: the reclaim commits with its expiry"
+        );
+    }
 }
