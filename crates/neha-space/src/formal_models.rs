@@ -1697,6 +1697,7 @@ enum BoardAction {
     ChildCancelled(u8),
     DeliveryPumpQueuesRun,
     DeliveryPumpBudgetExhausted,
+    ProcessWakeQueuesRun,
     ClaimWalkTemporarilyUnresolved,
     ClaimWalkRecovers,
     ExplicitTaskCancel,
@@ -1710,6 +1711,7 @@ struct BoardCoverage {
     canceled: usize,
     blocked_on_child: usize,
     rebound_to_delivery: usize,
+    rebound_to_process_wake: usize,
     budget_failures: usize,
     unresolved_holds: usize,
 }
@@ -1741,6 +1743,7 @@ impl BoardHarness {
         &self,
         model: BoardModelState,
         delivery_queued: bool,
+        process_wake_queued: bool,
         budget_exhausted: bool,
     ) -> (State, Snapshot) {
         let mut state = State::default();
@@ -1834,6 +1837,7 @@ impl BoardHarness {
         );
 
         let delivery = delivery_queued.then_some(self.binding_ids[chain_len]);
+        let process_wake = process_wake_queued.then_some(self.binding_ids[chain_len]);
         let waiting = model.bound_human_wait || any_child_waiting;
 
         (
@@ -1845,6 +1849,7 @@ impl BoardHarness {
                 active_children,
                 undelivered,
                 delivery,
+                process_wake,
                 budget_exhausted: budget_exhausted.then_some(u32::from(MAX_MODEL_DELIVERIES)),
                 resolved: model.resolved,
             },
@@ -1857,13 +1862,19 @@ impl BoardHarness {
         &self,
         mut state: BoardModelState,
         delivery_queued: bool,
+        process_wake_queued: bool,
         budget_exhausted: bool,
         coverage: &mut BoardCoverage,
     ) -> Result<BoardModelState, String> {
         if !state.task.is_bound() {
             return Ok(state);
         }
-        let (real_state, snapshot) = self.build_snapshot(state, delivery_queued, budget_exhausted);
+        let (real_state, snapshot) = self.build_snapshot(
+            state,
+            delivery_queued,
+            process_wake_queued,
+            budget_exhausted,
+        );
         let steps = continuation_steps(&snapshot);
 
         // Invariant: unreadable/unresolved claim MUST emit zero steps and hold `Blocked`.
@@ -1922,18 +1933,22 @@ impl BoardHarness {
                 Step::Claim => {
                     state.task = ModelTaskState::Claimed;
                 }
-                Step::Bind(_delivery_run) => {
-                    // Delivery Run consumes all finished undelivered results and takes binding.
+                Step::Bind(_next_run) => {
                     state.task = ModelTaskState::Claimed;
                     state.bound = Some(ModelRunStatus::Queued);
                     state.bound_human_wait = false;
                     state.deliveries_used = state.deliveries_used.saturating_add(1);
-                    for slot in &mut state.children {
-                        if *slot == ChildSlot::FinishedUndelivered {
-                            *slot = ChildSlot::FinishedDelivered;
+                    if delivery_queued && snapshot.undelivered > 0 {
+                        // Delivery Run consumes all finished undelivered results and takes binding.
+                        for slot in &mut state.children {
+                            if *slot == ChildSlot::FinishedUndelivered {
+                                *slot = ChildSlot::FinishedDelivered;
+                            }
                         }
+                        coverage.rebound_to_delivery += 1;
+                    } else {
+                        coverage.rebound_to_process_wake += 1;
                     }
-                    coverage.rebound_to_delivery += 1;
                 }
                 Step::Settle {
                     state: target,
@@ -2078,14 +2093,14 @@ impl BoardModelState {
         if self.bound == Some(ModelRunStatus::Queued) {
             let mut s = *self;
             s.bound = Some(ModelRunStatus::Running);
-            let s = harness.apply_reactor(s, false, false, coverage)?;
+            let s = harness.apply_reactor(s, false, false, false, coverage)?;
             nexts.push((BoardAction::BoundStarts, s));
         }
         if self.bound == Some(ModelRunStatus::Running) {
             let mut s = *self;
             s.bound = Some(ModelRunStatus::Waiting);
             s.bound_human_wait = true;
-            let s = harness.apply_reactor(s, false, false, coverage)?;
+            let s = harness.apply_reactor(s, false, false, false, coverage)?;
             nexts.push((BoardAction::BoundAsksHuman, s));
 
             for terminal in [
@@ -2096,7 +2111,7 @@ impl BoardModelState {
                 let mut s = *self;
                 s.bound = Some(terminal);
                 s.bound_human_wait = false;
-                let s = harness.apply_reactor(s, false, false, coverage)?;
+                let s = harness.apply_reactor(s, false, false, false, coverage)?;
                 nexts.push((BoardAction::BoundFinishes(terminal), s));
             }
         }
@@ -2104,14 +2119,14 @@ impl BoardModelState {
             let mut s = *self;
             s.bound = Some(ModelRunStatus::Running);
             s.bound_human_wait = false;
-            let s = harness.apply_reactor(s, false, false, coverage)?;
+            let s = harness.apply_reactor(s, false, false, false, coverage)?;
             nexts.push((BoardAction::BoundWaitAnswered, s));
 
             for terminal in [ModelRunStatus::Failed, ModelRunStatus::Cancelled] {
                 let mut s = *self;
                 s.bound = Some(terminal);
                 s.bound_human_wait = false;
-                let s = harness.apply_reactor(s, false, false, coverage)?;
+                let s = harness.apply_reactor(s, false, false, false, coverage)?;
                 nexts.push((BoardAction::BoundFinishes(terminal), s));
             }
         }
@@ -2121,7 +2136,7 @@ impl BoardModelState {
             let mut s = *self;
             s.bound = None;
             s.bound_human_wait = false;
-            let s = harness.apply_reactor(s, false, false, coverage)?;
+            let s = harness.apply_reactor(s, false, false, false, coverage)?;
             nexts.push((BoardAction::BoundRecordMissing, s));
         }
 
@@ -2134,35 +2149,35 @@ impl BoardModelState {
                     if self.bound == Some(ModelRunStatus::Running) {
                         let mut s = *self;
                         s.children[idx] = ChildSlot::Active { waiting: false };
-                        let s = harness.apply_reactor(s, false, false, coverage)?;
+                        let s = harness.apply_reactor(s, false, false, false, coverage)?;
                         nexts.push((BoardAction::SpawnChild(slot_id), s));
                     }
                 }
                 ChildSlot::Active { waiting: false } => {
                     let mut s = *self;
                     s.children[idx] = ChildSlot::Active { waiting: true };
-                    let s = harness.apply_reactor(s, false, false, coverage)?;
+                    let s = harness.apply_reactor(s, false, false, false, coverage)?;
                     nexts.push((BoardAction::ChildAsksHuman(slot_id), s));
 
                     let mut s = *self;
                     s.children[idx] = ChildSlot::FinishedUndelivered;
-                    let s = harness.apply_reactor(s, false, false, coverage)?;
+                    let s = harness.apply_reactor(s, false, false, false, coverage)?;
                     nexts.push((BoardAction::ChildFinishes(slot_id), s));
 
                     let mut s = *self;
                     s.children[idx] = ChildSlot::Cancelled;
-                    let s = harness.apply_reactor(s, false, false, coverage)?;
+                    let s = harness.apply_reactor(s, false, false, false, coverage)?;
                     nexts.push((BoardAction::ChildCancelled(slot_id), s));
                 }
                 ChildSlot::Active { waiting: true } => {
                     let mut s = *self;
                     s.children[idx] = ChildSlot::Active { waiting: false };
-                    let s = harness.apply_reactor(s, false, false, coverage)?;
+                    let s = harness.apply_reactor(s, false, false, false, coverage)?;
                     nexts.push((BoardAction::ChildWaitAnswered(slot_id), s));
 
                     let mut s = *self;
                     s.children[idx] = ChildSlot::Cancelled;
-                    let s = harness.apply_reactor(s, false, false, coverage)?;
+                    let s = harness.apply_reactor(s, false, false, false, coverage)?;
                     nexts.push((BoardAction::ChildCancelled(slot_id), s));
                 }
                 ChildSlot::FinishedUndelivered
@@ -2178,24 +2193,36 @@ impl BoardModelState {
             && !self.any_human_wait()
         {
             if self.deliveries_used < MAX_MODEL_DELIVERIES {
-                let s = harness.apply_reactor(*self, true, false, coverage)?;
+                let s = harness.apply_reactor(*self, true, false, false, coverage)?;
                 nexts.push((BoardAction::DeliveryPumpQueuesRun, s));
             } else {
-                let s = harness.apply_reactor(*self, false, true, coverage)?;
+                let s = harness.apply_reactor(*self, false, false, true, coverage)?;
                 nexts.push((BoardAction::DeliveryPumpBudgetExhausted, s));
             }
+        }
+
+        // 4b. A linked ProcessEvent wake arrives while the claim succeeded and
+        //     stays held open by an active child/background process.
+        if self.bound == Some(ModelRunStatus::Succeeded)
+            && self.undelivered_children() == 0
+            && self.active_children() > 0
+            && !self.any_human_wait()
+            && self.deliveries_used < MAX_MODEL_DELIVERIES
+        {
+            let s = harness.apply_reactor(*self, false, true, false, coverage)?;
+            nexts.push((BoardAction::ProcessWakeQueuesRun, s));
         }
 
         // 5. Cold claim walk transiently unreadable (`resolved = false`) and recovery (`resolved = true`).
         if self.resolved {
             let mut s = *self;
             s.resolved = false;
-            let s = harness.apply_reactor(s, false, false, coverage)?;
+            let s = harness.apply_reactor(s, false, false, false, coverage)?;
             nexts.push((BoardAction::ClaimWalkTemporarilyUnresolved, s));
         } else {
             let mut s = *self;
             s.resolved = true;
-            let s = harness.apply_reactor(s, false, false, coverage)?;
+            let s = harness.apply_reactor(s, false, false, false, coverage)?;
             nexts.push((BoardAction::ClaimWalkRecovers, s));
         }
 
@@ -2345,6 +2372,10 @@ fn board_claim_chain_settlement_exhaustive_bfs() {
     assert!(
         coverage.rebound_to_delivery > 0,
         "model must rebind Task to SubagentDelivery Run"
+    );
+    assert!(
+        coverage.rebound_to_process_wake > 0,
+        "model must rebind Task to ProcessEvent wake Run"
     );
     assert!(
         coverage.budget_failures > 0,

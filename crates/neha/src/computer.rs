@@ -1301,11 +1301,16 @@ fn is_zero(value: &usize) -> bool {
     *value == 0
 }
 
-/// How long an exited background session is kept so its wake can be read.
+/// How long a Computer keeps an exited background session's in-memory output
+/// buffer so its wake can be read.
 ///
 /// The record is reclaimed after this even if its output was never read: the
 /// wake names the session, and the Space keeps its own copy of the tail.
 pub const EXITED_BACKGROUND_RETENTION: Duration = Duration::from_secs(30 * 60);
+/// How long the Space retains an exited background session's lightweight
+/// metadata (working directory, label, command summary for one-click resume)
+/// in SQL after it exits.
+pub const EXITED_BACKGROUND_METADATA_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// The default longest a one-shot watch may stay armed, in seconds.
 pub const DEFAULT_WATCH_MAX_SECS: u32 = 600;
 /// The most output one process read returns across both streams.

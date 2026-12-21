@@ -365,6 +365,8 @@ pub async fn bump_background_process_auto_wakes(
 /// A fired frame can arrive after the Run re-armed the session; clearing by
 /// session alone would silently disarm the new watch. The `watch_id` predicate
 /// makes the late frame a no-op (zero rows) and keeps the newer generation.
+/// `watch_max_secs` is retained so a silence-wake turn renewing the watch with
+/// only `watch_idle_secs` preserves the previously configured ceiling.
 pub async fn clear_background_process_watch(
     exec: &mut DbExec<'_>,
     computer: Id,
@@ -375,7 +377,7 @@ pub async fn clear_background_process_watch(
         .map_err(|_| corrupt("background process watch id exceeds the stored range"))?;
     let mut q = exec.sql();
     q.push(
-        "UPDATE background_processes SET watch_id = NULL, watch_idle_secs = NULL,          watch_max_secs = NULL, updated_at = ",
+        "UPDATE background_processes SET watch_id = NULL, watch_idle_secs = NULL, updated_at = ",
     )
     .bind(now_millis())
     .push(" WHERE ")

@@ -1,0 +1,211 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Bot, RecordEvent, RunStatus } from "@/shared/api";
+import { createDesktopNotifications } from "./desktopNotifications";
+
+function installDesktopNotify(notify: (payload: unknown) => void): void {
+  Object.defineProperty(window, "nehaDesktop", {
+    configurable: true,
+    value: {
+      openSpaces: () => {},
+      getSpaceLabel: async () => "",
+      onSpaceAttention: () => () => {},
+      hostedRoot: async () => null,
+      openYourSpaces: async () => ({ ok: false }),
+      notify,
+    },
+  });
+}
+
+function createNotifier() {
+  const bots: Bot[] = [{ id: "b1", owner: "u1", name: "Scout" } as unknown as Bot];
+  return createDesktopNotifications({
+    accountId: () => "u1",
+    bots: () => bots,
+    chatOf: () => "h1",
+    botOf: () => "b1",
+    isSubagent: () => false,
+    muted: () => false,
+  });
+}
+
+function messageAdded(options: {
+  message: string;
+  run: string | null;
+  card?: { kind: string; [key: string]: unknown } | null;
+}): RecordEvent {
+  return {
+    seq: "1",
+    kind: "neha.message.added",
+    version: 1,
+    at: "2026-01-02T10:00:00.000Z",
+    author: { kind: "bot", id: "b1" },
+    acting: "u1",
+    data: {
+      message: options.message,
+      chat: "h1",
+      text: "",
+      run: options.run,
+      runs: [],
+      mentions: [],
+      all_bots: false,
+      card: options.card ?? null,
+    },
+  } as unknown as RecordEvent;
+}
+
+function runFinished(options: {
+  run: string;
+  status?: RunStatus;
+  reply?: string | null;
+}): RecordEvent {
+  return {
+    seq: "2",
+    kind: "neha.run.finished",
+    version: 1,
+    at: "2026-01-02T10:00:01.000Z",
+    author: { kind: "bot", id: "b1" },
+    acting: "u1",
+    data: {
+      run: options.run,
+      status: options.status ?? "succeeded",
+      reply: options.reply ?? null,
+      usage: null,
+      error: null,
+    },
+  } as unknown as RecordEvent;
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  Reflect.deleteProperty(window, "nehaDesktop");
+});
+
+describe("desktop notifications", () => {
+  it("stays silent on a NO_REPLY finish with no view card", () => {
+    const notify = vi.fn();
+    installDesktopNotify(notify);
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    const desktop = createNotifier();
+
+    desktop.notify(runFinished({ run: "r1", status: "succeeded", reply: null }));
+
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("notifies with the view card message when a run finishes via present_card only", () => {
+    const notify = vi.fn();
+    installDesktopNotify(notify);
+    const hasFocus = vi.spyOn(document, "hasFocus");
+    // Even if the window was focused when the card arrived and blurred before
+    // the run finished, the finished notice still opens that card message.
+    hasFocus.mockReturnValue(true);
+    const desktop = createNotifier();
+
+    desktop.notify(
+      messageAdded({
+        message: "m-card",
+        run: "r1",
+        card: { kind: "view", input: { title: "Build status" } },
+      }),
+    );
+    hasFocus.mockReturnValue(false);
+    desktop.notify(runFinished({ run: "r1", status: "succeeded", reply: null }));
+
+    expect(notify).toHaveBeenCalledOnce();
+    expect(notify).toHaveBeenCalledWith({
+      title: "Scout",
+      body: "Scout finished.",
+      chat: "h1",
+      message: "m-card",
+    });
+  });
+
+  it("does not trigger a finished notice for non-view cards when reply is null", () => {
+    const notify = vi.fn();
+    installDesktopNotify(notify);
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    const desktop = createNotifier();
+
+    desktop.notify(
+      messageAdded({
+        message: "m-q",
+        run: "r1",
+        card: { kind: "question", question: "q1" },
+      }),
+    );
+    desktop.notify(runFinished({ run: "r1", status: "succeeded", reply: null }));
+
+    desktop.notify(
+      messageAdded({
+        message: "m-app",
+        run: "r2",
+        card: { kind: "app", file: "f1" },
+      }),
+    );
+    desktop.notify(runFinished({ run: "r2", status: "succeeded", reply: null }));
+
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("prefers the text reply over a recorded view card and ignores cancelled runs", () => {
+    const notify = vi.fn();
+    installDesktopNotify(notify);
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    const desktop = createNotifier();
+
+    desktop.notify(
+      messageAdded({
+        message: "m-card-1",
+        run: "r1",
+        card: { kind: "view", input: { title: "Summary" } },
+      }),
+    );
+    desktop.notify(runFinished({ run: "r1", status: "succeeded", reply: "m-reply-1" }));
+
+    desktop.notify(
+      messageAdded({
+        message: "m-card-2",
+        run: "r2",
+        card: { kind: "view", input: { title: "Cancelled" } },
+      }),
+    );
+    desktop.notify(runFinished({ run: "r2", status: "cancelled", reply: null }));
+
+    expect(notify).toHaveBeenCalledOnce();
+    expect(notify).toHaveBeenCalledWith({
+      title: "Scout",
+      body: "Scout finished.",
+      chat: "h1",
+      message: "m-reply-1",
+    });
+  });
+
+  it("bounds remembered view cards to 128 unfinished runs", () => {
+    const notify = vi.fn();
+    installDesktopNotify(notify);
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    const desktop = createNotifier();
+
+    for (let i = 0; i < 129; i += 1) {
+      desktop.notify(
+        messageAdded({
+          message: `m-card-${i}`,
+          run: `r-${i}`,
+          card: { kind: "view", input: { title: `Card ${i}` } },
+        }),
+      );
+    }
+
+    // The oldest entry (r-0) was evicted; the newest (r-128) is still retained.
+    desktop.notify(runFinished({ run: "r-0", status: "succeeded", reply: null }));
+    expect(notify).not.toHaveBeenCalled();
+
+    desktop.notify(runFinished({ run: "r-128", status: "succeeded", reply: null }));
+    expect(notify).toHaveBeenCalledWith({
+      title: "Scout",
+      body: "Scout finished.",
+      chat: "h1",
+      message: "m-card-128",
+    });
+  });
+});

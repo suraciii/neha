@@ -321,9 +321,70 @@ fn a_grant_needs_the_five_conditions() {
         assert_eq!(
             resolve_run_computer_use(&state, &refused, &bot, other),
             Err(ComputerUseError::RequiresPrivateAttendedChat),
-            "{origin:?} must not carry a Computer Grant"
+            "unattended {origin:?} must not carry a Computer Grant"
         );
     }
+    // An owner-watched Subagent in a solo container inherits a Granted Local
+    // Computer only when that machine is already allowed for this Bot (Allow
+    // policy or prior lasting first-use consent), and never an SSH Computer or
+    // a shared container.
+    let mut watched_subagent = run.clone();
+    watched_subagent.origin = RunOrigin::Subagent;
+    watched_subagent.origin_attended = true;
+    // Still AskFirst without prior first-use consent -> refused.
+    assert_eq!(
+        resolve_run_computer_use(&state, &watched_subagent, &bot, other),
+        Err(ComputerUseError::RequiresPrivateAttendedChat),
+        "an unapproved AskFirst Granted Local Computer must not be inherited by a Subagent"
+    );
+    // Permanently allowed via first_use_allowed under AskFirst -> allowed!
+    state.first_use_allowed.insert((bot.id, owner, other));
+    assert_eq!(
+        resolve_run_computer_use(&state, &watched_subagent, &bot, other),
+        Ok(ComputerUseKind::Granted),
+        "an owner-watched solo Subagent inherits a first-use-allowed Granted Local Computer"
+    );
+    // Tightening the machine to AskEvery refuses Subagent inheritance even when
+    // a historical first_use_allowed record remains.
+    state.computers.get_mut(&other).unwrap().execution_policy =
+        Some(neha::record::LocalExecutionPolicy::AskEvery);
+    assert_eq!(
+        resolve_run_computer_use(&state, &watched_subagent, &bot, other),
+        Err(ComputerUseError::RequiresPrivateAttendedChat),
+        "a Granted Local Computer tightened to AskEvery must not be inherited by a Subagent via stale first_use_allowed"
+    );
+    // Permanently allowed via machine Allow policy -> allowed!
+    state.first_use_allowed.remove(&(bot.id, owner, other));
+    state.computers.get_mut(&other).unwrap().execution_policy =
+        Some(neha::record::LocalExecutionPolicy::Allow);
+    assert_eq!(
+        resolve_run_computer_use(&state, &watched_subagent, &bot, other),
+        Ok(ComputerUseKind::Granted),
+        "an owner-watched solo Subagent inherits a Run-directly Granted Local Computer"
+    );
+    // Shared Group -> refused even with Allow policy.
+    let mut shared_subagent = watched_subagent.clone();
+    shared_subagent.chat = solo_group;
+    assert_eq!(
+        resolve_run_computer_use(&state, &shared_subagent, &bot, other),
+        Err(ComputerUseError::RequiresPrivateAttendedChat),
+        "a Subagent in a shared container must never inherit a Granted Local Computer"
+    );
+    // Granted SSH Computer -> refused even for an owner-watched solo Subagent.
+    let ssh_computer = Id::new();
+    let mut ssh_view = state.computers[&other].clone();
+    ssh_view.id = ssh_computer;
+    ssh_view.kind = "ssh".to_owned();
+    state.computers.insert(ssh_computer, ssh_view);
+    state.computer_grants.insert((ssh_computer, bot.id));
+    assert_eq!(
+        resolve_run_computer_use(&state, &watched_subagent, &bot, ssh_computer),
+        Err(ComputerUseError::RequiresPrivateAttendedChat),
+        "a Subagent must never inherit a Granted SSH Computer"
+    );
+    state.computer_grants.remove(&(ssh_computer, bot.id));
+    state.computers.remove(&ssh_computer);
+    state.computers.get_mut(&other).unwrap().execution_policy = None;
     for origin in [
         RunOrigin::BoardTask,
         RunOrigin::SubagentDelivery,

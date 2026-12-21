@@ -1918,6 +1918,37 @@ async fn clear_deleted_channel_target(
     Ok(())
 }
 
+impl neha_bot::process_events::BoardTaskSettler for CommandContext<'_> {
+    fn settle_thread_tasks<'a>(
+        &'a self,
+        chat: Id,
+        thread: Id,
+    ) -> futures_util::future::BoxFuture<'a, Result<(), String>> {
+        if let Some(deps) = &self.run_wake {
+            let deps = std::sync::Arc::clone(deps);
+            return Box::pin(async move {
+                let completed = crate::board::settle_thread_tasks(&deps.plane.store, chat, thread)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                if completed {
+                    tokio::spawn(crate::commands::command_root(async move {
+                        if deps.plane.is_closed() {
+                            return;
+                        }
+                        if let Ok(bots) = deps.plane.host.schedule_container(chat).await {
+                            for bot in bots {
+                                deps.plane.runs.enqueue_deps(&deps, bot);
+                            }
+                        }
+                    }));
+                }
+                Ok(())
+            });
+        }
+        neha_bot::ports::BotHost::settle_thread_tasks(self.plane, chat, thread)
+    }
+}
+
 /// Builds the background-process cleanup handles one command context owns.
 ///
 /// A command handler is Tier 3, so it may name both the command context and
@@ -1927,12 +1958,15 @@ pub(crate) fn background_cleanup<'a>(
     context: &'a CommandContext<'a>,
 ) -> Option<neha_bot::process_events::Cleanup<'a>> {
     let sessions = std::sync::Arc::clone(&context.processes);
-    Some(neha_bot::process_events::Cleanup::from_parts(
-        context.store,
-        context.secrets,
-        context.links,
-        sessions,
-    ))
+    Some(
+        neha_bot::process_events::Cleanup::from_parts(
+            context.store,
+            context.secrets,
+            context.links,
+            sessions,
+        )
+        .with_settler(context),
+    )
 }
 
 /// Changes who else may use a Bot.

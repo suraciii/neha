@@ -227,22 +227,30 @@ where
     Ok(())
 }
 
-/// The Thread a process wake recorded in its own input.
+/// Parses the Thread id a process wake recorded in its own input marker line.
 ///
 /// Hot state keeps no Message history, so a wake whose anchor Message is cold
 /// cannot derive its Thread from [`RunQueued::message`]. The wake writes the
 /// Thread into a marker line of its recorded input instead, which replays the
 /// same routing after a restart without adding a wire field an older reader
 /// would refuse.
-pub(super) fn process_wake_thread(data: &neha::record::RunQueued) -> Option<Id> {
-    if data.origin != neha::record::RunOrigin::ProcessEvent {
+#[must_use]
+pub fn parse_process_wake_thread(
+    origin: neha::record::RunOrigin,
+    input: Option<&str>,
+) -> Option<Id> {
+    if origin != neha::record::RunOrigin::ProcessEvent {
         return None;
     }
-    let line = data.input.as_deref()?.lines().next()?;
+    let line = input?.lines().next()?;
     line.strip_prefix("[neha-wake] thread=")?
         .trim()
         .parse()
         .ok()
+}
+
+pub(super) fn process_wake_thread(data: &neha::record::RunQueued) -> Option<Id> {
+    parse_process_wake_thread(data.origin, data.input.as_deref())
 }
 
 /// Projects one `RunStarted` event into its Run and Conversation state.

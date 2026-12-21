@@ -1035,6 +1035,9 @@ impl LocalRuntime {
             machine_home
                 .map(super::toolchain_path::toolchain_bin_dirs)
                 .unwrap_or_default()
+        } else if self.container {
+            let bot_home = self.cwd.as_deref().unwrap_or(self.root.as_path());
+            super::toolchain_path::toolchain_bin_dirs_with(bot_home, false)
         } else {
             Vec::new()
         };
@@ -4900,6 +4903,52 @@ mod script_tests {
         assert!(
             error.contains(&format!("larger than {MAX_SCRIPT_ARGUMENT_BYTES} bytes")),
             "the refusal names the limit: {error}"
+        );
+    }
+
+    #[test]
+    fn worker_container_shell_path_includes_home_toolchain_bins() {
+        let fixture = tempfile::tempdir().unwrap();
+        let workspace = fixture.path().join("workspace");
+        let bot_home = workspace.join("coder");
+        let local_bin = bot_home.join(".local/bin");
+        let opencode_bin = bot_home.join(".opencode/bin");
+        let pi_bin = bot_home.join(".pi/agent/bin");
+        let managed_office_bin = bot_home.join(".neha/runtime/bin");
+        for dir in [&local_bin, &opencode_bin, &pi_bin, &managed_office_bin] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let mut runtime = LocalRuntime::worker(&workspace).expect("worker runtime");
+        runtime.cwd = Some(bot_home.clone());
+        let path = runtime.unix_shell_path_for(std::ffi::OsStr::new("/usr/bin:/bin"), None);
+        let parts: Vec<&str> = path.split(':').collect();
+        assert!(
+            parts.contains(&local_bin.to_str().unwrap()),
+            "$HOME/.local/bin must join Worker PATH: {path}"
+        );
+        assert!(
+            parts.contains(&opencode_bin.to_str().unwrap()),
+            "$HOME/.opencode/bin must join Worker PATH: {path}"
+        );
+        assert!(
+            parts.contains(&pi_bin.to_str().unwrap()),
+            "$HOME/.pi/agent/bin must join Worker PATH: {path}"
+        );
+        assert!(
+            !parts.contains(&managed_office_bin.to_str().unwrap()),
+            "managed office runtime bin must not join Worker PATH: {path}"
+        );
+        let workspace_bin_pos = parts
+            .iter()
+            .position(|part| *part == "/workspace/.local/bin")
+            .expect("/workspace/.local/bin present");
+        let local_bin_pos = parts
+            .iter()
+            .position(|part| *part == local_bin.to_str().unwrap())
+            .expect("bot home .local/bin present");
+        assert!(
+            workspace_bin_pos < local_bin_pos,
+            "/workspace/.local/bin must keep priority ahead of discovered $HOME toolchains: {path}"
         );
     }
 }

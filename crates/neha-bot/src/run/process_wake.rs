@@ -233,7 +233,7 @@ pub async fn enqueue(
     }
     // Hold the state lock only for the admission checks; the record reads and
     // the append below must not run under it.
-    {
+    let is_threaded_container = {
         let Ok(state) = plane.state.read() else {
             return WakeOutcome::Failed;
         };
@@ -248,7 +248,7 @@ pub async fn enqueue(
         {
             return WakeOutcome::Refused;
         }
-        match state.container_kind(row.chat_id) {
+        let is_threaded_container = match state.container_kind(row.chat_id) {
             Some(ContainerKind::Board) => {
                 if state
                     .boards
@@ -257,10 +257,12 @@ pub async fn enqueue(
                 {
                     return WakeOutcome::Refused;
                 }
+                true
             }
-            Some(ContainerKind::Chat | ContainerKind::Group) => {}
+            Some(ContainerKind::Group) => true,
+            Some(ContainerKind::Chat) => false,
             None => return WakeOutcome::Refused,
-        }
+        };
         if kind.is_soft() && thread_is_waiting(&state, &row) {
             return WakeOutcome::Refused;
         }
@@ -270,7 +272,8 @@ pub async fn enqueue(
             // so a second Run would only spend another provider call.
             return WakeOutcome::Refused;
         }
-    }
+        is_threaded_container
+    };
     // The anchor Message routes the Run into its Thread. Hot state keeps no
     // Message history (the reducer writes it to the cold projection), so the
     // Thread is resolved from the record. The marker line carries it into
@@ -321,6 +324,56 @@ pub async fn enqueue(
             tag.as_bytes(),
         ],
     );
+    // When a `notify_on_exit` background process wakes inside a bound Board
+    // Task Thread (standalone Board or attached Group Board) for the same Bot
+    // and Acting User, link the wake to the Task's active binding Run so the
+    // Board commit reactor continues the Task claim through the wake instead
+    // of settling prematurely or losing the Task chain. Detached
+    // (`notify_on_exit: false`) processes do not hold or link to Board Tasks.
+    let mut subagent_parent = None;
+    if is_threaded_container && row.notify_on_exit {
+        let thread = anchor.thread_id.unwrap_or(anchor.id);
+        if let Ok(tasks) = plane
+            .store
+            .reader()
+            .tasks_for_threads(&[(row.chat_id, thread)])
+            .await
+        {
+            let matching: Vec<_> = tasks
+                .into_iter()
+                .filter(|task| {
+                    neha_record::state::task_chain::is_bound(task.state)
+                        && task.claimed_by == Some(row.bot_id)
+                        && task.active_run.is_some()
+                })
+                .collect();
+            if matching.len() == 1
+                && let Some(binding) = matching[0].active_run
+            {
+                let binding_acting = {
+                    let hot = plane
+                        .state
+                        .read()
+                        .ok()
+                        .and_then(|state| state.runs.get(&binding).map(|run| run.acting));
+                    match hot {
+                        Some(acting) => Some(acting),
+                        None => plane
+                            .store
+                            .reader()
+                            .run_by_id(binding)
+                            .await
+                            .ok()
+                            .flatten()
+                            .map(|run| run.acting),
+                    }
+                };
+                if binding_acting == Some(row.acting_user_id) {
+                    subagent_parent = Some(binding);
+                }
+            }
+        }
+    }
     let (command, fingerprint) = wake_command(computer, session, &tag);
     let data = RunQueued {
         run,
@@ -346,7 +399,7 @@ pub async fn enqueue(
         locale: None,
         subagent: None,
         subagent_title: None,
-        subagent_parent: None,
+        subagent_parent,
         input: Some(wake_text),
         external_taint: None,
     };

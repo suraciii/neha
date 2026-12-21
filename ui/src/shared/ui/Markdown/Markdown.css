@@ -149,6 +149,42 @@
     white-space: pre;
   }
 
+  .md-code--diff pre {
+    padding: 12px 0;
+  }
+
+  .md-code--diff pre code {
+    display: block;
+    min-width: 100%;
+    width: max-content;
+  }
+
+  .md-diff-line {
+    display: block;
+    min-height: 1.55em;
+    padding: 0 14px;
+  }
+
+  .md-diff-line--meta {
+    color: var(--ink-3);
+    font-weight: 500;
+  }
+
+  .md-diff-line--hunk {
+    background: var(--accent-wash);
+    color: var(--ink-3);
+  }
+
+  .md-diff-line--add {
+    background: var(--success-soft);
+    color: var(--success);
+  }
+
+  .md-diff-line--remove {
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+
   /* The block clips its corners, so the scrolling code's ring belongs to the
      frame; the copy button sits in the head where its own ring is visible. */
   @media (forced-colors: none) {

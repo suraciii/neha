@@ -547,6 +547,36 @@ describe("the installed shell worker", () => {
     );
   });
 
+  it("shows a takeover request in English and Chinese", async () => {
+    const english = fakeWorker(async () => new Response("ok"));
+    await pushed(english.handlers, {
+      kind: "takeover",
+      title: "Scout",
+      url: "/?chat=h1&takeover=t1",
+      tag: "chat-h1",
+    });
+    expect(english.showNotification).toHaveBeenCalledWith(
+      "Scout",
+      expect.objectContaining({
+        body: "Waiting for you to take control.",
+        data: { url: "/?chat=h1&takeover=t1" },
+        tag: "chat-h1",
+      }),
+    );
+
+    const chinese = fakeWorker(async () => new Response("ok"), "zh-CN");
+    await pushed(chinese.handlers, {
+      kind: "takeover",
+      title: "Scout",
+      url: "/?chat=h1&takeover=t1",
+      tag: "chat-h1",
+    });
+    expect(chinese.showNotification).toHaveBeenCalledWith(
+      "Scout",
+      expect.objectContaining({ body: "等待你接管屏幕。" }),
+    );
+  });
+
   it("names the sender of a Group mention in the device's language", async () => {
     const english = fakeWorker(async () => new Response("ok"));
     await pushed(english.handlers, {

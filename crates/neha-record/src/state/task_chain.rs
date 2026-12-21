@@ -115,9 +115,14 @@ impl TaskChain {
         if self.is_complete() || !self.in_scope(run) {
             return Relation::Foreign;
         }
-        // A delivery Run or a Subagent of the Thread could continue a claim Run
-        // this reader could not read; only the record can tell.
-        if run.origin == RunOrigin::SubagentDelivery || run.subagent.is_some() {
+        // A delivery Run, a bound ProcessEvent wake, or a Subagent of the
+        // Thread could continue a claim Run this reader could not read; only
+        // the record can tell.
+        if matches!(
+            run.origin,
+            RunOrigin::SubagentDelivery | RunOrigin::ProcessEvent
+        ) || run.subagent.is_some()
+        {
             Relation::Unknown
         } else {
             Relation::Foreign
@@ -168,11 +173,16 @@ impl TaskChain {
         runs
     }
 
-    /// Whether one queued Run is a delivery this claim queued and the Task
-    /// never bound.
-    fn continues_claim(&self, run: &RunView) -> bool {
-        run.origin == RunOrigin::SubagentDelivery
-            && run.status == neha::record::RunStatus::Queued
+    /// Whether one active Run is a delivery or process wake this claim queued
+    /// and the Task has not yet bound.
+    #[must_use]
+    pub fn continues_claim(&self, run: &RunView) -> bool {
+        matches!(
+            run.origin,
+            RunOrigin::SubagentDelivery | RunOrigin::ProcessEvent
+        ) && run.status.is_active()
+            && self.in_scope(run)
+            && self.acting.is_none_or(|acting| run.acting == acting)
             && run
                 .subagent_parent
                 .is_some_and(|parent| self.is_claim(parent))
@@ -270,7 +280,9 @@ where
         acting.get_or_insert(run.acting);
         claim_seqs.push(run.seq);
         match (run.origin, run.subagent_parent) {
-            (RunOrigin::SubagentDelivery, Some(parent)) => current = Some(parent),
+            (RunOrigin::SubagentDelivery | RunOrigin::ProcessEvent, Some(parent)) => {
+                current = Some(parent)
+            }
             (RunOrigin::BoardTask, _) => break,
             _ => {
                 // A chain that ends anywhere else is a link the record does
@@ -356,7 +368,7 @@ pub async fn resolve(
         // The claim's children are Hot runs; the Run just read only extends
         // the walk.
         match (run.origin, run.subagent_parent) {
-            (RunOrigin::SubagentDelivery, Some(parent)) => {
+            (RunOrigin::SubagentDelivery | RunOrigin::ProcessEvent, Some(parent)) => {
                 chain.claim.push(parent);
                 chain.claim_seqs.push(run.seq);
                 chain.unresolved = Some(parent);
@@ -402,7 +414,10 @@ pub fn is_bound(state: TaskState) -> bool {
 #[must_use]
 pub fn is_claim_run(run: &RunView) -> bool {
     run.origin == RunOrigin::BoardTask
-        || (run.origin == RunOrigin::SubagentDelivery && run.subagent_parent.is_some())
+        || (matches!(
+            run.origin,
+            RunOrigin::SubagentDelivery | RunOrigin::ProcessEvent
+        ) && run.subagent_parent.is_some())
 }
 
 /// Whether `run`, which may derive, may act on the Subagent lane whose Run is

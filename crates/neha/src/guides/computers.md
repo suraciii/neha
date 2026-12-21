@@ -5,24 +5,25 @@ Local, and SSH. Pick one for the access the work needs.
 
 ## Compare the three kinds
 
-**Hosted Computer**: runs on the Space's machine (in the Space process or a
-worker container) and needs no pairing. Its shell has the `neha` CLI, Vault
-values reach its shell and skill scripts, and background terminals work. It
-cannot read the User's files or installed software, or install system packages
-(read-only system directories). A worker-backed one has a Screen and
-browser; a process-local one has neither. Pick it for general work,
-repositories, web tasks, and anything that must not touch the User's machine.
+**Hosted Computer**: runs on the Space's machine (Space process or worker
+container) with no pairing. Its shell has the `neha` CLI, Vault values reach
+shell and skill scripts, user-space tools under `$HOME` (`$HOME/.local/bin`,
+`$HOME/.cargo/bin`, `npm install -g`) join `PATH`, and background terminals
+work. It cannot read the User's files or install system packages (read-only
+system directories). A worker-backed one has a Screen and browser; a
+process-local one has neither. Pick it for general work, repos, web tasks, or
+isolated coding runs.
 
 **Local Computer**: a machine the User controls (laptop, desktop, or dev
 server) that dials out to the Space, with no inbound port. After owner consent,
 commands and file tools run natively as that user with no host sandbox, so
 installed coding agents (`dsh`, `pi`, `claude`, `codex`, `agy`, `opencode`)
-work there. Set its policy in **Settings → Personal → Personal Computers**
-(`Run directly`, `Ask once`, `Ask every time`; new machines start at
-`Ask once`). Background terminals work on a Home Local Computer (Run-bound in
-a Subagent) and on an eligible Granted Local Computer in the owner's solo
-private conversation. Pick it when work needs that machine's files, tools,
-screen, or coding agents.
+and the machine's toolchains work there. Set its policy in **Settings →
+Personal → Personal Computers** (`Run directly`, `Ask once`, `Ask every time`;
+new machines start at `Ask once`). Background terminals work on a Home Local
+Computer (Run-bound in a Subagent) and on an eligible Granted Local Computer in
+the owner's solo private conversation. Pick it when work needs that machine's
+files, tools, or screen.
 
 **SSH Computer**: a host the Space signs in to over SSH to work in the remote
 account's files and tools. It has no `neha` CLI, no Vault shell injection,

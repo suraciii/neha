@@ -312,7 +312,12 @@ fn queued_run(draft: &EventDraft) -> Result<Option<QueuedRun>, StoreError> {
         .unwrap_or_default();
     let subagent_parent = parse_id(&draft.data, "subagent_parent");
     let subagent = parse_id(&draft.data, "subagent");
-    let thread = parse_id(&draft.data, "message").unwrap_or(chat);
+    let thread = neha_record::state::parse_process_wake_thread(
+        origin,
+        draft.data.get("input").and_then(Value::as_str),
+    )
+    .or_else(|| parse_id(&draft.data, "message"))
+    .unwrap_or(chat);
     Ok(Some(QueuedRun {
         run,
         chat,
@@ -511,7 +516,7 @@ fn cascade_except(
 }
 
 /// Builds the `ready` transitions a completed Task unlocks.
-async fn ready_dependents(
+pub(super) async fn ready_dependents(
     store: &dyn neha_record_sql::store::RecordBackend,
     task: &TaskView,
     bot: Id,
