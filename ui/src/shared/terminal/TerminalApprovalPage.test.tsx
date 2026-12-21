@@ -3,6 +3,7 @@ import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, type DevicePreview } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
+import { browserLocation } from "@/shared/lib/navigation";
 import TerminalApprovalPage from "./TerminalApprovalPage";
 
 const account = { display_name: "Ada", role: "owner" };
@@ -199,6 +200,41 @@ describe("TerminalApprovalPage", () => {
 
     flush(() => fireEvent.click(view.getByRole("button", { name: "Join and sign in to desktop" })));
     await waitFor(() => expect(approve).toHaveBeenCalledWith("ABCD-EFGH"));
+  });
+
+  it("names Neha for Android and triggers neha://auth-done on approval", async () => {
+    vi.spyOn(api, "devicePreview").mockResolvedValue({
+      client: "Android Chrome",
+      expires_in: 900,
+      client_kind: "android",
+      invitation: false,
+    });
+    const approve = vi.spyOn(api, "deviceApprove").mockResolvedValue(approval);
+    const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => undefined);
+    const view = renderPage();
+
+    const allow = view.getByRole<HTMLButtonElement>("button", { name: "Allow" });
+    await waitFor(() => expect(allow.disabled).toBe(false));
+    expect(view.container.textContent).toContain("Neha for Android");
+    expect(view.container.textContent).not.toContain("Android Chrome");
+
+    flush(() => setLocale("zh-CN"));
+    expect(view.container.textContent).toContain("Neha Android 客户端");
+    flush(() => setLocale("en-US"));
+
+    fireEvent.click(allow);
+    await waitFor(() => expect(approve).toHaveBeenCalledWith("ABCD-EFGH"));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("neha://auth-done"));
+    const returnLink = view.getByRole<HTMLAnchorElement>("link", { name: "Return to Neha" });
+    expect(returnLink.getAttribute("href")).toBe("neha://auth-done");
+    expect(view.container.querySelector(".terminal-approval__title")?.textContent).toBe(
+      "Neha for Android signed in",
+    );
+
+    flush(() => setLocale("zh-CN"));
+    expect(view.getByRole("link", { name: "返回 Neha" }).getAttribute("href")).toBe(
+      "neha://auth-done",
+    );
   });
 
   it("keeps the Console history state while the device address changes", async () => {

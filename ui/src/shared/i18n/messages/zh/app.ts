@@ -1382,7 +1382,8 @@ const app: Record<AppKey, string> = {
   "notify.group.unmute": "取消通知静音",
   "notify.insecureOrigin": "通知需要 Space 的公网 HTTPS 地址。请通过该地址打开 Space 后再开启。",
   "notify.ios": "将 Neha 添加到主屏幕后，才能收到通知。",
-  "notify.androidWebview": "Android 应用无法接收通知。可将这个 Space 添加到浏览器主屏幕来接收。",
+  "notify.androidWebview":
+    "可在 Android 应用的 Space 选择器中通过 UnifiedPush 开启此 Space 的通知，或将这个 Space 添加到浏览器主屏幕。下方的静音设置仍然生效。",
   "notify.loading": "正在检查通知…",
   "notify.native.failed": "{name} 没有完成。",
   "notify.native.finished": "{name} 已完成。",

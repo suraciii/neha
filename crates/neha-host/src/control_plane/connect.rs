@@ -526,10 +526,11 @@ impl ControlPlane {
             }
             None => None,
         };
-        // Only a Desktop may name its own kind; every other client keeps the
-        // coarse User-Agent answer so a request cannot relabel another one.
+        // Only native shells (Desktop and Android) may name their own kind;
+        // every other client keeps the coarse User-Agent answer so a request
+        // cannot relabel another one.
         let client_kind = client_kind
-            .filter(|kind| *kind == "desktop")
+            .filter(|kind| matches!(*kind, "desktop" | "android"))
             .map(str::to_owned);
         let source_key = source.to_string();
         let now = auth_state::unix_micros_now();

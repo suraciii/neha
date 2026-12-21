@@ -2274,6 +2274,115 @@ async fn a_desktop_connect_carries_a_space_invitation_into_one_approval() {
         "a browser page cannot claim the Desktop client: {spent}"
     );
 }
+
+#[tokio::test]
+async fn android_connect_start_sets_client_kind_without_origin_only() {
+    let fixture = Fixture::start().await;
+    let _root_cookie = fixture.set_up().await;
+    let (_member, member_cookie) = fixture.account_cookie("android@example.com", 0).await;
+
+    // Android's native shell sends no `Origin` and may name `android`.
+    let started = fixture
+        .post_without_origin(
+            "/api/host/connect/start",
+            DOMAIN,
+            json!({"client_kind": "android"}),
+        )
+        .await;
+    assert_eq!(started.status(), StatusCode::OK);
+    let binding = session_cookie(&started, "__Secure-neha_connect");
+    let started: Value = started.json().await.expect("the started request");
+    let device = started["device"].as_str().expect("a device").to_owned();
+    let code = started["code"].as_str().expect("a code").to_owned();
+
+    let preview = fixture
+        .post(
+            "/api/host/devices/preview",
+            DOMAIN,
+            Some(&member_cookie),
+            json!({"code": code}),
+        )
+        .await;
+    assert_eq!(preview.status(), StatusCode::OK);
+    let preview: Value = preview.json().await.expect("the preview");
+    assert_eq!(preview["client_kind"], json!("android"));
+
+    let approved = fixture
+        .post(
+            "/api/host/devices/approve",
+            DOMAIN,
+            Some(&member_cookie),
+            json!({"code": code}),
+        )
+        .await;
+    assert_eq!(approved.status(), StatusCode::OK);
+
+    let polled = fixture
+        .post(
+            &format!("/api/host/connect/{device}/poll"),
+            DOMAIN,
+            Some(&binding),
+            json!({}),
+        )
+        .await;
+    assert_eq!(polled.status(), StatusCode::OK);
+    let _host_cookie = session_cookie(&polled, "__Host-neha_host");
+
+    // A browser request carrying `Origin` cannot claim `android`.
+    let from_browser = fixture
+        .post(
+            "/api/host/connect/start",
+            DOMAIN,
+            None,
+            json!({"client_kind": "android"}),
+        )
+        .await;
+    assert_eq!(from_browser.status(), StatusCode::OK);
+    let from_browser: Value = from_browser.json().await.expect("browser connect start");
+    let browser_code = from_browser["code"].as_str().expect("a code");
+    let browser_preview: Value = fixture
+        .post(
+            "/api/host/devices/preview",
+            DOMAIN,
+            Some(&member_cookie),
+            json!({"code": browser_code}),
+        )
+        .await
+        .json()
+        .await
+        .expect("browser preview");
+    assert!(
+        browser_preview.get("client_kind").is_none(),
+        "a browser page cannot claim the Android client: {browser_preview}"
+    );
+
+    // An unrecognized `client_kind` is ignored even without `Origin`.
+    let unknown = fixture
+        .post_without_origin(
+            "/api/host/connect/start",
+            DOMAIN,
+            json!({"client_kind": "imposter"}),
+        )
+        .await;
+    assert_eq!(unknown.status(), StatusCode::OK);
+    let unknown: Value = unknown.json().await.expect("unknown connect start");
+    let unknown_code = unknown["code"].as_str().expect("a code");
+    let unknown_preview: Value = fixture
+        .post(
+            "/api/host/devices/preview",
+            DOMAIN,
+            Some(&member_cookie),
+            json!({"code": unknown_code}),
+        )
+        .await
+        .json()
+        .await
+        .expect("unknown preview");
+    assert!(
+        unknown_preview.get("client_kind").is_none(),
+        "unknown client_kind must be ignored: {unknown_preview}"
+    );
+}
 #[tokio::test]
 async fn a_consumed_invitation_still_names_its_space_to_the_account_that_used_it() {
     let fixture = Fixture::start().await;

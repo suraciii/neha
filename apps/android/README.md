@@ -44,10 +44,25 @@ Space's session and a provider sign-in still work.
   the app.
 - **External links** open in the system browser. The Space's pages stay in
   their WebView; a provider sign-in page gets a temporary window of its own.
-- **A provider sign-in** opened by the Space runs in an in-app window that
-  shares the cookie jar, so the Space's bind nonce and the provider's callback
-  stay in one browser. The window has no native bridge and closes when the
-  Space answers the callback.
+- **External OIDC sign-in via Chrome Custom Tabs.** Same-origin
+  `/api/host/oauth/<provider>/start` navigations and unauthenticated
+  `/space-invite#<token>` links on deployments with external providers start a
+  `/api/host/connect` handoff (keeping `__Secure-neha_connect` strictly in
+  memory), open Chrome Custom Tabs (falling back to the default browser), and
+  return through the zero-secret `neha://auth-done` deep link. MCP sign-in
+  (`/api/mcp/signin/*`) and account linking (`/api/host/oauth/{provider}/link`)
+  stay in their existing in-app flows.
+- **Deep links and system Share.** The activity accepts `neha://join`,
+  `neha://open`, `neha://auth-done`, and plain-text `ACTION_SEND` shares
+  carrying an `https://` URL. Unknown origins and `neha://join` codes always ask
+  for confirmation in a native dialog before saving or redeeming.
+- **UnifiedPush notifications.** When an Android UnifiedPush distributor is
+  installed, the chooser offers a distributor picker and per-Space push toggles
+  at the bottom of the screen. The shell generates per-Space P-256 keys,
+  decrypts RFC 8291 `aes128gcm` messages in pure Java 8, shows body-free local
+  notifications collapsed by `tag`, syncs subscriptions when Space session
+  cookies rotate, and cleans up subscriptions before `forget()`. When zero
+  distributors are installed, the section stays hidden.
 - **Downloads** go through Android's `DownloadManager`, carrying the Space's
   cookie, so a File lands in the system Downloads folder.
 - **Offline** uses the bundled error page: `error.html` offers Try again and
@@ -169,9 +184,9 @@ origin change and saves the canonical address.
 
 ## Limits
 
-- The shell has no native push. Android's system WebView does not implement Web
-  Push, so Settings → Notifications states that the client cannot receive them;
-  the installed browser client still supports notifications.
+- Native push notifications require an installed UnifiedPush distributor (such
+  as ntfy or NextPush). Without one, the UnifiedPush section stays hidden and
+  the installed browser client still supports Web Push.
 - A shell update requires Android's package installer and the same signing key
   as the installed release. A signature mismatch cannot update in place; use
   the official Releases page.

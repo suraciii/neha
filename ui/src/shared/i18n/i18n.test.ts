@@ -346,6 +346,7 @@ describe("i18n", () => {
       "KB",
       "MB",
       "GB",
+      "UnifiedPush",
       "USD",
       "UTC",
     ]);
