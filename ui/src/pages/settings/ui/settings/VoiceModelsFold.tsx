@@ -1,10 +1,20 @@
-// The voice Model picker: a device-level preference for which speech-to-text
-// Model dictation uses. It stays folded to the current choice, so the Models
-// page remains a list of Providers first; the read happens when the reader
-// first opens it, and no failure blocks the rest of the page.
+// The voice Model picker: device-level preferences for which speech-to-text
+// Model dictation uses and which speech synthesis Model reads replies aloud.
+// It stays folded to the current choices, so the Models page remains a list of
+// Providers first; the read happens when the reader first opens it, and no
+// failure blocks the rest of the page.
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { api, type VoiceConfig, type VoiceModelOption } from "@/shared/api";
-import { dictationVoiceChoice, setDictationVoiceChoice } from "@/shared/audio";
+import {
+  currentSpeakId,
+  dictationVoiceChoice,
+  type SpeakState,
+  setDictationVoiceChoice,
+  setSpeechVoiceChoice,
+  speakText,
+  speechVoiceChoice,
+  stopSpeak,
+} from "@/shared/audio";
 import { t } from "@/shared/i18n";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
@@ -15,6 +25,9 @@ import "./SettingsGroup.css";
 
 // The select's own sentinel for "no override", separate from every Model value.
 const AUTO = "auto";
+// The one playback id the settings sample uses, so closing the fold or leaving
+// the page stops the sample and never a Message reading.
+const PREVIEW_ID = "settings-preview";
 
 type VoiceChoice = { providerId: string; modelId: string };
 
@@ -28,15 +41,32 @@ function matches(model: VoiceModelOption, choice: VoiceChoice): boolean {
   return model.provider_id === choice.providerId && model.model_id === choice.modelId;
 }
 
+function matchesAny(models: readonly VoiceModelOption[], choice: VoiceChoice): boolean {
+  return models.some((model) => matches(model, choice));
+}
+
 export default function VoiceModelsFold() {
   const [open, setOpen] = createSignal(false);
   const [status, setStatus] = createSignal<"idle" | "loading" | "ready" | "error">("idle");
   const [config, setConfig] = createSignal<VoiceConfig | null>(null);
   const [choice, setChoice] = createSignal<VoiceChoice | null>(dictationVoiceChoice());
+  const [speechChoice, setSpeechChoice] = createSignal<VoiceChoice | null>(speechVoiceChoice());
+  const [preview, setPreview] = createSignal<SpeakState | null>(null);
   let generation = 0;
+  let previewVisit = 0;
+
+  function stopPreviewIfCurrent() {
+    if (currentSpeakId() === PREVIEW_ID) {
+      previewVisit += 1;
+      setPreview({ status: "stopped" });
+      stopSpeak();
+    }
+  }
 
   onCleanup(() => {
     generation += 1;
+    previewVisit += 1;
+    if (currentSpeakId() === PREVIEW_ID) stopSpeak();
   });
 
   const selectedModel = createMemo<VoiceModelOption | null>(() => {
@@ -46,14 +76,26 @@ export default function VoiceModelsFold() {
     return result.models.find((model) => matches(model, chosen)) ?? null;
   });
 
+  const speechModels = () => config()?.tts?.models ?? [];
+  const speechSelectedModel = createMemo<VoiceModelOption | null>(() => {
+    const chosen = speechChoice();
+    if (!chosen) return null;
+    return speechModels().find((model) => matches(model, chosen)) ?? null;
+  });
+
   // A preference saved against a Model the reader can no longer use falls back
   // to automatic selection and is cleared, so no stale override lingers.
   function reconcile(result: VoiceConfig) {
     const chosen = choice();
-    if (chosen === null) return;
-    if (result.models.some((model) => matches(model, chosen))) return;
-    setDictationVoiceChoice(null);
-    setChoice(null);
+    if (chosen !== null && !matchesAny(result.models, chosen)) {
+      setDictationVoiceChoice(null);
+      setChoice(null);
+    }
+    const speech = speechChoice();
+    if (speech !== null && !matchesAny(result.tts?.models ?? [], speech)) {
+      setSpeechVoiceChoice(null);
+      setSpeechChoice(null);
+    }
   }
 
   async function load() {
@@ -74,6 +116,7 @@ export default function VoiceModelsFold() {
   function toggle() {
     const next = !open();
     setOpen(next);
+    if (!next) stopPreviewIfCurrent();
     if (next && status() === "idle") void load();
   }
 
@@ -105,8 +148,16 @@ export default function VoiceModelsFold() {
     });
   }
 
-  const summary = createMemo(() => {
-    const result = config();
+  function ttsAutoHint(tts: NonNullable<VoiceConfig["tts"]>): string {
+    const auto = tts.auto;
+    if (!auto) return t("settings.voice.guideTts");
+    return t("settings.voice.autoCurrent", {
+      provider: auto.provider_name,
+      model: auto.display_name,
+    });
+  }
+
+  function sttSummary(result: VoiceConfig | null): string {
     if (!result) {
       return choice() ? t("settings.voice.selected") : t("settings.voice.auto");
     }
@@ -122,10 +173,42 @@ export default function VoiceModelsFold() {
       });
     }
     return t("settings.voice.auto");
+  }
+
+  function ttsSummary(result: VoiceConfig | null): string {
+    if (!result) {
+      return speechChoice() ? t("settings.voice.selected") : t("settings.voice.auto");
+    }
+    const tts = result.tts;
+    if (tts === undefined || !tts.available || tts.models.length === 0) {
+      return t("settings.voice.unavailable");
+    }
+    const selected = speechSelectedModel();
+    if (selected) return selected.display_name;
+    if (tts.auto) {
+      return t("settings.voice.autoWith", {
+        provider: tts.auto.provider_name,
+        model: tts.auto.display_name,
+      });
+    }
+    return t("settings.voice.auto");
+  }
+
+  const summary = createMemo(() => {
+    const result = config();
+    if (result === null && choice() === null && speechChoice() === null) {
+      return t("settings.voice.auto");
+    }
+    return `${sttSummary(result)} · ${ttsSummary(result)}`;
   });
 
   const selectValue = () => {
     const selected = selectedModel();
+    return selected ? optionValue(selected) : AUTO;
+  };
+
+  const speechSelectValue = () => {
+    const selected = speechSelectedModel();
     return selected ? optionValue(selected) : AUTO;
   };
 
@@ -144,6 +227,64 @@ export default function VoiceModelsFold() {
     const next = { providerId: model.provider_id, modelId: model.model_id };
     setDictationVoiceChoice(next);
     setChoice(next);
+  }
+
+  function chooseSpeech(value: string) {
+    if (value === AUTO) {
+      setSpeechVoiceChoice(null);
+      setSpeechChoice(null);
+      return;
+    }
+    const model = speechModels().find((entry) => optionValue(entry) === value);
+    if (!model) {
+      setSpeechVoiceChoice(null);
+      setSpeechChoice(null);
+      return;
+    }
+    const next = { providerId: model.provider_id, modelId: model.model_id };
+    setSpeechVoiceChoice(next);
+    setSpeechChoice(next);
+  }
+
+  function previewStatus(): "idle" | "loading" | "playing" | "failed" {
+    const state = preview();
+    if (state === null) return "idle";
+    if (state.status === "loading") return "loading";
+    if (state.status === "playing") {
+      return currentSpeakId() === PREVIEW_ID ? "playing" : "idle";
+    }
+    if (state.status === "failed") return "failed";
+    return "idle";
+  }
+
+  function previewLabel(): string {
+    switch (previewStatus()) {
+      case "loading":
+        return t("settings.voice.previewLoading");
+      case "playing":
+        return t("settings.voice.previewStop");
+      default:
+        return t("settings.voice.preview");
+    }
+  }
+
+  function togglePreview() {
+    const status = previewStatus();
+    if (status === "loading") return;
+    if (status === "playing") {
+      stopPreviewIfCurrent();
+      return;
+    }
+    const visit = ++previewVisit;
+    setPreview({ status: "loading" });
+    speakText({
+      id: PREVIEW_ID,
+      text: t("settings.voice.previewText"),
+      onState: (state) => {
+        if (visit !== previewVisit) return;
+        setPreview(state);
+      },
+    });
   }
 
   return (
@@ -165,23 +306,70 @@ export default function VoiceModelsFold() {
         </Show>
         <Show when={config()}>
           {(result) => (
-            <Show
-              when={result().available && result().models.length > 0}
-              fallback={<p class="field__hint">{t("settings.voice.guide")}</p>}
-            >
-              <Field label={t("settings.voice.selectLabel")} hint={autoHint(result())}>
-                <Select
-                  name="dictation_voice_model"
-                  value={selectValue()}
-                  onChange={(event) => choose(event.currentTarget.value)}
+            <>
+              <Show
+                when={result().available && result().models.length > 0}
+                fallback={<p class="field__hint">{t("settings.voice.guide")}</p>}
+              >
+                <Field label={t("settings.voice.selectLabel")} hint={autoHint(result())}>
+                  <Select
+                    name="dictation_voice_model"
+                    value={selectValue()}
+                    onChange={(event) => choose(event.currentTarget.value)}
+                  >
+                    <option value={AUTO}>{t("settings.voice.autoOption")}</option>
+                    <For each={result().models}>
+                      {(model) => <option value={optionValue(model)}>{optionLabel(model)}</option>}
+                    </For>
+                  </Select>
+                </Field>
+              </Show>
+              <div class="voice-models__speech" data-voice-section="speech">
+                <Show
+                  when={result().tts}
+                  fallback={<p class="field__hint">{t("settings.voice.guideTts")}</p>}
                 >
-                  <option value={AUTO}>{t("settings.voice.autoOption")}</option>
-                  <For each={result().models}>
-                    {(model) => <option value={optionValue(model)}>{optionLabel(model)}</option>}
-                  </For>
-                </Select>
-              </Field>
-            </Show>
+                  {(tts) => (
+                    <Show
+                      when={tts().available && tts().models.length > 0}
+                      fallback={<p class="field__hint">{t("settings.voice.guideTts")}</p>}
+                    >
+                      <Field label={t("settings.voice.ttsLabel")} hint={ttsAutoHint(tts())}>
+                        <Select
+                          name="speech_voice_model"
+                          value={speechSelectValue()}
+                          onChange={(event) => chooseSpeech(event.currentTarget.value)}
+                        >
+                          <option value={AUTO}>{t("settings.voice.autoOption")}</option>
+                          <For each={tts().models}>
+                            {(model) => (
+                              <option value={optionValue(model)}>{optionLabel(model)}</option>
+                            )}
+                          </For>
+                        </Select>
+                      </Field>
+                      <div class="voice-models__preview">
+                        <Button
+                          variant="quiet"
+                          size="sm"
+                          icon={previewStatus() === "playing" ? "stop" : "play"}
+                          loading={previewStatus() === "loading"}
+                          disabled={previewStatus() === "loading"}
+                          onClick={togglePreview}
+                        >
+                          {previewLabel()}
+                        </Button>
+                        <Show when={previewStatus() === "failed"}>
+                          <p class="field__hint" role="status" aria-live="polite">
+                            {t("settings.voice.previewFailed")}
+                          </p>
+                        </Show>
+                      </div>
+                    </Show>
+                  )}
+                </Show>
+              </div>
+            </>
           )}
         </Show>
         <Show when={config() !== null}>

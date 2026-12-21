@@ -93,7 +93,7 @@ export type EmailOtpResult = (HostAccount & { created?: boolean; url?: string })
 
 export type OpenRegisterResult = HostAccount & { url?: string };
 
-/** One speech-to-text Model the Space can run for dictation. */
+/** One speech Model the Space can run for dictation or read-aloud. */
 export interface VoiceModelOption {
   provider_id: string;
   provider_name: string;
@@ -108,6 +108,32 @@ export interface VoiceConfig {
   available: boolean;
   auto: VoiceModelOption | null;
   models: VoiceModelOption[];
+  /**
+   * The text-to-speech choices the same answer carries from the V2 Space. An
+   * older Space omits it, and Settings then shows no reading-aloud options.
+   */
+  tts?: VoiceTtsConfig;
+}
+
+/** The text-to-speech choices GET /api/voice/config resolves for this reader. */
+export interface VoiceTtsConfig {
+  available: boolean;
+  auto: VoiceModelOption | null;
+  models: VoiceModelOption[];
+}
+
+/**
+ * One read-aloud request. The Provider and Model override the automatic speech
+ * Model when both are present; the voice, message, and Bot are optional.
+ */
+export interface VoiceSpeechRequest {
+  text: string;
+  bot_id?: string;
+  message_id?: string;
+  provider?: string;
+  model?: string;
+  voice?: string;
+  format?: "pcm" | "mp3";
 }
 
 /** One transcription answer: the raw transcript and its optional tidied text. */
@@ -415,6 +441,41 @@ export async function apiRequestVoid(path: string, init?: RequestInit): Promise<
     }
     throw new ApiError(response.status, body.code, body.message, body);
   }
+}
+
+/**
+ * Asks the Space to synthesize speech and returns the streaming answer
+ * untouched, so the caller reads the audio bytes itself. A refusal becomes an
+ * `ApiError` like every other API answer. There is no automatic retry: the
+ * audio stream is a POST with side effects and the reader's Stop or next click
+ * decides what happens.
+ */
+export async function synthesizeSpeech(
+  body: VoiceSpeechRequest,
+  signal?: AbortSignal,
+): Promise<Response> {
+  const headers = new Headers({ "content-type": "application/json" });
+  if (typeof window !== "undefined") headers.set("Origin", window.location.origin);
+  const response = await fetch("/api/voice/speech", {
+    method: "POST",
+    credentials: "include",
+    headers,
+    body: JSON.stringify(body),
+    ...(signal === undefined ? {} : { signal }),
+  });
+  if (!response.ok) {
+    let errorBody: ApiErrorBody = {
+      code: "http_error",
+      message: `Request failed (${response.status})`,
+    };
+    try {
+      errorBody = (await response.json()) as ApiErrorBody;
+    } catch {
+      // A refusal without a JSON body still carries its status.
+    }
+    throw new ApiError(response.status, errorBody.code, errorBody.message, errorBody);
+  }
+  return response;
 }
 
 export const api = {
@@ -741,6 +802,9 @@ export const api = {
       ...(options.signal === undefined ? {} : { signal: options.signal }),
     });
   },
+  // The audio bytes are the body of the streaming answer; the player reads
+  // them, so the transport returns the Response without consuming it.
+  synthesizeSpeech,
   pushStatus: () => apiRequest<PushStatus>("/api/push"),
   subscribePush: (body: PushSubscriptionBody) =>
     apiRequest<{ subscribed: boolean }>("/api/push/subscriptions", {

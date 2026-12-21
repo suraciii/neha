@@ -15,6 +15,7 @@ import { canReadRun } from "@/pages/chat/model/runAccess";
 import type {
   Approval,
   ApprovalAudienceView,
+  Commands,
   GroupApproval,
   Message,
   QuestionView,
@@ -24,6 +25,14 @@ import type {
   ThreadSummary,
   VaultRequest,
 } from "@/shared/api";
+import {
+  currentSpeakId,
+  type SpeakFailure,
+  type SpeakState,
+  speakText,
+  speechFailureMessageKey,
+  stopSpeak,
+} from "@/shared/audio";
 import { localSpacePage } from "@/shared/desktop";
 import { locale, t } from "@/shared/i18n";
 import {
@@ -36,8 +45,13 @@ import {
 import { isSoloOwnerGroup } from "@/shared/lib/domain";
 import { failureCodeOf, failureKey } from "@/shared/lib/errors";
 import { dayLabel, isToday, plainPreview, timeOfDay } from "@/shared/lib/format";
-import type { AudioPlaybackController } from "@/shared/lib/interaction";
-import { createCopyFeedback, createMediaQuery, NARROW_QUERY } from "@/shared/lib/interaction";
+import {
+  type AudioPlaybackController,
+  audioPlaybackToken,
+  createCopyFeedback,
+  createMediaQuery,
+  NARROW_QUERY,
+} from "@/shared/lib/interaction";
 import type { BotModelReadiness } from "@/shared/lib/models";
 import type { ActionTarget } from "@/shared/lib/navigation";
 import { compareSeq } from "@/shared/lib/primitives";
@@ -192,6 +206,18 @@ export function MessageActions(props: {
   text?: string;
   summary?: RunSummary | null;
   onOpenRun?: ChatViewProps["onOpenRun"];
+  // The Space's command surface, read for the voice capability. A Space that
+  // predates speech synthesis never shows the read-aloud control.
+  commands?: Commands;
+  // Opens Settings → Models so a reader with no speech Model can add one.
+  onOpenModelsSettings?: () => void;
+  // The single Chat's playback registry, so a header pause reaches a reading
+  // that scrolled out of the stream's view.
+  playback?: AudioPlaybackController;
+  botId?: string;
+  botName?: string;
+  messageId?: string;
+  conversationId?: string;
 }) {
   const copyFeedback = createCopyFeedback();
   const feedback = createMemo(() => {
@@ -236,13 +262,124 @@ export function MessageActions(props: {
     const choices: ActionMenuItem[] = [];
     if (props.text) choices.push({ label: t("chat.message.copy"), icon: "copy", onSelect: copy });
     if (props.text) choices.push(markdownItem());
+    if (speechVisible()) {
+      choices.push({
+        label: speechLabel(),
+        icon: speechIcon(),
+        disabled: speechStatus() === "loading",
+        onSelect: toggleSpeech,
+      });
+    }
     if (props.summary) choices.push(processItem());
     return choices;
   };
 
+  // Reading a Bot Message aloud. One app-wide player holds the audio, so this
+  // message's state follows the callbacks of the visit that started it and
+  // whether the player still names this Message as its current source.
+  const [speech, setSpeech] = createSignal<SpeakState | null>(null);
+  let speechVisit = 0;
+  let speechRoot: HTMLDivElement | undefined;
+  const speechId = () => props.messageId ?? "";
+  const speechCapable = () => {
+    const commands = props.commands;
+    if (commands && typeof commands.connectionRevision === "function") {
+      commands.connectionRevision();
+    }
+    return typeof commands?.supportsVoiceSpeech === "function" && commands.supportsVoiceSpeech();
+  };
+  const speechVisible = () => props.botId !== undefined && Boolean(props.text) && speechCapable();
+  const speechStatus = (): "idle" | "loading" | "playing" | "failed" => {
+    const state = speech();
+    if (state === null) return "idle";
+    if (state.status === "loading") return "loading";
+    if (state.status === "playing") {
+      return currentSpeakId() === speechId() ? "playing" : "idle";
+    }
+    if (state.status === "failed") return "failed";
+    return "idle";
+  };
+  const speechFailure = (): SpeakFailure | null => {
+    const state = speech();
+    if (state?.status !== "failed") return null;
+    return state.failure ?? "network";
+  };
+  const speechLabel = () => {
+    switch (speechStatus()) {
+      case "loading":
+        return t("chatActions.speech.loading");
+      case "playing":
+        return t("chatActions.speech.stop");
+      default:
+        return t("chatActions.speech.play");
+    }
+  };
+  const speechIcon = (): IconName => {
+    switch (speechStatus()) {
+      case "loading":
+        return "clock";
+      case "playing":
+        return "stop";
+      case "failed":
+        return "alert";
+      default:
+        return "play";
+    }
+  };
+  function stopSpeech() {
+    speechVisit += 1;
+    setSpeech({ status: "stopped" });
+    if (currentSpeakId() !== null && currentSpeakId() === speechId()) stopSpeak();
+  }
+  function toggleSpeech() {
+    const status = speechStatus();
+    if (status === "loading") return;
+    if (status === "playing") {
+      stopSpeech();
+      return;
+    }
+    const text = props.text;
+    if (!text || !speechVisible()) return;
+    const visit = ++speechVisit;
+    setSpeech({ status: "loading" });
+    speakText({
+      id: speechId(),
+      text,
+      ...(props.botId === undefined ? {} : { botId: props.botId }),
+      ...(props.messageId === undefined ? {} : { messageId: props.messageId }),
+      onState: (state) => {
+        if (visit !== speechVisit) return;
+        setSpeech(state);
+      },
+    });
+  }
+  // Leaving the row (another Chat, a hidden stream, a removed Message) stops
+  // the reading this Message started, never a reading another Message owns.
+  onCleanup(() => {
+    speechVisit += 1;
+    if (currentSpeakId() !== null && currentSpeakId() === speechId()) stopSpeak();
+  });
+  onSettled(() => {
+    const playback = props.playback;
+    if (!playback) return;
+    return playback.register({
+      token: audioPlaybackToken(),
+      conversation: () => props.conversationId ?? "",
+      name: () => props.botName ?? t("chatActions.speech.play"),
+      playing: () => speechStatus() === "playing",
+      element: () => speechRoot,
+      pause: () => {
+        if (currentSpeakId() !== null && currentSpeakId() === speechId()) stopSpeech();
+      },
+    });
+  });
+
   return (
     <div
       class="chat__bot-actions"
+      ref={(element) => {
+        speechRoot = element;
+      }}
       data-compact={props.compact ? "true" : undefined}
       data-state={copyFeedback.state()}
     >
@@ -260,6 +397,20 @@ export function MessageActions(props: {
               >
                 <Icon name={feedback()?.icon ?? "copy"} size="sm" />
               </button>
+              <Show when={speechVisible()}>
+                <button
+                  class="chat__speak"
+                  type="button"
+                  data-state={speechStatus()}
+                  aria-label={speechLabel()}
+                  title={speechLabel()}
+                  aria-busy={speechStatus() === "loading" ? "true" : undefined}
+                  disabled={speechStatus() === "loading"}
+                  onClick={toggleSpeech}
+                >
+                  <Icon name={speechIcon()} size="sm" />
+                </button>
+              </Show>
               <ActionMenu
                 label={t("chat.message.actions")}
                 actionClass="chat__message-menu"
@@ -291,8 +442,22 @@ export function MessageActions(props: {
           items={compactItems()}
         />
       </Show>
+      <Show when={speechFailure()}>
+        {(failure) => (
+          <span class="chat__speak-status">
+            <span role="status" aria-live="polite">
+              {t(speechFailureMessageKey(failure()))}
+            </span>
+            <Show when={failure() === "no-model" && props.onOpenModelsSettings}>
+              <Button variant="link" size="sm" onClick={() => props.onOpenModelsSettings?.()}>
+                {t("chatActions.speech.openModels")}
+              </Button>
+            </Show>
+          </span>
+        )}
+      </Show>
       <span class="sr-only" role="status" aria-live="polite">
-        {feedback()?.label}
+        {feedback()?.label ?? (speechStatus() === "loading" ? t("chatActions.speech.loading") : "")}
       </span>
     </div>
   );
@@ -1643,6 +1808,13 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                               text={hasBubble() ? message.text : viewCardPlainText(message.card)}
                               summary={summary()}
                               onOpenRun={props.onOpenRun}
+                              commands={props.commands}
+                              onOpenModelsSettings={props.onOpenModelsSettings}
+                              playback={props.playback}
+                              botId={message.author.kind === "bot" ? message.author.id : undefined}
+                              botName={author()}
+                              messageId={message.id}
+                              conversationId={props.conversationId}
                             />
                           </Show>
                         </div>

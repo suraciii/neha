@@ -62,6 +62,19 @@ const chatActions = {
     "The transcription was not accepted. Please record again.",
   "chatActions.dictation.failed.empty":
     "No words were recognized. Your recording is kept, so you can Retry or record again.",
+
+  // Reading a Bot Message aloud on demand. One shared player speaks one Reply
+  // at a time, so Stop and failure rows name the same states everywhere.
+  "chatActions.speech.play": "Read aloud",
+  "chatActions.speech.stop": "Stop reading",
+  "chatActions.speech.loading": "Loading audio…",
+  "chatActions.speech.failed": "Could not read this aloud. Try again.",
+  "chatActions.speech.rateLimited": "The speech service is busy. Try again shortly.",
+  "chatActions.speech.upstream": "The speech service did not respond. Try again.",
+  "chatActions.speech.noModel":
+    "No speech synthesis Model is connected yet. Add one in Settings → Models.",
+  "chatActions.speech.unsupported": "This browser cannot play streamed speech.",
+  "chatActions.speech.openModels": "Open model settings",
 } as const;
 
 export default chatActions;

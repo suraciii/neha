@@ -587,6 +587,15 @@ export class Commands {
   }
 
   /**
+   * Whether this Space offers text-to-speech read-aloud. Before the greeting
+   * the answer is false so an older Space never receives a speech request and
+   * the message actions hide their read-aloud button.
+   */
+  supportsVoiceSpeech(): boolean {
+    return this.serverCapabilities.has("voice_speech");
+  }
+
+  /**
    * A reactive hello count. A surface mounted before the greeting reads this
    * to wait for it, and an older Space is then never asked for a command it
    * cannot answer.
@@ -961,6 +970,7 @@ export class Commands {
             "outgoing_draft_v1",
             "labs",
             "voice_input",
+            "voice_speech",
           ],
         };
         const release = pageRelease();

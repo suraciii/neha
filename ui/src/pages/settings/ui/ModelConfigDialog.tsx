@@ -88,6 +88,7 @@ function samePricing(left: ModelPricing | null | undefined, right: ModelPricing 
           pricing.cache_write ?? null,
           pricing.reasoning ?? null,
           pricing.audio_input_per_minute ?? null,
+          pricing.tts_per_million_chars ?? null,
           JSON.stringify(pricing.context_over_200k ?? null),
         ];
   return JSON.stringify(normal(left)) === JSON.stringify(normal(right));
@@ -305,6 +306,9 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
         ...(current?.reasoning != null ? { reasoning: current.reasoning } : {}),
         ...(current?.audio_input_per_minute != null
           ? { audio_input_per_minute: current.audio_input_per_minute }
+          : {}),
+        ...(current?.tts_per_million_chars != null
+          ? { tts_per_million_chars: current.tts_per_million_chars }
           : {}),
         ...(current?.context_over_200k != null
           ? { context_over_200k: current.context_over_200k }

@@ -51,7 +51,9 @@ pub use discovery::{
     is_likely_chat_model, is_unsupported_listing,
 };
 pub use loop_model::SpaceModel;
-pub use speech::{TranscribeReply, TranscribeRequest};
+pub use speech::{
+    SpeechAudioFormat, SynthesizeRequest, SynthesizeStream, TranscribeReply, TranscribeRequest,
+};
 
 #[cfg(test)]
 use tests::{
@@ -292,18 +294,124 @@ impl Default for RetryPolicy {
 
 /// A client for Model providers.
 pub struct ModelClient {
-    /// Built on first request so a Space that never calls a Model does not
-    /// initialize TLS roots and connection pools at startup.
-    http: OnceLock<Result<Arc<reqwest::Client>, String>>,
-    deployment_http: OnceLock<Result<Arc<reqwest::Client>, String>>,
-    /// Plain-HTTP loopback pool without native TLS root loading, used in tests
-    /// for `http://127.0.0.1` / `http://[::1]` / `http://localhost` when no
-    /// proxy is configured. Fails closed on HTTPS because its root store is empty.
-    #[cfg(any(test, feature = "test-support"))]
-    loopback_http: OnceLock<Result<Arc<reqwest::Client>, String>>,
+    /// Pools for a call that must end within [`MODEL_ATTEMPT_TIMEOUT`]:
+    /// chat steps, discovery, and transcription.
+    bounded: HttpPools,
+    /// Pools for a reply that streams for as long as its content lasts, such
+    /// as speech synthesis. No total timeout bounds them, so a long read-aloud
+    /// ends when the Provider stops sending or a read stalls, never when the
+    /// attempt budget runs out.
+    unbounded: HttpPools,
     unrestricted: bool,
     policy: RetryPolicy,
     security: neha_net::net::SecurityPolicy,
+}
+
+/// One family of Provider HTTP pools.
+///
+/// Every pool is built on first use so a Space that never calls a Model does
+/// not initialize TLS roots and connection pools at startup. The families
+/// differ only in whether a request carries a total timeout.
+struct HttpPools {
+    /// The total timeout of one request, from connecting until the body ends;
+    /// `None` lets a streamed body run for as long as the Provider sends.
+    timeout: Option<Duration>,
+    /// Space and Personal Providers, under the tenant outbound policy.
+    tenant: OnceLock<Result<Arc<reqwest::Client>, String>>,
+    /// Operator-configured Deployment Providers, which the Operator trusts.
+    deployment: OnceLock<Result<Arc<reqwest::Client>, String>>,
+    /// Plain-HTTP loopback pool without native TLS root loading, used in
+    /// tests for `http://127.0.0.1` / `http://[::1]` / `http://localhost` when
+    /// no proxy is configured. Fails closed on HTTPS because its root store is
+    /// empty.
+    #[cfg(any(test, feature = "test-support"))]
+    loopback: OnceLock<Result<Arc<reqwest::Client>, String>>,
+}
+
+impl HttpPools {
+    /// Empty pools; every request in the family carries `timeout` in total
+    /// when it has one.
+    fn new(timeout: Option<Duration>) -> Self {
+        Self {
+            timeout,
+            tenant: OnceLock::new(),
+            deployment: OnceLock::new(),
+            #[cfg(any(test, feature = "test-support"))]
+            loopback: OnceLock::new(),
+        }
+    }
+
+    /// The builder every pool of this family is built from: a connection has
+    /// ten seconds to open and a read stalls after sixty, so a dead upstream
+    /// ends even a stream without a total timeout.
+    fn builder(&self) -> reqwest::ClientBuilder {
+        let builder = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .read_timeout(Duration::from_secs(60));
+        match self.timeout {
+            Some(timeout) => builder.timeout(timeout),
+            None => builder,
+        }
+    }
+
+    /// The client one lazily built cell holds.
+    fn built(
+        cell: &Result<Arc<reqwest::Client>, String>,
+    ) -> Result<&Arc<reqwest::Client>, ModelError> {
+        cell.as_ref().map_err(|detail| ModelError::Transport {
+            kind: TransportKind::Other,
+            detail: detail.clone(),
+        })
+    }
+
+    fn tenant(
+        &self,
+        unrestricted: bool,
+        security: &neha_net::net::SecurityPolicy,
+    ) -> Result<&Arc<reqwest::Client>, ModelError> {
+        let cell = self.tenant.get_or_init(|| {
+            let builder = if unrestricted {
+                self.builder()
+            } else {
+                neha_net::net::apply_outbound_policy(self.builder(), security, false)
+                    .map_err(|error| error.to_string())?
+            };
+            builder
+                .build()
+                .map(Arc::new)
+                .map_err(|error| error.to_string())
+        });
+        Self::built(cell)
+    }
+
+    fn deployment(
+        &self,
+        unrestricted: bool,
+        security: &neha_net::net::SecurityPolicy,
+    ) -> Result<&Arc<reqwest::Client>, ModelError> {
+        if unrestricted {
+            return self.tenant(unrestricted, security);
+        }
+        let cell = self.deployment.get_or_init(|| {
+            self.builder()
+                .build()
+                .map(Arc::new)
+                .map_err(|error| error.to_string())
+        });
+        Self::built(cell)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn loopback(&self) -> Result<&Arc<reqwest::Client>, ModelError> {
+        let cell = self.loopback.get_or_init(|| {
+            self.builder()
+                .tls_certs_only(std::iter::empty())
+                .build()
+                .map(Arc::new)
+                .map_err(|error| error.to_string())
+        });
+        Self::built(cell)
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -313,13 +421,6 @@ fn is_loopback_http(parsed: &reqwest::Url) -> bool {
             parsed.host_str(),
             Some("127.0.0.1" | "::1" | "[::1]" | "localhost")
         )
-}
-
-fn base_http_builder() -> reqwest::ClientBuilder {
-    reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(10))
-        .read_timeout(Duration::from_secs(60))
-        .timeout(MODEL_ATTEMPT_TIMEOUT)
 }
 
 impl ModelClient {
@@ -335,70 +436,20 @@ impl ModelClient {
             || (security.allow_private_endpoints && security.outbound_proxy.is_none());
 
         Ok(Self {
-            http: OnceLock::new(),
-            deployment_http: OnceLock::new(),
-            #[cfg(any(test, feature = "test-support"))]
-            loopback_http: OnceLock::new(),
+            bounded: HttpPools::new(Some(MODEL_ATTEMPT_TIMEOUT)),
+            unbounded: HttpPools::new(None),
             unrestricted,
             policy: RetryPolicy::default(),
             security,
         })
     }
 
-    fn tenant_http(&self) -> Result<&Arc<reqwest::Client>, ModelError> {
-        let cell = self.http.get_or_init(|| {
-            let builder = if self.unrestricted {
-                base_http_builder()
-            } else {
-                neha_net::net::apply_outbound_policy(base_http_builder(), &self.security, false)
-                    .map_err(|error| error.to_string())?
-            };
-            builder
-                .build()
-                .map(Arc::new)
-                .map_err(|error| error.to_string())
-        });
-        cell.as_ref().map_err(|detail| ModelError::Transport {
-            kind: TransportKind::Other,
-            detail: detail.clone(),
-        })
-    }
-
-    fn deployment_http(&self) -> Result<&Arc<reqwest::Client>, ModelError> {
-        if self.unrestricted {
-            return self.tenant_http();
-        }
-        let cell = self.deployment_http.get_or_init(|| {
-            base_http_builder()
-                .build()
-                .map(Arc::new)
-                .map_err(|error| error.to_string())
-        });
-        cell.as_ref().map_err(|detail| ModelError::Transport {
-            kind: TransportKind::Other,
-            detail: detail.clone(),
-        })
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    fn loopback_http(&self) -> Result<&Arc<reqwest::Client>, ModelError> {
-        let cell = self.loopback_http.get_or_init(|| {
-            base_http_builder()
-                .tls_certs_only(std::iter::empty())
-                .build()
-                .map(Arc::new)
-                .map_err(|error| error.to_string())
-        });
-        cell.as_ref().map_err(|detail| ModelError::Transport {
-            kind: TransportKind::Other,
-            detail: detail.clone(),
-        })
-    }
-
     /// Returns the shared pool for hosting structure tests.
     #[cfg(any(test, feature = "test-support"))]
     pub fn http_for_test(&self) -> &Arc<reqwest::Client> {
-        self.tenant_http().expect("the Model HTTP pool")
+        self.bounded
+            .tenant(self.unrestricted, &self.security)
+            .expect("the Model HTTP pool")
     }
 
     /// Opens one Space-scoped Provider request after checking an address literal.
@@ -410,9 +461,32 @@ impl ModelClient {
     /// Opens one Provider request under the egress policy for `scope`.
     ///
     /// Operator-configured Deployment Providers use the trusted pool; Space
-    /// and Personal Providers enforce the tenant outbound policy.
+    /// and Personal Providers enforce the tenant outbound policy. The request
+    /// runs on a pool bounded by [`MODEL_ATTEMPT_TIMEOUT`]; a streamed reply
+    /// uses [`Self::post_stream_for_scope`] instead.
     pub(crate) fn post_for_scope(
         &self,
+        url: &str,
+        scope: ProviderScope,
+    ) -> Result<reqwest::RequestBuilder, ModelError> {
+        self.post_through(&self.bounded, url, scope)
+    }
+
+    /// Opens one speech synthesis request under the same egress policy for
+    /// `scope`, on the pools without a total timeout.
+    pub(crate) fn post_stream_for_scope(
+        &self,
+        url: &str,
+        scope: ProviderScope,
+    ) -> Result<reqwest::RequestBuilder, ModelError> {
+        self.post_through(&self.unbounded, url, scope)
+    }
+
+    /// Opens one Provider request on `pools` after the egress checks `scope`
+    /// and the address require.
+    fn post_through(
+        &self,
+        pools: &HttpPools,
         url: &str,
         scope: ProviderScope,
     ) -> Result<reqwest::RequestBuilder, ModelError> {
@@ -423,9 +497,11 @@ impl ModelClient {
         if scope == ProviderScope::Deployment {
             #[cfg(any(test, feature = "test-support"))]
             if is_loopback_http(&parsed) && self.security.outbound_proxy.is_none() {
-                return Ok(self.loopback_http()?.post(url));
+                return Ok(pools.loopback()?.post(url));
             }
-            return Ok(self.deployment_http()?.post(url));
+            return Ok(pools
+                .deployment(self.unrestricted, &self.security)?
+                .post(url));
         }
         if !private_endpoints_for_test()
             && !neha_net::net::endpoint_is_allowed(
@@ -443,9 +519,9 @@ impl ModelClient {
         #[cfg(any(test, feature = "test-support"))]
         if self.unrestricted && self.security.outbound_proxy.is_none() && is_loopback_http(&parsed)
         {
-            return Ok(self.loopback_http()?.post(url));
+            return Ok(pools.loopback()?.post(url));
         }
-        Ok(self.tenant_http()?.post(url))
+        Ok(pools.tenant(self.unrestricted, &self.security)?.post(url))
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -827,6 +903,7 @@ fn estimate_request(request: &ChatRequest<'_>) -> neha::billing::CallEstimate {
         estimated_input_tokens,
         max_output_tokens: request.max_output.unwrap_or(0),
         audio_milliseconds: 0,
+        tts_characters: 0,
     }
 }
 
@@ -1943,6 +2020,32 @@ mod tests {
                 .post_for_scope("http://127.0.0.1:1/v1/chat", ProviderScope::Deployment)
                 .is_ok()
         );
+        // The streamed speech pools follow the same egress rules as the
+        // bounded ones; only their timeout differs.
+        assert!(matches!(
+            strict
+                .post_stream_for_scope("http://127.0.0.1:1/v1/audio/speech", ProviderScope::Space),
+            Err(ModelError::Transport {
+                kind: TransportKind::Policy,
+                ..
+            })
+        ));
+        assert!(
+            strict
+                .post_stream_for_scope(
+                    "https://api.example.com/v1/audio/speech",
+                    ProviderScope::Space
+                )
+                .is_ok()
+        );
+        assert!(
+            strict
+                .post_stream_for_scope(
+                    "http://127.0.0.1:1/v1/audio/speech",
+                    ProviderScope::Deployment
+                )
+                .is_ok()
+        );
     }
 
     #[tokio::test]
@@ -3041,7 +3144,7 @@ mod tests {
         })
         .unwrap();
         assert!(
-            client.http.get().is_none(),
+            client.bounded.tenant.get().is_none(),
             "ModelClient::new must not initialize its TLS pool until first use"
         );
         let error = client
@@ -3067,8 +3170,10 @@ mod tests {
     #[test]
     fn model_client_validates_outbound_proxy_eagerly_without_building_tls_pool() {
         let valid = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
-        assert!(valid.http.get().is_none());
-        assert!(valid.deployment_http.get().is_none());
+        assert!(valid.bounded.tenant.get().is_none());
+        assert!(valid.bounded.deployment.get().is_none());
+        assert!(valid.unbounded.tenant.get().is_none());
+        assert!(valid.unbounded.deployment.get().is_none());
 
         let invalid = ModelClient::new(neha_net::net::SecurityPolicy {
             outbound_proxy: Some(Arc::from("http://[::1")),
@@ -3081,6 +3186,45 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn only_bounded_pools_carry_the_attempt_timeout() {
+        // A chat step is cut off at the attempt timeout; a speech synthesis
+        // stream outlives it, because its length follows the audio. reqwest
+        // exposes no getter for either rule, so the test reads them back from
+        // the Debug output instead of waiting out a real two-minute stream.
+        let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+        let bounded = format!("{:?}", client.bounded.builder());
+        let unbounded = format!("{:?}", client.unbounded.builder());
+        assert!(
+            bounded.contains(&format!(", timeout: {:?}", crate::MODEL_ATTEMPT_TIMEOUT)),
+            "{bounded}"
+        );
+        assert!(
+            !unbounded.contains(", timeout:"),
+            "a streamed reply must not be bounded by the attempt timeout: {unbounded}"
+        );
+        assert!(bounded.contains("connect_timeout: 10s"), "{bounded}");
+        assert!(unbounded.contains("connect_timeout: 10s"), "{unbounded}");
+        assert!(
+            client.bounded.tenant.get().is_none() && client.unbounded.tenant.get().is_none(),
+            "inspecting the builder rule must not build a pool"
+        );
+        // A stalled read, not the clock, ends a streamed reply: both families
+        // report the per-read timeout on their built pools.
+        let bounded_pool = client
+            .bounded
+            .tenant(client.unrestricted, &client.security)
+            .unwrap();
+        let unbounded_pool = client
+            .unbounded
+            .tenant(client.unrestricted, &client.security)
+            .unwrap();
+        for pool in [bounded_pool, unbounded_pool] {
+            let described = format!("{pool:?}");
+            assert!(described.contains("read_timeout: 60s"), "{described}");
+        }
     }
 
     /// One SSE reply for a scripted Provider.

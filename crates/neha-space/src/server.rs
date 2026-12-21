@@ -234,6 +234,9 @@ pub struct SpaceServer {
     uploads: Mutex<std::collections::HashMap<Id, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     /// One in-flight speech-to-text request per Account.
     voice_locks: Mutex<std::collections::HashMap<Id, std::sync::Weak<tokio::sync::Mutex<()>>>>,
+    /// One in-flight read-aloud request per Account, independent of the
+    /// transcription lock so dictating and reading aloud never block each other.
+    speech_locks: Mutex<std::collections::HashMap<Id, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     ui: Option<PathBuf>,
     session_cookie: String,
     /// The one external HTTPS origin a Local Space also serves, when its

@@ -11,6 +11,7 @@ import type {
   ResponseMode,
   User,
 } from "@/shared/api";
+import { botVoiceChoice, SPEECH_VOICES, setBotVoiceChoice } from "@/shared/audio";
 import { setLocale, t } from "@/shared/i18n";
 import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/interaction";
 import { FakeCommands, space } from "@/test/fakeSpace";
@@ -253,6 +254,7 @@ beforeEach(() => {
   space.reset();
   space.holds = {};
   space.refuse = {};
+  localStorage.clear();
 });
 
 afterEach(() => {
@@ -1253,5 +1255,84 @@ describe("sharing a Bot with Named Users", () => {
     flush(() => fireEvent.click(accessRadio(live.view, "everyone")));
     await waitFor(() => expect(saveAccessButton(live.view).disabled).toBe(false));
     expect(live.view.container.querySelector("[data-shared-memory-note]")).toBeNull();
+  });
+});
+
+describe("the Bot's reading voice", () => {
+  function voiceSelect(view: { container: HTMLElement }): HTMLSelectElement {
+    const element = view.container.querySelector<HTMLSelectElement>('select[name="bot_voice"]');
+    if (!element) throw new Error("no reading voice select");
+    return element;
+  }
+
+  it("offers the default voice and the shared voices, saved on this device", () => {
+    const view = renderPanel();
+    const row = view.container.querySelector<HTMLElement>('[data-bot-row="voice"]');
+    expect(row?.textContent).toContain("Reading voice");
+    expect(view.container.textContent).toContain(
+      "Used when this Bot's replies are read aloud on this device.",
+    );
+    const select = voiceSelect(view);
+    expect(select.value).toBe("");
+    expect(Array.from(select.options).map((option) => option.value)).toEqual([
+      "",
+      ...SPEECH_VOICES,
+      "__custom__",
+    ]);
+    expect(Array.from(select.options).map((option) => option.textContent)).toEqual([
+      "Default voice",
+      ...SPEECH_VOICES,
+      "Custom voice…",
+    ]);
+
+    flush(() => fireEvent.change(select, { target: { value: "nova" } }));
+    expect(botVoiceChoice(space.bot.id)).toBe("nova");
+    expect(JSON.parse(localStorage.getItem("neha.voice.speech.botVoice") ?? "null")).toEqual({
+      [space.bot.id]: "nova",
+    });
+
+    flush(() => fireEvent.change(select, { target: { value: "" } }));
+    expect(botVoiceChoice(space.bot.id)).toBeNull();
+    expect(localStorage.getItem("neha.voice.speech.botVoice")).toBeNull();
+  });
+
+  it("keeps a saved Provider voice and lets the owner enter a custom id", () => {
+    setBotVoiceChoice(space.bot.id, "sage");
+    const saved = renderPanel();
+    expect(voiceSelect(saved).value).toBe("sage");
+    saved.unmount();
+
+    setBotVoiceChoice(space.bot.id, "legacy-voice");
+    const stale = renderPanel();
+    expect(voiceSelect(stale).value).toBe("legacy-voice");
+    expect(Array.from(voiceSelect(stale).options).map((option) => option.value)).toContain(
+      "legacy-voice",
+    );
+    flush(() => fireEvent.change(voiceSelect(stale), { target: { value: "__custom__" } }));
+    const input = stale.container.querySelector<HTMLInputElement>('input[name="bot_voice_custom"]');
+    expect(input).not.toBeNull();
+    expect(input?.value).toBe("legacy-voice");
+    flush(() => fireEvent.input(input as HTMLInputElement, { target: { value: "longxiaochun" } }));
+    expect(botVoiceChoice(space.bot.id)).toBe("longxiaochun");
+    expect(voiceSelect(stale).value).toBe("__custom__");
+    stale.unmount();
+
+    const reopened = renderPanel();
+    expect(voiceSelect(reopened).value).toBe("longxiaochun");
+    reopened.unmount();
+  });
+
+  it("shows the voice read-only to another User", () => {
+    setBotVoiceChoice(space.bot.id, "echo");
+    const view = renderPanel({ bot: { ...space.bot, owner: "u2" } });
+    expect(view.container.querySelector('select[name="bot_voice"]')).toBeNull();
+    expect(view.container.querySelector('[data-bot-row="voice"]')?.textContent).toContain("echo");
+    view.unmount();
+
+    setBotVoiceChoice(space.bot.id, null);
+    const defaults = renderPanel({ bot: { ...space.bot, owner: "u2" } });
+    expect(defaults.container.querySelector('[data-bot-row="voice"]')?.textContent).toContain(
+      "Default voice",
+    );
   });
 });

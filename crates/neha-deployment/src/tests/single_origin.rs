@@ -285,6 +285,7 @@ impl SingleFixture {
                     neha::surface::FEATURE_FLAGS_CAPABILITY.to_owned(),
                     neha::surface::LABS_CAPABILITY.to_owned(),
                     neha::surface::VOICE_INPUT_CAPABILITY.to_owned(),
+                    neha::surface::VOICE_SPEECH_CAPABILITY.to_owned(),
                 ],
                 release: Some(CLIENT_RELEASE.to_owned()),
             }

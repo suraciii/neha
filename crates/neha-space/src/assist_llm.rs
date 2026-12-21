@@ -14,7 +14,9 @@
 //! - **Bounded and tool-free.** Every call offers no tools, asks for
 //!   `thinking: Off`, caps output at [`ASSIST_MAX_OUTPUT`] tokens (256) —
 //!   except the transcript polish, whose larger rewrite may request up to
-//!   [`VOICE_POLISH_MAX_OUTPUT`] (1024) — and is cut off after
+//!   [`VOICE_POLISH_MAX_OUTPUT`] (1024), and the read-aloud script, whose
+//!   spoken summary of a long reply may request up to
+//!   [`VOICE_SPEECH_MAX_OUTPUT`] (1024) — and is cut off after
 //!   [`ASSIST_TIMEOUT`] (4 seconds).
 //! - **Silent degradation.** An absent Model, resolution failure, Provider
 //!   error, timeout, quota or credit refusal, or empty reply returns `None`;
@@ -65,6 +67,13 @@ pub(crate) const ASSIST_MAX_OUTPUT: u32 = 256;
 /// so this one task may request more tokens than the shared assist ceiling.
 pub(crate) const VOICE_POLISH_MAX_OUTPUT: u32 = 1024;
 
+/// The greatest number of output tokens a read-aloud script may ask for.
+///
+/// Turning a long reply into a spoken script keeps its conclusions and drops
+/// its code and tables, so the script is shorter than the reply but still
+/// longer than the shared assist ceiling allows.
+pub(crate) const VOICE_SPEECH_MAX_OUTPUT: u32 = 1024;
+
 /// How long one cached reply stays fresh.
 const CACHE_TTL: Duration = Duration::from_secs(10 * 60);
 
@@ -93,6 +102,12 @@ pub(crate) enum AssistKind {
     /// The caller validates the reply and falls back to the raw transcript, so
     /// it uses the uncached path and this variant stays inside the Space too.
     VoicePolish,
+    /// Rewriting a long reply as the spoken script read aloud.
+    ///
+    /// The caller validates the reply and falls back to a Markdown-stripped
+    /// reading of the reply, so it uses the uncached path and this variant
+    /// stays inside the Space too.
+    VoiceSpeech,
 }
 
 impl AssistKind {
@@ -103,6 +118,7 @@ impl AssistKind {
             Self::ChatSuggestions => "chat_suggestions",
             Self::Digest => "digest",
             Self::VoicePolish => "voice_polish",
+            Self::VoiceSpeech => "voice_speech",
         }
     }
 }
@@ -111,6 +127,7 @@ impl AssistKind {
 fn max_output_for(kind: AssistKind) -> u32 {
     match kind {
         AssistKind::VoicePolish => VOICE_POLISH_MAX_OUTPUT,
+        AssistKind::VoiceSpeech => VOICE_SPEECH_MAX_OUTPUT,
         AssistKind::WechatBatch | AssistKind::ChatSuggestions | AssistKind::Digest => {
             ASSIST_MAX_OUTPUT
         }
@@ -547,8 +564,13 @@ mod tests {
         assert_eq!(AssistKind::ChatSuggestions.as_str(), "chat_suggestions");
         assert_eq!(AssistKind::VoicePolish.as_str(), "voice_polish");
         assert_eq!(VOICE_POLISH_MAX_OUTPUT, 1024);
+        assert_eq!(AssistKind::VoiceSpeech.as_str(), "voice_speech");
+        assert_eq!(VOICE_SPEECH_MAX_OUTPUT, 1024);
         assert_eq!(max_output_for(AssistKind::WechatBatch), 256);
         assert_eq!(max_output_for(AssistKind::VoicePolish), 1024);
+        assert_eq!(max_output_for(AssistKind::VoiceSpeech), 1024);
+        assert_eq!(max_output_for(AssistKind::ChatSuggestions), 256);
+        assert_eq!(max_output_for(AssistKind::Digest), 256);
     }
 
     #[test]

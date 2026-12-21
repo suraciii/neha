@@ -15,10 +15,10 @@ const settingsGrants: Record<SettingsGrantsKey, string> = {
   "settingsGrants.revoke.hint": "{name} 将无法再使用 {computer}。",
   "settingsGrants.revoke.confirm": "撤销访问",
   "settingsGrants.revoke.done": "已撤销访问",
-  // 语音听写：仅在这台设备上生效的可选模型覆盖，以及默认开启的口语整理开关。
+  // 语音听写与朗读：仅在这台设备上生效的可选模型覆盖，以及默认开启的口语整理开关。
   "settings.voice.title": "语音模型（可选）",
   "settings.voice.note":
-    "语音听写会把录音转成文字；默认自动选用可用的语音识别模型，也可以在这里指定一个偏好的模型。",
+    "语音输入会把录音转成文字，朗读会把 Bot 回复读出来；默认自动选用可用模型，也可以在这里指定偏好模型。",
   "settings.voice.group": "语音输入",
   "settings.voice.group.note": "仅保存在当前设备。",
   "settings.voice.selectLabel": "语音识别模型",
@@ -38,6 +38,15 @@ const settingsGrants: Record<SettingsGrantsKey, string> = {
   "settings.voice.refresh": "刷新",
   "settings.voice.polish": "听写自动整理口语",
   "settings.voice.polishHint": "会去掉多余的口头语并修正一些小的口误；整理后可以一键还原原文。",
+  // 语音合成：仅在这台设备上生效的可选朗读模型，以及用来试听当前音色的短句。
+  "settings.voice.ttsLabel": "语音合成模型",
+  "settings.voice.guideTts":
+    "还没有可用的语音合成模型。请在“模型”设置中连接一个支持语音合成的模型提供商。",
+  "settings.voice.preview": "试听",
+  "settings.voice.previewLoading": "正在准备…",
+  "settings.voice.previewStop": "停止",
+  "settings.voice.previewFailed": "试听没有成功，请再试一次。",
+  "settings.voice.previewText": "这就是朗读回复时的声音。",
 };
 
 export default settingsGrants;

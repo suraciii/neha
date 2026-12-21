@@ -1,9 +1,14 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  botVoiceChoice,
   dictationPolishEnabled,
   dictationVoiceChoice,
+  SPEECH_VOICES,
+  setBotVoiceChoice,
   setDictationPolishEnabled,
   setDictationVoiceChoice,
+  setSpeechVoiceChoice,
+  speechVoiceChoice,
 } from "./preferences";
 
 afterEach(() => localStorage.clear());
@@ -32,5 +37,90 @@ describe("dictation preferences", () => {
     expect(dictationVoiceChoice()).toBeNull();
     localStorage.setItem("neha.voice.dictation.stt", JSON.stringify({ providerId: "" }));
     expect(dictationVoiceChoice()).toBeNull();
+  });
+});
+
+describe("read-aloud preferences", () => {
+  it("stores and clears the speech synthesis Model override on its own key", () => {
+    expect(speechVoiceChoice()).toBeNull();
+    setSpeechVoiceChoice({ providerId: "p2", modelId: "tts-1" });
+    expect(localStorage.getItem("neha.voice.speech.tts")).toBe(
+      JSON.stringify({ providerId: "p2", modelId: "tts-1" }),
+    );
+    expect(speechVoiceChoice()).toEqual({ providerId: "p2", modelId: "tts-1" });
+    // The dictation choice is a separate device preference.
+    expect(dictationVoiceChoice()).toBeNull();
+    expect(localStorage.getItem("neha.voice.dictation.stt")).toBeNull();
+    setSpeechVoiceChoice(null);
+    expect(speechVoiceChoice()).toBeNull();
+    expect(localStorage.getItem("neha.voice.speech.tts")).toBeNull();
+
+    localStorage.setItem("neha.voice.speech.tts", "{not json");
+    expect(speechVoiceChoice()).toBeNull();
+    localStorage.setItem("neha.voice.speech.tts", JSON.stringify({ providerId: "p2" }));
+    expect(speechVoiceChoice()).toBeNull();
+  });
+
+  it("offers the OpenAI voice names in the dropdown order", () => {
+    expect(SPEECH_VOICES).toEqual([
+      "alloy",
+      "ash",
+      "ballad",
+      "coral",
+      "echo",
+      "fable",
+      "onyx",
+      "nova",
+      "sage",
+      "shimmer",
+      "verse",
+    ]);
+  });
+
+  it("keeps one reading voice per Bot and drops the default cleanly", () => {
+    expect(botVoiceChoice("b1")).toBeNull();
+    setBotVoiceChoice("b1", "nova");
+    expect(localStorage.getItem("neha.voice.speech.botVoice")).toBe(JSON.stringify({ b1: "nova" }));
+    expect(botVoiceChoice("b1")).toBe("nova");
+    expect(botVoiceChoice("b2")).toBeNull();
+
+    setBotVoiceChoice("b2", " alloy ");
+    expect(JSON.parse(localStorage.getItem("neha.voice.speech.botVoice") ?? "{}")).toEqual({
+      b1: "nova",
+      b2: "alloy",
+    });
+    expect(botVoiceChoice("b2")).toBe("alloy");
+
+    // A blank voice means the default and only removes that Bot's entry.
+    setBotVoiceChoice("b1", null);
+    expect(botVoiceChoice("b1")).toBeNull();
+    expect(botVoiceChoice("b2")).toBe("alloy");
+    setBotVoiceChoice("b2", "   ");
+    expect(botVoiceChoice("b2")).toBeNull();
+    expect(localStorage.getItem("neha.voice.speech.botVoice")).toBeNull();
+  });
+
+  it("ignores a corrupt Bot voice map and drops invalid entries one by one", () => {
+    localStorage.setItem("neha.voice.speech.botVoice", "{not json");
+    expect(botVoiceChoice("b1")).toBeNull();
+    // A write after corrupt data starts a clean map instead of failing.
+    setBotVoiceChoice("b1", "echo");
+    expect(botVoiceChoice("b1")).toBe("echo");
+
+    localStorage.setItem(
+      "neha.voice.speech.botVoice",
+      JSON.stringify({ b1: "echo", b2: 7, b3: "", b4: "  ", b5: "sage" }),
+    );
+    expect(botVoiceChoice("b1")).toBe("echo");
+    expect(botVoiceChoice("b2")).toBeNull();
+    expect(botVoiceChoice("b3")).toBeNull();
+    expect(botVoiceChoice("b4")).toBeNull();
+    expect(botVoiceChoice("b5")).toBe("sage");
+
+    localStorage.setItem("neha.voice.speech.botVoice", JSON.stringify(["nova"]));
+    expect(botVoiceChoice("b1")).toBeNull();
+    expect(botVoiceChoice("")).toBeNull();
+    setBotVoiceChoice("", "nova");
+    expect(localStorage.getItem("neha.voice.speech.botVoice")).toBe(JSON.stringify(["nova"]));
   });
 });
