@@ -1,7 +1,7 @@
-//! The HTTP surface a browser or the CLI uses to manage its channel.
+//! The HTTP surface a browser or the CLI uses to manage its channels.
 //!
 //! Every route is scoped to the signed-in User: a Space Member reads and
-//! changes only their own connection. The bot token never crosses this
+//! changes only their own connections. The bot token never crosses this
 //! boundary.
 
 use std::sync::Arc;
@@ -10,18 +10,26 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use neha::id::Id;
+use neha_channel::ChannelKind;
 use neha_space_api::channel::{
-    ChannelAuthPoll, ChannelAuthStarted, ChannelSummary, ChannelsResponse,
+    ChannelAuthPoll, ChannelAuthStarted, ChannelSummary, ChannelsResponse, TelegramAuthStarted,
 };
 use serde::Deserialize;
 
+use crate::channel::now_micros;
 use crate::channel::service::{ChannelConnection, SyncMode, bot_name, bot_usable};
-use crate::channel::{WEIXIN, now_micros};
 use crate::error::ApiError;
 use crate::server::{Authed, SpaceServer};
 
 #[derive(Deserialize)]
 pub(crate) struct ChannelAuthStartBody {
+    #[serde(default)]
+    pub target_bot_id: Option<Id>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct TelegramAuthStartBody {
+    pub bot_token: String,
     #[serde(default)]
     pub target_bot_id: Option<Id>,
 }
@@ -42,22 +50,25 @@ pub(crate) async fn list(
     Authed { account, .. }: Authed,
 ) -> Result<Json<ChannelsResponse>, ApiError> {
     server.channels.ensure_loaded().await?;
-    // A poller on another Pod may have written a new status. Refresh the one
-    // cached row before answering so a revoked token is never reported active.
-    if let Some(connection) = server.channels.connection_for(account.id)
-        && server
+    // A poller on another Pod may have written a new status. Refresh every
+    // cached row for this User before answering so a revoked token is never
+    // reported active.
+    for connection in server.channels.connections_for(account.id) {
+        if server
             .channels
             .refresh_connection(connection.id)
             .await
             .is_err()
-    {
-        return Err(ApiError::internal(
-            "the channel connection could not be read",
-        ));
+        {
+            return Err(ApiError::internal(
+                "the channel connection could not be read",
+            ));
+        }
     }
-    let registered = server.channels.connection_for(account.id);
+    let registered = server.channels.connections_for(account.id);
     Ok(Json(ChannelsResponse {
         enabled: server.channels.enabled(),
+        enabled_kinds: Some(server.channels.enabled_kinds()),
         channels: registered
             .iter()
             .map(|connection| summary(&server, connection))
@@ -65,26 +76,24 @@ pub(crate) async fn list(
     }))
 }
 
-/// Starts one QR login.
+/// Starts one WeChat QR login.
 pub(crate) async fn auth_start(
     State(server): State<Arc<SpaceServer>>,
     Authed { account, .. }: Authed,
     Json(body): Json<ChannelAuthStartBody>,
 ) -> Result<Json<ChannelAuthStarted>, ApiError> {
     server.channels.ensure_loaded().await?;
-    let existing = server.channels.connection_for(account.id).is_some();
+    let existing = server
+        .channels
+        .connection_for_kind(account.id, ChannelKind::Weixin)
+        .is_some();
     let mut target = body.target_bot_id;
     if let Some(bot) = target {
         ensure_target(&server, account.id, bot)?;
-        // On a first connection a target that is the Primary Bot is the
-        // following state, not an override. A re-scan keeps its replace
-        // semantics and is normalized when it confirms.
         if !existing && primary_bot(&server, account.id) == Some(bot) {
             target = None;
         }
     }
-    // Only an explicit target from this request is stored: a re-scan that
-    // names none keeps the connection's chosen target, or keeps following.
     let started = server.channels.auth_start(account.id, target).await?;
     Ok(Json(ChannelAuthStarted {
         auth_id: started.auth_id,
@@ -93,7 +102,7 @@ pub(crate) async fn auth_start(
     }))
 }
 
-/// Polls one QR login.
+/// Polls one WeChat QR login.
 pub(crate) async fn auth_poll(
     State(server): State<Arc<SpaceServer>>,
     Authed { account, .. }: Authed,
@@ -109,7 +118,77 @@ pub(crate) async fn auth_poll(
             .is_some_and(|bot| primary_bot(&server, account.id) == Some(bot))
         && let Ok(cleared) = server
             .channels
-            .apply_settings(account.id, Some(None), None)
+            .apply_settings(account.id, ChannelKind::Weixin, Some(None), None)
+            .await
+    {
+        connection = Some(cleared);
+    }
+    Ok(Json(ChannelAuthPoll {
+        status: status.to_owned(),
+        connection: connection
+            .as_ref()
+            .map(|connection| summary(&server, connection)),
+    }))
+}
+
+/// Starts one Telegram Bot Token + `/start <code>` pairing session.
+pub(crate) async fn telegram_auth_start(
+    State(server): State<Arc<SpaceServer>>,
+    Authed { account, .. }: Authed,
+    Json(body): Json<TelegramAuthStartBody>,
+) -> Result<Json<TelegramAuthStarted>, ApiError> {
+    server.channels.ensure_loaded().await?;
+    let existing = server
+        .channels
+        .connection_for_kind(account.id, ChannelKind::Telegram)
+        .is_some();
+    let mut target = body.target_bot_id;
+    if let Some(bot) = target {
+        ensure_target(&server, account.id, bot)?;
+        if !existing && primary_bot(&server, account.id) == Some(bot) {
+            target = None;
+        }
+    }
+    let started = server
+        .channels
+        .telegram_auth_start(account.id, body.bot_token, target)
+        .await?;
+    Ok(Json(TelegramAuthStarted {
+        auth_id: started.auth_id,
+        bot_username: started.bot_username,
+        deep_link: started.deep_link,
+        pairing_code: started.pairing_code,
+        expires_in: started.expires_in_seconds,
+    }))
+}
+
+/// Polls one Telegram pairing session until the User opens the one-time
+/// `t.me` link in a private 1:1 chat.
+pub(crate) async fn telegram_auth_poll(
+    State(server): State<Arc<SpaceServer>>,
+    Authed { account, .. }: Authed,
+    Path(auth): Path<Id>,
+) -> Result<Json<ChannelAuthPoll>, ApiError> {
+    server.channels.ensure_loaded().await?;
+    let explicit_target = server.channels.pending_telegram_target(account.id, auth);
+    let target_name = server.state.read().ok().and_then(|state| {
+        explicit_target
+            .or_else(|| state.primary_bot(account.id))
+            .and_then(|bot| bot_name(&state, bot))
+    });
+    let polled = server
+        .channels
+        .telegram_auth_poll(account.id, auth, target_name)
+        .await?;
+    let status = polled.status;
+    let mut connection = polled.connection;
+    if let Some(current) = &connection
+        && current
+            .target_bot_id
+            .is_some_and(|bot| primary_bot(&server, account.id) == Some(bot))
+        && let Ok(cleared) = server
+            .channels
+            .apply_settings(account.id, ChannelKind::Telegram, Some(None), None)
             .await
     {
         connection = Some(cleared);
@@ -129,8 +208,8 @@ pub(crate) async fn patch(
     Path(kind): Path<String>,
     Json(body): Json<ChannelPatchBody>,
 ) -> Result<Json<ChannelSummary>, ApiError> {
-    ensure_kind(&kind)?;
-    server.channels.require_enabled()?;
+    let kind = ensure_kind(&kind)?;
+    server.channels.require_kind_enabled(kind)?;
     let follow_primary = body.follow_primary == Some(true);
     if body.target_bot_id.is_none() && body.sync_mode.is_none() && !follow_primary {
         return Err(ApiError::invalid_argument("no channel setting named"));
@@ -140,8 +219,6 @@ pub(crate) async fn patch(
             "follow_primary and target_bot_id cannot be combined",
         ));
     }
-    // Validate the whole request before the first write, so an invalid mode
-    // cannot leave a half-applied patch.
     let mode = match body.sync_mode.as_deref() {
         Some(mode) => Some(
             SyncMode::parse(mode).ok_or_else(|| ApiError::invalid_argument("no such sync mode"))?,
@@ -152,15 +229,10 @@ pub(crate) async fn patch(
         ensure_target(&server, account.id, bot)?;
     }
     server.channels.ensure_loaded().await?;
-    // One update carries both fields, so an invalid mode or a failed second
-    // write cannot leave a half-applied patch.
     let target = if follow_primary {
         Some(None)
     } else {
         body.target_bot_id.map(|bot| {
-            // Naming the current Primary Bot is the following state, not an
-            // override; store it as None so a later Primary Bot change moves
-            // the connection and a restart never clears a real override.
             if primary_bot(&server, account.id) == Some(bot) {
                 None
             } else {
@@ -170,30 +242,26 @@ pub(crate) async fn patch(
     };
     let connection = server
         .channels
-        .apply_settings(account.id, target, mode)
+        .apply_settings(account.id, kind, target, mode)
         .await?;
     Ok(Json(summary(&server, &connection)))
 }
 
-/// Disconnects the signed-in User's channel.
+/// Disconnects one of the signed-in User's channels.
 pub(crate) async fn disconnect(
     State(server): State<Arc<SpaceServer>>,
     Authed { account, .. }: Authed,
     Path(kind): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    ensure_kind(&kind)?;
-    server.channels.require_enabled()?;
+    let kind = ensure_kind(&kind)?;
+    server.channels.require_kind_enabled(kind)?;
     server.channels.ensure_loaded().await?;
-    server.channels.disconnect(account.id).await?;
+    server.channels.disconnect(account.id, kind).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-fn ensure_kind(kind: &str) -> Result<(), ApiError> {
-    if kind == WEIXIN {
-        Ok(())
-    } else {
-        Err(ApiError::not_found("no such channel kind"))
-    }
+fn ensure_kind(kind: &str) -> Result<ChannelKind, ApiError> {
+    ChannelKind::parse(kind).ok_or_else(|| ApiError::not_found("no such channel kind"))
 }
 
 fn ensure_target(server: &Arc<SpaceServer>, user: Id, bot: Id) -> Result<(), ApiError> {
@@ -217,9 +285,6 @@ fn primary_bot(server: &Arc<SpaceServer>, user: Id) -> Option<Id> {
 fn summary(server: &Arc<SpaceServer>, connection: &ChannelConnection) -> ChannelSummary {
     let (target, target_bot_name, now) = match server.state.read() {
         Ok(state) => {
-            // Report the effective target: the explicit override while usable,
-            // otherwise the User's Primary Bot. A connection with no usable
-            // target reports none, so the client offers the chooser again.
             let target = connection.target_bot(&state);
             (
                 target,
@@ -229,16 +294,20 @@ fn summary(server: &Arc<SpaceServer>, connection: &ChannelConnection) -> Channel
         }
         Err(_) => (None, None, now_micros()),
     };
+    let external_bot_username = (connection.kind == ChannelKind::Telegram
+        && !connection.external_bot_id.trim().is_empty())
+    .then(|| connection.external_bot_id.clone());
     ChannelSummary {
         kind: connection.kind.as_str().to_owned(),
         connected: true,
         status: connection.status.as_str().to_owned(),
-        sync_mode: connection.sync_mode.as_str().to_owned(),
+        sync_mode: connection.sync_mode.as_str_for(connection.kind).to_owned(),
         target_bot_id: target,
         target_bot_name,
         target_follows_primary: connection.follows_primary(),
         proactive_window_active: connection.proactive_window_open(now),
         last_inbound_at: connection.last_inbound_at,
         last_error: connection.last_error.clone(),
+        external_bot_username,
     }
 }

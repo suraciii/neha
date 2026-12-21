@@ -107,16 +107,22 @@ pub(super) async fn enqueue_terminal(
         )
     };
     let (owner, board, board_name, root, bot, muted) = snapshot;
-    let Some(connection) = server.channels.connection_for(owner) else {
+    if muted || server.presence.viewing(owner, board) {
         return;
-    };
+    }
     let now = now_micros();
-    if connection.status != ChannelStatus::Active
-        || connection.sync_mode != SyncMode::Smart
-        || !connection.proactive_window_open(now)
-        || muted
-        || server.presence.viewing(owner, board)
-    {
+    let eligible: Vec<Id> = server
+        .channels
+        .connections_for(owner)
+        .into_iter()
+        .filter(|connection| {
+            connection.status == ChannelStatus::Active
+                && connection.sync_mode == SyncMode::Smart
+                && connection.proactive_window_open(now)
+        })
+        .map(|connection| connection.id)
+        .collect();
+    if eligible.is_empty() {
         return;
     }
     let title = {
@@ -138,21 +144,19 @@ pub(super) async fn enqueue_terminal(
             .and_then(|reason| short_field(reason, TASK_REASON_LIMIT)),
         TerminalOutcome::Completed => None,
     };
-    batch.push(
-        connection.id,
-        event.seq.as_i64(),
-        TerminalEntry {
-            board,
-            board_name,
-            task: data.task,
-            title,
-            outcome,
-            reason,
-            bot,
-            transition_seq: event.seq.as_i64(),
-        },
-        now,
-    );
+    let entry = TerminalEntry {
+        board,
+        board_name,
+        task: data.task,
+        title,
+        outcome,
+        reason,
+        bot,
+        transition_seq: event.seq.as_i64(),
+    };
+    for connection_id in eligible {
+        batch.push(connection_id, event.seq.as_i64(), entry.clone(), now);
+    }
 }
 
 /// Flushes every connection's Board Task window whose sliding deadline passed.
@@ -281,25 +285,28 @@ async fn deliver_terminal_task(
     let Some((current, live)) = recheck_terminal(server, expected, owner, entries).await else {
         return;
     };
+    let locale = server.channels.locale_for(&current, None);
     if live.len() == 1 {
-        send_terminal_text(server, &current, &terminal_single_text(&live[0])).await;
+        send_terminal_text(
+            server,
+            &current,
+            &terminal_single_text_for(&live[0], locale),
+        )
+        .await;
         return;
     }
-    let text = terminal_batch_text(server, owner, &live).await;
+    let text = terminal_batch_text(server, owner, &live, locale).await;
     let Some((current_after, live_after)) =
         recheck_terminal(server, &current, owner, live.clone()).await
     else {
         return;
     };
-    // A Board viewed, muted, or reopened during the Model wait changes the
-    // batch. The Model's summary no longer describes it, so send the current
-    // entries' deterministic report rather than dropping the remaining work.
     let text = if same_terminal_entries(&live, &live_after) {
         text
     } else if live_after.len() == 1 {
-        terminal_single_text(&live_after[0])
+        terminal_single_text_for(&live_after[0], locale)
     } else {
-        terminal_fallback_text(&live_after)
+        terminal_fallback_text_for(&live_after, locale)
     };
     send_terminal_text(server, &current_after, &text).await;
 }
@@ -381,11 +388,18 @@ fn live_terminal_entries_with(
         .collect()
 }
 
-/// The deterministic short line for one Board Task result.
+#[cfg(test)]
 pub(super) fn terminal_single_text(entry: &TerminalEntry) -> String {
-    match entry.outcome {
-        TerminalOutcome::Completed => format!("「完成」{} · {}", entry.board_name, entry.title),
-        TerminalOutcome::Failed => match entry
+    terminal_single_text_for(entry, ChannelLocale::Zh)
+}
+
+/// The deterministic short line for one Board Task result.
+pub(super) fn terminal_single_text_for(entry: &TerminalEntry, locale: ChannelLocale) -> String {
+    match (locale, entry.outcome) {
+        (ChannelLocale::Zh, TerminalOutcome::Completed) => {
+            format!("「完成」{} · {}", entry.board_name, entry.title)
+        }
+        (ChannelLocale::Zh, TerminalOutcome::Failed) => match entry
             .reason
             .as_deref()
             .map(str::trim)
@@ -393,6 +407,18 @@ pub(super) fn terminal_single_text(entry: &TerminalEntry) -> String {
         {
             Some(reason) => format!("「失败」{} · {}：{reason}", entry.board_name, entry.title),
             None => format!("「失败」{} · {}", entry.board_name, entry.title),
+        },
+        (ChannelLocale::En, TerminalOutcome::Completed) => {
+            format!("[Completed] {} · {}", entry.board_name, entry.title)
+        }
+        (ChannelLocale::En, TerminalOutcome::Failed) => match entry
+            .reason
+            .as_deref()
+            .map(str::trim)
+            .filter(|reason| !reason.is_empty())
+        {
+            Some(reason) => format!("[Failed] {} · {}: {reason}", entry.board_name, entry.title),
+            None => format!("[Failed] {} · {}", entry.board_name, entry.title),
         },
     }
 }
@@ -448,8 +474,16 @@ pub(crate) fn valid_terminal_summary(output: &str) -> Option<String> {
     Some(trimmed.to_owned())
 }
 
-/// The deterministic Board-grouped fallback for a merged Task result.
+#[cfg(test)]
 pub(super) fn terminal_fallback_text(entries: &[TerminalEntry]) -> String {
+    terminal_fallback_text_for(entries, ChannelLocale::Zh)
+}
+
+/// The deterministic Board-grouped fallback for a merged Task result.
+pub(super) fn terminal_fallback_text_for(
+    entries: &[TerminalEntry],
+    locale: ChannelLocale,
+) -> String {
     let mut lines = Vec::new();
     let mut boards: Vec<(&str, Vec<&TerminalEntry>)> = Vec::new();
     for entry in entries {
@@ -463,26 +497,38 @@ pub(super) fn terminal_fallback_text(entries: &[TerminalEntry]) -> String {
     }
     for (board, list) in boards {
         for entry in list {
-            let outcome = match entry.outcome {
-                TerminalOutcome::Completed => "完成",
-                TerminalOutcome::Failed => "失败",
-            };
-            lines.push(format!("{board}：{}（{outcome}）", entry.title));
+            match (locale, entry.outcome) {
+                (ChannelLocale::Zh, TerminalOutcome::Completed) => {
+                    lines.push(format!("{board}：{}（完成）", entry.title));
+                }
+                (ChannelLocale::Zh, TerminalOutcome::Failed) => {
+                    lines.push(format!("{board}：{}（失败）", entry.title));
+                }
+                (ChannelLocale::En, TerminalOutcome::Completed) => {
+                    lines.push(format!("{board}: {} (completed)", entry.title));
+                }
+                (ChannelLocale::En, TerminalOutcome::Failed) => {
+                    lines.push(format!("{board}: {} (failed)", entry.title));
+                }
+            }
         }
     }
     let text = lines.join("\n");
     if text.chars().count() <= TERMINAL_FALLBACK_LIMIT {
         return text;
     }
-    // Drop whole trailing lines instead of cutting one line in half, and say
-    // how many Tasks the message could not list.
     let mut out = String::new();
     let mut used = 0_usize;
     let mut omitted = 0_usize;
     for (index, line) in lines.iter().enumerate() {
         let remaining = lines.len() - index;
         let newline = usize::from(!out.is_empty());
-        let note = format!("\n另有 {remaining} 项未列出").chars().count();
+        let note = match locale {
+            ChannelLocale::Zh => format!("\n另有 {remaining} 项未列出"),
+            ChannelLocale::En => format!("\n{remaining} more not listed"),
+        }
+        .chars()
+        .count();
         let width = line.chars().count();
         if used + newline + width + note > TERMINAL_FALLBACK_LIMIT {
             omitted = remaining;
@@ -496,30 +542,40 @@ pub(super) fn terminal_fallback_text(entries: &[TerminalEntry]) -> String {
         used += width;
     }
     if omitted > 0 {
-        out.push_str(&format!("\n另有 {omitted} 项未列出"));
+        match locale {
+            ChannelLocale::Zh => out.push_str(&format!("\n另有 {omitted} 项未列出")),
+            ChannelLocale::En => out.push_str(&format!("\n{omitted} more not listed")),
+        }
     }
     out
 }
 
 /// Summarizes several Board Task results with one assist call, falling back to
 /// the deterministic list when the Model is unavailable or invalid.
-async fn terminal_batch_text(server: &SpaceServer, owner: Id, entries: &[TerminalEntry]) -> String {
-    // A very large burst keeps the bounded deterministic list: the Model
-    // input must stay small and may not silently omit Tasks from a summary.
+async fn terminal_batch_text(
+    server: &SpaceServer,
+    owner: Id,
+    entries: &[TerminalEntry],
+    locale: ChannelLocale,
+) -> String {
     if entries.len() > MAX_TERMINAL_ASSIST_TASKS {
-        return terminal_fallback_text(entries);
+        return terminal_fallback_text_for(entries, locale);
     }
     let input = terminal_assist_input(entries);
     if input.len() > MAX_TERMINAL_ASSIST_BYTES {
-        return terminal_fallback_text(entries);
+        return terminal_fallback_text_for(entries, locale);
     }
-    let prompt = AssistPrompt::new(AssistKind::WechatBatch, TERMINAL_ASSIST_SYSTEM, input);
+    let prompt = AssistPrompt::new(
+        AssistKind::WechatBatch,
+        copy::terminal_assist_system(locale),
+        input,
+    );
     let prompt = match terminal_attribution_bot(entries) {
         Some(bot) => prompt.with_attribution_bot(bot),
         None => prompt,
     };
     let summary = server.assist_complete(owner, prompt).await;
-    terminal_summary_result(summary.as_deref(), entries)
+    terminal_summary_result_for(summary.as_deref(), entries, locale)
 }
 
 /// The Bot a merged summary belongs to, when every entry that names one
@@ -530,9 +586,18 @@ pub(super) fn terminal_attribution_bot(entries: &[TerminalEntry]) -> Option<Id> 
     bots.all(|bot| bot == Some(first)).then_some(first)
 }
 
-/// Picks the Model's valid summary or the deterministic fallback list.
+#[cfg(test)]
 pub(super) fn terminal_summary_result(output: Option<&str>, entries: &[TerminalEntry]) -> String {
+    terminal_summary_result_for(output, entries, ChannelLocale::Zh)
+}
+
+/// Picks the Model's valid summary or the deterministic fallback list.
+pub(super) fn terminal_summary_result_for(
+    output: Option<&str>,
+    entries: &[TerminalEntry],
+    locale: ChannelLocale,
+) -> String {
     output
         .and_then(valid_terminal_summary)
-        .unwrap_or_else(|| terminal_fallback_text(entries))
+        .unwrap_or_else(|| terminal_fallback_text_for(entries, locale))
 }

@@ -86,7 +86,7 @@ async fn clear_other_connections_for_key(
     row: &StoredChannelConnection,
 ) -> Result<(), StoreError> {
     let mut q = exec.sql();
-    q.push("SELECT id FROM channel_connections WHERE ")
+    q.push("SELECT id, channel_kind FROM channel_connections WHERE ")
         .where_space()
         .push("user_id = ")
         .bind(row.user_id)
@@ -97,8 +97,13 @@ async fn clear_other_connections_for_key(
     let rows = exec.fetch_all(q).await?;
     for other in rows {
         let id = required_id(other.get_str("id")?)?;
-        delete_channel_connection_with_secret(exec, id, &neha_record::channel::secret_name(id))
-            .await?;
+        let kind = other.get_str("channel_kind")?;
+        delete_channel_connection_with_secret(
+            exec,
+            id,
+            &neha_record::channel::secret_name_for(&kind, id),
+        )
+        .await?;
     }
     Ok(())
 }
@@ -698,7 +703,7 @@ pub async fn delete_channel_connections_for_user(
     user: Id,
 ) -> Result<Vec<Id>, StoreError> {
     let mut q = exec.sql();
-    q.push("SELECT id FROM channel_connections WHERE ")
+    q.push("SELECT id, channel_kind FROM channel_connections WHERE ")
         .where_space()
         .push("user_id = ")
         .bind(user);
@@ -706,8 +711,13 @@ pub async fn delete_channel_connections_for_user(
     let mut removed = Vec::with_capacity(rows.len());
     for row in rows {
         let id = required_id(row.get_str("id")?)?;
-        delete_channel_connection_with_secret(exec, id, &neha_record::channel::secret_name(id))
-            .await?;
+        let kind = row.get_str("channel_kind")?;
+        delete_channel_connection_with_secret(
+            exec,
+            id,
+            &neha_record::channel::secret_name_for(&kind, id),
+        )
+        .await?;
         removed.push(id);
     }
     Ok(removed)

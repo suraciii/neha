@@ -66,14 +66,21 @@ pub(super) fn keepalive_has_work(state: &State, user: Id, now: i64) -> bool {
         return true;
     }
     state.standing_work.values().any(|work| {
-        keepalive_schedule_qualifies(
-            work.creator == user,
-            work.paused,
-            work.done,
-            matches!(work.trigger, StandingTrigger::Schedule(_)),
-            work.next_due.map(Timestamp::as_microseconds),
-            now,
-        )
+        if work.creator != user || work.paused || work.done {
+            return false;
+        }
+        match work.trigger {
+            StandingTrigger::Schedule(_) => keepalive_schedule_qualifies(
+                true,
+                false,
+                false,
+                true,
+                work.next_due.map(Timestamp::as_microseconds),
+                now,
+            ),
+            // An active Watch can fire proactively at any time in the next 24h.
+            StandingTrigger::Watch(_) => true,
+        }
     })
 }
 
@@ -104,6 +111,10 @@ pub(super) async fn keepalive_tick(
         };
         guard.retain(|connection, _| live.contains(connection));
         for connection in connections {
+            // Only WeChat enforces a 24-hour proactive messaging window.
+            if connection.kind != ChannelKind::Weixin {
+                continue;
+            }
             if connection.status != ChannelStatus::Active || connection.sync_mode != SyncMode::Smart
             {
                 continue;
@@ -184,7 +195,8 @@ pub(super) async fn keepalive_tick(
                 forget_reminder(&reminded, connection.id, last);
                 return;
             }
-            match send_text(&server, &current, KEEPALIVE_TEXT).await {
+            let locale = server.channels.locale_for(&current, None);
+            match send_text(&server, &current, copy::keepalive_text(locale)).await {
                 Ok(()) => tracing::debug!(
                     target: "neha::channel",
                     event = "channel.keepalive_sent",
@@ -221,24 +233,29 @@ pub(super) struct TypingState {
     origins: HashMap<Id, Option<Id>>,
     /// The connections whose indicator is currently on.
     typed: HashSet<Id>,
+    /// The last instant a typing heartbeat was sent to each connection, so
+    /// WeChat stays on a 10-second cadence while Telegram refreshes every 4s.
+    last_sent: HashMap<Id, std::time::Instant>,
 }
 
 /// Returns whether one connection may report a typing indicator now.
 pub(crate) fn typing_ready(connection: &ChannelConnection) -> bool {
-    connection.status == ChannelStatus::Active
-        && !connection.last_context_token.trim().is_empty()
-        && connection
+    if connection.status != ChannelStatus::Active
+        || connection
             .token
             .as_deref()
-            .is_some_and(|token| !token.is_empty())
+            .is_none_or(|token| token.is_empty())
+    {
+        return false;
+    }
+    match connection.kind {
+        ChannelKind::Weixin => !connection.last_context_token.trim().is_empty(),
+        ChannelKind::Telegram => !connection.external_user_id.trim().is_empty(),
+    }
 }
 
 /// Reports the typing indicator once, in the background, after an inbound
 /// message started work.
-///
-/// The User just wrote, so the indicator must appear within a second rather
-/// than on the next ten-second heartbeat. Every failure is silent and the
-/// inbound path never waits for it.
 pub(crate) fn trigger_typing(server: &Arc<SpaceServer>, connection: &ChannelConnection) {
     if !typing_ready(connection) {
         return;
@@ -246,28 +263,35 @@ pub(crate) fn trigger_typing(server: &Arc<SpaceServer>, connection: &ChannelConn
     let server = Arc::clone(server);
     let connection = connection.clone();
     tokio::spawn(async move {
-        let Some(ticket) = server.channels.typing_ticket(&connection).await else {
-            return;
-        };
-        let Ok(client) = server.channels.client(&connection) else {
-            return;
-        };
-        let _ = client
-            .set_typing(&connection.external_user_id, &ticket, true)
-            .await;
+        match connection.kind {
+            ChannelKind::Weixin => {
+                let Some(ticket) = server.channels.typing_ticket(&connection).await else {
+                    return;
+                };
+                let Ok(client) = server.channels.client(&connection) else {
+                    return;
+                };
+                let _ = client
+                    .set_typing(&connection.external_user_id, &ticket, true)
+                    .await;
+            }
+            ChannelKind::Telegram => {
+                let Ok(client) = server.channels.telegram_client(&connection) else {
+                    return;
+                };
+                let _ = client
+                    .send_chat_action(&connection.external_user_id, "typing")
+                    .await;
+            }
+        }
     });
 }
 
 /// Reports the typing indicator for the active Runs this channel started.
-///
-/// Every failure is silent: a typing indicator is cosmetic and must never
-/// disturb delivery. Tickets stay in memory for as long as their connection.
 pub(super) async fn typing_tick(server: &Arc<SpaceServer>, state: &mut TypingState) {
     if server.channels.ensure_loaded().await.is_err() {
         return;
     }
-    // Only a Run that is working and User-facing may type. Keeping the origin
-    // of non-channel Runs as `None` avoids one store read per heartbeat.
     let running: Vec<Id> = {
         let Ok(state) = server.state.read() else {
             return;
@@ -290,7 +314,6 @@ pub(super) async fn typing_tick(server: &Arc<SpaceServer>, state: &mut TypingSta
                     state.origins.insert(run, origin);
                     origin
                 }
-                // A failed read retries on the next heartbeat.
                 Err(_) => continue,
             },
         };
@@ -308,7 +331,9 @@ pub(super) async fn typing_tick(server: &Arc<SpaceServer>, state: &mut TypingSta
     for connection in stopped {
         stop_typing(server, connection).await;
         state.typed.remove(&connection);
+        state.last_sent.remove(&connection);
     }
+    let now_instant = std::time::Instant::now();
     let mut reported = HashSet::new();
     for connection_id in current.values() {
         if !reported.insert(*connection_id) {
@@ -320,18 +345,44 @@ pub(super) async fn typing_tick(server: &Arc<SpaceServer>, state: &mut TypingSta
         if !typing_ready(&connection) {
             continue;
         }
-        let Some(ticket) = server.channels.typing_ticket(&connection).await else {
-            continue;
+        let cadence = match connection.kind {
+            ChannelKind::Weixin => TYPING_INTERVAL,
+            ChannelKind::Telegram => TELEGRAM_TYPING_INTERVAL,
         };
-        let Ok(client) = server.channels.client(&connection) else {
-            continue;
-        };
-        if client
-            .set_typing(&connection.external_user_id, &ticket, true)
-            .await
-            .is_ok()
+        if state
+            .last_sent
+            .get(connection_id)
+            .is_some_and(|last| now_instant.saturating_duration_since(*last) < cadence)
         {
+            continue;
+        }
+        let sent = match connection.kind {
+            ChannelKind::Weixin => {
+                if let Some(ticket) = server.channels.typing_ticket(&connection).await
+                    && let Ok(client) = server.channels.client(&connection)
+                {
+                    client
+                        .set_typing(&connection.external_user_id, &ticket, true)
+                        .await
+                        .is_ok()
+                } else {
+                    false
+                }
+            }
+            ChannelKind::Telegram => {
+                if let Ok(client) = server.channels.telegram_client(&connection) {
+                    client
+                        .send_chat_action(&connection.external_user_id, "typing")
+                        .await
+                        .is_ok()
+                } else {
+                    false
+                }
+            }
+        };
+        if sent {
             state.typed.insert(*connection_id);
+            state.last_sent.insert(*connection_id, now_instant);
         }
     }
 }
@@ -341,7 +392,7 @@ async fn stop_typing(server: &Arc<SpaceServer>, connection: Id) {
     let Some(connection) = server.channels.connection(connection) else {
         return;
     };
-    if !typing_ready(&connection) {
+    if connection.kind != ChannelKind::Weixin || !typing_ready(&connection) {
         return;
     }
     let Some(ticket) = server.channels.typing_ticket(&connection).await else {

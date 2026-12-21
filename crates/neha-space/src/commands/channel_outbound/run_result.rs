@@ -11,8 +11,11 @@ pub(super) struct FinishedRun {
     started_at: Option<Timestamp>,
     /// Standing Work or Automation started the Run.
     automation: bool,
+    /// Optional BCP-47 locale captured on the Run.
+    locale: Option<String>,
     reply_text: Option<String>,
-    reply_file: Option<FileView>,
+    /// Every File attached to the final reply or sent mid-Run via `neha file send`.
+    reply_files: Vec<FileView>,
     /// The last Page Card the Run's reply Messages carried, when one did.
     page: Option<FinishedRunPage>,
     /// The last action Card the Run's reply Messages carried, when one did.
@@ -21,6 +24,8 @@ pub(super) struct FinishedRun {
     invitation: Option<Id>,
     /// Any declarative view Cards the Run's reply Messages carried, in order.
     view_cards: Vec<ViewCardInput>,
+    /// Any MCP app Cards emitted during the Run (including `message.run = None`).
+    app_cards: Vec<AppCardSummary>,
 }
 
 /// One Page Card a finished Run's reply showed.
@@ -38,6 +43,7 @@ pub(crate) struct FinishedRunPage {
 /// the acting User's connection only while that connection targets the Run's
 /// Bot; a proactive message must never carry an unrelated Bot's work into a
 /// WeChat conversation.
+#[cfg(test)]
 pub(super) fn reply_connection_id(
     origin: Option<Id>,
     acting_connection: Option<(Id, Option<Id>)>,
@@ -102,8 +108,9 @@ pub(super) struct ResultDelivery {
     pub(super) chat: Id,
     pub(super) long_run: bool,
     pub(super) automation: bool,
+    pub(super) locale: Option<String>,
     pub(super) text: String,
-    pub(super) file: Option<FileView>,
+    pub(super) files: Vec<FileView>,
     pub(super) page: Option<FinishedRunPage>,
     pub(super) invitation: Option<Id>,
 }
@@ -147,7 +154,7 @@ pub(super) async fn result_connection(
         return None;
     };
     if delivery.origin == Some(current.id) {
-        if current.last_context_token.trim().is_empty() {
+        if current.kind == ChannelKind::Weixin && current.last_context_token.trim().is_empty() {
             tracing::warn!(
                 target: "neha::channel",
                 event = "channel.delivery_skipped",
@@ -215,9 +222,7 @@ async fn deliver_result_task(
         notice = "result",
         "a finished Run result reached the phone"
     );
-    if let Some(file) = &delivery.file {
-        // The text send can block for seconds; deliver_file rechecks again
-        // after its own asynchronous blob read.
+    for file in &delivery.files {
         deliver_file(server, &connection, file, &delivery).await;
     }
     if let Some(page) = &delivery.page {
@@ -226,7 +231,8 @@ async fn deliver_result_task(
     deliver_invitation(server, &connection, &mut delivery).await;
 }
 
-/// Delivers one finished Run's result, when the delivery matrix admits it.
+/// Delivers one finished Run's result to every qualifying bound channel of the
+/// acting User (or exclusively to the origin connection if channel-started).
 async fn deliver_finished_result(
     server: &Arc<SpaceServer>,
     event: &Event,
@@ -239,16 +245,24 @@ async fn deliver_finished_result(
     let Some(run) = finished_run(server, data, Some(event.seq)).await else {
         return;
     };
-    let acting_connection = server.state.read().ok().and_then(|state| {
-        server
-            .channels
-            .connection_for(run.acting)
-            .map(|connection| {
-                let target = connection.target_bot(&state);
-                (connection.id, target)
+    let candidate_ids: Vec<Id> = match origin {
+        Some(connection_id) => vec![connection_id],
+        None => server
+            .state
+            .read()
+            .ok()
+            .map(|state| {
+                server
+                    .channels
+                    .connections_for(run.acting)
+                    .into_iter()
+                    .filter(|connection| connection.target_bot(&state) == Some(run.bot))
+                    .map(|connection| connection.id)
+                    .collect()
             })
-    });
-    let Some(connection_id) = reply_connection_id(origin, acting_connection, run.bot) else {
+            .unwrap_or_default(),
+    };
+    if candidate_ids.is_empty() {
         tracing::debug!(
             target: "neha::channel",
             event = "channel.delivery_skipped",
@@ -257,42 +271,10 @@ async fn deliver_finished_result(
             "a finished Run has no channel connection bound to its Bot"
         );
         return;
-    };
-    if server
-        .channels
-        .refresh_connection(connection_id)
-        .await
-        .is_err()
-    {
-        return;
-    }
-    let Some(connection) = server.channels.connection(connection_id) else {
-        return;
-    };
-    let (target_bot, muted) = {
-        let Ok(state) = server.state.read() else {
-            return;
-        };
-        (
-            connection.target_bot(&state),
-            state.notification_muted(
-                run.acting,
-                NotificationScope::Bot { bot: run.bot },
-                Some(run.bot),
-            ),
-        )
-    };
-    // The refresh may have observed a target change made while the earlier
-    // lookup was in flight. Re-check the refreshed row, not the stale one.
-    if origin.is_none() && target_bot != Some(run.bot) {
-        return;
     }
     let suppressed = server
         .presence
         .suppresses(run.acting, NoticeKind::Result, run.chat);
-    // A desktop User Run follows the long-run rule; an Automation Run is
-    // pushed however short it ran, and a Run this channel started skips the
-    // matrix entirely.
     let long_run = run.started_at.is_some_and(|started| {
         event
             .at
@@ -300,85 +282,122 @@ async fn deliver_finished_result(
             .saturating_sub(started.as_microseconds())
             > LONG_RUN_US
     });
-    let decision = delivery_decision(DeliveryInput {
-        origin: origin.is_some(),
-        kind: DeliveryKind::Result {
+    let origin_url = deep_link_origin(server);
+
+    for connection_id in candidate_ids {
+        if server
+            .channels
+            .refresh_connection(connection_id)
+            .await
+            .is_err()
+        {
+            continue;
+        }
+        let Some(connection) = server.channels.connection(connection_id) else {
+            continue;
+        };
+        let (target_bot, muted) = {
+            let Ok(state) = server.state.read() else {
+                continue;
+            };
+            (
+                connection.target_bot(&state),
+                state.notification_muted(
+                    run.acting,
+                    NotificationScope::Bot { bot: run.bot },
+                    Some(run.bot),
+                ),
+            )
+        };
+        if origin.is_none() && target_bot != Some(run.bot) {
+            continue;
+        }
+        let decision = delivery_decision(DeliveryInput {
+            origin: origin == Some(connection.id),
+            kind: DeliveryKind::Result {
+                long_run,
+                automation: run.automation,
+            },
+            suppressed,
+            muted,
+            mode: connection.sync_mode,
+            window_open: connection.proactive_window_open(now_micros()),
+            active: connection.status == ChannelStatus::Active,
+        });
+        if decision == Delivery::Skip {
+            tracing::debug!(
+                target: "neha::channel",
+                event = "channel.delivery_skipped",
+                notice = "result",
+                reason = skip_reason(muted, &connection, suppressed),
+                "a finished Run did not reach the phone"
+            );
+            continue;
+        }
+        if origin == Some(connection.id)
+            && connection.kind == ChannelKind::Weixin
+            && connection.last_context_token.trim().is_empty()
+        {
+            tracing::warn!(
+                target: "neha::channel",
+                event = "channel.delivery_skipped",
+                notice = "result",
+                reason = "no_context_token",
+                "a channel-started Run has no context token to answer with"
+            );
+            continue;
+        }
+        let locale = server
+            .channels
+            .locale_for(&connection, run.locale.as_deref());
+        let text = if data.status == RunStatus::Failed {
+            copy::run_failed(
+                locale,
+                &truncate_error_for(data.error.as_deref().unwrap_or_default(), locale),
+            )
+        } else {
+            compose_finished_reply_text_for(
+                run.reply_text.as_deref(),
+                &run.view_cards,
+                &run.app_cards,
+                origin_url.as_deref(),
+                locale,
+            )
+        };
+        let text = if target_bot != Some(run.bot) {
+            format!(
+                "{}{text}",
+                cross_bot_prefix(bot_display_name(server, run.bot).as_deref())
+            )
+        } else {
+            text
+        };
+        let text = match &run.action {
+            Some(action) => {
+                let hint = action_delivery_text_for(origin_url.as_deref(), &action.target, locale);
+                format!("{text}\n\n{hint}")
+            }
+            None => text,
+        };
+        let delivery = ResultDelivery {
+            origin,
+            acting: run.acting,
+            bot: run.bot,
+            chat: run.chat,
             long_run,
             automation: run.automation,
-        },
-        suppressed,
-        muted,
-        mode: connection.sync_mode,
-        window_open: connection.proactive_window_open(now_micros()),
-        active: connection.status == ChannelStatus::Active,
-    });
-    if decision == Delivery::Skip {
-        tracing::debug!(
-            target: "neha::channel",
-            event = "channel.delivery_skipped",
-            notice = "result",
-            reason = skip_reason(muted, &connection, suppressed),
-            "a finished Run did not reach the phone"
-        );
-        return;
+            locale: run.locale.clone(),
+            text,
+            files: run.reply_files.clone(),
+            page: run.page.clone(),
+            invitation: run.invitation,
+        };
+        let server = Arc::clone(server);
+        let connection = connection.clone();
+        tokio::spawn(async move {
+            deliver_result_task(&server, &connection, delivery).await;
+        });
     }
-    if origin.is_some() && connection.last_context_token.trim().is_empty() {
-        tracing::warn!(
-            target: "neha::channel",
-            event = "channel.delivery_skipped",
-            notice = "result",
-            reason = "no_context_token",
-            "a channel-started Run has no context token to answer with"
-        );
-        return;
-    }
-    let text = if data.status == RunStatus::Failed {
-        format!(
-            "任务失败：{}",
-            truncate_error(data.error.as_deref().unwrap_or_default())
-        )
-    } else {
-        compose_finished_reply_text(run.reply_text.as_deref(), &run.view_cards)
-    };
-    // A Run whose Bot is not the connection's target still answers, marked so
-    // the User knows which Bot replied after a target switch.
-    let text = if target_bot != Some(run.bot) {
-        format!(
-            "{}{text}",
-            cross_bot_prefix(bot_display_name(server, run.bot).as_deref())
-        )
-    } else {
-        text
-    };
-    // A navigation-only action Card appends its Hosted link or an honest
-    // Local path hint to the reply the phone reads.
-    let text = match &run.action {
-        Some(action) => {
-            let hint = action_delivery_text(deep_link_origin(server).as_deref(), &action.target);
-            format!("{text}\n\n{hint}")
-        }
-        None => text,
-    };
-    // The WeChat send, File upload, and Page preview can each take seconds, so
-    // the whole delivery leaves the outbound loop. The task revalidates the
-    // connection and matrix before every part it sends.
-    let delivery = ResultDelivery {
-        origin,
-        acting: run.acting,
-        bot: run.bot,
-        chat: run.chat,
-        long_run,
-        automation: run.automation,
-        text,
-        file: run.reply_file,
-        page: run.page,
-        invitation: run.invitation,
-    };
-    let server = Arc::clone(server);
-    let connection = connection.clone();
-    tokio::spawn(async move {
-        deliver_result_task(&server, &connection, delivery).await;
-    });
 }
 
 /// Whether one Conversation is the private Chat a 1:1 channel carries.
@@ -426,25 +445,46 @@ pub(super) async fn finished_run(
         Some(reply) => reader.message_by_id(reply).await.ok().flatten(),
         None => None,
     };
-    let reply_file = match message.as_ref().and_then(|message| message.file) {
-        Some(file) => reader.file_by_id(file).await.ok().flatten(),
-        None => None,
-    };
     let FinishedRunCards {
         page,
         action,
         invitation,
         view_cards,
+        app_cards,
+        files: scanned_files,
     } = finished_run_cards(server, &run, upper).await;
+    // Collect intermediate Run files (e.g. `neha file send`) plus every file on
+    // the final reply (`message.file` and `message.files`), deduplicated in order.
+    let mut file_ids = Vec::new();
+    for file_id in scanned_files {
+        if !file_ids.contains(&file_id) {
+            file_ids.push(file_id);
+        }
+    }
+    if let Some(msg) = &message {
+        for file_id in msg.file.into_iter().chain(msg.files.iter().copied()) {
+            if !file_ids.contains(&file_id) {
+                file_ids.push(file_id);
+            }
+        }
+    }
+    let mut reply_files = Vec::new();
+    for file_id in file_ids.into_iter().take(MAX_MESSAGE_FILES) {
+        if let Ok(Some(file)) = reader.file_by_id(file_id).await {
+            reply_files.push(file);
+        }
+    }
     // A silent Standing Work Run that chose NO_REPLY has no Message, File, or
     // Card to send. It must not compose the fallback text for an empty result.
     if run.origin == RunOrigin::StandingWork
         && data.status == RunStatus::Succeeded
         && reply.is_none()
+        && reply_files.is_empty()
         && page.is_none()
         && action.is_none()
         && invitation.is_none()
         && view_cards.is_empty()
+        && app_cards.is_empty()
     {
         return None;
     }
@@ -454,33 +494,57 @@ pub(super) async fn finished_run(
         acting: run.acting,
         started_at: run.started_at,
         automation: run.origin == RunOrigin::StandingWork || run.standing_work.is_some(),
+        locale: run.locale,
         reply_text: message.map(|message| message.text),
-        reply_file,
+        reply_files,
         page,
         action,
         invitation,
         view_cards,
+        app_cards,
     })
 }
 
-/// Composes one succeeded Run's outbound channel text from its prose reply and
-/// any declarative view Cards it presented.
+#[cfg(test)]
 pub(super) fn compose_finished_reply_text(
     reply_text: Option<&str>,
     view_cards: &[ViewCardInput],
 ) -> String {
-    let card_blocks: Vec<String> = view_cards
-        .iter()
-        .map(ViewCardInput::plain_text)
-        .filter(|block| !block.trim().is_empty())
-        .collect();
-    match (
-        reply_text.map(str::trim).filter(|text| !text.is_empty()),
-        card_blocks.is_empty(),
-    ) {
-        (Some(reply), true) => reply.to_owned(),
-        (Some(reply), false) => format!("{reply}\n\n{}", card_blocks.join("\n\n")),
-        (None, false) => card_blocks.join("\n\n"),
-        (None, true) => "任务已完成。".to_owned(),
+    compose_finished_reply_text_for(reply_text, view_cards, &[], None, ChannelLocale::Zh)
+}
+
+/// Composes one succeeded Run's outbound channel text from its prose reply,
+/// declarative view Cards, and MCP app Cards.
+pub(super) fn compose_finished_reply_text_for(
+    reply_text: Option<&str>,
+    view_cards: &[ViewCardInput],
+    app_cards: &[AppCardSummary],
+    origin: Option<&str>,
+    locale: ChannelLocale,
+) -> String {
+    let mut blocks: Vec<String> = Vec::new();
+    if let Some(reply) = reply_text.map(str::trim).filter(|text| !text.is_empty()) {
+        blocks.push(reply.to_owned());
+    }
+    let mut any_interactive_view = false;
+    for card in view_cards {
+        if view_card_is_interactive(card) {
+            any_interactive_view = true;
+        }
+        let plain = card.plain_text();
+        if !plain.trim().is_empty() {
+            blocks.push(plain);
+        }
+    }
+    if any_interactive_view {
+        blocks.push(copy::interactive_view_card_hint(locale, origin));
+    }
+    for app in app_cards {
+        blocks.push(copy::app_card_summary(locale, &app.title, origin));
+    }
+    if blocks.is_empty() {
+        copy::run_completed_fallback(locale).to_owned()
+    } else {
+        blocks.join("\n\n")
     }
 }

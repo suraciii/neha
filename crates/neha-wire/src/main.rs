@@ -436,6 +436,7 @@ fn main() {
         neha_space_api::channel::ChannelAuthStarted,
         neha_space_api::channel::ChannelSummary,
         neha_space_api::channel::ChannelsResponse,
+        neha_space_api::channel::TelegramAuthStarted,
         // The Control Plane's host DTOs.
         neha_host_api::RegistrationMode,
         neha_space_api::directory::DepartureImpact,

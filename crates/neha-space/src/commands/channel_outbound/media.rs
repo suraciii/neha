@@ -16,34 +16,35 @@ pub(super) async fn deliver_file(
     let Some(connection) = result_connection(server, expected, delivery).await else {
         return;
     };
-    if !server.channels.enabled() {
+    if !server.channels.kind_enabled(connection.kind) {
         return;
     }
-    if file.size > MAX_MEDIA_BYTES {
-        let hint = format!("文件「{}」超过 32 MiB，请打开 Neha 客户端查看。", file.name);
+    let max_bytes = max_media_bytes_for(connection.kind);
+    let max_mib = max_bytes / (1024 * 1024);
+    let locale = server
+        .channels
+        .locale_for(&connection, delivery.locale.as_deref());
+    if file.size > max_bytes {
+        let hint = copy::file_too_large(locale, &file.name, max_mib);
         let _ = send_text_inner(server, &connection, &hint).await;
         return;
     }
-    let bytes = match read_file(server, &file.sha256, file.size).await {
+    let bytes = match read_file(server, &file.sha256, file.size, max_bytes).await {
         FileBody::Bytes(bytes) => bytes,
         FileBody::TooLarge => {
-            // Reading the body is asynchronous; the connection may have been
-            // reconnected or disconnected while the blob was fetched.
             let Some(current) = result_connection(server, &connection, delivery).await else {
                 return;
             };
-            let hint = format!("文件「{}」超过 32 MiB，请打开 Neha 客户端查看。", file.name);
+            let hint = copy::file_too_large(locale, &file.name, max_mib);
             let _ = send_text_inner(server, &current, &hint).await;
             return;
         }
         FileBody::Failed => return,
     };
-    // A 32 MiB blob read can take seconds: never upload with a replaced or
-    // disconnected account's token.
     let Some(current) = result_connection(server, &connection, delivery).await else {
         return;
     };
-    if current.last_context_token.trim().is_empty() {
+    if current.kind == ChannelKind::Weixin && current.last_context_token.trim().is_empty() {
         tracing::warn!(
             target: "neha::channel",
             event = "channel.delivery_failed",
@@ -62,6 +63,13 @@ pub(super) async fn deliver_file(
     let _ = send_media_message(server, &current, &media, "file").await;
 }
 
+fn max_media_bytes_for(kind: ChannelKind) -> u64 {
+    match kind {
+        ChannelKind::Weixin => MAX_MEDIA_BYTES,
+        ChannelKind::Telegram => MAX_TELEGRAM_MEDIA_BYTES,
+    }
+}
+
 /// Sends one outbound media item through the protocol client.
 ///
 /// A stale token retires the connection; every failure is logged and returns
@@ -72,34 +80,54 @@ async fn send_media_message(
     media: &OutboundMedia,
     notice: &'static str,
 ) -> bool {
-    if connection.last_context_token.trim().is_empty() {
-        tracing::warn!(
-            target: "neha::channel",
-            event = "channel.delivery_failed",
-            notice = notice,
-            error_kind = "context_token",
-            "an outbound media message has no context token to answer with"
-        );
-        return false;
-    }
-    let Ok(client) = server.channels.client(connection) else {
-        tracing::warn!(
-            target: "neha::channel",
-            event = "channel.delivery_failed",
-            notice = notice,
-            error_kind = "token",
-            "an outbound media message has no usable bot token"
-        );
-        return false;
+    let result = match connection.kind {
+        ChannelKind::Weixin => {
+            if connection.last_context_token.trim().is_empty() {
+                tracing::warn!(
+                    target: "neha::channel",
+                    event = "channel.delivery_failed",
+                    notice = notice,
+                    error_kind = "context_token",
+                    "an outbound media message has no context token to answer with"
+                );
+                return false;
+            }
+            let Ok(client) = server.channels.client(connection) else {
+                tracing::warn!(
+                    target: "neha::channel",
+                    event = "channel.delivery_failed",
+                    notice = notice,
+                    error_kind = "token",
+                    "an outbound media message has no usable bot token"
+                );
+                return false;
+            };
+            client
+                .send_media(
+                    &connection.external_user_id,
+                    &connection.last_context_token,
+                    media,
+                )
+                .await
+        }
+        ChannelKind::Telegram => {
+            let Ok(client) = server.channels.telegram_client(connection) else {
+                tracing::warn!(
+                    target: "neha::channel",
+                    event = "channel.delivery_failed",
+                    notice = notice,
+                    error_kind = "token",
+                    "an outbound Telegram media message has no usable bot token"
+                );
+                return false;
+            };
+            client
+                .send_media(&connection.external_user_id, media, None)
+                .await
+                .map(|_| ())
+        }
     };
-    match client
-        .send_media(
-            &connection.external_user_id,
-            &connection.last_context_token,
-            media,
-        )
-        .await
-    {
+    match result {
         Ok(()) => {
             tracing::debug!(
                 target: "neha::channel",
@@ -162,28 +190,119 @@ fn view_card_input(message: &MessageView) -> Option<ViewCardInput> {
     ViewCardInput::from_json_value(card.input.as_ref()?).ok()
 }
 
-/// The Cards one finished Run carried for external channel delivery.
+/// One MCP App Card summary extracted from a Run's messages.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct AppCardSummary {
+    pub(super) title: String,
+}
+
+/// Extracts an MCP App Card summary from one Message.
+fn app_card_summary(message: &MessageView) -> Option<AppCardSummary> {
+    let card = message.card.as_ref()?;
+    if card.kind != APP_CARD_KIND {
+        return None;
+    }
+    let title = short_field(&message.text, PAGE_TITLE_LIMIT)
+        .or_else(|| {
+            card.input
+                .as_ref()
+                .and_then(|v| v.get("title").or_else(|| v.get("name")))
+                .and_then(|v| v.as_str())
+                .and_then(|s| short_field(s, PAGE_TITLE_LIMIT))
+        })
+        .unwrap_or_else(|| "App".to_owned());
+    Some(AppCardSummary { title })
+}
+
+/// Returns whether a declarative `ViewCardInput` contains interactive actions,
+/// tabs, or collapsible folds that degrade to summary + link on chat channels.
+pub(super) fn view_card_is_interactive(card: &ViewCardInput) -> bool {
+    if !card.actions.is_empty() {
+        return true;
+    }
+    card.body.iter().any(node_is_interactive)
+}
+
+fn node_is_interactive(node: &ViewCardNode) -> bool {
+    match node {
+        ViewCardNode::Tabs { .. } | ViewCardNode::Fold { .. } => true,
+        ViewCardNode::Row { items } => items.iter().any(node_is_interactive),
+        _ => false,
+    }
+}
+
+/// The Cards and intermediate Files one finished Run carried for external
+/// channel delivery.
 pub(super) struct FinishedRunCards {
     pub(super) page: Option<FinishedRunPage>,
     pub(super) action: Option<ActionCardInput>,
     pub(super) invitation: Option<Id>,
     pub(super) view_cards: Vec<ViewCardInput>,
+    pub(super) app_cards: Vec<AppCardSummary>,
+    pub(super) files: Vec<Id>,
 }
 
-/// The latest Card of each kind one Run's Messages carried.
+/// The latest Card of each kind and every intermediate File one Run's Messages
+/// carried.
 #[derive(Default)]
 pub(super) struct RunCardScan {
     page: Option<(Seq, PageCardReference)>,
     action: Option<(Seq, ActionCardInput)>,
     invitation: Option<(Seq, InvitationCardReference)>,
     pub(super) view_cards: Vec<(Seq, ViewCardInput)>,
+    pub(super) app_cards: Vec<(Seq, AppCardSummary)>,
+    pub(super) files: Vec<(Seq, Id)>,
 }
 
 impl RunCardScan {
     /// Records the Cards one Message of the Run carries when it is newer.
+    ///
+    /// Legacy helper preserved for unit tests that pass only `run: Id`.
+    #[cfg(test)]
     pub(super) fn observe(&mut self, message: &MessageView, run: Id) {
-        if message.run != Some(run) {
+        self.observe_for_run(message, run, None, None);
+    }
+
+    /// Records the Cards and Files one Message in the Run window carries.
+    ///
+    /// MCP App Cards written via `MessageDraft::bot_action_card` store
+    /// `message.run = None`; matching `(bot, acting)` inside the Run's seq
+    /// window ensures those App Cards are still surfaced on chat channels.
+    pub(super) fn observe_for_run(
+        &mut self,
+        message: &MessageView,
+        run: Id,
+        bot: Option<Id>,
+        acting: Option<Id>,
+    ) {
+        let belongs_to_run = message.run == Some(run);
+        let is_unattached_app_card = message.run.is_none()
+            && message
+                .card
+                .as_ref()
+                .is_some_and(|card| card.kind == APP_CARD_KIND)
+            && bot.is_some_and(|b| message.author == Author::Bot(b))
+            && acting.is_some_and(|a| message.acting == Some(a));
+
+        if !belongs_to_run && !is_unattached_app_card {
             return;
+        }
+        if let Some(app) = app_card_summary(message)
+            && !self.app_cards.iter().any(|(seq, _)| *seq == message.seq)
+        {
+            self.app_cards.push((message.seq, app));
+        }
+        if !belongs_to_run {
+            return;
+        }
+        for file_id in message
+            .file
+            .into_iter()
+            .chain(message.files.iter().copied())
+        {
+            if !self.files.iter().any(|(_, existing)| *existing == file_id) {
+                self.files.push((message.seq, file_id));
+            }
         }
         if let Some(card) = page_card_reference(message)
             && self.page.as_ref().is_none_or(|(seq, _)| message.seq > *seq)
@@ -214,11 +333,8 @@ impl RunCardScan {
     }
 }
 
-/// Finds the last Page, action, and invitation Card and every view Card one
-/// finished Run carried.
-///
-/// The projection is paged after the Run's queue cursor up to the terminal
-/// event.
+/// Finds the last Page, action, and invitation Card and every view Card, app
+/// Card, and intermediate File one finished Run carried.
 pub(super) async fn finished_run_cards(
     server: &SpaceServer,
     run: &RunView,
@@ -251,7 +367,7 @@ pub(super) async fn finished_run_cards(
                 break 'pages;
             }
             last = message.seq;
-            scan.observe(message, run.id);
+            scan.observe_for_run(message, run.id, Some(run.bot), Some(run.acting));
         }
         if !page.has_more || last <= cursor {
             break;
@@ -259,8 +375,12 @@ pub(super) async fn finished_run_cards(
         cursor = last;
     }
     scan.view_cards.sort_by_key(|(seq, _)| *seq);
+    scan.app_cards.sort_by_key(|(seq, _)| *seq);
+    scan.files.sort_by_key(|(seq, _)| *seq);
     let view_cards: Vec<ViewCardInput> =
         scan.view_cards.into_iter().map(|(_, card)| card).collect();
+    let app_cards: Vec<AppCardSummary> = scan.app_cards.into_iter().map(|(_, card)| card).collect();
+    let files: Vec<Id> = scan.files.into_iter().map(|(_, file)| file).collect();
     let action = scan.action.map(|(_, card)| card);
     let invitation = scan.invitation.map(|(_, card)| card.invitation_id);
     let Some((_, reference)) = scan.page else {
@@ -269,6 +389,8 @@ pub(super) async fn finished_run_cards(
             action,
             invitation,
             view_cards,
+            app_cards,
+            files,
         };
     };
     let title = server
@@ -291,6 +413,8 @@ pub(super) async fn finished_run_cards(
         action,
         invitation,
         view_cards,
+        app_cards,
+        files,
     }
 }
 
@@ -308,11 +432,16 @@ pub(super) async fn deliver_page(
     let Some(connection) = result_connection(server, expected, delivery).await else {
         return;
     };
-    if !server.channels.enabled() || !page_readable(server, page.page, delivery.acting).await {
+    if !server.channels.kind_enabled(connection.kind)
+        || !page_readable(server, page.page, delivery.acting).await
+    {
         return;
     }
+    let locale = server
+        .channels
+        .locale_for(&connection, delivery.locale.as_deref());
     if let Some(origin) = deep_link_origin(server) {
-        let text = page_link_text(origin.trim_end_matches('/'), page);
+        let text = page_link_text_for(origin.trim_end_matches('/'), page, locale);
         if let Err(error) = send_text_inner(server, &connection, &text).await {
             tracing::warn!(
                 target: "neha::channel",
@@ -367,7 +496,7 @@ pub(super) async fn deliver_page(
     if !page_readable(server, page.page, delivery.acting).await {
         return;
     }
-    let text = page_fallback_text(&page.title, summary.as_deref());
+    let text = page_fallback_text_for(&page.title, summary.as_deref(), locale);
     if let Err(error) = send_text_inner(server, &current, &text).await {
         tracing::warn!(
             target: "neha::channel",
@@ -390,28 +519,37 @@ async fn page_readable(server: &SpaceServer, page: Id, acting: Id) -> bool {
         .is_ok_and(|state| state.can_read_page(&view.access, view.owner, view.chat, acting))
 }
 
-/// Returns the text that opens one Page by its public HTTPS origin.
+#[cfg(test)]
 pub(crate) fn page_link_text(origin: &str, page: &FinishedRunPage) -> String {
-    format!(
-        "页面：{}\n{}/api/pages/{}/content?v={}",
-        page.title,
-        origin.trim_end_matches('/'),
-        page.page,
-        page.version
-    )
+    page_link_text_for(origin, page, ChannelLocale::Zh)
+}
+
+/// Returns the text that opens one Page by its public HTTPS origin.
+pub(crate) fn page_link_text_for(
+    origin: &str,
+    page: &FinishedRunPage,
+    locale: ChannelLocale,
+) -> String {
+    copy::page_link(locale, origin, &page.title, page.page, page.version)
+}
+
+#[cfg(test)]
+pub(crate) fn page_fallback_text(title: &str, summary: Option<&str>) -> String {
+    page_fallback_text_for(title, summary, ChannelLocale::Zh)
 }
 
 /// Returns the plain-text fallback line for one Page.
-pub(crate) fn page_fallback_text(title: &str, summary: Option<&str>) -> String {
-    match summary.map(str::trim).filter(|summary| !summary.is_empty()) {
-        Some(summary) => format!("已生成页面：{title}（{summary}），请打开 Neha 客户端查看。"),
-        None => format!("已生成页面：{title}，请打开 Neha 客户端查看。"),
-    }
+pub(crate) fn page_fallback_text_for(
+    title: &str,
+    summary: Option<&str>,
+    locale: ChannelLocale,
+) -> String {
+    copy::page_fallback(locale, title, summary)
 }
 
-/// Returns the text one directly delivered invitation link carries.
+#[cfg(test)]
 pub(crate) fn invitation_delivery_text(url: &str) -> String {
-    format!("空间邀请链接：{url}")
+    copy::invitation_link(ChannelLocale::Zh, url)
 }
 
 /// Resolves one invitation's derived link for the acting User's subject.
@@ -498,7 +636,10 @@ pub(super) async fn deliver_invitation(
     let Some(current) = result_connection(server, expected, delivery).await else {
         return;
     };
-    let text = invitation_delivery_text(&url);
+    let locale = server
+        .channels
+        .locale_for(&current, delivery.locale.as_deref());
+    let text = copy::invitation_link(locale, &url);
     if let Err(error) = send_text_inner(server, &current, &text).await {
         tracing::warn!(
             target: "neha::channel",
@@ -510,50 +651,9 @@ pub(super) async fn deliver_invitation(
     }
 }
 
-/// Returns the honest Local path guidance for one action target.
+#[cfg(test)]
 pub(crate) fn action_guidance_text(target: &ActionTarget) -> String {
-    let path = match target {
-        ActionTarget::Settings { section, add } => {
-            let label = match section {
-                SettingsSection::Preferences => "偏好设置",
-                SettingsSection::Models => "模型",
-                SettingsSection::Computers => "个人电脑",
-                SettingsSection::Channels => "消息通道",
-                SettingsSection::Approvals => "审批",
-                SettingsSection::Usage => "我的用量",
-                SettingsSection::Vault => "凭证库",
-                SettingsSection::Account => "账号与安全",
-                SettingsSection::General => "常规",
-                SettingsSection::Members => "成员",
-            };
-            if *section == SettingsSection::Computers && *add {
-                format!("设置 → {label} → 添加电脑")
-            } else {
-                format!("设置 → {label}")
-            }
-        }
-        ActionTarget::RemoteAccess => {
-            return "请在电脑上的 Neha 桌面端中打开「远程访问」设置".to_owned();
-        }
-        ActionTarget::PluginsTab { tab } => format!(
-            "插件 → {}",
-            match tab {
-                PluginsTab::Discover => "发现",
-                PluginsTab::Added => "已添加",
-            }
-        ),
-        ActionTarget::Plugin { plugin } => format!("插件 → {plugin}"),
-        ActionTarget::Automations => "自动化".to_owned(),
-        ActionTarget::Board { board_id, open } => match open {
-            BoardOpen::View => format!("看板 {board_id}"),
-            BoardOpen::Share => format!("看板 {board_id} 的看板设置"),
-        },
-        ActionTarget::Group { group_id, open } => match open {
-            GroupOpen::View => format!("群聊 {group_id}"),
-            GroupOpen::Members => format!("群聊 {group_id} 的成员"),
-        },
-    };
-    format!("请在电脑上的 Neha 中打开「{path}」")
+    copy::action_guidance(ChannelLocale::Zh, target)
 }
 
 /// Percent-encodes one query value, keeping only RFC 3986 unreserved bytes.
@@ -569,20 +669,29 @@ fn encode_query_value(value: &str) -> String {
     encoded
 }
 
-/// Returns the Hosted link line for one action target.
+#[cfg(test)]
 pub(crate) fn action_link_text(origin: &str, target: &ActionTarget) -> String {
-    format!(
-        "点开可在 Neha 中打开对应入口：{}/?action={}",
-        origin.trim_end_matches('/'),
-        encode_query_value(&target.dsl())
+    copy::action_link(
+        ChannelLocale::Zh,
+        origin,
+        &encode_query_value(&target.dsl()),
     )
 }
 
-/// Returns the channel line appended for one finished Run's action Card.
+#[cfg(test)]
 pub(crate) fn action_delivery_text(origin: Option<&str>, target: &ActionTarget) -> String {
+    action_delivery_text_for(origin, target, ChannelLocale::Zh)
+}
+
+/// Returns the channel line appended for one finished Run's action Card.
+pub(crate) fn action_delivery_text_for(
+    origin: Option<&str>,
+    target: &ActionTarget,
+    locale: ChannelLocale,
+) -> String {
     match origin {
-        Some(origin) => action_link_text(origin, target),
-        None => action_guidance_text(target),
+        Some(origin) => copy::action_link(locale, origin, &encode_query_value(&target.dsl())),
+        None => copy::action_guidance(locale, target),
     }
 }
 
@@ -688,8 +797,13 @@ enum FileBody {
     Failed,
 }
 
-async fn read_file(server: &Arc<SpaceServer>, sha256: &str, declared: u64) -> FileBody {
-    if declared > MAX_MEDIA_BYTES {
+async fn read_file(
+    server: &Arc<SpaceServer>,
+    sha256: &str,
+    declared: u64,
+    max_bytes: u64,
+) -> FileBody {
+    if declared > max_bytes {
         return FileBody::TooLarge;
     }
     let stream = match server.blobs.get_stream(sha256).await {
@@ -708,10 +822,10 @@ async fn read_file(server: &Arc<SpaceServer>, sha256: &str, declared: u64) -> Fi
     let BlobStream::Read { length, mut stream } = stream else {
         return FileBody::Failed;
     };
-    if length > MAX_MEDIA_BYTES {
+    if length > max_bytes {
         return FileBody::TooLarge;
     }
-    let mut bytes = Vec::with_capacity(length.min(MAX_MEDIA_BYTES) as usize);
+    let mut bytes = Vec::with_capacity(length.min(max_bytes) as usize);
     use futures_util::StreamExt as _;
     while let Some(chunk) = stream.next().await {
         let chunk = match chunk {
@@ -727,7 +841,7 @@ async fn read_file(server: &Arc<SpaceServer>, sha256: &str, declared: u64) -> Fi
                 return FileBody::Failed;
             }
         };
-        if (bytes.len() as u64).saturating_add(chunk.len() as u64) > MAX_MEDIA_BYTES {
+        if (bytes.len() as u64).saturating_add(chunk.len() as u64) > max_bytes {
             return FileBody::TooLarge;
         }
         bytes.extend_from_slice(&chunk);

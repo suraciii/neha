@@ -1067,11 +1067,12 @@ impl SpaceServer {
                     neha::flags::FeatureFlag::ChannelWeixin,
                     neha::flags::LabsOverride::default(),
                 );
-        let channels = crate::channel::Channels::open_with_enabled(
+        let channels = crate::channel::Channels::open_with_kinds(
             store.record(),
             Arc::clone(&secrets),
             &policy.security,
             channel_weixin_enabled,
+            crate::channel::telegram_enabled_from_env(),
         )
         .await;
         let (events, _) = broadcast::channel(256);
@@ -1724,6 +1725,14 @@ impl SpaceServer {
             .route(
                 "/api/channels/weixin/auth/{auth}",
                 get(crate::commands::channel_api::auth_poll),
+            )
+            .route(
+                "/api/channels/telegram/auth/start",
+                post(crate::commands::channel_api::telegram_auth_start),
+            )
+            .route(
+                "/api/channels/telegram/auth/{auth}",
+                get(crate::commands::channel_api::telegram_auth_poll),
             )
             .route(
                 "/api/channels/{kind}",

@@ -1,0 +1,868 @@
+//! Bilingual (English and Chinese) user-facing copy for external chat channels.
+//!
+//! All user-visible strings sent to WeChat and Telegram live here so inbound
+//! replies, waiting cards, batches, errors, and summaries follow one consistent
+//! locale resolution rule:
+//! 1. Current Run `locale` (when available)
+//! 2. Cached inbound BCP-47 `language_code` (e.g. Telegram `from.language_code`)
+//! 3. Channel default (`Zh` for WeChat, `En` for Telegram)
+//!
+//! (PR 4B inserts persistent `user_locales` at priority 1.)
+
+use neha::record::{
+    ActionTarget, ApprovalScope, BoardOpen, Caution, GroupOpen, OutgoingDraft, PluginsTab,
+    SettingsSection,
+};
+use neha_channel::ChannelKind;
+use neha_record::state::ChatStatus;
+
+/// The supported output languages for external chat channels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ChannelLocale {
+    En,
+    Zh,
+}
+
+impl ChannelLocale {
+    /// Parses a BCP-47 language tag (such as `zh-CN`, `zh-hans`, `en-US`, `en`).
+    pub(crate) fn from_tag(tag: &str) -> Option<Self> {
+        let lower = tag.trim().to_ascii_lowercase();
+        if lower == "zh" || lower.starts_with("zh-") || lower.starts_with("zh_") {
+            Some(Self::Zh)
+        } else if lower == "en" || lower.starts_with("en-") || lower.starts_with("en_") {
+            Some(Self::En)
+        } else {
+            None
+        }
+    }
+
+    /// Returns the fallback language for one channel kind.
+    pub(crate) const fn default_for(kind: ChannelKind) -> Self {
+        match kind {
+            ChannelKind::Weixin => Self::Zh,
+            ChannelKind::Telegram => Self::En,
+        }
+    }
+
+    /// Resolves the effective language from an optional Run locale, optional
+    /// inbound language tag, and channel kind.
+    pub(crate) fn resolve(
+        run_locale: Option<&str>,
+        inbound_language: Option<&str>,
+        kind: ChannelKind,
+    ) -> Self {
+        run_locale
+            .and_then(Self::from_tag)
+            .or_else(|| inbound_language.and_then(Self::from_tag))
+            .unwrap_or_else(|| Self::default_for(kind))
+    }
+
+    /// Returns the BCP-47 tag recorded on inbound `MessageSend.locale`.
+    pub(crate) const fn bcp47(self) -> &'static str {
+        match self {
+            Self::En => "en-US",
+            Self::Zh => "zh-CN",
+        }
+    }
+}
+
+pub(crate) fn telegram_paired_confirmation(
+    locale: ChannelLocale,
+    bot_name: Option<&str>,
+) -> String {
+    match (locale, bot_name) {
+        (ChannelLocale::Zh, Some(name)) => {
+            format!(
+                "已连接到 Neha（当前对话 Bot：{name}）。现在可以直接在这里发消息，发送 /help 查看说明。"
+            )
+        }
+        (ChannelLocale::Zh, None) => {
+            "已连接到 Neha。现在可以直接在这里发消息，发送 /help 查看说明。".to_owned()
+        }
+        (ChannelLocale::En, Some(name)) => {
+            format!(
+                "Connected to Neha (current Bot: {name}). Send a message here anytime, or /help for commands."
+            )
+        }
+        (ChannelLocale::En, None) => {
+            "Connected to Neha. Send a message here anytime, or /help for commands.".to_owned()
+        }
+    }
+}
+
+pub(crate) fn no_target_bot(locale: ChannelLocale) -> &'static str {
+    match locale {
+        ChannelLocale::Zh => "还没有可用的 Bot。创建或启用 Bot 后，这里会自动跟随你的主 Bot。",
+        ChannelLocale::En => {
+            "No Bot is available yet. Once a Bot is created and enabled, this channel will follow your Primary Bot."
+        }
+    }
+}
+
+pub(crate) fn target_bot_unavailable(locale: ChannelLocale) -> &'static str {
+    match locale {
+        ChannelLocale::Zh => "当前目标 Bot 暂时不可用，请确认 Bot 已创建并启用。",
+        ChannelLocale::En => {
+            "The target Bot is currently unavailable. Please check that the Bot exists and is enabled."
+        }
+    }
+}
+
+pub(crate) fn help_text(locale: ChannelLocale, kind: ChannelKind) -> &'static str {
+    match (locale, kind) {
+        (ChannelLocale::Zh, ChannelKind::Weixin) => {
+            "你可以这样回复：
+1 #A<n>：允许该操作（同意 / 可以 / 好 也可以）
+2 #A<n>：总是允许该操作
+0 #A<n>：拒绝该操作（不用 / 取消 也可以）
+<回答> #Q<编号>：回答指定提问；/skip #Q<编号> 跳过
+0 #V<编号> / #V<编号> 0：拒绝指定凭据请求
+0 #T<编号> / #T<编号> 0：暂不接管指定屏幕请求
+全部允许：允许当前对话中所有待批操作
+直接回复编号或文字：回答提问
+/skip：跳过当前提问
+/stop：停止正在运行的任务
+/status：查看 Bot、Chat 与待处理事项
+发送图片、文件或语音：保存到 Chat
+任务完成后 24 小时内，我会把结果推送到这里。"
+        }
+        (ChannelLocale::En, ChannelKind::Weixin) => {
+            "How to reply:
+1 #A<n>: Allow once (allow works too)
+2 #A<n>: Always allow
+0 #A<n>: Deny (deny works too)
+<answer> #Q<tag>: Answer a tagged question; /skip #Q<tag> to skip
+0 #V<tag> or #V<tag> 0: Decline a tagged credential request
+0 #T<tag> or #T<tag> 0: Decline a tagged takeover request
+allow all: Allow all pending approvals in this Chat
+Reply with a number or text: Answer a single question
+/skip: Skip the current question
+/stop: Stop the running task
+/status: Show current Bot, Chat, and pending items
+Send images, files, or voice: Saved to Chat
+Results are pushed here within 24 hours of your last message."
+        }
+        (ChannelLocale::Zh, ChannelKind::Telegram) => {
+            "使用说明：
+审批、单选提问、接管与凭据请求可直接点击消息下方的按钮处理。
+也可以用文字回复：
+1 #A<n> / 2 #A<n> / 0 #A<n>：审批指定操作
+<回答> #Q<编号> 或 /skip #Q<编号>：回答或跳过指定提问
+0 #V<编号> / 0 #T<编号>：拒绝凭据或接管请求
+全部允许：允许当前对话中所有待批操作
+/stop：停止正在运行的任务
+/status：查看 Bot、Chat 与待处理事项
+发送图片、文件或语音：保存到 Chat（凭据密钥仅在 Neha 客户端填写）。"
+        }
+        (ChannelLocale::En, ChannelKind::Telegram) => {
+            "How to use this Bot:
+Tap the inline buttons under approval, question, takeover, or credential cards.
+You can also reply with text:
+1 #A<n> / 2 #A<n> / 0 #A<n>: Decide a tagged approval
+<answer> #Q<tag> or /skip #Q<tag>: Answer or skip a tagged question
+0 #V<tag> / 0 #T<tag>: Decline a credential or takeover request
+allow all: Allow all pending approvals in this Chat
+/stop: Stop the running task
+/status: Show current Bot, Chat, and pending items
+Send photos, files, or voice notes: Saved to Chat (Vault secrets are entered only in Neha)."
+        }
+    }
+}
+
+pub(crate) fn ambiguous_reply(locale: ChannelLocale) -> &'static str {
+    match locale {
+        ChannelLocale::Zh => {
+            "当前有多条待处理请求，请带编号回复：审批用 1 #A<n> 允许、0 #A<n> 拒绝；提问用 回答内容 #Q<编号> 或 /skip #Q<编号>；凭据用 0 #V<编号>；接管用 0 #T<编号>。用 /status 查看全部待处理。"
+        }
+        ChannelLocale::En => {
+            "Multiple requests are waiting. Include a tag: 1 #A<n> / 0 #A<n> for approvals, <answer> #Q<tag> or /skip #Q<tag> for questions, 0 #V<tag> for credentials, 0 #T<tag> for takeovers. Send /status to list all."
+        }
+    }
+}
+
+pub(crate) fn status_read_failed(locale: ChannelLocale, error: &impl std::fmt::Display) -> String {
+    match locale {
+        ChannelLocale::Zh => format!("状态读取失败：{error}"),
+        ChannelLocale::En => format!("Could not read status: {error}"),
+    }
+}
+
+pub(crate) fn action_not_completed(
+    locale: ChannelLocale,
+    error: &impl std::fmt::Display,
+) -> String {
+    match locale {
+        ChannelLocale::Zh => format!("操作未完成：{error}"),
+        ChannelLocale::En => format!("Action failed: {error}"),
+    }
+}
+
+pub(crate) fn no_running_task(locale: ChannelLocale) -> &'static str {
+    match locale {
+        ChannelLocale::Zh => "当前没有运行中的任务。",
+        ChannelLocale::En => "No task is currently running.",
+    }
+}
+
+pub(crate) fn task_stopped(locale: ChannelLocale) -> &'static str {
+    match locale {
+        ChannelLocale::Zh => "已停止正在运行的任务。",
+        ChannelLocale::En => "Stopped the running task.",
+    }
+}
+
+pub(crate) fn approval_allowed(locale: ChannelLocale) -> &'static str {
+    match locale {
+        ChannelLocale::Zh => "已允许该操作。",
+        ChannelLocale::En => "Allowed once.",
+    }
+}
+
+pub(crate) fn approval_always_allowed(locale: ChannelLocale) -> &'static str {
+    match locale {
+        ChannelLocale::Zh => "已总是允许该操作。",
+        ChannelLocale::En => "Always allowed.",
+    }
+}
+
+pub(crate) fn approval_denied(locale: ChannelLocale) -> &'static str {
+    match locale {
+        ChannelLocale::Zh => "已拒绝该操作。",
+        ChannelLocale::En => "Denied.",
+    }
+}
+
+pub(crate) fn approval_lasting_unsupported(locale: ChannelLocale) -> &'static str {
+    match locale {
+        ChannelLocale::Zh => "当前操作不支持「总是允许」，请回复 1 允许或 0 拒绝。",
+        ChannelLocale::En => {
+            "This action does not support \"Always allow\". Reply 1 to allow once or 0 to deny."
+        }
+    }
+}
+
+pub(crate) fn approval_tag_missing(locale: ChannelLocale, tag: &str) -> String {
+    match locale {
+        ChannelLocale::Zh => format!("没有找到 {tag} 对应的待批操作。"),
+        ChannelLocale::En => format!("No pending approval found for {tag}."),
+    }
+}
+
+pub(crate) fn approval_tag_handled(locale: ChannelLocale, tag: &str) -> String {
+    match locale {
+        ChannelLocale::Zh => format!("{tag} 对应的操作已处理或已失效。"),
+        ChannelLocale::En => format!("Approval {tag} was already decided or expired."),
+    }
+}
+
+pub(crate) fn question_tag_handled(locale: ChannelLocale, tag: &str) -> String {
+    match locale {
+        ChannelLocale::Zh => format!("{tag} 对应的提问已处理或已失效。"),
+        ChannelLocale::En => format!("Question {tag} was already answered or expired."),
+    }
+}
+
+pub(crate) fn question_tag_missing(locale: ChannelLocale, tag: &str) -> String {
+    match locale {
+        ChannelLocale::Zh => format!("没有找到 {tag} 对应的待回答提问。"),
+        ChannelLocale::En => format!("No pending question found for {tag}."),
+    }
+}
+
+pub(crate) fn question_tag_conflict(locale: ChannelLocale, tag: &str) -> String {
+    match locale {
+        ChannelLocale::Zh => format!("没有找到 {tag} 对应的唯一待回答提问。"),
+        ChannelLocale::En => format!("Could not uniquely match question {tag}."),
+    }
+}
+
+pub(crate) fn vault_tag_missing(locale: ChannelLocale, tag: &str) -> String {
+    match locale {
+        ChannelLocale::Zh => format!("没有找到 {tag} 对应的待填写凭据请求。"),
+        ChannelLocale::En => format!("No pending credential request found for {tag}."),
+    }
+}
+
+pub(crate) fn vault_tag_handled(locale: ChannelLocale, tag: &str) -> String {
+    match locale {
+        ChannelLocale::Zh => format!("{tag} 对应的凭据请求已处理或已失效。"),
+        ChannelLocale::En => format!("Credential request {tag} was already handled or expired."),
+    }
+}
+
+pub(crate) fn takeover_tag_missing(locale: ChannelLocale, tag: &str) -> String {
+    match locale {
+        ChannelLocale::Zh => format!("没有找到 {tag} 对应的待接管请求。"),
+        ChannelLocale::En => format!("No pending takeover request found for {tag}."),
+    }
+}
+
+pub(crate) fn takeover_tag_handled(locale: ChannelLocale, tag: &str) -> String {
+    match locale {
+        ChannelLocale::Zh => format!("{tag} 对应的接管请求已处理或已失效。"),
+        ChannelLocale::En => format!("Takeover request {tag} was already handled or expired."),
+    }
+}
+
+pub(crate) fn takeover_declined(locale: ChannelLocale) -> &'static str {
+    match locale {
+        ChannelLocale::Zh => "已回复不需要你接管屏幕，任务会继续。",
+        ChannelLocale::En => "Declined takeover; the task will continue.",
+    }
+}
+
+pub(crate) fn vault_declined(locale: ChannelLocale) -> &'static str {
+    match locale {
+        ChannelLocale::Zh => "已拒绝该凭据请求。",
+        ChannelLocale::En => "Declined the credential request.",
+    }
+}
+
+pub(crate) fn question_skipped(locale: ChannelLocale) -> &'static str {
+    match locale {
+        ChannelLocale::Zh => "已跳过该问题。",
+        ChannelLocale::En => "Skipped the question.",
+    }
+}
+
+pub(crate) fn question_choice_submitted(locale: ChannelLocale) -> &'static str {
+    match locale {
+        ChannelLocale::Zh => "已提交你的选择。",
+        ChannelLocale::En => "Submitted your choice.",
+    }
+}
+
+pub(crate) fn question_answer_submitted(locale: ChannelLocale) -> &'static str {
+    match locale {
+        ChannelLocale::Zh => "已提交你的回答。",
+        ChannelLocale::En => "Submitted your answer.",
+    }
+}
+
+pub(crate) fn allow_all_drafts_only(locale: ChannelLocale) -> &'static str {
+    match locale {
+        ChannelLocale::Zh => "当前有待发送的外发草稿，请按卡片编号回复 1 发送原稿或 0 拒绝。",
+        ChannelLocale::En => {
+            "Outgoing drafts require individual confirmation. Reply 1 #A<n> to send or 0 #A<n> to deny."
+        }
+    }
+}
+
+pub(crate) fn allow_all_none(locale: ChannelLocale) -> &'static str {
+    match locale {
+        ChannelLocale::Zh => "当前没有待批操作。",
+        ChannelLocale::En => "No pending approvals right now.",
+    }
+}
+
+pub(crate) fn allow_all_result(
+    locale: ChannelLocale,
+    allowed: usize,
+    failed: usize,
+    drafts: usize,
+) -> String {
+    let mut text = match (locale, failed) {
+        (ChannelLocale::Zh, 0) => format!("已一次性允许 {allowed} 项待批操作。"),
+        (ChannelLocale::Zh, _) => {
+            format!("已一次性允许 {allowed} 项待批操作，{failed} 项未能完成。")
+        }
+        (ChannelLocale::En, 0) => format!("Allowed {allowed} pending approval(s)."),
+        (ChannelLocale::En, _) => {
+            format!("Allowed {allowed} pending approval(s); {failed} could not be completed.")
+        }
+    };
+    if drafts > 0 {
+        match locale {
+            ChannelLocale::Zh => {
+                text.push_str(&format!("另有 {drafts} 份外发草稿需按编号逐条确认。"))
+            }
+            ChannelLocale::En => text.push_str(&format!(
+                " {drafts} outgoing draft(s) still need individual confirmation."
+            )),
+        }
+    }
+    text
+}
+
+pub(crate) fn chat_status_label(locale: ChannelLocale, status: ChatStatus) -> &'static str {
+    match (locale, status) {
+        (ChannelLocale::Zh, ChatStatus::Idle) => "空闲",
+        (ChannelLocale::Zh, ChatStatus::Working) => "运行中",
+        (ChannelLocale::Zh, ChatStatus::Waiting) => "等待你处理",
+        (ChannelLocale::Zh, ChatStatus::Failed) => "上次运行失败",
+        (ChannelLocale::En, ChatStatus::Idle) => "Idle",
+        (ChannelLocale::En, ChatStatus::Working) => "Working",
+        (ChannelLocale::En, ChatStatus::Waiting) => "Waiting for you",
+        (ChannelLocale::En, ChatStatus::Failed) => "Last run failed",
+    }
+}
+
+pub(crate) fn quote_prefix(locale: ChannelLocale, quoted: &str, body: &str) -> String {
+    match locale {
+        ChannelLocale::Zh => format!("> 引用：{quoted}\n\n{body}"),
+        ChannelLocale::En => format!("> Quote: {quoted}\n\n{body}"),
+    }
+}
+
+pub(crate) fn file_receive_failed(
+    locale: ChannelLocale,
+    error: Option<&dyn std::fmt::Display>,
+) -> String {
+    match (locale, error) {
+        (ChannelLocale::Zh, Some(e)) => format!("文件接收失败：{e}"),
+        (ChannelLocale::Zh, None) => "文件接收失败。".to_owned(),
+        (ChannelLocale::En, Some(e)) => format!("Could not receive file: {e}"),
+        (ChannelLocale::En, None) => "Could not receive file.".to_owned(),
+    }
+}
+
+pub(crate) fn file_save_failed(locale: ChannelLocale, error: &impl std::fmt::Display) -> String {
+    match locale {
+        ChannelLocale::Zh => format!("文件保存失败：{error}"),
+        ChannelLocale::En => format!("Could not save file: {error}"),
+    }
+}
+
+pub(crate) fn message_send_failed(locale: ChannelLocale, error: &impl std::fmt::Display) -> String {
+    match locale {
+        ChannelLocale::Zh => format!("消息发送失败：{error}"),
+        ChannelLocale::En => format!("Could not send message: {error}"),
+    }
+}
+
+pub(crate) fn voice_saved_echo(
+    locale: ChannelLocale,
+    kind: ChannelKind,
+    duration_secs: Option<u32>,
+) -> String {
+    match (locale, kind, duration_secs) {
+        (ChannelLocale::Zh, ChannelKind::Weixin, None) => "（语音消息，已保存为文件）".to_owned(),
+        (ChannelLocale::Zh, _, Some(secs)) => {
+            format!("已收到语音（{secs} 秒），已作为音频文件交由 Bot 处理。")
+        }
+        (ChannelLocale::Zh, _, None) => "已收到语音，已作为音频文件交由 Bot 处理。".to_owned(),
+        (ChannelLocale::En, _, Some(secs)) => {
+            format!("Voice message received ({secs}s) and saved as an audio file for the Bot.")
+        }
+        (ChannelLocale::En, _, None) => {
+            "Voice message received and saved as an audio file for the Bot.".to_owned()
+        }
+    }
+}
+
+pub(crate) fn run_failed(locale: ChannelLocale, error: &str) -> String {
+    match locale {
+        ChannelLocale::Zh => format!("任务失败：{error}"),
+        ChannelLocale::En => format!("Task failed: {error}"),
+    }
+}
+
+pub(crate) fn run_completed_fallback(locale: ChannelLocale) -> &'static str {
+    match locale {
+        ChannelLocale::Zh => "任务已完成。",
+        ChannelLocale::En => "Task completed.",
+    }
+}
+
+pub(crate) fn unknown_reason(locale: ChannelLocale) -> &'static str {
+    match locale {
+        ChannelLocale::Zh => "未知原因",
+        ChannelLocale::En => "Unknown error",
+    }
+}
+
+pub(crate) fn file_too_large(locale: ChannelLocale, name: &str, max_mib: u64) -> String {
+    match locale {
+        ChannelLocale::Zh => format!("文件「{name}」超过 {max_mib} MiB，请打开 Neha 客户端查看。"),
+        ChannelLocale::En => {
+            format!("File \"{name}\" exceeds {max_mib} MiB. Open the Neha client to view it.")
+        }
+    }
+}
+
+pub(crate) fn page_link(
+    locale: ChannelLocale,
+    origin: &str,
+    title: &str,
+    page: neha::id::Id,
+    version: u32,
+) -> String {
+    let url = format!(
+        "{}/api/pages/{}/content?v={}",
+        origin.trim_end_matches('/'),
+        page,
+        version
+    );
+    match locale {
+        ChannelLocale::Zh => format!("页面：{title}\n{url}"),
+        ChannelLocale::En => format!("Page: {title}\n{url}"),
+    }
+}
+
+pub(crate) fn page_fallback(locale: ChannelLocale, title: &str, summary: Option<&str>) -> String {
+    match (locale, summary.map(str::trim).filter(|s| !s.is_empty())) {
+        (ChannelLocale::Zh, Some(summary)) => {
+            format!("已生成页面：{title}（{summary}），请打开 Neha 客户端查看。")
+        }
+        (ChannelLocale::Zh, None) => format!("已生成页面：{title}，请打开 Neha 客户端查看。"),
+        (ChannelLocale::En, Some(summary)) => {
+            format!("Page created: {title} ({summary}). Open the Neha client to view it.")
+        }
+        (ChannelLocale::En, None) => {
+            format!("Page created: {title}. Open the Neha client to view it.")
+        }
+    }
+}
+
+pub(crate) fn app_card_summary(locale: ChannelLocale, title: &str, origin: Option<&str>) -> String {
+    match (locale, origin) {
+        (ChannelLocale::Zh, Some(origin)) => {
+            format!(
+                "交互应用卡片：{title}\n请在 Neha 客户端打开查看：{}",
+                origin.trim_end_matches('/')
+            )
+        }
+        (ChannelLocale::Zh, None) => {
+            format!("交互应用卡片：{title}（请在 Neha 客户端查看交互卡片）")
+        }
+        (ChannelLocale::En, Some(origin)) => {
+            format!(
+                "Interactive app card: {title}\nOpen in Neha: {}",
+                origin.trim_end_matches('/')
+            )
+        }
+        (ChannelLocale::En, None) => {
+            format!("Interactive app card: {title} (open Neha to interact with this card)")
+        }
+    }
+}
+
+pub(crate) fn interactive_view_card_hint(locale: ChannelLocale, origin: Option<&str>) -> String {
+    match (locale, origin) {
+        (ChannelLocale::Zh, Some(origin)) => {
+            format!(
+                "此卡片含交互操作，请在 Neha 客户端查看：{}",
+                origin.trim_end_matches('/')
+            )
+        }
+        (ChannelLocale::Zh, None) => "请在 Neha 客户端查看交互卡片。".to_owned(),
+        (ChannelLocale::En, Some(origin)) => {
+            format!(
+                "Open in Neha for interactive actions: {}",
+                origin.trim_end_matches('/')
+            )
+        }
+        (ChannelLocale::En, None) => "Open Neha to view and interact with this card.".to_owned(),
+    }
+}
+
+pub(crate) fn invitation_link(locale: ChannelLocale, url: &str) -> String {
+    match locale {
+        ChannelLocale::Zh => format!("空间邀请链接：{url}"),
+        ChannelLocale::En => format!("Space invitation link: {url}"),
+    }
+}
+
+pub(crate) fn action_guidance(locale: ChannelLocale, target: &ActionTarget) -> String {
+    match locale {
+        ChannelLocale::Zh => {
+            let path = match target {
+                ActionTarget::Settings { section, add } => {
+                    let label = match section {
+                        SettingsSection::Preferences => "偏好设置",
+                        SettingsSection::Models => "模型",
+                        SettingsSection::Computers => "个人电脑",
+                        SettingsSection::Channels => "消息通道",
+                        SettingsSection::Approvals => "审批",
+                        SettingsSection::Usage => "我的用量",
+                        SettingsSection::Vault => "凭证库",
+                        SettingsSection::Account => "账号与安全",
+                        SettingsSection::General => "常规",
+                        SettingsSection::Members => "成员",
+                    };
+                    if *section == SettingsSection::Computers && *add {
+                        format!("设置 → {label} → 添加电脑")
+                    } else {
+                        format!("设置 → {label}")
+                    }
+                }
+                ActionTarget::RemoteAccess => {
+                    return "请在电脑上的 Neha 桌面端中打开「远程访问」设置".to_owned();
+                }
+                ActionTarget::PluginsTab { tab } => format!(
+                    "插件 → {}",
+                    match tab {
+                        PluginsTab::Discover => "发现",
+                        PluginsTab::Added => "已添加",
+                    }
+                ),
+                ActionTarget::Plugin { plugin } => format!("插件 → {plugin}"),
+                ActionTarget::Automations => "自动化".to_owned(),
+                ActionTarget::Board { board_id, open } => match open {
+                    BoardOpen::View => format!("看板 {board_id}"),
+                    BoardOpen::Share => format!("看板 {board_id} 的看板设置"),
+                },
+                ActionTarget::Group { group_id, open } => match open {
+                    GroupOpen::View => format!("群聊 {group_id}"),
+                    GroupOpen::Members => format!("群聊 {group_id} 的成员"),
+                },
+            };
+            format!("请在电脑上的 Neha 中打开「{path}」")
+        }
+        ChannelLocale::En => {
+            let path = match target {
+                ActionTarget::Settings { section, add } => {
+                    let label = match section {
+                        SettingsSection::Preferences => "Preferences",
+                        SettingsSection::Models => "Models",
+                        SettingsSection::Computers => "Personal computers",
+                        SettingsSection::Channels => "Channels",
+                        SettingsSection::Approvals => "Approvals",
+                        SettingsSection::Usage => "Usage",
+                        SettingsSection::Vault => "Vault",
+                        SettingsSection::Account => "Account & security",
+                        SettingsSection::General => "General",
+                        SettingsSection::Members => "Members",
+                    };
+                    if *section == SettingsSection::Computers && *add {
+                        format!("Settings -> {label} -> Add computer")
+                    } else {
+                        format!("Settings -> {label}")
+                    }
+                }
+                ActionTarget::RemoteAccess => {
+                    return "Open Remote Access settings in the Neha desktop app.".to_owned();
+                }
+                ActionTarget::PluginsTab { tab } => format!(
+                    "Plugins -> {}",
+                    match tab {
+                        PluginsTab::Discover => "Discover",
+                        PluginsTab::Added => "Added",
+                    }
+                ),
+                ActionTarget::Plugin { plugin } => format!("Plugins -> {plugin}"),
+                ActionTarget::Automations => "Automations".to_owned(),
+                ActionTarget::Board { board_id, open } => match open {
+                    BoardOpen::View => format!("Board {board_id}"),
+                    BoardOpen::Share => format!("Board {board_id} settings"),
+                },
+                ActionTarget::Group { group_id, open } => match open {
+                    GroupOpen::View => format!("Group {group_id}"),
+                    GroupOpen::Members => format!("Group {group_id} members"),
+                },
+            };
+            format!("Open \"{path}\" in Neha on your computer.")
+        }
+    }
+}
+
+pub(crate) fn action_link(locale: ChannelLocale, origin: &str, encoded_dsl: &str) -> String {
+    let url = format!("{}/?action={encoded_dsl}", origin.trim_end_matches('/'));
+    match locale {
+        ChannelLocale::Zh => format!("点开可在 Neha 中打开对应入口：{url}"),
+        ChannelLocale::En => format!("Open in Neha: {url}"),
+    }
+}
+
+pub(crate) fn caution_text(locale: ChannelLocale, caution: Caution) -> &'static str {
+    match (locale, caution) {
+        (ChannelLocale::Zh, Caution::NotUndoable) => "此操作无法撤销",
+        (ChannelLocale::Zh, Caution::ChangesSecurity) => "这会更改登录或安全设置",
+        (ChannelLocale::Zh, Caution::SharesData) => "这会把数据发到这个聊天之外",
+        (ChannelLocale::En, Caution::NotUndoable) => "Cannot be undone",
+        (ChannelLocale::En, Caution::ChangesSecurity) => "Changes sign-in or security settings",
+        (ChannelLocale::En, Caution::SharesData) => "Shares data outside this Chat",
+    }
+}
+
+pub(crate) fn caution_short(locale: ChannelLocale, caution: Caution) -> &'static str {
+    match (locale, caution) {
+        (ChannelLocale::Zh, Caution::NotUndoable) => "不可撤销",
+        (ChannelLocale::Zh, Caution::ChangesSecurity) => "更改安全设置",
+        (ChannelLocale::Zh, Caution::SharesData) => "数据外发",
+        (ChannelLocale::En, Caution::NotUndoable) => "not undoable",
+        (ChannelLocale::En, Caution::ChangesSecurity) => "security change",
+        (ChannelLocale::En, Caution::SharesData) => "shares data",
+    }
+}
+
+pub(crate) fn scope_text(locale: ChannelLocale, scope: &ApprovalScope) -> String {
+    match locale {
+        ChannelLocale::Zh => match scope {
+            ApprovalScope::Shell { prefix } => format!("以“{prefix}”开头的 shell 命令"),
+            ApprovalScope::Files { path } => format!("“{path}”下的文件"),
+            ApprovalScope::Root {} => "工作目录根目录下的文件".to_owned(),
+            ApprovalScope::Tool { tool } => format!("{tool} 这个工具的所有动作"),
+            ApprovalScope::Script { skill, script } => format!("技能“{skill}”的脚本“{script}”"),
+            ApprovalScope::Server { server } => {
+                format!("MCP 服务器 {server} 的这个工具（适用于你所有启用它的 Bot）")
+            }
+            ApprovalScope::Screen {} => "这个 Bot 屏幕上的所有动作".to_owned(),
+            ApprovalScope::LocalComputer { .. } => "你在这台本地电脑上的所有 Bot".to_owned(),
+            ApprovalScope::AppControl { .. } => "这台本地电脑的应用控制".to_owned(),
+            ApprovalScope::Grant { folder } => format!("写入 {folder}"),
+            ApprovalScope::ReadGrant { folder } => format!("读取 {folder} 下的文件"),
+            ApprovalScope::Legacy(said) => said.clone(),
+        },
+        ChannelLocale::En => match scope {
+            ApprovalScope::Shell { prefix } => format!("shell commands starting with \"{prefix}\""),
+            ApprovalScope::Files { path } => format!("files under \"{path}\""),
+            ApprovalScope::Root {} => "files in the working directory root".to_owned(),
+            ApprovalScope::Tool { tool } => format!("all actions of tool {tool}"),
+            ApprovalScope::Script { skill, script } => {
+                format!("script \"{script}\" in skill \"{skill}\"")
+            }
+            ApprovalScope::Server { server } => {
+                format!("this tool on MCP server {server} (for all your Bots using it)")
+            }
+            ApprovalScope::Screen {} => "all actions on this Bot's screen".to_owned(),
+            ApprovalScope::LocalComputer { .. } => {
+                "all your Bots on this local computer".to_owned()
+            }
+            ApprovalScope::AppControl { .. } => "app control on this local computer".to_owned(),
+            ApprovalScope::Grant { folder } => format!("writing to {folder}"),
+            ApprovalScope::ReadGrant { folder } => format!("reading files in {folder}"),
+            ApprovalScope::Legacy(said) => said.clone(),
+        },
+    }
+}
+
+pub(crate) fn outgoing_draft_text(
+    locale: ChannelLocale,
+    draft: &OutgoingDraft,
+    one_line_fn: impl Fn(&str) -> String,
+    truncate_fn: impl Fn(&str, usize) -> String,
+) -> String {
+    let values = &draft.values;
+    let source = one_line_fn(&draft.source);
+    let to = one_line_fn(&values.to);
+    let mut out = match locale {
+        ChannelLocale::Zh => format!("外发草稿（{source}）\n收件人：{to}"),
+        ChannelLocale::En => format!("Outgoing draft ({source})\nTo: {to}"),
+    };
+    if let Some(subject) = values
+        .subject
+        .as_deref()
+        .map(&one_line_fn)
+        .filter(|s| !s.is_empty())
+    {
+        let subject = truncate_fn(&subject, 200);
+        match locale {
+            ChannelLocale::Zh => out.push_str(&format!("\n主题：{subject}")),
+            ChannelLocale::En => out.push_str(&format!("\nSubject: {subject}")),
+        }
+    }
+    if !values.body.trim().is_empty() {
+        let body = truncate_fn(&one_line_fn(&values.body), 300);
+        match locale {
+            ChannelLocale::Zh => out.push_str(&format!("\n正文：{body}")),
+            ChannelLocale::En => out.push_str(&format!("\nBody: {body}")),
+        }
+    }
+    out
+}
+
+pub(crate) fn keepalive_text(locale: ChannelLocale) -> &'static str {
+    match locale {
+        ChannelLocale::Zh => "微信主动推送窗口约 2 小时后到期；回复任意消息即可再延长 24 小时。",
+        ChannelLocale::En => {
+            "Your WeChat 24-hour notification window expires in about 2 hours. Reply with any message to extend it by 24 hours."
+        }
+    }
+}
+
+pub(crate) fn terminal_assist_system(locale: ChannelLocale) -> &'static str {
+    match locale {
+        ChannelLocale::Zh => {
+            "用中文 1-2 句人话汇报这些看板任务结果，无 Markdown、无内部黑话、不编造。"
+        }
+        ChannelLocale::En => {
+            "Summarize these Board Task outcomes in 1-2 plain English sentences. No Markdown, no internal jargon, do not invent facts."
+        }
+    }
+}
+
+pub(crate) fn button_allow_once(locale: ChannelLocale) -> &'static str {
+    match locale {
+        ChannelLocale::Zh => "允许一次",
+        ChannelLocale::En => "Allow once",
+    }
+}
+
+pub(crate) fn button_always_allow(locale: ChannelLocale) -> &'static str {
+    match locale {
+        ChannelLocale::Zh => "总是允许",
+        ChannelLocale::En => "Always allow",
+    }
+}
+
+pub(crate) fn button_deny(locale: ChannelLocale) -> &'static str {
+    match locale {
+        ChannelLocale::Zh => "拒绝",
+        ChannelLocale::En => "Deny",
+    }
+}
+
+pub(crate) fn button_skip(locale: ChannelLocale) -> &'static str {
+    match locale {
+        ChannelLocale::Zh => "跳过",
+        ChannelLocale::En => "Skip",
+    }
+}
+
+pub(crate) fn button_decline(locale: ChannelLocale) -> &'static str {
+    match locale {
+        ChannelLocale::Zh => "暂不",
+        ChannelLocale::En => "Not now",
+    }
+}
+
+pub(crate) fn button_open_takeover(locale: ChannelLocale) -> &'static str {
+    match locale {
+        ChannelLocale::Zh => "打开接管",
+        ChannelLocale::En => "Open takeover",
+    }
+}
+
+pub(crate) fn button_open_vault(locale: ChannelLocale) -> &'static str {
+    match locale {
+        ChannelLocale::Zh => "安全填写",
+        ChannelLocale::En => "Enter securely",
+    }
+}
+
+pub(crate) fn callback_already_settled(locale: ChannelLocale) -> &'static str {
+    match locale {
+        ChannelLocale::Zh => "该请求已处理或已失效。",
+        ChannelLocale::En => "This request was already handled or expired.",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn locale_resolution_follows_priority_and_channel_default() {
+        assert_eq!(
+            ChannelLocale::resolve(Some("en-US"), Some("zh-hans"), ChannelKind::Weixin),
+            ChannelLocale::En
+        );
+        assert_eq!(
+            ChannelLocale::resolve(None, Some("zh-hans"), ChannelKind::Telegram),
+            ChannelLocale::Zh
+        );
+        assert_eq!(
+            ChannelLocale::resolve(None, Some("fr-FR"), ChannelKind::Telegram),
+            ChannelLocale::En
+        );
+        assert_eq!(
+            ChannelLocale::resolve(None, None, ChannelKind::Weixin),
+            ChannelLocale::Zh
+        );
+        assert_eq!(
+            ChannelLocale::resolve(None, None, ChannelKind::Telegram),
+            ChannelLocale::En
+        );
+    }
+}

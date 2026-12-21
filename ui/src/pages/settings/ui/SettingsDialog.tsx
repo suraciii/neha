@@ -1299,7 +1299,11 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               onNotificationMute={props.onNotificationMute}
             />
 
-            <ChannelsSection shown={shown() === "channels"} onHead={setChannelsHead} />
+            <ChannelsSection
+              shown={shown() === "channels"}
+              bots={props.state.bots}
+              onHead={setChannelsHead}
+            />
 
             <Show when={shown() === "vault"}>{props.vaultPanel()}</Show>
 

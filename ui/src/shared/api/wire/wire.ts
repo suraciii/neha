@@ -927,10 +927,11 @@ export type {
   ChannelAuthStarted,
   ChannelSummary,
   ChannelsResponse,
+  TelegramAuthStarted,
 } from "@/generated/channel";
 
-/** The two delivery modes one WeChat connection offers. */
-export type ChannelSyncMode = "smart" | "wechat_only";
+/** The two delivery modes one external chat channel connection offers. */
+export type ChannelSyncMode = "smart" | "channel_only" | "wechat_only";
 
 // The command answers, generated from the Rust response types.
 import type { ComputerCapability, MessagePage, VaultRequest } from "@/generated/commands";

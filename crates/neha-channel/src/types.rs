@@ -43,6 +43,20 @@ pub struct InboundMedia {
     pub encrypted_size: Option<u64>,
     /// The plaintext size, when the protocol reports it.
     pub plain_size: Option<u64>,
+    /// The audio or voice clip duration in seconds, when the protocol reports it.
+    pub duration_secs: Option<u32>,
+}
+
+/// One interactive button press delivered by a channel (such as a Telegram
+/// Inline Keyboard `callback_query`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InboundCallback {
+    /// The protocol's callback identifier to acknowledge promptly.
+    pub callback_query_id: String,
+    /// The compact payload embedded on the button.
+    pub data: String,
+    /// The external message identifier whose markup can be edited in place.
+    pub external_message_id: String,
 }
 
 /// One inbound message, normalized across the channel's item model.
@@ -62,6 +76,10 @@ pub struct InboundMessage {
     pub quoted_text: Option<String>,
     /// When the sender sent the message, in Unix milliseconds.
     pub received_at_ms: u64,
+    /// An interactive button callback, when this update came from a button press.
+    pub callback: Option<InboundCallback>,
+    /// The sender's reported BCP-47 language tag (e.g. Telegram `language_code`).
+    pub language_code: Option<String>,
 }
 
 /// One attachment to send.

@@ -326,9 +326,13 @@ describe("i18n", () => {
       "OpenRouter",
       "pi",
       "relay",
+      "BotFather",
       "Sentry",
+      "Start",
       "Tailnet",
       "Tailscale",
+      "Telegram",
+      "Token",
       "Windows",
       "iOS",
       // Keys, units, and label ranges.
