@@ -203,6 +203,7 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
             domains["chaos"] = True
             domains["platform"] = True
             domains["platform_runtime"] = True
+            domains["deploy"] = True
             continue
 
         # Cargo.lock changes the binary's dependency graph; `.cargo/` carries

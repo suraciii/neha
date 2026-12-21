@@ -2426,7 +2426,7 @@ async fn space_provider_http_400_scrubs_api_key_before_record_and_chat() {
 
     let app = axum::Router::new().route(
         "/v1/chat/completions",
-        post(move || async move {
+        post(move |_request: axum::body::Bytes| async move {
             (
                 StatusCode::BAD_REQUEST,
                 format!("{{\"error\":{{\"message\":\"invalid api key {api_key}\"}}}}"),
