@@ -10,7 +10,7 @@ import type {
   User,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import type { TaskOpenOptions } from "@/shared/lib/domain";
+import type { BoardFocusRequest, TaskOpenOptions } from "@/shared/lib/domain";
 import { element, useView } from "@/test/view";
 import BoardView from "./BoardView";
 
@@ -75,6 +75,8 @@ function renderBoard(
     tasks?: TaskView[];
     threads?: ThreadSummary[];
     onOpenTask?: (task: TaskView, options?: TaskOpenOptions) => void;
+    focus?: BoardFocusRequest | null;
+    onClearBoardFocus?: () => void;
   } = {},
 ) {
   const command = vi.fn(async (name: string) => {
@@ -96,7 +98,7 @@ function renderBoard(
   const view = render(() => (
     <BoardView
       boardId="board1"
-      focus={null}
+      focus={options.focus ?? null}
       account={viewer}
       soloLocal={soloLocal}
       boards={[board]}
@@ -117,6 +119,7 @@ function renderBoard(
       onBack={() => {}}
       onNavigate={() => {}}
       onOpenBoard={() => {}}
+      onClearBoardFocus={options.onClearBoardFocus}
       onOpenTask={options.onOpenTask ?? (() => {})}
     />
   ));
@@ -186,5 +189,80 @@ describe("BoardView Task card filter scope", () => {
     expect(opened[1]?.options?.outsideFilter?.("t2")).toBe(true);
     expect(element(view, ".board-lanes__filter-toggle").textContent).toContain("Filtered");
     expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(1);
+  });
+});
+
+describe("BoardView filter and reader information", () => {
+  it("keeps the active filter summary above the Board's scrolling lanes", async () => {
+    const tasks = [taskFixture("t1", "m1", ["design"]), taskFixture("t2", "m2", ["build"])];
+    const { view } = renderBoard(false, reader, {
+      tasks,
+      threads: [threadFixture("m1", "Design work"), threadFixture("m2", "Build work")],
+    });
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(2),
+    );
+    const body = view.container.querySelector(".board-view__body");
+    const bar = view.container.querySelector(".board-view__bar");
+    if (!body || !bar) throw new Error("missing Board body or bar");
+
+    flush(() => fireEvent.click(element(view, ".board-lanes__filter-toggle")));
+    await waitFor(() =>
+      expect(view.container.querySelector(".board-lanes__filter-panel")).toBeTruthy(),
+    );
+    const panel = view.container.querySelector(".board-lanes__filter-panel");
+    expect(body.contains(panel)).toBe(false);
+    expect(bar.contains(panel)).toBe(true);
+    const design = [...view.container.querySelectorAll<HTMLButtonElement>(".chip")].find(
+      (known) => known.textContent?.trim() === "design",
+    );
+    flush(() => fireEvent.click(design!));
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(1),
+    );
+
+    // Folding the panel leaves a compact summary above the scroll port.
+    flush(() => fireEvent.click(element(view, ".board-lanes__filter-toggle")));
+    await waitFor(() =>
+      expect(view.container.querySelector(".board-lanes__filter-panel")).toBeNull(),
+    );
+    const summary = view.container.querySelector<HTMLButtonElement>(".task-filter__open");
+    expect(summary?.textContent).toContain("design");
+    expect(summary?.textContent).toContain("1 shown");
+    expect(body.contains(summary)).toBe(false);
+
+    flush(() => fireEvent.click(summary!));
+    await waitFor(() =>
+      expect(view.container.querySelector(".board-lanes__filter-panel")).toBeTruthy(),
+    );
+    expect(body.contains(view.container.querySelector(".board-lanes__filter-panel"))).toBe(false);
+    flush(() => fireEvent.click(element(view, ".board-lanes__clear")));
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(2),
+    );
+  });
+
+  it("shows a reader the Board information when a share landing asks for sharing", async () => {
+    const onClearBoardFocus = vi.fn();
+    renderBoard(false, reader, {
+      tasks: [taskFixture("t1", "m1", [])],
+      threads: [threadFixture("m1", "Design work")],
+      focus: { request: 1, openShare: true },
+      onClearBoardFocus,
+    });
+    await waitFor(() => expect(document.querySelector(".board-view__info-line")).toBeTruthy());
+    expect(onClearBoardFocus).toHaveBeenCalled();
+    // No authorization sheet is offered to a reader; the dialog names the
+    // Board and its owner instead.
+    expect(document.querySelector(".board-settings")).toBeNull();
+    expect(document.querySelector(".board-settings__grants")).toBeNull();
+    expect(document.querySelector(".board-view__info-name")?.textContent).toBe("Launch Board");
+    expect(
+      document.querySelector(".board-view__info-icon use")?.getAttribute("href") ??
+        document.querySelector(".board-view__info-icon use")?.getAttribute("xlink:href"),
+    ).toContain("i-kanban");
+    const line = document.querySelector(".board-view__info-line")?.textContent ?? "";
+    expect(line).toContain("Ada");
+    expect(line).toContain("Created");
   });
 });
