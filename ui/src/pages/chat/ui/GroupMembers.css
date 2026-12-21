@@ -1,0 +1,105 @@
+@layer pages {
+  /* The Group members sheet: one identity summary, Everyone, individual
+     Grants, then Bot replies. Rows reuse the Group sheet's existing classes so
+     the rest of the roster sheet keeps its layout. */
+  .group-sheet .group-members__summary-row {
+    align-items: center;
+    flex-wrap: wrap;
+    padding: var(--sp-3) 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .group-sheet .group-members__summary-row:hover {
+    background: transparent;
+  }
+
+  .group-members__mark {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: var(--h-ctl-lg);
+    height: var(--h-ctl-lg);
+    border-radius: var(--r-md);
+    background: var(--ink);
+    color: var(--bg);
+  }
+
+  .group-members__bot-mark {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: var(--h-ctl-sm);
+    height: var(--h-ctl-sm);
+    border-radius: var(--r-pill);
+    background: var(--sunken);
+    color: var(--ink-2);
+  }
+
+  .group-members__group-name {
+    color: var(--ink);
+    font-size: var(--text-lg);
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+
+  .group-sheet .group-members__links {
+    justify-content: flex-start;
+    padding: 0;
+  }
+
+  .group-sheet .group-members__row--everyone {
+    align-items: center;
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--r-md);
+    background: var(--sidebar);
+  }
+
+  .group-members__role-trigger {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: var(--gap-detail);
+    min-height: var(--h-ctl-sm);
+    padding: var(--sp-1) var(--sp-2);
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-2);
+    font: inherit;
+    font-size: var(--text-md);
+    cursor: pointer;
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
+  }
+
+  .group-members__role-trigger:disabled {
+    color: var(--ink-4);
+    cursor: not-allowed;
+  }
+
+  .group-members__role-trigger:hover:not(:disabled) {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .group-members__role-trigger .icon {
+    flex: none;
+    color: var(--ink-3);
+  }
+
+  .group-members__preview {
+    margin: 0;
+    padding: 0 var(--sp-2) var(--sp-2);
+  }
+
+  .group-sheet .group-members__invite {
+    padding-top: var(--sp-4);
+    border-top: 1px solid var(--line);
+  }
+
+  .group-sheet .group-members__invite-note {
+    flex-basis: 100%;
+    margin: 0;
+  }
+}
