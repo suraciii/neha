@@ -44,6 +44,9 @@ export interface TaskDialogProps {
   onVaultChanged: () => void;
   onOpenBotChat: (bot: string) => void;
   onOpenApprovalsSettings?: () => void;
+  // Opens Settings → Models from a dictation notice that has no voice Model
+  // yet. Absent leaves the notice as guidance text.
+  onOpenModelsSettings?: () => void;
   onOpenAction?: (target: ActionTarget) => Promise<string | null> | string | null;
   // The reader chooses the source explicitly; closing never jumps.
   onOpenSource: (target: TaskTarget) => void;

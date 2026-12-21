@@ -533,3 +533,15 @@ test("refuses to package macOS artifacts on another host", () => {
   assert.throws(() => mac.assertMacOS("linux"));
   assert.throws(() => mac.assertMacOS("win32"));
 });
+
+test("the macOS package declares microphone use and carries the audio-input entitlement", () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "package.json"), "utf8"));
+  assert.equal(
+    manifest.build.mac.extendInfo.NSMicrophoneUsageDescription,
+    "Neha uses the microphone for voice input.",
+  );
+  for (const file of ["entitlements.mac.plist", "entitlements.mac.inherit.plist"]) {
+    const plist = fs.readFileSync(path.join(__dirname, "..", "build", file), "utf8");
+    assert.match(plist, /<key>com\.apple\.security\.device\.audio-input<\/key>\s*<true\/>/, file);
+  }
+});

@@ -276,6 +276,7 @@ fn content_security_policy(public_url: Option<&str>, host: &str) -> String {
     format!(
         "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; \
          form-action 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; \
+         media-src 'self' blob:; \
          font-src 'self'; manifest-src 'self'; worker-src 'self'; \
          connect-src 'self' {http} {ws}"
     )

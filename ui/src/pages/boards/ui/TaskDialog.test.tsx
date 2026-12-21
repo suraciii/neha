@@ -265,6 +265,8 @@ interface Fixture {
   events?: () => number;
   reject?: Record<string, unknown>;
   waitOn?: (name: string, args: Record<string, unknown>) => Promise<void> | undefined;
+  supportsVoice?: boolean;
+  onOpenModelsSettings?: () => void;
 }
 
 function renderDialog(options: Fixture = {}) {
@@ -383,7 +385,11 @@ function renderDialog(options: Fixture = {}) {
     credentials: options.credentials ?? [],
     vaultEntries: options.vaultEntries ?? [],
     approvalDecisions: options.approvalDecisions,
-    commands: { command } as unknown as Commands,
+    commands: {
+      command,
+      supportsVoiceInput: () => options.supportsVoice === true,
+      connectionRevision: () => 0,
+    } as unknown as Commands,
     events,
     pageEvents: 0,
     peopleEvents: 0,
@@ -392,6 +398,7 @@ function renderDialog(options: Fixture = {}) {
     onVaultChanged,
     onOpenBotChat,
     onOpenApprovalsSettings,
+    onOpenModelsSettings: options.onOpenModelsSettings,
     onOpenAction,
     onOpenSource,
     onClose,
@@ -2096,5 +2103,99 @@ describe("TaskDialog", () => {
     expect(element(fixture.view, ".task-dialog")).toBeTruthy();
     flush(() => fireEvent.click(closeButton));
     expect(fixture.onClose).toHaveBeenCalledTimes(1);
+  });
+  it("dictates into the Task reply at the caret, restores polished text, and opens Model settings when no voice Model exists", async () => {
+    class FakeMediaRecorder {
+      static isTypeSupported = () => true;
+      mimeType = "audio/webm;codecs=opus";
+      state = "inactive";
+      ondataavailable: ((event: { data: Blob }) => void) | null = null;
+      onstop: (() => void) | null = null;
+      start() {
+        this.state = "recording";
+      }
+      stop() {
+        this.state = "inactive";
+        queueMicrotask(() => this.onstop?.());
+      }
+    }
+    const stopTrack = vi.fn();
+    Object.defineProperty(window.navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia: vi.fn(async () => ({ getTracks: () => [{ stop: stopTrack }] })) },
+    });
+    vi.stubGlobal("MediaRecorder", FakeMediaRecorder);
+    try {
+      const auto = {
+        provider_id: "p1",
+        provider_name: "OpenAI",
+        provider_scope: "space" as const,
+        model_id: "m1",
+        model: "gpt-4o-transcribe",
+        display_name: "GPT-4o Transcribe",
+      };
+      const config = vi.spyOn(api, "voiceConfig").mockResolvedValue({
+        available: true,
+        auto,
+        models: [auto],
+      });
+      const transcribe = vi.spyOn(api, "transcribeAudio").mockResolvedValue({
+        raw_text: "um hello",
+        text: "Hello.",
+      });
+      const onOpenModelsSettings = vi.fn();
+      const fixture = renderDialog({ supportsVoice: true, onOpenModelsSettings });
+      await waitFor(() =>
+        expect(element<HTMLButtonElement>(fixture.view, ".task-dialog__mic").disabled).toBe(false),
+      );
+      const input = element<HTMLTextAreaElement>(fixture.view, "textarea.task-dialog__input");
+      flush(() => {
+        fireEvent.focus(input);
+        fireEvent.input(input, { target: { value: "Hi " } });
+        input.setSelectionRange(3, 3);
+      });
+      flush(() => fireEvent.click(element<HTMLButtonElement>(fixture.view, ".task-dialog__mic")));
+      await waitFor(() => expect(element(fixture.view, ".task-dialog__dictation")).toBeTruthy());
+      await waitFor(() =>
+        expect(
+          element<HTMLButtonElement>(fixture.view, ".task-dialog__dictation-done"),
+        ).toBeTruthy(),
+      );
+      flush(() =>
+        fireEvent.click(element<HTMLButtonElement>(fixture.view, ".task-dialog__dictation-done")),
+      );
+      await waitFor(() =>
+        expect(
+          element<HTMLTextAreaElement>(fixture.view, "textarea.task-dialog__input").value,
+        ).toBe("Hi Hello."),
+      );
+      expect(transcribe).toHaveBeenCalledTimes(1);
+      expect(stopTrack).toHaveBeenCalledTimes(1);
+      const restore = element<HTMLButtonElement>(fixture.view, ".task-dialog__dictation-link");
+      expect(restore.textContent).toBe(t("chatActions.dictation.restore"));
+      flush(() => fireEvent.click(restore));
+      await waitFor(() =>
+        expect(
+          element<HTMLTextAreaElement>(fixture.view, "textarea.task-dialog__input").value,
+        ).toBe("Hi um hello"),
+      );
+
+      // No speech Model: the calm notice carries the Model settings shortcut.
+      config.mockResolvedValue({ available: false, auto: null, models: [] });
+      flush(() => fireEvent.click(element<HTMLButtonElement>(fixture.view, ".task-dialog__mic")));
+      await waitFor(() =>
+        expect(element(fixture.view, ".task-dialog__dictation-status")).toBeTruthy(),
+      );
+      expect(element(fixture.view, ".task-dialog__dictation-status").textContent).toContain(
+        t("chatActions.dictation.noModel"),
+      );
+      flush(() =>
+        fireEvent.click(element<HTMLButtonElement>(fixture.view, ".task-dialog__dictation-link")),
+      );
+      expect(onOpenModelsSettings).toHaveBeenCalledTimes(1);
+    } finally {
+      Reflect.deleteProperty(window.navigator, "mediaDevices");
+      vi.unstubAllGlobals();
+    }
   });
 });

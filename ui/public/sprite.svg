@@ -84,4 +84,5 @@
   <symbol id="i-tasks" viewBox="0 0 24 24"><path d="m2.8 7.4 1.8 1.8 3.5-4M11.5 7.3H21M2.8 16.4l1.8 1.8 3.5-4M11.5 16.3H21"/></symbol>
   <symbol id="i-routine" viewBox="0 0 24 24"><path d="M3.3 11.5a8.75 8.75 0 0 1 15.9-4.6l1.36 2M20.56 4.5v4.4h-4.4M20.7 12.5a8.75 8.75 0 0 1-15.9 4.6l-1.36-2M3.44 19.5v-4.4h4.4"/><path d="m10.2 8.9 4.8 3.1-4.8 3.1Z" fill="currentColor" stroke-width="1"/></symbol>
   <symbol id="i-extension" viewBox="0 0 24 24"><path d="M8.2 5.7a2.6 2.6 0 1 1 5 0h3.2a1.9 1.9 0 0 1 1.9 1.9v2.8a2.65 2.65 0 1 1 0 5.1v3.1a1.9 1.9 0 0 1-1.9 1.9h-3.7a2.8 2.8 0 1 0-5.3 0H5a1.9 1.9 0 0 1-1.9-1.9v-3.5a2.8 2.8 0 1 0 0-5.3V7.6A1.9 1.9 0 0 1 5 5.7Z"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3.2" width="6" height="10.8" rx="3"/><path d="M5.6 11.2v.8a6.4 6.4 0 0 0 12.8 0v-.8M12 18.4v2.4M8.8 20.8h6.4"/></symbol>
 </svg>

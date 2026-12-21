@@ -565,6 +565,15 @@ export class Commands {
   }
 
   /**
+   * Whether this Space offers speech-to-text dictation. Before the greeting
+   * the answer is false so an older Space never receives a voice request and
+   * the composer hides its microphone.
+   */
+  supportsVoiceInput(): boolean {
+    return this.serverCapabilities.has("voice_input");
+  }
+
+  /**
    * A reactive hello count. A surface mounted before the greeting reads this
    * to wait for it, and an older Space is then never asked for a command it
    * cannot answer.
@@ -937,6 +946,7 @@ export class Commands {
             "message_pagination_v1",
             "message_files_v1",
             "outgoing_draft_v1",
+            "voice_input",
           ],
         };
         const release = pageRelease();

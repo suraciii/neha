@@ -14,36 +14,23 @@ Font License, Version 1.1. The full license text is in `OFL.txt`.
   The bundled file is a subset of Noto Sans CJK SC Regular (the SC face at
   index 2 of the system `/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc`)
   that covers the client's Chinese catalog and date labels. It was rebuilt with
-  fontTools 4.61.1 from the 833 code points of the previous bundled subset
-  (`67363b5d4:ui/public/fonts/NotoSansSC-subset.woff2`) plus U+521A `刚` and
-  U+9891 `频` for the "回到刚才" and "离屏播放" reading copy: 835 code points, no
-  previous code point dropped. It holds 1,502 glyphs (the previous 1,500 plus
-  only `cid11168` and `cid44176` added for U+521A and U+9891; none removed)
-  and keeps every GSUB feature (`aalt`, `ccmp`, `dlig`, `fwid`,
+  fontTools 4.61.1 from the 835 code points of the upstream bundled subset
+  (`origin/main@3f6caa260:ui/public/fonts/NotoSansSC-subset.woff2`) plus the
+  current Chinese catalog: 848 code points, no previous code point dropped. It
+  holds 1,533 glyphs (the upstream 1,502 plus 31 for the 13 added characters;
+  none removed) and keeps every GSUB feature (`aalt`, `ccmp`, `dlig`, `fwid`,
   `hwid`, `locl`, `pwid`, `vert`, `vrt2`) and GPOS feature (`halt`, `kern`,
-  `palt`, `vhal`, `vpal`) the previous subset carried. All its tables (CFF,
-  OS/2, name, vertical metrics) stay as the previous subset had them; its name
-  table matches the previous subset's `Noto Sans CJK SC` names. The WOFF2 is
-  251,372 bytes with CFF outlines from the installed TTC face above. The face
+  `palt`, `vhal`, `vpal`) the upstream subset carried. All its tables (CFF,
+  OS/2, name, vertical metrics) stay as the upstream subset had them; its name
+  table matches the upstream subset's `Noto Sans CJK SC` names. The WOFF2 is
+  257,388 bytes with CFF outlines from the installed TTC face above. The face
   remains under the SIL Open Font License 1.1 in `OFL.txt`.
 
-  It is reproducible with fontTools 4.61.1 and the pre-change subset:
-
-  ```bash
-  git show 67363b5d4:ui/public/fonts/NotoSansSC-subset.woff2 > /tmp/NotoSansSC-subset-previous.woff2
-  python3 - <<'PY'
-  from fontTools.ttLib import TTCollection, TTFont
-  col = TTCollection('/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc')
-  col.fonts[2].save('/tmp/NotoSansSC-Regular.otf')  # TTC index 2 = Noto Sans CJK SC
-  old = TTFont('/tmp/NotoSansSC-subset-previous.woff2')
-  points = sorted(set(old.getBestCmap()) | {0x521A, 0x9891})
-  open('/tmp/noto-sc-unicodes.txt', 'w').write(','.join(f'U+{c:04X}' for c in points))
-  PY
-  python3 -m fontTools.subset /tmp/NotoSansSC-Regular.otf \
-    --unicodes-file=/tmp/noto-sc-unicodes.txt \
-    --layout-features='*' --name-IDs='*' --flavor=woff2 \
-    --output-file=ui/public/fonts/NotoSansSC-subset.woff2
-  ```
+  It is reproducible with fontTools 4.61.1 from the upstream 835-code-point
+  subset plus every non-ASCII character in `ui/src/shared/i18n/messages/zh`:
+  take `origin/main@3f6caa260:ui/public/fonts/NotoSansSC-subset.woff2`, add those
+  code points, and subset the SC face at index 2 with `--layout-features='*'
+  --name-IDs='*' --flavor=woff2`.
 
 The Space serves these files from its own origin. The client does not request
 fonts from a third-party network.

@@ -200,6 +200,15 @@ describe("configured rates", () => {
     expect(formatModelRate(pricing)).toBe("$3.00 / $15.00");
     expect(formatHourlyRate(60_000)).toBe("$0.06/小时");
   });
+
+  it("names an audio-minute rate instead of showing a free token pair", () => {
+    const whisper = { input: 0, output: 0, audio_input_per_minute: 6_000 };
+    expect(formatModelRate(whisper)).toBe("$0.006/min");
+    expect(formatModelRate({ ...whisper, input: 3_000_000, output: 15_000_000 })).toBe(
+      "$3.00 / $15.00 · $0.006/min",
+    );
+    expect(formatModelRate({ input: 0, output: 0, audio_input_per_minute: 0 })).toBe("$0");
+  });
 });
 
 describe("provider identity", () => {

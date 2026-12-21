@@ -28,6 +28,56 @@ pub enum Role {
     Tool,
 }
 
+/// How a Model serves the voice pipeline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpeechRole {
+    /// Speech to text (dictation / realtime transcription).
+    Transcribe,
+    /// Text to speech (read-aloud / realtime speech).
+    Synthesize,
+}
+
+/// Classifies a Model identifier by the speech role its name implies.
+///
+/// This is the single authority catalog seeding, discovery, and the voice
+/// routes share. Non-batch speech families (realtime, live, and multimodal
+/// `audio` chat models without a speech marker) are not classified.
+#[must_use]
+pub fn speech_role_for_name(name: &str) -> Option<SpeechRole> {
+    let lower = name.trim().to_ascii_lowercase();
+    if lower.is_empty() || lower.contains("realtime") {
+        return None;
+    }
+    let tokens: Vec<&str> = lower
+        .split(|character: char| !character.is_ascii_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .collect();
+    let has_token = |wanted: &str| tokens.contains(&wanted);
+    if has_token("live") {
+        return None;
+    }
+    if lower.contains("whisper")
+        || lower.contains("transcrib")
+        || lower.contains("asr")
+        || lower.contains("speech-to-text")
+        || lower.contains("sensevoice")
+        || has_token("stt")
+    {
+        return Some(SpeechRole::Transcribe);
+    }
+    if has_token("tts")
+        || has_token("speech")
+        || lower.contains("text-to-speech")
+        || lower.contains("cosyvoice")
+        || lower.contains("kokoro")
+        || lower.contains("fish-speech")
+    {
+        return Some(SpeechRole::Synthesize);
+    }
+    None
+}
+
 /// A tool call a Model requested.
 ///
 /// The arguments stay the raw JSON string the Model produced until the
@@ -281,4 +331,81 @@ pub trait Model {
         &self,
         request: ModelRequest,
     ) -> impl std::future::Future<Output = Result<ModelReply, ModelFailure>> + Send;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SpeechRole, speech_role_for_name};
+
+    #[test]
+    fn speech_roles_follow_model_name_families() {
+        for name in [
+            "whisper-1",
+            "whisper-large-v3",
+            "whisper-large-v3-turbo",
+            "gpt-4o-transcribe",
+            "gpt-4o-mini-transcribe",
+            "gpt-4o-transcribe-diarize",
+            "gemini-3.5-transcribe",
+            "qwen3-asr-flash",
+            "stepaudio-2.5-asr",
+            "FunAudioLLM/SenseVoiceSmall",
+            "paraformer-v2-asr",
+            "sherpa-stt",
+            "stt-model",
+        ] {
+            assert_eq!(
+                speech_role_for_name(name),
+                Some(SpeechRole::Transcribe),
+                "{name:?}"
+            );
+        }
+        for name in [
+            "tts-1",
+            "tts-1-hd",
+            "gpt-4o-mini-tts",
+            "gpt-4o-tts",
+            "gemini-2.5-flash-preview-tts",
+            "cosyvoice-v2",
+            "cosyvoice-v2-flash",
+            "speech-02-hd",
+            "kokoro-v1",
+            "fish-speech-1.5",
+            "model-text-to-speech",
+        ] {
+            assert_eq!(
+                speech_role_for_name(name),
+                Some(SpeechRole::Synthesize),
+                "{name:?}"
+            );
+        }
+        for name in [
+            "",
+            "   ",
+            "gpt-4o",
+            "gpt-4o-audio-preview",
+            "gpt-audio",
+            "gpt-4o-mini-audio-preview",
+            "gpt-realtime",
+            "gpt-4o-realtime-preview",
+            "gemini-2.0-flash-live-001",
+            "gemini-2.5-flash-preview-native-audio-dialog",
+            "qwen3-omni-flash",
+            "gemini-2.5-pro",
+            "claude-sonnet-4-6",
+            "text-embedding-3-large",
+        ] {
+            assert_eq!(speech_role_for_name(name), None, "{name:?}");
+        }
+
+        // Case and surrounding whitespace are ignored.
+        assert_eq!(
+            speech_role_for_name("  GPT-4o-Transcribe "),
+            Some(SpeechRole::Transcribe)
+        );
+        assert_eq!(
+            speech_role_for_name("\tGemini-2.5-Flash-Preview-TTS\n"),
+            Some(SpeechRole::Synthesize)
+        );
+    }
 }

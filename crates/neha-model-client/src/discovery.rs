@@ -78,6 +78,10 @@ pub fn is_unsupported_listing(error: &DiscoveryError) -> bool {
 /// TTS/STT, image/video generators, and moderation utilities. Filtering these
 /// clear non-chat families keeps live discovery focused while never blocking
 /// manual Model declarations or catalog entries known to call tools.
+///
+/// Dedicated speech Models are recognized separately by
+/// [`neha::model::speech_role_for_name`], which keeps them in a Provider's
+/// speech candidates even though this chat filter excludes them.
 pub fn is_likely_chat_model(id: &str) -> bool {
     let lower = id.trim().to_ascii_lowercase();
     if lower.is_empty() {

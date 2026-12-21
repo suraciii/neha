@@ -417,7 +417,12 @@ test("a window focus re-reads the system language and refreshes the native surfa
         WebContentsView: class {},
         app: { isPackaged: false },
         protocol: {},
-        session: { defaultSession: { setPermissionRequestHandler: () => {} } },
+        session: {
+          defaultSession: {
+            setPermissionRequestHandler: () => {},
+            setPermissionCheckHandler: () => {},
+          },
+        },
         shell: {},
       },
       lib: {

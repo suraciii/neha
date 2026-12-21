@@ -1,6 +1,6 @@
-import type { JSX } from "@solidjs/web";
-import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { InFlightMode } from "@/shared/api";
+import { dictationPolishEnabled, setDictationPolishEnabled } from "@/shared/audio";
 import {
   type Locale,
   type LocalePreference,
@@ -13,11 +13,13 @@ import {
 } from "@/shared/i18n";
 import { setTheme, type ThemePreference, themePreference } from "@/shared/lib/interaction";
 import Banner from "@/shared/ui/Banner";
+import CheckRow from "@/shared/ui/CheckRow";
 import DetailRow from "@/shared/ui/DetailRow";
 import { Select } from "@/shared/ui/Field";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import Radio from "@/shared/ui/Radio";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
+import Fold from "./Fold";
 import TimeZonePicker from "./TimeZonePicker";
 import "./SettingsGroup.css";
 
@@ -54,47 +56,6 @@ function nativeLabel(value: Locale): string {
   return SUPPORTED_LOCALES.find((item) => item.value === value)?.nativeLabel ?? value;
 }
 
-// A choice with consequences stays collapsed to its confirmed value. The
-// summary is a real button so the whole row opens with a pointer or a keyboard,
-// and the options themselves are removed from the page until asked for.
-function Fold(props: {
-  label: string;
-  note?: string;
-  value: string;
-  open: boolean;
-  onToggle: () => void;
-  children: JSX.Element;
-}) {
-  const id = createUniqueId();
-  return (
-    <div class={`settings-fold${props.open ? " settings-fold--open" : ""}`}>
-      <button
-        class="settings-fold__summary"
-        type="button"
-        aria-expanded={props.open ? "true" : "false"}
-        aria-controls={id}
-        onClick={props.onToggle}
-      >
-        <span class="settings-fold__text">
-          <span class="settings-fold__label">{props.label}</span>
-          <Show when={props.note}>
-            {(note) => <span class="settings-fold__note">{note()}</span>}
-          </Show>
-        </span>
-        <span class="settings-fold__value">
-          <span>{props.value}</span>
-          <Icon name="chevron-down" size="sm" />
-        </span>
-      </button>
-      <Show when={props.open}>
-        <div class="settings-fold__body" id={id}>
-          {props.children}
-        </div>
-      </Show>
-    </div>
-  );
-}
-
 export default function PreferencesSection(props: {
   shown: boolean;
   inFlightMode: InFlightMode;
@@ -104,6 +65,11 @@ export default function PreferencesSection(props: {
 }) {
   const [error, setError] = createSignal<MessageKey | null>(null);
   const [sendingOpen, setSendingOpen] = createSignal(false);
+  const [polish, setPolish] = createSignal(dictationPolishEnabled());
+  function changePolish(enabled: boolean) {
+    setDictationPolishEnabled(enabled);
+    setPolish(enabled);
+  }
   createEffect(
     () => props.shown,
     (shown) => {
@@ -216,6 +182,27 @@ export default function PreferencesSection(props: {
     );
   }
 
+  // Dictation runs through this device's own settings, so its preference sits
+  // in its own group below the Space-synced sending choice.
+  function voiceGroup() {
+    return (
+      <div class="settings-group">
+        <h3 class="settings-group__title">{t("settings.voice.group")}</h3>
+        <p class="settings-group__note">{t("settings.voice.group.note")}</p>
+        <div class="rows">
+          <CheckRow
+            label={t("settings.voice.polish")}
+            note={t("settings.voice.polishHint")}
+            name="dictation_polish"
+            checked={polish()}
+            status=""
+            onChange={changePolish}
+          />
+        </div>
+      </div>
+    );
+  }
+
   function browserGroups() {
     return (
       <>
@@ -228,6 +215,7 @@ export default function PreferencesSection(props: {
           </div>
         </div>
         {syncedGroup()}
+        {voiceGroup()}
       </>
     );
   }
@@ -250,6 +238,7 @@ export default function PreferencesSection(props: {
           <div class="rows">{appearanceRow()}</div>
         </div>
         {syncedGroup()}
+        {voiceGroup()}
       </>
     );
   }

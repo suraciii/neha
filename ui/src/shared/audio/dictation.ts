@@ -1,0 +1,508 @@
+import { createSignal } from "solid-js";
+import { ApiError, api, type VoiceModelOption } from "@/shared/api";
+import { dictationVoiceChoice, setDictationVoiceChoice } from "./preferences";
+import {
+  closeDictationAudioContext,
+  createDictationRecorder,
+  type DictationRecorder,
+  openDictationAudioContext,
+} from "./recorder";
+
+// One dictation visit: speak, transcribe, insert at the caret. The controller
+// owns the recording and transcription lifecycle so Chat and Board share the
+// same generation guards, retained-Blob retries, and silence interception.
+
+export type DictationPhase = "idle" | "starting" | "recording" | "transcribing" | "failed";
+
+export type DictationFailureKind =
+  | "no-model"
+  | "network"
+  | "rate-limited"
+  | "upstream"
+  | "rejected"
+  | "unsupported"
+  | "permission"
+  | "recording"
+  | "silent"
+  | "empty";
+
+export interface DictationFailure {
+  kind: DictationFailureKind;
+  message?: string;
+  retryable: boolean;
+}
+
+export interface DictationOptions {
+  // Whether this Space advertised voice input. An older Space hides the flow.
+  voiceSupported: () => boolean;
+  polishEnabled: () => boolean;
+  chatId?: () => string | undefined;
+  onInsert: (text: string, info: { rawText: string; polished: boolean }) => void;
+  onStatus?: (kind: "notice" | "cleared") => void;
+}
+
+export interface DictationController {
+  phase: () => DictationPhase;
+  elapsedMs: () => number;
+  level: () => number;
+  locked: () => boolean;
+  failure: () => DictationFailure | null;
+  retryPending: () => boolean;
+  start: () => Promise<void>;
+  stop: () => Promise<void>;
+  cancel: () => Promise<void>;
+  retry: () => Promise<void>;
+  dismiss: () => void;
+  toggle: () => Promise<void>;
+  lock: () => void;
+  unlock: () => void;
+  dispose: () => void;
+}
+
+interface PendingTake {
+  blob: Blob;
+  durationMs: number;
+  mimeType: string;
+  provider?: string;
+  model?: string;
+}
+
+// The generation guard every async step checks before it writes state or
+// inserts text, so a late answer from a cancelled visit is dropped.
+export function isCurrentGeneration(generation: number, activeGeneration: number): boolean {
+  return generation === activeGeneration;
+}
+
+function isAbortError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "name" in error &&
+    (error as { name?: unknown }).name === "AbortError"
+  );
+}
+
+function classifyRequestError(error: unknown): DictationFailure {
+  if (error instanceof ApiError) {
+    if (error.status === 429) return { kind: "rate-limited", retryable: true };
+    if (error.status >= 500) return { kind: "upstream", retryable: true };
+    if (error.status === 401 || error.status === 403) {
+      return { kind: "rejected", retryable: false };
+    }
+    return { kind: "rejected", retryable: true };
+  }
+  return { kind: "network", retryable: true };
+}
+
+function recorderFailureKind(error: unknown): DictationFailureKind {
+  if (typeof error === "object" && error !== null && "kind" in error) {
+    const kind = (error as { kind?: unknown }).kind;
+    if (
+      kind === "unsupported" ||
+      kind === "permission" ||
+      kind === "recording" ||
+      kind === "silent"
+    ) {
+      return kind;
+    }
+  }
+  return "recording";
+}
+
+export function createDictation(options: DictationOptions): DictationController {
+  const [phase, setPhase] = createSignal<DictationPhase>("idle");
+  const [elapsedMs, setElapsedMs] = createSignal(0);
+  const [level, setLevel] = createSignal(0);
+  const [locked, setLocked] = createSignal(false);
+  const [failure, setFailure] = createSignal<DictationFailure | null>(null);
+  const [pending, setPending] = createSignal<PendingTake | null>(null);
+
+  let disposed = false;
+  let generation = 0;
+  let recorder: DictationRecorder | null = null;
+  let abortController: AbortController | null = null;
+  let elapsedTimer: ReturnType<typeof setInterval> | null = null;
+  let startedAt = 0;
+  let pendingStop = false;
+  let selectedProvider: string | undefined;
+  let selectedModel: string | undefined;
+  // Primed inside the tap's gesture stack before the first await, then handed
+  // to the recorder (which closes it) or closed here when recording never
+  // starts. It is never left suspended or dangling.
+  let primedAudioContext: AudioContext | null = null;
+
+  const isCurrent = (activeGeneration: number) =>
+    !disposed && isCurrentGeneration(activeGeneration, generation);
+
+  const notify = (kind: "notice" | "cleared") => options.onStatus?.(kind);
+
+  const releasePrimedAudioContext = () => {
+    const context = primedAudioContext;
+    primedAudioContext = null;
+    closeDictationAudioContext(context);
+  };
+
+  const clearElapsedTimer = () => {
+    if (elapsedTimer !== null) {
+      clearInterval(elapsedTimer);
+      elapsedTimer = null;
+    }
+  };
+
+  const startElapsedTimer = (activeGeneration: number) => {
+    clearElapsedTimer();
+    startedAt = Date.now();
+    setElapsedMs(0);
+    elapsedTimer = setInterval(() => {
+      if (!isCurrent(activeGeneration) || phase() !== "recording") return;
+      setElapsedMs(Math.max(0, Date.now() - startedAt));
+    }, 100);
+  };
+
+  async function runTranscription(record: PendingTake, activeGeneration: number) {
+    if (!isCurrent(activeGeneration)) return;
+    setFailure(null);
+    setPhase("transcribing");
+    setLevel(0);
+    const controller = new AbortController();
+    abortController = controller;
+    const chat = options.chatId?.();
+    try {
+      const result = await api.transcribeAudio(record.blob, {
+        polish: options.polishEnabled(),
+        durationMs: record.durationMs,
+        ...(record.provider === undefined ? {} : { provider: record.provider }),
+        ...(record.model === undefined ? {} : { model: record.model }),
+        ...(chat === undefined || chat === "" ? {} : { chat }),
+        signal: controller.signal,
+      });
+      if (!isCurrent(activeGeneration) || controller.signal.aborted) return;
+      if (abortController === controller) abortController = null;
+      const text = typeof result?.text === "string" ? result.text : "";
+      const rawText = typeof result?.raw_text === "string" ? result.raw_text : text;
+      if (text.trim() === "") {
+        setPhase("failed");
+        setFailure({ kind: "empty", retryable: true });
+        setLocked(false);
+        notify("notice");
+        return;
+      }
+      setPending(null);
+      selectedProvider = undefined;
+      selectedModel = undefined;
+      setFailure(null);
+      setLocked(false);
+      setElapsedMs(0);
+      setLevel(0);
+      setPhase("idle");
+      notify("cleared");
+      options.onInsert(text, { rawText, polished: text !== rawText });
+    } catch (error) {
+      if (abortController === controller) abortController = null;
+      if (!isCurrent(activeGeneration) || controller.signal.aborted || isAbortError(error)) {
+        return;
+      }
+      const next = classifyRequestError(error);
+      if (!next.retryable) {
+        setPending(null);
+        selectedProvider = undefined;
+        selectedModel = undefined;
+      }
+      setPhase("failed");
+      setFailure(next);
+      setLocked(false);
+      setLevel(0);
+      notify("notice");
+    }
+  }
+
+  async function start(): Promise<void> {
+    if (disposed) return;
+    const current = phase();
+    if (current === "starting" || current === "recording" || current === "transcribing") return;
+    clearElapsedTimer();
+    pendingStop = false;
+    setPending(null);
+    setFailure(null);
+    setElapsedMs(0);
+    setLevel(0);
+    setLocked(false);
+    setPhase("idle");
+    notify("cleared");
+
+    if (!options.voiceSupported()) {
+      setFailure({ kind: "unsupported", retryable: false });
+      notify("notice");
+      return;
+    }
+
+    // Priming happens synchronously in the gesture stack, before the config
+    // read or any permission prompt can let the autoplay gesture expire.
+    primedAudioContext = openDictationAudioContext();
+    const activeGeneration = ++generation;
+    setPhase("starting");
+
+    let config: Awaited<ReturnType<typeof api.voiceConfig>>;
+    try {
+      config = await api.voiceConfig();
+    } catch (error) {
+      if (!isCurrent(activeGeneration)) return;
+      releasePrimedAudioContext();
+      setPhase("idle");
+      setLocked(false);
+      setFailure(classifyRequestError(error));
+      notify("notice");
+      return;
+    }
+    if (!isCurrent(activeGeneration)) return;
+
+    let choice: VoiceModelOption | null = null;
+    if (config.available && config.models.length > 0) {
+      const saved = dictationVoiceChoice();
+      if (saved) {
+        choice =
+          config.models.find(
+            (model) => model.provider_id === saved.providerId && model.model_id === saved.modelId,
+          ) ?? null;
+        if (!choice) setDictationVoiceChoice(null);
+      }
+      if (!choice) choice = config.auto ?? config.models[0] ?? null;
+    }
+    if (!config.available || config.models.length === 0 || choice === null) {
+      // Refuse before touching the microphone: no Model means no recording.
+      releasePrimedAudioContext();
+      setPhase("idle");
+      setLocked(false);
+      setFailure({ kind: "no-model", retryable: false });
+      notify("notice");
+      return;
+    }
+
+    selectedProvider = choice.provider_id;
+    selectedModel = choice.model_id;
+    const primed = primedAudioContext;
+    primedAudioContext = null;
+    let activeRecorder: DictationRecorder;
+    try {
+      activeRecorder = createDictationRecorder({
+        ...(primed === null ? {} : { audioContext: primed }),
+        onLevel: (value) => {
+          if (!isCurrent(activeGeneration)) return;
+          if (phase() === "recording") setLevel(value);
+        },
+      });
+    } catch {
+      closeDictationAudioContext(primed);
+      selectedProvider = undefined;
+      selectedModel = undefined;
+      setPhase("idle");
+      setLocked(false);
+      setFailure({ kind: "recording", retryable: true });
+      notify("notice");
+      return;
+    }
+    recorder = activeRecorder;
+    try {
+      await activeRecorder.start();
+    } catch (error) {
+      if (recorder === activeRecorder) recorder = null;
+      if (!isCurrent(activeGeneration)) {
+        void activeRecorder.cancel();
+        return;
+      }
+      void activeRecorder.cancel();
+      selectedProvider = undefined;
+      selectedModel = undefined;
+      const kind = recorderFailureKind(error);
+      setPhase("idle");
+      setLevel(0);
+      setLocked(false);
+      setFailure({ kind, retryable: kind === "recording" });
+      notify("notice");
+      return;
+    }
+    if (!isCurrent(activeGeneration)) {
+      if (recorder === activeRecorder) recorder = null;
+      void activeRecorder.cancel();
+      return;
+    }
+    setPhase("recording");
+    startElapsedTimer(activeGeneration);
+    if (pendingStop) {
+      pendingStop = false;
+      await stop();
+    }
+  }
+
+  async function stop(): Promise<void> {
+    if (disposed) return;
+    const current = phase();
+    if (current === "starting") {
+      pendingStop = true;
+      return;
+    }
+    if (current !== "recording") return;
+    const activeGeneration = generation;
+    const activeRecorder = recorder;
+    if (!activeRecorder) {
+      setPhase("idle");
+      return;
+    }
+    clearElapsedTimer();
+    setLocked(false);
+    setPhase("transcribing");
+    let take: Awaited<ReturnType<DictationRecorder["stop"]>>;
+    try {
+      take = await activeRecorder.stop();
+    } catch {
+      if (recorder === activeRecorder) recorder = null;
+      if (!isCurrent(activeGeneration)) return;
+      setPhase("idle");
+      setLevel(0);
+      selectedProvider = undefined;
+      selectedModel = undefined;
+      setFailure({ kind: "recording", retryable: true });
+      notify("notice");
+      return;
+    }
+    if (recorder === activeRecorder) recorder = null;
+    if (!isCurrent(activeGeneration)) return;
+    setLevel(0);
+    setElapsedMs(take.durationMs);
+    if (take.silent) {
+      // A silent take never becomes a request and never keeps a Blob to retry.
+      selectedProvider = undefined;
+      selectedModel = undefined;
+      setPending(null);
+      setPhase("idle");
+      setFailure({ kind: "silent", retryable: false });
+      notify("notice");
+      return;
+    }
+    const record: PendingTake = {
+      blob: take.blob,
+      durationMs: take.durationMs,
+      mimeType: take.mimeType,
+      ...(selectedProvider === undefined ? {} : { provider: selectedProvider }),
+      ...(selectedModel === undefined ? {} : { model: selectedModel }),
+    };
+    setPending(record);
+    await runTranscription(record, activeGeneration);
+  }
+
+  async function retry(): Promise<void> {
+    if (disposed) return;
+    const record = pending();
+    if (record === null || phase() !== "failed") return;
+    await runTranscription(record, generation);
+  }
+
+  async function cancel(): Promise<void> {
+    if (disposed) return;
+    generation += 1;
+    clearElapsedTimer();
+    pendingStop = false;
+    const controller = abortController;
+    abortController = null;
+    controller?.abort();
+    releasePrimedAudioContext();
+    const activeRecorder = recorder;
+    recorder = null;
+    selectedProvider = undefined;
+    selectedModel = undefined;
+    setPending(null);
+    setFailure(null);
+    setLevel(0);
+    setElapsedMs(0);
+    setLocked(false);
+    setPhase("idle");
+    notify("cleared");
+    if (activeRecorder) {
+      try {
+        await activeRecorder.cancel();
+      } catch {
+        // Releasing a discarded take is best effort.
+      }
+    }
+  }
+
+  function dismiss(): void {
+    if (disposed) return;
+    setPending(null);
+    selectedProvider = undefined;
+    selectedModel = undefined;
+    if (phase() === "failed" || phase() === "idle") setPhase("idle");
+    setFailure(null);
+    setLevel(0);
+    setLocked(false);
+    notify("cleared");
+  }
+
+  async function toggle(): Promise<void> {
+    if (disposed) return;
+    const current = phase();
+    if (current === "recording") {
+      await stop();
+      return;
+    }
+    if (current === "transcribing") {
+      await cancel();
+      return;
+    }
+    if (current === "starting") return;
+    await start();
+  }
+
+  function lock(): void {
+    if (disposed) return;
+    if (phase() === "recording" || phase() === "starting") setLocked(true);
+  }
+
+  function unlock(): void {
+    if (disposed) return;
+    setLocked(false);
+  }
+
+  function dispose(): void {
+    if (disposed) return;
+    disposed = true;
+    generation += 1;
+    clearElapsedTimer();
+    pendingStop = false;
+    const controller = abortController;
+    abortController = null;
+    controller?.abort();
+    releasePrimedAudioContext();
+    const activeRecorder = recorder;
+    recorder = null;
+    selectedProvider = undefined;
+    selectedModel = undefined;
+    // The owning component is unmounting, so no reactive write runs inside its
+    // cleanup scope; every async result is dropped by the disposed guard.
+    if (activeRecorder) {
+      try {
+        activeRecorder.dispose();
+      } catch {
+        // The page is going away; the recorder is best effort.
+      }
+    }
+  }
+
+  return {
+    phase,
+    elapsedMs,
+    level,
+    locked,
+    failure,
+    retryPending: () => phase() === "failed" && pending() !== null,
+    start,
+    stop,
+    cancel,
+    retry,
+    dismiss,
+    toggle,
+    lock,
+    unlock,
+    dispose,
+  };
+}

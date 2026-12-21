@@ -308,6 +308,14 @@ pub const MESSAGE_PAGINATION_CAPABILITY: &str = "message_pagination_v1";
 /// is refused instead of being silently narrowed to its first File.
 pub const MESSAGE_FILES_CAPABILITY: &str = "message_files_v1";
 
+/// The capability a Space advertises when it serves voice dictation
+/// (`GET /api/voice/config`, `POST /api/voice/transcribe`).
+///
+/// It is additive: a client that sees it offers the microphone and asks the
+/// Space which speech-to-text Models are connected; an older Space never
+/// advertises it, so the microphone stays hidden.
+pub const VOICE_INPUT_CAPABILITY: &str = "voice_input";
+
 /// The capability a caller names to read an approval's editable outgoing
 /// draft and send edited values back.
 ///

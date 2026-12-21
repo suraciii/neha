@@ -4921,7 +4921,7 @@ async fn vendor_live_discovery_curates_enabled_models_and_preserves_disabled_acr
         .iter()
         .map(|model| model["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["fake-tool", "fake-fresh"]);
+    assert_eq!(names, ["fake-tool", "fake-fresh", "whisper-1"]);
     assert_eq!(preview["models"][0]["source"]["kind"], "catalog");
     assert_eq!(preview["models"][1]["source"]["kind"], "discovered");
 
@@ -4987,7 +4987,7 @@ async fn vendor_live_discovery_curates_enabled_models_and_preserves_disabled_acr
     let provider: Id = serde_json::from_value(connected["provider"].clone()).unwrap();
     assert_eq!(connected["default_model"], "fake-fresh");
     let models = connected["models"].as_array().unwrap();
-    assert_eq!(models.len(), 2);
+    assert_eq!(models.len(), 3);
     let disabled_tool = models.iter().find(|m| m["name"] == "fake-tool").unwrap();
     assert_eq!(disabled_tool["overrides"]["enabled"], false);
     let enabled_fresh = models.iter().find(|m| m["name"] == "fake-fresh").unwrap();
@@ -5008,7 +5008,10 @@ async fn vendor_live_discovery_curates_enabled_models_and_preserves_disabled_acr
         .iter()
         .map(|m| m["name"].as_str().unwrap())
         .collect();
-    assert_eq!(refreshed_names, ["fake-tool", "fake-fresh", "fake-v3"]);
+    assert_eq!(
+        refreshed_names,
+        ["fake-tool", "fake-fresh", "whisper-1", "fake-v3"]
+    );
     let tool_after = refreshed_models
         .iter()
         .find(|m| m["name"] == "fake-tool")

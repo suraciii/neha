@@ -9,6 +9,7 @@ Contracts live in [../specs/](../specs/). Domain terms live in [../CONTEXT.md](.
 - [Install Neha](install.md) — pick a Docker Compose stack, the Linux archive, the Android APK, the Windows installer, or a source build.
 - [Building and verification](building.md) — requirements, commands, and gates.
 - [Quick start: chat with a Bot](quickstart.md) — run a Space from a source build, connect a Provider, and talk to a Bot.
+- [Voice input](voice.md) — dictate a message in a Chat, Group, or Board Task, choose a speech-to-text Model, and tidy spoken text.
 - [Usage and Run limits](usage.md) — read token Usage for a Run or Bot, read a finished Run's folded call summary, find Provider costs and limits, and understand Run and Automation bounds.
 - [Diagnostics](diagnostics.md) — read the structured logs, raise the level, and find the report a failed start leaves.
 - [Share a Space with other people](users.md) — the Space Owner, Admin, and Member roles, Space invitations, and who administers the Space.

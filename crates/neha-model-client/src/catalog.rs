@@ -16,6 +16,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use flate2::read::GzDecoder;
 use neha::catalog::CatalogConfig;
+use neha::model::{SpeechRole, speech_role_for_name};
 use neha::surface::{ModelSpec, ProviderProtocol, Thinking, ThinkingApi, ThinkingLevel};
 use neha::usage::{ModelPricing, TierPricing, usd_f64_to_micro_usd};
 use neha_net::net::SecurityPolicy;
@@ -54,7 +55,7 @@ impl CatalogCache {
 const SEED: &[u8] = include_bytes!("../data/models.dev.json.gz");
 
 /// The version of the cache file this build reads and writes.
-const CACHE_VERSION: u32 = 3;
+const CACHE_VERSION: u32 = 4;
 
 /// The directory under the home that holds the catalog cache.
 const CACHE_DIRECTORY: &str = "catalog";
@@ -599,10 +600,102 @@ impl Catalog {
             })
             .collect();
 
-        Self {
+        let mut catalog = Self {
             providers,
             lookup_index: lookup::LookupIndexCell::default(),
+        };
+        catalog.apply_speech_defaults();
+        catalog
+    }
+
+    /// Adds the shipped speech-to-text entries a seed or cache lacks.
+    ///
+    /// models.dev names some vendors' transcription Models (Groq's Whisper,
+    /// DashScope's Qwen3-ASR) but omits OpenAI's and SiliconFlow's. The
+    /// built-in defaults make those Providers offer dictation as soon as they
+    /// are connected. An existing entry with the same id always wins, and a
+    /// Provider the catalog does not know is never invented.
+    fn apply_speech_defaults(&mut self) {
+        if let Some(openai) = self.providers.get_mut("openai") {
+            openai
+                .models
+                .entry("gpt-4o-transcribe".to_owned())
+                .or_insert_with(|| {
+                    CatalogModel::speech_entry(
+                        "gpt-4o-transcribe",
+                        "GPT-4o Transcribe",
+                        16_000,
+                        2_000,
+                        Some(token_pricing(2_500_000, 10_000_000)),
+                        Some("2025-03-20"),
+                    )
+                });
+            openai
+                .models
+                .entry("gpt-4o-mini-transcribe".to_owned())
+                .or_insert_with(|| {
+                    CatalogModel::speech_entry(
+                        "gpt-4o-mini-transcribe",
+                        "GPT-4o mini Transcribe",
+                        16_000,
+                        2_000,
+                        Some(token_pricing(1_250_000, 5_000_000)),
+                        Some("2025-03-20"),
+                    )
+                });
+            openai
+                .models
+                .entry("whisper-1".to_owned())
+                .or_insert_with(|| {
+                    CatalogModel::speech_entry(
+                        "whisper-1",
+                        "Whisper",
+                        16_000,
+                        2_000,
+                        Some(ModelPricing {
+                            input: 0,
+                            output: 0,
+                            cache_read: None,
+                            cache_write: None,
+                            reasoning: None,
+                            context_over_200k: None,
+                            audio_input_per_minute: Some(6_000),
+                        }),
+                        None,
+                    )
+                });
         }
+        if let Some(siliconflow) = self.providers.get_mut("siliconflow") {
+            siliconflow
+                .models
+                .entry("FunAudioLLM/SenseVoiceSmall".to_owned())
+                .or_insert_with(|| {
+                    // SiliconFlow offers SenseVoiceSmall without a metered
+                    // per-token or per-minute charge; explicit free pricing
+                    // keeps it a priced Model for Space quota admission.
+                    CatalogModel::speech_entry(
+                        "FunAudioLLM/SenseVoiceSmall",
+                        "SenseVoice Small",
+                        16_384,
+                        4_096,
+                        Some(ModelPricing::free()),
+                        None,
+                    )
+                });
+        }
+    }
+}
+
+/// Per-million-token pricing without an audio per-minute rate.
+fn token_pricing(input: u64, output: u64) -> ModelPricing {
+    ModelPricing {
+        input,
+        output,
+        cache_read: None,
+        cache_write: None,
+        reasoning: None,
+        context_over_200k: None,
+        audio_input_per_minute: None,
     }
 }
 
@@ -1092,6 +1185,10 @@ pub struct CatalogModel {
     /// Per-million-token pricing in micro-USD, when the catalog states one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pricing: Option<ModelPricing>,
+    /// The speech role this Model serves, when it is a speech-to-text or
+    /// text-to-speech Model rather than a conversational one.
+    #[serde(default)]
+    pub speech: Option<SpeechRole>,
 }
 
 impl CatalogModel {
@@ -1099,6 +1196,33 @@ impl CatalogModel {
     #[must_use]
     pub fn thinking_for(&self, protocol: ProviderProtocol) -> Option<Thinking> {
         thinking_mapping(self.reasoning, &self.reasoning_options, protocol)
+    }
+
+    /// Builds a speech-only catalog entry with the shipped defaults.
+    fn speech_entry(
+        id: &str,
+        name: &str,
+        context_limit: u32,
+        max_output: u32,
+        pricing: Option<ModelPricing>,
+        release_date: Option<&str>,
+    ) -> Self {
+        Self {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            reasoning: false,
+            tool_call: false,
+            reads_images: false,
+            context_limit,
+            context_limit_stated: true,
+            max_output,
+            max_output_stated: true,
+            reasoning_options: Vec::new(),
+            release_date: release_date.map(str::to_owned),
+            status: None,
+            pricing,
+            speech: Some(SpeechRole::Transcribe),
+        }
     }
 }
 
@@ -1372,6 +1496,8 @@ struct WireModel {
     id: String,
     #[serde(default)]
     name: String,
+    #[serde(default, rename = "type")]
+    kind: Option<String>,
     #[serde(default)]
     modalities: Option<WireModalities>,
     #[serde(default)]
@@ -1396,6 +1522,7 @@ impl WireModel {
         let Self {
             id,
             name,
+            kind,
             modalities,
             reasoning,
             tool_call,
@@ -1410,6 +1537,17 @@ impl WireModel {
         let context_limit = limit.context.filter(|limit| *limit > 0);
         let max_output = limit.output.filter(|limit| *limit > 0);
         let pricing = cost.and_then(WireCost::into_pricing);
+        let speech = match kind
+            .as_deref()
+            .map(str::trim)
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("transcription") => Some(SpeechRole::Transcribe),
+            Some("speech") => Some(SpeechRole::Synthesize),
+            Some("realtime") => None,
+            _ => speech_role_for_name(&id),
+        };
 
         CatalogModel {
             reasoning_options,
@@ -1427,6 +1565,7 @@ impl WireModel {
             release_date: release_date.filter(|date| !date.is_empty()),
             status: status.filter(|status| !status.is_empty()),
             pricing,
+            speech,
         }
     }
 }
@@ -1484,6 +1623,7 @@ impl WireCost {
             cache_write,
             reasoning,
             context_over_200k,
+            audio_input_per_minute: None,
         })
     }
 }

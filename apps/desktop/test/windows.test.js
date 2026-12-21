@@ -79,6 +79,10 @@ function fakeElectron({ dark = false, notificationSupported = true, shell = {} }
       this.webContents.close = () => {};
       this.webContents.getURL = () => "";
       this.webContents.send = () => {};
+      this.webContents.scripts = [];
+      this.webContents.executeJavaScript = async (script) => {
+        this.webContents.scripts.push(script);
+      };
       views.push(this);
     }
     setBounds() {}
@@ -93,6 +97,7 @@ function fakeElectron({ dark = false, notificationSupported = true, shell = {} }
       session: {
         defaultSession: {
           setPermissionRequestHandler: () => {},
+          setPermissionCheckHandler: () => {},
           cookies: { get: async () => [], remove: async () => {} },
         },
       },
@@ -379,6 +384,84 @@ test("the keep-running notice never shows when closing quits or notices are unsu
     false,
     "an unsupported platform keeps the marker for later",
   );
+});
+
+test("hiding the window to the tray tells every Space page to stop dictation", async () => {
+  const { windows, ctx } = makeWindows({
+    platform: "darwin",
+    hidesOnClose: () => true,
+  });
+  windows.createWindow();
+  const first = spaceEntry("https://one.example");
+  first.view = windows.createView(first.url, first, "space", null);
+  const second = spaceEntry("https://two.example");
+  second.view = windows.createView(second.url, second, "space", null);
+  const closed = spaceEntry("https://closed.example");
+  closed.view = windows.createView(closed.url, closed, "space", null);
+  closed.view.webContents.isDestroyed = () => true;
+  const launcher = windows.createView("neha://ui/desktop.html");
+  const root = windows.createView("https://root.example/", null, "root");
+  ctx.spaces.set(first.key, first);
+  ctx.spaces.set(second.key, second);
+  ctx.spaces.set(closed.key, closed);
+  // A dispatch that rejects as the page goes away must not become unhandled.
+  second.view.webContents.executeJavaScript = async (script) => {
+    second.view.webContents.scripts.push(script);
+    throw new Error("page went away");
+  };
+
+  let prevented = false;
+  ctx.mainWindow.emit("close", {
+    preventDefault() {
+      prevented = true;
+    },
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(prevented, true);
+  assert.equal(ctx.mainWindow.hidden, true);
+  const script = `window.dispatchEvent(new Event("${createWindows.WINDOW_HIDDEN_EVENT}"))`;
+  assert.deepEqual(first.view.webContents.scripts, [script]);
+  assert.deepEqual(second.view.webContents.scripts, [script]);
+  assert.deepEqual(closed.view.webContents.scripts, []);
+  assert.deepEqual(launcher.webContents.scripts, []);
+  assert.deepEqual(root.webContents.scripts, []);
+
+  // A window that really closes on Linux does not dispatch the hide event.
+  const quitting = makeWindows({ hidesOnClose: () => false });
+  quitting.windows.createWindow();
+  const entry = spaceEntry("https://quitting.example");
+  entry.view = quitting.windows.createView(entry.url, entry, "space", null);
+  quitting.ctx.spaces.set(entry.key, entry);
+  quitting.ctx.mainWindow.emit("close", { preventDefault() {} });
+  assert.deepEqual(entry.view.webContents.scripts, []);
+});
+
+test("app-level hide and switching views stop dictation in the old Space view", async () => {
+  const { windows, ctx } = makeWindows({ hidesOnClose: () => true });
+  windows.createWindow();
+  const first = spaceEntry("https://one.example");
+  first.view = windows.createView(first.url, first, "space", null);
+  const second = spaceEntry("https://two.example");
+  second.view = windows.createView(second.url, second, "space", null);
+  ctx.spaces.set(first.key, first);
+  ctx.spaces.set(second.key, second);
+  const script = `window.dispatchEvent(new Event("${createWindows.WINDOW_HIDDEN_EVENT}"))`;
+
+  // macOS Hide (Cmd+H) and other app-level hides emit "hide" without the
+  // close-to-tray path, yet the microphone must still be released.
+  ctx.mainWindow.emit("hide");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(first.view.webContents.scripts, [script]);
+  assert.deepEqual(second.view.webContents.scripts, [script]);
+
+  first.view.webContents.scripts.length = 0;
+  second.view.webContents.scripts.length = 0;
+  // Showing another view detaches the old Space view; its recording stops.
+  windows.attach(second.view);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(first.view.webContents.scripts, [script]);
+  assert.deepEqual(second.view.webContents.scripts, []);
 });
 
 function spaceEntry(key, url = `${key}/`) {

@@ -729,6 +729,10 @@ async fn handle_socket(
                         // the ordinary unattended Run its vocabulary knows.
                         let process_events_projection =
                             projects_process_event_origins(&capabilities, &command);
+                        // A client that predates voice input reads the new
+                        // transcription call kind as the Auto review kind its
+                        // closed vocabulary knows.
+                        let voice_usage_projection = projects_voice_usage(&capabilities, &command);
                         // A client that predates gummy Bot pictures reads them
                         // as compatible dice pictures on wire answers.
                         let gummy_bot_picture_projection =
@@ -808,6 +812,9 @@ async fn handle_socket(
                         if process_events_projection {
                             degrade_process_event_origins(&mut result);
                         }
+                        if voice_usage_projection {
+                            project_voice_usage_response(&mut result);
+                        }
                         if gummy_bot_picture_projection {
                             neha_record::audience::degrade_gummy_bot_pictures(&mut result);
                         }
@@ -886,6 +893,7 @@ fn negotiate_hello(
             neha::surface::OUTGOING_DRAFT_CAPABILITY.to_owned(),
             STANDING_WORK_WORKDAYS_CAPABILITY.to_owned(),
             neha::surface::FEATURE_FLAGS_CAPABILITY.to_owned(),
+            neha::surface::VOICE_INPUT_CAPABILITY.to_owned(),
         ],
         release,
     })
@@ -1163,6 +1171,32 @@ fn projects_process_event_origins(capabilities: &HashSet<String>, command: &Comm
         )
 }
 
+/// Whether this command's answer carries a transcription usage origin an
+/// older client cannot decode.
+///
+/// A client that predates voice input reads `transcribe` as the Auto review
+/// origin its closed vocabulary knows; the ledger row keeps the real kind.
+fn projects_voice_usage(capabilities: &HashSet<String>, command: &CommandCall) -> bool {
+    !capabilities.contains(neha::surface::VOICE_INPUT_CAPABILITY)
+        && matches!(command, CommandCall::UsageSummary(_))
+}
+
+/// Rewrites transcription usage origins in one `usage_summary` answer to the
+/// Auto review origin an older client decodes.
+fn project_voice_usage_response(result: &mut serde_json::Value) {
+    let Some(rows) = result
+        .get_mut("by_origin")
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return;
+    };
+    for row in rows {
+        if row.get("kind").and_then(serde_json::Value::as_str) == Some("transcribe") {
+            row["kind"] = serde_json::Value::String("review".to_owned());
+        }
+    }
+}
+
 /// Whether this command's answer may carry a `BotPicture::Gummy` that a client
 /// without [`BOT_PICTURE_GUMMY_CAPABILITY`] cannot decode.
 fn projects_gummy_bot_pictures(capabilities: &HashSet<String>, command: &CommandCall) -> bool {
@@ -1197,8 +1231,9 @@ mod tests {
         StandingWorkWorkdaysProjection, VaultSecureFormsProjection, background_change_is_readable,
         degrade_process_event_origins, legacy_standing_work_trigger_refusal, negotiate_hello,
         project_standing_work_workdays_response, project_vault_secure_forms_response,
-        projects_gummy_bot_pictures, projects_process_event_origins,
-        projects_standing_work_workdays, standing_work_update_replaces_workdays, stopping_close,
+        project_voice_usage_response, projects_gummy_bot_pictures, projects_process_event_origins,
+        projects_standing_work_workdays, projects_voice_usage,
+        standing_work_update_replaces_workdays, stopping_close,
     };
     use axum::extract::ws::Message;
     use neha::record::{Author, EventDraft, EventKind};
@@ -1222,6 +1257,28 @@ mod tests {
         assert_eq!(result["runs"][0]["origin"], json!("subagent_delivery"));
         assert_eq!(result["runs"][1]["origin"], json!("user"));
         assert_eq!(result["run"]["origin"], json!("subagent_delivery"));
+    }
+
+    #[test]
+    fn an_older_client_reads_transcribe_origins_as_review() {
+        // `usage_summary.by_origin` carries the closed call-kind vocabulary;
+        // a client that predates voice input cannot decode `transcribe`.
+        let summary = CommandCall::UsageSummary(neha::surface::UsageSummaryRequest::default());
+        let legacy = HashSet::new();
+        let capable = HashSet::from(["voice_input".to_owned()]);
+        assert!(projects_voice_usage(&legacy, &summary));
+        assert!(!projects_voice_usage(&capable, &summary));
+        assert!(!projects_voice_usage(&legacy, &CommandCall::PreferenceList));
+
+        let mut result = json!({
+            "by_origin": [
+                {"kind": "transcribe", "calls": 2},
+                {"kind": "chat", "calls": 3},
+            ],
+        });
+        project_voice_usage_response(&mut result);
+        assert_eq!(result["by_origin"][0]["kind"], json!("review"));
+        assert_eq!(result["by_origin"][1]["kind"], json!("chat"));
     }
 
     #[test]
@@ -1540,8 +1597,9 @@ mod tests {
                 neha::surface::OUTGOING_DRAFT_CAPABILITY.to_owned(),
                 STANDING_WORK_WORKDAYS_CAPABILITY.to_owned(),
                 neha::surface::FEATURE_FLAGS_CAPABILITY.to_owned(),
+                neha::surface::VOICE_INPUT_CAPABILITY.to_owned(),
             ],
-            "the hello keeps the protocol-43 capabilities, adds workdays and feature_flags, and advertises no direct staging"
+            "the hello keeps the protocol-43 capabilities, adds workdays, feature_flags and voice input, and advertises no direct staging"
         );
         assert!(
             capabilities.contains(&STANDING_WORK_WORKDAYS_CAPABILITY.to_owned()),

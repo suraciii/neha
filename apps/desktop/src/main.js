@@ -19,6 +19,7 @@ const {
   protocol,
   session,
   shell,
+  systemPreferences,
   Tray,
   WebContentsView,
 } = electronModule;
@@ -206,6 +207,7 @@ const electron = {
   protocol,
   session,
   shell,
+  systemPreferences,
   Tray,
   WebContentsView,
 };

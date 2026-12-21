@@ -761,6 +761,9 @@ pub(super) async fn model(command: ModelCommand) -> Result<()> {
                     cache_write,
                     reasoning: existing.as_ref().and_then(|p| p.reasoning),
                     context_over_200k: existing.as_ref().and_then(|p| p.context_over_200k.clone()),
+                    audio_input_per_minute: existing
+                        .as_ref()
+                        .and_then(|p| p.audio_input_per_minute),
                 })
             } else {
                 None

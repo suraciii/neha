@@ -27,6 +27,8 @@ pub struct CallEstimate {
     pub estimated_input_tokens: u64,
     /// Maximum output tokens the request permits the Model to generate.
     pub max_output_tokens: u32,
+    /// Estimated milliseconds of audio input for a speech-to-text call.
+    pub audio_milliseconds: u64,
 }
 
 /// Fallback token counts used to estimate a reservation when a caller supplies
@@ -67,7 +69,8 @@ pub fn estimate_call_reservation_micro_usd(
             output,
             ..Usage::default()
         })
-        .cost_micro_usd;
+        .cost_micro_usd
+        .saturating_add(rates.calculate_audio_input(estimate.audio_milliseconds));
     cost.max(1)
 }
 
@@ -409,9 +412,37 @@ mod tests {
                 CallEstimate {
                     estimated_input_tokens: 1,
                     max_output_tokens: 1,
+                    audio_milliseconds: 0,
                 }
             ),
             1
+        );
+        let audio_only = crate::usage::ModelPricing {
+            input: 0,
+            output: 0,
+            audio_input_per_minute: Some(6_000),
+            ..crate::usage::ModelPricing::free()
+        };
+        assert_eq!(
+            estimate_call_reservation_micro_usd(
+                Some(&audio_only),
+                CallEstimate {
+                    audio_milliseconds: 60_000,
+                    ..CallEstimate::default()
+                }
+            ),
+            6_000
+        );
+        assert_eq!(
+            estimate_call_reservation_micro_usd(
+                Some(&audio_only),
+                CallEstimate {
+                    audio_milliseconds: 3_600_000,
+                    ..CallEstimate::default()
+                }
+            ),
+            360_000,
+            "the voice route reserves a full hour of audio, never the client hint"
         );
     }
 

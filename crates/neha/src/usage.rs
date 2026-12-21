@@ -118,6 +118,8 @@ pub enum UsageCallKind {
     Compaction,
     /// An Auto review call that judges one pending action.
     Review,
+    /// A speech-to-text transcription call.
+    Transcribe,
 }
 
 /// Which usage families a summary or trend includes.
@@ -252,6 +254,7 @@ impl UsageCallKind {
             Self::Subagent => "subagent",
             Self::Compaction => "compaction",
             Self::Review => "review",
+            Self::Transcribe => "transcribe",
         }
     }
 
@@ -266,6 +269,7 @@ impl UsageCallKind {
             "subagent" => Some(Self::Subagent),
             "compaction" => Some(Self::Compaction),
             "review" => Some(Self::Review),
+            "transcribe" => Some(Self::Transcribe),
             _ => None,
         }
     }
@@ -317,6 +321,11 @@ pub struct ModelPricing {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub context_over_200k: Option<Box<TierPricing>>,
+    /// Audio input rate in micro-USD per minute of audio, when the Model bills
+    /// transcription by audio duration instead of tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub audio_input_per_minute: Option<u64>,
 }
 
 /// The calculated cost and cache savings of one Model call in micro-USD.
@@ -340,6 +349,7 @@ impl ModelPricing {
             cache_write: Some(0),
             reasoning: None,
             context_over_200k: None,
+            audio_input_per_minute: None,
         }
     }
 
@@ -351,6 +361,7 @@ impl ModelPricing {
             && self.cache_read.unwrap_or(0) == 0
             && self.cache_write.unwrap_or(0) == 0
             && self.reasoning.unwrap_or(0) == 0
+            && self.audio_input_per_minute.unwrap_or(0) == 0
             && self.context_over_200k.as_ref().is_none_or(|tier| {
                 tier.input == 0
                     && tier.output == 0
@@ -418,6 +429,25 @@ impl ModelPricing {
             cost_micro_usd,
             cache_savings_micro_usd,
         }
+    }
+
+    /// Calculates the audio-duration cost of one transcription call in
+    /// integer micro-USD with half-up rounding.
+    ///
+    /// [`Self::audio_input_per_minute`] is the rate per minute; an unset or
+    /// zero rate costs nothing. The result saturates at `u64::MAX`.
+    #[must_use]
+    pub fn calculate_audio_input(&self, audio_milliseconds: u64) -> u64 {
+        let Some(rate) = self.audio_input_per_minute else {
+            return 0;
+        };
+        if rate == 0 || audio_milliseconds == 0 {
+            return 0;
+        }
+        let numerator = u128::from(audio_milliseconds)
+            .saturating_mul(u128::from(rate))
+            .saturating_add(30_000);
+        u64::try_from(numerator / 60_000).unwrap_or(u64::MAX)
     }
 }
 
@@ -601,6 +631,7 @@ mod tests {
             cache_write: Some(3_750_000),
             reasoning: None,
             context_over_200k: None,
+            audio_input_per_minute: None,
         };
         let usage = Usage {
             uncached_input: 100_000, // $0.30
@@ -623,6 +654,7 @@ mod tests {
             cache_write: None,
             reasoning: Some(6_000_000),
             context_over_200k: None,
+            audio_input_per_minute: None,
         };
         let usage = Usage {
             uncached_input: 1_000_000, // $1.00
@@ -650,6 +682,7 @@ mod tests {
                 cache_read: Some(600_000),
                 cache_write: None,
             })),
+            audio_input_per_minute: None,
         };
         let usage = Usage {
             uncached_input: 250_000, // >200k -> $6/1M = $1.50
@@ -704,6 +737,69 @@ mod tests {
     }
 
     #[test]
+    fn transcribe_call_kind_round_trips() {
+        assert_eq!(UsageCallKind::Transcribe.as_str(), "transcribe");
+        assert_eq!(
+            UsageCallKind::parse("transcribe"),
+            Some(UsageCallKind::Transcribe)
+        );
+        assert_eq!(
+            serde_json::to_value(UsageCallKind::Transcribe).unwrap(),
+            serde_json::json!("transcribe")
+        );
+    }
+
+    #[test]
+    fn audio_input_cost_rounds_half_up_per_minute() {
+        let pricing = ModelPricing {
+            audio_input_per_minute: Some(6_000),
+            ..ModelPricing::free()
+        };
+        assert_eq!(pricing.calculate_audio_input(60_000), 6_000);
+        assert_eq!(pricing.calculate_audio_input(1_000), 100);
+        assert_eq!(pricing.calculate_audio_input(30), 3);
+        // 5 ms at $0.006/min is exactly 0.5 micro-USD: half-up rounds to 1.
+        assert_eq!(pricing.calculate_audio_input(5), 1);
+        assert_eq!(pricing.calculate_audio_input(4), 0);
+        assert_eq!(pricing.calculate_audio_input(0), 0);
+        assert_eq!(ModelPricing::free().calculate_audio_input(60_000), 0);
+        let explicitly_free = ModelPricing {
+            audio_input_per_minute: Some(0),
+            ..ModelPricing::free()
+        };
+        assert_eq!(explicitly_free.calculate_audio_input(60_000), 0);
+        let huge = ModelPricing {
+            audio_input_per_minute: Some(u64::MAX),
+            ..ModelPricing::free()
+        };
+        assert_eq!(huge.calculate_audio_input(u64::MAX), u64::MAX);
+    }
+
+    #[test]
+    fn audio_input_rate_serializes_additively_and_counts_toward_free() {
+        let pricing = ModelPricing {
+            audio_input_per_minute: Some(6_000),
+            ..ModelPricing::free()
+        };
+        assert_eq!(
+            serde_json::to_value(&pricing).unwrap()["audio_input_per_minute"],
+            6_000
+        );
+        let legacy: ModelPricing =
+            serde_json::from_value(serde_json::json!({"input": 1, "output": 2})).unwrap();
+        assert_eq!(legacy.audio_input_per_minute, None);
+        assert!(!pricing.is_free());
+        assert!(ModelPricing::free().is_free());
+        assert!(
+            ModelPricing {
+                audio_input_per_minute: Some(0),
+                ..ModelPricing::free()
+            }
+            .is_free()
+        );
+    }
+
+    #[test]
     fn payloads_ignore_fields_a_later_release_adds() {
         // A Space one release ahead may widen a server-to-client payload; an
         // older reader keeps every field it knows and ignores the rest.
@@ -735,6 +831,7 @@ mod tests {
         .expect("a later release's ModelPricing field is ignored");
         assert_eq!(pricing.input, 3_000_000);
         assert_eq!(pricing.output, 15_000_000);
+        assert_eq!(pricing.audio_input_per_minute, None);
 
         let tier: TierPricing = serde_json::from_value(serde_json::json!({
             "input": 6_000_000,
@@ -848,6 +945,7 @@ mod proptests {
                 cache_write: cache_write_rate,
                 reasoning: reasoning_rate,
                 context_over_200k: None,
+                audio_input_per_minute: None,
             };
             let usage = Usage {
                 uncached_input,
@@ -928,6 +1026,7 @@ mod proptests {
                     cache_read: Some(tier_in),
                     cache_write: Some(tier_in),
                 })),
+                audio_input_per_minute: None,
             };
             // Partition exactly 200k across uncached_input + cache_read + cache_write
             // so cached input tokens are proven to count toward the 200k threshold.

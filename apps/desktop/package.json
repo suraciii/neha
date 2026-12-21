@@ -106,6 +106,7 @@
           "en",
           "zh_CN"
         ],
+        "NSMicrophoneUsageDescription": "Neha uses the microphone for voice input.",
         "NSScreenCaptureUsageDescription": "Neha uses Screen Recording so you can watch your Mac's screen remotely when you enable Local Computer.",
         "NSAccessibilityUsageDescription": "Neha uses Accessibility so Bots and remote control can operate applications on your Mac when you enable Local Computer."
       },

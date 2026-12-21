@@ -2327,6 +2327,243 @@ impl RunUsageMeter {
             sequence: Arc::clone(&self.sequence),
         })
     }
+
+    /// Builds a meter for one lightweight audio transcription call outside a Run.
+    ///
+    /// The ledger row uses `UsageCallKind::Transcribe`, attributes the acting
+    /// User only, and carries no `run_id` or Bot. The caller records the
+    /// outcome with [`Self::record_transcription_attempt`].
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub fn transcribe(
+        store: Arc<dyn RecordBackend>,
+        clock: Arc<dyn crate::clock::Clock>,
+        delegated_models: Option<Arc<dyn DelegatedModels>>,
+        space_id: Option<Id>,
+        acting_user_id: Id,
+        scope: ProviderScope,
+        provider_id: Id,
+        provider_name: String,
+        model_id: Id,
+        model_name: String,
+        pricing: Option<ModelPricing>,
+    ) -> Self {
+        Self {
+            store,
+            clock,
+            delegated_models,
+            space_id,
+            reservations: None,
+            worker_runtime: None,
+            acting_user_id,
+            bot_id: None,
+            bot_name: None,
+            run_id: None,
+            call_kind: UsageCallKind::Transcribe,
+            scope,
+            provider_id,
+            provider_name,
+            model_id,
+            model_name,
+            pricing,
+            sequence: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    /// Records one transcription attempt, always writing a ledger row.
+    ///
+    /// Unlike chat calls, a transcription can bill nothing (an unpriced Model,
+    /// or a Provider that reported neither tokens nor duration) and still has
+    /// to leave evidence of the attempt in the ledger. The audio duration is
+    /// billed at [`ModelPricing::audio_input_per_minute`] on top of any token
+    /// cost; a gateway-reported exact cost replaces both, and Deployment
+    /// Models always bill from the Operator's published pricing.
+    pub async fn record_transcription_attempt(
+        &self,
+        attempt: u32,
+        usage: Usage,
+        audio_milliseconds: u64,
+        reported_cost_micro_usd: Option<u64>,
+    ) {
+        let (cost_micro_usd, cache_savings_micro_usd, pricing_status) =
+            calculate_transcription_billing(
+                self.scope,
+                self.pricing.as_ref(),
+                usage,
+                audio_milliseconds,
+                reported_cost_micro_usd,
+            );
+        self.write_usage_row(
+            attempt,
+            usage,
+            cost_micro_usd,
+            cache_savings_micro_usd,
+            pricing_status,
+        )
+        .await;
+    }
+
+    /// Writes one immutable ledger row and runs its notifications and
+    /// Deployment debit.
+    async fn write_usage_row(
+        &self,
+        attempt: u32,
+        usage: Usage,
+        cost_micro_usd: u64,
+        cache_savings_micro_usd: u64,
+        pricing_status: PricingStatus,
+    ) {
+        let seq = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
+        let now = self.clock.now();
+        // Include the retry attempt index and a fresh per-attempt UUID
+        // alongside the Run id (or the stable `assist` prefix for a call
+        // outside a Run), call_kind, and sequence so every upstream attempt
+        // (including retries, resumed Runs, mid-run compactions, assist calls,
+        // and transcriptions) persists its own immutable row without
+        // colliding, while Control Plane reconciliation reuses this exact key.
+        let attempt_id = Id::new();
+        let idempotency_key = match self.run_id {
+            Some(run_id) => format!(
+                "{}:{}:{}:a{}:{}",
+                run_id,
+                self.call_kind.as_str(),
+                seq,
+                attempt,
+                attempt_id
+            ),
+            None => format!(
+                "assist:{}:{}:a{}:{}",
+                self.call_kind.as_str(),
+                seq,
+                attempt,
+                attempt_id
+            ),
+        };
+        let row_id = Id::new();
+        let is_deployment = self.scope == ProviderScope::Deployment;
+        let row = UsageRecordRow {
+            id: row_id,
+            idempotency_key: idempotency_key.clone(),
+            created_at: now.as_microseconds(),
+            month_key: now.utc_month_key(),
+            day_key: now.date(),
+            acting_user_id: self.acting_user_id,
+            bot_id: self.bot_id,
+            bot_name: self.bot_name.clone(),
+            run_id: self.run_id,
+            call_kind: self.call_kind,
+            provider_scope: self.scope,
+            provider_id: self.provider_id,
+            provider_name: self.provider_name.clone(),
+            model_name: self.model_name.clone(),
+            usage,
+            cost_micro_usd,
+            cache_savings_micro_usd,
+            pricing_status,
+            deployment_synced: !is_deployment,
+        };
+        // Persist the Space ledger row FIRST so a crash or transient Control
+        // Plane debit failure leaves an unsynced durable row that reconciles
+        // idempotently with the same idempotency_key. If local Space storage
+        // fails transiently, still debit the Control Plane so real upstream
+        // Operator spend is not lost while subsequent pre-flight checks fail
+        // closed until local storage recovers.
+        let persisted = match self.store.record_usage(row.clone()).await {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::billing",
+                    event = "billing.usage_record_failed",
+                    run_id = ?self.run_id,
+                    attempt,
+                    error = %error,
+                    "failed to persist local Space usage ledger row"
+                );
+                false
+            }
+        };
+        // A Space-provided Model call also spends the owner's monthly limit,
+        // and a Space Model never reaches a Control Plane debit. Wake the
+        // owner's running Hosted Computers even when this call leaves the
+        // shared credit untouched.
+        if persisted
+            && self.scope == ProviderScope::Space
+            && let Some(worker) = self.worker_runtime()
+        {
+            worker.notify_owner_billing_change(self.acting_user_id);
+        }
+        if is_deployment
+            && let (Some(delegated), Some(space_id)) =
+                (self.delegated_models.as_ref(), self.space_id)
+        {
+            let host_key = format!("{space_id}:{idempotency_key}");
+            let debit = DeploymentUsageDebit {
+                idempotency_key: host_key,
+                space_id,
+                provider_id: self.provider_id,
+                model_id: Some(self.model_id),
+                model_name: self.model_name.clone(),
+                usage,
+                cost_micro_usd,
+                cache_savings_micro_usd,
+                created_at: now.as_microseconds(),
+                month_key: now.utc_month_key(),
+                day_key: now.date(),
+            };
+            match delegated.record_debit(debit).await {
+                Ok(()) => {
+                    if persisted
+                        && let Err(error) = self.store.mark_deployment_usage_synced(row_id).await
+                    {
+                        mark_space_unsynced(space_id);
+                        tracing::warn!(
+                            target: "neha::billing",
+                            event = "billing.deployment_mark_synced_failed",
+                            %space_id,
+                            run_id = ?self.run_id,
+                            error = %error,
+                            "Control Plane debit committed, but marking local row synced failed"
+                        );
+                    }
+                    let worker = self.worker_runtime();
+                    if has_space_unsynced(space_id) {
+                        reconcile_unsynced_deployment_usage(
+                            self.store.as_ref(),
+                            delegated,
+                            space_id,
+                            worker.as_deref(),
+                        )
+                        .await;
+                    }
+                    // A Model debit can exhaust the shared Deployment credit
+                    // or the owner's monthly limit; wake the worker manager so
+                    // running Hosted Computers re-check without waiting for
+                    // their next 60-second slice.
+                    if let Some(worker) = worker {
+                        worker.notify_billing_change();
+                    }
+                }
+                Err(error) => {
+                    mark_space_unsynced(space_id);
+                    // The local row still counts against the owner's monthly
+                    // limit and the shared credit, so every running Hosted
+                    // Computer re-checks rather than waiting for its next slice.
+                    if persisted && let Some(worker) = self.worker_runtime() {
+                        worker.notify_billing_change();
+                    }
+                    tracing::warn!(
+                        target: "neha::billing",
+                        event = "billing.deployment_debit_deferred",
+                        %space_id,
+                        run_id = ?self.run_id,
+                        attempt,
+                        error = %error,
+                        "deferred Deployment credit debit; will reconcile idempotently"
+                    );
+                }
+            }
+        }
+    }
 }
 
 impl UsageMeter for RunUsageMeter {
@@ -2379,166 +2616,51 @@ impl UsageMeter for RunUsageMeter {
             if usage.is_empty() && reported_cost_micro_usd.unwrap_or(0) == 0 {
                 return;
             }
-            let seq = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
-            let now = self.clock.now();
             let (cost_micro_usd, cache_savings_micro_usd, pricing_status) = calculate_call_billing(
                 self.scope,
                 self.pricing.as_ref(),
                 usage,
                 reported_cost_micro_usd,
             );
-            // Include the retry attempt index and a fresh per-attempt UUID
-            // alongside the Run id (or the stable `assist` prefix for a call
-            // outside a Run), call_kind, and sequence so every upstream attempt
-            // (including retries, resumed Runs, mid-run compactions, and assist
-            // calls) persists its own immutable row without colliding, while
-            // Control Plane reconciliation reuses this exact key.
-            let attempt_id = Id::new();
-            let idempotency_key = match self.run_id {
-                Some(run_id) => format!(
-                    "{}:{}:{}:a{}:{}",
-                    run_id,
-                    self.call_kind.as_str(),
-                    seq,
-                    attempt,
-                    attempt_id
-                ),
-                None => format!(
-                    "assist:{}:{}:a{}:{}",
-                    self.call_kind.as_str(),
-                    seq,
-                    attempt,
-                    attempt_id
-                ),
-            };
-            let row_id = Id::new();
-            let is_deployment = self.scope == ProviderScope::Deployment;
-            let row = UsageRecordRow {
-                id: row_id,
-                idempotency_key: idempotency_key.clone(),
-                created_at: now.as_microseconds(),
-                month_key: now.utc_month_key(),
-                day_key: now.date(),
-                acting_user_id: self.acting_user_id,
-                bot_id: self.bot_id,
-                bot_name: self.bot_name.clone(),
-                run_id: self.run_id,
-                call_kind: self.call_kind,
-                provider_scope: self.scope,
-                provider_id: self.provider_id,
-                provider_name: self.provider_name.clone(),
-                model_name: self.model_name.clone(),
+            self.write_usage_row(
+                attempt,
                 usage,
                 cost_micro_usd,
                 cache_savings_micro_usd,
                 pricing_status,
-                deployment_synced: !is_deployment,
-            };
-            // Persist the Space ledger row FIRST so a crash or transient Control
-            // Plane debit failure leaves an unsynced durable row that reconciles
-            // idempotently with the same idempotency_key. If local Space storage
-            // fails transiently, still debit the Control Plane so real upstream
-            // Operator spend is not lost while subsequent pre-flight checks fail
-            // closed until local storage recovers.
-            let persisted = match self.store.record_usage(row.clone()).await {
-                Ok(()) => true,
-                Err(error) => {
-                    tracing::warn!(
-                        target: "neha::billing",
-                        event = "billing.usage_record_failed",
-                        run_id = ?self.run_id,
-                        attempt,
-                        error = %error,
-                        "failed to persist local Space usage ledger row"
-                    );
-                    false
-                }
-            };
-            // A Space-provided Model call also spends the owner's monthly
-            // limit, and a Space Model never reaches a Control Plane debit.
-            // Wake the owner's running Hosted Computers even when this call
-            // leaves the shared credit untouched.
-            if persisted
-                && self.scope == ProviderScope::Space
-                && let Some(worker) = self.worker_runtime()
-            {
-                worker.notify_owner_billing_change(self.acting_user_id);
-            }
-            if is_deployment
-                && let (Some(delegated), Some(space_id)) =
-                    (self.delegated_models.as_ref(), self.space_id)
-            {
-                let host_key = format!("{space_id}:{idempotency_key}");
-                let debit = DeploymentUsageDebit {
-                    idempotency_key: host_key,
-                    space_id,
-                    provider_id: self.provider_id,
-                    model_id: Some(self.model_id),
-                    model_name: self.model_name.clone(),
-                    usage,
-                    cost_micro_usd,
-                    cache_savings_micro_usd,
-                    created_at: now.as_microseconds(),
-                    month_key: now.utc_month_key(),
-                    day_key: now.date(),
-                };
-                match delegated.record_debit(debit).await {
-                    Ok(()) => {
-                        if persisted
-                            && let Err(error) =
-                                self.store.mark_deployment_usage_synced(row_id).await
-                        {
-                            mark_space_unsynced(space_id);
-                            tracing::warn!(
-                                target: "neha::billing",
-                                event = "billing.deployment_mark_synced_failed",
-                                %space_id,
-                                run_id = ?self.run_id,
-                                error = %error,
-                                "Control Plane debit committed, but marking local row synced failed"
-                            );
-                        }
-                        let worker = self.worker_runtime();
-                        if has_space_unsynced(space_id) {
-                            reconcile_unsynced_deployment_usage(
-                                self.store.as_ref(),
-                                delegated,
-                                space_id,
-                                worker.as_deref(),
-                            )
-                            .await;
-                        }
-                        // A Model debit can exhaust the shared Deployment credit
-                        // or the owner's monthly limit; wake the worker manager so
-                        // running Hosted Computers re-check without waiting for
-                        // their next 60-second slice.
-                        if let Some(worker) = worker {
-                            worker.notify_billing_change();
-                        }
-                    }
-                    Err(error) => {
-                        mark_space_unsynced(space_id);
-                        // The local row still counts against the owner's
-                        // monthly limit and the shared credit, so every
-                        // running Hosted Computer re-checks rather than waiting
-                        // for its next slice.
-                        if persisted && let Some(worker) = self.worker_runtime() {
-                            worker.notify_billing_change();
-                        }
-                        tracing::warn!(
-                            target: "neha::billing",
-                            event = "billing.deployment_debit_deferred",
-                            %space_id,
-                            run_id = ?self.run_id,
-                            attempt,
-                            error = %error,
-                            "deferred Deployment credit debit; will reconcile idempotently"
-                        );
-                    }
-                }
-            }
+            )
+            .await;
         })
     }
+}
+
+/// Computes `(cost_micro_usd, cache_savings_micro_usd, pricing_status)` for one
+/// transcription attempt.
+///
+/// Token billing follows [`calculate_call_billing`]. An audio duration adds
+/// [`ModelPricing::calculate_audio_input`] on top only when the call was
+/// priced: a gateway-reported exact cost already covers the whole call, and
+/// Deployment Models ignore reported costs in favour of published pricing.
+#[must_use]
+fn calculate_transcription_billing(
+    scope: ProviderScope,
+    pricing: Option<&ModelPricing>,
+    usage: Usage,
+    audio_milliseconds: u64,
+    reported_cost_micro_usd: Option<u64>,
+) -> (u64, u64, PricingStatus) {
+    let (base_cost_micro_usd, cache_savings_micro_usd, pricing_status) =
+        calculate_call_billing(scope, pricing, usage, reported_cost_micro_usd);
+    let audio_cost_micro_usd = if pricing_status == PricingStatus::Priced {
+        pricing.map_or(0, |rates| rates.calculate_audio_input(audio_milliseconds))
+    } else {
+        0
+    };
+    (
+        base_cost_micro_usd.saturating_add(audio_cost_micro_usd),
+        cache_savings_micro_usd,
+        pricing_status,
+    )
 }
 
 /// Replays every deferred Deployment debit for one Space: both the Model usage
@@ -2827,5 +2949,149 @@ pub trait DelegatedModels: Send + Sync {
         _debit: ComputeUsageDebit,
     ) -> BoxFuture<'_, Result<SpaceCreditSummary, String>> {
         Box::pin(async { Err("this Deployment does not account Hosted Compute".to_owned()) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use neha::usage::{ModelPricing, PricingStatus, ProviderScope, Usage};
+
+    use super::calculate_transcription_billing;
+
+    fn pricing(input: u64, output: u64, audio: Option<u64>) -> ModelPricing {
+        ModelPricing {
+            input,
+            output,
+            cache_read: None,
+            cache_write: None,
+            reasoning: None,
+            context_over_200k: None,
+            audio_input_per_minute: audio,
+        }
+    }
+
+    fn usage() -> Usage {
+        Usage {
+            uncached_input: 1_000_000,
+            output: 500_000,
+            ..Usage::default()
+        }
+    }
+
+    #[test]
+    fn transcription_billing_adds_audio_duration_to_token_cost() {
+        let rates = pricing(1_000_000, 2_000_000, Some(6_000));
+        // $1.00 input + $1.00 output + $0.006 for one minute of audio.
+        let (cost, savings, status) = calculate_transcription_billing(
+            ProviderScope::Space,
+            Some(&rates),
+            usage(),
+            60_000,
+            None,
+        );
+        assert_eq!(cost, 2_006_000);
+        assert_eq!(savings, 0);
+        assert_eq!(status, PricingStatus::Priced);
+    }
+
+    #[test]
+    fn transcription_billing_prefers_a_reported_cost_without_adding_audio() {
+        let rates = pricing(1_000_000, 2_000_000, Some(6_000));
+        let (cost, savings, status) = calculate_transcription_billing(
+            ProviderScope::Personal,
+            Some(&rates),
+            usage(),
+            60_000,
+            Some(42_000),
+        );
+        assert_eq!(cost, 42_000);
+        assert_eq!(savings, 0);
+        assert_eq!(status, PricingStatus::Reported);
+
+        // Cache savings still reflect the pricing table beside a reported cost.
+        let cached = ModelPricing {
+            cache_read: Some(100_000),
+            ..rates.clone()
+        };
+        let cached_usage = Usage {
+            uncached_input: 0,
+            cache_read: 1_000_000,
+            ..Usage::default()
+        };
+        let (cost, savings, status) = calculate_transcription_billing(
+            ProviderScope::Space,
+            Some(&cached),
+            cached_usage,
+            60_000,
+            Some(42_000),
+        );
+        assert_eq!(cost, 42_000);
+        assert_eq!(savings, 900_000);
+        assert_eq!(status, PricingStatus::Reported);
+    }
+
+    #[test]
+    fn deployment_transcription_billing_ignores_reported_cost() {
+        let rates = pricing(1_000_000, 2_000_000, Some(6_000));
+        let (cost, savings, status) = calculate_transcription_billing(
+            ProviderScope::Deployment,
+            Some(&rates),
+            usage(),
+            60_000,
+            Some(999_999),
+        );
+        assert_eq!(cost, 2_006_000);
+        assert_eq!(savings, 0);
+        assert_eq!(status, PricingStatus::Priced);
+
+        let (cost, savings, status) = calculate_transcription_billing(
+            ProviderScope::Deployment,
+            None,
+            usage(),
+            60_000,
+            Some(999_999),
+        );
+        assert_eq!(cost, 0);
+        assert_eq!(savings, 0);
+        assert_eq!(status, PricingStatus::Unpriced);
+    }
+
+    #[test]
+    fn zero_usage_transcription_billing_still_classifies_cost() {
+        let rates = pricing(1_000_000, 2_000_000, Some(6_000));
+        assert_eq!(
+            calculate_transcription_billing(ProviderScope::Space, None, Usage::default(), 0, None,),
+            (0, 0, PricingStatus::Unpriced)
+        );
+        assert_eq!(
+            calculate_transcription_billing(
+                ProviderScope::Space,
+                Some(&rates),
+                Usage::default(),
+                0,
+                None,
+            ),
+            (0, 0, PricingStatus::Priced)
+        );
+        assert_eq!(
+            calculate_transcription_billing(
+                ProviderScope::Space,
+                Some(&rates),
+                Usage::default(),
+                60_000,
+                None,
+            ),
+            (6_000, 0, PricingStatus::Priced)
+        );
+        assert_eq!(
+            calculate_transcription_billing(
+                ProviderScope::Personal,
+                Some(&rates),
+                Usage::default(),
+                60_000,
+                Some(0),
+            ),
+            (0, 0, PricingStatus::Reported)
+        );
     }
 }

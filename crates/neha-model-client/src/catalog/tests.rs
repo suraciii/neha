@@ -20,6 +20,7 @@ use super::{
     Catalog, CatalogCache, CatalogConfig, CatalogStore, DEFAULT_URL, WireReasoningOption, is_due,
     thinking_mapping,
 };
+use neha::model::SpeechRole;
 use neha::surface::{ModelSpec, ProviderProtocol, Thinking, ThinkingApi, ThinkingLevel};
 
 fn home() -> (tempfile::TempDir, PathBuf) {
@@ -323,6 +324,158 @@ async fn the_seed_offers_only_levels_an_adapter_can_spell() {
     assert!(!pdf.reads_images);
     assert!(pdf.tool_call);
     assert!(openai.models["gpt-4.1"].reads_images);
+}
+
+#[test]
+fn speech_roles_follow_the_wire_type_or_the_model_name() {
+    let catalog = catalog_from(
+        r#"{
+            "vendor": {
+                "id": "vendor",
+                "name": "Vendor",
+                "npm": "@ai-sdk/openai",
+                "env": ["VENDOR_API_KEY"],
+                "models": {
+                    "typed-transcribe": {"id": "typed-transcribe", "type": "transcription", "name": "Typed Transcribe"},
+                    "typed-speech": {"id": "typed-speech", "type": "speech", "name": "Typed Speech"},
+                    "realtime-whisper": {"id": "realtime-whisper", "type": "realtime", "name": "Realtime Whisper"},
+                    "typed-chat-tts": {"id": "typed-chat-tts", "type": "chat", "name": "TTS"},
+                    "named-asr": {"id": "qwen3-asr-flash", "name": "Qwen3-ASR"},
+                    "named-tts": {"id": "gpt-4o-mini-tts", "name": "GPT-4o mini TTS"},
+                    "plain-chat": {"id": "gpt-4o", "name": "GPT-4o", "tool_call": true}
+                }
+            }
+        }"#,
+    );
+    let models = &catalog.provider("vendor").unwrap().models;
+    assert_eq!(
+        models["typed-transcribe"].speech,
+        Some(SpeechRole::Transcribe)
+    );
+    assert_eq!(models["typed-speech"].speech, Some(SpeechRole::Synthesize));
+    assert_eq!(
+        models["realtime-whisper"].speech, None,
+        "an explicit realtime type is not a batch speech role"
+    );
+    assert_eq!(
+        models["typed-chat-tts"].speech,
+        Some(SpeechRole::Synthesize)
+    );
+    assert_eq!(
+        models["qwen3-asr-flash"].speech,
+        Some(SpeechRole::Transcribe)
+    );
+    assert_eq!(
+        models["gpt-4o-mini-tts"].speech,
+        Some(SpeechRole::Synthesize)
+    );
+    assert_eq!(models["gpt-4o"].speech, None);
+}
+
+#[test]
+fn the_shipped_catalog_carries_the_builtin_speech_defaults() {
+    let catalog = super::full_seed();
+    let openai = catalog.provider("openai").unwrap();
+    let transcribe = &openai.models["gpt-4o-transcribe"];
+    assert_eq!(transcribe.name, "GPT-4o Transcribe");
+    assert_eq!(transcribe.speech, Some(SpeechRole::Transcribe));
+    assert_eq!(
+        transcribe.pricing.as_ref().map(|p| (p.input, p.output)),
+        Some((2_500_000, 10_000_000))
+    );
+    assert!(!transcribe.tool_call);
+    let mini = &openai.models["gpt-4o-mini-transcribe"];
+    assert_eq!(mini.speech, Some(SpeechRole::Transcribe));
+    assert_eq!(
+        mini.pricing.as_ref().map(|p| (p.input, p.output)),
+        Some((1_250_000, 5_000_000))
+    );
+    let whisper = &openai.models["whisper-1"];
+    assert_eq!(whisper.speech, Some(SpeechRole::Transcribe));
+    let whisper_pricing = whisper.pricing.as_ref().unwrap();
+    assert_eq!(whisper_pricing.audio_input_per_minute, Some(6_000));
+    assert_eq!(whisper_pricing.calculate_audio_input(60_000), 6_000);
+    assert_eq!(
+        openai.default_model_name().as_deref(),
+        Some("gpt-6.2-sol"),
+        "speech entries never become the Provider's chat default"
+    );
+
+    let siliconflow = catalog.provider("siliconflow").unwrap();
+    let sense = &siliconflow.models["FunAudioLLM/SenseVoiceSmall"];
+    assert_eq!(sense.name, "SenseVoice Small");
+    assert_eq!(sense.speech, Some(SpeechRole::Transcribe));
+    assert!(sense.pricing.as_ref().unwrap().is_free());
+
+    let groq = catalog.provider("groq").unwrap();
+    for model in ["whisper-large-v3-turbo", "whisper-large-v3"] {
+        assert_eq!(
+            groq.models[model].speech,
+            Some(SpeechRole::Transcribe),
+            "groq {model}"
+        );
+    }
+    for vendor in ["alibaba", "alibaba-cn"] {
+        let alibaba = catalog.provider(vendor).unwrap();
+        assert_eq!(
+            alibaba.models["qwen3-asr-flash"].speech,
+            Some(SpeechRole::Transcribe),
+            "{vendor} qwen3-asr-flash"
+        );
+    }
+}
+
+#[test]
+fn builtin_speech_defaults_never_overwrite_existing_entries_or_invent_providers() {
+    let catalog = catalog_from(
+        r#"{
+            "openai": {
+                "id": "openai",
+                "name": "OpenAI",
+                "npm": "@ai-sdk/openai",
+                "env": [],
+                "models": {
+                    "gpt-4o-transcribe": {
+                        "id": "gpt-4o-transcribe",
+                        "type": "transcription",
+                        "name": "Vendor Override",
+                        "limit": {"context": 4096, "output": 512}
+                    }
+                }
+            }
+        }"#,
+    );
+    let openai = catalog.provider("openai").unwrap();
+    assert_eq!(openai.models["gpt-4o-transcribe"].name, "Vendor Override");
+    assert_eq!(openai.models["gpt-4o-transcribe"].context_limit, 4096);
+    assert!(openai.models.contains_key("gpt-4o-mini-transcribe"));
+    assert!(openai.models.contains_key("whisper-1"));
+    assert!(catalog.provider("siliconflow").is_none());
+}
+
+#[test]
+fn search_models_never_returns_speech_models() {
+    let catalog = super::full_seed();
+    assert!(
+        catalog
+            .search_models("whisper", ProviderProtocol::OpenAiResponses, 10)
+            .is_empty()
+    );
+    assert!(
+        catalog
+            .search_models("qwen3 asr", ProviderProtocol::OpenAiResponses, 10)
+            .is_empty()
+    );
+    assert!(
+        catalog
+            .search_models("sensevoice", ProviderProtocol::OpenAiResponses, 10)
+            .is_empty()
+    );
+    assert!(
+        !catalog
+            .search_models("gpt-4o", ProviderProtocol::OpenAiResponses, 10)
+            .is_empty()
+    );
 }
 
 #[test]
@@ -1083,7 +1236,7 @@ async fn a_refresh_writes_the_cache_and_reports_the_change() {
     assert!(cache_path.is_file());
     let envelope: serde_json::Value =
         serde_json::from_slice(&std::fs::read(cache_path).unwrap()).unwrap();
-    assert_eq!(envelope["version"], json!(3));
+    assert_eq!(envelope["version"], json!(4));
     assert_eq!(envelope["source"], json!(server.url));
     assert_eq!(envelope["etag"], json!("v1"));
 
@@ -1185,7 +1338,7 @@ async fn an_unusable_cache_falls_back_to_the_seed() {
     assert!(catalog.provider_count() > 300);
     assert!(store.status().await.unwrap().builtin);
 
-    for unsupported_version in [2, 4] {
+    for unsupported_version in [3, 5] {
         let mut envelope: serde_json::Value = serde_json::from_slice(&valid).unwrap();
         envelope["version"] = json!(unsupported_version);
         std::fs::write(&cache_path, serde_json::to_vec(&envelope).unwrap()).unwrap();
