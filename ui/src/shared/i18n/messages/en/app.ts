@@ -2369,6 +2369,10 @@ const app = {
   "settings.computers.makeExclusive.done": "This Computer now takes one Bot only",
   "settings.computers.pair.commandHint":
     "Run this command on the computer or server you want to add.",
+  "settings.computers.pair.installCli": "Download Neha CLI",
+  "settings.computers.pair.linuxOneStep.after":
+    "to install and start the background service automatically.",
+  "settings.computers.pair.linuxOneStep.before": "On a Linux server, add",
   "settings.computers.pair.address": "Space address",
   "settings.computers.pair.addressCopied": "Space address copied",
   "settings.computers.pair.addressCopyFailed":

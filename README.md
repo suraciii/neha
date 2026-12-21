@@ -10,8 +10,8 @@ Neha is an open-source AI assistant for everyone. Run it locally on your own com
 
 Neha runs **locally** on your own computer or **self-hosted** on a server you control. It is in public preview (Beta); back up before updating ([Upgrade a Space](docs/upgrading.md), [known limitations](docs/install.md#known-limitations)).
 
-- **Local**: Run Neha on your own machine with the `linux-x86_64` archive, a source build, or the experimental Windows desktop installer ([GitHub Releases](https://github.com/suraciii/neha/releases)). You can also reach it from your phone ([Remote access](docs/remote-access.md)).
-- **Self-hosted**: Deploy Neha on a Linux server with Docker Compose, the `linux-x86_64` archive ([Install Neha](docs/install.md)), or [Kubernetes](docs/cluster.md) for always-on use, solo or with a team.
+- **Local**: Run Neha on your own machine with the `linux-x86_64` or `linux-aarch64` archive, a source build, or the experimental Windows desktop installer ([GitHub Releases](https://github.com/suraciii/neha/releases)). You can also reach it from your phone ([Remote access](docs/remote-access.md)).
+- **Self-hosted**: Deploy Neha on a Linux server with Docker Compose, the `linux-x86_64` or `linux-aarch64` archive ([Install Neha](docs/install.md)), or [Kubernetes](docs/cluster.md) for always-on use, solo or with a team.
 
 To build and run locally from source:
 

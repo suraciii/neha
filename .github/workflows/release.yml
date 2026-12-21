@@ -895,13 +895,13 @@ jobs:
             --repo "$GH_REPO" \
             --clobber
 
-  # The arm64 runner is native, so the aarch64 relay binary is compiled rather
-  # than cross-compiled or emulated. It needs no UI build.
+  # The arm64 runner is native, so both the aarch64 release binary and the
+  # aarch64 relay binary are compiled rather than cross-compiled or emulated.
   linux-arm64:
-    name: Linux aarch64 relay binary and tarball
+    name: Linux aarch64 binaries and tarballs
     needs: validate
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 90
+    timeout-minutes: 120
     permissions:
       contents: write
       id-token: write
@@ -915,8 +915,41 @@ jobs:
           ref: ${{ needs.validate.outputs.commit_sha }}
           persist-credentials: false
 
+      - name: Install pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 11.21.0
+
+      - name: Install Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Install the UI
+        run: pnpm --dir ui install --frozen-lockfile
+
+      - name: Build the browser client
+        run: pnpm --dir ui build
+
+      - name: Build the release binary
+        run: cargo build --locked --release -p neha-app --bin neha
+
       - name: Build the relay binary
         run: cargo build --locked --release -p neha-relay --bin neha-relay --no-default-features --features server
+
+      - name: Package the Linux release
+        run: |
+          set -euo pipefail
+          directory="neha-${VERSION}-linux-aarch64"
+          artifact="neha-v${VERSION}-linux-aarch64.tar.gz"
+          mkdir -p "dist/${directory}"
+          install -m 0755 target/release/neha "dist/${directory}/neha"
+          cp -R ui/dist "dist/${directory}/ui"
+          tar -C dist -czf "dist/${artifact}" "${directory}"
+          (cd dist && sha256sum "${artifact}" > "${artifact}.sha256")
+          test -s "dist/${artifact}"
+          test -s "dist/${artifact}.sha256"
 
       - name: Package the relay binary
         run: |
@@ -930,10 +963,27 @@ jobs:
           test -s "dist/${artifact}"
           test -s "dist/${artifact}.sha256"
 
+      - name: Attest the Linux release tarball provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/neha-v${{ needs.validate.outputs.version }}-linux-aarch64.tar.gz
+
       - name: Attest the relay release tarball provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/neha-relay-v${{ needs.validate.outputs.version }}-linux-aarch64.tar.gz
+
+      - name: Upload the Linux release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" \
+            "dist/neha-v${VERSION}-linux-aarch64.tar.gz" \
+            "dist/neha-v${VERSION}-linux-aarch64.tar.gz.sha256" \
+            --repo "$GH_REPO" \
+            --clobber
 
       - name: Upload the relay release assets
         env:
@@ -1355,6 +1405,8 @@ jobs:
               "android-latest.json",
               f"neha-v{version}-linux-x86_64.tar.gz",
               f"neha-v{version}-linux-x86_64.tar.gz.sha256",
+              f"neha-v{version}-linux-aarch64.tar.gz",
+              f"neha-v{version}-linux-aarch64.tar.gz.sha256",
               f"neha-relay-v{version}-linux-x86_64.tar.gz",
               f"neha-relay-v{version}-linux-x86_64.tar.gz.sha256",
               f"neha-relay-v{version}-linux-aarch64.tar.gz",
