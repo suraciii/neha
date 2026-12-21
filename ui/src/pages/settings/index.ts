@@ -2,10 +2,15 @@
 import { lazy } from "solid-js";
 
 export {
+  type ComputerDetailRequest,
   clearComputerAddRequest,
+  clearComputerDetailRequest,
+  computerDetailRequest,
+  consumeComputerDetail,
   effectiveSettingsSection,
   normalizeSettingsSection,
   requestComputerAdd,
+  requestComputerDetail,
   type SettingsSection,
 } from "./model/route";
 export type { SettingsState } from "./model/store";

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Bot, BotAccess, Commands, Computer, MemoryList, Model } from "@/shared/api";
@@ -24,6 +24,7 @@ interface Options {
   onInstructions?: (text: string) => Promise<boolean>;
   onRequestDelete?: () => void;
   onAccess?: (access: BotAccess) => void | Promise<unknown>;
+  onOpenComputerSettings?: (computer: string) => void;
   standingSupported?: boolean;
 }
 
@@ -63,6 +64,7 @@ function renderPanel(options: Options = {}) {
       onAccess={options.onAccess ?? (() => {})}
       onResponseMode={answer}
       onManagePlugins={() => {}}
+      onOpenComputerSettings={options.onOpenComputerSettings}
       onRequestDelete={options.onRequestDelete ?? (() => {})}
       onModel={answer}
       onGrantAdd={() => {}}
@@ -646,5 +648,110 @@ describe("the Bot's Home Computer", () => {
       computers: [refreshed],
     });
     expect(view.container.querySelector("[data-bot-unpaired]")).toBeTruthy();
+  });
+
+  it("shows local tools from the Bot's Computer and opens that Computer's settings", async () => {
+    const onOpenComputerSettings = vi.fn();
+    const computer = localComputer({
+      mcp_servers: [
+        { name: "alpha", state: "running", tool_count: 3 },
+        { name: "beta", state: "idle" },
+      ],
+    });
+    const view = renderPanel({
+      bot: { ...space.bot, computer: "p1" },
+      computer,
+      computers: [computer],
+      onOpenComputerSettings,
+    });
+    flush(() =>
+      fireEvent.click(view.container.querySelector("[data-bot-advanced]") as HTMLButtonElement),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-bot-tab="tools"]')).toBeTruthy(),
+    );
+    flush(() =>
+      fireEvent.click(view.container.querySelector('[data-bot-tab="tools"]') as HTMLButtonElement),
+    );
+    const group = await waitFor(() => {
+      const found = view.container.querySelector<HTMLElement>(".bot-tools-computer");
+      if (!found) throw new Error("no local tools group");
+      return found;
+    });
+    expect(group.textContent).toContain("Local tools from Studio Laptop");
+    expect(group.textContent).toContain("alpha");
+    expect(group.textContent).toContain("Running");
+    expect(group.textContent).toContain("3 tools");
+    expect(group.textContent).toContain("beta");
+    expect(group.textContent).toContain("Idle");
+    expect(group.textContent).toContain("Tool count unavailable");
+    // The Space's own plugins stay above the Computer's local tools.
+    expect(view.container.textContent).toContain("Manage plugins");
+    flush(() =>
+      fireEvent.click(within(group).getByRole("button", { name: "Open Studio Laptop settings" })),
+    );
+    expect(onOpenComputerSettings).toHaveBeenCalledWith("p1");
+  });
+
+  it("keeps the local-tools group hidden when the Computer reported no MCP servers", async () => {
+    const computer = localComputer({ mcp_servers: [] });
+    const view = renderPanel({
+      bot: { ...space.bot, computer: "p1" },
+      computer,
+      computers: [computer],
+    });
+    flush(() =>
+      fireEvent.click(view.container.querySelector("[data-bot-advanced]") as HTMLButtonElement),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-bot-tab="tools"]')).toBeTruthy(),
+    );
+    flush(() =>
+      fireEvent.click(view.container.querySelector('[data-bot-tab="tools"]') as HTMLButtonElement),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector(".bot-panel")?.getAttribute("data-bot-section")).toBe(
+        "tools",
+      ),
+    );
+    expect(view.container.querySelector(".bot-tools-computer")).toBeNull();
+    expect(view.container.textContent).not.toContain("Local tools from");
+  });
+
+  it("shows a refused local MCP configuration with a link into the Computer's settings", async () => {
+    const onOpenComputerSettings = vi.fn();
+    const computer = localComputer({
+      mcp_servers: [],
+      mcp_error: "mcp.json must be private to its owner (run `chmod 600 /home/ada/.neha/mcp.json`)",
+    });
+    const view = renderPanel({
+      bot: { ...space.bot, computer: "p1" },
+      computer,
+      computers: [computer],
+      onOpenComputerSettings,
+    });
+    flush(() =>
+      fireEvent.click(view.container.querySelector("[data-bot-advanced]") as HTMLButtonElement),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-bot-tab="tools"]')).toBeTruthy(),
+    );
+    flush(() =>
+      fireEvent.click(view.container.querySelector('[data-bot-tab="tools"]') as HTMLButtonElement),
+    );
+    const group = await waitFor(() => {
+      const found = view.container.querySelector<HTMLElement>(".bot-tools-computer");
+      if (!found) throw new Error("no local tools group");
+      return found;
+    });
+    expect(group.querySelector(".bot-tools-computer__error")?.textContent).toBe(
+      "The Computer's MCP configuration was refused: the MCP configuration must be private to its owner",
+    );
+    expect(group.textContent).not.toContain("mcp.json");
+    expect(group.textContent).not.toContain("/home/ada");
+    flush(() =>
+      fireEvent.click(within(group).getByRole("button", { name: "Open Studio Laptop settings" })),
+    );
+    expect(onOpenComputerSettings).toHaveBeenCalledWith("p1");
   });
 });

@@ -116,15 +116,6 @@ export function sshAccess(computer: Computer): string {
   );
 }
 
-// A Computer MCP server's state, in the User's words. Settings only reads
-// what the daemon's greeting reported: the owner edits the server itself on
-// the machine, never here.
-export function mcpStateKey(state: "idle" | "running" | "failed"): MessageKey {
-  if (state === "running") return "settings.computers.mcp.state.running";
-  if (state === "failed") return "settings.computers.mcp.state.failed";
-  return "settings.computers.mcp.state.idle";
-}
-
 // Hosted and SSH Computers share the action; only the confirmation's wording
 // differs, because an SSH delete also removes the sealed key.
 export async function testSshConnection(

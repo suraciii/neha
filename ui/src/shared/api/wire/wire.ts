@@ -952,6 +952,7 @@ export type {
   ChatOpenResult,
   CommandResultMap,
   ComputerCapability,
+  ComputerMcpConfigResult,
   DigestAckResult,
   DigestSnapshotResult,
   DigestSummarySource,
@@ -995,5 +996,13 @@ export type {
   VaultUse,
 } from "@/generated/commands";
 export type { AuthenticatorSetup } from "@/generated/host";
-export type { BotView, ChatListEntry, ModelView, ProviderView } from "@/generated/state";
+export type {
+  BotView,
+  ChatListEntry,
+  ComputerMcpServerConfig,
+  McpServerInfo,
+  McpServerState,
+  ModelView,
+  ProviderView,
+} from "@/generated/state";
 export type { MessageSendResult } from "@/generated/surface";

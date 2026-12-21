@@ -194,6 +194,63 @@ describe("App computer management", () => {
     expect(view.baseElement.querySelectorAll(".computers-list .computers-row")).toHaveLength(2);
   });
 
+  it("opens a Bot's Computer detail from its Tools page and returns to the Bot panel", async () => {
+    space.computer.mcp_servers = [{ name: "alpha", state: "running", tool_count: 2 }];
+    const view = await openChat();
+    await openBotPanel(view);
+    await openBotTab(view, "tools");
+    const group = await waitFor(() => {
+      const found = view.baseElement.querySelector<HTMLElement>(".bot-tools-computer");
+      if (!found) throw new Error("no local tools group");
+      return found;
+    });
+    expect(group.textContent).toContain("Local tools from Workstation");
+    flush(() =>
+      fireEvent.click(within(group).getByRole("button", { name: "Open Workstation settings" })),
+    );
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('.computers-detail[data-computer="p1"]')).toBeTruthy(),
+    );
+    expect(element(view, ".computers-detail__name").textContent).toBe("Workstation");
+    expect(element(view, ".settings")).toBeTruthy();
+    flush(() => fireEvent.click(element(view, ".dialog__close")));
+    await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
+    expect(element(view, ".bot-panel").getAttribute("data-bot-section")).toBe("tools");
+  });
+
+  it("saves a Computer MCP server from Settings and shows it on the Bot's Tools page", async () => {
+    const view = await openSettings("Personal Computers", "computers");
+    await openComputer(view, "p1");
+    const detailNow = () => element<HTMLElement>(view, ".computers-detail");
+    expect(detailNow().querySelector(".computer-mcp")).toBeNull();
+    const summary = detailNow().querySelector<HTMLElement>(".computer-advanced > summary");
+    if (!summary) throw new Error("no Advanced fold");
+    flush(() => fireEvent.click(summary));
+    flush(() => fireEvent.click(within(detailNow()).getByRole("button", { name: "Add server" })));
+    await waitFor(() => expect(field<HTMLInputElement>(view, "mcp_server_name")).toBeTruthy());
+    type(view, "mcp_server_name", "alpha");
+    type(view, "mcp_server_command", "node");
+    type(view, "mcp_server_args", "server.js");
+    press(view, "Save");
+    await waitFor(() => {
+      const frame = space.frames.find((entry) => entry.name === "computer_mcp_config_set");
+      expect(frame?.args).toEqual({
+        computer: "p1",
+        servers: [{ name: "alpha", command: "node", args: ["server.js"] }],
+      });
+    });
+    await waitFor(() => expect(detailNow().textContent).toContain("alpha"));
+    flush(() => fireEvent.click(element(view, ".dialog__close")));
+    await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
+    await openBotPanel(view);
+    await openBotTab(view, "tools");
+    await waitFor(() => {
+      const group = view.baseElement.querySelector<HTMLElement>(".bot-tools-computer");
+      expect(group?.textContent).toContain("Local tools from Workstation");
+      expect(group?.textContent).toContain("alpha");
+    });
+  });
+
   it("steps from a machine's details back to the list and the directory on a phone", async () => {
     mobile();
     const view = renderApp();

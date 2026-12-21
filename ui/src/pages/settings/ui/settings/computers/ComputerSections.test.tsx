@@ -1,7 +1,13 @@
-import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { Computer } from "@/shared/api";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  ApiError,
+  type Computer,
+  type ComputerMcpConfigResult,
+  type ComputerMcpServerConfig,
+  type McpServerInfo,
+} from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import ComputerInfoSection from "./ComputerInfoSection";
 import ComputerPermissionSection from "./ComputerPermissionSection";
@@ -207,7 +213,10 @@ describe("Computer detail sections", () => {
     expect(summary.getAttribute("aria-expanded")).toBe("true");
     expect(view.container.textContent).toContain("/srv/two");
     expect(view.container.textContent).toContain("beta");
-    expect(view.container.textContent).toContain("mcp.json was refused: bad config");
+    expect(view.container.textContent).toContain(
+      "The Computer's MCP configuration was refused: bad config",
+    );
+    expect(view.container.textContent).not.toContain("mcp.json");
   });
 
   it("updates execution policy and screen size controls in place", () => {
@@ -296,5 +305,488 @@ describe("Computer detail sections", () => {
     expect(chosenPolicies()).toEqual(["ask_every"]);
     expect(view.container.textContent).not.toContain("Ask once");
     expect(view.container.textContent).toContain("Ask every time");
+  });
+});
+
+function renderInfo(
+  initial: Computer,
+  options: {
+    accountId?: string;
+    computeSupported?: boolean;
+    onGetMcpConfig?: (computer: Computer) => Promise<ComputerMcpConfigResult>;
+    onSetMcpConfig?: (
+      computer: Computer,
+      servers: ComputerMcpServerConfig[],
+    ) => Promise<ComputerMcpConfigResult>;
+  } = {},
+) {
+  const [computer, setComputer] = createSignal(initial);
+  const onGetMcpConfig = options.onGetMcpConfig ?? (async () => ({ servers: [] }));
+  const onSetMcpConfig = options.onSetMcpConfig ?? (async () => ({ servers: [] }));
+  const view = render(() => (
+    <ComputerInfoSection
+      computer={computer()}
+      accountId={options.accountId ?? "u1"}
+      busy={false}
+      computeSupported={options.computeSupported ?? false}
+      onGetMcpConfig={onGetMcpConfig}
+      onSetMcpConfig={onSetMcpConfig}
+    />
+  ));
+  return { view, computer, setComputer, onGetMcpConfig, onSetMcpConfig };
+}
+
+const alphaConfig: ComputerMcpServerConfig = {
+  name: "alpha",
+  command: "node",
+  args: ["server.js"],
+  env: { TOKEN: "secret" },
+  cwd: "/srv/alpha",
+  idle_timeout_secs: 900,
+  startup_timeout_secs: 30,
+  call_timeout_secs: 120,
+};
+
+const betaConfig: ComputerMcpServerConfig = {
+  name: "beta",
+  command: "uvx",
+  args: ["mcp-beta"],
+  env: { BETA: "1" },
+  cwd: "/srv/beta",
+  idle_timeout_secs: 600,
+  startup_timeout_secs: 45,
+  call_timeout_secs: 90,
+};
+
+function openAdvanced(container: HTMLElement) {
+  const summary = container.querySelector<HTMLElement>(".computer-advanced > summary");
+  if (!summary) throw new Error("no Advanced fold");
+  fireEvent.click(summary);
+  flush();
+}
+
+function enter(element: Element | null, value: string) {
+  if (!element) throw new Error("no field to type in");
+  fireEvent.input(element, { target: { value } });
+  flush();
+}
+
+describe("Computer MCP section", () => {
+  it("keeps an unconfigured Computer's MCP servers folded behind Advanced", () => {
+    const unknown = renderInfo(makeComputer({ kind: "local", name: "Studio" }));
+    expect(unknown.view.container.querySelector(".computer-mcp")).toBeNull();
+    openAdvanced(unknown.view.container);
+    expect(unknown.view.container.querySelector(".computer-mcp")).toBeTruthy();
+    expect(unknown.view.container.querySelector(".computer-mcp__unknown")?.textContent).toContain(
+      "Not reported",
+    );
+    expect(unknown.view.container.querySelector(".computer-mcp__empty")).toBeNull();
+    cleanup();
+
+    const empty = renderInfo(makeComputer({ kind: "local", name: "Studio", mcp_servers: [] }));
+    expect(empty.view.container.querySelector(".computer-mcp")).toBeNull();
+    openAdvanced(empty.view.container);
+    expect(empty.view.container.querySelector(".computer-mcp__empty")?.textContent).toContain(
+      "No Computer MCP servers are configured on this Computer.",
+    );
+    expect(empty.view.container.querySelector(".computer-mcp__unknown")).toBeNull();
+  });
+
+  it("shows a configured or refused MCP section on the first screen", () => {
+    const configured = renderInfo(
+      makeComputer({
+        kind: "local",
+        name: "Studio",
+        mcp_servers: [{ name: "alpha", state: "running", tool_count: 2 }],
+      }),
+    );
+    expect(configured.view.container.querySelector(".computer-mcp")).toBeTruthy();
+    expect(configured.view.container.querySelector(".computer-advanced")).toBeNull();
+    expect(configured.view.container.querySelector(".computer-mcp__row")?.textContent).toContain(
+      "alpha",
+    );
+    cleanup();
+
+    const refused = renderInfo(
+      makeComputer({
+        kind: "local",
+        name: "Studio",
+        mcp_servers: [],
+        mcp_error:
+          "mcp.json must be private to its owner (run `chmod 600 /home/ada/.neha/mcp.json`)",
+      }),
+    );
+    expect(refused.view.container.querySelector(".computer-mcp")).toBeTruthy();
+    const alert = refused.view.getByRole("alert");
+    expect(alert.textContent).toBe(
+      "The Computer's MCP configuration was refused: the MCP configuration must be private to its owner",
+    );
+    expect(refused.view.container.textContent).not.toContain("mcp.json");
+    expect(refused.view.container.textContent).not.toContain("/home/ada");
+    expect(refused.view.container.textContent).not.toContain("chmod");
+    expect(refused.view.container.querySelector(".computer-mcp__empty")).toBeNull();
+    expect(
+      within(refused.view.container).getByRole("button", { name: "Edit configuration" }),
+    ).toBeTruthy();
+  });
+
+  it("shows no MCP section or Advanced fold for an SSH Computer", () => {
+    const ssh = renderInfo(
+      makeComputer({
+        kind: "ssh",
+        name: "Build",
+        mcp_servers: [{ name: "alpha", state: "idle" }],
+      }),
+    );
+    expect(ssh.view.container.querySelector(".computer-mcp")).toBeNull();
+    expect(ssh.view.container.querySelector(".computer-advanced")).toBeNull();
+  });
+
+  it("cleans a bracketed configuration path and timeout file name from a refusal", () => {
+    const refused = renderInfo(
+      makeComputer({
+        kind: "local",
+        name: "Studio",
+        mcp_servers: [],
+        mcp_error:
+          "<computer_home>/mcp-timeouts.json is not valid Computer MCP timeout configuration: expected value",
+      }),
+    );
+    const alert = refused.view.getByRole("alert");
+    expect(alert.textContent).toBe(
+      "The Computer's MCP configuration was refused: the MCP configuration is not valid Computer MCP timeout configuration: expected value",
+    );
+    expect(refused.view.container.textContent).not.toContain("mcp-timeouts.json");
+    expect(refused.view.container.textContent).not.toContain("<computer_home>");
+  });
+
+  it("adds a server through a form that reads the complete table first", async () => {
+    const onGetMcpConfig = vi.fn(async () => ({ servers: [] }));
+    const onSetMcpConfig = vi.fn(
+      async (_computer: Computer, servers: ComputerMcpServerConfig[]) => ({ servers }),
+    );
+    const { view } = renderInfo(makeComputer({ kind: "local", name: "Studio", mcp_servers: [] }), {
+      onGetMcpConfig,
+      onSetMcpConfig,
+    });
+    openAdvanced(view.container);
+    fireEvent.click(view.getByRole("button", { name: "Add server" }));
+    await waitFor(() =>
+      expect(view.container.querySelector("form.computer-mcp__form")).toBeTruthy(),
+    );
+    expect(onGetMcpConfig).toHaveBeenCalledWith(expect.objectContaining({ id: "c1" }));
+    const name = view.container.querySelector<HTMLInputElement>('input[name="mcp_server_name"]');
+    const command = view.container.querySelector<HTMLInputElement>(
+      'input[name="mcp_server_command"]',
+    );
+    const args = view.container.querySelector<HTMLTextAreaElement>(
+      'textarea[name="mcp_server_args"]',
+    );
+    if (!name || !command || !args) throw new Error("no MCP server form fields");
+    await waitFor(() => expect(document.activeElement).toBe(name));
+    enter(name, "notes");
+    enter(command, "npx");
+    enter(args, "notes-mcp\n--stdio");
+    fireEvent.click(view.getByRole("button", { name: "Add variable" }));
+    flush();
+    const key = view.container.querySelector<HTMLInputElement>('input[name^="mcp_env_key_"]');
+    const value = view.container.querySelector<HTMLInputElement>('input[name^="mcp_env_value_"]');
+    if (!key || !value) throw new Error("no MCP environment fields");
+    enter(key, "API_KEY");
+    enter(value, "abc");
+    fireEvent.click(view.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(onSetMcpConfig).toHaveBeenCalledWith(expect.objectContaining({ id: "c1" }), [
+        {
+          name: "notes",
+          command: "npx",
+          args: ["notes-mcp", "--stdio"],
+          env: { API_KEY: "abc" },
+        },
+      ]),
+    );
+    await waitFor(() => expect(view.container.querySelector("form.computer-mcp__form")).toBeNull());
+    expect(
+      [...view.container.querySelectorAll(".computer-mcp__name")].map((row) => row.textContent),
+    ).toEqual(["notes"]);
+    expect(view.container.querySelector(".computer-mcp__status")?.textContent).toBe(
+      "Saved. Changes apply right away.",
+    );
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: "Add server" })),
+    );
+  });
+
+  it("edits a server while keeping unedited fields from the complete table", async () => {
+    const onGetMcpConfig = vi.fn(async () => ({ servers: [alphaConfig, betaConfig] }));
+    const onSetMcpConfig = vi.fn(
+      async (_computer: Computer, servers: ComputerMcpServerConfig[]) => ({ servers }),
+    );
+    const { view } = renderInfo(
+      makeComputer({
+        kind: "local",
+        name: "Studio",
+        mcp_servers: [
+          { name: "alpha", state: "running", tool_count: 2 },
+          { name: "beta", state: "idle" },
+        ],
+      }),
+      { onGetMcpConfig, onSetMcpConfig },
+    );
+    fireEvent.click(view.getByRole("button", { name: "Edit alpha" }));
+    await waitFor(() =>
+      expect(view.container.querySelector("form.computer-mcp__form")).toBeTruthy(),
+    );
+    const name = view.container.querySelector<HTMLInputElement>('input[name="mcp_server_name"]');
+    const command = view.container.querySelector<HTMLInputElement>(
+      'input[name="mcp_server_command"]',
+    );
+    const args = view.container.querySelector<HTMLTextAreaElement>(
+      'textarea[name="mcp_server_args"]',
+    );
+    const envKey = view.container.querySelector<HTMLInputElement>('input[name^="mcp_env_key_"]');
+    const envValue = view.container.querySelector<HTMLInputElement>(
+      'input[name^="mcp_env_value_"]',
+    );
+    if (!name || !command || !args || !envKey || !envValue) {
+      throw new Error("no MCP server form fields");
+    }
+    expect(name.value).toBe("alpha");
+    expect(command.value).toBe("node");
+    expect(args.value).toBe("server.js");
+    expect(envKey.value).toBe("TOKEN");
+    expect(envValue.value).toBe("secret");
+    enter(name, "alpha-renamed");
+    enter(command, "deno");
+    enter(args, "server.js\n--port\n8080");
+    enter(envValue, "secret-2");
+    fireEvent.click(view.getByRole("button", { name: "Add variable" }));
+    flush();
+    const keys = view.container.querySelectorAll<HTMLInputElement>('input[name^="mcp_env_key_"]');
+    const values = view.container.querySelectorAll<HTMLInputElement>(
+      'input[name^="mcp_env_value_"]',
+    );
+    enter(keys[1] as HTMLInputElement, "MODE");
+    enter(values[1] as HTMLInputElement, "dev");
+    fireEvent.click(view.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(onSetMcpConfig).toHaveBeenCalledWith(expect.objectContaining({ id: "c1" }), [
+        {
+          name: "alpha-renamed",
+          command: "deno",
+          args: ["server.js", "--port", "8080"],
+          env: { TOKEN: "secret-2", MODE: "dev" },
+          cwd: "/srv/alpha",
+          idle_timeout_secs: 900,
+          startup_timeout_secs: 30,
+          call_timeout_secs: 120,
+        },
+        betaConfig,
+      ]),
+    );
+    await waitFor(() => expect(view.container.querySelector("form.computer-mcp__form")).toBeNull());
+    expect(
+      [...view.container.querySelectorAll(".computer-mcp__name")].map((row) => row.textContent),
+    ).toEqual(["alpha-renamed", "beta"]);
+    expect(view.container.querySelector(".computer-mcp__status")?.textContent).toBe(
+      "Saved. Changes apply right away.",
+    );
+  });
+
+  it("removes a server only after an inline confirmation and keeps the other entries complete", async () => {
+    const onGetMcpConfig = vi.fn(async () => ({ servers: [alphaConfig, betaConfig] }));
+    const onSetMcpConfig = vi.fn(
+      async (_computer: Computer, servers: ComputerMcpServerConfig[]) => ({ servers }),
+    );
+    const { view } = renderInfo(
+      makeComputer({
+        kind: "local",
+        name: "Studio",
+        mcp_servers: [
+          { name: "alpha", state: "running", tool_count: 2 },
+          { name: "beta", state: "idle" },
+        ],
+      }),
+      { onGetMcpConfig, onSetMcpConfig },
+    );
+    const row = () =>
+      view.container.querySelector<HTMLElement>('.computer-mcp__row[data-mcp-server="alpha"]');
+    fireEvent.click(within(row() as HTMLElement).getByRole("button", { name: "Remove alpha" }));
+    flush();
+    fireEvent.click(within(row() as HTMLElement).getByRole("button", { name: "Cancel" }));
+    flush();
+    expect(onGetMcpConfig).not.toHaveBeenCalled();
+    expect(onSetMcpConfig).not.toHaveBeenCalled();
+    fireEvent.click(within(row() as HTMLElement).getByRole("button", { name: "Remove alpha" }));
+    flush();
+    fireEvent.click(within(row() as HTMLElement).getByRole("button", { name: "Remove alpha?" }));
+    await waitFor(() =>
+      expect(onSetMcpConfig).toHaveBeenCalledWith(expect.objectContaining({ id: "c1" }), [
+        betaConfig,
+      ]),
+    );
+    await waitFor(() =>
+      expect(
+        [...view.container.querySelectorAll(".computer-mcp__name")].map(
+          (entry) => entry.textContent,
+        ),
+      ).toEqual(["beta"]),
+    );
+    expect(onGetMcpConfig).toHaveBeenCalledWith(expect.objectContaining({ id: "c1" }));
+  });
+
+  it("keeps the draft when the Space refuses a save, with the reason cleaned", async () => {
+    const onGetMcpConfig = vi.fn(async () => ({ servers: [alphaConfig] }));
+    const onSetMcpConfig = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new ApiError(
+          400,
+          "invalid_argument",
+          'the Computer MCP server "alpha" has an unusable command',
+        ),
+      )
+      .mockResolvedValueOnce({
+        servers: [],
+        error: "mcp.json configures more than 32 MCP servers",
+      });
+    const { view } = renderInfo(
+      makeComputer({
+        kind: "local",
+        name: "Studio",
+        mcp_servers: [{ name: "alpha", state: "idle" }],
+      }),
+      { onGetMcpConfig, onSetMcpConfig },
+    );
+    fireEvent.click(view.getByRole("button", { name: "Edit alpha" }));
+    await waitFor(() =>
+      expect(view.container.querySelector("form.computer-mcp__form")).toBeTruthy(),
+    );
+    const command = view.container.querySelector<HTMLInputElement>(
+      'input[name="mcp_server_command"]',
+    );
+    if (!command) throw new Error("no command field");
+    enter(command, "python -m x");
+    fireEvent.click(view.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(view.getByRole("alert").textContent).toContain("has an unusable command"),
+    );
+    expect(
+      view.container.querySelector<HTMLInputElement>('input[name="mcp_server_command"]')?.value,
+    ).toBe("python -m x");
+    expect(view.container.querySelector("form.computer-mcp__form")).toBeTruthy();
+    fireEvent.click(view.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(view.getByRole("alert").textContent).toContain(
+        "the MCP configuration configures more than 32 MCP servers",
+      ),
+    );
+    expect(view.getByRole("alert").textContent).not.toContain("mcp.json");
+    expect(view.container.querySelector("form.computer-mcp__form")).toBeTruthy();
+  });
+
+  it("lets the owner repair a refused configuration", async () => {
+    const refusal =
+      "mcp.json must be private to its owner (run `chmod 600 /home/ada/.neha/mcp.json`)";
+    const onGetMcpConfig = vi.fn(async () => ({ servers: [], error: refusal }));
+    const onSetMcpConfig = vi.fn(
+      async (_computer: Computer, servers: ComputerMcpServerConfig[]) => ({ servers }),
+    );
+    const { view } = renderInfo(
+      makeComputer({
+        kind: "local",
+        name: "Studio",
+        mcp_servers: [],
+        mcp_error: refusal,
+      }),
+      { onGetMcpConfig, onSetMcpConfig },
+    );
+    fireEvent.click(view.getByRole("button", { name: "Edit configuration" }));
+    await waitFor(() =>
+      expect(view.container.querySelector("form.computer-mcp__form")).toBeTruthy(),
+    );
+    const alert = view.getByRole("alert");
+    expect(alert.textContent).toContain(
+      "The Computer's MCP configuration was refused: the MCP configuration must be private to its owner",
+    );
+    expect(alert.textContent).not.toContain("mcp.json");
+    const name = view.container.querySelector<HTMLInputElement>('input[name="mcp_server_name"]');
+    const command = view.container.querySelector<HTMLInputElement>(
+      'input[name="mcp_server_command"]',
+    );
+    if (!name || !command) throw new Error("no MCP server form fields");
+    enter(name, "fixed");
+    enter(command, "node");
+    fireEvent.click(view.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(onSetMcpConfig).toHaveBeenCalledWith(expect.objectContaining({ id: "c1" }), [
+        { name: "fixed", command: "node" },
+      ]),
+    );
+    await waitFor(() => expect(view.container.querySelector("form.computer-mcp__form")).toBeNull());
+    expect(view.queryByRole("alert")).toBeNull();
+    expect(view.container.querySelector(".computer-mcp__row")?.textContent).toContain("fixed");
+  });
+
+  it("shows the backend's upgrade or offline guidance when a read is refused", async () => {
+    const onGetMcpConfig = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new ApiError(
+          400,
+          "invalid_argument",
+          "this Computer speaks channel version 25, which cannot read or change its Computer MCP servers; update the Computer to channel version 26 and reconnect it, then try again",
+        ),
+      )
+      .mockRejectedValueOnce(
+        new ApiError(
+          400,
+          "invalid_argument",
+          "This computer is offline. Connect it before reading or changing its MCP servers.",
+        ),
+      );
+    const { view } = renderInfo(makeComputer({ kind: "local", name: "Studio", mcp_servers: [] }), {
+      onGetMcpConfig,
+    });
+    openAdvanced(view.container);
+    fireEvent.click(view.getByRole("button", { name: "Add server" }));
+    await waitFor(() =>
+      expect(view.getByRole("alert").textContent).toContain(
+        "update the Computer to channel version 26",
+      ),
+    );
+    expect(view.container.querySelector("form.computer-mcp__form")).toBeNull();
+    fireEvent.click(view.getByRole("button", { name: "Add server" }));
+    await waitFor(() =>
+      expect(view.getByRole("alert").textContent).toContain("This computer is offline."),
+    );
+    expect(view.container.querySelector("form.computer-mcp__form")).toBeNull();
+  });
+
+  it("keeps the list without edit controls for a non-owner or a process-local Hosted Computer", () => {
+    const servers: McpServerInfo[] = [{ name: "alpha", state: "running", tool_count: 1 }];
+    const nonOwner = renderInfo(
+      makeComputer({ kind: "local", name: "Studio", mcp_servers: servers }),
+      { accountId: "u2" },
+    );
+    expect(nonOwner.view.container.querySelectorAll(".computer-mcp__row")).toHaveLength(1);
+    expect(nonOwner.view.container.querySelector(".computer-mcp button")).toBeNull();
+    cleanup();
+
+    const processLocal = renderInfo(
+      makeComputer({ kind: "hosted", name: "Space", mcp_servers: servers }),
+      { accountId: "u1", computeSupported: false },
+    );
+    expect(processLocal.view.container.querySelectorAll(".computer-mcp__row")).toHaveLength(1);
+    expect(processLocal.view.container.querySelector(".computer-mcp button")).toBeNull();
+    cleanup();
+
+    const workerHosted = renderInfo(
+      makeComputer({ kind: "hosted", name: "Space", mcp_servers: servers }),
+      { accountId: "u1", computeSupported: true },
+    );
+    expect(
+      within(workerHosted.view.container).getByRole("button", { name: "Edit alpha" }),
+    ).toBeTruthy();
   });
 });
