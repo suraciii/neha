@@ -10,6 +10,12 @@ function uiFile(...parts: string[]): string {
   return resolve(ui, ...parts);
 }
 
+function assetPath(src: string): string {
+  const url = new URL(src, "https://neha.invalid");
+  expect(url.origin).toBe("https://neha.invalid");
+  return decodeURIComponent(url.pathname).replace(/^\/+/, "");
+}
+
 describe("the installed client", () => {
   it("declares the shell and every icon it installs", () => {
     const manifest = JSON.parse(readFileSync(uiFile("public", "manifest.webmanifest"), "utf8")) as {
@@ -26,15 +32,24 @@ describe("the installed client", () => {
     expect(manifest.start_url).toBe("/");
     expect(manifest.scope).toBe("/");
     expect(manifest.display).toBe("standalone");
-    expect(manifest.icons.map((icon) => icon.sizes)).toEqual(
-      expect.arrayContaining(["192x192", "512x512"]),
+    expect(manifest.icons).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ sizes: "192x192", purpose: "any" }),
+        expect.objectContaining({ sizes: "512x512", purpose: "any" }),
+        expect.objectContaining({ sizes: "512x512", purpose: "maskable" }),
+        expect.objectContaining({ sizes: "512x512", purpose: "monochrome" }),
+      ]),
     );
-    expect(manifest.icons.some((icon) => icon.purpose === "maskable")).toBe(true);
     for (const icon of manifest.icons) {
       expect(icon.type).toBe("image/png");
-      const iconPath = icon.src.replace(/^\//, "");
-      expect(existsSync(uiFile("public", iconPath)), icon.src).toBe(true);
+      expect(existsSync(uiFile("public", assetPath(icon.src))), icon.src).toBe(true);
     }
-    expect(existsSync(uiFile("public", "icons", "apple-touch-icon.png"))).toBe(true);
+
+    // iOS does not read the manifest; its home-screen icon is a separate link.
+    const html = readFileSync(uiFile("index.html"), "utf8");
+    const appleTouch = html.match(/<link\b[^>]*\brel="apple-touch-icon"[^>]*\bhref="([^"]+)"/);
+    const appleTouchHref = appleTouch?.[1];
+    if (!appleTouchHref) throw new Error("index.html declares an apple-touch-icon href");
+    expect(existsSync(uiFile("public", assetPath(appleTouchHref)))).toBe(true);
   });
 });
