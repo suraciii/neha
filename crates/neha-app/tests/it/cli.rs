@@ -2840,7 +2840,7 @@ async fn a_bot_created_with_computer_hosted_works_in_the_space() {
     assert!(!bot_dir.exists(), "reset clears every Bot directory");
     assert!(workspace.is_dir(), "reset keeps the workspace root itself");
 
-    // A Hosted run works only in its Workspace: a named host directory is
+    // A Hosted run works only in its working directory: a named host directory is
     // refused before a Provider request.
     let cwd = cli(
         &home,
@@ -2858,7 +2858,7 @@ async fn a_bot_created_with_computer_hosted_works_in_the_space() {
     assert!(!cwd.status.success(), "Hosted must refuse a host cwd");
     let stderr = String::from_utf8_lossy(&cwd.stderr);
     assert!(
-        stderr.contains("works only in its Workspace"),
+        stderr.contains("works only in its working directory"),
         "stderr: {stderr}"
     );
 

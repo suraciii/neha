@@ -1000,7 +1000,7 @@ pub(crate) async fn finish_run_with(
         (Some("local"), _) | (Some("hosted"), true) => {
             if kind.as_deref() == Some("hosted") && pending.cwd.is_some() {
                 let outcome = RunOutcome::Reply {
-                    text: "I could not start my Computer: a Hosted Computer works only in its Workspace."
+                    text: "I could not start my Computer: a Hosted Computer works only in its working directory."
                         .to_owned(),
                     usage: neha::usage::Usage::default(),
                     succeeded: false,
@@ -1054,7 +1054,7 @@ pub(crate) async fn finish_run_with(
         _ => {
             if pending.cwd.is_some() {
                 let outcome = RunOutcome::Reply {
-                    text: "I could not start my Computer: a Hosted Computer works only in its Workspace."
+                    text: "I could not start my Computer: a Hosted Computer works only in its working directory."
                         .to_owned(),
                     usage: neha::usage::Usage::default(),
                     succeeded: false,

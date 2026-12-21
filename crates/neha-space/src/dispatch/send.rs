@@ -922,7 +922,7 @@ fn resolve_cwd(
         } else {
             if !supports_cwd {
                 return Err(ApiError::invalid_argument(if hosted {
-                    "a Hosted Computer works only in its Workspace"
+                    "a Hosted Computer works only in its working directory"
                 } else {
                     "this Computer does not support a run working directory"
                 }));

@@ -510,7 +510,7 @@ async fn full_access_and_read_grants_require_the_current_answer() {
     .await;
     match refused {
         Err((ErrorCode::InvalidArgument, message)) => assert!(
-            message.contains("Hosted Computer works only in its Workspace"),
+            message.contains("Hosted Computer works only in its working directory"),
             "{message}"
         ),
         other => panic!("a Hosted Bot has no file access to change: {other:?}"),
@@ -753,7 +753,7 @@ async fn a_hosted_run_never_asks_for_a_folder() {
     .await;
     let (_bot, chat, _computer) = tool_bot(&mut socket, base).await;
 
-    // A Hosted Computer works only in its Workspace: a run that names a
+    // A Hosted Computer works only in its working directory: a run that names a
     // host directory fails before it starts, and never asks for a folder.
     let refused = try_command(
         &mut socket,
@@ -776,7 +776,7 @@ async fn a_hosted_run_never_asks_for_a_folder() {
     .await;
     assert!(
         matches!(refused, Err((ErrorCode::InvalidArgument, ref message))
-            if message.contains("works only in its Workspace")),
+            if message.contains("works only in its working directory")),
         "{refused:?}"
     );
     assert!(
