@@ -22,6 +22,7 @@ export type SettingsSection =
   | "space-usage"
   | "computers"
   | "space-computers"
+  | "space-labs"
   // Retired as a pane: never a navigation row. The name survives so a
   // historical ActionTarget, Card link, or phone history entry that names
   // General still resolves to the pane that owns its content now.
@@ -48,6 +49,7 @@ export function normalizeSettingsSection(value: unknown): SettingsSection | null
     value === "space-usage" ||
     value === "computers" ||
     value === "space-computers" ||
+    value === "space-labs" ||
     value === "general" ||
     value === "vault" ||
     value === "members" ||
@@ -71,6 +73,7 @@ const SOLO_LOCAL_FOLDED_SECTIONS: ReadonlySet<SettingsSection> = new Set([
   "invitations",
   "space-usage",
   "space-computers",
+  "space-labs",
 ]);
 
 // The one section authority shared by the route, the Settings model's reads,

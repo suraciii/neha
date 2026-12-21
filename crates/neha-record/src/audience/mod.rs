@@ -296,6 +296,9 @@ pub enum Kind {
     Skill,
     /// A Bot-scoped memory or rule is hidden once the reader loses the Bot.
     BotRestricted,
+    /// A Space-scoped Labs toggle reaches every member; a User-scoped one only
+    /// reaches its author.
+    Labs,
 }
 
 /// The authoritative audience rule for every event kind.
@@ -439,6 +442,7 @@ pub fn of(kind: EventKind) -> Kind {
         | EventKind::ApprovalExceptionAdded
         | EventKind::ApprovalExceptionRemoved
         | EventKind::ApprovalExceptionToggled => Kind::Own,
+        EventKind::LabsFlagSet => Kind::Labs,
     }
 }
 
@@ -1910,6 +1914,12 @@ pub fn visible_to(account: Id, event: &Event, view: &Visibility) -> bool {
             gates(account, event, view)
         }
         Kind::BotRestricted => bot_restriction_holds(event, view) && gates(account, event, view),
+        Kind::Labs => {
+            if event.data.get("scope").and_then(Value::as_str) == Some("space") {
+                return true;
+            }
+            gates(account, event, view)
+        }
         Kind::Own => gates(account, event, view),
     }
 }

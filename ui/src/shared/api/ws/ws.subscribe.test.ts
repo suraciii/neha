@@ -41,6 +41,7 @@ class FakeSocket {
     "subscribe_tail",
     "message_files_v1",
     "feature_flags",
+    "labs",
     "voice_input",
   ];
   // When set, the Space refuses this page's protocol and names its own build.
@@ -219,7 +220,13 @@ afterEach(() => {
   FakeSocket.asyncRefuseUpgrade = false;
   FakeSocket.closeAfterHello = false;
   FakeSocket.release = null;
-  FakeSocket.capabilities = ["subscribe_tail", "message_files_v1", "feature_flags", "voice_input"];
+  FakeSocket.capabilities = [
+    "subscribe_tail",
+    "message_files_v1",
+    "feature_flags",
+    "labs",
+    "voice_input",
+  ];
   FakeSocket.outdated = null;
   FakeSocket.holdHello = false;
   FakeSocket.onHelloSent = null;
@@ -250,6 +257,7 @@ describe("record subscription", () => {
     expect(commands.supportsChatSuggestions()).toBe(false);
     expect(commands.supportsMessageFiles()).toBe(false);
     expect(commands.supportsFeatureFlags()).toBe(false);
+    expect(commands.supportsLabs()).toBe(false);
     expect(commands.supportsVoiceInput()).toBe(false);
     expect(commands.supportsOutgoingDraftEdits()).toBe(false);
     expect(commands.serverProtocolVersion()).toBeNull();
@@ -262,6 +270,7 @@ describe("record subscription", () => {
     expect(commands.supportsChatSuggestions()).toBe(true);
     expect(commands.supportsMessageFiles()).toBe(true);
     expect(commands.supportsFeatureFlags()).toBe(true);
+    expect(commands.supportsLabs()).toBe(true);
     expect(commands.supportsVoiceInput()).toBe(true);
     expect(commands.supportsOutgoingDraftEdits()).toBe(true);
     expect(commands.serverProtocolVersion()).toBe(SERVER_PROTOCOL_VERSION);
@@ -312,6 +321,7 @@ describe("record subscription", () => {
         "message_pagination_v1",
         "message_files_v1",
         "outgoing_draft_v1",
+        "labs",
         "voice_input",
       ],
     });
@@ -335,6 +345,7 @@ describe("record subscription", () => {
     await commands.subscribe({ onSnapshot: vi.fn() });
     expect(commands.supportsMessageFiles()).toBe(false);
     expect(commands.supportsFeatureFlags()).toBe(false);
+    expect(commands.supportsLabs()).toBe(false);
     expect(commands.supportsVoiceInput()).toBe(false);
     await commands.close();
   });
@@ -542,6 +553,7 @@ describe("record subscription", () => {
         "message_pagination_v1",
         "message_files_v1",
         "outgoing_draft_v1",
+        "labs",
         "voice_input",
       ],
     });

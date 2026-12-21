@@ -36,6 +36,10 @@ export interface RecordFeed {
   loadWorkspace(selectTarget?: boolean): Promise<void>;
   /** Reads the caller's feature-flag snapshot when the Space supports it. */
   loadFeatureFlags(): Promise<void>;
+  /** Refreshes feature flags after a live Labs or role event, coalescing with in-flight saves. */
+  refreshFeatureFlags(): void;
+  /** Saves a Labs toggle (`null` resets to default) through the versioned flags arbiter. */
+  setLabFlag(key: string, enabled: boolean | null): Promise<boolean>;
   /** Registers the session's first-success work. */
   setWorkspaceReadyHandler(handler: () => Promise<void>): void;
   /** Whether the restored screen should replace the one the page opens on. */
@@ -64,6 +68,8 @@ export interface RecordFeedDeps {
     labs?: LabFlagView[];
     flagsStatus?: FlagsStatus;
   }) => void;
+  /** Applies a single authoritative `labs_set` result without clobbering sibling keys. */
+  applyLabFlag?: (lab: LabFlagView) => void;
   updateChat: (patch: Partial<ChatState>) => void;
   /** Applies one record event to the page. */
   applyRecordEvent(event: RecordEvent): void;
@@ -105,6 +111,7 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
     commands,
     updateShell,
     updateFlags,
+    applyLabFlag,
     updateChat,
     applyRecordEvent,
     applyMutedEvent,
@@ -143,7 +150,11 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
   // Space was never read.
   let workspaceLoad = 0;
   let workspaceRead = false;
+  let flagsSession = 0;
   let flagsVersion = 0;
+  let inFlightLabWrites = 0;
+  let pendingFlagsRefresh = false;
+  const labWriteVersions = new Map<string, number>();
   // A workspace read reads six lists together; overlapping reads would publish
   // orders they did not see together. A call while one is in flight queues one
   // reread and remembers whether it must open the first Chat.
@@ -173,6 +184,13 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
   }
 
   async function loadFeatureFlags(): Promise<void> {
+    // Never overlap a full snapshot read with an in-flight local `labs_set`:
+    // defer one coalesced snapshot read until all local writes settle so a
+    // pre-commit read cannot clobber the newly saved Lab state.
+    if (inFlightLabWrites > 0) {
+      pendingFlagsRefresh = true;
+      return;
+    }
     const version = ++flagsVersion;
     if (!commands.supportsFeatureFlags?.()) {
       updateFlags?.({ featureFlags: {}, labs: [], flagsStatus: "ready" });
@@ -191,6 +209,47 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
       // Preserve previously loaded flags so transient failures do not hide
       // active capabilities or block workspace opening.
       updateFlags?.({ flagsStatus: "error" });
+    }
+  }
+
+  function refreshFeatureFlags(): void {
+    // A local `labs_set` save owns its own result while in flight; queue one
+    // follow-up snapshot read once all local writes settle so any concurrent
+    // remote change converges cleanly without racing the save's own echo.
+    if (inFlightLabWrites > 0) {
+      pendingFlagsRefresh = true;
+      return;
+    }
+    void loadFeatureFlags();
+  }
+
+  async function setLabFlag(key: string, enabled: boolean | null): Promise<boolean> {
+    if (!commands.supportsLabs?.()) return false;
+    const session = flagsSession;
+    // Invalidate any earlier full-snapshot read so a slow `feature_flags`
+    // response from before this write cannot overwrite the saved state.
+    flagsVersion += 1;
+    const writeVersion = (labWriteVersions.get(key) ?? 0) + 1;
+    labWriteVersions.set(key, writeVersion);
+    inFlightLabWrites += 1;
+    try {
+      const result = await commands.command("labs_set", { key, enabled });
+      if (session !== flagsSession) return false;
+      if (labWriteVersions.get(key) === writeVersion) {
+        flagsVersion += 1;
+        applyLabFlag?.(result.lab);
+      }
+      return true;
+    } catch {
+      return false;
+    } finally {
+      if (session === flagsSession) {
+        inFlightLabWrites = Math.max(0, inFlightLabWrites - 1);
+        if (inFlightLabWrites === 0 && pendingFlagsRefresh) {
+          pendingFlagsRefresh = false;
+          void loadFeatureFlags();
+        }
+      }
     }
   }
 
@@ -462,7 +521,11 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
   function resetSession(): void {
     workspaceLoad += 1;
     workspaceRead = false;
+    flagsSession += 1;
     flagsVersion += 1;
+    inFlightLabWrites = 0;
+    pendingFlagsRefresh = false;
+    labWriteVersions.clear();
     workspaceReadyHandler = null;
     skipRestore = false;
     workspaceLoading = false;
@@ -482,6 +545,8 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
     queueCalibrate,
     loadWorkspace,
     loadFeatureFlags,
+    refreshFeatureFlags,
+    setLabFlag,
     setWorkspaceReadyHandler,
     shouldRestoreScreen,
     resetSession,

@@ -1793,4 +1793,102 @@ describe("SettingsDialog personal Model focus", () => {
     expect(restored).toBeTruthy();
     await waitFor(() => expect(document.activeElement).toBe(restored));
   });
+
+  it("hides experimental features chrome when zero Labs exist and splits User vs Space Labs by posture", () => {
+    // 0 Labs default: no Space Experimental features row and no Preferences Labs group.
+    const empty = renderDialog("preferences");
+    expect(empty.baseElement.querySelector('[data-section="space-labs"]')).toBeNull();
+    expect(empty.baseElement.textContent).not.toContain("Experimental features");
+    empty.unmount();
+
+    const labCopy = {
+      test_user_lab: {
+        title: "settings.labs.title" as const,
+        description: "settings.labs.personal.note" as const,
+      },
+      test_space_lab: {
+        title: "settings.section.space-labs" as const,
+        description: "settings.labs.space.note" as const,
+      },
+    };
+    const bothLabs = [
+      {
+        key: "test_user_lab",
+        scope: "user" as const,
+        enabled: false,
+        base_enabled: false,
+        locked_off: false,
+        can_edit: true,
+        reason: "default" as const,
+      },
+      {
+        key: "test_space_lab",
+        scope: "space" as const,
+        enabled: true,
+        base_enabled: false,
+        override_enabled: true,
+        locked_off: false,
+        can_edit: true,
+        reason: "labs_opt_in" as const,
+      },
+    ];
+
+    // Hosted multi-member: User Lab in Preferences, Space Lab in Space → Experimental features.
+    const hosted = renderDialog("preferences", {
+      state: { labs: bothLabs, flagsStatus: "ready", labCopy },
+      actions: { onSetLab: async () => true },
+    });
+    expect(hosted.baseElement.querySelector('[data-section="space-labs"]')).toBeTruthy();
+    expect(hosted.baseElement.querySelector('input[name="lab_test_user_lab"]')).toBeTruthy();
+    expect(hosted.baseElement.querySelector('input[name="lab_test_space_lab"]')).toBeNull();
+
+    hosted.open("space-labs");
+    const spaceSwitch = hosted.baseElement.querySelector<HTMLInputElement>(
+      'input[name="lab_test_space_lab"]',
+    );
+    expect(spaceSwitch).toBeTruthy();
+    expect(hosted.baseElement.querySelector('input[name="lab_test_user_lab"]')).toBeNull();
+    // Arm Space Lab disable confirmation, then switch sections: switching disarms it.
+    flush(() => fireEvent.click(spaceSwitch!));
+    expect(hosted.baseElement.querySelector(".inline-confirm")).toBeTruthy();
+    hosted.open("preferences");
+    hosted.open("space-labs");
+    expect(hosted.baseElement.querySelector(".inline-confirm")).toBeNull();
+    hosted.unmount();
+
+    // Non-admin Member still sees Space → Experimental features with read-only badge.
+    const member = renderDialog("space-labs", {
+      state: {
+        account: { ...account, is_admin: false, role: "member" },
+        labs: bothLabs.map((lab) => (lab.scope === "space" ? { ...lab, can_edit: false } : lab)),
+        flagsStatus: "ready",
+        labCopy,
+      },
+      actions: { onSetLab: async () => true },
+    });
+    expect(member.baseElement.querySelector('[data-section="space-labs"]')).toBeTruthy();
+    expect(member.baseElement.querySelector('input[name="lab_test_space_lab"]')).toBeNull();
+    expect(member.baseElement.querySelector(".badge")?.textContent).toBe("On");
+    expect(member.baseElement.textContent).toContain(
+      "Only the Space Owner and Admins can change these.",
+    );
+    member.unmount();
+
+    // solo_local folds Space Labs into Preferences and hides the space-labs nav item.
+    const solo = renderDialog("space-labs", {
+      soloLocal: true,
+      memberCount: 1,
+      state: {
+        deployment: { ...deployment, deployment_mode: "local" },
+        users: [users[0]!],
+        labs: bothLabs,
+        flagsStatus: "ready",
+        labCopy,
+      },
+      actions: { onSetLab: async () => true },
+    });
+    expect(solo.baseElement.querySelector('[data-section="space-labs"]')).toBeNull();
+    expect(solo.baseElement.querySelector('input[name="lab_test_user_lab"]')).toBeTruthy();
+    expect(solo.baseElement.querySelector('input[name="lab_test_space_lab"]')).toBeTruthy();
+  });
 });

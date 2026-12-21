@@ -1,0 +1,53 @@
+# Feature toggles and experimental features
+
+Neha uses feature toggles for three purposes: hiding unfinished capabilities (`wip`), letting an Operator enable or disable operational surfaces (`ops`), and letting a User or Space opt in to experimental features (`labs`).
+
+## Deployment configuration
+
+An Operator configures deployment defaults in `config.toml` (`<root>/config.toml`, `<root>/host/config.toml`, or `<space_home>/config.toml`) under `[features]` or with environment variables.
+
+```toml
+[features]
+channel_weixin = false
+```
+
+Environment variables override `config.toml` for the same flag key:
+
+```bash
+NEHA_FEATURE_CHANNEL_WEIXIN=false
+NEHA_FEATURE_CHANNEL_WEIXIN=force_off
+```
+
+- `true` or `false` sets the deployment default (`1`/`0`/`yes`/`no`/`on`/`off` are also accepted).
+- `force_off` locks a flag off at the Deployment boundary; no User or Space override can turn it back on.
+- `NEHA_CHANNEL_WEIXIN_ENABLED` stays supported as a legacy alias for `channel_weixin`.
+- Unknown flag keys warn and are ignored when `NEHA_ENV=production` (the default), and fail startup when `NEHA_ENV=development`.
+
+## Experimental features in Settings
+
+When a build ships user-facing experimental features, Settings groups them by who they affect:
+
+- **Personal experimental features** live at the bottom of **Settings → Preferences**. Each User toggles them for their own account.
+- **Space experimental features** live in **Settings → Space → Experimental features**. The Space Owner and Admins can toggle them for every Member in the Space; other Members see the current state read-only.
+- In a single-person Local Space, both scopes fold into **Settings → Preferences**.
+- When no experimental features are registered, the Settings section stays hidden.
+- When an Operator locks a feature off with `force_off`, the toggle is disabled and states why.
+
+## CLI management
+
+Inspect active flags and manage experimental features from the CLI:
+
+```bash
+neha feature list
+neha feature list --all --json
+neha feature enable <key>
+neha feature disable <key>
+neha feature reset <key>
+neha feature enable <key> --space
+neha feature disable <key> --space
+neha feature reset <key> --space
+```
+
+- `neha feature list` shows experimental (`labs`) flags; add `--all` to also show operational (`ops`) flags and enabled unfinished (`wip`) flags.
+- `enable`, `disable`, and `reset` write persistent overrides for `labs` flags. Add `--space` for Space-scoped flags (Space Owner or Admin required).
+- `reset` clears a saved override and returns the flag to its deployment default.

@@ -96,6 +96,11 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     host.refreshApprovalPreferences();
     return;
   }
+  // A User or Space experimental feature changed on another tab or by an Admin.
+  if (event.kind === "neha.labs.set") {
+    host.refreshFeatureFlags();
+    return;
+  }
   // A key an older record wrote on a kind whose current payload no longer
   // names it; the guard keeps every read typed.
   function retiredField<T>(key: string, guard: (value: unknown) => value is T): T | null {
@@ -228,6 +233,9 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
         ...(typeof allow === "boolean" ? { allowPersonalProviders: allow } : {}),
         ...(typeof paused === "boolean" ? { standingWorkPaused: paused } : {}),
       });
+    }
+    if (event.kind === "neha.user.updated" || event.kind === "neha.user.transferred") {
+      host.refreshFeatureFlags();
     }
     host.setPeopleEvents((count) => count + 1);
     return;

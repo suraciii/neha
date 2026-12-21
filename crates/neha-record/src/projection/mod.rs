@@ -124,10 +124,11 @@ pub enum ProjectionTable {
     ActiveRuns,
     ActiveRunEntries,
     ApprovalExceptions,
+    LabsOverrides,
 }
 
 impl ProjectionTable {
-    pub const ALL: [Self; 46] = [
+    pub const ALL: [Self; 47] = [
         Self::Messages,
         Self::Files,
         Self::FileScopes,
@@ -174,6 +175,7 @@ impl ProjectionTable {
         Self::ActiveRuns,
         Self::ActiveRunEntries,
         Self::ApprovalExceptions,
+        Self::LabsOverrides,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -224,6 +226,7 @@ impl ProjectionTable {
             Self::ActiveRuns => "active_runs",
             Self::ActiveRunEntries => "active_run_entries",
             Self::ApprovalExceptions => "approval_exceptions",
+            Self::LabsOverrides => "labs_overrides",
         }
     }
 
@@ -309,6 +312,7 @@ impl ProjectionTable {
             Self::ActiveRuns => &["run_id"],
             Self::ActiveRunEntries => &["run_id", "entry_kind", "entry_key"],
             Self::ApprovalExceptions => &["user_id", "id"],
+            Self::LabsOverrides => &["scope", "user_id", "flag_key"],
         }
     }
 
@@ -433,6 +437,7 @@ impl ProjectionTable {
             Self::UserPreferences => matches!(column, "primary_bot_initialized"),
             Self::NotificationMutes => matches!(column, "muted"),
             Self::ApprovalExceptions => matches!(column, "enabled" | "created_at"),
+            Self::LabsOverrides => matches!(column, "enabled" | "updated_seq"),
             Self::ScreenGenerations => matches!(column, "generation"),
         }
     }
@@ -2628,6 +2633,42 @@ impl ApprovalExceptionRow {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct LabsOverrideRow {
+    pub scope: String,
+    pub user_id: String,
+    pub flag_key: String,
+    pub enabled: i64,
+    pub updated_seq: i64,
+}
+projection_row!(
+    LabsOverrideRow,
+    LabsOverrides,
+    LabsOverrideUpsert,
+    [scope, user_id, flag_key, enabled, updated_seq]
+);
+
+impl LabsOverrideRow {
+    #[must_use]
+    pub fn from_record(
+        scope: neha::flags::LabsScope,
+        user_id: Option<Id>,
+        flag_key: &str,
+        record: crate::state::LabsOverrideRecord,
+    ) -> Self {
+        Self {
+            scope: match scope {
+                neha::flags::LabsScope::Space => "space".to_owned(),
+                neha::flags::LabsScope::User => "user".to_owned(),
+            },
+            user_id: user_id.map_or_else(String::new, |id| id.to_string()),
+            flag_key: flag_key.to_owned(),
+            enabled: i64::from(record.enabled),
+            updated_seq: record.updated_seq,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct FirstUseConsentRow {
     pub bot_id: String,
     pub user_id: String,
@@ -3024,6 +3065,12 @@ pub enum ProjectionMutation {
         user_id: Id,
         id: String,
     },
+    LabsOverrideUpsert(Box<LabsOverrideRow>),
+    LabsOverrideDelete {
+        scope: neha::flags::LabsScope,
+        user_id: Option<Id>,
+        flag_key: String,
+    },
     FirstUseConsentUpsert(Box<FirstUseConsentRow>),
     FirstUseConsentDelete {
         bot_id: Id,
@@ -3125,6 +3172,7 @@ impl ProjectionMutation {
                 | Self::UserPreferenceDelete(_)
                 | Self::NotificationMuteDelete { .. }
                 | Self::ApprovalExceptionDelete { .. }
+                | Self::LabsOverrideDelete { .. }
                 | Self::FirstUseConsentDelete { .. }
                 | Self::ScriptRunConsentDelete { .. }
                 | Self::OwnerComputerConsentDelete { .. }
@@ -3356,6 +3404,22 @@ impl ProjectionMutation {
                     ProjectionKey::Text(id.clone()),
                 ],
             },
+            Self::LabsOverrideUpsert(row) => row.key(),
+            Self::LabsOverrideDelete {
+                scope,
+                user_id,
+                flag_key,
+            } => ProjectionRowKey {
+                table: ProjectionTable::LabsOverrides,
+                parts: vec![
+                    ProjectionKey::Text(match scope {
+                        neha::flags::LabsScope::Space => "space".to_owned(),
+                        neha::flags::LabsScope::User => "user".to_owned(),
+                    }),
+                    ProjectionKey::Text(user_id.map_or_else(String::new, |id| id.to_string())),
+                    ProjectionKey::Text(flag_key.clone()),
+                ],
+            },
             Self::FirstUseConsentUpsert(row) => row.key(),
             Self::FirstUseConsentDelete {
                 bot_id,
@@ -3479,6 +3543,7 @@ impl ProjectionMutation {
             Self::UserPreferenceUpsert(row) => Some(row.as_ref()),
             Self::NotificationMuteUpsert(row) => Some(row.as_ref()),
             Self::ApprovalExceptionUpsert(row) => Some(row.as_ref()),
+            Self::LabsOverrideUpsert(row) => Some(row.as_ref()),
             Self::FirstUseConsentUpsert(row) => Some(row.as_ref()),
             Self::ScriptRunConsentUpsert(row) => Some(row.as_ref()),
             Self::OwnerComputerConsentUpsert(row) => Some(row.as_ref()),

@@ -99,6 +99,7 @@ import {
   projectAttentionGroups,
 } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
+import { knownLabs, LAB_COPY } from "@/shared/lib/flags";
 import { modelSourceLabel } from "@/shared/lib/models";
 import { createHistoryDialog, parseActionDsl, parseLandingQuery } from "@/shared/lib/navigation";
 import Banner from "@/shared/ui/Banner";
@@ -242,6 +243,13 @@ export default function App() {
       (!isLocalDeployment(deployment()) ? (deployment()?.space_name ?? null) : null),
     soloLocal,
     ready: () => session?.ready() ?? false,
+    featureFlags: () => shellState.featureFlags,
+    flagsLoaded: () => shellState.flagsStatus !== "idle",
+    hasVisibleSpaceLabs: () =>
+      knownLabs(
+        shellState.labs.filter((lab) => lab.scope === "space"),
+        LAB_COPY,
+      ).length > 0,
   });
   const {
     isMobile,
@@ -471,6 +479,9 @@ export default function App() {
       if (!settingsOpen() || settingsSection() !== "approvals") return;
       void refreshApprovalPreferences().catch(() => {});
     },
+    refreshFeatureFlags: () => {
+      recordFeed.refreshFeatureFlags();
+    },
     // Only a Board this page knows, or the Board it has open, owns the Board
     // content stream. A conversation the page has not read yet could be an
     // ordinary Chat or Group arriving before the workspace lists; those events
@@ -504,6 +515,15 @@ export default function App() {
     ...chatRuntime.recordHooks,
     updateFlags: updateShell,
     onSpaceSettings: acceptSpaceSettings,
+    applyLabFlag: (lab) => {
+      setShellState((draft) => {
+        draft.featureFlags[lab.key] = lab.enabled;
+        const index = draft.labs.findIndex((existing) => existing.key === lab.key);
+        if (index >= 0) draft.labs[index] = lab;
+        else draft.labs.push(lab);
+        draft.flagsStatus = "ready";
+      });
+    },
     openBoard: (boardId, thread, message) => {
       openBoard(boardId, {
         focus: thread
@@ -1889,6 +1909,10 @@ export default function App() {
                                   acceptHostIdentity(identity);
                                 }}
                                 lockedOutIfSignedOut={lockedOutIfSignedOut()}
+                                labs={shellState.labs}
+                                flagsStatus={shellState.flagsStatus}
+                                onSetLab={(key, enabled) => recordFeed.setLabFlag(key, enabled)}
+                                onRetryFlags={() => recordFeed.loadFeatureFlags()}
                               />
                             </Loading>
                           </Show>

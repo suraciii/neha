@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
-import type { InFlightMode } from "@/shared/api";
+import type { InFlightMode, LabFlagView } from "@/shared/api";
 import { dictationPolishEnabled, setDictationPolishEnabled } from "@/shared/audio";
 import {
   type Locale,
@@ -11,6 +11,7 @@ import {
   systemLocale,
   t,
 } from "@/shared/i18n";
+import type { LabCopyEntry } from "@/shared/lib/flags";
 import { setTheme, type ThemePreference, themePreference } from "@/shared/lib/interaction";
 import Banner from "@/shared/ui/Banner";
 import CheckRow from "@/shared/ui/CheckRow";
@@ -20,6 +21,7 @@ import Icon, { type IconName } from "@/shared/ui/Icon";
 import Radio from "@/shared/ui/Radio";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import Fold from "./Fold";
+import LabsGroup, { type LabsFlagsStatus } from "./LabsGroup";
 import TimeZonePicker from "./TimeZonePicker";
 import "./SettingsGroup.css";
 
@@ -62,6 +64,13 @@ export default function PreferencesSection(props: {
   busy: boolean;
   onInFlightMode: (mode: InFlightMode) => Promise<boolean>;
   onNote: (key: MessageKey | null) => void;
+  soloLocal?: boolean;
+  memberCount?: number;
+  labs?: readonly LabFlagView[];
+  flagsStatus?: LabsFlagsStatus;
+  labCopy?: Readonly<Record<string, LabCopyEntry>>;
+  onSetLab?: (key: string, enabled: boolean | null) => Promise<boolean>;
+  onRetryFlags?: () => Promise<void>;
 }) {
   const [error, setError] = createSignal<MessageKey | null>(null);
   const [sendingOpen, setSendingOpen] = createSignal(false);
@@ -182,6 +191,30 @@ export default function PreferencesSection(props: {
     );
   }
 
+  // In solo_local posture, Space-scoped Labs fold into Preferences alongside
+  // User-scoped Labs; everywhere else Preferences shows only User-scoped Labs.
+  const preferenceLabs = () => {
+    const all = props.labs ?? [];
+    return props.soloLocal ? all : all.filter((lab) => lab.scope === "user");
+  };
+
+  function labsGroup() {
+    return (
+      <LabsGroup
+        title={t("settings.labs.title")}
+        note={props.soloLocal ? t("settings.labs.solo.note") : t("settings.labs.personal.note")}
+        labs={preferenceLabs()}
+        status={props.flagsStatus ?? "ready"}
+        busy={props.busy}
+        soloLocal={props.soloLocal ?? false}
+        memberCount={props.memberCount ?? 1}
+        copyMap={props.labCopy}
+        onSetLab={props.onSetLab}
+        onRetry={props.onRetryFlags}
+      />
+    );
+  }
+
   // Dictation runs through this device's own settings, so its preference sits
   // in its own group below the Space-synced sending choice.
   function voiceGroup() {
@@ -215,6 +248,7 @@ export default function PreferencesSection(props: {
           </div>
         </div>
         {syncedGroup()}
+        {labsGroup()}
         {voiceGroup()}
       </>
     );
@@ -238,6 +272,7 @@ export default function PreferencesSection(props: {
           <div class="rows">{appearanceRow()}</div>
         </div>
         {syncedGroup()}
+        {labsGroup()}
         {voiceGroup()}
       </>
     );

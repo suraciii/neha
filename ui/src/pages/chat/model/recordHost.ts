@@ -92,4 +92,6 @@ export interface RecordHost {
   // Re-reads the approval preferences after another client changed the
   // Space's review Model.
   refreshApprovalPreferences(): void;
+  // Re-reads feature flags after a live Labs toggle or role change.
+  refreshFeatureFlags(): void;
 }

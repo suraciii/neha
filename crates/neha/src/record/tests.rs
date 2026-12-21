@@ -3594,6 +3594,7 @@ fn every_event_kind_enforces_its_author_boundary() {
         | EventKind::ApprovalExceptionAdded
         | EventKind::ApprovalExceptionRemoved
         | EventKind::ApprovalExceptionToggled
+        | EventKind::LabsFlagSet
         | EventKind::PageRenamed
         | EventKind::PageAccessChanged
         | EventKind::PageDeleted
@@ -3833,6 +3834,97 @@ fn approval_exception_events_round_trip_and_validate_their_payloads() {
         };
         assert!(kind.decode(&empty).is_err(), "{kind:?} needs an id");
     }
+}
+
+#[test]
+fn labs_flag_set_validates_key_scope_user_and_presentation_class() {
+    use super::LabsFlagSet;
+    use crate::flags::LabsScope;
+
+    assert_eq!(EventKind::LabsFlagSet.class(), EventClass::Presentation);
+    let user = Id::new();
+
+    // Valid User-scoped opt-in (including retired/unknown key names).
+    let user_set = LabsFlagSet {
+        scope: LabsScope::User,
+        user: Some(user),
+        key: "retired_experiment_v1".to_owned(),
+        enabled: Some(true),
+    };
+    let user_val = serde_json::to_value(&user_set).unwrap();
+    assert_eq!(
+        EventKind::LabsFlagSet.decode(&user_val).unwrap(),
+        EventData::LabsFlagSet(user_set)
+    );
+    assert!(
+        EventDraft::new(EventKind::LabsFlagSet, Author::User(user), user_val.clone())
+            .validate()
+            .is_ok()
+    );
+    // Another User cannot author someone else's User-scoped Labs event.
+    assert!(
+        EventDraft::new(
+            EventKind::LabsFlagSet,
+            Author::User(Id::new()),
+            user_val.clone()
+        )
+        .validate()
+        .is_err()
+    );
+
+    // Valid Space-scoped reset (`enabled: None`).
+    let space_reset = LabsFlagSet {
+        scope: LabsScope::Space,
+        user: None,
+        key: "space_experiment".to_owned(),
+        enabled: None,
+    };
+    let space_val = serde_json::to_value(&space_reset).unwrap();
+    assert_eq!(
+        EventKind::LabsFlagSet.decode(&space_val).unwrap(),
+        EventData::LabsFlagSet(space_reset)
+    );
+    assert!(
+        EventDraft::new(EventKind::LabsFlagSet, Author::User(user), space_val)
+            .validate()
+            .is_ok()
+    );
+
+    // Invalid key or mismatched scope/user fails closed.
+    for invalid in [
+        LabsFlagSet {
+            scope: LabsScope::User,
+            user: None,
+            key: "valid_key".to_owned(),
+            enabled: Some(true),
+        },
+        LabsFlagSet {
+            scope: LabsScope::Space,
+            user: Some(user),
+            key: "valid_key".to_owned(),
+            enabled: Some(true),
+        },
+        LabsFlagSet {
+            scope: LabsScope::Space,
+            user: None,
+            key: "Invalid-Key".to_owned(),
+            enabled: Some(true),
+        },
+    ] {
+        assert!(
+            EventKind::LabsFlagSet
+                .decode(&serde_json::to_value(&invalid).unwrap())
+                .is_err()
+        );
+    }
+
+    // Unknown fields are rejected.
+    let mut extra = user_val;
+    extra
+        .as_object_mut()
+        .unwrap()
+        .insert("extra".to_owned(), serde_json::json!(1));
+    assert!(EventKind::LabsFlagSet.decode(&extra).is_err());
 }
 
 #[test]

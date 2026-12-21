@@ -1267,6 +1267,11 @@ define_state_access! {
         insert insert_approval_exception; remove remove_approval_exception;
         retain retain_approval_exceptions;
     };
+    map labs_overrides : LabsOverrides, (neha::flags::LabsScope, Option<Id>, String) => super::LabsOverrideRecord {
+        get stored_labs_override;
+        insert insert_labs_override; remove remove_labs_override;
+        retain retain_labs_overrides;
+    };
     map primary_bots : PrimaryBots, Id => Id {
         insert insert_primary_bot; remove remove_primary_bot; retain retain_primary_bots;
     };

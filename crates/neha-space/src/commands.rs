@@ -1763,6 +1763,9 @@ async fn execute_inner(
         CommandCall::SpaceSettings => space_settings(context).await,
         CommandCall::SpaceInfo => space_info::space_info_command(context).await,
         CommandCall::FeatureFlags => feature_flags::feature_flags_command(context, account).await,
+        CommandCall::LabsSet(input) => {
+            feature_flags::labs_set_command(context, account, command_id, fingerprint, input).await
+        }
         CommandCall::SpaceUpdate {
             welcome_bot,
             standing_work_paused,

@@ -14,6 +14,7 @@ import type {
   Group,
   HostMe,
   InFlightMode,
+  LabFlagView,
   Model,
   NotificationScope,
   Provider,
@@ -30,6 +31,7 @@ import SettingsDialog, {
   type SettingsSectionHead,
 } from "./SettingsDialog";
 import { createDevicePushSetting } from "./settings/DevicePushSetting";
+import type { LabsFlagsStatus } from "./settings/LabsGroup";
 
 export interface SettingsPageProps {
   commands: Commands;
@@ -100,6 +102,11 @@ export interface SettingsPageProps {
   onHostIdentityChange: (identity: HostMe | null) => void;
   // Whether signing out this Desktop client would lock the User out.
   lockedOutIfSignedOut: boolean;
+  // Experimental feature flags and mutators owned by the shell's record feed.
+  labs?: LabFlagView[];
+  flagsStatus?: LabsFlagsStatus;
+  onSetLab?: (key: string, enabled: boolean | null) => Promise<boolean>;
+  onRetryFlags?: () => Promise<void>;
 }
 
 export default function SettingsPage(props: SettingsPageProps) {
@@ -271,6 +278,12 @@ export default function SettingsPage(props: SettingsPageProps) {
       return props.signOutEverywhere;
     },
     onChangePassword: settings.changePassword,
+    get onSetLab() {
+      return props.onSetLab;
+    },
+    get onRetryFlags() {
+      return props.onRetryFlags;
+    },
   };
 
   return (
@@ -417,6 +430,12 @@ export default function SettingsPage(props: SettingsPageProps) {
           },
           get rulesStatus() {
             return props.state.rulesStatus;
+          },
+          get labs() {
+            return props.labs ?? [];
+          },
+          get flagsStatus() {
+            return props.flagsStatus ?? "ready";
           },
           get busy() {
             return props.state.managing;

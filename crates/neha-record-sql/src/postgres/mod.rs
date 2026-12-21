@@ -29,7 +29,7 @@ pub use schema::initialize;
 pub use schema::{RETIRED_SPACE_TABLES, SPACE_TABLES, existing_tables};
 pub use schema::{
     backfill_run_finished_at, clean_space_indexes_valid, space_tables_present, v56_schema_present,
-    v57_schema_present, v58_schema_present, v59_schema_present,
+    v57_schema_present, v58_schema_present, v59_schema_present, v60_schema_present,
 };
 
 #[cfg(any(test, feature = "test-support"))]
@@ -219,10 +219,11 @@ pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> 
             || !schema::v57_schema_present(&mut connection).await?
             || !schema::v58_schema_present(&mut connection).await?
             || !schema::v59_schema_present(&mut connection).await?
+            || !schema::v60_schema_present(&mut connection).await?
             || !schema::clean_space_indexes_valid(&mut connection).await?
         {
             return Err(PostgresError::Config(
-                "the PostgreSQL schema is missing required Space tables, schema 56/57/58/59 objects, or valid clean indexes; run migrate-schema --expand before startup"
+                "the PostgreSQL schema is missing required Space tables, schema 56/57/58/59/60 objects, or valid clean indexes; run migrate-schema --expand before startup"
                     .to_owned(),
             ));
         }

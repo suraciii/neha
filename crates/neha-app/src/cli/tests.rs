@@ -3717,6 +3717,61 @@ fn feature_list_parses_flags_and_formats_labs_and_details() {
         super::feature::format_list(&with_labs, true),
         "channel_weixin\tops\toff\tkill_switch\t[locked_off]\n"
     );
+
+    let Top::Feature {
+        command: super::feature::FeatureCommand::Enable { key, space, json },
+    } = parse(&["feature", "enable", "demo_lab", "--space", "--json"])
+    else {
+        panic!("expected feature enable");
+    };
+    assert_eq!(key, "demo_lab");
+    assert!(space && json);
+
+    let Top::Feature {
+        command: super::feature::FeatureCommand::Disable { key, space, json },
+    } = parse(&["feature", "disable", "demo_lab"])
+    else {
+        panic!("expected feature disable");
+    };
+    assert_eq!(key, "demo_lab");
+    assert!(!space && !json);
+
+    let Top::Feature {
+        command: super::feature::FeatureCommand::Reset { key, space, json },
+    } = parse(&["feature", "reset", "demo_lab", "--space"])
+    else {
+        panic!("expected feature reset");
+    };
+    assert_eq!(key, "demo_lab");
+    assert!(space && !json);
+
+    // Multi-member Space safeguard: solo_local and 1-member Spaces omit --space;
+    // multi-member Spaces require --space.
+    super::feature::require_space_confirmation("enable", "demo_lab", true, 3, false).unwrap();
+    super::feature::require_space_confirmation("enable", "demo_lab", false, 1, false).unwrap();
+    super::feature::require_space_confirmation("enable", "demo_lab", false, 3, true).unwrap();
+    let err = super::feature::require_space_confirmation("disable", "demo_lab", false, 3, false)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("--space"), "{err}");
+
+    let set_result = neha_space::commands::responses::LabsSetResult {
+        revision: 1,
+        lab: neha_space::commands::responses::LabFlagView {
+            key: "demo_lab".to_owned(),
+            scope: neha::flags::LabsScope::User,
+            enabled: true,
+            base_enabled: false,
+            override_enabled: Some(true),
+            can_edit: true,
+            locked_off: false,
+            reason: neha::flags::FlagReason::LabsOptIn,
+        },
+    };
+    assert_eq!(
+        super::feature::format_set(&set_result),
+        "demo_lab\tuser\ton\tlabs_opt_in\n"
+    );
 }
 
 #[test]
@@ -4127,6 +4182,7 @@ fn cli_exposes_every_user_facing_command_call() {
             SpaceSettings,
             SpaceInfo,
             FeatureFlags,
+            LabsSet(_),
             SpaceUpdate { .. },
             SpaceQuotasUpdate { .. },
             UserSetRole { .. },

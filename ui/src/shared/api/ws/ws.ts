@@ -299,6 +299,7 @@ const ARGUMENT_COMMAND_NAMES = [
   "plugin_disable",
   "user_set_role",
   "user_transfer",
+  "labs_set",
   "space_update",
   "space_quotas_update",
   "control_release",
@@ -562,6 +563,15 @@ export class Commands {
    */
   supportsFeatureFlags(): boolean {
     return this.serverCapabilities.has("feature_flags");
+  }
+
+  /**
+   * Whether this Space advertises `labs` in its hello capabilities (protocol 44+).
+   * Before the greeting, or against an older Space, returns false so the client
+   * never sends an unknown `labs_set` command.
+   */
+  supportsLabs(): boolean {
+    return this.serverCapabilities.has("labs");
   }
 
   /**
@@ -946,6 +956,7 @@ export class Commands {
             "message_pagination_v1",
             "message_files_v1",
             "outgoing_draft_v1",
+            "labs",
             "voice_input",
           ],
         };
