@@ -1518,6 +1518,7 @@ impl SpaceServer {
             &self.state,
             self.locks.groups(),
             &self.runs,
+            self.standing.limits.max_concurrent_runs_per_bot,
         )
         .await
         {
@@ -1757,6 +1758,10 @@ impl SpaceServer {
             .route("/internal/spaces/{id}/wake", post(wake_space))
             .route("/metrics", any(metrics))
             .route("/api/me", get(me))
+            .route(
+                "/api/me/locale",
+                axum::routing::put(crate::commands::channel_api::set_my_locale),
+            )
             .route("/api/diagnostics", get(diagnostics))
             .route("/api/logout", post(logout))
             .route("/api/push", get(push_status))

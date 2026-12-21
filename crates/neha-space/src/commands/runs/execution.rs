@@ -919,6 +919,7 @@ pub(crate) async fn finish_run_with(
     let screens: &crate::screens::Screens = &plane.screens;
     let locks: &crate::commands::Locks = &plane.locks;
     let runs: &RunQueue = &plane.runs;
+    let mut screen_lease_guard = crate::screens::RunScreenLeaseGuard::new(screens, pending.run);
 
     let computer = pending.computer;
     // A Vault entry that cannot be read no longer stops the run: each
@@ -1226,7 +1227,7 @@ pub(crate) async fn finish_run_with(
         plane: Some(plane),
     };
     let meter = meter.unwrap_or_else(|| build_run_usage_meter(plane, &pending));
-    Box::pin(execute_run(RunExecution {
+    let result = Box::pin(execute_run(RunExecution {
         store,
         state,
         model,
@@ -1248,7 +1249,11 @@ pub(crate) async fn finish_run_with(
         meter: Some(meter),
     }))
     .await
-    .map_err(ApiError::from)
+    .map_err(ApiError::from);
+    if matches!(result, Ok(Finished::Waiting | Finished::SteersPending)) {
+        screen_lease_guard.keep();
+    }
+    result
 }
 
 /// Reads the Deployment's preconfigured OAuth clients only when the Bot has

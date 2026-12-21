@@ -150,12 +150,56 @@
     min-width: 0;
   }
 
-  .settings-account__sessions-head {
+  .settings-account__sessions-block {
+    display: grid;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .settings-account__subhead {
     display: flex;
+    align-items: baseline;
+    gap: var(--sp-2);
+    font-size: var(--text-md);
+    line-height: 1.3;
+    font-weight: 600;
+    letter-spacing: var(--tracking-tight);
+  }
+
+  .settings-account__count {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .settings-account__sessions-toggle {
+    justify-self: start;
+  }
+
+  .settings-account__session-wide {
+    width: 100%;
+  }
+
+  .settings-account__signout {
+    display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: var(--sp-2);
-    flex-wrap: wrap;
+    gap: var(--sp-2) var(--sp-3);
+    padding-top: var(--sp-3);
+    border-top: 1px solid var(--line);
+  }
+
+  /* A personal Local Space in the Desktop app has no way back in without a
+   password or passkey: the two sign-out exits become this one recovery note
+   instead of offering an action that would lock the User out. */
+  .settings-account__session-locked {
+    flex-basis: 100%;
+    padding: var(--sp-3);
+    border: 1px solid var(--line-soft);
+    border-radius: var(--r-sm);
+    background: var(--sunken);
   }
 
   .settings-account__session.row {

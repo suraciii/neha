@@ -564,6 +564,7 @@ async fn remove_account_inner(
     if !appended.existing && had_secret_writes {
         context.mcp_tools.invalidate();
     }
+    server.channels.forget_user_locale(account.id).await;
     Ok(())
 }
 

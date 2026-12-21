@@ -766,6 +766,7 @@ export interface ApiErrorBody {
 export interface RunProgress {
   status: "queued" | "running";
   position?: number;
+  busyElsewhere?: boolean;
 }
 
 // How one tool action of a Run is doing.

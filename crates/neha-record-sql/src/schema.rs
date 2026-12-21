@@ -10,15 +10,15 @@ use neha::search::normalize_search_character;
 
 pub use neha::schema::{
     APPROVAL_EXCEPTIONS_SCHEMA_VERSION, BACKGROUND_PROCESSES_SCHEMA_VERSION,
-    COMMAND_TTL_SCHEMA_VERSION, COMPUTE_POOLS_SPACE_SCHEMA_VERSION,
-    CONFIG_ENTITIES_SOT_SCHEMA_VERSION, CORE_ENTITIES_SOT_SCHEMA_VERSION,
-    DIGEST_WATERMARKS_SCHEMA_VERSION, EVENT_RETENTION_SCHEMA_VERSION,
-    LABS_OVERRIDES_SCHEMA_VERSION, LARGE_COLLECTIONS_SOT_SCHEMA_VERSION,
-    LIBRARY_PINS_SCHEMA_VERSION, PAGE_PUBLIC_LINKS_SCHEMA_VERSION,
-    PROJ_TABLES_RENAMED_SCHEMA_VERSION, RUN_ACTIONS_SOT_SCHEMA_VERSION,
-    RUN_FINISHED_AT_SCHEMA_VERSION, SCHEMA_VERSION, SPACE_ENTITIES_RETIRED_SCHEMA_VERSION,
-    SchemaError, WORKSPACE_ARCHIVES_SCHEMA_VERSION, build_schema_version, parse_schema_build_label,
-    schema_build_label,
+    CHANNEL_AUX_AND_LOCALE_SCHEMA_VERSION, COMMAND_TTL_SCHEMA_VERSION,
+    COMPUTE_POOLS_SPACE_SCHEMA_VERSION, CONFIG_ENTITIES_SOT_SCHEMA_VERSION,
+    CORE_ENTITIES_SOT_SCHEMA_VERSION, DIGEST_WATERMARKS_SCHEMA_VERSION,
+    EVENT_RETENTION_SCHEMA_VERSION, LABS_OVERRIDES_SCHEMA_VERSION,
+    LARGE_COLLECTIONS_SOT_SCHEMA_VERSION, LIBRARY_PINS_SCHEMA_VERSION,
+    PAGE_PUBLIC_LINKS_SCHEMA_VERSION, PROJ_TABLES_RENAMED_SCHEMA_VERSION,
+    RUN_ACTIONS_SOT_SCHEMA_VERSION, RUN_FINISHED_AT_SCHEMA_VERSION, SCHEMA_VERSION,
+    SPACE_ENTITIES_RETIRED_SCHEMA_VERSION, SchemaError, WORKSPACE_ARCHIVES_SCHEMA_VERSION,
+    build_schema_version, parse_schema_build_label, schema_build_label,
 };
 
 /// Maps a SQL backend failure into the pure schema error, preserving
@@ -225,14 +225,29 @@ pub const V59_TABLES: [&str; 1] = ["approval_exceptions"];
 /// can page it.
 pub const V60_TABLES: [&str; 1] = ["labs_overrides"];
 
-/// The auxiliary table added by the additive schema 61 expansion.
+/// The three independent auxiliary tables added by the additive schema 61
+/// expansion.
+///
+/// `channel_delivered_cards` persists delivered waiting cards and optional
+/// Telegram `external_message_id` mappings across restarts and Cluster
+/// passivations; `channel_missed_notices` holds a bounded digest of WeChat
+/// notices skipped while the 24-hour window was closed; `user_locales` holds
+/// each User's synced UI locale (`en-US` / `zh-CN`). None is projected from
+/// events, so replay and projection resets leave them untouched. All three are
+/// standard rowid tables so the offline migrator can page them.
+pub const V61_TABLES: [&str; 3] = [
+    "channel_delivered_cards",
+    "channel_missed_notices",
+    "user_locales",
+];
+
+/// The auxiliary table added by the additive schema 63 expansion.
 ///
 /// `digest_watermarks` holds each User's Attention Digest read position: the
 /// record cursor and wall time they last marked every recent Board Task result
 /// seen. It is a preference written and read directly, never an event
 /// projection: replay and projection resets leave it untouched.
-pub const V61_TABLES: [&str; 1] = ["digest_watermarks"];
-
+pub const V63_TABLES: [&str; 1] = ["digest_watermarks"];
 /// The projection table added by the additive schema 38 expansion.
 ///
 /// `file_scopes` keys a File by `(chat_id, file_id)`, so a cold read can
@@ -704,6 +719,7 @@ pub const V38_TASK_READY_INDEX: &str = "CREATE INDEX IF NOT EXISTS tasks_group_r
 
 /// Supports the queue's active-Run count without terminal history.
 pub const V38_ACTIVE_BOT_INDEX: &str = "CREATE INDEX IF NOT EXISTS runs_active_bot ON runs(bot_id, seq) WHERE subagent IS NULL AND status IN ('queued', 'running')";
+pub const V62_ACTIVE_BOT_CHAT_INDEX: &str = "CREATE INDEX IF NOT EXISTS runs_active_bot_chat ON runs(bot_id, chat_id, seq) WHERE subagent IS NULL AND status IN ('queued', 'running')";
 
 /// Supports one Bot's finished, unread Subagent deliveries.
 pub const V38_PENDING_DELIVERY_INDEX: &str = "CREATE INDEX IF NOT EXISTS runs_pending_delivery ON runs(bot_id, seq) WHERE subagent IS NOT NULL AND delivered = 0 AND status IN ('succeeded', 'failed', 'cancelled')";
@@ -1291,19 +1307,51 @@ pub const VERSION_SIXTY_STATEMENTS: &[&str] = &["CREATE TABLE IF NOT EXISTS labs
         CHECK (scope IN ('space', 'user')), \
         CHECK ((scope = 'space' AND user_id = '') OR (scope = 'user' AND user_id <> '')))"];
 
-/// Version 61 adds the `digest_watermarks` preference table: one row per User
+/// Version 61 adds three independent auxiliary tables:
+/// `channel_delivered_cards`, `channel_missed_notices`, and `user_locales`.
+///
+/// All three are standard rowid tables (no `WITHOUT ROWID`) using only
+/// portable SQL types shared with PostgreSQL.
+///
+/// Applied idempotently inside `ensure_v61_schema` from `ensure_v37_columns`,
+/// so partial synthetic restore fixtures are safe.
+pub const VERSION_SIXTY_ONE_STATEMENTS: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS channel_delivered_cards (\
+        connection_id TEXT NOT NULL, card_kind TEXT NOT NULL, card_id TEXT NOT NULL, \
+        chat_id TEXT NOT NULL, external_message_id TEXT, created_at BIGINT NOT NULL, \
+        PRIMARY KEY (connection_id, card_kind, card_id))",
+    "CREATE INDEX IF NOT EXISTS channel_delivered_cards_card \
+        ON channel_delivered_cards(card_kind, card_id)",
+    "CREATE TABLE IF NOT EXISTS channel_missed_notices (\
+        id TEXT NOT NULL, connection_id TEXT NOT NULL, kind TEXT NOT NULL, \
+        summary TEXT NOT NULL, created_at BIGINT NOT NULL, \
+        PRIMARY KEY (connection_id, id))",
+    "CREATE INDEX IF NOT EXISTS channel_missed_notices_conn_created \
+        ON channel_missed_notices(connection_id, created_at, id)",
+    "CREATE TABLE IF NOT EXISTS user_locales (\
+        user_id TEXT NOT NULL, locale TEXT NOT NULL, updated_at BIGINT NOT NULL, \
+        PRIMARY KEY (user_id))",
+];
+
+/// Version 62 adds the partial index `runs_active_bot_chat` for per-`(bot, chat)`
+/// Main-lane scheduling, queue-place, and active-lane-count queries.
+///
+/// Applied idempotently inside `ensure_v37_columns` once the `runs` table and
+/// its columns exist, so partial synthetic restore fixtures are safe.
+pub const VERSION_SIXTY_TWO_STATEMENTS: &[&str] = &[];
+
+/// Version 63 adds the `digest_watermarks` preference table: one row per User
 /// holding the record cursor and wall time they last marked the Attention
 /// Digest seen.
 ///
 /// A standard rowid table (no `WITHOUT ROWID`) so the offline migrator can
 /// page it, and every column is a portable type.
 ///
-/// Applied idempotently inside `ensure_v61_schema` from `ensure_v37_columns`
-/// after `ensure_v60_schema`, so partial synthetic restore fixtures are safe.
-pub const VERSION_SIXTY_ONE_STATEMENTS: &[&str] =
+/// Applied idempotently inside `ensure_v63_schema` from `ensure_v37_columns`
+/// after `ensure_v61_schema`, so partial synthetic restore fixtures are safe.
+pub const VERSION_SIXTY_THREE_STATEMENTS: &[&str] =
     &["CREATE TABLE IF NOT EXISTS digest_watermarks (\
         user_id TEXT PRIMARY KEY, seen_seq BIGINT NOT NULL, seen_at BIGINT NOT NULL)"];
-
 /// The statements for each schema version, in upgrade order.
 ///
 /// The array's length is the supported schema version, so adding a version
@@ -1373,6 +1421,8 @@ const MIGRATIONS: [&[&str]; SCHEMA_VERSION as usize] = [
     VERSION_FIFTY_NINE_STATEMENTS,
     VERSION_SIXTY_STATEMENTS,
     VERSION_SIXTY_ONE_STATEMENTS,
+    VERSION_SIXTY_TWO_STATEMENTS,
+    VERSION_SIXTY_THREE_STATEMENTS,
 ];
 async fn read_version_and_gate(
     connection: &mut SqliteConnection,
@@ -1573,6 +1623,7 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
     ensure_v59_schema(connection).await?;
     ensure_v60_schema(connection).await?;
     ensure_v61_schema(connection).await?;
+    ensure_v63_schema(connection).await?;
     // A restored or partially-created database may predate the runs
     // table; it has no Subagent columns to add yet.
     let present: i64 = sqlx::query_scalar(
@@ -1692,6 +1743,12 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
             .execute(&mut *connection)
             .await
             .map_err(crate::schema::schema_database)?;
+        if columns.iter().any(|known| known == "chat_id") {
+            sqlx::query(V62_ACTIVE_BOT_CHAT_INDEX)
+                .execute(&mut *connection)
+                .await
+                .map_err(crate::schema::schema_database)?;
+        }
         sqlx::query(V38_PENDING_DELIVERY_INDEX)
             .execute(&mut *connection)
             .await
@@ -3242,12 +3299,11 @@ async fn ensure_v60_schema(connection: &mut SqliteConnection) -> Result<(), Sche
     Ok(())
 }
 
-/// Creates the schema 61 `digest_watermarks` preference table once the base
-/// record `events` table exists.
+/// Creates the schema 61 channel auxiliary and user-locale tables once the
+/// base `events` table exists.
 ///
-/// Watermarks are written directly beside the record, never projected from
-/// events, so an upgraded Space needs no rebuild: the empty table is already
-/// correct.
+/// None of these tables is projected from events, so an upgraded Space needs
+/// no rebuild and the empty tables are immediately ready.
 async fn ensure_v61_schema(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
     let has_events: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'events'",
@@ -3267,6 +3323,30 @@ async fn ensure_v61_schema(connection: &mut SqliteConnection) -> Result<(), Sche
     Ok(())
 }
 
+/// Creates the schema 63 `digest_watermarks` preference table once the base
+/// record `events` table exists.
+///
+/// Watermarks are written directly beside the record, never projected from
+/// events, so an upgraded Space needs no rebuild: the empty table is already
+/// correct.
+async fn ensure_v63_schema(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
+    let has_events: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'events'",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    if has_events == 0 {
+        return Ok(());
+    }
+    for statement in VERSION_SIXTY_THREE_STATEMENTS {
+        sqlx::query(sqlx::AssertSqlSafe(*statement))
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
+    Ok(())
+}
 /// Migrates all remaining 31 entity kinds from `space_entities` into their
 /// canonical schema 52 tables (and `proj_questions`), then deletes the retired
 /// entity rows.

@@ -199,8 +199,16 @@ pub async fn handle(server: &Arc<SpaceServer>, inbound: ChannelInbound) -> Resul
     if let Some(updated) = server.channels.connection(connection.id) {
         connection = updated;
     }
-    let locale = server.channels.locale_for(&connection, None);
     let account = server.plane.acting_account(connection.user_id)?;
+    let locale = server.channels.resolve_locale(&connection, None).await;
+    if connection.kind == ChannelKind::Weixin {
+        let missed = server.channels.take_missed_notices(connection.id).await;
+        if !missed.is_empty() {
+            let summaries: Vec<String> = missed.into_iter().map(|m| m.summary).collect();
+            let digest = copy::missed_notices_digest(locale, &summaries);
+            reply(server, &connection, &digest).await;
+        }
+    }
     let now = crate::channel::now_micros();
     let session = Session {
         id: Id::new(),
@@ -516,6 +524,38 @@ async fn handle_callback(
         Err(_) => return Ok(()),
     };
     let parsed = parse_callback_data(&callback.data);
+    let settled_card: Option<(crate::channel::service::DeliveredCardKind, Id)> = match parsed {
+        Some(CallbackAction::Approval { approval, .. }) => Some((
+            crate::channel::service::DeliveredCardKind::Approval,
+            approval,
+        )),
+        Some(CallbackAction::QuestionOption { question, .. })
+        | Some(CallbackAction::QuestionSkip { question }) => Some((
+            crate::channel::service::DeliveredCardKind::Question,
+            question,
+        )),
+        Some(CallbackAction::TakeoverDecline { request }) => Some((
+            crate::channel::service::DeliveredCardKind::Takeover,
+            request,
+        )),
+        Some(CallbackAction::VaultDecline { request }) => {
+            Some((crate::channel::service::DeliveredCardKind::Vault, request))
+        }
+        None => None,
+    };
+    // Claim this connection's delivered-card row BEFORE running `execute(...)`
+    // so the broadcast settle hook cannot race and double-edit the same card.
+    // If the action leaves the keyboard intact (e.g. failure or unsupported
+    // `Always`), we restore the row below.
+    let taken_card = match settled_card {
+        Some((kind, card_id)) => {
+            server
+                .channels
+                .take_delivered_card_for_connection(connection.id, kind, card_id)
+                .await
+        }
+        None => None,
+    };
     let (outcome_text, clear_keyboard): (String, bool) = match parsed {
         Some(CallbackAction::Approval { approval, kind }) => {
             if !approval_pending(server, approval).await {
@@ -704,15 +744,20 @@ async fn handle_callback(
     let _ = client
         .answer_callback_query(&callback.callback_query_id, Some(&outcome_text))
         .await;
-    if clear_keyboard && let Ok(message_id) = callback.external_message_id.parse::<i64>() {
-        let _ = client
-            .edit_message_text(
-                &connection.external_user_id,
-                message_id,
-                &outcome_text,
-                Some(&InlineKeyboard::empty()),
-            )
-            .await;
+    if clear_keyboard {
+        if let Ok(message_id) = callback.external_message_id.parse::<i64>() {
+            let _send = server.channels.lock_send(connection.id).await;
+            let _ = client
+                .edit_message_text(
+                    &connection.external_user_id,
+                    message_id,
+                    &outcome_text,
+                    Some(&InlineKeyboard::empty()),
+                )
+                .await;
+        }
+    } else if let Some(row) = taken_card {
+        server.channels.restore_delivered_card(row).await;
     }
     Ok(())
 }
@@ -1408,7 +1453,10 @@ async fn bare_reply(
     account: Id,
     target_chat: Id,
 ) -> BareReply {
-    let delivered = server.channels.delivered_cards(connection.id);
+    let delivered = server
+        .channels
+        .delivered_cards_persisted(connection.id)
+        .await;
     if delivered.is_empty() {
         return BareReply::None;
     }

@@ -1337,6 +1337,10 @@ async fn opening_a_version_thirty_seven_database_adds_expanded_run_columns() {
         .execute(&mut connection)
         .await
         .unwrap();
+    sqlx::query("DROP INDEX IF EXISTS runs_active_bot_chat")
+        .execute(&mut connection)
+        .await
+        .unwrap();
     sqlx::query("DROP INDEX IF EXISTS runs_pending_delivery")
         .execute(&mut connection)
         .await
@@ -4909,7 +4913,6 @@ async fn upgrades_a_version_fifty_eight_database_to_schema_fifty_nine_and_adds_a
         (fresh_columns, fresh_ddl)
     );
 }
-
 #[tokio::test]
 async fn upgrades_a_version_fifty_nine_database_to_schema_sixty_and_adds_labs_overrides() {
     async fn labs_shape(
@@ -5000,7 +5003,14 @@ async fn upgrades_a_version_fifty_nine_database_to_schema_sixty_and_adds_labs_ov
 
     migrate(&mut legacy).await.unwrap();
     assert_eq!(user_version(&mut legacy).await, SCHEMA_VERSION);
-    assert_eq!(min_reader_version(&mut legacy).await, SCHEMA_VERSION);
+    assert_eq!(
+        min_reader_version(&mut legacy).await,
+        if 59 >= SCHEMA_VERSION - 2 {
+            SCHEMA_VERSION
+        } else {
+            59
+        }
+    );
     assert_eq!(
         labs_shape(&mut legacy).await,
         (fresh_columns.clone(), fresh_ddl.clone())
@@ -5027,9 +5037,131 @@ async fn upgrades_a_version_fifty_nine_database_to_schema_sixty_and_adds_labs_ov
     migrate(&mut legacy).await.unwrap();
     assert_eq!(labs_shape(&mut legacy).await, (fresh_columns, fresh_ddl));
 }
+#[tokio::test]
+async fn upgrades_a_version_sixty_database_to_schema_sixty_one_and_adds_channel_aux_and_locale_tables()
+ {
+    let mut fresh = connection().await;
+    migrate(&mut fresh).await.unwrap();
+    for table in [
+        "channel_delivered_cards",
+        "channel_missed_notices",
+        "user_locales",
+    ] {
+        assert!(
+            table_exists(&mut fresh, table).await,
+            "a fresh schema 61 database carries {table}"
+        );
+        let ddl: String =
+            sqlx::query_scalar("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?")
+                .bind(table)
+                .fetch_one(&mut fresh)
+                .await
+                .unwrap();
+        assert!(
+            !ddl.to_ascii_uppercase().contains("WITHOUT ROWID"),
+            "{table} keeps standard rowid for offline migration: {ddl}"
+        );
+    }
+
+    let mut legacy = connection().await;
+    migrate(&mut legacy).await.unwrap();
+    for table in [
+        "channel_delivered_cards",
+        "channel_missed_notices",
+        "user_locales",
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
+            .execute(&mut legacy)
+            .await
+            .unwrap();
+        assert!(!table_exists(&mut legacy, table).await);
+    }
+    sqlx::query("PRAGMA user_version = 60")
+        .execute(&mut legacy)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE meta SET value = '60' WHERE key = 'min_reader_version'")
+        .execute(&mut legacy)
+        .await
+        .unwrap();
+
+    migrate(&mut legacy).await.unwrap();
+    assert_eq!(user_version(&mut legacy).await, SCHEMA_VERSION);
+    assert_eq!(
+        min_reader_version(&mut legacy).await,
+        if 60 >= SCHEMA_VERSION - 2 {
+            SCHEMA_VERSION
+        } else {
+            60
+        }
+    );
+    for table in [
+        "channel_delivered_cards",
+        "channel_missed_notices",
+        "user_locales",
+    ] {
+        assert!(
+            table_exists(&mut legacy, table).await,
+            "v60 -> v61 upgrade must create {table}"
+        );
+    }
+}
+
+async fn index_exists(connection: &mut SqliteConnection, name: &str) -> bool {
+    let count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?")
+            .bind(name)
+            .fetch_one(connection)
+            .await
+            .unwrap();
+    count == 1
+}
 
 #[tokio::test]
-async fn upgrades_a_version_sixty_database_to_schema_sixty_one_and_adds_digest_watermarks() {
+async fn upgrades_a_version_sixty_one_database_to_schema_sixty_two_and_adds_active_bot_chat_index()
+{
+    let mut legacy = connection().await;
+    migrate(&mut legacy).await.unwrap();
+
+    sqlx::query("DROP INDEX IF EXISTS runs_active_bot_chat")
+        .execute(&mut legacy)
+        .await
+        .unwrap();
+    assert!(
+        !index_exists(&mut legacy, "runs_active_bot_chat").await,
+        "a schema 61 database has no runs_active_bot_chat index"
+    );
+    sqlx::query("PRAGMA user_version = 61")
+        .execute(&mut legacy)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE meta SET value = '61' WHERE key = 'min_reader_version'")
+        .execute(&mut legacy)
+        .await
+        .unwrap();
+
+    migrate(&mut legacy).await.unwrap();
+    assert_eq!(user_version(&mut legacy).await, SCHEMA_VERSION);
+    assert_eq!(min_reader_version(&mut legacy).await, SCHEMA_VERSION);
+    assert!(
+        index_exists(&mut legacy, "runs_active_bot_chat").await,
+        "the v61 -> v62 upgrade must install runs_active_bot_chat"
+    );
+
+    // Re-running is idempotent and repairs a dropped index on a current schema.
+    migrate(&mut legacy).await.unwrap();
+    assert!(index_exists(&mut legacy, "runs_active_bot_chat").await);
+    sqlx::query("DROP INDEX runs_active_bot_chat")
+        .execute(&mut legacy)
+        .await
+        .unwrap();
+    migrate(&mut legacy).await.unwrap();
+    assert_eq!(user_version(&mut legacy).await, SCHEMA_VERSION);
+    assert!(index_exists(&mut legacy, "runs_active_bot_chat").await);
+}
+
+#[tokio::test]
+async fn upgrades_a_version_sixty_two_database_to_schema_sixty_three_and_adds_digest_watermarks() {
     async fn watermark_shape(
         connection: &mut SqliteConnection,
     ) -> (Vec<(String, String, i64, i64)>, String) {
@@ -5086,18 +5218,18 @@ async fn upgrades_a_version_sixty_database_to_schema_sixty_one_and_adds_digest_w
         "one watermark row per User"
     );
 
-    // Simulate a schema 60 database predating digest_watermarks.
+    // Simulate a schema 62 database predating digest_watermarks.
     let mut legacy = connection().await;
     migrate(&mut legacy).await.unwrap();
     sqlx::query("DROP TABLE digest_watermarks")
         .execute(&mut legacy)
         .await
         .unwrap();
-    sqlx::query("PRAGMA user_version = 60")
+    sqlx::query("PRAGMA user_version = 62")
         .execute(&mut legacy)
         .await
         .unwrap();
-    sqlx::query("UPDATE meta SET value = '60' WHERE key = 'min_reader_version'")
+    sqlx::query("UPDATE meta SET value = '62' WHERE key = 'min_reader_version'")
         .execute(&mut legacy)
         .await
         .unwrap();

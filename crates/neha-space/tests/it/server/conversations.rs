@@ -390,6 +390,7 @@ async fn a_chat_send_returns_the_target_receipt() {
         run,
         position,
         cwd,
+        busy_elsewhere,
     } = parsed.targets.first().expect("one target")
     else {
         panic!("a queued target: {receipt}");
@@ -397,6 +398,7 @@ async fn a_chat_send_returns_the_target_receipt() {
     assert_eq!(*target_bot, bot);
     assert_eq!(*position, 1);
     assert!(cwd.is_none());
+    assert!(busy_elsewhere.is_none());
     assert_eq!(wait_run(&mut socket, *run).await["status"], "succeeded");
 
     // A Group Message that addresses no Bot still has a receipt.

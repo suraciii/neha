@@ -2098,6 +2098,7 @@ struct LimitsSettings {
     standing_work_max_actions: Option<u32>,
     standing_work_auto_pause_failures: Option<u32>,
     max_thread_handoffs: Option<u32>,
+    max_concurrent_runs_per_bot: Option<u32>,
     max_concurrent_subagents: Option<u32>,
     max_subagent_depth: Option<u32>,
     max_subagent_deliveries: Option<u32>,
@@ -2153,6 +2154,9 @@ impl LimitsSettings {
         let max_thread_handoffs = self
             .max_thread_handoffs
             .unwrap_or(default.max_thread_handoffs);
+        let max_concurrent_runs_per_bot = self
+            .max_concurrent_runs_per_bot
+            .unwrap_or(default.max_concurrent_runs_per_bot);
         let max_concurrent_subagents = self
             .max_concurrent_subagents
             .unwrap_or(default.max_concurrent_subagents);
@@ -2195,6 +2199,11 @@ impl LimitsSettings {
                 1_000,
             ),
             ("max_thread_handoffs", max_thread_handoffs, 32),
+            (
+                "max_concurrent_runs_per_bot",
+                max_concurrent_runs_per_bot,
+                64,
+            ),
             ("max_concurrent_subagents", max_concurrent_subagents, 64),
             ("max_subagent_depth", max_subagent_depth, 8),
             ("max_subagent_deliveries", max_subagent_deliveries, 64),
@@ -2218,6 +2227,7 @@ impl LimitsSettings {
             standing_work_max_actions,
             standing_work_auto_pause_failures,
             max_thread_handoffs,
+            max_concurrent_runs_per_bot,
             max_concurrent_subagents,
             max_subagent_depth,
             max_subagent_deliveries,

@@ -867,8 +867,12 @@ fn write_send_targets(
                 run,
                 position,
                 cwd,
+                busy_elsewhere,
             } => {
                 write!(out, "queued (position {position}) run {run} bot {bot}")?;
+                if busy_elsewhere == &Some(true) {
+                    write!(out, " (busy elsewhere)")?;
+                }
                 if let Some(cwd) = cwd {
                     write!(out, " cwd {cwd}")?;
                 }
@@ -2318,6 +2322,7 @@ mod tests {
                         run,
                         position: 2,
                         cwd: Some("/work".to_owned()),
+                        busy_elsewhere: None,
                     },
                     DispatchTarget::Steered { bot, run },
                     DispatchTarget::Answered { bot, run, question },

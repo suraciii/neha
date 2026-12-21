@@ -12,7 +12,7 @@ use neha_record_sql::postgres::schema::{
     finalize_event_delete_guard, preserve_finalized_event_delete_guard, quote_pg_identifier,
     release_schema_session_lock, space_tables_present, table_exists, v56_schema_present,
     v57_schema_present, v58_schema_present, v59_schema_present, v60_schema_present,
-    v61_schema_present,
+    v61_schema_present, v63_schema_present,
 };
 use neha_record_sql::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 use sqlx::Connection as _;
@@ -411,13 +411,14 @@ async fn verify_contract_objects_present(
         || !v59_schema_present(connection).await?
         || !v60_schema_present(connection).await?
         || !v61_schema_present(connection).await?
+        || !v63_schema_present(connection).await?
         || !clean_space_indexes_valid(connection).await?
         || !host_v15_schema_present(connection).await?
         || !host_v16_schema_present(connection).await?
         || !host_v17_schema_present(connection).await?
     {
         return Err(PostgresError::Config(
-            "contract requires Space tables, schema 56, 57, 58, 59, 60, 61 (including valid clean indexes), and Host schema 15/16/17 objects; run migrate-schema --expand first"
+            "contract requires Space tables, schema 56, 57, 58, 59, 60, 61, 63 (including valid clean indexes), and Host schema 15/16/17 objects; run migrate-schema --expand first"
                 .to_owned(),
         ));
     }
@@ -555,7 +556,7 @@ mod tests {
     use neha_record_sql::postgres::{PostgresError, drop_test_schema};
     use neha_record_sql::schema::{
         SCHEMA_VERSION, V37_TABLES, V38_TABLES, V56_TABLES, V58_TABLES, V59_TABLES, V60_TABLES,
-        V61_TABLES,
+        V61_TABLES, V63_TABLES,
     };
     use neha_space::test_support::postgres::purge_space_for_test as purge;
     use sqlx::Connection as _;
@@ -958,6 +959,7 @@ mod tests {
             .chain(V59_TABLES)
             .chain(V60_TABLES)
             .chain(V61_TABLES)
+            .chain(V63_TABLES)
             .chain(["space_worker_cleanups"])
         {
             sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -1115,6 +1117,7 @@ mod tests {
             .chain(V59_TABLES)
             .chain(V60_TABLES)
             .chain(V61_TABLES)
+            .chain(V63_TABLES)
         {
             let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
                 .bind(table)
@@ -1535,6 +1538,7 @@ mod tests {
             .chain(V59_TABLES)
             .chain(V60_TABLES)
             .chain(V61_TABLES)
+            .chain(V63_TABLES)
         {
             let columns: Vec<(String, String)> = sqlx::query_as(
                 "SELECT column_name, data_type FROM information_schema.columns \
@@ -1606,6 +1610,7 @@ mod tests {
             .chain(V59_TABLES)
             .chain(V60_TABLES)
             .chain(V61_TABLES)
+            .chain(V63_TABLES)
         {
             let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "SELECT COUNT(*) FROM {table} WHERE space_id = $1"
@@ -1882,16 +1887,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn postgres_v57_expand_backfills_finished_at_and_advances_to_v59_until_contract() {
+    async fn postgres_v61_expand_backfills_finished_at_and_advances_to_v63_until_contract() {
         let Some(url) = test_database_url() else {
-            eprintln!("skipping PostgreSQL v57 rollout test: NEHA_TEST_DATABASE_URL is not set");
+            eprintln!("skipping PostgreSQL v61 rollout test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
-        const CHILD_ENV: &str = "NEHA_TEST_V57_ROLLOUT_CHILD";
+        const CHILD_ENV: &str = "NEHA_TEST_V61_ROLLOUT_CHILD";
         if std::env::var_os(CHILD_ENV).is_none() {
             let output = Command::new(std::env::current_exe().unwrap())
                 .args([
-                    "postgres_v57_expand_backfills_finished_at_and_advances_to_v59_until_contract",
+                    "postgres_v61_expand_backfills_finished_at_and_advances_to_v63_until_contract",
                     "--nocapture",
                 ])
                 .env(CHILD_ENV, "1")
@@ -1901,7 +1906,7 @@ mod tests {
                 .unwrap();
             assert!(
                 output.status.success(),
-                "v57 rollout child failed:\n{}\n{}",
+                "v60 rollout child failed:\n{}\n{}",
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
             );
@@ -1912,20 +1917,24 @@ mod tests {
         let admin = test_admin_pool(&url, &schema).await.unwrap();
         let mut conn = admin.acquire().await.unwrap();
 
-        // Rewind to an authentic N-2 (59/59) baseline predating schema 60/61.
+        // Rewind to an authentic N-2 (61/61) baseline predating schema 62/63.
         for statement in [
-            "DROP TABLE IF EXISTS labs_overrides",
             "DROP TABLE IF EXISTS digest_watermarks",
+            "DROP INDEX IF EXISTS runs_active_bot_chat",
         ] {
             sqlx::query(statement).execute(&mut *conn).await.unwrap();
         }
         sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
-            .bind(59)
+            .bind(61)
             .execute(&mut *conn)
             .await
             .unwrap();
-        assert!(!super::v60_schema_present(&mut conn).await.unwrap());
-        assert!(!super::v61_schema_present(&mut conn).await.unwrap());
+        assert!(super::v58_schema_present(&mut conn).await.unwrap());
+        assert!(super::v59_schema_present(&mut conn).await.unwrap());
+        assert!(super::v60_schema_present(&mut conn).await.unwrap());
+        assert!(super::v61_schema_present(&mut conn).await.unwrap());
+        assert!(!super::v63_schema_present(&mut conn).await.unwrap());
+        assert!(!super::clean_space_indexes_valid(&mut conn).await.unwrap());
 
         // Seed a Space with an unpruned terminal Run and a pruned terminal Run
         // written before `finished_at` was backfilled (no `finished_at`).
@@ -1972,19 +1981,20 @@ mod tests {
             tx.commit().await.unwrap();
         }
 
-        // 1. Expand keeps the v57 objects, installs the v58/v59/v60/v61 tables,
-        //    backfills `run-pre-expand`, skips `run-pruned`, and keeps
-        //    `neha.migration_resume` active while `min_reader_version < 57`.
+        // 1. Expand keeps the v61 objects, installs the v62 index and v63
+        //    table, backfills `run-pre-expand`, skips `run-pruned`, and keeps
+        //    the physical version at 61 until contract.
         let expanded = super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Expand)
             .await
             .unwrap();
-        assert_eq!(expanded.space_version, 59);
-        assert_eq!(expanded.space_min_reader_version, 59);
+        assert_eq!(expanded.space_version, 61);
+        assert_eq!(expanded.space_min_reader_version, 61);
         assert!(super::v57_schema_present(&mut conn).await.unwrap());
         assert!(super::v58_schema_present(&mut conn).await.unwrap());
         assert!(super::v59_schema_present(&mut conn).await.unwrap());
         assert!(super::v60_schema_present(&mut conn).await.unwrap());
         assert!(super::v61_schema_present(&mut conn).await.unwrap());
+        assert!(super::v63_schema_present(&mut conn).await.unwrap());
         assert!(super::clean_space_indexes_valid(&mut conn).await.unwrap());
 
         let pre_expand_finished: Option<i64> = sqlx::query_scalar(
@@ -2063,7 +2073,7 @@ mod tests {
             tx.commit().await.unwrap();
         }
 
-        // 2. Contract delta-backfills `run-during-expand`, advances to 59/59,
+        // 2. Contract delta-backfills `run-during-expand`, advances to 63/63,
         //    and removes `neha.migration_resume` permanently (even if `--expand`
         //    is re-run afterwards!).
         let contracted =
@@ -2084,7 +2094,7 @@ mod tests {
             Some(1_700_000_000_999_000),
             "contract delta backfill must catch Runs finished by N-1 pods during expand"
         );
-        // Re-running expand on contracted 59/59 must NOT reopen `neha.migration_resume`.
+        // Re-running expand on contracted 63/63 must NOT reopen `neha.migration_resume`.
         super::run_migrate_schema_on_connection(&mut conn, SchemaMigration::Expand)
             .await
             .unwrap();
@@ -2116,7 +2126,7 @@ mod tests {
                 .unwrap_err();
             assert!(
                 err.to_string().contains("not draining"),
-                "contracted 59/59 (even after re-expand) must reject neha.migration_resume: {err}"
+                "contracted 63/63 (even after re-expand) must reject neha.migration_resume: {err}"
             );
             tx.rollback().await.unwrap();
         }

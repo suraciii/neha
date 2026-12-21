@@ -306,7 +306,7 @@ target/debug/neha model default "$MODEL_ID"
 
 ## Invite someone else
 
-On a multi-member Local Space or a Hosted Deployment, an Admin opens Settings → Members & invitations and chooses **Invite member**, or creates the invitation from the CLI. A personal Local Space hides Members and invitations; use the CLI to create the invitation, after which the Space becomes multi-member and the full collaboration Settings returns. The browser shows the link and its QR code once, when the Space invitation is made; share either with the person you invite.
+On a multi-member Local Space or a Hosted Deployment, an Admin opens Settings → Members & invitations and chooses **Invite member**, or creates the invitation from the CLI. A personal Local Space hides Members and invitations; use the CLI to create the invitation, after which the Space becomes multi-member and the full collaboration Settings returns. The browser shows the link and its QR code once, when the Space invitation is made; share either with the person you invite before choosing **Done** or leaving the Members section. The list keeps the pending invitation without showing the link or QR code again.
 
 ```bash
 target/debug/neha invitation create
@@ -340,7 +340,7 @@ target/debug/neha user role <name> admin
 
 ## Share a Bot with the new Member
 
-Only a Bot's owner shares it. In the browser, open the Bot's settings and choose **Who can use it**, then set who may use the Bot: only you, everyone in the Space, or the Users you pick. From the CLI:
+Only a Bot's owner shares it. In the browser, open the Bot's settings and choose **Who can use it**, then set who may use the Bot: only you, everyone in the Space, or the Users you pick. **Done** in the member picker fills the draft; **Save access** stores it, and a refused save keeps the draft for another try. The Group response mode below the divider saves at once. From the CLI:
 
 ```bash
 target/debug/neha bot share "$BOT_ID" --everyone

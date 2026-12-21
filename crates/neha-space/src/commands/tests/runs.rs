@@ -6771,6 +6771,7 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
     let main_lane = reader
         .lane_runs(neha_record_sql::store::read::LaneRunQuery {
             bot,
+            chat: Some(chat),
             subagent: None,
         })
         .await
@@ -6778,6 +6779,7 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
     let sub_a_lane = reader
         .lane_runs(neha_record_sql::store::read::LaneRunQuery {
             bot,
+            chat: None,
             subagent: Some(subagent_a),
         })
         .await
@@ -6795,6 +6797,7 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
     let sql_place = reader
         .queue_place(neha_record_sql::store::read::QueuePlaceQuery {
             bot,
+            chat,
             before: queued_2_seq,
         })
         .await
@@ -6854,6 +6857,7 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
             .values()
             .filter(|run| {
                 run.bot == bot
+                    && run.chat == chat
                     && run.subagent.is_none()
                     && run.status == neha::record::RunStatus::Queued
             })
@@ -6890,7 +6894,7 @@ async fn queue_budget_and_task_reads_match_hot_state_parity() {
             state
                 .active_runs(bot)
                 .into_iter()
-                .filter(|run| run.seq < queued_2_seq)
+                .filter(|run| run.chat == chat && run.seq < queued_2_seq)
                 .count()
                 + 1,
         )

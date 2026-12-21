@@ -3673,17 +3673,23 @@ pub struct GroupUpdate {
 #[ts(export_to = "surface.ts")]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DispatchTarget {
-    /// A new Run queued behind the Bot's active Run.
+    /// A new Run queued behind the Bot's active Run in this Conversation.
     Queued {
         /// The Bot that works the Run.
         bot: Id,
         /// The Run.
         run: Id,
-        /// The Run's place in the Bot's queue.
+        /// The Run's place in this Conversation's queue for the Bot.
         position: u32,
         /// The normalized working directory, when the Run named one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cwd: Option<String>,
+        /// Whether this Run is queued at place 1 of its Conversation because
+        /// the Bot already executes `max_concurrent_runs_per_bot` Runs in
+        /// other Conversations.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        busy_elsewhere: Option<bool>,
     },
     /// A Message steered a Run that was already active.
     Steered {

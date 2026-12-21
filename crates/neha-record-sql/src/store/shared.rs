@@ -329,6 +329,160 @@ macro_rules! common_record_backend_methods {
         })
     }
 
+    fn save_channel_delivered_cards(
+        &self,
+        cards: Vec<super::StoredChannelDeliveredCard>,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            self.serialized_fenced_write_op(move |mut exec| {
+                Box::pin(async move {
+                    channel::save_channel_delivered_cards(&mut exec, &cards).await
+                })
+            })
+            .await
+            .map_err(StoreError::from)
+        })
+    }
+
+    fn channel_delivered_cards_for_connection(
+        &self,
+        connection: Id,
+    ) -> BoxFuture<'_, Result<Vec<super::StoredChannelDeliveredCard>, StoreError>> {
+        Box::pin(async move {
+            self.read_op(move |mut exec| {
+                Box::pin(async move {
+                    channel::channel_delivered_cards_for_connection(&mut exec, connection).await
+                })
+            })
+            .await
+            .map_err(StoreError::from)
+        })
+    }
+
+    fn channel_delivered_cards_for_card(
+        &self,
+        card_kind: String,
+        card_id: Id,
+    ) -> BoxFuture<'_, Result<Vec<super::StoredChannelDeliveredCard>, StoreError>> {
+        Box::pin(async move {
+            self.read_op(move |mut exec| {
+                Box::pin(async move {
+                    channel::channel_delivered_cards_for_card(&mut exec, &card_kind, card_id).await
+                })
+            })
+            .await
+            .map_err(StoreError::from)
+        })
+    }
+
+    fn delete_channel_delivered_card(
+        &self,
+        card_kind: String,
+        card_id: Id,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            self.serialized_fenced_write_op(move |mut exec| {
+                Box::pin(async move {
+                    channel::delete_channel_delivered_card(&mut exec, &card_kind, card_id).await
+                })
+            })
+            .await
+            .map_err(StoreError::from)
+        })
+    }
+
+    fn delete_channel_delivered_card_for_connection(
+        &self,
+        connection: Id,
+        card_kind: String,
+        card_id: Id,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            self.serialized_fenced_write_op(move |mut exec| {
+                Box::pin(async move {
+                    channel::delete_channel_delivered_card_for_connection(
+                        &mut exec,
+                        connection,
+                        &card_kind,
+                        card_id,
+                    )
+                    .await
+                })
+            })
+            .await
+            .map_err(StoreError::from)
+        })
+    }
+
+    fn append_channel_missed_notice(
+        &self,
+        notice: super::StoredChannelMissedNotice,
+        max_per_connection: usize,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            self.serialized_fenced_write_op(move |mut exec| {
+                Box::pin(async move {
+                    channel::append_channel_missed_notice(&mut exec, &notice, max_per_connection)
+                        .await
+                })
+            })
+            .await
+            .map_err(StoreError::from)
+        })
+    }
+
+    fn take_channel_missed_notices(
+        &self,
+        connection: Id,
+    ) -> BoxFuture<'_, Result<Vec<super::StoredChannelMissedNotice>, StoreError>> {
+        Box::pin(async move {
+            self.serialized_fenced_write_op(move |mut exec| {
+                Box::pin(async move {
+                    channel::take_channel_missed_notices(&mut exec, connection).await
+                })
+            })
+            .await
+            .map_err(StoreError::from)
+        })
+    }
+
+    fn user_locale(&self, user: Id) -> BoxFuture<'_, Result<Option<String>, StoreError>> {
+        Box::pin(async move {
+            self.read_op(move |mut exec| {
+                Box::pin(async move { channel::user_locale(&mut exec, user).await })
+            })
+            .await
+            .map_err(StoreError::from)
+        })
+    }
+
+    fn set_user_locale(
+        &self,
+        user: Id,
+        locale: String,
+        updated_at: i64,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            self.fenced_aux_write_op(move |mut exec| {
+                Box::pin(async move {
+                    channel::set_user_locale(&mut exec, user, &locale, updated_at).await
+                })
+            })
+            .await
+            .map_err(StoreError::from)
+        })
+    }
+
+    fn delete_user_locale(&self, user: Id) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            self.fenced_aux_write_op(move |mut exec| {
+                Box::pin(async move { channel::delete_user_locale(&mut exec, user).await })
+            })
+            .await
+            .map_err(StoreError::from)
+        })
+    }
+
     fn delete_channel_inbound(&self, connection: Id) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
             self.fenced_aux_write_op(move |mut exec| Box::pin(async move { channel::delete_channel_inbound(&mut exec, connection).await }))

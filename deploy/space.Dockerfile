@@ -303,6 +303,7 @@ FROM node:24-bookworm-slim AS ui-build
 WORKDIR /src/ui
 RUN corepack enable && corepack prepare pnpm@11.21.0 --activate
 COPY ui/package.json ui/pnpm-lock.yaml ui/pnpm-workspace.yaml ./
+COPY ui/patches ./patches
 RUN --mount=type=cache,id=neha-pnpm-store,target=/pnpm/store,sharing=locked \
     pnpm install --frozen-lockfile --store-dir /pnpm/store
 COPY ui ./

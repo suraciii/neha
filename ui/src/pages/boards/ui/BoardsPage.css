@@ -99,15 +99,6 @@
     padding-top: var(--sp-1);
   }
 
-  /* The open Board: a single-line management head, quiet metadata, tabs, and
-     the one body the chosen tab owns. */
-  .board-view__description {
-    max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
   .board-view__actions {
     display: flex;
     flex-wrap: nowrap;
@@ -145,10 +136,17 @@
      the Tasks panel has no second heading or duplicate create entry. */
   .board-view__bar {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--sp-3);
+    row-gap: 0;
     padding: 0 var(--gutter-page);
     border-bottom: 1px solid var(--line);
+  }
+
+  .board-view__bar .task-filter {
+    flex: 1 0 100%;
+    padding-bottom: var(--sp-2);
   }
 
   .board-view__tabs {
@@ -380,6 +378,7 @@
 
   .board-view[data-tab="tasks"] .board-view__body {
     background: var(--accent-wash);
+    padding-top: 0;
   }
 
   .board-view[data-tab="tasks"] .board-view__head,
@@ -395,14 +394,38 @@
     min-height: 0;
   }
 
+  /* The Board title keeps its full name on narrow screens; the reader's own
+     request entry sits beside a short name and moves to its own line when the
+     title is long or the row is crowded. */
+  .board-view .page__title-row {
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2) var(--sp-3);
+  }
+
+  .board-view .page__title-row > .board-scope {
+    flex: 0 1 auto;
+    max-width: 100%;
+  }
+
+  .board-view .board-scope__label {
+    overflow: visible;
+    line-height: 1.45;
+    text-overflow: clip;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-wrap: pretty;
+  }
+
   .board-view__request-callout {
     display: inline-flex;
     align-items: center;
     justify-content: flex-start;
     gap: var(--sp-2);
     min-width: 0;
+    max-width: 100%;
     min-height: var(--h-ctl-md);
-    padding: 0 10px;
+    padding: 0 var(--sp-3);
     border: 1px solid var(--line);
     border-radius: var(--r-md);
     background: var(--accent-wash);
@@ -424,10 +447,15 @@
     font-weight: 500;
   }
 
+  .board-view__request-label-short {
+    display: none;
+  }
+
   .board-view__request-cue {
+    min-width: 0;
     max-width: 260px;
     overflow: hidden;
-    padding-left: 9px;
+    padding-left: var(--sp-2);
     border-left: 1px solid var(--line-strong);
     color: var(--ink-3);
     text-overflow: ellipsis;
@@ -511,6 +539,37 @@
     gap: var(--sp-3);
   }
 
+  .board-view__info-head {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    min-width: 0;
+  }
+
+  .board-view__info-icon {
+    display: grid;
+    flex: none;
+    width: var(--sp-8);
+    height: var(--sp-8);
+    place-items: center;
+    border-radius: var(--r-md);
+    background: var(--ink);
+    color: var(--bg);
+  }
+
+  .board-view__info-titles {
+    display: grid;
+    gap: var(--sp-1);
+    min-width: 0;
+  }
+
+  .board-view__info-name {
+    font-size: var(--text-title);
+    font-weight: 600;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+
   .board-view__info-description {
     color: var(--ink-2);
     line-height: 1.6;
@@ -558,45 +617,14 @@
       min-height: 0;
     }
 
-    .board-view .page__head-inner:has(.board-view__request-callout) {
-      align-items: flex-start;
-    }
-
-    .board-view .page__head-inner:has(.board-view__request-callout) .page__back {
-      margin-top: 3px;
-    }
-
-    .board-view__request-callout {
-      order: 2;
-      flex: 0 1 100%;
-      min-height: var(--h-ctl-md);
-      margin: 2px 0 4px;
-      justify-content: flex-start;
-    }
-
-    .board-view__request-cue {
-      flex: 1;
-      max-width: none;
-      text-align: start;
-    }
-
     .board-view__request-label {
       flex: none;
     }
   }
 
   @media (max-width: 560px) {
-    .board-view .page__title-row {
-      flex-wrap: wrap;
-      row-gap: 2px;
-    }
-
-    .board-view .page__title-row > h1 {
-      flex: 1 1 auto;
-    }
-
     .board-view__request-callout {
-      padding-inline: 10px;
+      padding-inline: var(--sp-2);
     }
 
     .board-view__request-cue {
@@ -655,12 +683,21 @@
   }
 
   @media (max-width: 360px) {
-    .board-view__request-cue {
+    .board-view__request-callout {
+      gap: var(--sp-1);
+      padding-inline: var(--sp-1);
+    }
+
+    .board-view__request-label-full {
       display: none;
     }
 
-    .board-view__request-callout {
-      gap: 6px;
+    .board-view__request-label-short {
+      display: inline;
+    }
+
+    .board-view__request-go {
+      display: none;
     }
   }
 }

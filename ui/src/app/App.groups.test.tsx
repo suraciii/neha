@@ -776,6 +776,12 @@ describe("App Groups", () => {
       'button[aria-label="Revoke Quill"]',
     )!;
     flush(() => fireEvent.click(revokeQuill));
+    const confirmRevoke = await waitFor(() => {
+      const button = sheet.querySelector<HTMLButtonElement>(".inline-confirm .btn--danger");
+      if (!button) throw new Error("no revoke confirmation");
+      return button;
+    });
+    flush(() => fireEvent.click(confirmRevoke));
     await waitFor(() => expect(space.groupGrantRevokes).toHaveLength(1));
     expect(space.groupGrantRevokes[0]).toEqual({
       group: "g1",
@@ -803,8 +809,10 @@ describe("App Groups", () => {
       );
 
     expect(row("Ada")?.textContent).toContain("Manage");
-    const linus = row("Linus")?.querySelector<HTMLSelectElement>("select");
-    expect(linus?.value).toBe("read");
+    const linus = row("Linus")?.querySelector<HTMLButtonElement>(
+      'button[aria-label="Role for Linus"]',
+    );
+    expect(linus?.textContent).toContain("Post");
     expect(row("Scout")?.textContent).toContain("Post");
     expect(row("Scout")?.textContent).not.toContain("Manage");
     // A role label is the standard Badge, not the roster's 18px inline mark.
@@ -821,7 +829,15 @@ describe("App Groups", () => {
     expect([...(everyone?.options ?? [])].map((option) => option.value)).toEqual(["read", "post"]);
 
     if (!linus) throw new Error("no Linus role control");
-    flush(() => fireEvent.change(linus, { target: { value: "manage" } }));
+    flush(() => fireEvent.click(linus));
+    const manage = await waitFor(() => {
+      const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((known) =>
+        known.textContent?.startsWith("Manage"),
+      );
+      if (!item) throw new Error("no Manage role item");
+      return item;
+    });
+    flush(() => fireEvent.click(manage));
     await waitFor(() => expect(space.groupGrants).toHaveLength(1));
     expect(space.groupGrants[0]).toEqual({
       group: "g1",
@@ -829,7 +845,10 @@ describe("App Groups", () => {
       role: "manage",
     });
     await waitFor(() =>
-      expect(row("Linus")?.querySelector<HTMLSelectElement>("select")?.value).toBe("manage"),
+      expect(
+        row("Linus")?.querySelector<HTMLButtonElement>('button[aria-label="Role for Linus"]')
+          ?.textContent,
+      ).toContain("Manage"),
     );
   });
 

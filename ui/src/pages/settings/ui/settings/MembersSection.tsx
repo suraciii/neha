@@ -9,6 +9,7 @@ import type {
   SpaceMember,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { openShortcutLayer } from "@/shared/lib/interaction";
 import ActionMenu, { type ActionMenuItem } from "@/shared/ui/ActionMenu";
 import Avatar from "@/shared/ui/Avatar";
 import Banner from "@/shared/ui/Banner";
@@ -24,16 +25,50 @@ import type { createInvitationsSectionState, createMembersSectionState } from ".
 import "./SettingsGroup.css";
 import "./MembersSection.css";
 
-function impactSummary(impact: DepartureImpact): string {
-  return t("settings.members.impact.summary", {
-    bots: impact.owned_bots,
-    sharedBots: impact.shared_bots,
-    standing: impact.affected_other_standing_work,
-    sharedPages: impact.shared_pages_to_archive,
-    privatePages: impact.private_pages_deleted,
-    groups: impact.groups_needing_successor,
-    tasks: impact.open_tasks_to_cancel,
-  });
+// The Space's name enters the departure confirmation, so the reader sees that
+// losing access to this Space leaves their Account and other Spaces alone.
+function ownedBotsLabel(impact: DepartureImpact): string {
+  if (impact.owned_bots === 1) {
+    return impact.shared_bots > 0
+      ? t("settings.members.impact.ownedBots.sharedOne")
+      : t("settings.members.impact.ownedBots.one");
+  }
+  return impact.shared_bots > 0
+    ? t("settings.members.impact.ownedBots.shared", {
+        count: impact.owned_bots,
+        shared: impact.shared_bots,
+      })
+    : t("settings.members.impact.ownedBots.many", { count: impact.owned_bots });
+}
+
+// One line per returned count: the confirmation never estimates from the
+// roster, and every affected resource has its own labelled row.
+function impactRows(impact: DepartureImpact): string {
+  return [
+    `${t("settings.members.impact.ownedBots")}: ${ownedBotsLabel(impact)}`,
+    `${t("settings.members.impact.otherWork")}: ${t("settings.members.impact.otherWork.count", {
+      count: impact.affected_other_standing_work,
+    })}`,
+    `${t("settings.members.impact.sharedPages")}: ${t("settings.members.impact.sharedPages.count", {
+      count: impact.shared_pages_to_archive,
+    })}`,
+    `${t("settings.members.impact.privatePages")}: ${t(
+      "settings.members.impact.privatePages.count",
+      { count: impact.private_pages_deleted },
+    )}`,
+    `${t("settings.members.impact.groups")}: ${
+      impact.groups_needing_successor === 1
+        ? t("settings.members.impact.groups.one")
+        : t("settings.members.impact.groups.many", { count: impact.groups_needing_successor })
+    }`,
+    `${t("settings.members.impact.tasks")}: ${t("settings.members.impact.tasks.count", {
+      count: impact.open_tasks_to_cancel,
+    })}`,
+  ].join("\n");
+}
+
+function impactDetail(impact: DepartureImpact, footnote: string): string {
+  return `${impactRows(impact)}\n\n${footnote}`;
 }
 
 function countLabel(count: number): string {
@@ -132,11 +167,61 @@ export default function MembersSection(
   const nextRole = () => (props.state.armedPromote() !== null ? "admin" : "member");
   const canChangeRole = (entry: SpaceMember) =>
     owns() && entry.role !== "owner" && entry.local_user_id !== props.account.id;
+  // The Owner or Admin who removes, leaves, or transfers acts on the Space as
+  // it was when they asked. A role, permission, or target change in the
+  // meantime voids the pending confirmation instead of letting it write
+  // against a different roster.
+  interface RemovalGuard {
+    userId: string;
+    role: string;
+    viewerRole: string;
+    canManage: boolean;
+  }
+  interface LeaveGuard {
+    viewerRole: string;
+  }
+  interface TransferGuard {
+    userId: string;
+    role: string;
+    viewerRole: string;
+  }
+  const [removePreviewFailure, setRemovePreviewFailure] = createSignal<string | null>(null);
+  const [leavePreviewFailure, setLeavePreviewFailure] = createSignal(false);
+  const [removePreviewing, setRemovePreviewing] = createSignal(false);
+  const [leavePreviewing, setLeavePreviewing] = createSignal(false);
+  const [removeGuard, setRemoveGuard] = createSignal<RemovalGuard | null>(null);
+  const [leaveGuard, setLeaveGuard] = createSignal<LeaveGuard | null>(null);
+  const [transferGuard, setTransferGuard] = createSignal<TransferGuard | null>(null);
+  // A Member whose cleanup is still finishing has already left; the roster
+  // read can lag behind, so the row must not offer removal again.
+  const [pendingCleanup, setPendingCleanup] = createSignal<Record<string, true>>({});
+  const removeFailureTarget = () => {
+    const target = removePreviewFailure();
+    return target === null ? null : member(target);
+  };
   const canRemove = (entry: SpaceMember) =>
     props.canManage &&
+    pendingCleanup()[entry.local_user_id] !== true &&
     entry.role !== "owner" &&
     entry.local_user_id !== props.account.id &&
     (props.account.role === "owner" || entry.role === "member");
+  const removalStillValid = (entry: SpaceMember, guard: RemovalGuard) =>
+    canRemove(entry) &&
+    entry.role === guard.role &&
+    props.account.role === guard.viewerRole &&
+    props.canManage === guard.canManage;
+  const leaveStillValid = (guard: LeaveGuard) =>
+    !ownerViewer() && props.account.role === guard.viewerRole;
+  const transferStillValid = (entry: SpaceMember, guard: TransferGuard) =>
+    owns() &&
+    guard.userId === entry.local_user_id &&
+    guard.role === entry.role &&
+    guard.viewerRole === props.account.role;
+  const canInvite = () => props.canManageInvitations === true && props.deployment != null;
+  const invitationPage = () => {
+    const state = props.invitationsState;
+    return state !== undefined && (state.composing() || state.created() !== null);
+  };
 
   // The menu closes before its choice opens a confirmation. Remembering each
   // Member's own trigger lets Cancel put the keyboard back on that row, even
@@ -145,6 +230,9 @@ export default function MembersSection(
   let focusBackTo: string | null = null;
   let roleConfirm: HTMLElement | undefined;
   let removeConfirm: HTMLElement | undefined;
+  let removeFailureCancel: HTMLButtonElement | undefined;
+  let leaveFailureCancel: HTMLButtonElement | undefined;
+  let sectionRoot: HTMLElement | undefined;
   // One token orders the asynchronous impact previews: a preview that settles
   // after the User moved on, or after the member stopped being removable, must
   // not arm a confirmation over the new state.
@@ -156,9 +244,49 @@ export default function MembersSection(
     intent += 1;
   });
 
+  function dialogClose(): HTMLElement | null {
+    return (
+      sectionRoot?.closest<HTMLElement>(".dialog")?.querySelector<HTMLElement>(".dialog__close") ??
+      null
+    );
+  }
+
+  function leaveTrigger(): HTMLElement | null {
+    return sectionRoot?.querySelector<HTMLElement>(".settings-members__leave .btn") ?? null;
+  }
+
+  function transferTrigger(): HTMLElement | null {
+    return sectionRoot?.querySelector<HTMLElement>(".settings-members__transfer summary") ?? null;
+  }
+
+  // When the item holding focus disappears (its target left the roster or the
+  // reader lost the ability to act), put the keyboard on a control that still
+  // exists instead of letting it fall to the page body.
+  function restoreFocusIfLost(preferred: () => HTMLElement | null | undefined) {
+    // Wait for the render that removes the focused confirmation before moving
+    // the keyboard; the active element only falls to <body> after that commit.
+    setTimeout(() => {
+      const active = document.activeElement;
+      if (active !== null && active !== document.body && active.isConnected) return;
+      const candidates = [preferred(), dialogClose()];
+      for (const target of candidates) {
+        if (!target?.isConnected) continue;
+        if (target instanceof HTMLButtonElement && target.disabled) continue;
+        target.focus();
+        return;
+      }
+    }, 0);
+  }
+
   function focusConfirmation(box: HTMLElement | undefined) {
     queueMicrotask(() => {
       box?.querySelector<HTMLButtonElement>(".inline-confirm__actions .btn")?.focus();
+    });
+  }
+
+  function focusFailureCancel(button: HTMLButtonElement | undefined) {
+    queueMicrotask(() => {
+      if (button?.isConnected && !button.disabled) button.focus();
     });
   }
 
@@ -174,17 +302,91 @@ export default function MembersSection(
       if (target !== null) focusConfirmation(removeConfirm);
     },
   );
+  createEffect(
+    () => ({ failed: removePreviewFailure(), pending: removePreviewing() }),
+    (current) => {
+      if (current.failed !== null && !current.pending) focusFailureCancel(removeFailureCancel);
+    },
+  );
+  createEffect(
+    () => ({ failed: leavePreviewFailure(), pending: leavePreviewing() }),
+    (current) => {
+      if (current.failed && !current.pending) focusFailureCancel(leaveFailureCancel);
+    },
+  );
 
-  function disarmOthers() {
+  function disarmOthers(state: ReturnType<typeof createMembersSectionState> = props.state) {
     intent += 1;
-    props.state.setArmedPromote(null);
-    props.state.setArmedDemote(null);
-    props.state.setArmedRemove(null);
-    props.state.setRemoveImpact(null);
-    props.state.setArmedTransfer(null);
-    props.state.setArmedLeave(false);
-    props.state.setLeaveImpact(null);
+    state.setArmedPromote(null);
+    state.setArmedDemote(null);
+    state.setArmedRemove(null);
+    state.setRemoveImpact(null);
+    state.setArmedTransfer(null);
+    state.setArmedLeave(false);
+    state.setLeaveImpact(null);
+    setRemovePreviewFailure(null);
+    setLeavePreviewFailure(false);
+    setRemovePreviewing(false);
+    setLeavePreviewing(false);
+    setRemoveGuard(null);
+    setLeaveGuard(null);
+    setTransferGuard(null);
   }
+
+  // Leaving the section or opening the invitation page abandons any member
+  // confirmation or failed preview: returning later must not inherit an armed
+  // action aimed at a roster the reader already left.
+  createEffect(
+    () => ({ shown: props.shown, state: props.state }),
+    (current) => {
+      if (!current.shown) disarmOthers(current.state);
+    },
+  );
+  createEffect(
+    () => ({ open: invitationPage(), state: props.state }),
+    (current) => {
+      if (current.open) disarmOthers(current.state);
+    },
+  );
+  // The one-time invitation answer belongs to the open Members section. Once
+  // the reader switches away or loses the invitation entry, only the pending
+  // list may remain when they return.
+  createEffect(
+    () => ({
+      shown: props.shown,
+      access: canInvite(),
+      invitations: props.invitationsState,
+    }),
+    (current) => {
+      if (current.shown && current.access) return;
+      const invitations = current.invitations;
+      if (!invitations) return;
+      invitations.setCreated(null);
+      invitations.setArmedRevoke(null);
+    },
+  );
+
+  // Escape cancels a failed preview before it can close the whole dialog.
+  createEffect(
+    () => removePreviewFailure() !== null || leavePreviewFailure(),
+    (failed) => {
+      if (!failed) return;
+      let release = () => {};
+      const layer = {
+        id: "member-preview-failure",
+        close: () => {
+          if (props.busy || removePreviewing() || leavePreviewing()) {
+            release = openShortcutLayer(layer);
+            return;
+          }
+          if (removePreviewFailure() !== null) cancelRemoveFailure();
+          else if (leavePreviewFailure()) cancelLeaveFailure();
+        },
+      };
+      release = openShortcutLayer(layer);
+      return () => release();
+    },
+  );
 
   function armRole(entry: SpaceMember, role: "admin" | "member") {
     if (props.busy) return;
@@ -219,44 +421,127 @@ export default function MembersSection(
   async function transfer() {
     const entry = transferTo();
     if (entry === null || props.busy) return;
-    if (!owns() || props.state.armedTransfer() !== entry.local_user_id) {
+    const guard = transferGuard();
+    if (
+      !owns() ||
+      props.state.armedTransfer() !== entry.local_user_id ||
+      guard === null ||
+      !transferStillValid(entry, guard)
+    ) {
       props.state.setArmedTransfer(null);
+      setTransferGuard(null);
       return;
     }
     props.onNote(null);
     if (await props.onTransfer(entry.local_user_id)) {
       props.state.setArmedTransfer(null);
+      setTransferGuard(null);
       props.onNote("settings.people.transfer.done");
     }
+  }
+
+  async function loadRemoveImpact(
+    entry: SpaceMember,
+    guard: RemovalGuard,
+    ticket: number,
+  ): Promise<void> {
+    setRemovePreviewing(true);
+    let impact: DepartureImpact | null = null;
+    try {
+      impact = await props.onRemoveImpact(entry.local_user_id);
+    } catch {
+      impact = null;
+    }
+    const current = member(guard.userId);
+    const valid =
+      ticket === intent &&
+      props.shown &&
+      !props.busy &&
+      removeGuard() === guard &&
+      current !== null &&
+      removalStillValid(current, guard);
+    if (!valid) {
+      if (ticket === intent) {
+        setRemovePreviewing(false);
+        if (removeGuard() === guard) setRemoveGuard(null);
+      }
+      return;
+    }
+    if (impact === null) {
+      setRemovePreviewFailure(guard.userId);
+      setRemovePreviewing(false);
+      return;
+    }
+    setRemovePreviewFailure(null);
+    props.state.setRemoveImpact(impact);
+    props.state.setArmedRemove(guard.userId);
+    setRemovePreviewing(false);
   }
 
   async function armRemove(entry: SpaceMember) {
     if (props.busy || !canRemove(entry)) return;
     props.onNote(null);
     disarmOthers();
-    const ticket = intent;
-    const impact = await props.onRemoveImpact(entry.local_user_id);
-    if (impact === null || ticket !== intent || !props.shown || props.busy || !canRemove(entry)) {
+    focusBackTo = entry.local_user_id;
+    const guard: RemovalGuard = {
+      userId: entry.local_user_id,
+      role: entry.role,
+      viewerRole: props.account.role,
+      canManage: props.canManage,
+    };
+    setRemoveGuard(guard);
+    await loadRemoveImpact(entry, guard, intent);
+  }
+
+  async function retryRemove() {
+    if (props.busy || removePreviewing()) return;
+    const failure = removePreviewFailure();
+    const entry = failure === null ? null : member(failure);
+    const previous = removeGuard();
+    if (entry === null || previous === null || !removalStillValid(entry, previous)) {
+      setRemovePreviewFailure(null);
+      setRemoveGuard(null);
       return;
     }
-    focusBackTo = entry.local_user_id;
-    props.state.setRemoveImpact(impact);
-    props.state.setArmedRemove(entry.local_user_id);
+    props.onNote(null);
+    const guard: RemovalGuard = {
+      userId: entry.local_user_id,
+      role: entry.role,
+      viewerRole: props.account.role,
+      canManage: props.canManage,
+    };
+    setRemoveGuard(guard);
+    await loadRemoveImpact(entry, guard, ++intent);
+  }
+
+  function cancelRemoveFailure() {
+    setRemovePreviewFailure(null);
+    setRemoveGuard(null);
+    setRemovePreviewing(false);
+    restoreFocusIfLost(() => triggerFor(focusBackTo));
   }
 
   async function remove() {
     const entry = removeTarget();
     if (entry === null || props.busy) return;
-    if (!canRemove(entry)) {
+    const guard = removeGuard();
+    if (!canRemove(entry) || guard === null || !removalStillValid(entry, guard)) {
       props.state.setArmedRemove(null);
       props.state.setRemoveImpact(null);
+      setRemoveGuard(null);
       return;
     }
     props.onNote(null);
     const result = await props.onRemove(entry.local_user_id);
     if (result === false) return;
+    if (result === "cleanup_pending") {
+      setPendingCleanup((known) => ({ ...known, [entry.local_user_id]: true }));
+    }
     props.state.setArmedRemove(null);
     props.state.setRemoveImpact(null);
+    setRemovePreviewFailure(null);
+    setRemoveGuard(null);
+    setRemovePreviewing(false);
     props.onNote(
       result === "cleanup_pending"
         ? "settings.members.remove.pending"
@@ -264,24 +549,75 @@ export default function MembersSection(
     );
   }
 
+  async function loadLeaveImpact(guard: LeaveGuard, ticket: number): Promise<void> {
+    setLeavePreviewing(true);
+    let impact: DepartureImpact | null = null;
+    try {
+      impact = await props.onLeaveImpact();
+    } catch {
+      impact = null;
+    }
+    const valid =
+      ticket === intent &&
+      props.shown &&
+      !props.busy &&
+      leaveGuard() === guard &&
+      leaveStillValid(guard);
+    if (!valid) {
+      if (ticket === intent) {
+        setLeavePreviewing(false);
+        if (leaveGuard() === guard) setLeaveGuard(null);
+      }
+      return;
+    }
+    if (impact === null) {
+      setLeavePreviewFailure(true);
+      setLeavePreviewing(false);
+      return;
+    }
+    setLeavePreviewFailure(false);
+    props.state.setLeaveImpact(impact);
+    props.state.setArmedLeave(true);
+    setLeavePreviewing(false);
+  }
+
   async function armLeave() {
     if (props.busy || ownerViewer()) return;
     props.onNote(null);
     disarmOthers();
-    const ticket = intent;
-    const impact = await props.onLeaveImpact();
-    if (impact === null || ticket !== intent || !props.shown || props.busy || ownerViewer()) {
+    const guard: LeaveGuard = { viewerRole: props.account.role };
+    setLeaveGuard(guard);
+    await loadLeaveImpact(guard, intent);
+  }
+
+  async function retryLeave() {
+    if (props.busy || leavePreviewing()) return;
+    const previous = leaveGuard();
+    if (previous === null || !leaveStillValid(previous)) {
+      setLeavePreviewFailure(false);
+      setLeaveGuard(null);
       return;
     }
-    props.state.setLeaveImpact(impact);
-    props.state.setArmedLeave(true);
+    props.onNote(null);
+    const guard: LeaveGuard = { viewerRole: props.account.role };
+    setLeaveGuard(guard);
+    await loadLeaveImpact(guard, ++intent);
+  }
+
+  function cancelLeaveFailure() {
+    setLeavePreviewFailure(false);
+    setLeaveGuard(null);
+    setLeavePreviewing(false);
+    restoreFocusIfLost(() => leaveTrigger());
   }
 
   async function leave() {
     if (props.busy || !props.state.armedLeave()) return;
-    if (ownerViewer()) {
+    const guard = leaveGuard();
+    if (ownerViewer() || guard === null || !leaveStillValid(guard)) {
       props.state.setArmedLeave(false);
       props.state.setLeaveImpact(null);
+      setLeaveGuard(null);
       return;
     }
     props.onNote(null);
@@ -289,6 +625,9 @@ export default function MembersSection(
     if (result === false) return;
     props.state.setArmedLeave(false);
     props.state.setLeaveImpact(null);
+    setLeavePreviewFailure(false);
+    setLeaveGuard(null);
+    setLeavePreviewing(false);
     props.onNote(
       result === "cleanup_pending"
         ? "settings.members.leave.pending"
@@ -338,31 +677,77 @@ export default function MembersSection(
       const state = props.state;
       const role = roleTarget();
       const removal = removeTarget();
+      const removalGuardState = removeGuard();
+      const failure = removePreviewFailure();
+      const failureTarget = failure === null ? null : member(failure);
+      const transferId = state.armedTransfer();
+      const transferMember = transferId === null ? null : member(transferId);
+      const transferGuardState = transferGuard();
+      const leaveGuardState = leaveGuard();
       return {
         state,
         invalidRole:
           (state.armedPromote() !== null || state.armedDemote() !== null) &&
           (!role || !canChangeRole(role) || role.role === nextRole()),
-        invalidRemoval: state.armedRemove() !== null && (!removal || !canRemove(removal)),
+        invalidRemoval:
+          state.armedRemove() !== null &&
+          (removal === null ||
+            removalGuardState === null ||
+            !removalStillValid(removal, removalGuardState)),
+        invalidRemovalFailure:
+          failure !== null &&
+          (failureTarget === null ||
+            removalGuardState === null ||
+            !removalStillValid(failureTarget, removalGuardState)),
         invalidTransfer:
           state.armedTransfer() !== null &&
-          (!owns() || state.armedTransfer() !== transferTo()?.local_user_id),
-        invalidLeave: state.armedLeave() && ownerViewer(),
+          (!owns() ||
+            state.armedTransfer() !== transferTo()?.local_user_id ||
+            transferGuardState === null ||
+            transferMember === null ||
+            !transferStillValid(transferMember, transferGuardState)),
+        invalidLeave:
+          state.armedLeave() && (leaveGuardState === null || !leaveStillValid(leaveGuardState)),
+        invalidLeaveFailure:
+          leavePreviewFailure() && (leaveGuardState === null || !leaveStillValid(leaveGuardState)),
       };
     },
     (current) => {
       if (current.invalidRole) {
         current.state.setArmedPromote(null);
         current.state.setArmedDemote(null);
+        restoreFocusIfLost(() => triggerFor(focusBackTo));
       }
       if (current.invalidRemoval) {
         current.state.setArmedRemove(null);
         current.state.setRemoveImpact(null);
+        setRemoveGuard(null);
+        setRemovePreviewing(false);
+        restoreFocusIfLost(() => triggerFor(focusBackTo));
       }
-      if (current.invalidTransfer) current.state.setArmedTransfer(null);
+      if (current.invalidRemovalFailure) {
+        setRemovePreviewFailure(null);
+        setRemoveGuard(null);
+        setRemovePreviewing(false);
+        restoreFocusIfLost(() => triggerFor(focusBackTo));
+      }
+      if (current.invalidTransfer) {
+        current.state.setArmedTransfer(null);
+        setTransferGuard(null);
+        restoreFocusIfLost(() => transferTrigger());
+      }
       if (current.invalidLeave) {
         current.state.setArmedLeave(false);
         current.state.setLeaveImpact(null);
+        setLeaveGuard(null);
+        setLeavePreviewing(false);
+        restoreFocusIfLost(() => leaveTrigger());
+      }
+      if (current.invalidLeaveFailure) {
+        setLeavePreviewFailure(false);
+        setLeaveGuard(null);
+        setLeavePreviewing(false);
+        restoreFocusIfLost(() => leaveTrigger());
       }
     },
   );
@@ -386,12 +771,32 @@ export default function MembersSection(
     const entry = removeTarget();
     return entry === null
       ? ""
-      : t("settings.members.remove.confirm.hint", { name: entry.display_name });
+      : t("settings.members.remove.confirm.hint", {
+          name: entry.display_name,
+          space: spaceName() ?? t("settings.members.thisSpace"),
+        });
+  };
+  const removeDetail = () => {
+    const impact = props.state.removeImpact();
+    return impact ? impactDetail(impact, t("settings.members.remove.confirm.footnote")) : undefined;
+  };
+  const leaveHint = () =>
+    t("settings.members.leave.confirm.hint", {
+      space: spaceName() ?? t("settings.members.thisSpace"),
+    });
+  const leaveDetail = () => {
+    const impact = props.state.leaveImpact();
+    return impact ? impactDetail(impact, t("settings.members.leave.confirm.footnote")) : undefined;
   };
 
   return (
     <Show when={props.shown}>
-      <section class="settings-section settings-members">
+      <section
+        class="settings-section settings-members"
+        ref={(element) => {
+          sectionRoot = element;
+        }}
+      >
         <h2 class="settings-section__title">{t("settings.section.members")}</h2>
         <Show when={props.status === "error"}>
           <Banner
@@ -552,6 +957,39 @@ export default function MembersSection(
             />
           </div>
         </Show>
+        <Show when={removeFailureTarget()}>
+          {(entry) => (
+            <div class="settings-members__confirm">
+              <fieldset
+                class="inline-confirm inline-confirm--neutral settings-members__preview-failed"
+                aria-busy={removePreviewing() ? "true" : undefined}
+              >
+                <legend class="inline-confirm__hint" role="alert">
+                  {t("settings.members.remove.preview.failed", { name: entry().display_name })}
+                </legend>
+                <div class="inline-confirm__actions">
+                  <Button
+                    ref={(element) => {
+                      removeFailureCancel = element;
+                    }}
+                    disabled={props.busy || removePreviewing()}
+                    onClick={cancelRemoveFailure}
+                  >
+                    {t("common.cancel")}
+                  </Button>
+                  <Button
+                    variant="primary"
+                    disabled={props.busy || removePreviewing()}
+                    ariaBusy={removePreviewing() || undefined}
+                    onClick={() => void retryRemove()}
+                  >
+                    {t("common.retry")}
+                  </Button>
+                </div>
+              </fieldset>
+            </div>
+          )}
+        </Show>
         <Show when={removeTarget()}>
           <div
             class="settings-members__confirm"
@@ -565,16 +1003,13 @@ export default function MembersSection(
               label={t("settings.members.remove")}
               confirmLabel={t("settings.members.remove.confirm")}
               hint={removeHint()}
-              detail={
-                props.state.removeImpact()
-                  ? impactSummary(props.state.removeImpact() as DepartureImpact)
-                  : undefined
-              }
+              detail={removeDetail()}
               disabled={props.busy}
               onArm={() => {}}
               onCancel={() => {
                 props.state.setArmedRemove(null);
                 props.state.setRemoveImpact(null);
+                setRemoveGuard(null);
               }}
               onConfirm={remove}
               fallback={() => triggerFor(focusBackTo)}
@@ -586,13 +1021,14 @@ export default function MembersSection(
           {(state) => (
             <InvitationsSection
               embedded
-              shown={props.shown && props.canManageInvitations === true}
+              shown={props.shown && canInvite()}
               state={state}
               onHead={props.onInvitationHead}
               invitations={props.invitations ?? []}
               status={props.invitationsStatus ?? "idle"}
               busy={props.busy}
               deployment={props.deployment}
+              spaceName={spaceName()}
               onRefresh={props.onRefreshInvitations ?? (async () => {})}
               onInvite={props.onInvite ?? (async () => null)}
               onRevokeInvitation={props.onRevokeInvitation ?? (async () => false)}
@@ -608,7 +1044,10 @@ export default function MembersSection(
               class="settings-members__transfer"
               title={t("settings.people.transfer.summary")}
               onToggle={(open) => {
-                if (!open) props.state.setArmedTransfer(null);
+                if (!open) {
+                  props.state.setArmedTransfer(null);
+                  setTransferGuard(null);
+                }
               }}
             >
               <div class="settings-members__transfer-body">
@@ -640,9 +1079,17 @@ export default function MembersSection(
                         disabled={props.busy}
                         onArm={() => {
                           disarmOthers();
+                          setTransferGuard({
+                            userId: entry().local_user_id,
+                            role: entry().role,
+                            viewerRole: props.account.role,
+                          });
                           props.state.setArmedTransfer(entry().local_user_id);
                         }}
-                        onCancel={() => props.state.setArmedTransfer(null)}
+                        onCancel={() => {
+                          props.state.setArmedTransfer(null);
+                          setTransferGuard(null);
+                        }}
                         onConfirm={transfer}
                       />
                     </div>
@@ -655,23 +1102,54 @@ export default function MembersSection(
 
         <Show when={props.account.role !== "owner"}>
           <div class="settings-section__block settings-members__leave">
-            <InlineConfirm
-              armed={props.state.armedLeave()}
-              label={t("settings.members.leave")}
-              confirmLabel={t("settings.members.leave.confirm")}
-              hint={
-                props.state.leaveImpact()
-                  ? impactSummary(props.state.leaveImpact() as DepartureImpact)
-                  : t("settings.members.leave.hint")
+            <Show
+              when={leavePreviewFailure()}
+              fallback={
+                <InlineConfirm
+                  armed={props.state.armedLeave()}
+                  label={t("settings.members.leave")}
+                  confirmLabel={t("settings.members.leave.confirm")}
+                  hint={leaveHint()}
+                  detail={leaveDetail()}
+                  disabled={props.busy}
+                  onArm={() => void armLeave()}
+                  onCancel={() => {
+                    props.state.setArmedLeave(false);
+                    props.state.setLeaveImpact(null);
+                    setLeaveGuard(null);
+                  }}
+                  onConfirm={leave}
+                />
               }
-              disabled={props.busy}
-              onArm={() => void armLeave()}
-              onCancel={() => {
-                props.state.setArmedLeave(false);
-                props.state.setLeaveImpact(null);
-              }}
-              onConfirm={leave}
-            />
+            >
+              <fieldset
+                class="inline-confirm inline-confirm--neutral settings-members__preview-failed"
+                aria-busy={leavePreviewing() ? "true" : undefined}
+              >
+                <legend class="inline-confirm__hint" role="alert">
+                  {t("settings.members.leave.preview.failed")}
+                </legend>
+                <div class="inline-confirm__actions">
+                  <Button
+                    ref={(element) => {
+                      leaveFailureCancel = element;
+                    }}
+                    disabled={props.busy || leavePreviewing()}
+                    onClick={cancelLeaveFailure}
+                  >
+                    {t("common.cancel")}
+                  </Button>
+                  <Button
+                    variant="primary"
+                    disabled={props.busy || leavePreviewing()}
+                    ariaBusy={leavePreviewing() || undefined}
+                    onClick={() => void retryLeave()}
+                  >
+                    {t("common.retry")}
+                  </Button>
+                </div>
+              </fieldset>
+            </Show>
           </div>
         </Show>
       </section>

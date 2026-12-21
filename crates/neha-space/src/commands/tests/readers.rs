@@ -1758,7 +1758,7 @@ async fn board_readers_contract(fixture: &Fixture) {
                     Author::Bot(base.bot),
                     json!({
                         "run": active,
-                        "chat": base.chat,
+                        "chat": base.group,
                         "bot": base.bot,
                         "command": active,
                         "message": base.message,
@@ -2009,7 +2009,8 @@ async fn board_readers_contract(fixture: &Fixture) {
             context.state,
             context.locks.groups(),
             context.runs,
-            base.group
+            base.group,
+            context.config.limits.max_concurrent_runs_per_bot,
         )
         .await
         .unwrap()
@@ -2075,6 +2076,7 @@ async fn board_readers_contract(fixture: &Fixture) {
         context.locks.groups(),
         context.runs,
         base.group,
+        context.config.limits.max_concurrent_runs_per_bot,
     )
     .await
     .unwrap();
@@ -3363,6 +3365,7 @@ async fn archiving_a_board_before_dispatch_keeps_its_existing_ready_task_unclaim
             context.locks.groups(),
             context.runs,
             board,
+            context.config.limits.max_concurrent_runs_per_bot,
         )
     };
     assert!(schedule().await.unwrap().is_empty());

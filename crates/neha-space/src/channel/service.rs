@@ -23,7 +23,9 @@ use super::{
 };
 use crate::error::ApiError;
 use crate::secrets::{Secrets, SecretsError};
-use neha_record_sql::store::StoredChannelConnection;
+use neha_record_sql::store::{
+    StoredChannelConnection, StoredChannelDeliveredCard, StoredChannelMissedNotice,
+};
 
 /// How a connection delivers proactive work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,8 +136,12 @@ impl std::fmt::Debug for ChannelConnection {
     }
 }
 
+/// Maximum bounded missed notices kept per WeChat connection while the
+/// 24-hour proactive window is closed.
+pub(crate) const MAX_MISSED_NOTICES_PER_CONNECTION: usize = 20;
+
 /// The kind of waiting card a connection actually received.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum DeliveredCardKind {
     /// An Approval that waits for allow or deny.
     Approval,
@@ -145,6 +151,27 @@ pub enum DeliveredCardKind {
     Takeover,
     /// A Credential request.
     Vault,
+}
+
+impl DeliveredCardKind {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Approval => "approval",
+            Self::Question => "question",
+            Self::Takeover => "takeover",
+            Self::Vault => "credential",
+        }
+    }
+
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "approval" => Some(Self::Approval),
+            "question" => Some(Self::Question),
+            "takeover" => Some(Self::Takeover),
+            "credential" | "vault" => Some(Self::Vault),
+            _ => None,
+        }
+    }
 }
 
 /// One waiting card this process successfully delivered to a connection.
@@ -376,6 +403,9 @@ pub struct Channels {
     typing_tickets: RwLock<HashMap<Id, String>>,
     /// The last BCP-47 language tag observed on inbound updates per connection.
     inbound_languages: RwLock<HashMap<Id, String>>,
+    /// Cached persisted User UI locales (`user_locales`), refreshed on write
+    /// and read-through from SQL on asynchronous channel delivery.
+    user_locales: RwLock<HashMap<Id, String>>,
     /// Waiting cards actually delivered to each connection in this process.
     delivered: RwLock<HashMap<Id, Vec<DeliveredCard>>>,
     /// One serial send queue per connection so messages keep their order.
@@ -419,6 +449,7 @@ impl Channels {
             connections_loaded: AtomicBool::new(false),
             typing_tickets: RwLock::new(HashMap::new()),
             inbound_languages: RwLock::new(HashMap::new()),
+            user_locales: RwLock::new(HashMap::new()),
             delivered: RwLock::new(HashMap::new()),
             send_locks: Mutex::new(HashMap::new()),
             lifecycle: tokio::sync::Mutex::new(()),
@@ -573,15 +604,60 @@ impl Channels {
             .and_then(|map| map.get(&connection).cloned())
     }
 
-    /// Resolves the output language for one connection, given an optional Run
-    /// locale.
-    pub(crate) fn locale_for(
+    /// Persists one User's UI locale (`en-US` / `zh-CN`) and refreshes the
+    /// in-memory cache.
+    pub async fn set_user_locale(&self, user: Id, locale: &str) -> Result<(), ApiError> {
+        self.store
+            .set_user_locale(user, locale.to_owned(), now_micros())
+            .await
+            .map_err(|_| ApiError::internal("the user locale could not be saved"))?;
+        if let Ok(mut map) = self.user_locales.write() {
+            map.insert(user, locale.to_owned());
+        }
+        Ok(())
+    }
+
+    /// Removes one User's cached and persisted UI locale (called on member leave).
+    pub async fn forget_user_locale(&self, user: Id) {
+        if let Ok(mut map) = self.user_locales.write() {
+            map.remove(&user);
+        }
+        let _ = self.store.delete_user_locale(user).await;
+    }
+
+    /// Resolves the output language for one connection asynchronously, reading
+    /// `user_locales` from SQL so changes made on any Pod take effect immediately.
+    pub(crate) async fn resolve_locale(
         &self,
         connection: &ChannelConnection,
         run_locale: Option<&str>,
     ) -> super::copy::ChannelLocale {
+        let persisted = match self.store.user_locale(connection.user_id).await {
+            Ok(Some(tag)) => {
+                if let Ok(mut map) = self.user_locales.write() {
+                    map.insert(connection.user_id, tag.clone());
+                }
+                Some(tag)
+            }
+            Ok(None) => {
+                if let Ok(mut map) = self.user_locales.write() {
+                    map.remove(&connection.user_id);
+                }
+                None
+            }
+            Err(_) => self
+                .user_locales
+                .read()
+                .ok()
+                .and_then(|map| map.get(&connection.user_id).cloned()),
+        };
         let inbound = self.inbound_language(connection.id);
-        super::copy::ChannelLocale::resolve(run_locale, inbound.as_deref(), connection.kind)
+        super::copy::ChannelLocale::resolve_with_user(
+            persisted.as_deref(),
+            run_locale,
+            inbound.as_deref(),
+            connection.kind,
+        )
     }
 
     /// Re-reads one connection's durable status into the live cache.
@@ -681,7 +757,7 @@ impl Channels {
         lock.lock_owned().await
     }
 
-    /// Remembers the waiting cards one connection actually received.
+    /// Remembers the waiting cards one connection actually received in memory.
     pub fn record_delivered(&self, connection: Id, cards: &[DeliveredCard]) {
         if cards.is_empty() {
             return;
@@ -697,12 +773,206 @@ impl Channels {
         }
     }
 
-    /// Returns the waiting cards one connection actually received.
+    /// Persists delivered waiting cards (including optional Telegram
+    /// `external_message_id` mappings) to `channel_delivered_cards` and mirrors
+    /// them into process memory.
+    pub(crate) async fn record_delivered_persisted(
+        &self,
+        connection: Id,
+        cards: &[(DeliveredCard, Id, Option<String>)],
+    ) {
+        if cards.is_empty() {
+            return;
+        }
+        let plain: Vec<DeliveredCard> = cards.iter().map(|(card, _, _)| *card).collect();
+        self.record_delivered(connection, &plain);
+        let now = now_micros();
+        let rows: Vec<StoredChannelDeliveredCard> = cards
+            .iter()
+            .map(
+                |(card, chat, external_message_id)| StoredChannelDeliveredCard {
+                    connection_id: connection,
+                    card_kind: card.kind.as_str().to_owned(),
+                    card_id: card.id,
+                    chat_id: *chat,
+                    external_message_id: external_message_id.clone(),
+                    created_at: now,
+                },
+            )
+            .collect();
+        if let Err(error) = self.store.save_channel_delivered_cards(rows).await {
+            tracing::warn!(
+                target: "neha::channel",
+                event = "channel.delivered_cards.save_failed",
+                connection = %connection,
+                error = %error,
+                "could not persist delivered channel waiting cards"
+            );
+        }
+    }
+
+    /// Returns the waiting cards one connection actually received (in-memory view).
     pub fn delivered_cards(&self, connection: Id) -> Vec<DeliveredCard> {
         self.delivered
             .read()
             .ok()
             .and_then(|delivered| delivered.get(&connection).cloned())
+            .unwrap_or_default()
+    }
+
+    /// Returns the waiting cards one connection received, reading durable rows
+    /// from `channel_delivered_cards` so bare replies survive Space restarts
+    /// and Cluster passivations.
+    pub(crate) async fn delivered_cards_persisted(&self, connection: Id) -> Vec<DeliveredCard> {
+        let mut cards = self.delivered_cards(connection);
+        if let Ok(rows) = self
+            .store
+            .channel_delivered_cards_for_connection(connection)
+            .await
+        {
+            for row in rows {
+                if let Some(kind) = DeliveredCardKind::parse(&row.card_kind) {
+                    let card = DeliveredCard {
+                        kind,
+                        id: row.card_id,
+                    };
+                    if !cards.contains(&card) {
+                        cards.push(card);
+                    }
+                }
+            }
+        }
+        cards
+    }
+
+    /// Atomically reads and removes every persisted delivered-card row matching
+    /// `(kind, card_id)` across connections (also pruning process memory).
+    pub(crate) async fn take_delivered_cards_for_card(
+        &self,
+        kind: DeliveredCardKind,
+        card_id: Id,
+    ) -> Vec<StoredChannelDeliveredCard> {
+        if let Ok(mut delivered) = self.delivered.write() {
+            for entry in delivered.values_mut() {
+                entry.retain(|card| !(card.kind == kind && card.id == card_id));
+            }
+            delivered.retain(|_, entry| !entry.is_empty());
+        }
+        let rows = self
+            .store
+            .channel_delivered_cards_for_card(kind.as_str().to_owned(), card_id)
+            .await
+            .unwrap_or_default();
+        if !rows.is_empty() {
+            let _ = self
+                .store
+                .delete_channel_delivered_card(kind.as_str().to_owned(), card_id)
+                .await;
+        }
+        rows
+    }
+
+    /// Atomically removes and returns one delivered-card row for one connection
+    /// (called before executing a Telegram callback so the outbound settle hook
+    /// does not race and double-edit the same message).
+    pub(crate) async fn take_delivered_card_for_connection(
+        &self,
+        connection: Id,
+        kind: DeliveredCardKind,
+        card_id: Id,
+    ) -> Option<StoredChannelDeliveredCard> {
+        if let Ok(mut delivered) = self.delivered.write()
+            && let Some(entry) = delivered.get_mut(&connection)
+        {
+            entry.retain(|card| !(card.kind == kind && card.id == card_id));
+            if entry.is_empty() {
+                delivered.remove(&connection);
+            }
+        }
+        let existing = self
+            .store
+            .channel_delivered_cards_for_connection(connection)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .find(|row| row.card_kind == kind.as_str() && row.card_id == card_id);
+        let _ = self
+            .store
+            .delete_channel_delivered_card_for_connection(
+                connection,
+                kind.as_str().to_owned(),
+                card_id,
+            )
+            .await;
+        existing
+    }
+
+    /// Restores a previously taken delivered-card row when a Telegram callback
+    /// failed or kept its buttons active.
+    pub(crate) async fn restore_delivered_card(&self, row: StoredChannelDeliveredCard) {
+        if let Some(kind) = DeliveredCardKind::parse(&row.card_kind) {
+            self.record_delivered(
+                row.connection_id,
+                &[DeliveredCard {
+                    kind,
+                    id: row.card_id,
+                }],
+            );
+        }
+        let _ = self.store.save_channel_delivered_cards(vec![row]).await;
+    }
+
+    /// Reads every persisted delivered-card row for one connection (used on
+    /// `RunFinished` to clean up any waiting cards closed by run termination).
+    pub(crate) async fn stored_delivered_cards_for_connection(
+        &self,
+        connection: Id,
+    ) -> Vec<StoredChannelDeliveredCard> {
+        self.store
+            .channel_delivered_cards_for_connection(connection)
+            .await
+            .unwrap_or_default()
+    }
+
+    /// Records one bounded, desensitized WeChat missed notice while the 24-hour
+    /// proactive window is closed.
+    pub(crate) async fn record_missed_notice(&self, connection: Id, kind: &str, summary: String) {
+        let trimmed = summary.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let bounded: String = trimmed.chars().take(160).collect();
+        let notice = StoredChannelMissedNotice {
+            id: Id::new(),
+            connection_id: connection,
+            kind: kind.to_owned(),
+            summary: bounded,
+            created_at: now_micros(),
+        };
+        if let Err(error) = self
+            .store
+            .append_channel_missed_notice(notice, MAX_MISSED_NOTICES_PER_CONNECTION)
+            .await
+        {
+            tracing::warn!(
+                target: "neha::channel",
+                event = "channel.missed_notice.save_failed",
+                connection = %connection,
+                error = %error,
+                "could not persist missed WeChat notice"
+            );
+        }
+    }
+
+    /// Atomically retrieves and clears all missed notices for one WeChat
+    /// connection when the user reopens the 24-hour window.
+    pub(crate) async fn take_missed_notices(
+        &self,
+        connection: Id,
+    ) -> Vec<StoredChannelMissedNotice> {
+        self.store
+            .take_channel_missed_notices(connection)
+            .await
             .unwrap_or_default()
     }
 
@@ -1195,7 +1465,7 @@ impl Channels {
         self.record_inbound_language(connection.id, language_code.as_deref());
 
         // Best-effort bilingual confirmation in the paired private chat.
-        let locale = self.locale_for(&connection, None);
+        let locale = self.resolve_locale(&connection, None).await;
         let confirm =
             super::copy::telegram_paired_confirmation(locale, bot_display_name.as_deref());
         let _ = client.send_message(&chat_id, &confirm, None).await;
@@ -1561,6 +1831,9 @@ impl Channels {
         }
         for id in cached.iter().chain(removed.iter()) {
             self.forget_connection_runtime(*id);
+        }
+        if let Ok(mut locales) = self.user_locales.write() {
+            locales.remove(&user);
         }
         for id in cached {
             if !removed.contains(&id) {

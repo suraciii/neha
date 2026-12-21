@@ -81,10 +81,10 @@ import {
   type SettingsState,
 } from "@/pages/settings";
 import { type VaultHead, VaultPage } from "@/pages/vault";
-import { type Bot, Commands, type Group, isLocalDeployment } from "@/shared/api";
+import { api, type Bot, Commands, type Group, isLocalDeployment } from "@/shared/api";
 import { normalizeDeviceCode, returnToFromLocation } from "@/shared/authentication";
 import { spacePageBridge } from "@/shared/desktop";
-import { t, useCatalog } from "@/shared/i18n";
+import { locale, t, useCatalog } from "@/shared/i18n";
 import {
   browserConnectHintApplies,
   createPushSyncCoordinator,
@@ -212,6 +212,29 @@ export default function App() {
     () => shellState.account,
     () => {
       setSignOutError(null);
+    },
+  );
+  // Silently sync the User's active UI locale (`en-US` / `zh-CN`) to the Space
+  // so external chat channels (WeChat and Telegram) follow the client language.
+  let lastSyncedLocaleKey: string | null = null;
+  createEffect(
+    () => {
+      const account = shellState.account;
+      const currentLocale = locale();
+      return account && shellState.workspace === "ready"
+        ? { key: `${account.id}:${currentLocale}`, locale: currentLocale }
+        : null;
+    },
+    (next) => {
+      if (!next) {
+        lastSyncedLocaleKey = null;
+        return;
+      }
+      if (next.key === lastSyncedLocaleKey) return;
+      lastSyncedLocaleKey = next.key;
+      if (typeof api.setMyLocale === "function") {
+        void api.setMyLocale(next.locale).catch(() => {});
+      }
     },
   );
   // The shell's "Connect phone…" request: either the Local Space URL's

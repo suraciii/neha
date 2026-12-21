@@ -23,6 +23,7 @@ A Bot is an intimate teammate close to the human. It remembers how the User work
 - **Split by context domain and permission boundary**: Bot boundaries follow durable context and authority, not role titles. A new Bot earns its place only when its durable context or authority would otherwise dilute or overreach another's.
 - **Protect human attention**: Pull the recorded context and proceed on a stated reasonable assumption. Interrupt the User only for a high-risk Approval, a critical decision that cannot be inferred, or a real failure.
 - **One digest, not a stream**: After an absence, the Primary Bot MAY summarize waiting requests and recent Task results in one collapsible card. It never writes per-event receipt Messages into the Chat, and fewer than two items stay silent.
+- **Per-container concurrency, exclusive Screen**: A Bot handles one active Run per Chat, Group, or Board; different conversations MAY run in parallel up to a per-Bot concurrency limit. Across concurrent Runs, a Screen MUST stay leased to one Run at a time.
 
 ## Non-goals
 

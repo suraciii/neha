@@ -330,6 +330,13 @@ describe("a standalone Board", () => {
     await waitFor(() =>
       expect(view.container.querySelector(".board-lanes__filter-panel")).toBeTruthy(),
     );
+    // The filter panel and its summary belong to the fixed head above the
+    // scrolling lanes, not to the list the lanes scroll inside.
+    expect(
+      view.container
+        .querySelector(".board-view__body")
+        ?.contains(view.container.querySelector(".board-lanes__filter-panel")!),
+    ).toBe(false);
     const design = [...view.container.querySelectorAll<HTMLButtonElement>(".chip")].find(
       (known) => known.textContent?.trim() === "design",
     );
@@ -365,13 +372,19 @@ describe("a standalone Board", () => {
 
     // The collapsed filter keeps its choice, across tabs too, until Clear.
     expect(view.container.querySelector(".board-lanes__filter-panel")).toBeNull();
+    const activeSummary = view.container.querySelector(".task-filter__open");
+    expect(activeSummary?.textContent).toContain("design");
+    expect(activeSummary?.textContent).toContain("1 shown");
+    expect(view.container.querySelector(".board-view__body")?.contains(activeSummary)).toBe(false);
     flush(() => fireEvent.click(tab(view, "Canvas")));
     await waitFor(() => expect(element(view, ".board-canvas")).toBeTruthy());
+    expect(view.container.querySelector(".task-filter")).toBeNull();
     flush(() => fireEvent.click(tab(view, "Tasks")));
     await waitFor(() =>
       expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(1),
     );
     expect(element(view, ".board-lanes__filter-toggle").textContent).toContain("Filtered");
+    expect(view.container.querySelector(".task-filter__open")?.textContent).toContain("design");
     flush(() => fireEvent.click(element(view, ".board-lanes__filter-toggle")));
     await waitFor(() =>
       expect(view.container.querySelector(".board-lanes__filter-panel")).toBeTruthy(),
@@ -629,7 +642,9 @@ describe("a standalone Board", () => {
 
   it("lays the lanes out by the Board's content width, not the window", async () => {
     mobile();
-    let width = 1000;
+    // The threshold is the available lane width: 880px still holds four
+    // columns, while 879px switches the same window to the stacked reading.
+    let width = 880;
     const originalRect = HTMLElement.prototype.getBoundingClientRect;
     HTMLElement.prototype.getBoundingClientRect = function () {
       const rect = originalRect.call(this);
@@ -655,8 +670,9 @@ describe("a standalone Board", () => {
       // A phone window still has room for four columns while the Board does.
       expect(laneOrder()).toEqual(["todo", "doing", "attention", "done"]);
 
-      // The same phone window stacks the lanes once the Board itself narrows.
-      width = 800;
+      // The same phone window stacks the lanes once the Board itself narrows
+      // one pixel below the threshold.
+      width = 879;
       const narrow = await openBoard();
       await waitFor(() =>
         expect(narrow.container.querySelectorAll(".board-lanes__card")).toHaveLength(2),
@@ -826,13 +842,39 @@ describe("a standalone Board", () => {
       if (!found) throw new Error(`no ${name} Grant row`);
       return found;
     };
+    // A User row is a role menu on newer builds and a select on older ones; the
+    // suite drives whichever control this build renders so a Board settings
+    // change can land without leaving this file pointing at a removed select.
+    const setRole = async (name: string, role: "read" | "post" | "manage"): Promise<void> => {
+      const row = rowNamed(name);
+      const select = row.querySelector<HTMLSelectElement>("select");
+      if (select) {
+        flush(() => fireEvent.change(select, { target: { value: role } }));
+        return;
+      }
+      const trigger = within(row).getByRole<HTMLButtonElement>("button", {
+        name: t("boards.grants.roleFor", { name }),
+      });
+      await waitFor(() => expect(trigger.disabled).toBe(false));
+      flush(() => fireEvent.click(trigger));
+      const roleLabel =
+        role === "manage"
+          ? t("group.role.manage")
+          : role === "read"
+            ? t("group.role.read")
+            : t("group.role.post");
+      const item = await waitFor(() => {
+        const found = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+          (known) => known.textContent?.startsWith(roleLabel),
+        );
+        if (!found) throw new Error(`no ${roleLabel} role item`);
+        return found;
+      });
+      flush(() => fireEvent.click(item));
+    };
     await waitFor(() => expect(rowNamed("Grace")).toBeTruthy());
     await drain();
-    flush(() =>
-      fireEvent.change(rowNamed("Grace").querySelector<HTMLSelectElement>("select")!, {
-        target: { value: "manage" },
-      }),
-    );
+    await setRole("Grace", "manage");
     await waitFor(() =>
       expect(space.boardGrants.at(-1)).toEqual({
         board: "board1",
@@ -880,11 +922,7 @@ describe("a standalone Board", () => {
       "only a Board manager may change the Board",
     );
     await drain();
-    flush(() =>
-      fireEvent.change(rowNamed("Grace").querySelector<HTMLSelectElement>("select")!, {
-        target: { value: "read" },
-      }),
-    );
+    await setRole("Grace", "read");
     await waitFor(() =>
       expect(document.querySelector(".board-settings [role=alert]")?.textContent).toContain(
         "You do not have permission to change this Board.",
@@ -2131,12 +2169,13 @@ describe("a standalone Board", () => {
       }),
     );
 
-    // The open Board names what it is for under its name.
+    // The Board head gives its space to the title and the reader's requests;
+    // the saved description stays available in Board settings instead of
+    // repeating under the name.
     await waitFor(() =>
-      expect(view.baseElement.querySelector(".board-view .page__sub")?.textContent).toBe(
-        "Ships launch work.",
-      ),
+      expect(element(view, ".board-view .board-scope__label").textContent).toBe("Delivery"),
     );
+    expect(view.baseElement.querySelector(".board-view .page__sub")).toBeNull();
     // The Boards list keeps the same line under the name, and a Board without
     // one draws no line at all.
     flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".board-view .page__back")));
@@ -2160,7 +2199,9 @@ describe("a standalone Board", () => {
       expect(space.boardUpdates.at(-1)).toMatchObject({ clear_description: true }),
     );
     await waitFor(() =>
-      expect(view.baseElement.querySelector(".board-view .page__sub")).toBeNull(),
+      expect(document.querySelector<HTMLInputElement>('[name="settings_description"]')?.value).toBe(
+        "",
+      ),
     );
   });
 
@@ -2235,6 +2276,10 @@ describe("a standalone Board", () => {
     const callout = element(view, "[data-board-request-callout]");
     expect(callout.textContent).toContain("Waiting on you");
     expect(callout.textContent).toContain("Which environment?");
+    // The reader's own request entry sits beside the Board title, and the
+    // description no longer repeats under the title.
+    expect(callout.closest(".page__title-row")).toBeTruthy();
+    expect(view.container.querySelector(".board-view .page__sub")).toBeNull();
     expect(element(view, '[data-task="t1"] .board-lanes__request').textContent).toContain(
       "Waiting on you",
     );

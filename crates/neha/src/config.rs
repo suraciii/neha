@@ -84,6 +84,9 @@ pub struct LimitsConfig {
     pub standing_work_auto_pause_failures: u32,
     /// How many automatic Thread handoffs may follow one human Message.
     pub max_thread_handoffs: u32,
+    /// How many Main-lane Runs one Bot may execute concurrently across
+    /// distinct Chats, Groups, and Boards.
+    pub max_concurrent_runs_per_bot: u32,
     /// How many Subagents one Bot may run at once.
     pub max_concurrent_subagents: u32,
     /// How deep Subagents may nest.
@@ -110,6 +113,7 @@ impl Default for LimitsConfig {
             standing_work_max_actions: 200,
             standing_work_auto_pause_failures: 5,
             max_thread_handoffs: 8,
+            max_concurrent_runs_per_bot: 3,
             max_concurrent_subagents: 4,
             max_subagent_depth: 1,
             max_subagent_deliveries: 8,

@@ -55,6 +55,15 @@ const impact: DepartureImpact = {
   groups_needing_successor: 0,
   open_tasks_to_cancel: 2,
 };
+const richImpact: DepartureImpact = {
+  owned_bots: 2,
+  shared_bots: 1,
+  affected_other_standing_work: 1,
+  shared_pages_to_archive: 3,
+  private_pages_deleted: 2,
+  groups_needing_successor: 1,
+  open_tasks_to_cancel: 4,
+};
 
 type TestDeployment = DeploymentConfig & { direct_invitations?: boolean };
 
@@ -171,8 +180,17 @@ describe("MembersSection", () => {
     await waitFor(() => expect(view.getByRole("button", { name: "Confirm remove" })).toBeTruthy());
     expect(onRemoveImpact).toHaveBeenCalledWith("u2");
     expect(onRemove).not.toHaveBeenCalled();
-    expect(view.getByText(/Cleanup: 1 owned Bots/)).toBeTruthy();
-    expect(view.getByText(/2 unfinished Tasks canceled/)).toBeTruthy();
+    expect(view.getByText(/Remove Grace from “this Space”\?/)).toBeTruthy();
+    expect(view.getByText(/Grace loses access immediately/)).toBeTruthy();
+    expect(view.getByText(/Owned Bots: 1 Bot/)).toBeTruthy();
+    expect(view.getByText(/Other Members' Automations: 0 affected/)).toBeTruthy();
+    expect(view.getByText(/Shared Pages: 0 moved to read-only/)).toBeTruthy();
+    expect(view.getByText(/Private Pages: 0 will be deleted/)).toBeTruthy();
+    expect(view.getByText(/Groups needing a new owner: 0/)).toBeTruthy();
+    expect(view.getByText(/Unfinished Tasks: 2 will be canceled/)).toBeTruthy();
+    expect(
+      view.getByText(/This cannot be undone\. Their account and other Spaces are unaffected\./),
+    ).toBeTruthy();
 
     flush(() => fireEvent.click(view.getByRole("button", { name: "Confirm remove" })));
     await waitFor(() => expect(onRemove).toHaveBeenCalledWith("u2"));
@@ -315,6 +333,7 @@ describe("MembersSection", () => {
     flush(() => fireEvent.click(view.getByRole("button", { name: "Edit" })));
     const input = view.getByRole("textbox", { name: "Space name" }) as HTMLInputElement;
     expect(input.value).toBe("Design Team");
+    expect(input.maxLength).toBe(64);
     const form = input.closest("form") as HTMLFormElement;
     const save = () => within(form).getByRole("button", { name: "Save" }) as HTMLButtonElement;
     // An unchanged or blank name has nothing to save.
@@ -433,6 +452,7 @@ describe("MembersSection", () => {
   it("revokes a pending direct invitation from the embedded list", async () => {
     const onRevokeInvitation = vi.fn(async () => true);
     const view = renderSection({
+      deployment: localDeployment,
       invitationsState: createInvitationsSectionState(),
       canManageInvitations: true,
       invitations: [directInvitation],
@@ -446,5 +466,283 @@ describe("MembersSection", () => {
     flush(() => fireEvent.click(view.getByRole("button", { name: "Confirm revoke" })));
 
     await waitFor(() => expect(onRevokeInvitation).toHaveBeenCalledWith("d1"));
+  });
+
+  it("lets an Admin remove only Members and hides Owner-only controls", async () => {
+    const view = renderSection({
+      account: { ...account, id: "u3", display_name: "Linus", role: "admin", is_admin: true },
+      members: [owner, member, adminMember],
+      canManage: true,
+      spaceName: "English Team",
+      onRenameSpace: async () => true,
+    });
+
+    // No row actions for the Owner, another Admin, or the reader themselves.
+    expect(view.queryByRole("button", { name: "Manage Ada" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Manage Linus" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Manage Grace" })).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(view.queryByText("Transfer ownership")).toBeNull();
+    expect(view.queryByText("Ownership")).toBeNull();
+    expect(view.getByRole("button", { name: "Leave Space" })).toBeTruthy();
+
+    await openManage(view, "Grace");
+    expect(screen.getByRole("menuitem", { name: "Remove from Space Grace" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: /Make / })).toBeNull();
+  });
+
+  it("never offers the Owner a way to demote, remove, or leave themselves", () => {
+    const view = renderSection({ members: [owner, adminMember] });
+    expect(view.queryByRole("button", { name: "Manage Ada" })).toBeNull();
+    expect(view.getByRole("button", { name: "Manage Linus" })).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Leave Space" })).toBeNull();
+  });
+
+  it("hides ownership transfer when nobody else can receive it", () => {
+    const view = renderSection({ members: [owner] });
+    expect(view.queryByText("Ownership")).toBeNull();
+    expect(view.queryByRole("button", { name: "Transfer Space" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Leave Space" })).toBeNull();
+  });
+
+  it("hides the invitation entry until the Deployment is known", () => {
+    const view = renderSection({
+      deployment: null,
+      invitationsState: createInvitationsSectionState(),
+      canManageInvitations: true,
+      invitations: [linkInvitation],
+      invitationsStatus: "ready",
+    });
+    expect(view.queryByRole("button", { name: "Invite member" })).toBeNull();
+    expect(view.container.querySelector('[aria-label="Invitations"]')).toBeNull();
+  });
+
+  it("offers only retry and cancel when the removal preview fails", async () => {
+    let attempts = 0;
+    const onRemoveImpact = vi.fn(async () => {
+      attempts += 1;
+      return attempts === 1 ? null : impact;
+    });
+    const onRemove = vi.fn(async () => "removed" as const);
+    const view = renderSection({
+      members: [owner, adminMember, member],
+      onRemoveImpact,
+      onRemove,
+    });
+
+    await openManage(view, "Grace");
+    flush(() => fireEvent.click(screen.getByRole("menuitem", { name: "Remove from Space Grace" })));
+    await waitFor(() =>
+      expect(view.getByText(/Could not load what removing Grace will clean up/)).toBeTruthy(),
+    );
+    expect(view.queryByRole("button", { name: "Confirm remove" })).toBeNull();
+    expect(onRemove).not.toHaveBeenCalled();
+    expect(
+      Array.from(view.container.querySelectorAll(".settings-members__preview-failed button")).map(
+        (action) => action.textContent?.trim(),
+      ),
+    ).toEqual(["Cancel", "Try again"]);
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Try again" })));
+    await waitFor(() => expect(view.getByRole("button", { name: "Confirm remove" })).toBeTruthy());
+    expect(onRemoveImpact).toHaveBeenCalledTimes(2);
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Confirm remove" })));
+    await waitFor(() => expect(onRemove).toHaveBeenCalledWith("u2"));
+  });
+
+  it("returns focus to the row when a failed preview is cancelled", async () => {
+    const view = renderSection({
+      members: [owner, adminMember, member],
+      onRemoveImpact: async () => null,
+    });
+
+    await openManage(view, "Grace");
+    flush(() => fireEvent.click(screen.getByRole("menuitem", { name: "Remove from Space Grace" })));
+    await waitFor(() => expect(view.getByRole("button", { name: "Try again" })).toBeTruthy());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: "Cancel" })),
+    );
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Cancel" })));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: "Manage Grace" })),
+    );
+    expect(view.queryByText(/Could not load what removing/)).toBeNull();
+  });
+
+  it("retries a failed leave preview and shows every returned impact row", async () => {
+    let attempts = 0;
+    const onLeaveImpact = vi.fn(async () => {
+      attempts += 1;
+      return attempts === 1 ? null : richImpact;
+    });
+    const onLeave = vi.fn(async () => "left" as const);
+    const onLeaveSpace = vi.fn();
+    const view = renderSection({
+      account: { ...account, id: "u2", display_name: "Grace", role: "member", is_admin: false },
+      members: [owner, member, adminMember],
+      canManage: false,
+      spaceName: "English Team",
+      onLeaveImpact,
+      onLeave,
+      onLeaveSpace,
+    });
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Leave Space" })));
+    await waitFor(() =>
+      expect(view.getByText(/Could not load what leaving will clean up/)).toBeTruthy(),
+    );
+    expect(view.queryByRole("button", { name: "Confirm leave" })).toBeNull();
+    expect(onLeave).not.toHaveBeenCalled();
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Try again" })));
+    await waitFor(() => expect(view.getByRole("button", { name: "Confirm leave" })).toBeTruthy());
+    expect(view.getByText(/Leave “English Team”\? You lose access to it immediately/)).toBeTruthy();
+    expect(view.getByText(/Owned Bots: 2 Bots, 1 shared/)).toBeTruthy();
+    expect(view.getByText(/Other Members' Automations: 1 affected/)).toBeTruthy();
+    expect(view.getByText(/Shared Pages: 3 moved to read-only/)).toBeTruthy();
+    expect(view.getByText(/Private Pages: 2 will be deleted/)).toBeTruthy();
+    expect(view.getByText(/Groups needing a new owner: 1 Group/)).toBeTruthy();
+    expect(view.getByText(/Unfinished Tasks: 4 will be canceled/)).toBeTruthy();
+    expect(
+      view.getByText(/This cannot be undone\. Your account and other Spaces are unaffected\./),
+    ).toBeTruthy();
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Confirm leave" })));
+    await waitFor(() => expect(onLeaveSpace).toHaveBeenCalledWith("left"));
+  });
+
+  it("ignores a removal preview that settles after another target was chosen", async () => {
+    const pending = new Map<string, (value: DepartureImpact) => void>();
+    const onRemoveImpact = vi.fn(
+      (user: string) =>
+        new Promise<DepartureImpact>((resolve) => {
+          pending.set(user, resolve);
+        }),
+    );
+    const view = renderSection({
+      members: [owner, member, adminMember],
+      onRemoveImpact,
+    });
+
+    await openManage(view, "Grace");
+    flush(() => fireEvent.click(screen.getByRole("menuitem", { name: "Remove from Space Grace" })));
+    await openManage(view, "Linus");
+    flush(() => fireEvent.click(screen.getByRole("menuitem", { name: "Remove from Space Linus" })));
+
+    // The first preview lands late and must not arm Grace's confirmation.
+    pending.get("u2")?.(impact);
+    flush();
+    expect(view.queryByRole("button", { name: "Confirm remove" })).toBeNull();
+    pending.get("u3")?.(impact);
+    await waitFor(() => expect(view.getByRole("button", { name: "Confirm remove" })).toBeTruthy());
+    expect(view.getByText(/Remove Linus from/)).toBeTruthy();
+  });
+
+  it("closes a removal confirmation when the Member's role changes underneath it", async () => {
+    const [members, setMembers] = createSignal<SpaceMember[]>([owner, member, adminMember]);
+    const state = createMembersSectionState();
+    const view = render(
+      () => (
+        <div class="dialog">
+          <button type="button" class="dialog__close">
+            Close
+          </button>
+          <MembersSection
+            shown
+            state={state}
+            account={account}
+            members={members()}
+            status="ready"
+            canManage
+            busy={false}
+            onRefresh={async () => {}}
+            onSetRole={async () => true}
+            onTransfer={async () => true}
+            onRemoveImpact={async () => impact}
+            onRemove={async () => "removed" as const}
+            onLeaveImpact={async () => impact}
+            onLeave={async () => "left" as const}
+            onLeaveSpace={() => {}}
+            onNote={() => {}}
+          />
+        </div>
+      ),
+      { baseElement: document.body },
+    );
+
+    await openManage(view, "Grace");
+    flush(() => fireEvent.click(screen.getByRole("menuitem", { name: "Remove from Space Grace" })));
+    await waitFor(() => expect(view.getByRole("button", { name: "Confirm remove" })).toBeTruthy());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: "Cancel" })),
+    );
+
+    flush(() => setMembers([owner, { ...member, role: "admin" }, adminMember]));
+    await waitFor(() => expect(view.queryByRole("button", { name: "Confirm remove" })).toBeNull());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: "Manage Grace" })),
+    );
+  });
+
+  it("moves focus to the dialog's Close when an armed Member disappears", async () => {
+    const [members, setMembers] = createSignal<SpaceMember[]>([owner, member, adminMember]);
+    const state = createMembersSectionState();
+    const view = render(
+      () => (
+        <div class="dialog">
+          <button type="button" class="dialog__close">
+            Close
+          </button>
+          <MembersSection
+            shown
+            state={state}
+            account={account}
+            members={members()}
+            status="ready"
+            canManage
+            busy={false}
+            onRefresh={async () => {}}
+            onSetRole={async () => true}
+            onTransfer={async () => true}
+            onRemoveImpact={async () => impact}
+            onRemove={async () => "removed" as const}
+            onLeaveImpact={async () => impact}
+            onLeave={async () => "left" as const}
+            onLeaveSpace={() => {}}
+            onNote={() => {}}
+          />
+        </div>
+      ),
+      { baseElement: document.body },
+    );
+
+    await openManage(view, "Grace");
+    flush(() => fireEvent.click(screen.getByRole("menuitem", { name: "Remove from Space Grace" })));
+    await waitFor(() => expect(view.getByRole("button", { name: "Confirm remove" })).toBeTruthy());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: "Cancel" })),
+    );
+
+    flush(() => setMembers([owner, adminMember]));
+    await waitFor(() => expect(view.queryByRole("button", { name: "Confirm remove" })).toBeNull());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: "Close" })),
+    );
+  });
+
+  it("does not offer removal again while cleanup is still pending", async () => {
+    const onNote = vi.fn();
+    const onRemove = vi.fn(async () => "cleanup_pending" as const);
+    const view = renderSection({ members: [owner, member], onRemove, onNote });
+
+    await openManage(view, "Grace");
+    flush(() => fireEvent.click(screen.getByRole("menuitem", { name: "Remove from Space Grace" })));
+    await waitFor(() => expect(view.getByRole("button", { name: "Confirm remove" })).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Confirm remove" })));
+    await waitFor(() => expect(onRemove).toHaveBeenCalledWith("u2"));
+    expect(onNote).toHaveBeenLastCalledWith("settings.members.remove.pending");
+
+    await openManage(view, "Grace");
+    expect(screen.queryByRole("menuitem", { name: "Remove from Space Grace" })).toBeNull();
   });
 });

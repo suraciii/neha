@@ -779,6 +779,11 @@ export const api = {
     }),
   disconnectChannel: (kind: string) =>
     apiRequestVoid(`/api/channels/${encodeURIComponent(kind)}`, { method: "DELETE" }),
+  setMyLocale: (locale: "en-US" | "zh-CN") =>
+    apiRequest<{ locale: "en-US" | "zh-CN" }>("/api/me/locale", {
+      method: "PUT",
+      body: JSON.stringify({ locale }),
+    }),
 };
 
 // Space policy fields the Space-origin bootstrap may carry while an older
