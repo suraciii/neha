@@ -527,11 +527,19 @@ async fn read_responses_stream(
     }
 
     if let Some(reason) = incomplete {
+        let truncated_tool_call = !arguments.is_empty()
+            || output
+                .as_deref()
+                .into_iter()
+                .flatten()
+                .chain(items.iter())
+                .any(|item| item.get("type").and_then(Value::as_str) == Some("function_call"));
         return Err(match reason.as_str() {
             "max_output_tokens" => ModelError::Truncated {
                 usage,
                 reported_cost_micro_usd,
                 partial_text: super::partial_text(text),
+                truncated_tool_call,
             },
             "content_filter" => ModelError::Filtered {
                 usage,

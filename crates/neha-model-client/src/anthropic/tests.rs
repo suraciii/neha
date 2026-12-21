@@ -543,6 +543,83 @@ async fn anthropic_continuation_replays_the_native_thinking_blocks() {
 }
 
 #[tokio::test]
+async fn anthropic_tool_round_with_trailing_user_note_merges_user_and_keeps_thinking() {
+    use axum::body::Bytes;
+
+    let recorded = recorder();
+    let seen = Arc::clone(&recorded);
+    let reply_stream = single_text_sse("split and finished");
+    let app = Router::new().route(
+        "/v1/messages",
+        post(move |body: Bytes| {
+            let seen = Arc::clone(&seen);
+            let reply_stream = reply_stream.clone();
+            async move {
+                record(&seen, &body);
+                event_stream(reply_stream)
+            }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+
+    let mut request = anthropic_request(&base);
+    request.messages = vec![
+        ChatMessage::new(ChatRole::System, "be brief"),
+        ChatMessage::new(ChatRole::User, "hello"),
+        ChatMessage::assistant_calls(
+            None,
+            vec![ChatToolCall {
+                id: "toolu_1".to_owned(),
+                name: "read_file".to_owned(),
+                arguments: "{\"path\":\"a.txt\"}".to_owned(),
+            }],
+        ),
+        ChatMessage::tool_result("toolu_1", "file contents"),
+        ChatMessage::new(ChatRole::User, "retry in smaller chunks"),
+    ];
+    request.continuation = Some(neha::model::Continuation {
+        protocol: wire(ProviderProtocol::AnthropicMessages).to_owned(),
+        provider: "test-provider".to_owned(),
+        model: "test-model".to_owned(),
+        state: json!({
+            "thinking_budget": 1999,
+            "blocks": [
+                {"type": "thinking", "thinking": "Let me think.", "signature": "sig-abc"},
+                {"type": "tool_use", "id": "toolu_1", "name": "read_file", "input": {"path": "a.txt"}},
+            ]
+        }),
+    });
+
+    let reply = client.chat(request).await.unwrap();
+    assert_eq!(reply.text, "split and finished");
+
+    let body = bodies(&recorded).pop().unwrap();
+    assert_eq!(
+        body["thinking"]["type"], "enabled",
+        "a trailing recovery note after tool results stays in the tool round so signed thinking stays enabled: {body}"
+    );
+    let messages = body["messages"].as_array().unwrap();
+    assert_eq!(
+        messages.len(),
+        3,
+        "tool_result and trailing user note merge into one user message: {messages:?}"
+    );
+    assert_eq!(messages[0]["role"], "user");
+    assert_eq!(messages[1]["role"], "assistant");
+    assert_eq!(messages[1]["content"][0]["type"], "thinking");
+    assert_eq!(messages[1]["content"][0]["signature"], "sig-abc");
+    assert_eq!(messages[2]["role"], "user");
+    let user_blocks = messages[2]["content"].as_array().unwrap();
+    assert_eq!(user_blocks.len(), 2, "{user_blocks:?}");
+    assert_eq!(user_blocks[0]["type"], "tool_result");
+    assert_eq!(user_blocks[0]["tool_use_id"], "toolu_1");
+    assert_eq!(user_blocks[1]["type"], "text");
+    assert_eq!(user_blocks[1]["text"], "retry in smaller chunks");
+    task.abort();
+}
+
+#[tokio::test]
 async fn thinking_tokens_without_text_are_reported_as_redacted() {
     let stream = concat!(
         "event: message_start\n",

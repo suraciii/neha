@@ -139,6 +139,13 @@ pub enum Action {
         /// The content.
         content: String,
     },
+    /// Appends content to a file in the workspace, creating it if needed.
+    AppendFile {
+        /// The path, relative to the workspace or absolute inside it.
+        path: String,
+        /// The content to append.
+        content: String,
+    },
     /// Lists a directory in the workspace.
     ListFiles {
         /// The path, relative to the workspace or absolute inside it.
@@ -1558,9 +1565,20 @@ pub struct ProcessInfo {
 /// frame field it does not know; it refuses a workspace change while a
 /// version 24 or older Computer is paired or offline. A v24 daemon already
 /// ignores the optional fields, so the frames stay forward-compatible, but
-/// the Space still omits them for a peer that cannot honor them. A Space
-/// accepts versions 18 through 25 during a rolling upgrade.
-pub const CHANNEL_VERSION: u32 = 25;
+/// the Space still omits them for a peer that cannot honor them.
+///
+/// Version 26 adds `WireAction::AppendFile` so `write_file(..., append: true)`
+/// appends atomically without overwriting existing bytes. A Space refuses
+/// `AppendFile` on a version 25 or older Computer instead of sending an
+/// unknown variant that would close the channel. A Space accepts versions 18
+/// through 26 during a rolling upgrade.
+pub const CHANNEL_VERSION: u32 = 26;
+
+/// The channel version that first carries `WireAction::AppendFile`.
+///
+/// A Space sends none to a Computer that speaks an older version: that daemon
+/// would close its channel on the unknown action variant.
+pub const APPEND_FILE_VERSION: u32 = 26;
 
 /// The oldest Computer channel version this Space still accepts.
 ///
@@ -1906,6 +1924,21 @@ pub fn horizontal_scroll_version_refusal(version: u32) -> Option<String> {
     }
     Some(format!(
         "this Computer speaks channel version {version}, which cannot scroll horizontally; update the Computer to channel version {HORIZONTAL_SCROLL_VERSION} and reconnect it, then try again"
+    ))
+}
+
+/// Returns why a Computer of one channel version cannot append to a file.
+///
+/// A daemon older than [`APPEND_FILE_VERSION`] cannot decode
+/// `WireAction::AppendFile` and would close its channel on receipt, so the
+/// Space refuses the action cleanly instead of serializing it.
+#[must_use]
+pub fn append_file_version_refusal(version: u32) -> Option<String> {
+    if version >= APPEND_FILE_VERSION {
+        return None;
+    }
+    Some(format!(
+        "this Computer speaks channel version {version}, which cannot append to files; update the Computer to channel version {APPEND_FILE_VERSION} and reconnect it, then try again"
     ))
 }
 

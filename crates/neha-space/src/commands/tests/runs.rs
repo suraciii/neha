@@ -10365,6 +10365,7 @@ fn every_model_failure_sentence_names_the_class_its_error_code_carries() {
             usage: Usage::default(),
             reported_cost_micro_usd: None,
             partial_text: None,
+            truncated_tool_call: false,
         },
         ModelError::Filtered {
             usage: Usage::default(),

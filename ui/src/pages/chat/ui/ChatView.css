@@ -1902,6 +1902,39 @@
     margin: 0 var(--gap-detail) var(--gap-cluster);
   }
 
+  /* Clear monochrome notice when images are attached to a text-only Model. */
+  .composer__image-warning {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--gap-cluster);
+    margin: 0 var(--gap-detail) var(--gap-cluster);
+    padding: var(--sp-2) var(--sp-3);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-md);
+    background: var(--sidebar);
+    color: var(--ink);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
+  .composer__image-warning-text {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: flex-start;
+    gap: var(--gap-detail);
+    min-width: 0;
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .composer__image-warning-text .icon {
+    flex: none;
+    margin-top: 2px;
+    color: var(--ink-2);
+  }
+
   /* A known upload failure stays beside the draft and its Files, with the
      retry it names. The alert is the sentence alone; the retry is its sibling. */
   .composer__failure {

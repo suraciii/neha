@@ -841,6 +841,7 @@ mod tests {
                     usage: neha::usage::Usage::default(),
                     context_too_large: false,
                     budget_exceeded: false,
+                    truncated_tool_call: false,
                 }),
             };
             Box::pin(async move { reply })
@@ -1117,6 +1118,7 @@ mod tests {
                     usage: neha::usage::Usage::default(),
                     context_too_large: true,
                     budget_exceeded: false,
+                    truncated_tool_call: false,
                 })
             } else {
                 match self.answers.lock().unwrap().pop_front() {

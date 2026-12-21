@@ -1578,6 +1578,8 @@ pub enum ModelError {
         /// The plain text generated before the limit; incomplete tool-call
         /// arguments are never part of it.
         partial_text: Option<String>,
+        /// Whether the truncated reply included a partial tool call.
+        truncated_tool_call: bool,
     },
     /// The provider filtered the reply.
     #[error("the Provider filtered the reply")]

@@ -128,6 +128,7 @@ impl LocalRuntime {
         input: &str,
         bytes: &[u8],
         mode: Option<u32>,
+        append: bool,
     ) -> Result<String, ByteError> {
         match self.mode {
             Mode::Managed => {
@@ -143,12 +144,19 @@ impl LocalRuntime {
                     let root = std::fs::File::open(&self.root).map_err(|error| {
                         ByteError::Failed(format!("cannot open {}: {error}", self.root.display()))
                     })?;
-                    write_managed_file(&root, &relative.to_string_lossy(), bytes, mode, &|_| {
-                        Ok(())
-                    })?;
+                    write_managed_file(
+                        &root,
+                        &relative.to_string_lossy(),
+                        bytes,
+                        mode,
+                        append,
+                        &|_| Ok(()),
+                    )?;
                 }
                 #[cfg(not(unix))]
                 {
+                    use std::io::Write as _;
+
                     if let Some(parent) = path.parent()
                         && let Err(error) = std::fs::create_dir_all(parent)
                     {
@@ -157,9 +165,25 @@ impl LocalRuntime {
                             parent.display()
                         )));
                     }
-                    std::fs::write(&path, bytes).map_err(|error| {
-                        ByteError::Failed(format!("cannot write {}: {error}", path.display()))
-                    })?;
+                    if append {
+                        let mut file = std::fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(&path)
+                            .map_err(|error| {
+                                ByteError::Failed(format!(
+                                    "cannot write {}: {error}",
+                                    path.display()
+                                ))
+                            })?;
+                        file.write_all(bytes).map_err(|error| {
+                            ByteError::Failed(format!("cannot write {}: {error}", path.display()))
+                        })?;
+                    } else {
+                        std::fs::write(&path, bytes).map_err(|error| {
+                            ByteError::Failed(format!("cannot write {}: {error}", path.display()))
+                        })?;
+                    }
                     if let Some(mode) = mode {
                         set_file_mode(&path, mode)?;
                     }
@@ -168,6 +192,8 @@ impl LocalRuntime {
                 Ok(self.relative(&path))
             }
             Mode::Machine => {
+                use std::io::Write as _;
+
                 let shown =
                     requested_input(input, runtime_path_style()).map_err(ByteError::Failed)?;
                 let requested = Path::new(&shown);
@@ -187,9 +213,22 @@ impl LocalRuntime {
                         parent.display()
                     )));
                 }
-                std::fs::write(&target, bytes).map_err(|error| {
-                    ByteError::Failed(format!("cannot write {}: {error}", target.display()))
-                })?;
+                if append {
+                    let mut file = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(&target)
+                        .map_err(|error| {
+                            ByteError::Failed(format!("cannot write {}: {error}", target.display()))
+                        })?;
+                    file.write_all(bytes).map_err(|error| {
+                        ByteError::Failed(format!("cannot write {}: {error}", target.display()))
+                    })?;
+                } else {
+                    std::fs::write(&target, bytes).map_err(|error| {
+                        ByteError::Failed(format!("cannot write {}: {error}", target.display()))
+                    })?;
+                }
                 if let Some(mode) = mode {
                     set_file_mode(&target, mode)?;
                 }
@@ -489,17 +528,20 @@ impl LocalRuntime {
         }
     }
 
-    pub(super) fn write_file(&self, path: &str, content: &str) -> ActionResult {
+    pub(super) fn write_file(&self, path: &str, content: &str, append: bool) -> ActionResult {
         if content.len() > MAX_WRITE_BYTES {
             return ActionResult::failed(format!(
                 "the content is larger than {MAX_WRITE_BYTES} bytes"
             ));
         }
-        match self.write_to_root(path, content.as_bytes(), None) {
-            Ok(shown) => ActionResult::succeeded(ToolOutput::full(format!(
-                "wrote {} bytes to {shown}",
-                content.len()
-            ))),
+        match self.write_to_root(path, content.as_bytes(), None, append) {
+            Ok(shown) => {
+                let verb = if append { "appended" } else { "wrote" };
+                ActionResult::succeeded(ToolOutput::full(format!(
+                    "{verb} {} bytes to {shown}",
+                    content.len()
+                )))
+            }
             Err(error) => ActionResult::failed(error.to_string()),
         }
     }
@@ -625,7 +667,8 @@ impl LocalRuntime {
                     neha::file::MAX_FILE_BYTES
                 )));
             }
-            self.write_to_root(&path, &bytes, None).map(|_shown| ())
+            self.write_to_root(&path, &bytes, None, false)
+                .map(|_shown| ())
         }
     }
 }
@@ -1303,6 +1346,7 @@ fn write_managed_file(
     input: &str,
     bytes: &[u8],
     mode: Option<u32>,
+    append: bool,
     validate: &dyn Fn(&Path) -> Result<(), ByteError>,
 ) -> Result<(), ByteError> {
     use std::io::Write as _;
@@ -1336,7 +1380,7 @@ fn write_managed_file(
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         verify(&directory)?;
     }
-    let mut file = open_target_file(&directory, &last, &shown, mode)?;
+    let mut file = open_target_file(&directory, &last, &shown, mode, append)?;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     verify(&file)?;
     let metadata = file
@@ -1353,9 +1397,12 @@ fn write_managed_file(
     if let Some(mode) = mode {
         set_descriptor_mode(&file, mode, &shown)?;
     }
-    file.set_len(0)
-        .and_then(|()| file.write_all(bytes))
-        .map_err(|error| ByteError::Failed(format!("cannot write {shown}: {error}")))
+    let written = if append {
+        file.write_all(bytes)
+    } else {
+        file.set_len(0).and_then(|()| file.write_all(bytes))
+    };
+    written.map_err(|error| ByteError::Failed(format!("cannot write {shown}: {error}")))
 }
 
 /// Makes one opened file the mode its writer asked for.
@@ -1562,6 +1609,7 @@ fn open_target_file(
     name: &std::ffi::OsStr,
     shown: &str,
     mode: Option<u32>,
+    append: bool,
 ) -> Result<std::fs::File, ByteError> {
     use std::os::fd::{AsRawFd as _, FromRawFd as _};
 
@@ -1590,8 +1638,11 @@ fn open_target_file(
     let name = c_name(name).map_err(ByteError::Failed)?;
     // openat takes this through C varargs (Darwin's 16-bit mode_t is promoted).
     let creation = mode.unwrap_or(super::FILE_MODE);
-    let flags =
+    let mut flags =
         libc::O_WRONLY | libc::O_CREAT | libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    if append {
+        flags |= libc::O_APPEND;
+    }
     // SAFETY: `parent` is a live directory descriptor and `name` is
     // NUL-terminated; a successful return is a fresh descriptor owned here.
     let fd = unsafe { libc::openat(parent.as_raw_fd(), name.as_ptr(), flags, creation) };

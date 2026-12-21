@@ -349,7 +349,9 @@ impl Recorder for RunRecorder<'_> {
                     if !steer.text.is_empty() {
                         steer.text.push('\n');
                     }
-                    steer.text.push_str(neha::model::NON_VISION_PICTURE_NOTE);
+                    steer
+                        .text
+                        .push_str(crate::run::prompt::NON_VISION_USER_TURN_NOTE);
                     noted = true;
                 }
             } else {
