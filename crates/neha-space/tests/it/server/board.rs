@@ -1975,7 +1975,7 @@ async fn a_claimant_busy_elsewhere_claims_the_ready_task_once_its_run_ends() {
     for busy in [Busy::ChatAnswers, Busy::ChatStopped, Busy::OtherBoard] {
         let (_dir, running, invite) = running().await;
         let (mut socket, _owner) = admin(&running, &invite).await;
-        let (base, provider, gates, _) =
+        let (base, provider, gates, recorded) =
             gated_provider(vec![hold("elsewhere done"), text("board work done")]).await;
         let (bot, chat, _) = tool_bot(&mut socket, base).await;
         let board = standalone_board(&mut socket, vec![bot], vec![bot], vec![]).await;
@@ -1993,6 +1993,7 @@ async fn a_claimant_busy_elsewhere_claims_the_ready_task_once_its_run_ends() {
             }
         };
         wait_status(&mut socket, elsewhere, "running").await;
+        wait_for_requests(&recorded, 1).await;
         let task = ready_task(&mut socket, board, "second").await;
         match busy {
             Busy::ChatStopped => {
@@ -2002,6 +2003,7 @@ async fn a_claimant_busy_elsewhere_claims_the_ready_task_once_its_run_ends() {
                     CommandCall::RunStop { run: elsewhere },
                 )
                 .await;
+                gates[0].open();
             }
             Busy::ChatAnswers | Busy::OtherBoard => {
                 gates[0].open();
@@ -2199,7 +2201,7 @@ async fn deleting_an_assigned_bot_clears_its_board_task_for_a_claimant() {
 async fn a_replayed_bot_deletion_still_wakes_its_board() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _owner) = admin(&running, &invite).await;
-    let (base, provider, gates, _recorded) =
+    let (base, provider, gates, recorded) =
         gated_provider(vec![hold("victim"), hold("rescuer"), text("rescued")]).await;
     let (victim, victim_chat, _) = tool_bot(&mut socket, base).await;
     let (rescuer, rescuer_chat, _) = hosted_bot(&mut socket).await;
@@ -2211,10 +2213,13 @@ async fn a_replayed_bot_deletion_still_wakes_its_board() {
     )
     .await;
     // Both Bots work, so the assigned Task has no idle Bot and stays ready.
+    // Wait for the victim to take gates[0] before starting the rescuer on gates[1].
     let victim_run = run_of(&submit(&mut socket, victim_chat, "hold", None).await);
-    let rescuer_run = run_of(&submit(&mut socket, rescuer_chat, "hold", None).await);
     wait_status(&mut socket, victim_run, "running").await;
+    wait_for_requests(&recorded, 1).await;
+    let rescuer_run = run_of(&submit(&mut socket, rescuer_chat, "hold", None).await);
     wait_status(&mut socket, rescuer_run, "running").await;
+    wait_for_requests(&recorded, 2).await;
     let created = command(
         &mut socket,
         Id::new(),
