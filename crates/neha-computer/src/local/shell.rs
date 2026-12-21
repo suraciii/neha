@@ -1202,10 +1202,7 @@ impl LocalRuntime {
             (true, Vec::new())
         };
         for (key, value) in secret_env {
-            if key
-                .to_str()
-                .is_some_and(|key| key.eq_ignore_ascii_case("NEHA_OFFICE_PYTHON"))
-            {
+            if key.eq_ignore_ascii_case("NEHA_OFFICE_PYTHON") {
                 continue;
             }
             entries.push((OsString::from(key), OsString::from(value)));
