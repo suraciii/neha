@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { describe, expect, it } from "vitest";
@@ -14,6 +14,20 @@ function assetPath(src: string): string {
   const url = new URL(src, "https://neha.invalid");
   expect(url.origin).toBe("https://neha.invalid");
   return decodeURIComponent(url.pathname).replace(/^\/+/, "");
+}
+
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+function pngHeader(src: string): { width: number; height: number; colorType: number } {
+  const file = readFileSync(uiFile("public", assetPath(src)));
+  if (!file.subarray(0, 8).equals(PNG_SIGNATURE) || file.toString("latin1", 12, 16) !== "IHDR") {
+    throw new Error(`${src} has no PNG IHDR header`);
+  }
+  return {
+    width: file.readUInt32BE(16),
+    height: file.readUInt32BE(20),
+    colorType: file.readUInt8(25),
+  };
 }
 
 describe("the installed client", () => {
@@ -42,14 +56,25 @@ describe("the installed client", () => {
     );
     for (const icon of manifest.icons) {
       expect(icon.type).toBe("image/png");
-      expect(existsSync(uiFile("public", assetPath(icon.src))), icon.src).toBe(true);
+      const header = pngHeader(icon.src);
+      expect(`${header.width}x${header.height}`, icon.src).toBe(icon.sizes);
+      // Maskable icons are opaque RGB; transparent any and monochrome ones carry alpha.
+      expect(header.colorType, `${icon.src} (${icon.purpose})`).toBe(
+        icon.purpose === "maskable" ? 2 : 6,
+      );
     }
 
-    // iOS does not read the manifest; its home-screen icon is a separate link.
+    // iOS prefers this link over manifest icons for its home-screen icon.
     const html = readFileSync(uiFile("index.html"), "utf8");
-    const appleTouch = html.match(/<link\b[^>]*\brel="apple-touch-icon"[^>]*\bhref="([^"]+)"/);
-    const appleTouchHref = appleTouch?.[1];
-    if (!appleTouchHref) throw new Error("index.html declares an apple-touch-icon href");
-    expect(existsSync(uiFile("public", assetPath(appleTouchHref)))).toBe(true);
+    const appleTouchTag = html.match(/<link\b[^>]*\brel="apple-touch-icon"[^>]*>/)?.[0];
+    if (!appleTouchTag) throw new Error("index.html declares an apple-touch-icon link");
+    const appleTouchHref = appleTouchTag.match(/\bhref="([^"]+)"/)?.[1];
+    const appleTouchSizes = appleTouchTag.match(/\bsizes="(\d+x\d+)"/)?.[1];
+    if (!appleTouchHref || !appleTouchSizes) {
+      throw new Error("the apple-touch-icon link declares href and sizes");
+    }
+    const appleTouch = pngHeader(appleTouchHref);
+    expect(`${appleTouch.width}x${appleTouch.height}`).toBe(appleTouchSizes);
+    expect(appleTouch.colorType, "the apple-touch-icon is opaque RGB").toBe(2);
   });
 });
