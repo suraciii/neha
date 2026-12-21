@@ -73,8 +73,13 @@
     font-weight: 500;
   }
 
-  .activity__elapsed {
+  /* The quiet pace at the tail of the row: the step count and the elapsed
+     clock as one unit that never shrinks, so the phrase gives way first on a
+     narrow screen or beside a Group's Bot name. */
+  .activity__pace {
+    display: inline-flex;
     flex: none;
+    gap: var(--sp-1);
     color: var(--ink-4);
     font-size: var(--text-sm);
     font-variant-numeric: tabular-nums;

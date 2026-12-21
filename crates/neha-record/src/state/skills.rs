@@ -342,6 +342,7 @@ mod tests {
             sha256: format!("{index:064x}"),
             external_read: true,
             always_ask: false,
+            read_only: false,
             outgoing_draft: None,
         }
     }
@@ -373,6 +374,7 @@ mod tests {
             sha256: "f".repeat(64),
             external_read: false,
             always_ask: false,
+            read_only: false,
             outgoing_draft: None,
         };
         assert_eq!(

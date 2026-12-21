@@ -767,6 +767,7 @@ fn an_external_read_skill_script_taints_a_later_local_mutation() {
             sha256: sha256.clone(),
             external_read: true,
             always_ask: false,
+            read_only: false,
             outgoing_draft: None,
         }],
         script_safety_history: Default::default(),

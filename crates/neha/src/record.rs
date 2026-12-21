@@ -433,9 +433,10 @@ impl EventKind {
     pub const fn supported_version(self) -> u16 {
         match self {
             // Version 3 adds the safety metadata on a skill's scripts
-            // (`external_read`, `always_ask`, `outgoing_draft`). A reader that
-            // predates it refuses the event instead of silently dropping the
-            // metadata and running a script without its approval gate.
+            // (`external_read`, `always_ask`, `read_only`, `outgoing_draft`). A
+            // reader that predates it refuses the event instead of silently
+            // dropping the metadata and running a script without its approval
+            // gate or its read-only hint.
             Self::SkillAdded | Self::SkillUpdated => 3,
             // Version 2 adds the package's MCP outgoing-draft declarations
             // (or its forced-approval marker). A reader that predates them
@@ -516,6 +517,7 @@ impl EventKind {
                     scripts.iter().any(|script| {
                         script.get("external_read").is_some()
                             || script.get("always_ask").is_some()
+                            || script.get("read_only").is_some()
                             || script.get("outgoing_draft").is_some()
                     })
                 })
@@ -3615,6 +3617,13 @@ pub struct SkillScript {
     /// allow rule.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub always_ask: bool,
+    /// Whether every run of this script is read-only, so its Approval card
+    /// need not call it irreversible.
+    ///
+    /// This is a presentation hint for the Approval card. It never replaces
+    /// an Approval, a lasting rule, or a forced ask.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
     /// The editable outgoing draft this script sends, when it sends one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -3628,6 +3637,10 @@ pub struct SkillScript {
 /// must not silently remove `external_read`, `always_ask`, or an outgoing
 /// draft gate from a script whose bytes did not change. Changes that add
 /// protection or replace the script bytes apply normally.
+///
+/// `read_only` is deliberately not preserved: it only softens the Approval
+/// card's wording, so removing it takes effect even when the bytes stay the
+/// same.
 pub fn preserve_script_safety_metadata(existing: &[SkillScript], incoming: &mut [SkillScript]) {
     for script in incoming {
         let Some(previous) = existing

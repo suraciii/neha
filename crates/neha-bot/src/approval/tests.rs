@@ -2175,3 +2175,272 @@ mod read_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod read_only_script_tests {
+    use neha::folder::PathStyle;
+    use neha::id::Id;
+    use neha::record::{Caution, OutgoingDraftKind, OutgoingDraftSpec, SkillLibrary, SkillScript};
+    use neha::seq::Seq;
+    use neha_record::state::{SkillView, State};
+    use serde_json::json;
+
+    use crate::approval::{
+        cautions, cautions_for_call, cautions_for_call_with_script, is_read_only_shell_command,
+        skill_script_is_read_only,
+    };
+
+    #[test]
+    fn a_read_only_shell_command_accepts_safe_high_frequency_long_options() {
+        for command in [
+            "rg --files-with-matches TODO src",
+            "rg --files-without-match TODO src",
+            "rg --count-matches TODO src",
+            "rg --iglob '*.rs' TODO src",
+            "rg --type-not rust TODO src",
+            "rg --stats --column TODO src",
+            "rg --max-filesize 1M TODO src",
+            "grep --files-with-matches TODO src",
+            "grep --files-without-match TODO src",
+            "du --summarize",
+            "du --total --apparent-size",
+            "du --one-file-system --max-depth=1 .",
+            "df --total",
+            "free --total",
+            "lsblk --bytes",
+            "head --lines=5 notes.txt",
+            "head --bytes 128 notes.txt",
+            "tail --lines 5 notes.txt",
+            "tail --bytes=128 notes.txt",
+            "wc --lines --words --bytes notes.txt",
+            "wc --chars --max-line-length notes.txt",
+            "cat --number --show-ends notes.txt",
+            "cat --show-tabs --show-nonprinting notes.txt",
+            "cat --squeeze-blank --number-nonblank --show-all notes.txt",
+        ] {
+            assert!(
+                is_read_only_shell_command(command),
+                "{command:?} is read-only"
+            );
+        }
+    }
+
+    #[test]
+    fn a_read_only_shell_command_refuses_unsafe_long_options_and_shell_forms() {
+        for command in [
+            "rg --pre cat TODO src",
+            "rg --pre=cat TODO src",
+            "rg --files-with-matches --pre cat TODO src",
+            "rg --column --pre cat TODO src",
+            "rg --files0-from=list TODO",
+            "du --files0-from=-",
+            "wc --files0-from=list",
+            "sort --files0-from=list",
+            "rg --out=out.txt TODO src",
+            "rg --output=out.txt TODO src",
+            "sort --output=out.txt",
+            "tree --out=report.txt",
+            "fd --exec=rm TODO",
+            "rg --bogus TODO src",
+            "du --bogus .",
+            "head --bogus notes.txt",
+            "wc --bogus notes.txt",
+            "cat --bogus notes.txt",
+            "rg --files-with-matches TODO src > out",
+            "du --summarize . > out",
+            "head --lines=5 notes.txt > out",
+            "wc --lines notes.txt > out",
+            "cat --number notes.txt > out",
+            "rg --files-with-matches TODO $(cmd)",
+            "du --summarize . $(cmd)",
+            "head --lines=5 notes.txt `cmd`",
+            "cat --number notes.txt | sh",
+        ] {
+            assert!(
+                !is_read_only_shell_command(command),
+                "{command:?} must not classify as read-only"
+            );
+        }
+    }
+
+    fn skill_script_state(script: SkillScript) -> (State, neha_loop::ScriptIdentity) {
+        let skill = Id::new();
+        let identity = neha_loop::ScriptIdentity {
+            skill,
+            name: script.name.clone(),
+            sha256: script.sha256.clone(),
+        };
+        let mut state = State::default();
+        state.skills.push(SkillView {
+            id: skill,
+            library: SkillLibrary::Space,
+            bot: None,
+            name: "email".to_owned(),
+            description: "Mail".to_owned(),
+            body: "Mail".to_owned(),
+            scripts: vec![script],
+            script_safety_history: Default::default(),
+            references: Vec::new(),
+            assets: Vec::new(),
+            by: Id::new(),
+            plugin: None,
+            seq: Seq::ZERO,
+        });
+        (state, identity)
+    }
+    fn script_metadata(name: &str, sha256: &str, read_only: bool) -> SkillScript {
+        SkillScript {
+            name: name.to_owned(),
+            sha256: sha256.to_owned(),
+            external_read: true,
+            always_ask: false,
+            outgoing_draft: None,
+            read_only,
+        }
+    }
+
+    #[test]
+    fn only_an_explicitly_read_only_script_drops_the_not_undoable_caution() {
+        let sha = "a".repeat(64);
+        let args = json!({"skill": "email", "script": "mail-read.sh", "arguments": ["folders"]});
+        let tool = neha_loop::tools::RUN_SKILL_SCRIPT;
+        let (state, identity) = skill_script_state(script_metadata("mail-read.sh", &sha, true));
+        assert!(skill_script_is_read_only(&state, &identity));
+        assert!(
+            cautions_for_call_with_script(
+                tool,
+                &args,
+                PathStyle::Posix,
+                skill_script_is_read_only(&state, &identity),
+            )
+            .is_empty(),
+            "an explicitly read-only script carries no NotUndoable caution"
+        );
+        // The metadata-free helpers stay conservative, so a caller that has
+        // no declaration cannot drop the caution by accident.
+        assert_eq!(cautions_for_call(tool, &args), vec![Caution::NotUndoable]);
+        assert_eq!(cautions(tool), vec![Caution::NotUndoable]);
+    }
+
+    #[test]
+    fn an_unmarked_or_unmatched_script_keeps_the_not_undoable_caution() {
+        let sha = "a".repeat(64);
+        let tool = neha_loop::tools::RUN_SKILL_SCRIPT;
+        let caution = vec![Caution::NotUndoable];
+
+        // An alwaysAsk script carrying an outgoing draft is never read-only;
+        // its card keeps the outgoing draft and the NotUndoable caution.
+        let send_args = json!({"skill": "email", "script": "mail-send.sh", "arguments": []});
+        let send = SkillScript {
+            name: "mail-send.sh".to_owned(),
+            sha256: sha.clone(),
+            external_read: true,
+            always_ask: true,
+            outgoing_draft: Some(OutgoingDraftSpec {
+                source: "email".to_owned(),
+                kind: OutgoingDraftKind::Email,
+                flags: std::collections::BTreeMap::from([
+                    ("to".to_owned(), "--to".to_owned()),
+                    ("subject".to_owned(), "--subject".to_owned()),
+                    ("body".to_owned(), "--body".to_owned()),
+                ]),
+                keys: std::collections::BTreeMap::new(),
+                reply_link: None,
+            }),
+            read_only: false,
+        };
+        let (state, identity) = skill_script_state(send.clone());
+        let read_only = skill_script_is_read_only(&state, &identity);
+        assert!(!read_only);
+        assert_eq!(
+            cautions_for_call_with_script(tool, &send_args, PathStyle::Posix, read_only),
+            caution,
+            "an alwaysAsk outgoing-draft script keeps NotUndoable"
+        );
+        // A conflicting declaration that somehow bypassed validation still
+        // fails closed at the approval boundary.
+        let (state, identity) = skill_script_state(SkillScript {
+            read_only: true,
+            ..send
+        });
+        assert!(!skill_script_is_read_only(&state, &identity));
+
+        // A read-only declaration vouches only for its exact digest, script
+        // name, and skill: every mismatch fails closed.
+        let (state, identity) = skill_script_state(script_metadata("mail-read.sh", &sha, true));
+        let other_digest = neha_loop::ScriptIdentity {
+            sha256: "b".repeat(64),
+            ..identity.clone()
+        };
+        assert!(!skill_script_is_read_only(&state, &other_digest));
+        let other_name = neha_loop::ScriptIdentity {
+            name: "mail-send.sh".to_owned(),
+            ..identity.clone()
+        };
+        assert!(!skill_script_is_read_only(&state, &other_name));
+        let other_skill = neha_loop::ScriptIdentity {
+            skill: Id::new(),
+            ..identity
+        };
+        assert!(!skill_script_is_read_only(&state, &other_skill));
+
+        // An unmarked script, or no metadata at all, keeps the caution.
+        let (state, identity) = skill_script_state(script_metadata("mail-read.sh", &sha, false));
+        assert!(!skill_script_is_read_only(&state, &identity));
+        assert_eq!(
+            cautions_for_call_with_script(
+                tool,
+                &json!({"skill": "email", "script": "mail-read.sh", "arguments": ["folders"]}),
+                PathStyle::Posix,
+                false,
+            ),
+            caution
+        );
+        assert!(!skill_script_is_read_only(&State::default(), &identity));
+    }
+
+    #[test]
+    fn a_read_only_script_never_relaxes_other_tools() {
+        for (tool, arguments) in [
+            (neha_loop::tools::SHELL, json!({"command": "rm -rf target"})),
+            (
+                neha_loop::tools::WRITE_FILE,
+                json!({"path": "notes.txt", "content": "x"}),
+            ),
+            (neha_loop::tools::PROCESS_START, json!({"program": "sh"})),
+        ] {
+            assert_eq!(
+                cautions_for_call_with_script(tool, &arguments, PathStyle::Posix, true),
+                vec![Caution::NotUndoable],
+                "{tool} keeps its caution even when a script is read-only"
+            );
+        }
+        assert_eq!(
+            cautions_for_call_with_script(
+                neha_loop::tools::RUN_SKILL_SCRIPT,
+                &json!({}),
+                PathStyle::Posix,
+                false,
+            ),
+            vec![Caution::NotUndoable]
+        );
+        assert!(
+            cautions_for_call_with_script(
+                "mcp__srv__run_skill_script",
+                &json!({"arguments": []}),
+                PathStyle::Posix,
+                false,
+            )
+            .is_empty()
+        );
+        assert!(
+            cautions_for_call_with_script(
+                neha_loop::tools::SHELL,
+                &json!({"command": "ls"}),
+                PathStyle::Posix,
+                true,
+            )
+            .is_empty()
+        );
+    }
+}

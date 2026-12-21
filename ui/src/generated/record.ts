@@ -3700,6 +3700,14 @@ external_read?: boolean,
  */
 always_ask?: boolean,
 /**
+ * Whether every run of this script is read-only, so its Approval card
+ * need not call it irreversible.
+ *
+ * This is a presentation hint for the Approval card. It never replaces
+ * an Approval, a lasting rule, or a forced ask.
+ */
+read_only?: boolean,
+/**
  * The editable outgoing draft this script sends, when it sends one.
  */
 outgoing_draft?: OutgoingDraftSpec, };

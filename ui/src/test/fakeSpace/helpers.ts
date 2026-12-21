@@ -49,6 +49,7 @@ export type Emit = (kind: EventKind, data: Record<string, unknown>, at?: string)
 // list carries the facts the list needs; the page adds what the package
 // declares and what the install reported.
 export function packageView(space: FakeSpace, plugin: InstalledPackage): PackageView {
+  const setup = space.packageSetups[plugin.name];
   return {
     plugin: plugin.plugin,
     enabled: plugin.enabled,
@@ -76,6 +77,7 @@ export function packageView(space: FakeSpace, plugin: InstalledPackage): Package
       name: skill.name,
       description: "",
     })),
+    ...(setup === undefined ? {} : { setup }),
     skipped: space.packageSkips[plugin.name] ?? [],
   };
 }

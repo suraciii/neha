@@ -35,6 +35,16 @@ pub struct PackageSkillView {
     pub description: String,
 }
 
+/// How a pure-Skill package asks the User's Bot to set up its credential.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct PackageSetup {
+    /// The Vault entry name the Bot creates or uses.
+    pub credential: String,
+    /// The sentence the Bot receives in its Chat to start the setup.
+    pub prompt: String,
+}
+
 /// One package as the client and the CLI show it.
 ///
 /// The same view states a package the Space installed and one it is about to
@@ -76,6 +86,10 @@ pub struct PackageView {
     pub servers: Vec<PackageServerView>,
     /// The skills it brings.
     pub skills: Vec<PackageSkillView>,
+    /// How to set up the package's credential, when it declares it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub setup: Option<PackageSetup>,
     /// What was reported and ignored while loading, one line each.
     pub skipped: Vec<String>,
 }

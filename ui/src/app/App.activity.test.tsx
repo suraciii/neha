@@ -151,7 +151,7 @@ describe("App run activity", () => {
     expect(view.container.querySelector(".activity button")).toBeNull();
   });
 
-  it("names the Run's actions and keeps step numbers out of the L0 line", async () => {
+  it("names the Run's actions in the L0 line and keeps the step count to its quiet tail", async () => {
     workingChat();
     const view = await openChat();
     record("neha.run.started", { chat: "h1", run: "r1", bot: "b1", command: "c1", message: "m1" });
@@ -171,7 +171,12 @@ describe("App run activity", () => {
       arguments: { command: "printf hi > a.txt" },
     });
     await waitFor(() => expect(title(view)).toBe("Shell command · printf hi > a.txt…"));
-    expect(cardText(view)).not.toContain("Step 1");
+    // The step count is the quiet tail beside the phrase, never the phrase.
+    expect(title(view)).not.toContain("Step 1");
+    expect(view.container.querySelector(".activity__step")?.textContent).toBe("Step 1");
+    expect(view.container.querySelector(".activity__pace")?.getAttribute("aria-hidden")).toBe(
+      "true",
+    );
     await openCard(view);
     expect(flowRows(view).map((row) => row.textContent)).toEqual([
       "Shell command · printf hi > a.txt",
@@ -316,7 +321,10 @@ describe("App run activity", () => {
     flush(() => setLocale("zh-CN"));
     expect(title(view)).toBe("正在终端命令：printf hi…");
     expect(cardText(view)).not.toContain("正在处理");
-    expect(cardText(view)).not.toContain("第 1 步");
+    // The step count follows the phrase into the reader's language, in the
+    // quiet tail alone.
+    expect(title(view)).not.toContain("第 1 步");
+    expect(view.container.querySelector(".activity__step")?.textContent).toBe("第 1 步");
     await openCard(view);
     expect(flowRows(view).map((row) => row.textContent)).toEqual(["终端命令 · printf hi"]);
     expect(element(view, ".activity__mark").getAttribute("aria-label")).toBe("进行中");

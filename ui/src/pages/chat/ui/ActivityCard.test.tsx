@@ -740,31 +740,34 @@ describe("ActivityCard details affordance", () => {
 });
 
 describe("ActivityCard elapsed time", () => {
-  it("shows the quiet elapsed label only after 30 seconds and keeps ticking", () => {
+  it("shows the quiet elapsed label only after 10 seconds and keeps ticking", () => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-01-01T00:01:40.000Z"));
+    vi.setSystemTime(new Date("2026-01-01T00:01:10.000Z"));
     const value = activity({
-      startedAt: "2026-01-01T00:01:10.000Z",
+      startedAt: "2026-01-01T00:01:00.000Z",
       actions: [toolAction({ status: "running", tool: "shell" })],
     });
     const { view } = renderCard(value);
-    expect(view.container.querySelector(".activity__elapsed")?.textContent).toBe("30s");
+    expect(view.container.querySelector(".activity__elapsed")?.textContent).toBe("10s");
     vi.advanceTimersByTime(5000);
     flush();
-    expect(view.container.querySelector(".activity__elapsed")?.textContent).toBe("35s");
+    expect(view.container.querySelector(".activity__elapsed")?.textContent).toBe("15s");
   });
 
-  it("hides the ticking elapsed clock from assistive tech but keeps the L0 phrase in the live region", () => {
+  it("hides the ticking pace from assistive tech but keeps the L0 phrase in the live region", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-01-01T00:01:31.000Z"));
     const value = activity({
+      step: 3,
       startedAt: "2026-01-01T00:01:00.000Z",
       actions: [toolAction({ status: "running", summary: "检查配置" })],
     });
     const { view } = renderCard(value);
+    const pace = view.container.querySelector<HTMLElement>(".activity__pace");
+    expect(pace?.getAttribute("aria-hidden")).toBe("true");
+    expect(pace?.textContent).toBe("Step 3 · 31s");
     const elapsed = view.container.querySelector<HTMLElement>(".activity__elapsed");
     expect(elapsed?.textContent).toBe("31s");
-    expect(elapsed?.getAttribute("aria-hidden")).toBe("true");
 
     const title = view.container.querySelector<HTMLElement>(".activity__title");
     expect(title?.textContent).toBe(t("chat.activity.workingIntent", { intent: "检查配置" }));
@@ -776,19 +779,29 @@ describe("ActivityCard elapsed time", () => {
     vi.advanceTimersByTime(1000);
     flush();
     expect(elapsed?.textContent).toBe("32s");
-    expect(elapsed?.getAttribute("aria-hidden")).toBe("true");
+    expect(pace?.getAttribute("aria-hidden")).toBe("true");
   });
 
-  it("takes no room before 30 seconds and formats minutes and hours", () => {
+  it("takes no room before 10 seconds and formats minutes and hours", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-01-01T01:05:00.000Z"));
     const early = renderCard(
       activity({
-        startedAt: "2026-01-01T01:04:31.000Z",
+        step: 0,
+        startedAt: "2026-01-01T01:04:51.000Z",
         actions: [toolAction({ status: "running" })],
       }),
     );
-    expect(early.view.container.querySelector(".activity__elapsed")).toBeNull();
+    expect(early.view.container.querySelector(".activity__pace")).toBeNull();
+
+    const edge = renderCard(
+      activity({
+        step: 0,
+        startedAt: "2026-01-01T01:04:50.000Z",
+        actions: [toolAction({ status: "running" })],
+      }),
+    );
+    expect(edge.view.container.querySelector(".activity__elapsed")?.textContent).toBe("10s");
 
     const minutes = renderCard(
       activity({
@@ -807,9 +820,9 @@ describe("ActivityCard elapsed time", () => {
     expect(hours.view.container.querySelector(".activity__elapsed")?.textContent).toBe("2h 1m");
   });
 
-  it("restarts the quiet elapsed label when a resumed Run resets its start", () => {
+  it("accumulates the active time across a resumed Run's wait instead of restarting", () => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-01-01T00:01:07.000Z"));
+    vi.setSystemTime(new Date("2026-01-01T00:00:40.000Z"));
     const [value, setValue] = createSignal(
       activity({
         startedAt: "2026-01-01T00:00:00.000Z",
@@ -828,41 +841,110 @@ describe("ActivityCard elapsed time", () => {
       />
     ));
     flush();
-    expect(view.container.querySelector(".activity__elapsed")?.textContent).toBe("1m 7s");
+    expect(view.container.querySelector(".activity__elapsed")?.textContent).toBe("40s");
 
-    // The Run resumed after an Approval wait: its active clock starts again.
+    // The Run resumed after an Approval wait: the runtime banked the 40s it
+    // worked before the wait and restarted the clock at the resume, so the
+    // label holds where it was instead of starting over from zero.
     setValue(
       activity({
-        startedAt: "2026-01-01T00:01:07.000Z",
+        activeMs: 40_000,
+        startedAt: "2026-01-01T00:00:40.000Z",
         actions: [toolAction({ status: "running", tool: "shell" })],
       }),
     );
     flush();
-    expect(view.container.querySelector(".activity__elapsed")).toBeNull();
-    vi.advanceTimersByTime(30_000);
+    expect(view.container.querySelector(".activity__elapsed")?.textContent).toBe("40s");
+    vi.advanceTimersByTime(5000);
     flush();
-    expect(view.container.querySelector(".activity__elapsed")?.textContent).toBe("30s");
+    expect(view.container.querySelector(".activity__elapsed")?.textContent).toBe("45s");
   });
 
   it("shows no elapsed time once the Run is completed or stopped", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-01-01T00:02:00.000Z"));
     const value = activity({
+      step: 4,
       startedAt: "2026-01-01T00:00:00.000Z",
       completed: true,
       actions: [toolAction({ status: "succeeded" })],
     });
     const completed = renderCard(value, { expanded: true });
-    expect(completed.view.container.querySelector(".activity__elapsed")).toBeNull();
+    expect(completed.view.container.querySelector(".activity__pace")).toBeNull();
 
     const stopped = renderCard(
       activity({
+        step: 4,
         startedAt: "2026-01-01T00:00:00.000Z",
         actions: [toolAction({ status: "succeeded" })],
       }),
       { stopped: true, expanded: true },
     );
-    expect(stopped.view.container.querySelector(".activity__elapsed")).toBeNull();
+    expect(stopped.view.container.querySelector(".activity__pace")).toBeNull();
+  });
+});
+
+describe("ActivityCard step count", () => {
+  it("names the working Run's step beside the clock in both languages", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:42.000Z"));
+    const value = activity({
+      step: 4,
+      startedAt: "2026-01-01T00:00:00.000Z",
+      actions: [toolAction({ step: 4, status: "running" })],
+    });
+    const english = renderCard(value);
+    expect(english.view.container.querySelector(".activity__step")?.textContent).toBe("Step 4");
+    expect(english.view.container.querySelector(".activity__pace")?.textContent).toBe(
+      "Step 4 · 42s",
+    );
+    expect(english.view.container.querySelector(".activity__elapsed")?.textContent).toBe("42s");
+    english.view.unmount();
+
+    useLocale("zh-CN");
+    const chinese = renderCard(value);
+    expect(chinese.view.container.querySelector(".activity__step")?.textContent).toBe("第 4 步");
+    expect(chinese.view.container.querySelector(".activity__pace")?.textContent).toBe(
+      "第 4 步 · 42s",
+    );
+  });
+
+  it("shows the step alone before the clock takes any room", () => {
+    const { view } = renderCard(activity({ step: 2 }));
+    expect(view.container.querySelector(".activity__step")?.textContent).toBe("Step 2");
+    expect(view.container.querySelector(".activity__elapsed")).toBeNull();
+    expect(view.container.querySelector(".activity__pace")?.getAttribute("aria-hidden")).toBe(
+      "true",
+    );
+  });
+
+  it("names no step before the first step or once the Run ended", () => {
+    const fresh = renderCard(activity({ step: 0 }));
+    expect(fresh.view.container.querySelector(".activity__step")).toBeNull();
+    expect(fresh.view.container.querySelector(".activity__pace")).toBeNull();
+
+    const worked = activity({
+      step: 4,
+      startedAt: "2026-01-01T00:00:00.000Z",
+      actions: [toolAction({ step: 4, status: "succeeded" })],
+    });
+    const completed = renderCard({ ...worked, completed: true }, { expanded: true });
+    const stopped = renderCard(worked, { stopped: true, expanded: true });
+    const failed = renderCard(worked, { failed: true, expanded: true });
+    for (const { view } of [completed, stopped, failed]) {
+      expect(view.container.querySelector(".activity__step")).toBeNull();
+      expect(view.container.querySelector(".activity__pace")).toBeNull();
+      expect(cardText(view)).not.toMatch(/Step\s*\d|第\s*\d+\s*步/);
+    }
+  });
+
+  it("keeps a Group observer at the coarse phrase with only the step at the tail", () => {
+    const { view } = renderCard(activity({ step: 2 }), { showBot: true });
+    const head = view.container.querySelector(".activity__head");
+    expect(titleOf(view)).toBe(t("chat.activity.thinking"));
+    expect(head?.lastElementChild?.classList).toContain("activity__pace");
+    expect(head?.querySelector(".activity__step")?.textContent).toBe("Step 2");
+    expect(head?.querySelector(".activity__panel, .activity__row")).toBeNull();
   });
 });
 

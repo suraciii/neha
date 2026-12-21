@@ -66,21 +66,28 @@ const READ_ONLY_COMMANDS: [&str; 37] = [
 const READ_ONLY_LONG_OPTIONS: &[&str] = &[
     "all",
     "after-context",
+    "apparent-size",
     "before-context",
     "binary",
+    "bytes",
     "cached",
+    "chars",
     "charset",
     "classify",
     "color",
     "colour",
+    "column",
     "context",
     "count",
+    "count-matches",
     "decorate",
     "dereference",
     "diff-filter",
     "directory",
     "extended-regexp",
     "files",
+    "files-with-matches",
+    "files-without-match",
     "filelimit",
     "find-renames",
     "first-parent",
@@ -94,16 +101,20 @@ const READ_ONLY_LONG_OPTIONS: &[&str] = &[
     "heading",
     "hidden",
     "human-readable",
+    "iglob",
     "ignore-case",
     "ignore-matching-lines",
     "invert-match",
     "json",
     "line-number",
+    "lines",
     "list",
     "literal",
     "long",
     "max-count",
     "max-depth",
+    "max-filesize",
+    "max-line-length",
     "merge-base",
     "merges",
     "name-only",
@@ -117,8 +128,11 @@ const READ_ONLY_LONG_OPTIONS: &[&str] = &[
     "no-pager",
     "no-patch",
     "noreport",
+    "number",
+    "number-nonblank",
     "numstat",
     "numeric-uid-gid",
+    "one-file-system",
     "only-matching",
     "oneline",
     "patch",
@@ -129,19 +143,29 @@ const READ_ONLY_LONG_OPTIONS: &[&str] = &[
     "recursive",
     "relative",
     "reverse",
+    "show-all",
+    "show-ends",
+    "show-nonprinting",
+    "show-tabs",
     "silent",
     "since",
     "sort",
+    "squeeze-blank",
     "staged",
     "stat",
+    "stats",
+    "summarize",
     "text",
     "time-style",
+    "total",
     "type",
+    "type-not",
     "unified",
     "until",
     "verbose",
     "version",
     "word-regexp",
+    "words",
 ];
 
 /// Returns whether one long option names an option this classifier trusts.
@@ -1590,4 +1614,59 @@ pub(super) fn lasting_shell_prefix(command: &str, style: PathStyle) -> Option<St
         return Some(format!("{word} {subcommand}"));
     }
     Some(word)
+}
+
+#[cfg(test)]
+mod long_option_tests {
+    #[test]
+    fn safe_high_frequency_long_options_are_trusted_and_write_or_exec_options_fail_closed() {
+        for option in [
+            "--files-with-matches",
+            "--files-without-match",
+            "--count-matches",
+            "--iglob",
+            "--type-not",
+            "--stats",
+            "--column",
+            "--max-filesize",
+            "--max-line-length",
+            "--summarize",
+            "--total",
+            "--apparent-size",
+            "--one-file-system",
+            "--lines",
+            "--bytes",
+            "--words",
+            "--chars",
+            "--number",
+            "--number-nonblank",
+            "--show-ends",
+            "--show-all",
+            "--show-tabs",
+            "--show-nonprinting",
+            "--squeeze-blank",
+        ] {
+            assert!(
+                super::long_option_is_read_only(option),
+                "{option} names a safe long option"
+            );
+        }
+        for option in [
+            "--files0-from",
+            "--files0-from=-",
+            "--pre",
+            "--pre=cat",
+            "--out",
+            "--out=report.txt",
+            "--output",
+            "--output=out.txt",
+            "--exec=rm",
+            "--bogus",
+        ] {
+            assert!(
+                !super::long_option_is_read_only(option),
+                "{option} must fail closed"
+            );
+        }
+    }
 }

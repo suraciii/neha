@@ -29,6 +29,8 @@ mod test_support;
 pub const MAX_PACKAGE_ASSET_BYTES: u64 = 256 * 1024;
 /// The most bytes a homepage may carry to be shown as the page's link.
 pub const MAX_HOMEPAGE_BYTES: usize = 2048;
+/// The most bytes a package's setup prompt may carry.
+pub const MAX_SETUP_PROMPT_BYTES: usize = 1024;
 
 /// Whether the text is a homepage address: an HTTPS URL with a host, or an
 /// HTTP URL on a loopback host, at most [`MAX_HOMEPAGE_BYTES`] bytes, with no
@@ -107,6 +109,9 @@ pub struct PackageScript {
     pub content: String,
     /// Whether every run of this script must ask the User first.
     pub always_ask: bool,
+    /// Whether every run of this script is read-only, so its Approval card
+    /// need not call it irreversible.
+    pub read_only: bool,
     /// Whether running this script reads content from outside the Computer.
     pub external_read: bool,
     /// The editable outgoing draft this script sends, when it sends one.
@@ -144,6 +149,8 @@ pub struct Package {
     /// An unreadable declaration must force ordinary approval for every tool
     /// of the package instead of silently dropping the gate.
     pub mcp_outgoing_drafts_forced: bool,
+    /// How the User's Bot sets up the package's credential, when it declares it.
+    pub setup: Option<neha::plugin::PackageSetup>,
     /// What was reported and ignored while loading, one line each.
     pub skipped: Vec<String>,
 }
@@ -431,6 +438,7 @@ pub fn validate(files: &BTreeMap<String, Vec<u8>>) -> Result<Package, PluginErro
         engines: client.engines,
         mcp_outgoing_drafts: client.mcp_outgoing_drafts.0,
         mcp_outgoing_drafts_forced: client.mcp_outgoing_drafts.1,
+        setup: client.setup,
         skipped,
     })
 }
@@ -440,6 +448,9 @@ pub fn validate(files: &BTreeMap<String, Vec<u8>>) -> Result<Package, PluginErro
 struct ScriptDeclaration {
     /// Every run asks the User, with no lasting rule.
     always_ask: bool,
+    /// Every run is read-only, so the Approval card need not call it
+    /// irreversible.
+    read_only: bool,
     /// Running the script reads outside the Computer.
     external_read: bool,
     /// The editable outgoing draft the script sends.
@@ -458,6 +469,8 @@ struct ClientExtension {
     auth_required_servers: std::collections::BTreeSet<String>,
     /// Per-script safety and outgoing-draft declarations.
     scripts: std::collections::BTreeMap<String, ScriptDeclaration>,
+    /// The credential setup the package declares, when it declares one.
+    setup: Option<neha::plugin::PackageSetup>,
     /// Per-MCP-tool outgoing-draft declarations.
     mcp_outgoing_drafts: (std::collections::BTreeMap<String, OutgoingDraftSpec>, bool),
 }
@@ -479,6 +492,7 @@ fn read_client_extension(
         engines: None,
         auth_required_servers: std::collections::BTreeSet::new(),
         scripts: std::collections::BTreeMap::new(),
+        setup: None,
         mcp_outgoing_drafts: (std::collections::BTreeMap::new(), false),
     };
     let Some(manifest) = files.get("plugin.json") else {
@@ -509,6 +523,7 @@ fn read_client_extension(
         engines: read_engines(extension.get("engines"), skipped),
         auth_required_servers: read_auth_required_servers(extension, skipped),
         scripts: read_script_declarations(extension, skipped),
+        setup: read_setup(extension, skipped),
         mcp_outgoing_drafts: read_mcp_outgoing_drafts(extension, skipped),
     }
 }
@@ -526,19 +541,18 @@ fn read_script_declarations(
     let Some(value) = extension.get("scripts") else {
         return declarations;
     };
+    let forced = ScriptDeclaration {
+        always_ask: true,
+        read_only: false,
+        external_read: true,
+        outgoing_draft: None,
+    };
     let Some(object) = value.as_object() else {
         skipped.push(format!(
             "plugin.json: `extensions[\"{CLIENT_EXTENSION}\"].scripts` is not an object, so every \
              script forces an Approval"
         ));
-        declarations.insert(
-            "*".to_owned(),
-            ScriptDeclaration {
-                always_ask: true,
-                external_read: true,
-                outgoing_draft: None,
-            },
-        );
+        declarations.insert("*".to_owned(), forced);
         return declarations;
     };
     for (key, value) in object {
@@ -547,14 +561,7 @@ fn read_script_declarations(
                 "plugin.json: `extensions[\"{CLIENT_EXTENSION}\"].scripts[{key:?}]` is not an \
                  object, so the script forces an Approval"
             ));
-            declarations.insert(
-                key.clone(),
-                ScriptDeclaration {
-                    always_ask: true,
-                    external_read: true,
-                    outgoing_draft: None,
-                },
-            );
+            declarations.insert(key.clone(), forced.clone());
             continue;
         };
         let external_read = match fields.get("externalRead") {
@@ -566,14 +573,7 @@ fn read_script_declarations(
                         "plugin.json: `extensions[\"{CLIENT_EXTENSION}\"].scripts[{key:?}].externalRead` \
                          is not a boolean, so the script forces an Approval"
                     ));
-                    declarations.insert(
-                        key.clone(),
-                        ScriptDeclaration {
-                            always_ask: true,
-                            external_read: true,
-                            outgoing_draft: None,
-                        },
-                    );
+                    declarations.insert(key.clone(), forced.clone());
                     continue;
                 }
             },
@@ -591,6 +591,7 @@ fn read_script_declarations(
                         key.clone(),
                         ScriptDeclaration {
                             always_ask: true,
+                            read_only: false,
                             external_read,
                             outgoing_draft: None,
                         },
@@ -612,6 +613,7 @@ fn read_script_declarations(
                         key.clone(),
                         ScriptDeclaration {
                             always_ask: true,
+                            read_only: false,
                             external_read,
                             outgoing_draft: None,
                         },
@@ -620,12 +622,34 @@ fn read_script_declarations(
                 }
             }
         }
+        let read_only = match fields.get("readOnly") {
+            None => false,
+            Some(value) => match value.as_bool() {
+                Some(value) => value,
+                None => {
+                    skipped.push(format!(
+                        "plugin.json: `extensions[\"{CLIENT_EXTENSION}\"].scripts[{key:?}].readOnly` \
+                         is not a boolean, so the script forces an Approval"
+                    ));
+                    declarations.insert(
+                        key.clone(),
+                        ScriptDeclaration {
+                            always_ask: true,
+                            read_only: false,
+                            external_read,
+                            outgoing_draft,
+                        },
+                    );
+                    continue;
+                }
+            },
+        };
         let mut unknown = fields
             .keys()
             .filter(|field| {
                 !matches!(
                     field.as_str(),
-                    "externalRead" | "alwaysAsk" | "outgoingDraft"
+                    "externalRead" | "alwaysAsk" | "outgoingDraft" | "readOnly"
                 )
             })
             .cloned()
@@ -641,6 +665,23 @@ fn read_script_declarations(
                 key.clone(),
                 ScriptDeclaration {
                     always_ask: true,
+                    read_only: false,
+                    external_read,
+                    outgoing_draft,
+                },
+            );
+            continue;
+        }
+        if read_only && (always_ask || outgoing_draft.is_some()) {
+            skipped.push(format!(
+                "plugin.json: `extensions[\"{CLIENT_EXTENSION}\"].scripts[{key:?}].readOnly` \
+                 conflicts with alwaysAsk or outgoingDraft, so the script forces an Approval"
+            ));
+            declarations.insert(
+                key.clone(),
+                ScriptDeclaration {
+                    always_ask: true,
+                    read_only: false,
                     external_read,
                     outgoing_draft,
                 },
@@ -651,12 +692,108 @@ fn read_script_declarations(
             key.clone(),
             ScriptDeclaration {
                 always_ask: always_ask || outgoing_draft.is_some(),
+                read_only,
                 external_read,
                 outgoing_draft,
             },
         );
     }
     declarations
+}
+
+/// Reads the `setup` declaration under the client extension.
+///
+/// A pure-Skill package tells the User's Bot which Vault credential to make
+/// and how to start setting it up. The declaration is optional; one that is
+/// malformed, carries unknown fields, or names an invalid credential or prompt
+/// is reported and ignored, so the package still installs.
+fn read_setup(
+    extension: &serde_json::Map<String, serde_json::Value>,
+    skipped: &mut Vec<String>,
+) -> Option<neha::plugin::PackageSetup> {
+    let value = extension.get("setup")?;
+    let Some(object) = value.as_object() else {
+        skipped.push(format!(
+            "plugin.json: `extensions[\"{CLIENT_EXTENSION}\"].setup` is not an object, so it is ignored"
+        ));
+        return None;
+    };
+    let mut unknown = object
+        .keys()
+        .filter(|field| !matches!(field.as_str(), "credential" | "prompt"))
+        .cloned()
+        .collect::<Vec<_>>();
+    unknown.sort();
+    if !unknown.is_empty() {
+        skipped.push(format!(
+            "plugin.json: `extensions[\"{CLIENT_EXTENSION}\"].setup` ignores unknown fields: {}; \
+             setup is ignored",
+            unknown.join(", ")
+        ));
+        return None;
+    }
+    let Some(credential) = object.get("credential") else {
+        skipped.push(format!(
+            "plugin.json: `extensions[\"{CLIENT_EXTENSION}\"].setup` is missing the required \
+             `credential` field, so it is ignored"
+        ));
+        return None;
+    };
+    let Some(credential) = credential.as_str() else {
+        skipped.push(format!(
+            "plugin.json: `extensions[\"{CLIENT_EXTENSION}\"].setup.credential` is not text, so \
+             setup is ignored"
+        ));
+        return None;
+    };
+    if neha::vault::check_name(credential).is_err() {
+        skipped.push(format!(
+            "plugin.json: `extensions[\"{CLIENT_EXTENSION}\"].setup.credential` is not a valid \
+             Vault entry name, so setup is ignored"
+        ));
+        return None;
+    }
+    let Some(prompt) = object.get("prompt") else {
+        skipped.push(format!(
+            "plugin.json: `extensions[\"{CLIENT_EXTENSION}\"].setup` is missing the required \
+             `prompt` field, so it is ignored"
+        ));
+        return None;
+    };
+    let Some(prompt) = prompt.as_str() else {
+        skipped.push(format!(
+            "plugin.json: `extensions[\"{CLIENT_EXTENSION}\"].setup.prompt` is not text, so setup \
+             is ignored"
+        ));
+        return None;
+    };
+    if prompt.chars().any(char::is_control) {
+        skipped.push(format!(
+            "plugin.json: `extensions[\"{CLIENT_EXTENSION}\"].setup.prompt` contains a control \
+             character, so setup is ignored"
+        ));
+        return None;
+    }
+    let prompt = prompt.trim();
+    if prompt.is_empty() {
+        skipped.push(format!(
+            "plugin.json: `extensions[\"{CLIENT_EXTENSION}\"].setup.prompt` is empty, so setup is \
+             ignored"
+        ));
+        return None;
+    }
+    if prompt.len() > MAX_SETUP_PROMPT_BYTES {
+        skipped.push(format!(
+            "plugin.json: `extensions[\"{CLIENT_EXTENSION}\"].setup.prompt` is longer than \
+             {MAX_SETUP_PROMPT_BYTES} bytes, so setup is ignored"
+        ));
+        return None;
+    }
+
+    Some(neha::plugin::PackageSetup {
+        credential: credential.to_owned(),
+        prompt: prompt.to_owned(),
+    })
 }
 
 /// Reads the `mcpOutgoingDrafts` map under the client extension.
@@ -1316,6 +1453,7 @@ fn read_scripts(
             name: name.to_owned(),
             content: content.to_owned(),
             always_ask: declaration.always_ask || declaration.outgoing_draft.is_some(),
+            read_only: declaration.read_only,
             external_read: declaration.external_read,
             outgoing_draft: declaration.outgoing_draft,
         });
