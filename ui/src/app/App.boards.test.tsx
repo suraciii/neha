@@ -2240,7 +2240,7 @@ describe("a standalone Board", () => {
     flush(() => fireEvent.click(element(view, ".roster__board-requests")));
     await waitFor(() => expect(element(view, ".board-requests-sheet__board")).toBeTruthy());
     expect(element(view, ".board-requests-sheet__board").textContent).toBe("Launch Board");
-    expect(element(view, ".board-requests-sheet__group").getAttribute("aria-label")).toBe(
+    expect(element(view, ".board-requests-sheet__bucket--waiting").textContent).toContain(
       "Launch Board",
     );
     flush(() => fireEvent.click(element(view, '[data-board-request="q1"]')));

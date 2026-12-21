@@ -1238,7 +1238,6 @@ export default function ChatView(props: ChatViewProps) {
         {(digest) => (
           <DigestCard
             digest={digest()}
-            outcomes={props.digestOutcomes ?? []}
             onToggle={() => props.onDigestToggle?.()}
             onDismiss={() => props.onDigestDismiss?.()}
             onOpenSheet={() => props.onDigestOpenSheet?.()}

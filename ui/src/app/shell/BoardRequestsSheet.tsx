@@ -10,6 +10,7 @@ import type {
   Commands,
   Computer,
   Group,
+  OutcomeFile,
   OutgoingDraft,
   QuestionDecision,
   QuestionView,
@@ -17,11 +18,22 @@ import type {
   User,
   VaultEntry,
 } from "@/shared/api";
-import { localComputerId as readLocalComputerId } from "@/shared/desktop";
+import {
+  openSpaceFileInDesktop,
+  localComputerId as readLocalComputerId,
+  saveSpaceFileAsInDesktop,
+  spacePageBridge,
+} from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { isAudienceApproval, outgoingDraftSourceLabel } from "@/shared/lib/chat";
 import { computerCanControl } from "@/shared/lib/computers";
-import { attentionId, isSoloOwnerBoard, isSoloOwnerContainer } from "@/shared/lib/domain";
+import {
+  type AttentionGroups,
+  attentionId,
+  isSoloOwnerBoard,
+  isSoloOwnerContainer,
+  projectAttentionGroups,
+} from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { escapeControls } from "@/shared/lib/format";
 import { type CredentialSubmission, submitCredentialAnswer } from "@/shared/lib/vault";
@@ -47,17 +59,9 @@ const FOCUSABLE =
 
 interface SettledRow {
   key: string;
-  source: string;
-  label: string;
   title: string;
-}
-
-interface SheetSource {
-  key: string;
-  label: string;
-  board: string | null;
-  entries: AttentionEntry[];
-  failed: BoardTaskOutcome[];
+  message: string;
+  group: "waiting" | "retryable";
 }
 
 interface BoardRequestsSheetProps {
@@ -66,6 +70,9 @@ interface BoardRequestsSheetProps {
   outcomes: BoardTaskOutcome[];
   boards: BoardView[];
   groups?: Group[];
+  // The shared action projection built by the shell. When omitted, the sheet
+  // derives the same projection from its own lists.
+  attentionGroups?: AttentionGroups;
   users?: User[];
   bots?: Bot[];
   computers?: Computer[];
@@ -81,6 +88,8 @@ interface BoardRequestsSheetProps {
   onOpenConversation?: (entry: AttentionEntry) => void;
   // Opens a finished Task's Board Thread.
   onOpenOutcome: (outcome: BoardTaskOutcome) => void;
+  // Opens one delivered Page in the viewer its source owns.
+  onOpenPage?: (page: string, outcome: BoardTaskOutcome) => void;
   // Asks the page to reread the authoritative attention list.
   onChanged: () => void;
   // Marks the recent outcomes the sheet showed seen.
@@ -108,6 +117,8 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
   const [answered, setAnswered] = createSignal<Record<string, true>>({});
   const [settled, setSettled] = createSignal<SettledRow[]>([]);
   const [error, setError] = createSignal<string | null>(null);
+  const [fileBusy, setFileBusy] = createSignal<string | null>(null);
+  const [fileNotice, setFileNotice] = createSignal<string | null>(null);
   const [localComputer, setLocalComputer] = createSignal<string | null | undefined>(undefined);
   const [loadedComputers, setLoadedComputers] = createSignal<Computer[] | undefined>(undefined);
   let computersRequested = false;
@@ -207,111 +218,82 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
     return sourceForContainer(outcome.board, outcome.board_name || t("boards.title"));
   }
 
-  function sourceForKey(key: string, fallbackLabel: string) {
-    if (key.startsWith("board:")) {
-      return sourceForContainer(key.slice("board:".length), fallbackLabel);
-    }
-    if (key.startsWith("group:")) {
-      const group = groupFor(key.slice("group:".length));
-      return { key, label: group?.name ?? fallbackLabel, board: null };
-    }
-    return { key, label: fallbackLabel, board: null };
-  }
-
   function entryTitle(entry: AttentionEntry): string {
     if (entry.kind === "question") return entry.question.input.text;
     return entry.detail;
-  }
-
-  function failedOutcomes(): BoardTaskOutcome[] {
-    return props.outcomes.filter(
-      (outcome) => outcome.state === "failed" && answered()[outcomeKey(outcome)] !== true,
-    );
-  }
-
-  function completedOutcomes(): BoardTaskOutcome[] {
-    return props.outcomes.filter((outcome) => outcome.state === "completed");
   }
 
   function outcomeKey(outcome: BoardTaskOutcome): string {
     return `task:${outcome.task}:${outcome.seq}`;
   }
 
-  function liveEntries(): AttentionEntry[] {
-    return props.entries.filter((entry) => answered()[attentionId(entry)] !== true);
-  }
-
-  function liveFailed(): BoardTaskOutcome[] {
-    return failedOutcomes();
-  }
-
-  function liveActionableCount(): number {
-    return liveEntries().length + liveFailed().length;
-  }
-
-  // The sections group the waiting rows by Chat, Group, or Board. Settled
-  // rows keep their section alive for the brief feedback before it collapses.
-  const sources = createMemo<SheetSource[]>(() => {
-    const sections = new Map<string, SheetSource>();
-    const ensure = (source: { key: string; label: string; board: string | null }): SheetSource => {
-      const known = sections.get(source.key);
-      if (known) return known;
-      const created: SheetSource = {
-        key: source.key,
-        label: source.label,
-        board: source.board,
-        entries: [],
-        failed: [],
-      };
-      sections.set(source.key, created);
-      return created;
-    };
-    for (const entry of liveEntries()) {
-      ensure(sourceOf(entry)).entries.push(entry);
-    }
-    for (const outcome of liveFailed()) {
-      // Snapshot the outcome inside the memo's tracking scope: the rows read
-      // its fields outside any scope, so they must not touch a store proxy.
-      ensure(sourceForOutcome(outcome)).failed.push({ ...outcome });
-    }
-    for (const row of settled()) {
-      if (!sections.has(row.source)) {
-        const source = sourceForKey(row.source, row.label);
-        sections.set(row.source, {
-          key: row.source,
-          label: source.label,
-          board: source.board,
-          entries: [],
-          failed: [],
-        });
-      }
-    }
-    return [...sections.values()];
+  // One shared projection decides which action group every request and Task
+  // outcome belongs to. The shell hands the same result to the roster and the
+  // digest card; this sheet only adds its transient answered state on top.
+  const projection = createMemo<AttentionGroups>(() => {
+    if (props.attentionGroups !== undefined) return props.attentionGroups;
+    return projectAttentionGroups({
+      entries: props.entries,
+      outcomes: props.outcomes,
+      boards: props.boards,
+      groups: props.groups ?? [],
+      account: props.account,
+    });
   });
 
-  const completedGroups = createMemo<
-    Array<{ board: string; label: string; rows: BoardTaskOutcome[] }>
-  >(() => {
-    const groups: Array<{ board: string; label: string; rows: BoardTaskOutcome[] }> = [];
-    for (const outcome of completedOutcomes()) {
-      const known = groups.find((group) => group.board === outcome.board);
-      if (known) known.rows.push(outcome);
-      else groups.push({ board: outcome.board, label: outcome.board_name, rows: [outcome] });
-    }
-    return groups;
-  });
+  function liveEntries(): readonly AttentionEntry[] {
+    return projection().waiting.filter((entry) => answered()[attentionId(entry)] !== true);
+  }
 
-  const isWaitingEmpty = () => sources().length === 0;
-  const isRecentEmpty = () => completedGroups().length === 0;
+  function liveRetryable(): readonly BoardTaskOutcome[] {
+    return projection().retryable.filter((outcome) => answered()[outcomeKey(outcome)] !== true);
+  }
 
-  function settle(entryKey: string, source: string, label: string, title: string) {
+  function liveProgress(): readonly BoardTaskOutcome[] {
+    return projection().progress;
+  }
+
+  function liveDone(): readonly BoardTaskOutcome[] {
+    return projection().done;
+  }
+
+  function waitingSettled(): SettledRow[] {
+    return settled().filter((row) => row.group === "waiting");
+  }
+
+  function retryableSettled(): SettledRow[] {
+    return settled().filter((row) => row.group === "retryable");
+  }
+
+  const hasContent = () =>
+    liveEntries().length > 0 ||
+    liveRetryable().length > 0 ||
+    liveProgress().length > 0 ||
+    liveDone().length > 0 ||
+    settled().length > 0;
+
+  // The one watermark covers failures and finished Tasks together. Marking
+  // seen is safe only while nothing failed is still in this batch; a mixed
+  // batch hides the group action instead of pretending to ack just the done
+  // items or swallowing the retryable ones.
+  const canMarkSeen = () =>
+    projection().done.length > 0 &&
+    projection().retryable.length === 0 &&
+    projection().progress.length === 0;
+
+  function settle(
+    entryKey: string,
+    title: string,
+    message = t("attention.settled"),
+    group: SettledRow["group"] = entryKey.startsWith("task:") ? "retryable" : "waiting",
+  ) {
     const items = [...(root?.querySelectorAll<HTMLElement>("[data-attention-item]") ?? [])];
     const index = items.findIndex((item) => item.dataset.attentionItem === entryKey);
     const next = items[index + 1] ?? items[index - 1] ?? null;
     setAnswered((current) => ({ ...current, [entryKey]: true }));
     setSettled((current) => [
       ...current.filter((row) => row.key !== entryKey),
-      { key: entryKey, source, label, title },
+      { key: entryKey, title, message, group },
     ]);
     const timer = window.setTimeout(() => {
       timers.delete(timer);
@@ -321,9 +303,11 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
         // Unread completed outcomes keep the sheet open so the User can read
         // them or mark them seen instead of losing them to an auto-close.
         if (
-          liveActionableCount() === 0 &&
-          settled().length === 0 &&
-          completedOutcomes().length === 0
+          liveEntries().length === 0 &&
+          liveRetryable().length === 0 &&
+          liveProgress().length === 0 &&
+          liveDone().length === 0 &&
+          settled().length === 0
         ) {
           props.onClose();
         }
@@ -395,7 +379,7 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
         allow,
         lasting: sentLasting,
       });
-      settle(key, sourceOf(entry).key, sourceOf(entry).label, entryTitle(entry));
+      settle(key, entryTitle(entry));
       props.onChanged();
     } catch (reason) {
       fail(reason);
@@ -418,7 +402,7 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
         allow,
         lasting: false,
       });
-      settle(key, sourceOf(entry).key, sourceOf(entry).label, entryTitle(entry));
+      settle(key, entryTitle(entry));
       props.onChanged();
     } catch (reason) {
       fail(reason);
@@ -440,7 +424,7 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
         question: question.question,
         decision,
       });
-      settle(key, sourceOf(entry).key, sourceOf(entry).label, entryTitle(entry));
+      settle(key, entryTitle(entry));
       props.onChanged();
     } catch (reason) {
       fail(reason);
@@ -455,7 +439,7 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
     setError(null);
     try {
       await run();
-      settle(key, sourceOf(entry).key, sourceOf(entry).label, entryTitle(entry));
+      settle(key, entryTitle(entry));
       props.onChanged();
     } catch (reason) {
       fail(reason);
@@ -500,7 +484,7 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
         props.onChanged();
         return;
       }
-      settle(key, sourceOf(entry).key, sourceOf(entry).label, entryTitle(entry));
+      settle(key, entryTitle(entry));
       props.onChanged();
     } catch (reason) {
       if (takeControl) props.onChanged();
@@ -512,15 +496,19 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
 
   async function retryOutcome(outcome: BoardTaskOutcome) {
     const key = outcomeKey(outcome);
+    if (busy()[key] === true) return;
     setPending(key, true);
     setError(null);
     try {
       await props.commands.command("task_reopen", { task: outcome.task });
-      const source = sourceForOutcome(outcome);
-      settle(key, source.key, source.label, outcome.title ?? outcome.board_name);
+      // Reopening only requeues the Task; the outcome leaves this list after
+      // the Space reads again and the Task finishes in its own Thread.
+      settle(key, outcome.title ?? outcome.board_name, t("attention.retry.queued"), "retryable");
       props.onChanged();
     } catch (reason) {
+      // Keep the row and say why, then reread authority without resending.
       fail(reason);
+      props.onChanged();
     } finally {
       setPending(key, false);
     }
@@ -558,6 +546,50 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
     const bot = props.bots?.find((known) => known.id === entry.bot) ?? null;
     const computer = computers()?.find((known) => known.id === bot?.computer) ?? null;
     return computerCanControl(computer, bot, props.account.id, localComputer());
+  }
+
+  // The desktop shell opens and saves Space Files itself; a browser keeps
+  // plain download links, matching FileCard and the digest card.
+  const desktopFiles = () => {
+    const bridge = spacePageBridge();
+    return (
+      typeof bridge?.openSpaceFile === "function" && typeof bridge?.saveSpaceFileAs === "function"
+    );
+  };
+
+  async function openOutcomeFile(file: OutcomeFile) {
+    if (fileBusy() !== null) return;
+    const label = file.name ?? t("digest.file");
+    setFileBusy(file.id);
+    setFileNotice(null);
+    try {
+      const answer = await openSpaceFileInDesktop(file.id, label);
+      if (answer.revealed) setFileNotice(t("file.revealed"));
+      else if (answer.ok === false) {
+        setFileNotice(
+          answer.error ? t("file.openFailed", { error: answer.error }) : t("file.unavailable"),
+        );
+      }
+    } finally {
+      setFileBusy(null);
+    }
+  }
+
+  async function saveOutcomeFile(file: OutcomeFile) {
+    if (fileBusy() !== null) return;
+    const label = file.name ?? t("digest.file");
+    setFileBusy(file.id);
+    setFileNotice(null);
+    try {
+      const answer = await saveSpaceFileAsInDesktop(file.id, label);
+      if (answer.ok === false && !answer.canceled) {
+        setFileNotice(
+          answer.error ? t("file.saveFailed", { error: answer.error }) : t("file.unavailable"),
+        );
+      }
+    } finally {
+      setFileBusy(null);
+    }
   }
 
   // The inline answer control leads a row: the row's top "Open task" link is
@@ -605,15 +637,12 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
     focusRow(items[next] ?? null);
   }
 
-  function settledRowsIn(source: string): SettledRow[] {
-    return settled().filter((row) => row.source === source);
-  }
-
   return (
     <DialogShell
       title={t("attention.sheet.title")}
       closeLabel={t("common.close")}
       size="md"
+      bodyClass="board-requests-sheet__body"
       initialFocus={() =>
         preferredFocusable(root?.querySelector<HTMLElement>("[data-attention-item]") ?? null) ??
         undefined
@@ -635,8 +664,15 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
             </p>
           )}
         </Show>
+        <Show when={fileNotice()}>
+          {(notice) => (
+            <p class="board-requests-sheet__notice" role="status">
+              {notice()}
+            </p>
+          )}
+        </Show>
         <Show
-          when={!isWaitingEmpty() || !isRecentEmpty()}
+          when={hasContent()}
           fallback={
             <EmptyState
               class="board-requests-sheet__empty"
@@ -645,301 +681,401 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
             />
           }
         >
-          <Show when={!isWaitingEmpty()}>
+          <Show when={liveEntries().length > 0 || waitingSettled().length > 0}>
             <section
-              class="board-requests-sheet__section"
-              aria-label={t("attention.section.waiting")}
+              class="board-requests-sheet__bucket board-requests-sheet__bucket--waiting"
+              aria-labelledby="board-requests-waiting-title"
             >
-              <h2 class="board-requests-sheet__section-title">{t("attention.section.waiting")}</h2>
-              <For each={sources()}>
-                {(source) => (
-                  <section class="board-requests-sheet__group" aria-label={source.label}>
-                    <h3 class="board-requests-sheet__board">{source.label}</h3>
-                    <ul class="board-requests-sheet__list">
-                      <For each={source.entries}>
-                        {(entry) => {
-                          const key = () => attentionId(entry);
-                          const pending = () => busy()[key()] === true;
-                          const board = () => boardIdOf(entry);
-                          return (
-                            <li
-                              class="board-requests-sheet__item"
-                              data-attention-item={key()}
-                              tabindex={-1}
-                            >
-                              <div class="board-requests-sheet__item-head">
-                                <span class="board-requests-sheet__meta">
-                                  <strong>{entry.botName || t("group.member")}</strong>
-                                  <span>
-                                    {draftOf(entry) === null
-                                      ? kindLabel(entry.kind)
-                                      : t("outgoingDraft.headline", {
-                                          source: escapeControls(
-                                            outgoingDraftSourceLabel(draftOf(entry)!.source),
-                                          ),
-                                        })}
-                                  </span>
-                                </span>
-                                <Show when={board()}>
-                                  {(boardId) => (
-                                    <Button
-                                      variant="quiet"
-                                      size="sm"
-                                      data-board-request={key()}
-                                      data-open-task="true"
-                                      onClick={() => props.onOpen(boardId(), key())}
-                                    >
-                                      {t("attention.openTask")}
-                                    </Button>
-                                  )}
-                                </Show>
-                              </div>
-                              <Show when={entry.kind === "question" ? entry.question : null}>
-                                {(question) => (
-                                  <QuestionCard
-                                    question={question()}
-                                    text={question().input.text}
-                                    viewer={props.account.id}
-                                    canAnswer={true}
-                                    closed={question().closed}
-                                    actingName={
-                                      userName(question().acting) ??
-                                      userName(entry.waitingOn) ??
-                                      t("group.member")
-                                    }
-                                    pending={pending()}
-                                    onDecide={(card, decision) =>
-                                      void decideQuestion(entry, card, decision)
-                                    }
-                                  />
-                                )}
-                              </Show>
-                              <Show when={entry.kind === "approval" ? entry.approval : null}>
-                                {(approval) => (
-                                  <Show
-                                    when={approval().outgoing_draft}
-                                    fallback={
-                                      <Show
-                                        when={isAudienceApproval(approval())}
-                                        fallback={
-                                          <ApprovalCard
-                                            approval={approval() as Approval}
-                                            botName={entry.botName || t("group.member")}
-                                            botPicture={botPicture(entry)}
-                                            computers={computers()}
-                                            group={approvalIsShared(entry)}
-                                            machineOwnerFirstUse={machineOwnerFirstUse(
-                                              approval() as Approval,
-                                            )}
-                                            homeComputer={
-                                              props.bots?.find(
-                                                (bot) => bot.id === (approval() as Approval).bot,
-                                              )?.computer ?? null
-                                            }
-                                            onOpenApprovalsSettings={props.onOpenApprovalsSettings}
-                                            canLasting={cardLasting(entry, approval() as Approval)}
-                                            pending={pending()}
-                                            onDecide={(card, allow, lasting) =>
-                                              void decideApproval(entry, card, allow, lasting)
-                                            }
-                                          />
-                                        }
-                                      >
-                                        <GroupApprovalCard
-                                          approval={approval() as ApprovalAudienceView}
-                                          botName={entry.botName || t("group.member")}
-                                          botPicture={botPicture(entry)}
-                                          waitingName={
-                                            userName(entry.waitingOn) ?? t("group.member")
-                                          }
-                                          canAnswer={
-                                            (approval() as ApprovalAudienceView).can_answer !==
-                                            false
-                                          }
-                                          pending={pending()}
-                                          onDecide={(card, allow) =>
-                                            void decideAudience(entry, card, allow)
-                                          }
-                                        />
-                                      </Show>
-                                    }
-                                  >
-                                    {(draft) => {
-                                      const audience = () =>
-                                        isAudienceApproval(approval())
-                                          ? (approval() as ApprovalAudienceView)
-                                          : null;
-                                      const answerable = () =>
-                                        approval().expired !== true &&
-                                        (approval().decided === undefined ||
-                                          approval().decided === null) &&
-                                        (audience() === null || audience()?.can_answer !== false);
-                                      const open = openConversationAction(entry);
-                                      return (
-                                        <OutgoingDraftCard
-                                          embedded
-                                          draft={draft()}
-                                          cardKey={approval().approval}
-                                          decided={approval().decided}
-                                          decidedValues={approval().decided_outgoing_draft}
-                                          expired={approval().expired}
-                                          pending={pending()}
-                                          editable={false}
-                                          canAnswer={answerable()}
-                                          waitingName={
-                                            userName(entry.waitingOn) ?? t("group.member")
-                                          }
-                                          onSend={() => {
-                                            if (audience() !== null)
-                                              void decideAudience(entry, audience()!, true);
-                                            else
-                                              void decideApproval(
-                                                entry,
-                                                approval() as Approval,
-                                                true,
-                                                false,
-                                              );
-                                          }}
-                                          onDecline={() => {
-                                            if (audience() !== null)
-                                              void decideAudience(entry, audience()!, false);
-                                            else
-                                              void decideApproval(
-                                                entry,
-                                                approval() as Approval,
-                                                false,
-                                                false,
-                                              );
-                                          }}
-                                          onOpenConversation={open ?? undefined}
-                                        />
-                                      );
-                                    }}
-                                  </Show>
-                                )}
-                              </Show>
-                              <Show when={entry.kind === "credential" ? entry.request : null}>
-                                {(request) => (
-                                  <CredentialCard
-                                    request={request()}
-                                    botName={entry.botName || t("group.member")}
-                                    group={!isPrivateChat(entry)}
-                                    entries={props.vaultEntries}
-                                    pending={pending()}
-                                    onSave={(card, submission: CredentialSubmission) =>
-                                      void answerCredential(entry, () =>
-                                        submitCredentialAnswer(props.commands, card, submission),
-                                      )
-                                    }
-                                    onGrant={(card, entryId, persistent) =>
-                                      void answerCredential(entry, async () => {
-                                        await props.commands.command("vault_submit_scoped", {
-                                          request: card.request,
-                                          grant: { entry: entryId, persistent },
-                                          ephemeral: false,
-                                        });
-                                      })
-                                    }
-                                    onDecline={(card) =>
-                                      void answerCredential(entry, async () => {
-                                        await props.commands.command("vault_decline", {
-                                          request: card.request,
-                                        });
-                                      })
-                                    }
-                                  />
-                                )}
-                              </Show>
-                              <Show when={entry.kind === "takeover" ? entry.wait : null}>
-                                {(wait) => (
-                                  <TakeoverCard
+              <div class="board-requests-sheet__bucket-head">
+                <h2 class="board-requests-sheet__bucket-title" id="board-requests-waiting-title">
+                  <span>{t("attention.section.waiting")}</span>
+                  <span class="board-requests-sheet__count">{liveEntries().length}</span>
+                </h2>
+              </div>
+              <ul class="board-requests-sheet__list">
+                <For each={liveEntries()}>
+                  {(entry) => {
+                    const key = () => attentionId(entry);
+                    const pending = () => busy()[key()] === true;
+                    const board = () => boardIdOf(entry);
+                    const source = () => sourceOf(entry);
+                    const label = () => entry.botName || t("group.member");
+                    return (
+                      <li
+                        class="board-requests-sheet__item"
+                        data-attention-item={key()}
+                        tabindex={-1}
+                      >
+                        <div class="board-requests-sheet__item-head">
+                          <span class="board-requests-sheet__meta">
+                            <span class="board-requests-sheet__board">{source().label}</span>
+                            <Show when={source().label !== label()}>
+                              <strong>{label()}</strong>
+                            </Show>
+                            <span>
+                              {draftOf(entry) === null
+                                ? kindLabel(entry.kind)
+                                : t("outgoingDraft.headline", {
+                                    source: escapeControls(
+                                      outgoingDraftSourceLabel(draftOf(entry)!.source),
+                                    ),
+                                  })}
+                            </span>
+                          </span>
+                          <Show when={board()}>
+                            {(boardId) => (
+                              <Button
+                                variant="quiet"
+                                size="sm"
+                                data-board-request={key()}
+                                data-open-task="true"
+                                onClick={() => props.onOpen(boardId(), key())}
+                              >
+                                {t("attention.openTask")}
+                              </Button>
+                            )}
+                          </Show>
+                        </div>
+                        <Show when={entry.kind === "question" ? entry.question : null}>
+                          {(question) => (
+                            <QuestionCard
+                              question={question()}
+                              text={question().input.text}
+                              viewer={props.account.id}
+                              canAnswer={true}
+                              closed={question().closed}
+                              actingName={
+                                userName(question().acting) ??
+                                userName(entry.waitingOn) ??
+                                t("group.member")
+                              }
+                              pending={pending()}
+                              onDecide={(card, decision) =>
+                                void decideQuestion(entry, card, decision)
+                              }
+                            />
+                          )}
+                        </Show>
+                        <Show when={entry.kind === "approval" ? entry.approval : null}>
+                          {(approval) => (
+                            <Show
+                              when={approval().outgoing_draft}
+                              fallback={
+                                <Show
+                                  when={isAudienceApproval(approval())}
+                                  fallback={
+                                    <ApprovalCard
+                                      approval={approval() as Approval}
+                                      botName={entry.botName || t("group.member")}
+                                      botPicture={botPicture(entry)}
+                                      computers={computers()}
+                                      group={approvalIsShared(entry)}
+                                      machineOwnerFirstUse={machineOwnerFirstUse(
+                                        approval() as Approval,
+                                      )}
+                                      homeComputer={
+                                        props.bots?.find(
+                                          (bot) => bot.id === (approval() as Approval).bot,
+                                        )?.computer ?? null
+                                      }
+                                      onOpenApprovalsSettings={props.onOpenApprovalsSettings}
+                                      canLasting={cardLasting(entry, approval() as Approval)}
+                                      pending={pending()}
+                                      onDecide={(card, allow, lasting) =>
+                                        void decideApproval(entry, card, allow, lasting)
+                                      }
+                                    />
+                                  }
+                                >
+                                  <GroupApprovalCard
+                                    approval={approval() as ApprovalAudienceView}
                                     botName={entry.botName || t("group.member")}
                                     botPicture={botPicture(entry)}
-                                    text={wait().text ?? null}
-                                    accepted={wait().answer === "take_control"}
+                                    waitingName={userName(entry.waitingOn) ?? t("group.member")}
+                                    canAnswer={
+                                      (approval() as ApprovalAudienceView).can_answer !== false
+                                    }
                                     pending={pending()}
-                                    canControl={canControlTakeover(entry)}
-                                    onDecide={(takeControl) =>
-                                      void decideTakeover(entry, takeControl)
+                                    onDecide={(card, allow) =>
+                                      void decideAudience(entry, card, allow)
                                     }
                                   />
-                                )}
-                              </Show>
-                            </li>
-                          );
-                        }}
-                      </For>
-                      <For each={source.failed}>
-                        {(outcome) => {
-                          const key = outcomeKey(outcome);
-                          const pending = () => busy()[key] === true;
-                          return (
-                            <li
-                              class="board-requests-sheet__item"
-                              data-attention-item={key}
-                              tabindex={-1}
+                                </Show>
+                              }
                             >
-                              <div class="board-requests-sheet__item-head">
-                                <span class="board-requests-sheet__meta">
-                                  <strong>{outcome.title ?? outcome.board_name}</strong>
-                                  <span>{t("attention.outcome.failed")}</span>
-                                </span>
-                              </div>
-                              <Show when={outcome.result_hint}>
-                                {(hint) => <p class="board-requests-sheet__summary">{hint()}</p>}
-                              </Show>
-                              <div class="board-requests-sheet__actions">
-                                <Button
-                                  variant="primary"
-                                  size="sm"
-                                  disabled={pending()}
-                                  data-retry-task={outcome.task}
-                                  onClick={() => void retryOutcome(outcome)}
-                                >
-                                  {t("task.retry")}
-                                </Button>
-                                <Button
-                                  variant="quiet"
-                                  size="sm"
-                                  data-open-outcome={outcome.task}
-                                  data-open-task="true"
-                                  onClick={() => props.onOpenOutcome(outcome)}
-                                >
-                                  {t("attention.openTask")}
-                                </Button>
-                              </div>
-                            </li>
-                          );
-                        }}
-                      </For>
-                      <For each={settledRowsIn(source.key)}>
-                        {(row) => (
-                          <li
-                            class="board-requests-sheet__item board-requests-sheet__item--settled"
-                            data-settled-item={row.key}
-                            role="status"
-                          >
-                            <Icon name="check" size="sm" />
-                            <span class="board-requests-sheet__summary">
-                              {t("attention.settled")} · {row.title}
-                            </span>
-                          </li>
-                        )}
-                      </For>
-                    </ul>
-                  </section>
-                )}
-              </For>
+                              {(draft) => {
+                                const audience = () =>
+                                  isAudienceApproval(approval())
+                                    ? (approval() as ApprovalAudienceView)
+                                    : null;
+                                const answerable = () =>
+                                  approval().expired !== true &&
+                                  (approval().decided === undefined ||
+                                    approval().decided === null) &&
+                                  (audience() === null || audience()?.can_answer !== false);
+                                const open = openConversationAction(entry);
+                                return (
+                                  <OutgoingDraftCard
+                                    embedded
+                                    draft={draft()}
+                                    cardKey={approval().approval}
+                                    decided={approval().decided}
+                                    decidedValues={approval().decided_outgoing_draft}
+                                    expired={approval().expired}
+                                    pending={pending()}
+                                    editable={false}
+                                    canAnswer={answerable()}
+                                    waitingName={userName(entry.waitingOn) ?? t("group.member")}
+                                    onSend={() => {
+                                      if (audience() !== null)
+                                        void decideAudience(entry, audience()!, true);
+                                      else
+                                        void decideApproval(
+                                          entry,
+                                          approval() as Approval,
+                                          true,
+                                          false,
+                                        );
+                                    }}
+                                    onDecline={() => {
+                                      if (audience() !== null)
+                                        void decideAudience(entry, audience()!, false);
+                                      else
+                                        void decideApproval(
+                                          entry,
+                                          approval() as Approval,
+                                          false,
+                                          false,
+                                        );
+                                    }}
+                                    onOpenConversation={open ?? undefined}
+                                  />
+                                );
+                              }}
+                            </Show>
+                          )}
+                        </Show>
+                        <Show when={entry.kind === "credential" ? entry.request : null}>
+                          {(request) => (
+                            <CredentialCard
+                              request={request()}
+                              botName={entry.botName || t("group.member")}
+                              group={!isPrivateChat(entry)}
+                              entries={props.vaultEntries}
+                              pending={pending()}
+                              onSave={(card, submission: CredentialSubmission) =>
+                                void answerCredential(entry, () =>
+                                  submitCredentialAnswer(props.commands, card, submission),
+                                )
+                              }
+                              onGrant={(card, entryId, persistent) =>
+                                void answerCredential(entry, async () => {
+                                  await props.commands.command("vault_submit_scoped", {
+                                    request: card.request,
+                                    grant: { entry: entryId, persistent },
+                                    ephemeral: false,
+                                  });
+                                })
+                              }
+                              onDecline={(card) =>
+                                void answerCredential(entry, async () => {
+                                  await props.commands.command("vault_decline", {
+                                    request: card.request,
+                                  });
+                                })
+                              }
+                            />
+                          )}
+                        </Show>
+                        <Show when={entry.kind === "takeover" ? entry.wait : null}>
+                          {(wait) => (
+                            <TakeoverCard
+                              botName={entry.botName || t("group.member")}
+                              botPicture={botPicture(entry)}
+                              text={wait().text ?? null}
+                              accepted={wait().answer === "take_control"}
+                              pending={pending()}
+                              canControl={canControlTakeover(entry)}
+                              onDecide={(takeControl) => void decideTakeover(entry, takeControl)}
+                            />
+                          )}
+                        </Show>
+                      </li>
+                    );
+                  }}
+                </For>
+                <For each={waitingSettled()}>
+                  {(row) => (
+                    <li
+                      class="board-requests-sheet__item board-requests-sheet__item--settled"
+                      data-settled-item={row.key}
+                      role="status"
+                    >
+                      <Icon name="check" size="sm" />
+                      <span class="board-requests-sheet__summary">
+                        {row.message} · {row.title}
+                      </span>
+                    </li>
+                  )}
+                </For>
+              </ul>
             </section>
           </Show>
-          <Show when={!isRecentEmpty()}>
+          <Show when={liveRetryable().length > 0 || retryableSettled().length > 0}>
             <section
-              class="board-requests-sheet__section"
-              aria-label={t("attention.section.recent")}
+              class="board-requests-sheet__bucket board-requests-sheet__bucket--retry"
+              aria-labelledby="board-requests-retry-title"
             >
-              <div class="board-requests-sheet__section-head">
-                <h2 class="board-requests-sheet__section-title">{t("attention.section.recent")}</h2>
-                <Show when={props.onMarkSeen}>
+              <div class="board-requests-sheet__bucket-head">
+                <h2 class="board-requests-sheet__bucket-title" id="board-requests-retry-title">
+                  <span>{t("attention.section.retryable")}</span>
+                  <span class="board-requests-sheet__count">{liveRetryable().length}</span>
+                </h2>
+              </div>
+              <ul class="board-requests-sheet__list">
+                <For each={liveRetryable()}>
+                  {(outcome) => {
+                    const key = outcomeKey(outcome);
+                    const pending = () => busy()[key] === true;
+                    const source = () => sourceForOutcome(outcome);
+                    return (
+                      <li
+                        class="board-requests-sheet__item"
+                        data-attention-item={key}
+                        data-retry-row={outcome.task}
+                        tabindex={-1}
+                      >
+                        <div class="board-requests-sheet__item-head">
+                          <div class="board-requests-sheet__item-copy">
+                            <span class="board-requests-sheet__board">{source().label}</span>
+                            <strong class="board-requests-sheet__title">
+                              {outcome.title ?? outcome.board_name}
+                            </strong>
+                          </div>
+                          <span class="board-requests-sheet__status board-requests-sheet__status--failed">
+                            {t("attention.outcome.failed")}
+                          </span>
+                        </div>
+                        <Show when={outcome.result_hint}>
+                          {(hint) => (
+                            <p class="board-requests-sheet__summary board-requests-sheet__summary--failed">
+                              {hint()}
+                            </p>
+                          )}
+                        </Show>
+                        <div class="board-requests-sheet__actions">
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            icon="repeat"
+                            loading={pending()}
+                            disabled={pending()}
+                            data-retry-task={outcome.task}
+                            onClick={() => void retryOutcome(outcome)}
+                          >
+                            {t("task.retry")}
+                          </Button>
+                          <Button
+                            variant="quiet"
+                            size="sm"
+                            data-open-outcome={outcome.task}
+                            data-open-task="true"
+                            onClick={() => props.onOpenOutcome(outcome)}
+                          >
+                            {t("attention.openTask")}
+                          </Button>
+                        </div>
+                      </li>
+                    );
+                  }}
+                </For>
+                <For each={retryableSettled()}>
+                  {(row) => (
+                    <li
+                      class="board-requests-sheet__item board-requests-sheet__item--settled"
+                      data-settled-item={row.key}
+                      role="status"
+                    >
+                      <Icon name="check" size="sm" />
+                      <span class="board-requests-sheet__summary">
+                        {row.message} · {row.title}
+                      </span>
+                    </li>
+                  )}
+                </For>
+              </ul>
+            </section>
+          </Show>
+          <Show when={liveProgress().length > 0}>
+            <section
+              class="board-requests-sheet__bucket board-requests-sheet__bucket--progress"
+              aria-labelledby="board-requests-progress-title"
+            >
+              <div class="board-requests-sheet__bucket-head">
+                <h2 class="board-requests-sheet__bucket-title" id="board-requests-progress-title">
+                  <span>{t("attention.section.progress")}</span>
+                  <span class="board-requests-sheet__count">{liveProgress().length}</span>
+                </h2>
+              </div>
+              <ul class="board-requests-sheet__list">
+                <For each={liveProgress()}>
+                  {(outcome) => {
+                    const key = outcomeKey(outcome);
+                    const source = () => sourceForOutcome(outcome);
+                    return (
+                      <li
+                        class="board-requests-sheet__item"
+                        data-attention-item={key}
+                        data-progress-task={outcome.task}
+                        tabindex={-1}
+                      >
+                        <div class="board-requests-sheet__item-head">
+                          <div class="board-requests-sheet__item-copy">
+                            <span class="board-requests-sheet__board">{source().label}</span>
+                            <strong class="board-requests-sheet__title">
+                              {outcome.title ?? outcome.board_name}
+                            </strong>
+                          </div>
+                          <span class="board-requests-sheet__status board-requests-sheet__status--failed">
+                            {t("attention.outcome.failed")}
+                          </span>
+                        </div>
+                        <Show when={outcome.result_hint}>
+                          {(hint) => (
+                            <p class="board-requests-sheet__summary board-requests-sheet__summary--failed">
+                              {hint()}
+                            </p>
+                          )}
+                        </Show>
+                        <div class="board-requests-sheet__actions">
+                          <Button
+                            variant="quiet"
+                            size="sm"
+                            data-open-outcome={outcome.task}
+                            data-open-task="true"
+                            onClick={() => props.onOpenOutcome(outcome)}
+                          >
+                            {t("attention.openTask")}
+                          </Button>
+                        </div>
+                      </li>
+                    );
+                  }}
+                </For>
+              </ul>
+            </section>
+          </Show>
+          <Show when={liveDone().length > 0}>
+            <section
+              class="board-requests-sheet__bucket board-requests-sheet__bucket--done"
+              aria-labelledby="board-requests-done-title"
+            >
+              <div class="board-requests-sheet__bucket-head">
+                <h2 class="board-requests-sheet__bucket-title" id="board-requests-done-title">
+                  <span>{t("attention.section.done")}</span>
+                  <span class="board-requests-sheet__count">{liveDone().length}</span>
+                </h2>
+                <Show when={props.onMarkSeen && canMarkSeen()}>
                   <Button
                     variant="quiet"
                     size="sm"
@@ -950,43 +1086,130 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
                   </Button>
                 </Show>
               </div>
-              <For each={completedGroups()}>
-                {(group) => (
-                  <section class="board-requests-sheet__group" aria-label={group.label}>
-                    <h3 class="board-requests-sheet__board">{group.label}</h3>
-                    <ul class="board-requests-sheet__list">
-                      <For each={group.rows}>
-                        {(outcome) => (
-                          <li
-                            class="board-requests-sheet__item"
-                            data-attention-item={`completed:${outcome.task}:${outcome.seq}`}
-                            data-completed-task={outcome.task}
-                            tabindex={-1}
+              <ul class="board-requests-sheet__list">
+                <For each={liveDone()}>
+                  {(outcome) => {
+                    const source = () => sourceForOutcome(outcome);
+                    const files = () => outcome.files ?? [];
+                    const pages = () => outcome.pages ?? [];
+                    return (
+                      <li
+                        class="board-requests-sheet__item"
+                        data-attention-item={`completed:${outcome.task}:${outcome.seq}`}
+                        data-completed-task={outcome.task}
+                        tabindex={-1}
+                      >
+                        <div class="board-requests-sheet__item-head">
+                          <div class="board-requests-sheet__item-copy">
+                            <span class="board-requests-sheet__board">{source().label}</span>
+                            <strong class="board-requests-sheet__title">
+                              {outcome.title ?? outcome.board_name}
+                            </strong>
+                          </div>
+                          <Button
+                            variant="quiet"
+                            size="sm"
+                            data-open-outcome={outcome.task}
+                            data-open-task="true"
+                            onClick={() => props.onOpenOutcome(outcome)}
                           >
-                            <div class="board-requests-sheet__item-head">
-                              <span class="board-requests-sheet__meta">
-                                <strong>{outcome.title ?? outcome.board_name}</strong>
-                                <span>{t("attention.outcome.completed")}</span>
-                              </span>
-                              <Button
-                                variant="quiet"
-                                size="sm"
-                                data-open-outcome={outcome.task}
-                                onClick={() => props.onOpenOutcome(outcome)}
-                              >
-                                {t("attention.openTask")}
-                              </Button>
-                            </div>
-                            <Show when={outcome.result_hint}>
-                              {(hint) => <p class="board-requests-sheet__summary">{hint()}</p>}
-                            </Show>
-                          </li>
-                        )}
-                      </For>
-                    </ul>
-                  </section>
-                )}
-              </For>
+                            {t("attention.openTask")}
+                          </Button>
+                        </div>
+                        <Show when={outcome.result_hint}>
+                          {(hint) => <p class="board-requests-sheet__summary">{hint()}</p>}
+                        </Show>
+                        <Show when={files().length > 0 || pages().length > 0}>
+                          <ul
+                            class="board-requests-sheet__deliverables"
+                            aria-label={t("digest.deliverables")}
+                          >
+                            <For each={files()}>
+                              {(file) => {
+                                const name = () => file.name ?? t("digest.file");
+                                return (
+                                  <li class="board-requests-sheet__deliverable">
+                                    <Show
+                                      when={desktopFiles()}
+                                      fallback={
+                                        <Button
+                                          variant="quiet"
+                                          size="sm"
+                                          icon="download"
+                                          href={`/api/files/${encodeURIComponent(file.id)}`}
+                                          download={name()}
+                                          ariaLabel={t("chat.file.download", { name: name() })}
+                                          data-outcome-file={file.id}
+                                        >
+                                          {name()}
+                                        </Button>
+                                      }
+                                    >
+                                      <span class="board-requests-sheet__deliverable-name">
+                                        {name()}
+                                      </span>
+                                      <Button
+                                        variant="quiet"
+                                        size="sm"
+                                        icon="external"
+                                        loading={fileBusy() === file.id}
+                                        disabled={fileBusy() !== null}
+                                        data-outcome-file={file.id}
+                                        onClick={() => void openOutcomeFile(file)}
+                                      >
+                                        {t("file.open")}
+                                      </Button>
+                                      <Button
+                                        variant="quiet"
+                                        size="sm"
+                                        icon="download"
+                                        disabled={fileBusy() !== null}
+                                        data-outcome-file-save={file.id}
+                                        onClick={() => void saveOutcomeFile(file)}
+                                      >
+                                        {t("file.saveAs")}
+                                      </Button>
+                                    </Show>
+                                  </li>
+                                );
+                              }}
+                            </For>
+                            <For each={pages()}>
+                              {(page) => {
+                                const title = () => page.title ?? t("digest.page");
+                                return (
+                                  <li class="board-requests-sheet__deliverable">
+                                    <Show
+                                      when={props.onOpenPage}
+                                      fallback={
+                                        <span class="board-requests-sheet__deliverable-name">
+                                          {title()}
+                                        </span>
+                                      }
+                                    >
+                                      {(openPage) => (
+                                        <Button
+                                          variant="quiet"
+                                          size="sm"
+                                          icon="presentation"
+                                          data-outcome-page={page.id}
+                                          onClick={() => openPage()(page.id, outcome)}
+                                        >
+                                          {title()}
+                                        </Button>
+                                      )}
+                                    </Show>
+                                  </li>
+                                );
+                              }}
+                            </For>
+                          </ul>
+                        </Show>
+                      </li>
+                    );
+                  }}
+                </For>
+              </ul>
             </section>
           </Show>
         </Show>

@@ -1,4 +1,13 @@
 export {
+  type AttentionGroupCounts,
+  type AttentionGroups,
+  type AttentionGroupsInput,
+  EMPTY_ATTENTION_GROUPS,
+  type OutcomeDeliverable,
+  outcomeDeliverables,
+  projectAttentionGroups,
+} from "./attentionGroups";
+export {
   attentionId,
   boardRequestBoard,
   boardRequestSummary,
