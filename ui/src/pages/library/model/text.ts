@@ -10,6 +10,7 @@ const CATEGORY_KEYS: Record<string, MessageKey> = {
   documentation: "browse.category.documentation",
   design: "browse.category.design",
   development: "browse.category.development",
+  productivity: "browse.category.productivity",
 };
 
 // Built-in packages carry one manifest description. These are product
@@ -24,6 +25,7 @@ const DESCRIPTION_KEYS: Record<string, MessageKey> = {
   gmail: "package.description.gmail",
   linear: "package.description.linear",
   notion: "package.description.notion",
+  office: "package.description.office",
   sentry: "package.description.sentry",
 };
 
@@ -39,6 +41,7 @@ const KEYWORDS_KEYS: Record<string, MessageKey> = {
   gmail: "package.keywords.gmail",
   linear: "package.keywords.linear",
   notion: "package.keywords.notion",
+  office: "package.keywords.office",
   sentry: "package.keywords.sentry",
 };
 
@@ -47,6 +50,7 @@ const KEYWORDS_KEYS: Record<string, MessageKey> = {
 const NAME_KEYS: Record<string, MessageKey> = {
   coding: "package.name.coding",
   email: "package.name.email",
+  office: "package.name.office",
 };
 
 // Built-in packages carry one official spelling. Every other source keeps the

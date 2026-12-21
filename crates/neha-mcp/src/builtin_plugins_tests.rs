@@ -24,6 +24,7 @@ fn every_official_package_is_valid_embeddable_package_data() {
         assert_eq!(find(package.name), Some(package));
         let package_files = files(package);
         let coding = package.name == "coding";
+        let office = package.name == "office";
         let email = package.name == "email";
         let mail = matches!(package.name, "fastmail" | "gmail");
         let mcp_skill_name = match package.name {
@@ -44,6 +45,11 @@ fn every_official_package_is_valid_embeddable_package_data() {
                 "opencode.md",
             ] {
                 expected_files.insert(format!("skills/coding/references/{reference}"));
+            }
+        } else if office {
+            expected_files.insert("skills/office/SKILL.md".to_owned());
+            for reference in ["pptx.md", "docx.md", "xlsx.md", "pdf.md"] {
+                expected_files.insert(format!("skills/office/references/{reference}"));
             }
         } else if email {
             expected_files.insert("skills/email/SKILL.md".to_owned());
@@ -270,6 +276,147 @@ fn every_official_package_is_valid_embeddable_package_data() {
             }
             assert!(coding_body.is_none(), "coding is listed once");
             coding_body = Some(skill.body.clone());
+        } else if office {
+            assert_eq!(package.category, "productivity");
+            assert!(
+                !package_files.contains_key("mcp.json"),
+                "office carries no mcp.json"
+            );
+            assert!(loaded.servers.is_empty(), "office brings no MCP server");
+            assert!(loaded.manifest.homepage.is_none(), "office has no homepage");
+            assert_eq!(
+                manifest
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .map(String::as_str)
+                    .collect::<BTreeSet<_>>(),
+                BTreeSet::from([
+                    "$schema",
+                    "author",
+                    "description",
+                    "extensions",
+                    "keywords",
+                    "name",
+                    "version",
+                ]),
+                "office names only the manifest fields it uses"
+            );
+            assert_eq!(loaded.skills.len(), 1, "office carries one Skill");
+            let skill = &loaded.skills[0];
+            assert_eq!(skill.directory, "office");
+            assert_eq!(skill.name, "office");
+            assert_eq!(
+                skill.description,
+                "Use whenever a task needs a Word, PowerPoint, Excel, or PDF file created, read, \
+                 edited, converted, or validated, then deliver the finished file in chat."
+            );
+            assert!(skill.scripts.is_empty(), "office carries no scripts");
+            assert!(skill.assets.is_empty());
+            assert_eq!(
+                skill
+                    .references
+                    .iter()
+                    .map(|file| file.name.as_str())
+                    .collect::<BTreeSet<_>>(),
+                BTreeSet::from(["docx.md", "pdf.md", "pptx.md", "xlsx.md"])
+            );
+            let reference = |name: &str| {
+                std::str::from_utf8(
+                    &skill
+                        .references
+                        .iter()
+                        .find(|file| file.name == name)
+                        .unwrap()
+                        .content,
+                )
+                .unwrap()
+            };
+            let skill_source =
+                std::str::from_utf8(&package_files["skills/office/SKILL.md"]).unwrap();
+            let skill_lines = skill_source.lines().count();
+            assert!(
+                skill_lines <= 60,
+                "the office SKILL.md stays within 60 lines ({skill_lines})"
+            );
+            for needle in [
+                "\"$NEHA_OFFICE_PYTHON\"",
+                "uv run --with",
+                "python3",
+                "neha chat send --file",
+                "`plan`",
+                "soffice",
+                "pdftoppm",
+                "read_file",
+                "LibreOffice",
+                "Chromium",
+                "Playwright",
+                "TeX",
+                "OCR",
+                "PowerPoint.Application",
+                "skill(name: \"office\", reference: \"<file>\")",
+                "Draft-first",
+            ] {
+                assert!(
+                    skill.body.contains(needle),
+                    "the office Skill covers {needle}"
+                );
+            }
+            for name in ["pptx.md", "docx.md", "xlsx.md", "pdf.md"] {
+                assert!(
+                    skill.body.contains(&format!("`{name}`")[..]),
+                    "the office Skill names `{name}` in inline code"
+                );
+                assert!(
+                    !skill.body.contains(&format!("]({name})")),
+                    "the office Skill names `{name}` without a relative link"
+                );
+            }
+            for (name, needle) in [
+                ("pptx.md", "prs.slide_width = Inches(13.333)"),
+                ("pptx.md", "text_frame.word_wrap = True"),
+                ("pptx.md", "Microsoft YaHei"),
+                ("pptx.md", "PingFang SC"),
+                ("pptx.md", "WenQuanYi Zen Hei"),
+                ("pptx.md", "a:ea"),
+                ("pptx.md", "Presentation(path)"),
+                ("docx.md", "section.page_width = Cm(21)"),
+                ("docx.md", "w:eastAsia"),
+                ("docx.md", "first_line_indent"),
+                ("docx.md", "Document(path)"),
+                ("xlsx.md", "ws.column_dimensions["),
+                ("xlsx.md", "ws.freeze_panes = \"A2\""),
+                ("xlsx.md", "=SUM(B2:C2)"),
+                ("xlsx.md", "openpyxl"),
+                ("pdf.md", "TTFont"),
+                ("pdf.md", "pdfmetrics.registerFont"),
+                ("pdf.md", "wordWrap=\"CJK\""),
+                ("pdf.md", "soffice --headless --convert-to pdf"),
+                ("pdf.md", "pypdf.PdfReader"),
+                ("pdf.md", "/FontFile"),
+                ("pdf.md", "Microsoft YaHei"),
+            ] {
+                assert!(
+                    reference(name).contains(needle),
+                    "office's {name} documents {needle}"
+                );
+            }
+            for keyword in ["office", "word", "excel", "powerpoint", "pdf", "document"] {
+                assert!(
+                    package.keywords.contains(&keyword),
+                    "office's keywords include {keyword}"
+                );
+            }
+            let icon_text = std::str::from_utf8(&package_files["assets/icon.svg"])
+                .expect("the office icon is text");
+            assert_eq!(icon_text.lines().count(), 1, "the office icon is one line");
+            assert!(
+                icon_text.starts_with("<svg ")
+                    && icon_text.contains("viewBox=\"0 0 48 48\"")
+                    && icon_text.contains("width=\"48\" height=\"48\"")
+                    && icon_text.contains("rx=\"12\""),
+                "the office icon is a 48x48 rounded tile"
+            );
         } else if email {
             assert_eq!(package.category, "communication");
             assert_eq!(loaded.servers.len(), 0, "email brings no MCP server");
@@ -475,6 +622,7 @@ fn every_official_package_is_valid_embeddable_package_data() {
             "gmail",
             "linear",
             "notion",
+            "office",
             "sentry",
         ])
     );

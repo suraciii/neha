@@ -373,13 +373,18 @@ fn lock_path(path: &Path) -> PathBuf {
 /// machine: a containerized Hosted Space is reached through its proxy, so its
 /// local-ticket route refuses this machine. The pairing is saved in the
 /// configuration directory, and `neha computer run` then serves it.
+///
+/// When `print_next` is true, prints the follow-up commands to bring the
+/// Computer online. Returns `Ok(true)` when the pairing was saved, or
+/// `Ok(false)` when the user declined confirmation.
 pub async fn pair(
     space: Option<String>,
     pairing_code: bool,
     ticket_file: Option<PathBuf>,
     workspace: Option<PathBuf>,
     yes: bool,
-) -> Result<()> {
+    print_next: bool,
+) -> Result<bool> {
     refuse_older_pairing()?;
     // A session credential left in the working directory by the old resolver
     // is a secret a Bot could read; refuse to pair when it cannot be cleaned.
@@ -400,7 +405,15 @@ pub async fn pair(
     // does any Space when `--pairing-code` asks for one.
     let explicit_space = match pair_mode {
         PairMode::Code(space_url) => {
-            return pair_with_code(space_url, workspace, &config_directory, &pairings, yes).await;
+            return pair_with_code(
+                space_url,
+                workspace,
+                &config_directory,
+                &pairings,
+                yes,
+                print_next,
+            )
+            .await;
         }
         PairMode::Local(explicit_space) => explicit_space,
     };
@@ -490,7 +503,7 @@ pub async fn pair(
         resolve_pairing_workspace(&pairings, &config_directory, &space_url, workspace)?;
     if !confirm_pairing(&space_url, yes)? {
         println!("Pairing cancelled.");
-        return Ok(());
+        return Ok(false);
     }
 
     let space_key = space_key_for(&space_url)?;
@@ -538,7 +551,9 @@ pub async fn pair(
         "Paired Computer {} with {}.",
         config.computer, config.space_url
     );
-    print_next_step(&config.space_url);
+    if print_next {
+        print_next_step(&config.space_url);
+    }
 
     // A used ticket is dead; remove the file so a rerun cannot try it again.
     // The Space removes it too when it claims the ticket, so a missing file is
@@ -556,7 +571,7 @@ pub async fn pair(
         }
     }
 
-    Ok(())
+    Ok(true)
 }
 
 /// Which pairing protocol `neha computer pair` uses for its CLI flags.
@@ -615,12 +630,13 @@ async fn pair_with_code(
     config_directory: &Path,
     pairings: &Pairings,
     yes: bool,
-) -> Result<()> {
+    print_next: bool,
+) -> Result<bool> {
     let (workspace, secure_workspace) =
         resolve_pairing_workspace(pairings, config_directory, &space_url, workspace)?;
     if !confirm_pairing(&space_url, yes)? {
         println!("Pairing cancelled.");
-        return Ok(());
+        return Ok(false);
     }
 
     let space_key = space_key_for(&space_url)?;
@@ -662,9 +678,11 @@ async fn pair_with_code(
         "Paired Computer {} with {}.",
         config.computer, config.space_url
     );
-    print_next_step(&config.space_url);
+    if print_next {
+        print_next_step(&config.space_url);
+    }
 
-    Ok(())
+    Ok(true)
 }
 
 /// Records one pairing after re-reading the file under the machine's lock.

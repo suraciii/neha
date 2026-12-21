@@ -1143,4 +1143,14 @@
     font-size: var(--text-sm);
     overflow-wrap: anywhere;
   }
+
+  .computers-add__hint-link {
+    color: inherit;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .computers-add__hint-link:hover {
+    color: var(--ink);
+  }
 }

@@ -63,6 +63,21 @@ pub(in crate::cli) enum ServiceCommand {
     },
 }
 
+fn check_install_supported_for(linux: bool) -> Result<()> {
+    if linux {
+        return Ok(());
+    }
+    anyhow::bail!(
+        "`--install-service` manages a Linux systemd user service; on macOS or Windows, pair \
+         without `--install-service` and use the Neha desktop app or run `neha computer run` in \
+         the foreground"
+    )
+}
+
+pub(super) fn check_install_supported() -> Result<()> {
+    check_install_supported_for(cfg!(target_os = "linux"))
+}
+
 #[cfg(target_os = "linux")]
 pub(super) fn run(command: ServiceCommand) -> Result<()> {
     linux::run(command)
@@ -2344,5 +2359,16 @@ mod parse_tests {
             ServiceCommand::Restart { system } => assert!(system),
             _ => panic!("expected service restart"),
         }
+    }
+
+    #[test]
+    fn install_service_support_check_accepts_linux_and_refuses_other_platforms() {
+        super::check_install_supported_for(true).expect("linux supports --install-service");
+        let error = super::check_install_supported_for(false)
+            .expect_err("non-linux must refuse --install-service");
+        assert!(
+            error.to_string().contains("Linux systemd user service"),
+            "unexpected error: {error}"
+        );
     }
 }

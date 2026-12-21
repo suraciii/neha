@@ -115,6 +115,10 @@ async fn a_local_space_exports_a_verified_redacted_archive_and_selects_its_space
 
     // A schedule creates Standing Work.
     script.call(
+        "load_tools",
+        serde_json::json!({"tools": ["automation_create"]}),
+    );
+    script.call(
         "automation_create",
         serde_json::json!({
             "name": "Daily report",

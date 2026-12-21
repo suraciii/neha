@@ -737,7 +737,14 @@ async fn open_http_call(
 
 #[cfg(test)]
 mod tests {
-    use super::mcp_not_connected_message;
+    use neha::id::Id;
+    use neha::record::{RecordedCall, RunReply};
+    use neha_record::state::{SharedState, State};
+    use serde_json::json;
+
+    use neha_bot::run::journal::McpCatalog;
+
+    use super::{append_recorded_automation, mcp_not_connected_message, run_may_use_automation};
 
     #[test]
     fn a_401_names_the_sign_in_and_a_403_keeps_the_plain_refusal() {
@@ -752,6 +759,170 @@ mod tests {
         let forbidden = mcp_not_connected_message("gmail-mcp", 403);
         assert!(forbidden.contains("is not connected"), "{forbidden}");
         assert!(!forbidden.contains("auth_required"), "{forbidden}");
+    }
+
+    fn reply(
+        run: Id,
+        step: u32,
+        call: &str,
+        tool: &str,
+        server: Option<Id>,
+        refused: Option<&str>,
+    ) -> RunReply {
+        RunReply {
+            run,
+            step,
+            consumed_steers: Vec::new(),
+            content: None,
+            calls: vec![RecordedCall {
+                call: call.to_owned(),
+                tool: tool.to_owned(),
+                server,
+                model_name: None,
+                arguments: json!({}),
+                refused: refused.map(str::to_owned),
+            }],
+            usage: None,
+            decision: None,
+            consumed_deliveries: Vec::new(),
+        }
+    }
+
+    fn subagent_run(state: &mut State, run: Id) {
+        let mut view = crate::commands::fixtures::run_view(None);
+        view.id = run;
+        view.subagent = Some(Id::new());
+        state.runs.insert(run, view);
+    }
+
+    #[test]
+    fn a_legacy_automation_call_restores_only_its_schema_once() {
+        use neha_loop::tools::{AUTOMATION_CREATE, AUTOMATION_LIST, AUTOMATION_UPDATE};
+
+        let run = Id::new();
+        let mut state = State::default();
+        state.replies.insert(
+            run,
+            vec![reply(run, 1, "call-0", AUTOMATION_CREATE, None, None)],
+        );
+        let shared = SharedState::from_state(state);
+        let mut tools = Vec::new();
+        append_recorded_automation(&shared, Some(run), &mut tools);
+        assert_eq!(
+            tools
+                .iter()
+                .map(|tool| tool.name.as_str())
+                .collect::<Vec<_>>(),
+            [AUTOMATION_CREATE],
+            "a legacy recorded Automation call brings only its schema back"
+        );
+        // A second pass appends nothing.
+        append_recorded_automation(&shared, Some(run), &mut tools);
+        assert_eq!(tools.len(), 1);
+
+        // A refused Automation call never ran, so resuming the Run must not
+        // resurrect its schema; a server's tool is not Automation history.
+        let mut refused = State::default();
+        refused.replies.insert(
+            run,
+            vec![
+                reply(
+                    run,
+                    1,
+                    "call-0",
+                    AUTOMATION_CREATE,
+                    None,
+                    Some("the tool is not offered"),
+                ),
+                reply(run, 2, "call-1", AUTOMATION_LIST, None, None),
+                reply(run, 3, "call-2", AUTOMATION_UPDATE, Some(Id::new()), None),
+            ],
+        );
+        let refused = SharedState::from_state(refused);
+        let mut tools = Vec::new();
+        append_recorded_automation(&refused, Some(run), &mut tools);
+        assert_eq!(
+            tools
+                .iter()
+                .map(|tool| tool.name.as_str())
+                .collect::<Vec<_>>(),
+            [AUTOMATION_LIST],
+            "only the accepted built-in Automation call restores"
+        );
+
+        // A Subagent never gets an Automation tool, even when its parent Run
+        // recorded one before the upgrade.
+        let mut subagent = State::default();
+        subagent.replies.insert(
+            run,
+            vec![reply(run, 1, "call-0", AUTOMATION_CREATE, None, None)],
+        );
+        subagent_run(&mut subagent, run);
+        let subagent = SharedState::from_state(subagent);
+        let mut tools = Vec::new();
+        append_recorded_automation(&subagent, Some(run), &mut tools);
+        assert!(tools.is_empty());
+    }
+
+    #[test]
+    fn a_resumed_run_with_load_tools_history_restores_automation_through_the_catalog() {
+        use neha_loop::tools::{AUTOMATION_CREATE, AUTOMATION_UPDATE, LOAD_TOOLS};
+
+        let run = Id::new();
+        let mut state = State::default();
+        state.replies.insert(
+            run,
+            vec![
+                reply(run, 1, "load-0", LOAD_TOOLS, None, None),
+                reply(run, 2, "call-0", AUTOMATION_CREATE, None, None),
+            ],
+        );
+        state.memory_answers.insert(
+            (run, 1, "load-0".to_owned()),
+            json!({"loaded": [AUTOMATION_UPDATE, AUTOMATION_CREATE]}).to_string(),
+        );
+        let shared = SharedState::from_state(state);
+        let mut tools = Vec::new();
+        append_recorded_automation(&shared, Some(run), &mut tools);
+        assert!(
+            tools.is_empty(),
+            "a current Run does not get the legacy direct offer beside its loader"
+        );
+        // The catalog without the group restores nothing; the catalog with
+        // the group rebuilds exactly what the loader recorded.
+        let without = McpCatalog::default();
+        let mut none = Vec::new();
+        neha_bot::run::restore_loaded_tools(&shared, run, &without, &mut none);
+        assert!(none.is_empty());
+        let catalog = McpCatalog::default().with_automation_group();
+        neha_bot::run::restore_loaded_tools(&shared, run, &catalog, &mut tools);
+        assert_eq!(
+            tools
+                .iter()
+                .map(|tool| tool.name.as_str())
+                .collect::<Vec<_>>(),
+            [AUTOMATION_UPDATE, AUTOMATION_CREATE],
+            "restore_loaded_tools re-adds the recorded Automation schemas in load order"
+        );
+    }
+
+    #[test]
+    fn only_a_non_subagent_run_may_load_automations() {
+        let run = Id::new();
+        let plain = SharedState::from_state(State::default());
+        assert!(
+            run_may_use_automation(&plain, None),
+            "a Bot-level offer with no Run is a main Run"
+        );
+        assert!(run_may_use_automation(&plain, Some(run)));
+
+        let mut state = State::default();
+        subagent_run(&mut state, run);
+        let subagent = SharedState::from_state(state);
+        assert!(
+            !run_may_use_automation(&subagent, Some(run)),
+            "a Subagent never loads the Automation group"
+        );
     }
 }
 
@@ -1128,10 +1299,16 @@ pub(crate) async fn discover_tools(
     if manages_space {
         catalog = catalog.with_neha_group();
     }
+    // Every non-Subagent main Run may load the Automation tools on demand; a
+    // Subagent never reaches them, even under a parent Run that may.
+    let may_use_automation = run_may_use_automation(state, run);
+    if may_use_automation {
+        catalog = catalog.with_automation_group();
+    }
     // A large MCP catalog is loaded on demand: the Run gets the loader and a
     // compact prompt catalog instead of every schema up front. A direct MCP
-    // catalog stays in the offer; a built-in `neha` group always loads on
-    // demand, so the Run gets the loader beside the direct schemas.
+    // catalog stays in the offer; a built-in group always loads on demand, so
+    // the Run gets the loader beside the direct schemas.
     if catalog.is_on_demand() {
         tools.push(neha_loop::tools::load_tools_spec());
     } else {
@@ -1141,6 +1318,9 @@ pub(crate) async fn discover_tools(
         }
     }
     append_recorded_space_management(state, run, manages_space, &mut tools);
+    if may_use_automation {
+        append_recorded_automation(state, run, &mut tools);
+    }
     let mcp = catalog;
 
     OfferedTools {
@@ -1357,6 +1537,25 @@ pub(crate) fn run_may_manage_space(
         .unwrap_or(false)
 }
 
+/// Whether one Run may load the built-in `automation` group.
+///
+/// Every non-Subagent main Run may manage this Bot's Automations; a Subagent
+/// never gets the group even when its parent Run may.
+pub(crate) fn run_may_use_automation(
+    state: neha_record::state::StateRef<'_>,
+    run: Option<Id>,
+) -> bool {
+    let Ok(state) = state.read() else {
+        return false;
+    };
+    run.is_none_or(|run| {
+        state
+            .runs
+            .get(&run)
+            .is_none_or(|view| view.subagent.is_none())
+    })
+}
+
 /// Offers the Space-management schemas a legacy resumed Run still names.
 ///
 /// Upgrading a Space can leave an in-flight Run with a reply or pending
@@ -1406,6 +1605,69 @@ pub(crate) fn append_recorded_space_management(
         return;
     }
     let specs = neha_loop::tools::space_management_specs();
+    for name in recorded {
+        if let Some(spec) = specs.iter().find(|spec| spec.name == name)
+            && !tools.iter().any(|known| known.name == spec.name)
+        {
+            tools.push(spec.clone());
+        }
+    }
+}
+
+/// Offers the Automation schemas a legacy resumed Run still names.
+///
+/// Upgrading a Space can leave an in-flight Run with a reply or pending
+/// Approval for an `automation_*` call recorded before the Automation tools
+/// moved behind `load_tools`. Such a Run has no `load_tools` history, so
+/// `restore_loaded_tools` cannot restore those schemas. It gets exactly the
+/// recorded Automation tools its record names, once, at the end of its offer.
+/// A Subagent never gets an Automation tool, and a Run with `load_tools`
+/// history is rebuilt by `restore_loaded_tools` alone.
+pub(crate) fn append_recorded_automation(
+    state: neha_record::state::StateRef<'_>,
+    run: Option<Id>,
+    tools: &mut Vec<neha_loop::ToolSpec>,
+) {
+    let Some(run) = run else {
+        return;
+    };
+    let Ok(state) = state.read() else {
+        return;
+    };
+    // A Subagent never reaches an Automation tool, even when its parent Run
+    // recorded one before the upgrade.
+    if state
+        .runs
+        .get(&run)
+        .is_some_and(|view| view.subagent.is_some())
+    {
+        return;
+    }
+    let mut loader_history = false;
+    let mut recorded: Vec<String> = Vec::new();
+    for reply in state.run_replies(run) {
+        for call in &reply.calls {
+            // A refused call never ran and was never offered a schema, so a
+            // hallucinated Automation call must not become legacy history
+            // that bypasses `load_tools` after a pause or restart.
+            if call.refused.is_some() {
+                continue;
+            }
+            if call.server.is_some() {
+                continue;
+            }
+            if neha_loop::tools::is_load_tools(&call.tool) {
+                loader_history = true;
+            }
+            if neha_loop::tools::is_automation(&call.tool) {
+                recorded.push(call.tool.clone());
+            }
+        }
+    }
+    if loader_history || recorded.is_empty() {
+        return;
+    }
+    let specs = neha_loop::tools::automation_specs();
     for name in recorded {
         if let Some(spec) = specs.iter().find(|spec| spec.name == name)
             && !tools.iter().any(|known| known.name == spec.name)

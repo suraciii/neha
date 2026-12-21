@@ -13417,3 +13417,112 @@ async fn auto_review_receives_scrubbed_fenced_approval_exceptions() {
     );
     provider_task.abort();
 }
+
+#[tokio::test]
+async fn a_plain_chat_offers_automations_only_after_load_tools() {
+    use neha_loop::tools::{AUTOMATION_NAMES, LOAD_TOOLS, LoadToolsCall, is_automation};
+
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let bot = Id::new();
+    let computer = Id::new();
+    let chat = Id::new();
+    let run = Id::new();
+    space
+        .record(
+            Id::new(),
+            "plain automation offer",
+            vec![
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(admin.id),
+                    json!({
+                        "computer": computer,
+                        "owner": admin.id,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(admin.id),
+                    json!({
+                        "bot": bot,
+                        "owner": admin.id,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": Id::new(),
+                    }),
+                )
+                .acting(admin.id),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let offered = super::super::offered_tools(
+        &space.plane.state,
+        space.plane.store.as_ref(),
+        crate::config::SecurityPolicy::default(),
+        &space.plane.oauth,
+        &space.plane.config.mcp.oauth_clients,
+        &space.plane.secrets,
+        bot,
+        admin.id,
+        false,
+        space.plane.solo_local(),
+        neha_bot::run::ScreenOffer::None,
+        Some(chat),
+        Some(run),
+        None,
+        None,
+    )
+    .await;
+    let names: Vec<&str> = offered
+        .tools
+        .iter()
+        .map(|tool| tool.name.as_str())
+        .collect();
+    assert!(
+        !names.iter().any(|name| is_automation(name)),
+        "a plain chat is not offered automation_* by default: {names:?}"
+    );
+    assert!(
+        names.contains(&LOAD_TOOLS),
+        "the Automation group makes the loader available: {names:?}"
+    );
+    assert!(offered.mcp.has_automation_group());
+    assert!(
+        !offered
+            .mcp
+            .specs()
+            .iter()
+            .any(|spec| is_automation(&spec.name)),
+        "no Automation schema is offered directly"
+    );
+    let loaded = offered.mcp.load(&LoadToolsCall {
+        tools: AUTOMATION_NAMES
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect(),
+        query: None,
+    });
+    assert_eq!(loaded.specs.len(), AUTOMATION_NAMES.len());
+    assert_eq!(loaded.specs, neha_loop::tools::automation_specs());
+    assert_eq!(
+        loaded.model_names,
+        AUTOMATION_NAMES.map(str::to_owned).to_vec(),
+        "load_tools adds the six Automation schemas under their canonical names"
+    );
+}

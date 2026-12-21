@@ -84,6 +84,9 @@ pub(super) enum ComputerCommand {
         /// Pair without asking for confirmation.
         #[arg(long)]
         yes: bool,
+        /// After pairing, install and start the Linux user systemd service.
+        #[arg(long)]
+        install_service: bool,
     },
     /// Run this container as a Hosted Computer worker.
     Worker,
@@ -381,8 +384,32 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
             ticket_file,
             workspace,
             yes,
+            install_service,
         } => {
-            computer_runtime::pair(space, pairing_code, ticket_file, workspace, yes).await?;
+            if install_service {
+                service::check_install_supported()?;
+            }
+            let paired = computer_runtime::pair(
+                space,
+                pairing_code,
+                ticket_file,
+                workspace,
+                yes,
+                !install_service,
+            )
+            .await?;
+            if install_service && paired {
+                service::run(service::ServiceCommand::Install {
+                    space: None,
+                    workspace: None,
+                    system: false,
+                })
+                .context(
+                    "pairing succeeded and was saved, but installing the systemd service failed; \
+                     run `neha computer run` in the foreground or retry \
+                     `neha computer service install`",
+                )?;
+            }
         }
         ComputerCommand::Run { space, workspace } => {
             computer_runtime::run(space, workspace).await?;

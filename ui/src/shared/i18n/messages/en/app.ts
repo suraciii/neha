@@ -754,6 +754,7 @@ const app = {
   "browse.category.knowledge": "Knowledge",
   "browse.category.monitoring": "Monitoring",
   "browse.category.other": "Other",
+  "browse.category.productivity": "Productivity",
   "browse.category.project-management": "Project management",
   "browse.empty": "The indexes offer no packages.",
   "browse.empty.filter": "No plugin matches these filters.",
@@ -1531,6 +1532,7 @@ const app = {
   "package.description.gmail": "Summarize email and draft replies",
   "package.description.linear": "Plan projects and track issues",
   "package.description.notion": "Search and edit pages and databases",
+  "package.description.office": "Create, edit, and check Word, PowerPoint, Excel, and PDF files",
   "package.description.sentry": "Investigate errors and events",
   "package.digest": "Content digest",
   "package.disabled": "Disabled",
@@ -1554,9 +1556,12 @@ const app = {
   "package.keywords.gmail": "email mail inbox reply draft summarize",
   "package.keywords.linear": "task tasks project issue issues planning progress",
   "package.keywords.notion": "notes note docs document wiki database table",
+  "package.keywords.office":
+    "office word docx excel xlsx powerpoint pptx pdf document documents presentation spreadsheet slides lesson plan",
   "package.keywords.sentry": "error errors monitoring alerts exceptions",
   "package.name.coding": "Coding",
   "package.name.email": "Email",
+  "package.name.office": "Office",
   "package.previewAlt": "Package preview",
   "package.requires": "Requires Neha",
   "package.servers": "Servers",
@@ -2418,6 +2423,10 @@ const app = {
   "settings.computers.makeExclusive.done": "This Computer now takes one Bot only",
   "settings.computers.pair.commandHint":
     "Run this command on the computer or server you want to add.",
+  "settings.computers.pair.installCli": "Download Neha CLI",
+  "settings.computers.pair.linuxOneStep.after":
+    "to install and start the background service automatically.",
+  "settings.computers.pair.linuxOneStep.before": "On a Linux server, add",
   "settings.computers.pair.address": "Space address",
   "settings.computers.pair.addressCopied": "Space address copied",
   "settings.computers.pair.addressCopyFailed":
@@ -3414,6 +3423,15 @@ const app = {
   "plugins.features.email.draft.description": "Edit the draft your Bot writes before sending.",
   "plugins.features.email.send.title": "Send email",
   "plugins.features.email.send.description": "Your Bot sends only after you confirm the draft.",
+  "plugins.features.office.create.title": "Create Office files",
+  "plugins.features.office.create.description":
+    "Generate a complete Word, PowerPoint, Excel, or PDF file from your material.",
+  "plugins.features.office.edit.title": "Edit an existing file",
+  "plugins.features.office.edit.description":
+    "Update the document in place and keep its layout, styles, and images.",
+  "plugins.features.office.verify.title": "Check before delivery",
+  "plugins.features.office.verify.description":
+    "Reopen the file to check structure, text, and fonts, then deliver it in chat.",
   "plugins.features.coding.setup.title": "Set up coding agents",
   "plugins.features.coding.setup.description":
     "Install and configure local coding agents such as dsh, pi, Claude Code, Codex, Antigravity, or OpenCode on your Computer.",

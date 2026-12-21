@@ -11,10 +11,10 @@ use neha::usage::Usage;
 use serde_json::{Value, json};
 
 use super::{
-    Authorization, BudgetExceeded, Compaction, CompactionMode, Dispatched, LoopError,
-    QuestionAnswer, RecordedCall, Recorder, Resume, RunOutcome, RunRequest, Runtime, Steer,
-    VaultAnswer, Waiting, WaitingApproval, WaitingCredential, Yield, call_id, context_threshold,
-    retain_tokens, run,
+    Authorization, BudgetExceeded, Compaction, CompactionMode, Dispatched, FailureSignature,
+    LoopError, QuestionAnswer, RecordedCall, Recorder, Resume, RunOutcome, RunRequest, Runtime,
+    Steer, VaultAnswer, Waiting, WaitingApproval, WaitingCredential, Yield, call_id,
+    context_threshold, failure_target, retain_tokens, run,
 };
 use crate::model::{
     Continuation, Message, Model, ModelFailure, ModelReply, ModelRequest, ReasoningCapture, Role,
@@ -513,6 +513,9 @@ struct FakeRuntime {
     picture: Option<Picture>,
     /// How many screenshots fail before the rest succeed.
     fail_screenshots: Mutex<usize>,
+    /// The results scripted for shell actions, in order; once they run out, a
+    /// shell action succeeds with `42`.
+    shell_results: Mutex<VecDeque<ActionResult>>,
     fail_writes: bool,
     lost: bool,
     slow_writes: bool,
@@ -533,6 +536,9 @@ impl ComputerRuntime for FakeRuntime {
     fn execute(&self, action: Action) -> impl Future<Output = ActionResult> + Send {
         self.actions.lock().unwrap().push(action.clone());
         let lost = self.lost;
+        let scripted = matches!(action, Action::Shell { .. })
+            .then(|| self.shell_results.lock().unwrap().pop_front())
+            .flatten();
         let fail_screenshot = matches!(
             action,
             Action::Screen {
@@ -554,6 +560,9 @@ impl ComputerRuntime for FakeRuntime {
                     output: ToolOutput::full("the Computer went offline"),
                     error: Some("the Computer went offline".to_owned()),
                 };
+            }
+            if let Some(result) = scripted {
+                return result;
             }
             if fail_screenshot {
                 return ActionResult::failed("the screen could not be captured");
@@ -2541,6 +2550,695 @@ async fn two_consecutive_truncated_tool_calls_replace_the_hint_without_stacking_
     assert!(
         !toolless_hint.contains("write_file"),
         "a tool-less request should not suggest write_file: {toolless_hint}"
+    );
+}
+
+/// A failure or timeout result a scripted shell action returns.
+fn shell_result(status: ActionStatus) -> ActionResult {
+    let message = match status {
+        ActionStatus::TimedOut => "the command timed out",
+        _ => "the command failed",
+    };
+    ActionResult {
+        status,
+        output: ToolOutput::full(message),
+        error: Some(message.to_owned()),
+    }
+}
+
+/// A shell reply that calls one command.
+fn shell_call(command: &str) -> Result<ModelReply, ModelFailure> {
+    call_reply("shell", json!({"command": command}))
+}
+
+/// Whether a request carries the repeated-failure convergence hint.
+fn has_failure_hint(request: &ModelRequest) -> bool {
+    request.messages.iter().any(|message| {
+        message.content.as_deref().is_some_and(|content| {
+            content.contains("has failed 3 times in a row")
+                || content.contains("has timed out 3 times in a row")
+        })
+    })
+}
+
+/// The repeated-failure hint a request carries, when it carries one.
+fn failure_hint(request: &ModelRequest) -> Option<String> {
+    request.messages.iter().find_map(|message| {
+        message
+            .content
+            .as_deref()
+            .filter(|content| {
+                content.contains("has failed 3 times in a row")
+                    || content.contains("has timed out 3 times in a row")
+            })
+            .map(str::to_owned)
+    })
+}
+
+/// Asserts that no two neighboring Messages share the `User` role.
+fn assert_alternating_user_turns(request: &ModelRequest) {
+    for pair in request.messages.windows(2) {
+        assert!(
+            !(pair[0].role == Role::User && pair[1].role == Role::User),
+            "a request must not contain consecutive User turns: {:?}",
+            request.messages
+        );
+    }
+}
+
+#[tokio::test]
+async fn three_consecutive_failures_of_one_command_add_one_convergence_hint() {
+    let model = FakeModel::with(vec![
+        shell_call("  npm   run build "),
+        shell_call("npm run build"),
+        shell_call("npm\nrun\tbuild"),
+        shell_call("npm run build"),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime {
+        shell_results: Mutex::new(VecDeque::from([
+            shell_result(ActionStatus::Failed),
+            shell_result(ActionStatus::Failed),
+            shell_result(ActionStatus::Failed),
+            shell_result(ActionStatus::Failed),
+        ])),
+        ..FakeRuntime::default()
+    };
+    let mut recorder = TestRecorder::default();
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", vec![Message::user("build the slides")], 100),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 5);
+    for (index, request) in requests.iter().take(3).enumerate() {
+        assert!(
+            !has_failure_hint(request),
+            "request {index} precedes the third consecutive failure"
+        );
+        assert_alternating_user_turns(request);
+    }
+    let hint = failure_hint(&requests[3]).expect("the fourth request carries the hint");
+    assert!(
+        hint.contains("has failed 3 times in a row"),
+        "the hint names the failure and its count: {hint}"
+    );
+    assert!(
+        hint.contains("`npm run build`"),
+        "the hint names the normalized command: {hint}"
+    );
+    assert!(
+        !hint.contains("timed out"),
+        "a failed call is not reported as a timeout: {hint}"
+    );
+    assert!(
+        requests[3]
+            .messages
+            .last()
+            .is_some_and(|message| message.role == Role::User),
+        "the hint rides the request's last User turn"
+    );
+    assert_alternating_user_turns(&requests[3]);
+    assert!(
+        !has_failure_hint(&requests[4]),
+        "a streak hints once and the hint never enters the history"
+    );
+    assert!(
+        recorder.replies.iter().all(|(_, content, calls, _)| {
+            content
+                .as_deref()
+                .is_none_or(|text| !text.contains("3 times in a row"))
+                && calls
+                    .iter()
+                    .all(|call| !call.arguments.to_string().contains("3 times in a row"))
+        }),
+        "the hint never enters the record: {:?}",
+        recorder.replies
+    );
+    assert_eq!(recorder.finished.len(), 4);
+    assert!(
+        recorder
+            .finished
+            .iter()
+            .all(|(_, status)| *status == ActionStatus::Failed)
+    );
+}
+
+#[tokio::test]
+async fn a_timed_out_command_gets_its_own_hint_merged_into_a_trailing_user_turn() {
+    let model = FakeModel::with(vec![
+        shell_call("npm run build"),
+        shell_call("npm run build"),
+        shell_call("npm run build"),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime {
+        shell_results: Mutex::new(VecDeque::from([
+            shell_result(ActionStatus::TimedOut),
+            shell_result(ActionStatus::TimedOut),
+            shell_result(ActionStatus::TimedOut),
+        ])),
+        ..FakeRuntime::default()
+    };
+    let mut recorder = TestRecorder {
+        // The fourth request also reads a one-shot note: the hint merges into
+        // that trailing User turn instead of adding a second one.
+        one_shot_notes: VecDeque::from([
+            None,
+            None,
+            None,
+            Some("the resumed step reads this".to_owned()),
+        ]),
+        ..TestRecorder::default()
+    };
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", vec![Message::user("build the slides")], 100),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    for (index, request) in requests.iter().take(3).enumerate() {
+        assert!(
+            !has_failure_hint(request),
+            "request {index} precedes the third consecutive timeout"
+        );
+    }
+    let request = &requests[3];
+    assert_alternating_user_turns(request);
+    let last = request.messages.last().expect("the request has messages");
+    assert_eq!(last.role, Role::User);
+    let content = last.content.as_deref().expect("the merged note has text");
+    assert!(content.contains("the resumed step reads this"), "{content}");
+    assert!(
+        content.contains("has timed out 3 times in a row"),
+        "a timeout is reported as a timeout: {content}"
+    );
+    assert!(
+        !content.contains("has failed 3 times in a row"),
+        "the timeout hint does not claim a failure: {content}"
+    );
+    assert_eq!(
+        request
+            .messages
+            .iter()
+            .filter(|message| {
+                message
+                    .content
+                    .as_deref()
+                    .is_some_and(|text| text.contains("has timed out 3 times in a row"))
+            })
+            .count(),
+        1,
+        "the hint rides exactly one Message"
+    );
+}
+
+#[tokio::test]
+async fn a_success_clears_the_failure_streak_and_a_new_streak_hints_again() {
+    let model = FakeModel::with(vec![
+        shell_call("npm run build"),
+        shell_call("npm run build"),
+        shell_call("npm run build"),
+        shell_call("npm run build"),
+        shell_call("npm run build"),
+        shell_call("npm run build"),
+        shell_call("npm run build"),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime {
+        shell_results: Mutex::new(VecDeque::from([
+            shell_result(ActionStatus::Failed),
+            shell_result(ActionStatus::Failed),
+            shell_result(ActionStatus::Failed),
+            ActionResult::succeeded(ToolOutput::full("ok")),
+            shell_result(ActionStatus::Failed),
+            shell_result(ActionStatus::Failed),
+            shell_result(ActionStatus::Failed),
+        ])),
+        ..FakeRuntime::default()
+    };
+    let mut recorder = TestRecorder::default();
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 8);
+    assert!(failure_hint(&requests[3]).is_some());
+    for index in [4, 5, 6] {
+        assert!(
+            !has_failure_hint(&requests[index]),
+            "the success cleared the streak before request {index}"
+        );
+    }
+    assert!(
+        failure_hint(&requests[7]).is_some(),
+        "a fresh streak after the success hints again"
+    );
+}
+
+#[tokio::test]
+async fn a_changed_command_or_failure_kind_resets_the_failure_streak() {
+    let changed_command = FakeModel::with(vec![
+        shell_call("npm run build"),
+        shell_call("npm run build"),
+        shell_call("npm test"),
+        shell_call("npm run build"),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime {
+        shell_results: Mutex::new(VecDeque::from([
+            shell_result(ActionStatus::Failed),
+            shell_result(ActionStatus::Failed),
+            shell_result(ActionStatus::Failed),
+            shell_result(ActionStatus::Failed),
+        ])),
+        ..FakeRuntime::default()
+    };
+    let mut recorder = TestRecorder::default();
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &changed_command,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await,
+    );
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert!(
+        changed_command
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|request| !has_failure_hint(request)),
+        "a different command breaks the streak"
+    );
+
+    let changed_kind = FakeModel::with(vec![
+        shell_call("npm run build"),
+        shell_call("npm run build"),
+        shell_call("npm run build"),
+        shell_call("npm run build"),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime {
+        shell_results: Mutex::new(VecDeque::from([
+            shell_result(ActionStatus::Failed),
+            shell_result(ActionStatus::Failed),
+            shell_result(ActionStatus::TimedOut),
+            shell_result(ActionStatus::Failed),
+        ])),
+        ..FakeRuntime::default()
+    };
+    let mut recorder = TestRecorder::default();
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &changed_kind,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await,
+    );
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert!(
+        changed_kind
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|request| !has_failure_hint(request)),
+        "a different failure kind breaks the streak"
+    );
+}
+
+#[tokio::test]
+async fn three_failing_calls_in_one_step_update_the_streak_in_order() {
+    let model = FakeModel::with(vec![
+        calls_reply(vec![
+            call("call-1", "shell", json!({"command": "npm run build"})),
+            call("call-2", "shell", json!({"command": "npm run build"})),
+            call("call-3", "shell", json!({"command": "npm run build"})),
+        ]),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime {
+        shell_results: Mutex::new(VecDeque::from([
+            shell_result(ActionStatus::Failed),
+            shell_result(ActionStatus::Failed),
+            shell_result(ActionStatus::Failed),
+        ])),
+        ..FakeRuntime::default()
+    };
+    let mut recorder = TestRecorder::default();
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    {
+        let requests = model.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(!has_failure_hint(&requests[0]));
+        assert!(
+            failure_hint(&requests[1]).is_some_and(|hint| hint.contains("`npm run build`")),
+            "the next request reads the hint after the step's third failure"
+        );
+    }
+
+    // A success later in the same step clears the undelivered hint.
+    let model = FakeModel::with(vec![
+        calls_reply(vec![
+            call("call-1", "shell", json!({"command": "npm run build"})),
+            call("call-2", "shell", json!({"command": "npm run build"})),
+            call("call-3", "shell", json!({"command": "npm run build"})),
+            call("call-4", "shell", json!({"command": "npm run build"})),
+        ]),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime {
+        shell_results: Mutex::new(VecDeque::from([
+            shell_result(ActionStatus::Failed),
+            shell_result(ActionStatus::Failed),
+            shell_result(ActionStatus::Failed),
+            ActionResult::succeeded(ToolOutput::full("ok")),
+        ])),
+        ..FakeRuntime::default()
+    };
+    let mut recorder = TestRecorder::default();
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await,
+    );
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(
+        !has_failure_hint(&requests[1]),
+        "the step's success clears the hint the third failure queued"
+    );
+}
+
+#[tokio::test]
+async fn a_failure_hint_survives_a_truncation_retry() {
+    let model = FakeModel::with(vec![
+        shell_call("npm run build"),
+        shell_call("npm run build"),
+        shell_call("npm run build"),
+        Err(ModelFailure {
+            code: neha::error::ErrorCode::InvalidArgument,
+            detail: "the Provider cut the reply at its output limit".to_owned(),
+            partial_text: None,
+            error_code: Some(neha::model::RunFailureCode::Truncated),
+            usage: Usage::default(),
+            context_too_large: false,
+            budget_exceeded: false,
+            truncated_tool_call: true,
+        }),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime {
+        shell_results: Mutex::new(VecDeque::from([
+            shell_result(ActionStatus::Failed),
+            shell_result(ActionStatus::Failed),
+            shell_result(ActionStatus::Failed),
+        ])),
+        ..FakeRuntime::default()
+    };
+    let mut recorder = TestRecorder::default();
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", vec![Message::user("build the slides")], 100),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 5);
+    assert!(failure_hint(&requests[3]).is_some());
+    let retried = &requests[4];
+    assert_alternating_user_turns(retried);
+    let last = retried.messages.last().expect("the retry has messages");
+    assert_eq!(last.role, Role::User);
+    let content = last.content.as_deref().expect("the retry hint has text");
+    assert!(
+        content.contains("has failed 3 times in a row"),
+        "the retry keeps the failure hint: {content}"
+    );
+    assert!(
+        content.contains("single-response output limit"),
+        "the retry adds the truncation hint: {content}"
+    );
+    assert_eq!(
+        content.matches("has failed 3 times in a row").count(),
+        1,
+        "the retry keeps one failure hint: {content}"
+    );
+}
+
+#[tokio::test]
+async fn a_failure_hint_survives_an_overflow_compaction_retry() {
+    let model = FakeModel::with(vec![
+        shell_call("npm run build"),
+        shell_call("npm run build"),
+        shell_call("npm run build"),
+        too_large(),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime {
+        shell_results: Mutex::new(VecDeque::from([
+            shell_result(ActionStatus::Failed),
+            shell_result(ActionStatus::Failed),
+            shell_result(ActionStatus::Failed),
+        ])),
+        ..FakeRuntime::default()
+    };
+    let mut recorder = TestRecorder {
+        compactions: VecDeque::from([Some(compaction(vec![Message::user("summary")]))]),
+        ..TestRecorder::default()
+    };
+    let request = RunRequest::new("system", vec![Message::user("build the slides")], 100)
+        .with_context_window(1_000_000);
+
+    let (text, _, succeeded) = reply_outcome(run(&runtime, &model, &mut recorder, request).await);
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert_eq!(recorder.compacted.len(), 1);
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 5);
+    assert!(failure_hint(&requests[3]).is_some());
+    let retried = &requests[4];
+    assert_alternating_user_turns(retried);
+    let last = retried.messages.last().expect("the retry has messages");
+    assert_eq!(last.role, Role::User);
+    let content = last.content.as_deref().expect("the retry hint has text");
+    assert!(content.contains("summary"), "{content}");
+    assert!(
+        content.contains("has failed 3 times in a row"),
+        "the compacted retry keeps the failure hint: {content}"
+    );
+    assert_eq!(
+        content.matches("has failed 3 times in a row").count(),
+        1,
+        "the compacted retry keeps one failure hint: {content}"
+    );
+}
+
+#[tokio::test]
+async fn refused_calls_never_count_as_tool_failures() {
+    let mut bad_arguments = call_reply("write_file", json!({}));
+    if let Ok(reply) = &mut bad_arguments {
+        reply.tool_calls[0].arguments = "not json".to_owned();
+    }
+    let parse_refused = FakeModel::with(vec![
+        bad_arguments.clone(),
+        bad_arguments.clone(),
+        bad_arguments,
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &parse_refused,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await,
+    );
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert_eq!(recorder.finished.len(), 3);
+    assert!(
+        recorder
+            .finished
+            .iter()
+            .all(|(_, status)| *status == ActionStatus::Failed)
+    );
+    assert!(
+        parse_refused
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|request| !has_failure_hint(request)),
+        "calls the parser refused are not tool failures"
+    );
+
+    let declined = FakeModel::with(vec![
+        shell_call("npm run build"),
+        shell_call("npm run build"),
+        shell_call("npm run build"),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        decisions: VecDeque::from([
+            Authorization::Refuse("the User declined".to_owned()),
+            Authorization::Refuse("the User declined".to_owned()),
+            Authorization::Refuse("the User declined".to_owned()),
+        ]),
+        ..TestRecorder::default()
+    };
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &declined,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100),
+        )
+        .await,
+    );
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert!(
+        runtime.actions.lock().unwrap().is_empty(),
+        "a refused call never reaches the Computer"
+    );
+    assert!(
+        declined
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|request| !has_failure_hint(request)),
+        "calls the approval gate refused are not tool failures"
+    );
+}
+
+#[test]
+fn failure_signatures_group_formatted_targets_but_not_tool_or_kind() {
+    assert_eq!(
+        failure_target(&json!({"command": "  npm   run\tbuild\n--silent  "})),
+        Some("npm run build --silent".to_owned())
+    );
+    assert_eq!(
+        failure_target(&json!({"path": " slides/out.pptx "})),
+        Some("slides/out.pptx".to_owned())
+    );
+    assert_eq!(
+        failure_target(&json!({"name": "office"})),
+        Some("office".to_owned())
+    );
+    assert_eq!(failure_target(&json!({"command": "   "})), None);
+    assert_eq!(failure_target(&json!({"command": 7})), None);
+    assert_eq!(failure_target(&Value::String("not json".to_owned())), None);
+    assert_eq!(failure_target(&json!({"content": "body"})), None);
+
+    let failed = FailureSignature::of(
+        "shell",
+        &json!({"command": "npm run build"}),
+        ActionStatus::Failed,
+    )
+    .expect("a failed call has a signature");
+    assert_eq!(
+        Some(failed.clone()),
+        FailureSignature::of(
+            "shell",
+            &json!({"command": "  npm\nrun   build "}),
+            ActionStatus::Failed
+        )
+    );
+    assert_ne!(
+        Some(failed.clone()),
+        FailureSignature::of(
+            "shell",
+            &json!({"command": "npm run build"}),
+            ActionStatus::TimedOut
+        )
+    );
+    assert_ne!(
+        Some(failed),
+        FailureSignature::of(
+            "process_start",
+            &json!({"command": "npm run build"}),
+            ActionStatus::Failed
+        )
+    );
+    assert_eq!(
+        FailureSignature::of(
+            "shell",
+            &json!({"command": "true"}),
+            ActionStatus::Succeeded
+        ),
+        None
+    );
+    assert_eq!(
+        FailureSignature::of("shell", &json!({"command": "true"}), ActionStatus::Unknown),
+        None
     );
 }
 

@@ -119,6 +119,11 @@ const CONTAINER_TOOL_BIN_DIR: &str = "/workspace/.local/bin";
 /// process variable, in particular no `NEHA_*` daemon configuration or
 /// credential. `npm_config_store_dir` and `pnpm_config_store_dir` name pnpm's
 /// cache under the two environment conventions the image records.
+///
+/// The one `NEHA_*` variable a Worker container shell receives is
+/// `NEHA_OFFICE_PYTHON`, and only as [`CONTAINER_OFFICE_PYTHON`]: the fixed
+/// interpreter path inside the image, never a value copied from the Worker
+/// process, a caller, or a Vault entry.
 #[cfg(not(windows))]
 const CONTAINER_SHELL_ENV: [&str; 18] = [
     "LC_ALL",
@@ -143,6 +148,14 @@ const CONTAINER_SHELL_ENV: [&str; 18] = [
 /// The locale a Worker's shell gets when the image sets none.
 #[cfg(not(windows))]
 const CONTAINER_LANG: &str = "C.UTF-8";
+/// The fixed interpreter path a Worker image preinstalls for Office work.
+///
+/// A Worker container shell exports `NEHA_OFFICE_PYTHON` at this path only
+/// when it is a regular file (or a symlink to one), so Local and Hosted Bots
+/// use the same environment variable. No Hosted bwrap or Local managed shell
+/// receives it, and no other value can stand in for it.
+#[cfg(not(windows))]
+const CONTAINER_OFFICE_PYTHON: &str = "/usr/bin/python3";
 
 impl LocalRuntime {
     /// Kills the running shell and every process below it, if one is.
@@ -994,8 +1007,21 @@ impl LocalRuntime {
                 // entry can shadow the Bot's workspace destination.
                 process
                     .envs(environment.iter().cloned())
-                    .env("NEHA_WORKSPACE", &self.root)
-                    .kill_on_drop(true);
+                    .env("NEHA_WORKSPACE", &self.root);
+                // `NEHA_OFFICE_PYTHON` is the one daemon-computed machine fact
+                // a Local shell receives. Set it after `environment` so a
+                // host, caller, or Vault entry never supplies a different
+                // path, and drop any such entry when no verified runtime is
+                // available.
+                match super::office_runtime::managed_office_python() {
+                    Some(python) => {
+                        process.env("NEHA_OFFICE_PYTHON", python);
+                    }
+                    None => {
+                        process.env_remove("NEHA_OFFICE_PYTHON");
+                    }
+                }
+                process.kill_on_drop(true);
                 return process;
             }
             let (home, temporary) = if self.container {
@@ -1045,6 +1071,23 @@ impl LocalRuntime {
                 }
             }
             process.envs(environment.iter().cloned()).kill_on_drop(true);
+            // `NEHA_OFFICE_PYTHON` never comes from a caller or Vault entry in
+            // a non-Local shell. Only a Worker container gets the image's
+            // fixed interpreter; every other Managed or Hosted shell removes
+            // the name.
+            let fixed_python = if self.container && matches!(self.mode, Mode::Managed) {
+                container_office_python()
+            } else {
+                None
+            };
+            match fixed_python {
+                Some(python) => {
+                    process.env("NEHA_OFFICE_PYTHON", python);
+                }
+                None => {
+                    process.env_remove("NEHA_OFFICE_PYTHON");
+                }
+            }
             process
         }
     }
@@ -1093,6 +1136,9 @@ impl LocalRuntime {
                 ));
             }
             for (key, value) in environment {
+                if key.eq_ignore_ascii_case("NEHA_OFFICE_PYTHON") {
+                    continue;
+                }
                 entries.push((OsString::from(key), OsString::from(value)));
             }
             // Apply `NEHA_WORKSPACE` after `environment` so no caller or Vault
@@ -1101,6 +1147,15 @@ impl LocalRuntime {
                 OsString::from("NEHA_WORKSPACE"),
                 self.root.as_os_str().to_os_string(),
             ));
+            // A Windows Local shell receives only the verified managed
+            // interpreter, after the request environment so no caller or
+            // Vault entry can supply a different path.
+            if let Some(python) = super::office_runtime::managed_office_python() {
+                entries.push((
+                    OsString::from("NEHA_OFFICE_PYTHON"),
+                    python.into_os_string(),
+                ));
+            }
             (false, removed)
         } else {
             let temporary = self.root.join(".tmp");
@@ -1139,11 +1194,17 @@ impl LocalRuntime {
             entries.push((OsString::from("TEMP"), temporary.into_os_string()));
             entries.push((OsString::from("PATH"), OsString::from(path)));
             for (key, value) in environment {
+                if key.eq_ignore_ascii_case("NEHA_OFFICE_PYTHON") {
+                    continue;
+                }
                 entries.push((OsString::from(key), OsString::from(value)));
             }
             (true, Vec::new())
         };
         for (key, value) in secret_env {
+            if key.eq_ignore_ascii_case("NEHA_OFFICE_PYTHON") {
+                continue;
+            }
             entries.push((OsString::from(key), OsString::from(value)));
         }
         if pty {
@@ -1699,10 +1760,28 @@ fn is_disallowed_windows_cwd(raw: &str, path: &Path) -> bool {
 /// Returns whether an environment variable name starts with `NEHA_`
 /// (ASCII case-insensitive), identifying daemon-owned configuration and
 /// secrets that must be stripped from a native Local child shell.
+///
+/// `NEHA_OFFICE_PYTHON` is the only daemon-computed machine fact a Machine
+/// shell receives, and it is not a secret: the inherited host value is still
+/// stripped with every other `NEHA_*` entry, then the verified interpreter is
+/// set from [`super::office_runtime::managed_office_python`] after the
+/// request environment.
 fn is_neha_env_key(key: &OsStr) -> bool {
     key.as_encoded_bytes()
         .get(..5)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"NEHA_"))
+}
+
+/// Returns the fixed Worker container interpreter when the image has it.
+///
+/// `/usr/bin/python3` is a regular file in the Worker image, or a symlink to
+/// one; `is_file` follows the link so the stock Debian/Ubuntu interpreter
+/// qualifies. Nothing else on the machine user's host is consulted.
+#[cfg(not(windows))]
+fn container_office_python() -> Option<&'static str> {
+    std::path::Path::new(CONTAINER_OFFICE_PYTHON)
+        .is_file()
+        .then_some(CONTAINER_OFFICE_PYTHON)
 }
 
 #[cfg(windows)]
@@ -5305,8 +5384,217 @@ mod path_tests {
     }
 }
 
+/// A Local shell exports the verified managed office interpreter as
+/// `NEHA_OFFICE_PYTHON`, and never lets a host, caller, or Vault value stand in
+/// for it.
+#[cfg(all(test, unix))]
+mod machine_office_env_tests {
+    use std::ffi::{OsStr, OsString};
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::{Path, PathBuf};
+
+    use tokio::process::Command;
+
+    use super::LocalRuntime;
+
+    fn executable(path: &Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn write_receipt(home: &Path, python_rel_path: &str) {
+        let receipt = serde_json::json!({
+            "schemaVersion": 1,
+            "manifestDigest": "0123456789abcdef",
+            "pythonRelPath": python_rel_path,
+            "packages": [{ "name": "python-docx", "version": "1.1.2" }],
+            "verifiedAt": "2026-12-19T00:00:00Z",
+        });
+        std::fs::write(
+            home.join(".neha/runtime/office/runtime-receipt.json"),
+            serde_json::to_string(&receipt).unwrap(),
+        )
+        .unwrap();
+    }
+
+    /// Builds the receipt layout `office_runtime.rs` accepts and returns the
+    /// verified interpreter path.
+    fn verified_office_runtime(home: &Path) -> PathBuf {
+        let interpreter = home.join(".neha/runtime/office/bin/python");
+        executable(&interpreter);
+        write_receipt(home, "bin/python");
+        let expected = std::path::absolute(&interpreter).unwrap();
+        assert_eq!(
+            crate::local::office_python(home),
+            Some(expected.clone()),
+            "the test fixture must be a valid managed office receipt"
+        );
+        expected
+    }
+
+    fn environment(
+        runtime: &LocalRuntime,
+        entries: &[(String, String)],
+    ) -> Vec<(OsString, Option<OsString>)> {
+        runtime
+            .configure_shell_command(Command::new("/bin/sh"), entries)
+            .as_std()
+            .get_envs()
+            .map(|(name, value)| (name.to_os_string(), value.map(OsStr::to_os_string)))
+            .collect()
+    }
+
+    fn value_of<'a>(
+        environment: &'a [(OsString, Option<OsString>)],
+        name: &str,
+    ) -> Option<&'a OsStr> {
+        environment
+            .iter()
+            .find(|(key, _)| key.as_os_str() == OsStr::new(name))
+            .and_then(|(_, value)| value.as_deref())
+    }
+
+    #[test]
+    fn a_machine_shell_exports_the_verified_office_python_without_touching_path() {
+        let mut env = crate::test_env::EnvGuard::new();
+        let fixture = tempfile::tempdir().unwrap();
+        let home = fixture.path().join("home");
+        let bot_dir = fixture.path().join("workspace/bot-1");
+        std::fs::create_dir_all(&bot_dir).unwrap();
+        // The managed runtime bin is existing PATH behavior; the isolated
+        // office environment must never join it.
+        std::fs::create_dir_all(home.join(".neha/runtime/bin")).unwrap();
+        let expected = verified_office_runtime(&home);
+
+        env.set("HOME", home.to_str().unwrap());
+        env.remove("NEHA_OFFICE_RUNTIME");
+        env.set("NEHA_OFFICE_PYTHON", "/host/forged/python");
+
+        let runtime = LocalRuntime::machine(&bot_dir).unwrap();
+        let caller = [
+            (
+                "NEHA_OFFICE_PYTHON".to_owned(),
+                "/caller/forged/python".to_owned(),
+            ),
+            (
+                "NEHA_WORKSPACE".to_owned(),
+                "/shadowed/workspace".to_owned(),
+            ),
+            ("NEHA_BOT_TOKEN".to_owned(), "run-bot-token".to_owned()),
+            ("CUSTOM_IO_VAR".to_owned(), "from-io-env".to_owned()),
+        ];
+        let shell = environment(&runtime, &caller);
+
+        assert_eq!(
+            value_of(&shell, "NEHA_OFFICE_PYTHON"),
+            Some(expected.as_os_str()),
+            "the verified interpreter must override host and caller values"
+        );
+        assert_eq!(
+            value_of(&shell, "NEHA_WORKSPACE"),
+            Some(runtime.workspace().as_os_str()),
+            "NEHA_WORKSPACE keeps its authoritative value"
+        );
+        assert_eq!(
+            value_of(&shell, "NEHA_BOT_TOKEN"),
+            Some(OsStr::new("run-bot-token")),
+            "the run token still reaches the Local shell"
+        );
+        assert_eq!(
+            value_of(&shell, "CUSTOM_IO_VAR"),
+            Some(OsStr::new("from-io-env")),
+            "request environment entries still reach the Local shell"
+        );
+
+        let path = value_of(&shell, "PATH").expect("the shell has a PATH");
+        let directories: Vec<PathBuf> = std::env::split_paths(path).collect();
+        for excluded in [
+            home.join(".neha/runtime/office/bin"),
+            home.join(".neha/runtime/office/Scripts"),
+        ] {
+            assert!(
+                !directories.contains(&excluded),
+                "the isolated office environment must never join PATH: {directories:?}"
+            );
+        }
+        assert!(
+            directories.contains(&home.join(".neha/runtime/bin")),
+            "the managed runtime bin keeps its existing Local PATH behavior: {directories:?}"
+        );
+    }
+
+    #[test]
+    fn a_machine_shell_drops_office_python_when_disabled_or_unverified() {
+        let mut env = crate::test_env::EnvGuard::new();
+        let fixture = tempfile::tempdir().unwrap();
+        let bot_dir = fixture.path().join("workspace/bot-1");
+        std::fs::create_dir_all(&bot_dir).unwrap();
+        let runtime = LocalRuntime::machine(&bot_dir).unwrap();
+        env.set("NEHA_OFFICE_PYTHON", "/host/forged/python");
+        let caller = [(
+            "NEHA_OFFICE_PYTHON".to_owned(),
+            "/caller/forged/python".to_owned(),
+        )];
+
+        let disabled_home = fixture.path().join("disabled-home");
+        verified_office_runtime(&disabled_home);
+        env.set("HOME", disabled_home.to_str().unwrap());
+        env.set("NEHA_OFFICE_RUNTIME", "0");
+        assert_eq!(
+            value_of(&environment(&runtime, &caller), "NEHA_OFFICE_PYTHON"),
+            None,
+            "NEHA_OFFICE_RUNTIME=0 must not export the interpreter or keep a forged value"
+        );
+        env.remove("NEHA_OFFICE_RUNTIME");
+
+        let missing_home = fixture.path().join("missing-home");
+        executable(&missing_home.join(".neha/runtime/office/bin/python"));
+        env.set("HOME", missing_home.to_str().unwrap());
+        assert_eq!(
+            value_of(&environment(&runtime, &caller), "NEHA_OFFICE_PYTHON"),
+            None,
+            "a missing receipt must not export the interpreter"
+        );
+
+        let corrupt_home = fixture.path().join("corrupt-home");
+        verified_office_runtime(&corrupt_home);
+        std::fs::write(
+            corrupt_home.join(".neha/runtime/office/runtime-receipt.json"),
+            "not-json",
+        )
+        .unwrap();
+        env.set("HOME", corrupt_home.to_str().unwrap());
+        assert_eq!(
+            value_of(&environment(&runtime, &caller), "NEHA_OFFICE_PYTHON"),
+            None,
+            "a corrupt receipt must not export the interpreter"
+        );
+
+        let escaping_home = fixture.path().join("escaping-home");
+        executable(&escaping_home.join(".neha/runtime/outside/python"));
+        std::fs::create_dir_all(escaping_home.join(".neha/runtime/office")).unwrap();
+        write_receipt(&escaping_home, "../outside/python");
+        env.set("HOME", escaping_home.to_str().unwrap());
+        assert_eq!(
+            value_of(&environment(&runtime, &caller), "NEHA_OFFICE_PYTHON"),
+            None,
+            "a receipt escaping its office root must not export the interpreter"
+        );
+
+        env.remove("HOME");
+        assert_eq!(
+            value_of(&environment(&runtime, &caller), "NEHA_OFFICE_PYTHON"),
+            None,
+            "an unknown machine home must not export the interpreter"
+        );
+    }
+}
+
 /// A Worker container's shell inherits the image's runtime variables, and
-/// nothing else, from the Worker process.
+/// nothing else, from the Worker process. The only `NEHA_*` variable it may
+/// carry is the fixed `/usr/bin/python3` office interpreter the image
+/// provides.
 #[cfg(all(test, unix))]
 mod container_shell_tests {
     use std::ffi::{OsStr, OsString};
@@ -5367,10 +5655,27 @@ mod container_shell_tests {
     const LOWER_SECRET: &str = "neha_provider_key_container_shell_test";
     /// A process variable outside the allowlist.
     const HOST_ONLY: &str = "HTTPS_PROXY_CONTAINER_SHELL_TEST";
+    /// The fixed interpreter a Worker image preinstalls for Office work.
+    const FIXED_OFFICE_PYTHON: &str = "/usr/bin/python3";
 
-    fn environment(runtime: &LocalRuntime) -> Vec<(OsString, Option<OsString>)> {
+    fn fixed_office_python_available() -> bool {
+        std::path::Path::new(FIXED_OFFICE_PYTHON).is_file()
+    }
+
+    fn expected_office_python() -> Option<&'static OsStr> {
+        if fixed_office_python_available() {
+            Some(OsStr::new(FIXED_OFFICE_PYTHON))
+        } else {
+            None
+        }
+    }
+
+    fn environment(
+        runtime: &LocalRuntime,
+        entries: &[(String, String)],
+    ) -> Vec<(OsString, Option<OsString>)> {
         runtime
-            .configure_shell_command(Command::new("/bin/sh"), &[])
+            .configure_shell_command(Command::new("/bin/sh"), entries)
             .as_std()
             .get_envs()
             .map(|(name, value)| (name.to_os_string(), value.map(OsStr::to_os_string)))
@@ -5388,7 +5693,7 @@ mod container_shell_tests {
     }
 
     #[test]
-    fn container_shell_inherits_the_worker_environment_and_no_neha_variables() {
+    fn container_shell_inherits_the_worker_environment_and_only_the_fixed_office_python() {
         let mut env = crate::test_env::EnvGuard::new();
         for (key, value) in INHERITED {
             env.set(key, value);
@@ -5401,7 +5706,7 @@ mod container_shell_tests {
         env.set(HOST_ONLY, "http://127.0.0.1:7890");
         let fixture = tempfile::tempdir().expect("a temporary workspace");
         let runtime = LocalRuntime::worker(fixture.path()).expect("a worker runtime");
-        let shell = environment(&runtime);
+        let shell = environment(&runtime, &[]);
 
         for (key, value) in INHERITED {
             assert_eq!(
@@ -5423,7 +5728,15 @@ mod container_shell_tests {
             directories.contains(&PathBuf::from("/workspace/.local/bin")),
             "installed CLIs must stay discoverable: {directories:?}"
         );
+        assert_eq!(
+            value_of(&shell, "NEHA_OFFICE_PYTHON"),
+            expected_office_python(),
+            "a Worker container shell exports only the image's fixed office interpreter"
+        );
         for (key, _) in &shell {
+            if key.as_os_str() == OsStr::new("NEHA_OFFICE_PYTHON") {
+                continue;
+            }
             assert!(
                 !super::is_neha_env_key(key),
                 "{key:?} leaked a daemon variable into the shell environment"
@@ -5435,6 +5748,19 @@ mod container_shell_tests {
             "only the allowlist reaches the shell"
         );
 
+        // A caller or Vault entry cannot name a different interpreter or
+        // invent one when the image lacks the fixed file.
+        let forged = [(
+            "NEHA_OFFICE_PYTHON".to_owned(),
+            "/caller/forged/python".to_owned(),
+        )];
+        let shell = environment(&runtime, &forged);
+        assert_eq!(
+            value_of(&shell, "NEHA_OFFICE_PYTHON"),
+            expected_office_python(),
+            "only the fixed container interpreter is allowed"
+        );
+
         // The image always sets LANG, but a Worker started without it still
         // gets a UTF-8 locale instead of the daemon's C locale.
         for missing in [None, Some("")] {
@@ -5442,7 +5768,7 @@ mod container_shell_tests {
                 Some(value) => env.set("LANG", value),
                 None => env.remove("LANG"),
             }
-            let shell = environment(&runtime);
+            let shell = environment(&runtime, &[]);
             assert_eq!(
                 value_of(&shell, "LANG"),
                 Some(OsStr::new("C.UTF-8")),
@@ -5461,7 +5787,11 @@ mod container_shell_tests {
         env.set(HOST_ONLY, "http://127.0.0.1:7890");
         let fixture = tempfile::tempdir().expect("a temporary workspace");
         let runtime = LocalRuntime::new(fixture.path()).expect("a workspace runtime");
-        let shell = environment(&runtime);
+        let forged = [(
+            "NEHA_OFFICE_PYTHON".to_owned(),
+            "/caller/forged/python".to_owned(),
+        )];
+        let shell = environment(&runtime, &forged);
 
         for (key, _) in PROXIES {
             assert_eq!(
@@ -5480,12 +5810,32 @@ mod container_shell_tests {
             None,
             "a non-container Workspace must not inherit daemon credentials"
         );
+        assert_eq!(
+            value_of(&shell, "NEHA_OFFICE_PYTHON"),
+            None,
+            "a non-container Managed shell removes a caller-provided office interpreter"
+        );
         for (key, _) in &shell {
+            if key.as_os_str() == OsStr::new("NEHA_OFFICE_PYTHON") {
+                continue;
+            }
             assert!(
                 !super::is_neha_env_key(key),
                 "{key:?} leaked a daemon variable into the shell environment"
             );
         }
+
+        // A Hosted bubblewrap shell is also not a Worker container: the fixed
+        // interpreter belongs only to the Worker image's container shell.
+        let mut hosted_like =
+            LocalRuntime::new(fixture.path().join("hosted-ws")).expect("a hosted-like runtime");
+        hosted_like.hosted = Some(PathBuf::from("/nonexistent/bwrap"));
+        let hosted_shell = environment(&hosted_like, &forged);
+        assert_eq!(
+            value_of(&hosted_shell, "NEHA_OFFICE_PYTHON"),
+            None,
+            "a Hosted bwrap shell must remove a caller-provided office interpreter"
+        );
     }
 }
 

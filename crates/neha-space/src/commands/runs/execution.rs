@@ -1324,9 +1324,10 @@ pub(crate) fn offer_subagent_tools(
     origin: neha::record::RunOrigin,
 ) {
     if subagent.is_some() {
-        // A Subagent never reaches the built-in `neha` group: its loader,
-        // when it keeps one for an on-demand MCP catalog, reaches only MCP.
+        // A Subagent never reaches a built-in group: its loader, when it keeps
+        // one for an on-demand MCP catalog, reaches only MCP.
         offered.mcp.remove_neha_group();
+        offered.mcp.remove_automation_group();
         offered.tools.retain(|tool| match tool.name.as_str() {
             neha_loop::tools::ASK_USER
             | neha_loop::tools::HANDOFF_TO_BOT
@@ -1559,6 +1560,55 @@ mod tests {
         assert!(
             names(&tools).contains(&neha_loop::tools::LOAD_TOOLS),
             "a Subagent keeps the loader it was offered"
+        );
+    }
+
+    #[test]
+    fn a_subagent_never_reaches_the_automation_group() {
+        let mut tools = offered();
+        tools.mcp = McpCatalog::default().with_automation_group();
+        tools.tools.push(neha_loop::tools::load_tools_spec());
+        // A legacy recorded Automation call may already have added its schema
+        // to the offer; the Subagent lane still strips it.
+        tools.tools.extend(neha_loop::tools::automation_specs());
+        offer_subagent_tools(
+            &mut tools,
+            Some(Id::new()),
+            neha::record::RunOrigin::Subagent,
+        );
+
+        assert!(
+            !tools.mcp.has_builtin(),
+            "the Subagent's catalog carries no built-in group"
+        );
+        assert!(!tools.mcp.has_automation_group());
+        for name in neha_loop::tools::AUTOMATION_NAMES {
+            assert!(
+                tools.mcp.resolve(name).is_none(),
+                "a Subagent cannot load {name}"
+            );
+            assert!(
+                !names(&tools).contains(&name),
+                "a Subagent is never offered {name}: {:?}",
+                names(&tools)
+            );
+        }
+        assert!(
+            names(&tools).contains(&neha_loop::tools::LOAD_TOOLS),
+            "a Subagent keeps the loader it was offered"
+        );
+
+        // A parent Run keeps the group it loaded.
+        let mut parent = offered();
+        parent.mcp = McpCatalog::default().with_automation_group();
+        offer_subagent_tools(&mut parent, None, neha::record::RunOrigin::User);
+        assert!(parent.mcp.has_automation_group());
+        assert!(
+            parent
+                .mcp
+                .resolve(neha_loop::tools::AUTOMATION_CREATE)
+                .is_some(),
+            "a main Run keeps the Automation group"
         );
     }
 

@@ -1392,12 +1392,11 @@ impl SpaceServer {
     }
 
     /// Marks the Pod draining before shutdown releases any Space.
+    ///
+    /// Compute billing is intentionally flushed later by `stop_and_flush_billing`
+    /// once active runs, background tasks, and accepted sockets have drained, so
+    /// time elapsed during the drain window stays billed.
     pub(crate) async fn begin_drain(&self) {
-        // A session is process-local: settle its final slice while the store
-        // is still open and this Space still accepts writes.
-        if let Some(meter) = self.compute_meter() {
-            meter.flush_all().await;
-        }
         #[cfg(feature = "postgres")]
         if let Some(node) = self.cluster_node()
             && let Err(error) = node.drain().await

@@ -621,20 +621,10 @@ pub(crate) fn tool_from_json(value: &Value) -> Result<Option<McpTool>, McpError>
         Some(_) => return Ok(None),
     };
     // `annotations` is a field of the tool object itself, not of `_meta`; only
-    // a literal `true` marks a call as changing data.
-    let destructive_hint = object
-        .get("annotations")
-        .and_then(Value::as_object)
-        .and_then(|annotations| annotations.get("destructiveHint"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    // Only a JSON boolean is a declaration; any other shape declared nothing,
-    // which the approval gate reads as "not read-only".
-    let read_only_hint = object
-        .get("annotations")
-        .and_then(Value::as_object)
-        .and_then(|annotations| annotations.get("readOnlyHint"))
-        .and_then(Value::as_bool);
+    // literal JSON booleans count, and any other shape leaves the hint unset.
+    let annotations = neha::mcp::ToolAnnotations::from_tool_value(value);
+    let destructive_hint = annotations.destructive_hint;
+    let read_only_hint = annotations.read_only_hint;
     // The nested form is the current one; the flat key is the deprecated form
     // an older server still writes.
     let resource = ui
