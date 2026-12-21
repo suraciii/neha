@@ -473,7 +473,7 @@ jobs:
           sdkmanager="${ANDROID_HOME:?the runner has no Android SDK}/cmdline-tools/latest/bin/sdkmanager"
           test -x "$sdkmanager"
           yes | "$sdkmanager" --licenses >/dev/null || true
-          "$sdkmanager" "platforms;android-37" "build-tools;36.0.0"
+          "$sdkmanager" "platforms;android-37.0" "build-tools;36.0.0"
 
       - name: Check and test the Android shell
         run: |

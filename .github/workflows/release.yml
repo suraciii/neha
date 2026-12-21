@@ -854,7 +854,7 @@ jobs:
           sdkmanager="${ANDROID_HOME:?the runner has no Android SDK}/cmdline-tools/latest/bin/sdkmanager"
           test -x "$sdkmanager"
           yes | "$sdkmanager" --licenses >/dev/null || true
-          "$sdkmanager" "platform-tools" "platforms;android-37" "build-tools;36.0.0"
+          "$sdkmanager" "platform-tools" "platforms;android-37.0" "build-tools;36.0.0"
 
       - name: Install the Android shell
         run: pnpm --dir apps/android install --frozen-lockfile
