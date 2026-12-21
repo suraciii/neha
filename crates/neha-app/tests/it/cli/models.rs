@@ -537,7 +537,7 @@ async fn catalog_previews_are_read_only_and_sparse_model_edits_keep_inheritance(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn provider_preview_and_discovery_need_no_write_and_old_flags_override() {
+async fn provider_preview_and_discovery_need_no_write_and_old_flags_are_refused() {
     let directory = tempfile::tempdir().unwrap();
     let home = directory.path().join("home");
     let credential = directory.path().join("session").join("credential.json");
@@ -598,32 +598,40 @@ async fn provider_preview_and_discovery_need_no_write_and_old_flags_override() {
     assert!(discovered.contains("source discovered"), "{discovered}");
     assert!(!discovered.contains("custom"), "{discovered}");
 
-    run(
-        &home,
-        &credential,
-        &[
+    // The retired Model capability flags are refused by the parser instead
+    // of silently writing sparse overrides.
+    for extra in [
+        vec!["--context-limit", "64000"],
+        vec!["--max-output", "1234"],
+        vec!["--no-images"],
+        vec!["--no-tools"],
+        vec!["--thinks"],
+    ] {
+        let mut arguments = vec![
             "provider",
             "add",
             "--base-url",
             "http://127.0.0.1:6/v1",
             "--model",
             "old-flags",
-            "--context-limit",
-            "64000",
-            "--max-output",
-            "1234",
-            "--no-images",
-            "--thinks",
-        ],
+        ];
+        arguments.extend(extra.iter().copied());
+        let refused = cli(&home, &credential, &arguments);
+        assert!(
+            !refused.status.success(),
+            "the retired flag {extra:?} is refused"
+        );
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.contains(extra[0]),
+            "the refusal names {}: {stderr}",
+            extra[0]
+        );
+    }
+    assert!(
+        !run(&home, &credential, &["model", "list"]).contains("old-flags"),
+        "a refused Provider add records no Model"
     );
-    let listed = run(&home, &credential, &["model", "list"]);
-    let old = model_row(&listed, "old-flags");
-    assert!(old.contains("context 64000  max output 1234"), "{old}");
-    assert!(old.contains("no images"), "{old}");
-    assert!(old.contains("thinks ("), "{old}");
-    assert!(old.contains("source fallback"), "{old}");
-    assert!(old.contains("metadata unavailable"), "{old}");
-    assert!(old.contains("  custom  "), "{old}");
 
     drop(server);
 }

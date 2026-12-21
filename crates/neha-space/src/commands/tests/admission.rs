@@ -16,12 +16,12 @@ fn the_command_spec_classifies_every_variant_once() {
     );
     assert_eq!(
         super::super::admission::SPEC_WRITE_ARMS,
-        125,
+        121,
         "every other command is a write, including Labs toggles, Standing Work creation, the digest watermark, Library pins, and the owner's Computer MCP configuration save"
     );
     assert_eq!(
         super::super::admission::SPEC_ARMS,
-        198,
+        194,
         "CommandCall's variant count"
     );
 }
@@ -34,9 +34,7 @@ fn chat_suggestions_is_a_read_gated_by_the_protocol_handshake() {
         bot: Id::new(),
         locale: Some("zh".to_owned()),
     };
-    let access = spec(&command);
-    assert_eq!(access.access, Access::Read);
-    assert_eq!(access.capability, None);
+    assert_eq!(spec(&command).access, Access::Read);
 }
 
 #[test]
@@ -84,56 +82,6 @@ fn an_app_resource_read_is_a_read_but_an_app_call_is_a_write() {
 }
 
 #[test]
-fn the_spec_keeps_each_protocol_capability() {
-    use neha::surface::{
-        NOTIFICATION_MUTE_CAPABILITY, PRESENCE_CAPABILITY, STANDING_WORK_CAPABILITY,
-    };
-
-    // A read and a write share the notification capability.
-    assert_eq!(
-        spec(&CommandCall::NotificationList).capability,
-        Some(NOTIFICATION_MUTE_CAPABILITY)
-    );
-    assert_eq!(
-        spec(&CommandCall::NotificationMute {
-            scope: neha::record::NotificationScope::Space,
-            muted: true,
-        })
-        .capability,
-        Some(NOTIFICATION_MUTE_CAPABILITY)
-    );
-    assert_eq!(
-        spec(&CommandCall::PresenceReport {
-            active: false,
-            conversation: None,
-        })
-        .capability,
-        Some(PRESENCE_CAPABILITY)
-    );
-    assert_eq!(
-        spec(&CommandCall::StandingWorkList {
-            bot: Some(Id::new()),
-        })
-        .capability,
-        Some(STANDING_WORK_CAPABILITY)
-    );
-    assert_eq!(
-        spec(&CommandCall::StandingWorkRun { work: Id::new() }).capability,
-        Some(STANDING_WORK_CAPABILITY)
-    );
-    // An ungated command names no capability.
-    assert_eq!(spec(&CommandCall::BotList).capability, None);
-    assert_eq!(
-        spec(&CommandCall::BotMove {
-            bot: Id::new(),
-            computer: Id::new(),
-        })
-        .capability,
-        None
-    );
-}
-
-#[test]
 fn approval_exceptions_are_plain_writes_of_the_caller() {
     for command in [
         CommandCall::ApprovalExceptionAdd {
@@ -150,10 +98,6 @@ fn approval_exceptions_are_plain_writes_of_the_caller() {
     ] {
         let classified = spec(&command);
         assert_eq!(classified.access, Access::Write, "{command:?}");
-        assert_eq!(
-            classified.capability, None,
-            "the command needs no extra protocol capability: {command:?}"
-        );
     }
 }
 

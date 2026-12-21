@@ -469,7 +469,6 @@ export class FakeCommands {
       case "plugin_install_pinned":
       case "plugin_install_url":
       case "public_directory_search":
-      case "plugin_install":
       case "plugin_enable":
       case "plugin_disable":
       case "plugin_remove":
@@ -487,7 +486,6 @@ export class FakeCommands {
       case "space_quotas_update":
       case "user_set_role":
       case "user_transfer":
-      case "user_primary_bot_set":
       case "subagent_list":
         return workspaceCommand(ctx, name, args);
       case "conversation_read": {
@@ -1311,11 +1309,9 @@ export class FakeCommands {
       case "provider_connect":
       case "provider_edit":
       case "provider_test":
-      case "provider_update":
       case "provider_remove":
       case "provider_refresh":
       case "model_default":
-      case "model_thinking_set":
       case "model_set":
       case "model_reset":
         return providerCommand(space, emit, ensureInitialBot, name, args);

@@ -690,7 +690,7 @@ async fn two_clients_on_one_chat_take_turns() {
     assert_eq!(right["status"], "succeeded");
     assert_ne!(run_of(&left), run_of(&right));
 
-    let messages = command(
+    let messages = read_messages(
         &mut first,
         Id::new(),
         CommandCall::ChatRead {
@@ -1669,143 +1669,6 @@ async fn a_failed_start_leaves_the_queue_untouched() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_old_chat_command_settles_when_its_run_ends() {
-    use neha::record::EventKind;
-
-    let directory = tempfile::tempdir().unwrap();
-    let home = Home::open(directory.path()).unwrap();
-    let provider = Id::new();
-    let model = Id::new();
-    let user = Id::new();
-    let (computer, bot, chat) = (Id::new(), Id::new(), Id::new());
-    let (message, run, command_id) = (Id::new(), Id::new(), Id::new());
-    let (base, provider_task) = fake_provider().await;
-    neha_space::secrets::Secrets::for_test(&home)
-        .await
-        .unwrap()
-        .store_provider_key(provider, "sk-test")
-        .await
-        .unwrap();
-    seed_account(&home, user, "Ada").await;
-    std::fs::create_dir_all(home.bot_workspace_dir(computer, bot)).unwrap();
-
-    // A record written before Chat sends settled at append: the command is
-    // left unsettled and only the Run's end may settle it.
-    let call = CommandCall::MessageSend(MessageSend {
-        chat,
-        text: "hello".to_owned(),
-        file: None,
-        files: Vec::new(),
-        cwd: None,
-        cwd_writable: None,
-        mentions: Vec::new(),
-        all_bots: false,
-        reply_to: None,
-        in_flight_mode: None,
-        app_context: Vec::new(),
-        locale: None,
-    });
-    let fingerprint = command_fingerprint(&call);
-    let store = Store::open(&home).await.unwrap();
-    let drafts = vec![
-        EventDraft::new(
-            EventKind::UserJoined,
-            Author::User(user),
-            json!({"display_name": "Ada", "is_admin": true}),
-        ),
-        EventDraft::new(
-            EventKind::ProviderAdded,
-            Author::User(user),
-            json!({
-                "provider": provider,
-                "protocol": "chat_completions",
-                "base_url": base,
-                "models": [{
-                    "id": model,
-                    "name": "test-model",
-                    "context_limit": 128_000,
-                    "max_output": 8_192,
-                    "reads_images": false,
-                }],
-                "default_model": model,
-            }),
-        ),
-        EventDraft::new(
-            EventKind::ComputerCreated,
-            Author::User(user),
-            json!({"computer": computer, "owner": user, "kind": "managed", "workspace": home.workspace_dir(computer).to_string_lossy()}),
-        ),
-        EventDraft::new(
-            EventKind::BotCreated,
-            Author::User(user),
-            json!({"bot": bot, "owner": user, "name": "Scout", "computer": computer, "chat": chat}),
-        ),
-        EventDraft::new(
-            EventKind::ChatCreated,
-            Author::User(user),
-            json!({"chat": chat, "owner": user, "bot": bot}),
-        ),
-        EventDraft::new(
-            EventKind::MessageAdded,
-            Author::User(user),
-            json!({"message": message, "chat": chat, "text": "hello", "run": run}),
-        ),
-        EventDraft::new(
-            EventKind::RunQueued,
-            Author::Bot(bot),
-            json!({
-                "run": run,
-                "chat": chat,
-                "bot": bot,
-                "message": message,
-                "command": command_id,
-                "settles_command": true,
-            }),
-        )
-        .acting(user),
-    ];
-    store
-        .append(
-            AppendRequest::new(command_id, fingerprint, drafts)
-                .with_result(json!({"run": run, "status": "queued", "position": 1})),
-        )
-        .await
-        .unwrap();
-    store.close().await.unwrap();
-
-    let running = crate::start(home, 0).await.unwrap();
-    let token = sign_in(&running, "Ada").await;
-    let mut socket = open_socket(&running, &token).await;
-    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
-
-    // The legacy Run settled the recorded command; a retry returns the
-    // settled result instead of waiting out the poll limit.
-    let settled = running
-        .test_fields()
-        .store
-        .command(command_id)
-        .await
-        .unwrap()
-        .expect("the seeded command");
-    assert_eq!(
-        settled.result.expect("the legacy command settles")["status"],
-        "succeeded"
-    );
-    let replayed = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        command(&mut socket, command_id, call),
-    )
-    .await
-    .expect("the old command is settled");
-    assert_eq!(replayed["status"], "succeeded");
-    assert_eq!(replayed["run"], json!(run));
-
-    socket.close(None).await.unwrap();
-    provider_task.abort();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_computer_that_cannot_start_fails_the_run() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;
@@ -1832,7 +1695,7 @@ async fn a_computer_that_cannot_start_fails_the_run() {
     let run: Id = serde_json::from_value(result["run"].clone()).unwrap();
     let shown = show_run(&mut socket, run).await;
     assert_eq!(shown["status"], "failed");
-    let messages = command(
+    let messages = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -1884,7 +1747,7 @@ async fn a_retried_model_call_keeps_every_attempt_usage() {
     let shown = show_run(&mut socket, run).await;
     assert_eq!(shown["usage"]["uncached_input"], 48);
     assert_eq!(shown["usage"]["output"], 14);
-    let messages = command(
+    let messages = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -2088,7 +1951,7 @@ async fn a_queued_run_uses_the_default_it_sees_at_start() {
     // The start resolves the default it sees now, so the reply comes from Beta.
     let shown = wait_run(&mut socket, run_of(&queued)).await;
     assert_eq!(shown["status"], "succeeded");
-    let messages = command(
+    let messages = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -2218,7 +2081,7 @@ async fn a_started_run_keeps_its_provider_snapshot_after_a_removal() {
     release.notify_one();
     let shown = wait_run(&mut socket, run_of(&queued)).await;
     assert_eq!(shown["status"], "succeeded");
-    let messages = command(
+    let messages = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -2319,7 +2182,6 @@ async fn a_paused_run_does_not_deadlock_bot_and_provider_writes() {
                 model: None,
                 thinking: None,
                 response_mode: None,
-                manage_bots: None,
 
                 instructions: None,
                 clear_instructions: false,
@@ -2419,7 +2281,7 @@ async fn a_queued_run_fails_when_its_provider_is_removed_before_start() {
     release.notify_one();
     let shown = wait_run(&mut socket, run_of(&queued)).await;
     assert_eq!(shown["status"], "failed");
-    let messages = command(
+    let messages = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ChatRead {

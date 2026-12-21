@@ -3,8 +3,7 @@
 //! The record remains the authority for recovery. Live delivery only queues an
 //! `Arc<Event>` for connections whose account may be interested; the subscription
 //! consumer still applies the authoritative visibility rules (the one kind
-//! table in [`neha_record::audience`]) and capability projection before anything
-//! reaches the socket.
+//! table in [`neha_record::audience`]) before anything reaches the socket.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -64,7 +63,7 @@ pub(crate) struct SubscriptionQueue {
 
 /// One ordered candidate live event routed to a connection.
 ///
-/// Non-candidate and capability-filtered events are never queued. Instead,
+/// Non-candidate events are never queued. Instead,
 /// `contiguous_from` records the start of the router's unbroken published
 /// sequence span reaching `event.seq`, allowing the consumer to advance past
 /// skipped sequences without hitting the Record while still failing closed on
@@ -155,7 +154,6 @@ impl Drop for SubscriptionQueue {
 struct Connection {
     account: Id,
     session: Id,
-    capabilities: Arc<HashSet<String>>,
     sender: Option<mpsc::Sender<LiveEvent>>,
     notify: Arc<Notify>,
     overflow: Arc<AtomicBool>,
@@ -218,13 +216,7 @@ impl FanoutRouter {
     }
 
     /// Registers a connection after its Hello, before its first Subscribe.
-    pub(crate) fn register(
-        &self,
-        id: ConnectionId,
-        account: Id,
-        session: Id,
-        capabilities: Arc<HashSet<String>>,
-    ) {
+    pub(crate) fn register(&self, id: ConnectionId, account: Id, session: Id) {
         let mut registry = self.registry.lock().expect("fanout registry");
         if let Some(previous) = registry.connections.remove(&id) {
             let remove_account = if let Some(ids) = registry.by_account.get_mut(&previous.account) {
@@ -243,7 +235,6 @@ impl FanoutRouter {
             Connection {
                 account,
                 session,
-                capabilities,
                 sender: None,
                 notify: Arc::new(Notify::new()),
                 overflow: Arc::new(AtomicBool::new(false)),
@@ -256,17 +247,12 @@ impl FanoutRouter {
     }
 
     /// Replaces one connection's queue and activates it for a Subscribe.
-    pub(crate) fn subscribe(
-        &self,
-        id: ConnectionId,
-        capabilities: Arc<HashSet<String>>,
-    ) -> Option<SubscriptionQueue> {
+    pub(crate) fn subscribe(&self, id: ConnectionId) -> Option<SubscriptionQueue> {
         let mut registry = self.registry.lock().expect("fanout registry");
         let subscribed_at_seq = registry.contiguous_end.unwrap_or(Seq::ZERO);
         let connection = registry.connections.get_mut(&id)?;
         let (sender, receiver) = mpsc::channel::<LiveEvent>(CONNECTION_QUEUE_CAPACITY);
         let generation = connection.generation.fetch_add(1, Ordering::AcqRel) + 1;
-        connection.capabilities = capabilities;
         connection.sender = Some(sender);
         connection.overflow.store(false, Ordering::Release);
         connection.gap.store(false, Ordering::Release);
@@ -380,16 +366,10 @@ impl FanoutRouter {
                 }
             }
         }
-        let required_capability = neha::surface::event_capability(event.kind);
         let mut shared_event: Option<Arc<Event>> = None;
         let mut closed = Vec::new();
         let mut deliver = |id: ConnectionId, connection: &Connection| {
             if !connection.active.load(Ordering::Acquire) {
-                return;
-            }
-            if required_capability
-                .is_some_and(|capability| !connection.capabilities.contains(capability))
-            {
                 return;
             }
             let Some(sender) = &connection.sender else {
@@ -566,10 +546,8 @@ mod tests {
 
         let account = Id::new();
         let connection = ConnectionId::new();
-        router.register(connection, account, Id::new(), Arc::new(HashSet::new()));
-        let mut queue = router
-            .subscribe(connection, Arc::new(HashSet::new()))
-            .unwrap();
+        router.register(connection, account, Id::new());
+        let mut queue = router.subscribe(connection).unwrap();
         let (internal, _) = broadcast::channel(8);
         publish(
             &internal,
@@ -594,11 +572,10 @@ mod tests {
         let session = Id::new();
         let first = ConnectionId::new();
         let second = ConnectionId::new();
-        let capabilities = Arc::new(HashSet::new());
-        router.register(first, account, session, Arc::clone(&capabilities));
-        router.register(second, account, session, capabilities);
-        let slow = router.subscribe(first, Arc::new(HashSet::new())).unwrap();
-        let mut fast = router.subscribe(second, Arc::new(HashSet::new())).unwrap();
+        router.register(first, account, session);
+        router.register(second, account, session);
+        let slow = router.subscribe(first).unwrap();
+        let mut fast = router.subscribe(second).unwrap();
         for seq in 1..=300 {
             publish(
                 &internal,
@@ -631,8 +608,8 @@ mod tests {
         let (internal, _) = broadcast::channel(8);
         let account = Id::new();
         let id = ConnectionId::new();
-        router.register(id, account, Id::new(), Arc::new(HashSet::new()));
-        let mut queue = router.subscribe(id, Arc::new(HashSet::new())).unwrap();
+        router.register(id, account, Id::new());
+        let mut queue = router.subscribe(id).unwrap();
         for seq in 1..=CONNECTION_QUEUE_CAPACITY + 64 {
             publish(
                 &internal,
@@ -649,7 +626,7 @@ mod tests {
     }
 
     #[test]
-    fn resubscribing_replaces_the_queue_and_keeps_capabilities_per_connection() {
+    fn resubscribing_replaces_the_queue_and_drops_the_old_one() {
         let router = FanoutRouter::default();
         let state = neha_record::state::SharedState::from_state(
             neha_record::state::HotControlState::default(),
@@ -658,26 +635,9 @@ mod tests {
         let account = Id::new();
         let session = Id::new();
         let first = ConnectionId::new();
-        let second = ConnectionId::new();
-        router.register(first, account, session, Arc::new(HashSet::new()));
-        router.register(second, account, session, Arc::new(HashSet::new()));
-        let mut old = router
-            .subscribe(
-                first,
-                Arc::new(HashSet::from([
-                    neha::surface::NOTIFICATION_MUTE_CAPABILITY.to_owned()
-                ])),
-            )
-            .unwrap();
-        let mut legacy = router.subscribe(second, Arc::new(HashSet::new())).unwrap();
-        let mut current = router
-            .subscribe(
-                first,
-                Arc::new(HashSet::from([
-                    neha::surface::NOTIFICATION_MUTE_CAPABILITY.to_owned()
-                ])),
-            )
-            .unwrap();
+        router.register(first, account, session);
+        let mut old = router.subscribe(first).unwrap();
+        let mut current = router.subscribe(first).unwrap();
 
         assert!(!old.is_current());
         assert!(current.is_current());
@@ -689,11 +649,6 @@ mod tests {
         );
 
         assert!(matches!(current.receiver.try_recv(), Ok(LiveEvent { .. })));
-        assert!(
-            legacy.receiver.try_recv().is_err(),
-            "a capability-filtered event must not enqueue anything on a legacy connection"
-        );
-        assert!(!legacy.overflow.load(Ordering::Acquire));
         assert!(old.receiver.try_recv().is_err());
     }
 
@@ -706,8 +661,8 @@ mod tests {
         let (internal, _) = broadcast::channel(8);
         let account = Id::new();
         let id = ConnectionId::new();
-        router.register(id, account, Id::new(), Arc::new(HashSet::new()));
-        let mut queue = router.subscribe(id, Arc::new(HashSet::new())).unwrap();
+        router.register(id, account, Id::new());
+        let mut queue = router.subscribe(id).unwrap();
         queue.receiver.close();
 
         publish(
@@ -727,8 +682,8 @@ mod tests {
         let router = FanoutRouter::default();
         let account = Id::new();
         let id = ConnectionId::new();
-        router.register(id, account, Id::new(), Arc::new(HashSet::new()));
-        let queue = router.subscribe(id, Arc::new(HashSet::new())).unwrap();
+        router.register(id, account, Id::new());
+        let queue = router.subscribe(id).unwrap();
         let active = Arc::clone(&queue.active);
         assert!(queue.is_current());
 
@@ -800,10 +755,10 @@ mod tests {
         let (internal, _) = broadcast::channel(8);
         let member_conn = ConnectionId::new();
         let outsider_conn = ConnectionId::new();
-        router.register(member_conn, member, Id::new(), Arc::default());
-        router.register(outsider_conn, outsider, Id::new(), Arc::default());
-        let mut member_queue = router.subscribe(member_conn, Arc::default()).unwrap();
-        let mut outsider_queue = router.subscribe(outsider_conn, Arc::default()).unwrap();
+        router.register(member_conn, member, Id::new());
+        router.register(outsider_conn, outsider, Id::new());
+        let mut member_queue = router.subscribe(member_conn).unwrap();
+        let mut outsider_queue = router.subscribe(outsider_conn).unwrap();
 
         let finish_seq = Seq::from_i64(6).unwrap();
         let finish_event = Event {
@@ -855,8 +810,8 @@ mod tests {
         let user_a = Id::new();
         let user_b = Id::new();
         let conn_b = ConnectionId::new();
-        router.register(conn_b, user_b, Id::new(), Arc::default());
-        let mut queue_b = router.subscribe(conn_b, Arc::default()).unwrap();
+        router.register(conn_b, user_b, Id::new());
+        let mut queue_b = router.subscribe(conn_b).unwrap();
 
         for seq in 1..=500 {
             publish(
@@ -894,8 +849,8 @@ mod tests {
         let user_a = Id::new();
         let user_b = Id::new();
         let conn_b = ConnectionId::new();
-        router.register(conn_b, user_b, Id::new(), Arc::default());
-        let mut queue_b = router.subscribe(conn_b, Arc::default()).unwrap();
+        router.register(conn_b, user_b, Id::new());
+        let mut queue_b = router.subscribe(conn_b).unwrap();
 
         for seq in 1..=2500 {
             publish(
@@ -932,8 +887,8 @@ mod tests {
         let user_a = Id::new();
         let user_b = Id::new();
         let conn_b = ConnectionId::new();
-        router.register(conn_b, user_b, Id::new(), Arc::default());
-        let mut queue_b = router.subscribe(conn_b, Arc::default()).unwrap();
+        router.register(conn_b, user_b, Id::new());
+        let mut queue_b = router.subscribe(conn_b).unwrap();
         let cursor = Seq::from_i64(10).unwrap();
 
         // Publish seq 12 (skipping seq 11) for user A only.
@@ -972,8 +927,8 @@ mod tests {
         let user_a = Id::new();
         let user_b = Id::new();
         let conn_b = ConnectionId::new();
-        router.register(conn_b, user_b, Id::new(), Arc::default());
-        let mut queue_b = router.subscribe(conn_b, Arc::default()).unwrap();
+        router.register(conn_b, user_b, Id::new());
+        let mut queue_b = router.subscribe(conn_b).unwrap();
 
         // Simulate 5 visible events buffered while start_subscription already caught up to cursor 5.
         for seq in 1..=5 {
@@ -1021,8 +976,8 @@ mod tests {
         let user_a = Id::new();
         let user_b = Id::new();
         let conn_b = ConnectionId::new();
-        router.register(conn_b, user_b, Id::new(), Arc::default());
-        let queue_b = router.subscribe(conn_b, Arc::default()).unwrap();
+        router.register(conn_b, user_b, Id::new());
+        let queue_b = router.subscribe(conn_b).unwrap();
 
         publish(
             &internal,

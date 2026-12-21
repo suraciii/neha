@@ -2006,15 +2006,11 @@ async fn a_user_runs_a_space_and_chats_with_a_bot() {
     let shown = run(&home, &credential, &["bot", "show", &bot]);
     assert!(shown.contains("workspace"), "{shown}");
 
-    // The built-in Primary Bot cannot be switched; addressing the created
-    // Bot's own Chat reaches the Bot this test made.
+    // The built-in Primary Bot cannot be switched; the retired subcommand is
+    // refused by the parser. Addressing the created Bot's own Chat reaches the
+    // Bot this test made.
     let refused = cli(&home, &credential, &["bot", "primary", "set", &bot]);
     assert!(!refused.status.success());
-    assert!(
-        String::from_utf8_lossy(&refused.stderr).contains("built in and cannot be changed"),
-        "{}",
-        String::from_utf8_lossy(&refused.stderr)
-    );
     let sent = run(
         &home,
         &credential,
@@ -3329,7 +3325,6 @@ fn the_cli_saves_lists_and_removes_a_vault_entry() {
         &[
             "vault",
             "set",
-            "secret",
             "site-api-key",
             "--label",
             "Deploy key",
@@ -3341,26 +3336,6 @@ fn the_cli_saves_lists_and_removes_a_vault_entry() {
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(stderr.contains("NEHA_VAULT_VALUE"), "{stderr}");
 
-    // Only a secret can be saved in this build.
-    let refused = cli_with_vault_value(
-        &home,
-        &credential,
-        VAULT_VALUE,
-        &[
-            "vault",
-            "set",
-            "login",
-            "site-login",
-            "--label",
-            "Login",
-            "--hint",
-            "Use it",
-        ],
-    );
-    assert!(!refused.status.success(), "a login entry is not available");
-    let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert!(stderr.contains("secret"), "{stderr}");
-
     let saved = run_with_vault_value(
         &home,
         &credential,
@@ -3368,7 +3343,6 @@ fn the_cli_saves_lists_and_removes_a_vault_entry() {
         &[
             "vault",
             "set",
-            "secret",
             "site-api-key",
             "--label",
             "Deploy key",

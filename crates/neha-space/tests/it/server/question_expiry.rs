@@ -7,9 +7,7 @@ use std::time::Duration;
 use neha::id::Id;
 use neha::record::{Event, EventKind, QuestionDecision};
 use neha::seq::Seq;
-use neha::surface::{
-    EXPIRY_CAPABILITY, GroupCreate, MessageSend, QUESTION_CAPABILITY, VAULT_CAPABILITY,
-};
+use neha::surface::{GroupCreate, MessageSend};
 use neha_space::test_support::expiry::ManualClock;
 use neha_space::test_support::server::start_with_clock;
 use serde_json::{Value, json};
@@ -42,12 +40,7 @@ async fn fixture_with_clock(script: Vec<ScriptedReply>, clock: Arc<ManualClock>)
         .unwrap();
     let invite = String::new();
     let (local, recorded, gates) = local_bot_recording_gated(&running, &invite, script).await;
-    let mut events = open_socket_with(
-        &running,
-        &local.token,
-        &[QUESTION_CAPABILITY, EXPIRY_CAPABILITY, VAULT_CAPABILITY],
-    )
-    .await;
+    let mut events = open_socket_with(&running, &local.token, &[]).await;
     subscribe(&mut events).await;
     Fixture {
         _directory: directory,
@@ -135,20 +128,10 @@ async fn restart_fixture_pausing(mut fixture: Fixture, pause_bot: Option<Id>) ->
         .as_str()
         .unwrap()
         .to_owned();
-    let mut socket = open_socket_with(
-        &running,
-        &token,
-        &[QUESTION_CAPABILITY, EXPIRY_CAPABILITY, VAULT_CAPABILITY],
-    )
-    .await;
+    let mut socket = open_socket_with(&running, &token, &[]).await;
     let device = connect_computer(&running, &machine, computer).await;
     wait_online_yield(&mut socket, computer).await;
-    let mut events = open_socket_with(
-        &running,
-        &token,
-        &[QUESTION_CAPABILITY, EXPIRY_CAPABILITY, VAULT_CAPABILITY],
-    )
-    .await;
+    let mut events = open_socket_with(&running, &token, &[]).await;
     subscribe(&mut events).await;
     if let Some((_, release)) = pause {
         release.notify_one();
@@ -208,12 +191,7 @@ async fn group_member(fixture: &mut Fixture, group: Id, name: &str) -> (Socket, 
     )
     .await;
     let token = joined["token"].as_str().unwrap().to_owned();
-    let socket = open_socket_with(
-        &fixture.running,
-        &token,
-        &[QUESTION_CAPABILITY, EXPIRY_CAPABILITY, VAULT_CAPABILITY],
-    )
-    .await;
+    let socket = open_socket_with(&fixture.running, &token, &[]).await;
     (socket, id, token)
 }
 
@@ -339,12 +317,7 @@ async fn wait_for_subscription(socket: &mut Socket) {
 /// Waits for one exact record event on a private subscriber, so sequencing
 /// never consumes or drops frames from the shared visibility subscriber.
 async fn next_record_event(fixture: &Fixture, kind: EventKind, run: Id) -> Event {
-    let mut socket = open_socket_with(
-        &fixture.running,
-        &fixture.local.token,
-        &[QUESTION_CAPABILITY, EXPIRY_CAPABILITY, VAULT_CAPABILITY],
-    )
-    .await;
+    let mut socket = open_socket_with(&fixture.running, &fixture.local.token, &[]).await;
     subscribe(&mut socket).await;
     let event = next_event(&mut socket, kind, Some(run)).await;
     socket.close(None).await.unwrap();
@@ -419,7 +392,7 @@ async fn a_question_card_answer_message_and_resume_round_trip() {
     .await;
     let finished = next_event(&mut fixture.events, EventKind::RunFinished, Some(run)).await;
     assert_eq!(finished.data["status"], "succeeded");
-    let messages = command(
+    let messages = read_messages(
         &mut fixture.local.socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -520,7 +493,7 @@ async fn an_option_with_free_text_answers_and_an_unknown_option_is_refused() {
     assert_eq!(view["decision"]["option"], json!(0));
     assert_eq!(view["expired"], json!(false));
     let answer: Id = serde_json::from_value(view["answer"].clone()).unwrap();
-    let messages = command(
+    let messages = read_messages(
         &mut fixture.local.socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -582,7 +555,7 @@ async fn only_the_acting_user_answers_and_skip_continues_without_a_message() {
         &fixture.recorded.lock().unwrap(),
         "skipped"
     ));
-    let messages = command(
+    let messages = read_messages(
         &mut fixture.local.socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -663,18 +636,8 @@ async fn two_devices_answering_one_question_record_one_decision_and_replay() {
     let question: Id = serde_json::from_value(requested.data["question"].clone()).unwrap();
     let chat = fixture.local.chat;
     let token = fixture.local.token.clone();
-    let mut first = open_socket_with(
-        &fixture.running,
-        &token,
-        &[QUESTION_CAPABILITY, EXPIRY_CAPABILITY],
-    )
-    .await;
-    let mut second = open_socket_with(
-        &fixture.running,
-        &token,
-        &[QUESTION_CAPABILITY, EXPIRY_CAPABILITY],
-    )
-    .await;
+    let mut first = open_socket_with(&fixture.running, &token, &[]).await;
+    let mut second = open_socket_with(&fixture.running, &token, &[]).await;
     let (reached, release) =
         neha_space::test_support::commands::pause_question_for_test(fixture.local.bot);
     let first_task =
@@ -748,18 +711,8 @@ async fn a_message_waiting_for_the_gate_answers_a_new_question_instead_of_stoppi
     let first_question: Id = serde_json::from_value(first.data["question"].clone()).unwrap();
     let chat = fixture.local.chat;
     let token = fixture.local.token.clone();
-    let mut first_device = open_socket_with(
-        &fixture.running,
-        &token,
-        &[QUESTION_CAPABILITY, EXPIRY_CAPABILITY],
-    )
-    .await;
-    let mut second_device = open_socket_with(
-        &fixture.running,
-        &token,
-        &[QUESTION_CAPABILITY, EXPIRY_CAPABILITY],
-    )
-    .await;
+    let mut first_device = open_socket_with(&fixture.running, &token, &[]).await;
+    let mut second_device = open_socket_with(&fixture.running, &token, &[]).await;
     let (reached, release) =
         neha_space::test_support::commands::pause_question_for_test(fixture.local.bot);
     let first_task =
@@ -1274,12 +1227,7 @@ async fn a_restart_before_the_deadline_still_writes_one_expiry() {
         ],
     )
     .await;
-    let mut events = open_socket_with(
-        &running,
-        &local.token,
-        &[QUESTION_CAPABILITY, EXPIRY_CAPABILITY],
-    )
-    .await;
+    let mut events = open_socket_with(&running, &local.token, &[]).await;
     subscribe(&mut events).await;
     let mut fixture = Fixture {
         _directory: directory,
@@ -1307,12 +1255,7 @@ async fn a_restart_before_the_deadline_still_writes_one_expiry() {
         .as_str()
         .unwrap()
         .to_owned();
-    let mut restarted_events = open_socket_with(
-        &restarted,
-        &token,
-        &[QUESTION_CAPABILITY, EXPIRY_CAPABILITY],
-    )
-    .await;
+    let mut restarted_events = open_socket_with(&restarted, &token, &[]).await;
     subscribe(&mut restarted_events).await;
     clock.advance(Duration::from_secs(31 * 60));
     next_event(&mut restarted_events, EventKind::QuestionExpired, Some(run)).await;
@@ -1641,12 +1584,7 @@ async fn a_group_writer_answers_questions_and_spectators_read_the_result() {
     )
     .await;
     let (mut spectator, _, spectator_token) = group_member(&mut fixture, group, "Bob").await;
-    let mut spectator_events = open_socket_with(
-        &fixture.running,
-        &spectator_token,
-        &[QUESTION_CAPABILITY, EXPIRY_CAPABILITY, VAULT_CAPABILITY],
-    )
-    .await;
+    let mut spectator_events = open_socket_with(&fixture.running, &spectator_token, &[]).await;
     subscribe(&mut spectator_events).await;
     wait_for_subscription(&mut spectator_events).await;
     let question: Id = serde_json::from_value(requested.data["question"].clone()).unwrap();
@@ -1736,12 +1674,7 @@ async fn a_stopped_run_closes_its_historical_question_for_new_clients() {
         CommandCall::RunStop { run },
     )
     .await;
-    let mut fresh = open_socket_with(
-        &fixture.running,
-        &fixture.local.token,
-        &[QUESTION_CAPABILITY, EXPIRY_CAPABILITY],
-    )
-    .await;
+    let mut fresh = open_socket_with(&fixture.running, &fixture.local.token, &[]).await;
     let listed = command(
         &mut fresh,
         Id::new(),

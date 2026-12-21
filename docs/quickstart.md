@@ -98,7 +98,7 @@ NEHA_PROVIDER_KEY=sk-... target/debug/neha provider add \
   --base-url https://api.example.com/v1 --model example-chat
 ```
 
-`--protocol` selects `chat-completions` (the default), `openai-responses`, or `anthropic-messages`. Add `--thinks` when the Model can think, `--no-tools` when it cannot call tools, and `--thinking off|minimal|low|medium|high|max` to set the Space's default level (default `medium`). `neha provider refresh <provider>` reads the Models again.
+`--protocol` selects `chat-completions` (the default), `openai-responses`, or `anthropic-messages`. `--thinking off|minimal|low|medium|high|max` sets the Space's default level (default `medium`). `neha provider refresh <provider>` reads the Models again.
 
 The API key is sealed with AES-256-GCM under the Space's own master key at `$NEHA_HOME/spaces/<space_id>/secrets/master.key`, created with mode 0600. `NEHA_MASTER_KEY` is not read.
 
@@ -133,7 +133,7 @@ BOT_ID=$(target/debug/neha bot list | awk '$2 == "Scout" {print $1; exit}')
 CHAT_ID=$(target/debug/neha bot show "$BOT_ID" | awk '/^  Chat: / {print $2; exit}')
 ```
 
-`neha bot list` prints each Bot's id, name, its one-line description when set, its sharing, and the Chat you have with it, or `-` when you have none. `neha bot show` prints that Chat and description too. `neha bot primary` prints your Primary Bot. `neha bot primary set` is refused, because the Primary Bot is built in and cannot change.
+`neha bot list` prints each Bot's id, name, its one-line description when set, its sharing, and the Chat you have with it, or `-` when you have none. `neha bot show` prints that Chat and description too. `neha bot primary` prints your Primary Bot, which is built in and cannot change.
 
 A Bot uses the Space's default Model and thinking level. Choose its own with `--model <model-id>` and `--thinking off|minimal|low|medium|high|max`; `neha bot show` prints them when set. `neha bot set <bot> --model <model-id> --thinking <level>` changes them later.
 

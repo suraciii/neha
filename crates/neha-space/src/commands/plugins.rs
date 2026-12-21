@@ -1855,7 +1855,56 @@ pub(crate) mod remove_role_pause {
 /// package's bytes then take the install path [`install_read`] takes for every
 /// source. A recorded answer replays first, so a retry claims what the record
 /// holds and costs the source no request.
+/// Installs a package whose bytes were already read and shown.
+///
+/// The digest is a precondition: a directory source can change between the
+/// read that showed it and this command, and the bytes the Space records must
+/// be the bytes the caller showed.
 pub(super) async fn plugin_install(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    source: String,
+    expected_digest: String,
+) -> Result<Outcome, ApiError> {
+    install_from_source(
+        context,
+        account,
+        command_id,
+        fingerprint,
+        source,
+        Some(expected_digest),
+    )
+    .await
+}
+
+/// Installs a package from an allowed source without a pinned digest.
+///
+/// Only unit tests call this: the command surface requires `plugin_install_pinned`
+/// so a package the Admin saw is the package the Space records.
+#[cfg(test)]
+pub(super) async fn unpinned_plugin_install_for_test(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    source: String,
+    expected_digest: Option<String>,
+) -> Result<Outcome, ApiError> {
+    install_from_source(
+        context,
+        account,
+        command_id,
+        fingerprint,
+        source,
+        expected_digest,
+    )
+    .await
+}
+
+/// Installs a package from an allowed source, pinning its digest when stated.
+async fn install_from_source(
     context: &CommandContext<'_>,
     account: &Account,
     command_id: Id,

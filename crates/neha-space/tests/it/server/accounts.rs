@@ -30,17 +30,10 @@ async fn a_member_joining_a_space_with_a_model_receives_neha() {
     assert_eq!(bot["primary"], true);
     assert_eq!(bot["owner"], json!(member));
     assert_eq!(bot["access"], json!({"kind": "owner_only"}));
-    let value = bot["picture"]["value"]
-        .as_u64()
-        .expect("a welcome d20 result");
-    assert!(
-        (1..=20).contains(&value),
-        "the welcome rolls a face: {value}"
-    );
-    assert!(
-        bot["picture"]["colour"].is_string(),
-        "the welcome stores a colour: {}",
-        bot["picture"]
+    assert_eq!(
+        bot["picture"],
+        json!({"engine": "gummy", "material": "raspberry"}),
+        "the welcome Bot carries its gummy picture"
     );
 
     // Its Chat belongs to the Member.

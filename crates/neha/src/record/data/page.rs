@@ -427,11 +427,6 @@ mod tests {
             "an older reader skips Page content and reads on"
         );
         assert_eq!(
-            crate::surface::event_capability(EventKind::PageSaved),
-            Some(crate::surface::PAGE_CAPABILITY),
-            "a Page event reaches only a caller that declares the Page capability"
-        );
-        assert_eq!(
             EventKind::PageSaved.as_str(),
             "neha.page.saved",
             "the Page kind keeps its wire name"

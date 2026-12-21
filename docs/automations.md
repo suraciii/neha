@@ -89,7 +89,7 @@ An Admin can pause all Automations from the Automations page, with **Pause all A
 
 ## Use the CLI
 
-List Automations, optionally narrowed to one Bot. `neha automation` is the canonical command (`neha standing-work` stays an alias for older scripts). Add `--json` on `list`, `show`, `create`, or `update` for machine-readable output:
+List Automations, optionally narrowed to one Bot. `neha automation` manages Automations. Add `--json` on `list`, `show`, `create`, or `update` for machine-readable output:
 
 ```bash
 neha automation list

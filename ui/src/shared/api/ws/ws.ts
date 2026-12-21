@@ -6,24 +6,6 @@ import { uuidv7 } from "@/shared/lib/primitives";
 import type { ClientFrame, CommandCall, CommandResultMap, RecordEvent } from "../wire";
 import { PROTOCOL_VERSION } from "../wire";
 
-// The protocol that first carried the background-process commands and the
-// `background_processes_changed` frame. A client at this version must not ask
-// an older Space for either: the frame is not in its CommandCall and the Space
-// answers with a protocol error.
-const BACKGROUND_PROCESSES_VERSION = 35;
-
-// The protocol that first carried the empty-Chat suggestions command. A Space
-// that speaks an earlier version does not know the command, and a Space that
-// refused this build's hello never receives one, so the client asks for
-// suggestions only after a hello at this version. The Space refuses the
-// handshake first, which keeps the static copy in place.
-const CHAT_SUGGESTIONS_VERSION = 40;
-
-// The protocol that first carried outgoing draft edits in `approval_decide`.
-// An older Space would drop the edited values, so the card stays read-only
-// until the hello names this version.
-const OUTGOING_DRAFT_VERSION = 43;
-
 export class ProtocolError extends Error {
   readonly code: string;
   /**
@@ -152,7 +134,6 @@ const ARGUMENT_COMMAND_NAMES = [
   "provider_connect",
   "provider_preview",
   "provider_test",
-  "provider_update",
   "provider_edit",
   "provider_remove",
   "provider_refresh",
@@ -248,7 +229,6 @@ const ARGUMENT_COMMAND_NAMES = [
   "model_reset",
   "model_set",
   "model_set_enabled",
-  "model_thinking_set",
   "rule_list",
   "rule_add",
   "rule_remove",
@@ -260,9 +240,6 @@ const ARGUMENT_COMMAND_NAMES = [
   "vault_update",
   "vault_replace",
   "vault_submit",
-  // The scoped answer shape: a structured field set, a reuse grant, or a
-  // one-off save. A Space from before it answers with an unknown command,
-  // which fails the answer closed instead of saving it with the wrong scope.
   "vault_submit_scoped",
   "vault_decline",
   "skill_add",
@@ -286,7 +263,6 @@ const ARGUMENT_COMMAND_NAMES = [
   "mcp_sign_in_finish",
   "bot_mcp_enable",
   "bot_mcp_disable",
-  "plugin_install",
   "plugin_install_pinned",
   "plugin_detail",
   "plugin_preview",
@@ -313,7 +289,6 @@ const ARGUMENT_COMMAND_NAMES = [
   "approval_exception_remove",
   "approval_exception_toggle",
   "space_review_model_set",
-  "user_primary_bot_set",
   "presence_report",
   "standing_work_list",
   "standing_work_create",
@@ -492,45 +467,36 @@ export class Commands {
   // Successful hellos, so a reconnect can re-read the ephemeral projections
   // whose change frames it missed while the socket was down.
   private connectionGeneration = 0;
-  // The protocol the Space answered with. Standing Work belongs to the current
-  // protocol; the hello capability below admits its commands and events.
+  // The protocol the Space answered with. Every support gate below is false
+  // until the hello lands: a client then knows the Space speaks this build's
+  // protocol rather than guessing from an older Space.
   private serverVersion: number | null = null;
   // The Space can start a subscription at its current end without scanning history.
   private subscribeTail = false;
   // The capability strings the Space advertised in its hello.
   private serverCapabilities = new Set<string>();
 
-  /** Whether this Space speaks the Standing Work protocol. */
+  /** Whether the Space's hello has landed, so it speaks this build's protocol. */
   supportsStandingWork(): boolean {
-    return this.serverVersion !== null && this.serverVersion >= PROTOCOL_VERSION;
+    return this.serverVersion !== null;
   }
 
   /**
-   * Whether this Space offers the background-process commands and wake. Before
-   * the hello names its version the answer stays optimistic: the read waits for
-   * the greeting, which is better than a surface that never asks.
+   * Whether the Space's hello has landed and it offers the background-process
+   * commands and change frames. Before the greeting the surface waits instead
+   * of asking a Space that may predate them.
    */
   supportsBackgroundProcesses(): boolean {
-    return (
-      this.connected &&
-      this.serverVersion !== null &&
-      this.serverVersion >= BACKGROUND_PROCESSES_VERSION
-    );
+    return this.serverVersion !== null;
   }
 
   /**
-   * Whether this Space can answer `chat_suggestions`.
-   *
-   * The command arrived with protocol 40. Before the greeting the answer is
-   * false, so a surface waits for the hello; a Space that refused it never
-   * receives the request and keeps its own static suggestions.
+   * Whether the Space's hello has landed and it can answer `chat_suggestions`.
+   * Before the greeting the surface waits instead of asking a Space that may
+   * not know the command.
    */
   supportsChatSuggestions(): boolean {
-    return (
-      this.connected &&
-      this.serverVersion !== null &&
-      this.serverVersion >= CHAT_SUGGESTIONS_VERSION
-    );
+    return this.serverVersion !== null;
   }
 
   /** The protocol version the Space answered with, when its hello has landed. */
@@ -539,69 +505,58 @@ export class Commands {
   }
 
   /**
-   * Whether this Space can accept edited outgoing draft values. Before the
-   * hello the answer is false so the card degrades to read-only; an older
-   * Space keeps the read-only fallback and can still send the original draft.
+   * Whether the Space's hello has landed and an approval answer may carry
+   * edited outgoing draft values. Before the greeting the card stays read-only.
    */
   supportsOutgoingDraftEdits(): boolean {
-    return this.serverVersion !== null && this.serverVersion >= OUTGOING_DRAFT_VERSION;
+    return this.serverVersion !== null;
   }
 
-  /**
-   * Whether this Space can carry several Files in one Message. Before the
-   * greeting the answer is false: a client that sends `files` to an older
-   * Space would see every File after the first silently disappear.
-   */
+  /** Whether the Space's hello has landed and it accepts several Files in one Message. */
   supportsMessageFiles(): boolean {
     // The last hello remains authoritative through a transient disconnect.
-    // Reconnect replaces this set, so a different older Space still closes
-    // the multi-File path instead of inheriting the previous Space's answer.
-    return this.serverCapabilities.has("message_files_v1");
+    return this.serverVersion !== null;
   }
 
   /**
-   * Whether this Space advertises `feature_flags` in its hello capabilities.
-   * Before the greeting, or against an N-1 Space that lacks the capability,
-   * returns false so the client never sends an unknown `feature_flags` command.
+   * Whether the Space's hello has landed and it serves `feature_flags`. Before
+   * the greeting the client never sends the command.
    */
   supportsFeatureFlags(): boolean {
-    return this.serverCapabilities.has("feature_flags");
+    return this.serverVersion !== null;
   }
 
   /**
-   * Whether this Space advertises `labs` in its hello capabilities (protocol 44+).
-   * Before the greeting, or against an older Space, returns false so the client
-   * never sends an unknown `labs_set` command.
+   * Whether the Space's hello has landed and it serves `labs_set`. Before the
+   * greeting the client never sends the command.
    */
   supportsLabs(): boolean {
-    return this.serverCapabilities.has("labs");
+    return this.serverVersion !== null;
   }
 
   /**
-   * Whether this Space offers speech-to-text dictation. Before the greeting
-   * the answer is false so an older Space never receives a voice request and
-   * the composer hides its microphone.
+   * Whether the Space's hello has landed and it offers speech-to-text
+   * dictation. Before the greeting the composer hides its microphone.
    */
   supportsVoiceInput(): boolean {
-    return this.serverCapabilities.has("voice_input");
+    return this.serverVersion !== null;
   }
 
   /**
-   * Whether this Space offers text-to-speech read-aloud. Before the greeting
-   * the answer is false so an older Space never receives a speech request and
-   * the message actions hide their read-aloud button.
+   * Whether the Space's hello has landed and it offers text-to-speech
+   * read-aloud. Before the greeting the message actions hide their button.
    */
   supportsVoiceSpeech(): boolean {
-    return this.serverCapabilities.has("voice_speech");
+    return this.serverVersion !== null;
   }
 
   /**
-   * Whether this Space offers a live voice conversation. Before the greeting
-   * the answer is false so an older Space never sees a voice session socket
-   * and the composer hides the voice entry.
+   * Whether the Space's hello has landed and it offers a live voice
+   * conversation. Before the greeting the answer is false so the composer
+   * hides the voice entry until the Space confirms this build's protocol.
    */
   supportsVoiceSession(): boolean {
-    return this.serverCapabilities.has("voice_session");
+    return this.serverVersion !== null;
   }
 
   /**
@@ -926,62 +881,13 @@ export class Commands {
           return;
         }
         if (this.following) this.following.frameSent = false;
-        // The client states the Presentation kinds it reads, and that it reads
-        // the recorded thinking shape rather than the pre-mapping one. A Space
-        // sends the memory, compaction, plan, Vault, Vault update, and Page
-        // events only to a client that names their capabilities, so an older
-        // client that stays silent never receives them.
+        // The client names only the two push opt-ins it reads; the Space's
+        // hello advertises the rest of the protocol vocabulary, and it
+        // tolerates capability strings it does not know.
         const hello: ClientFrame = {
           type: "hello",
           version: PROTOCOL_VERSION,
-          capabilities: [
-            "memory",
-            "compaction",
-            "plan",
-            "thinking",
-            "bot_picture",
-            "bot_picture_update",
-            "bot_picture_gummy",
-            "bot_response",
-            "bot_management",
-            "bot_instructions",
-            "bot_workspace_dir",
-            "computer_workspace",
-            "entity_description",
-            "vault",
-            "vault_update",
-            "vault_structured",
-            "vault_secure_forms",
-            "page",
-            "question",
-            "expiry",
-            "notification_mute",
-            "in_flight_mode",
-            "approval_mode",
-            "approval_exceptions",
-            "primary_bot",
-            "presence",
-            "standing_work",
-            "standing_work_workdays",
-            "process_events",
-            "background_processes",
-            "mcp_oauth_client",
-            "mcp_server_auth_required",
-            "computer_changes",
-            "model_metadata",
-            "model_metadata_fields",
-            "model_pricing",
-            "provider_management",
-            "cursor_expiry",
-            "run_working_dir",
-            "message_pagination_v1",
-            "message_files_v1",
-            "outgoing_draft_v1",
-            "labs",
-            "voice_input",
-            "voice_speech",
-            "voice_session",
-          ],
+          capabilities: ["background_processes", "computer_changes"],
         };
         const release = pageRelease();
         if (release !== null) hello.release = release;

@@ -111,7 +111,9 @@ pub(crate) mod retention_loop;
 pub(crate) mod runs;
 #[cfg(test)]
 use crate::commands::runs::offered_tools;
-pub(crate) use admission::{admit_write_gate, spec};
+pub(crate) use admission::admit_write_gate;
+#[cfg(test)]
+use admission::spec;
 #[cfg(test)]
 pub(crate) use computers::computer_delete_for_member_leave;
 pub(crate) use mcp::selected_mcp_credential;
@@ -160,7 +162,6 @@ use crate::commands::approvals::{
 pub(crate) use crate::commands::bots::ensure_primary_bot;
 use crate::commands::bots::{
     bot_create, bot_delete, bot_list, bot_move, bot_sharing, bot_show, bot_update,
-    user_primary_bot_set,
 };
 use crate::commands::memory::{memory_list_with, memory_remove, memory_save};
 use crate::commands::questions::question_decide;
@@ -298,7 +299,7 @@ pub(crate) use plugins::migrate_installed_packages;
 #[cfg(test)]
 use plugins::{
     MAX_REPORT_SKIPPED_LINE_BYTES, MAX_REPORT_SKIPPED_LINES, bound_skipped, install_read,
-    read_index_package, view_outcome,
+    read_index_package, unpinned_plugin_install_for_test, view_outcome,
 };
 use plugins::{
     plugin_browse, plugin_detail, plugin_install, plugin_install_index, plugin_install_url,
@@ -306,12 +307,12 @@ use plugins::{
     plugin_set_enabled, public_directory_search,
 };
 use provider_metadata::{
-    catalog_search, catalog_show, model_reset, model_set, model_set_enabled, model_thinking_set,
-    provider_add, provider_connect, provider_preview, provider_refresh, provider_test,
+    catalog_search, catalog_show, model_reset, model_set, model_set_enabled, provider_add,
+    provider_connect, provider_preview, provider_refresh, provider_test,
 };
 use providers::{
     catalog_list, catalog_refresh, catalog_status, model_default, model_list, provider_edit,
-    provider_list, provider_remove, provider_update,
+    provider_list, provider_remove,
 };
 use search::search;
 use skill::{bot_skill, skill_add, skill_detail, skill_remove, skill_update, skills_list};
@@ -642,9 +643,6 @@ async fn execute_inner(
             preferences::space_review_model_set(context, account, command_id, fingerprint, model)
                 .await
         }
-        CommandCall::UserPrimaryBotSet { bot } => {
-            user_primary_bot_set(context, account, command_id, fingerprint, bot).await
-        }
         CommandCall::PresenceReport {
             active,
             conversation,
@@ -684,9 +682,6 @@ async fn execute_inner(
         CommandCall::ProviderRefresh { provider } => {
             provider_refresh(context, account, command_id, fingerprint, provider).await
         }
-        CommandCall::ProviderUpdate(arguments) => {
-            provider_update(context, account, command_id, fingerprint, arguments).await
-        }
         CommandCall::ProviderEdit(arguments) => {
             provider_edit(context, account, command_id, fingerprint, arguments).await
         }
@@ -714,9 +709,6 @@ async fn execute_inner(
                 return Err(ApiError::forbidden("only the Admin sets the default Model"));
             }
             model_default(context, account, command_id, fingerprint, model).await
-        }
-        CommandCall::ModelThinkingSet { model, levels } => {
-            model_thinking_set(context, account, command_id, fingerprint, model, levels).await
         }
         CommandCall::ModelSet(set) => {
             model_set(context, account, command_id, fingerprint, set).await
@@ -1574,19 +1566,8 @@ async fn execute_inner(
             )
             .await
         }
-        CommandCall::PluginInstall { source } => {
-            plugin_install(context, account, command_id, fingerprint, source, None).await
-        }
         CommandCall::PluginInstallPinned { source, digest } => {
-            plugin_install(
-                context,
-                account,
-                command_id,
-                fingerprint,
-                source,
-                Some(digest),
-            )
-            .await
+            plugin_install(context, account, command_id, fingerprint, source, digest).await
         }
         CommandCall::PluginDetail { plugin } => plugin_detail(context, account, plugin).await,
         CommandCall::PluginPreview { source } => plugin_preview(context, account, source).await,

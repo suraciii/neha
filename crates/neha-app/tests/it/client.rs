@@ -748,10 +748,9 @@ async fn cli_typed_commands_decode_additive_fields_from_a_newer_space() {
     )
     .await
     .expect("message_send decodes additive fields");
-    assert!(matches!(
-        sent,
-        neha_app::client::SendAnswer::Receipt(receipt) if receipt.message == message
-    ));
+    assert_eq!(sent.message, message);
+    assert_eq!(sent.sender, sender);
+    assert!(sent.targets.is_empty());
 
     let works: Vec<neha_record::state::StandingWorkView> = neha_app::client::command_typed(
         &credential,

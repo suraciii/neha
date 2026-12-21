@@ -6,7 +6,6 @@ use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
 use neha::folder::PathStyle;
 use neha::id::Id;
-use neha::record::FULL_ACCESS_CONSENT_VERSION;
 use neha::surface::{
     BotComputer, BotCreate, BotPicture, BotResponseMode, BotSharing, BotUpdate, CommandCall,
     ThinkingLevel,
@@ -27,8 +26,7 @@ mod access;
 mod memory;
 mod sharing;
 
-pub(super) use access::{checked_grant, revocable_grant};
-use access::{is_native_local, parse_full_access, print_shown_access, update_access, write_access};
+use access::{is_native_local, print_shown_access, write_access};
 use memory::{MemoryCommand, memory_rows};
 use neha::memory::MemoryScope;
 use sharing::{
@@ -100,10 +98,7 @@ pub(super) enum BotCommand {
         picture: Option<BotPicture>,
     },
     /// Show your built-in Primary Bot.
-    Primary {
-        #[command(subcommand)]
-        command: Option<BotPrimaryCommand>,
-    },
+    Primary,
     /// Move your Bot to another Computer you own.
     Move {
         /// The Bot identifier or exact name.
@@ -123,61 +118,6 @@ pub(super) enum BotCommand {
     Access {
         /// The Bot identifier or exact name.
         bot: String,
-    },
-    /// Grant your Bot write access to another folder on a fenced Local Computer.
-    ///
-    /// Current native Local Computers run as your machine user and have no
-    /// folder fence, so they ignore grants; the Bot works in its own folder
-    /// inside the Computer's working directory, governed by the Computer's
-    /// execution policy.
-    #[command(hide = true)]
-    Grant {
-        /// The Bot identifier.
-        bot: Id,
-        /// The folder the Bot may also write; it must already exist.
-        path: std::path::PathBuf,
-        /// Grant reading only, without writing.
-        #[arg(long)]
-        read_only: bool,
-        /// The Computer whose access to change; absent changes the Home Computer.
-        #[arg(long)]
-        computer: Option<Id>,
-    },
-    /// Take one granted folder away from your Bot on a fenced Local Computer.
-    ///
-    /// Current native Local Computers have no folder grants to take away.
-    #[command(hide = true)]
-    Revoke {
-        /// The Bot identifier.
-        bot: Id,
-        /// The granted folder to take away.
-        path: std::path::PathBuf,
-        /// Take away a read-only grant instead of a write grant.
-        #[arg(long)]
-        read_only: bool,
-        /// The Computer whose access to change; absent changes the Home Computer.
-        #[arg(long)]
-        computer: Option<Id>,
-    },
-    /// Turn your Bot's full access on or off on a fenced Local Computer.
-    ///
-    /// Current native Local Computers run as your machine user and have no
-    /// folder fence, so full access changes nothing for them; use the
-    /// Computer's execution policy instead.
-    #[command(hide = true)]
-    FullAccess {
-        /// The Bot identifier.
-        bot: Id,
-        /// On removes the folder fence; off restores it. A native Local
-        /// Computer has no folder fence and ignores this.
-        #[arg(action = clap::ArgAction::Set, value_parser = parse_full_access)]
-        full_access: bool,
-        /// The Computer whose access to change; absent changes the Home Computer.
-        #[arg(long)]
-        computer: Option<Id>,
-        /// Turn full access on without asking for confirmation.
-        #[arg(long)]
-        yes: bool,
     },
     /// Let other Users of the Space use your Bot.
     Share {
@@ -259,17 +199,6 @@ pub(super) enum BotSkillCommand {
     },
 }
 
-/// The retired Primary Bot change, kept so its refusal states the rule.
-#[derive(Subcommand)]
-pub(super) enum BotPrimaryCommand {
-    /// Retired: the Primary Bot is built in and cannot be changed.
-    #[command(hide = true)]
-    Set {
-        /// The Bot identifier.
-        bot: Id,
-    },
-}
-
 #[derive(Subcommand)]
 pub(super) enum BotMcpCommand {
     /// Give a Bot the tools of an MCP server.
@@ -310,7 +239,6 @@ fn access_update(bot: Id) -> BotUpdate {
         model: None,
         thinking: None,
         response_mode: None,
-        manage_bots: None,
         instructions: None,
         clear_instructions: false,
     }
@@ -319,57 +247,6 @@ fn access_update(bot: Id) -> BotUpdate {
 /// Whether the saved account owns the Bot an answer carries.
 pub(super) fn owns_bot(credential: &Credential, bot: &BotView) -> bool {
     bot.owner == credential.account.id
-}
-
-/// Prints the risk full access takes and asks the User to confirm it.
-///
-/// `--yes` answers the prompt; a non-interactive run without it is an error,
-/// because silently removing the sandbox from a script would skip the one
-/// decision that asks for.
-pub(super) fn confirm_full_access(
-    bot: Id,
-    yes: bool,
-    interactive: bool,
-    input: &mut impl BufRead,
-    output: &mut impl Write,
-) -> Result<()> {
-    writeln!(
-        output,
-        "Full access starts no sandbox for this Bot: it reads and writes"
-    )?;
-    writeln!(
-        output,
-        "everything this machine's user can, inside and outside its"
-    )?;
-    writeln!(output, "working directory and granted folders.")?;
-    writeln!(
-        output,
-        "It can also read Neha's configuration directory, ~/.config/neha by"
-    )?;
-    writeln!(
-        output,
-        "default, which holds the saved pairing, the machine's token, and CLI"
-    )?;
-    writeln!(output, "sessions.")?;
-    if yes {
-        return Ok(());
-    }
-    if !interactive {
-        bail!(
-            "full access is not confirmed: stdin is not a terminal; pass --yes to turn it on without a prompt"
-        );
-    }
-    write!(
-        output,
-        "Turn full access on for Bot {bot}? Type yes to confirm: "
-    )?;
-    output.flush()?;
-    let mut answer = String::new();
-    if input.read_line(&mut answer)? == 0 || answer.trim() != "yes" {
-        bail!("full access is not confirmed: answer yes to turn it on");
-    }
-
-    Ok(())
 }
 
 /// Prints what Bot deletion removes and asks the Owner to confirm it.
@@ -459,7 +336,7 @@ pub(super) async fn run(command: BotCommand) -> Result<()> {
             )
             .await?
         }
-        BotCommand::Primary { command } => primary(&credential, command).await?,
+        BotCommand::Primary => primary(&credential).await?,
         BotCommand::Move { bot, computer } => {
             let bot = resolve_bot(&credential, &bot).await?;
             let computer = resolve_computer(&credential, &computer).await?;
@@ -473,24 +350,6 @@ pub(super) async fn run(command: BotCommand) -> Result<()> {
             let bot = resolve_bot(&credential, &bot).await?;
             access(&credential, bot).await?
         }
-        BotCommand::Grant {
-            bot,
-            path,
-            read_only,
-            computer,
-        } => grant(&credential, bot, path, read_only, computer).await?,
-        BotCommand::Revoke {
-            bot,
-            path,
-            read_only,
-            computer,
-        } => revoke(&credential, bot, path, read_only, computer).await?,
-        BotCommand::FullAccess {
-            bot,
-            full_access,
-            computer,
-            yes,
-        } => set_full_access(&credential, bot, full_access, computer, yes).await?,
         BotCommand::Share {
             bot,
             everyone,
@@ -673,30 +532,16 @@ async fn set(credential: &Credential, arguments: SetBot) -> Result<()> {
     Ok(())
 }
 
-/// Shows the Primary Bot, or refuses to change it.
-///
-/// The Primary Bot is built in: every User keeps exactly one, so a change
-/// is refused here and nothing is sent to the Space.
-async fn primary(credential: &Credential, command: Option<BotPrimaryCommand>) -> Result<()> {
-    match command {
-        Some(BotPrimaryCommand::Set { bot }) => {
-            bail!(
-                "the Primary Bot is built in and cannot be changed, so Bot {bot} cannot take \
-                 its place; run `neha bot primary` to see it"
-            );
-        }
-        None => {
-            let bots: Vec<BotListEntry> =
-                client::command_typed(credential, CommandCall::BotList).await?;
-            match bots.iter().find(|bot| bot.primary == Some(true)) {
-                Some(bot) => println!(
-                    "Primary Bot: {} ({})",
-                    bot.bot.id,
-                    visible_text(&bot.bot.name)
-                ),
-                None => println!("No Primary Bot."),
-            }
-        }
+/// Shows the built-in Primary Bot.
+async fn primary(credential: &Credential) -> Result<()> {
+    let bots: Vec<BotListEntry> = client::command_typed(credential, CommandCall::BotList).await?;
+    match bots.iter().find(|bot| bot.primary == Some(true)) {
+        Some(bot) => println!(
+            "Primary Bot: {} ({})",
+            bot.bot.id,
+            visible_text(&bot.bot.name)
+        ),
+        None => println!("No Primary Bot."),
     }
 
     Ok(())
@@ -744,123 +589,6 @@ async fn access(credential: &Credential, bot: Id) -> Result<()> {
     let shown: BotShowResult =
         client::command_typed(credential, CommandCall::BotShow { bot }).await?;
     print_shown_access(credential, &shown)?;
-
-    Ok(())
-}
-
-/// Grants a Bot a folder and prints its file access.
-async fn grant(
-    credential: &Credential,
-    bot: Id,
-    path: std::path::PathBuf,
-    read_only: bool,
-    computer: Option<Id>,
-) -> Result<()> {
-    let granted = checked_grant(&path)?;
-    // The Space adds the folder to its current list, so a grant that
-    // arrives with another change cannot overwrite it.
-    let result = update_access(credential, grant_change(bot, granted, read_only, computer)).await?;
-    print_shown_access(credential, &result)?;
-
-    Ok(())
-}
-
-/// Revokes one of a Bot's recorded grants and prints its file access.
-async fn revoke(
-    credential: &Credential,
-    bot: Id,
-    path: std::path::PathBuf,
-    read_only: bool,
-    computer: Option<Id>,
-) -> Result<()> {
-    // Which recorded grant this path names is read first; the change
-    // itself stays one atomic remove command.
-    let shown: BotShowResult =
-        client::command_typed(credential, CommandCall::BotShow { bot }).await?;
-    let recorded = recorded_grants_for(&shown.bot.bot, read_only, computer);
-    let revoked = revocable_grant(&path, recorded)?;
-    let result =
-        update_access(credential, revoke_change(bot, revoked, read_only, computer)).await?;
-    print_shown_access(credential, &result)?;
-
-    Ok(())
-}
-
-/// Selects the recorded grant list that `bot revoke` matches against.
-///
-/// A named Computer's grants live in its own entry; the top-level lists are
-/// the Home Computer's and apply when no Computer was named.
-fn recorded_grants_for(bot: &BotView, read_only: bool, computer: Option<Id>) -> &[String] {
-    let scoped = computer.and_then(|computer| bot.computer_access.get(&computer));
-    match (read_only, scoped) {
-        (true, Some(access)) => access.read_grants.as_slice(),
-        (true, None) => bot.read_grants.as_slice(),
-        (false, Some(access)) => access.grants.as_slice(),
-        (false, None) => bot.grants.as_slice(),
-    }
-}
-
-/// The one access change a grant writes.
-///
-/// A read-only grant lands in `read_grant_add`, a write grant in `grant_add`;
-/// the other list stays untouched so the two levels are independent.
-fn grant_change(bot: Id, granted: String, read_only: bool, computer: Option<Id>) -> BotUpdate {
-    BotUpdate {
-        description: None,
-        clear_description: false,
-        computer,
-        grant_add: (!read_only).then(|| granted.clone()),
-        read_grant_add: read_only.then_some(granted),
-        ..access_update(bot)
-    }
-}
-
-/// The one access change a revoke writes, for the level it names.
-fn revoke_change(bot: Id, revoked: String, read_only: bool, computer: Option<Id>) -> BotUpdate {
-    BotUpdate {
-        description: None,
-        clear_description: false,
-        computer,
-        grant_remove: (!read_only).then(|| revoked.clone()),
-        read_grant_remove: read_only.then_some(revoked),
-        ..access_update(bot)
-    }
-}
-
-/// Turns full access on or off, confirming first, and prints the file access.
-async fn set_full_access(
-    credential: &Credential,
-    bot: Id,
-    full_access: bool,
-    computer: Option<Id>,
-    yes: bool,
-) -> Result<()> {
-    if full_access {
-        let stdin = std::io::stdin();
-        confirm_full_access(
-            bot,
-            yes,
-            stdin.is_terminal(),
-            &mut stdin.lock(),
-            &mut std::io::stdout().lock(),
-        )?;
-    }
-    let result = update_access(
-        credential,
-        BotUpdate {
-            description: None,
-            clear_description: false,
-            computer,
-            full_access: Some(full_access),
-            // The confirmation asked for this range under this rule;
-            // the Space records the answer only when it carries the
-            // version it states.
-            full_access_consent: full_access.then_some(FULL_ACCESS_CONSENT_VERSION),
-            ..access_update(bot)
-        },
-    )
-    .await?;
-    print_shown_access(credential, &result)?;
 
     Ok(())
 }
@@ -1340,9 +1068,8 @@ pub(super) fn computer_kind_label(kind: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use neha::folder::PathStyle;
-    use neha::id::Id;
 
-    use super::{bot_workspace, grant_change, revoke_change};
+    use super::bot_workspace;
 
     #[test]
     fn a_workspace_path_uses_the_computers_separator() {
@@ -1387,106 +1114,5 @@ mod tests {
                 "another User's redacted view must not print the Bot folder as a Workspace"
             );
         }
-    }
-
-    #[test]
-    fn a_grant_and_revoke_name_one_access_level() {
-        let bot = Id::new();
-
-        let read_grant = grant_change(bot, "/data/reference".to_owned(), true, None);
-        assert_eq!(
-            read_grant.read_grant_add.as_deref(),
-            Some("/data/reference"),
-            "a read-only grant lands in the read list"
-        );
-        assert!(
-            read_grant.grant_add.is_none(),
-            "a read-only grant never widens write access"
-        );
-
-        let write_grant = grant_change(bot, "/data/project".to_owned(), false, None);
-        assert_eq!(
-            write_grant.grant_add.as_deref(),
-            Some("/data/project"),
-            "a write grant lands in the write list"
-        );
-        assert!(write_grant.read_grant_add.is_none());
-
-        let read_revoke = revoke_change(bot, "/data/reference".to_owned(), true, None);
-        assert_eq!(
-            read_revoke.read_grant_remove.as_deref(),
-            Some("/data/reference"),
-            "a read-only revoke removes only the read level"
-        );
-        assert!(
-            read_revoke.grant_remove.is_none(),
-            "a read-only revoke leaves a write grant for the same folder alone"
-        );
-
-        let write_revoke = revoke_change(bot, "/data/project".to_owned(), false, None);
-        assert_eq!(write_revoke.grant_remove.as_deref(), Some("/data/project"));
-        assert!(write_revoke.read_grant_remove.is_none());
-
-        let granted = Id::new();
-        let scoped_revoke = revoke_change(bot, "/data/shared".to_owned(), false, Some(granted));
-        assert_eq!(scoped_revoke.computer, Some(granted));
-        assert_eq!(scoped_revoke.grant_remove.as_deref(), Some("/data/shared"));
-
-        let mut view = neha_record::state::BotView {
-            workspace_dir: None,
-            id: bot,
-            owner: Id::new(),
-            owner_memory_count: None,
-            uses_personal_model: None,
-            access: neha::record::BotAccess::OwnerOnly,
-            manage_bots: false,
-            name: "Scout".to_owned(),
-            description: None,
-            instructions: None,
-            computer: Id::new(),
-            chat: Id::new(),
-            created: neha::time::Timestamp::UNIX_EPOCH,
-            full_access: false,
-            grants: vec!["/home/write".to_owned()],
-            read_grants: vec!["/home/read".to_owned()],
-            thinking: None,
-            model: None,
-            model_name: None,
-            skills: Vec::new(),
-            mcps: Vec::new(),
-            picture: None,
-            response_mode: Default::default(),
-            usage: neha_record::state::BotUsage::default(),
-            computer_access: std::collections::HashMap::from([(
-                granted,
-                neha_record::state::ComputerAccess {
-                    full_access: false,
-                    grants: vec!["/data/shared".to_owned()],
-                    read_grants: vec!["/data/ref".to_owned()],
-                },
-            )]),
-            granted_computers: vec![granted],
-        };
-        assert_eq!(
-            super::recorded_grants_for(&view, false, None),
-            &["/home/write"]
-        );
-        assert_eq!(
-            super::recorded_grants_for(&view, true, None),
-            &["/home/read"]
-        );
-        assert_eq!(
-            super::recorded_grants_for(&view, false, Some(granted)),
-            &["/data/shared"]
-        );
-        assert_eq!(
-            super::recorded_grants_for(&view, true, Some(granted)),
-            &["/data/ref"]
-        );
-        view.computer_access.clear();
-        assert_eq!(
-            super::recorded_grants_for(&view, false, Some(granted)),
-            &["/home/write"]
-        );
     }
 }

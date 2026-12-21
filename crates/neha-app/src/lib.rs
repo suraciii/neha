@@ -9,7 +9,3 @@ pub mod client;
 pub mod computer;
 pub(crate) mod host;
 pub(crate) mod relay;
-
-#[cfg(feature = "test-support")]
-#[doc(hidden)]
-pub use cli::test_support;

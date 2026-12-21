@@ -183,7 +183,6 @@ async fn a_local_space_exports_a_verified_redacted_archive_and_selects_its_space
         &[
             "vault",
             "set",
-            "secret",
             "site-api-key",
             "--label",
             "Deploy key",

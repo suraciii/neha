@@ -110,7 +110,7 @@ async fn a_bot_asks_for_a_credential_and_the_run_resumes_with_it() {
         last_message(&mut socket, chat).await["text"],
         "I have the key."
     );
-    let messages = command(
+    let messages = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -262,9 +262,9 @@ async fn a_bot_asks_for_a_credential_and_the_run_resumes_with_it() {
         );
     }
 
-    // The vault capability streams the events, and no record event or command
-    // result carries the value.
-    let mut reader = open_socket_with(&running, &token, &[neha::surface::VAULT_CAPABILITY]).await;
+    // The record streams the events, and no record event or command result
+    // carries the value.
+    let mut reader = open_socket_with(&running, &token, &[]).await;
     let (_cursor, snapshot) = snapshot_events(&mut reader).await;
     for kind in [
         EventKind::VaultRequested,
@@ -273,7 +273,7 @@ async fn a_bot_asks_for_a_credential_and_the_run_resumes_with_it() {
     ] {
         assert!(
             snapshot.iter().any(|event| event.kind == kind),
-            "the vault capability streams {kind:?}"
+            "the record streams {kind:?}"
         );
     }
     let snapshot_values: Vec<Value> = snapshot
@@ -1724,75 +1724,6 @@ async fn a_legacy_file_is_ignored_after_a_restart() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_baseline_vault_client_never_receives_the_generation_reference() {
-    let (_dir, running, invite) = running().await;
-    let (mut admin, token) = admin(&running, &invite).await;
-    let first = save_secret(
-        &mut admin,
-        "first-api-key",
-        "First API key",
-        "Call the first site",
-        "sk-first-baseline-value",
-    )
-    .await;
-
-    // Catch-up: a subscriber that declared only the original `vault`
-    // capability reads the published shape, which rejects unknown keys.
-    let mut baseline = open_socket_with(&running, &token, &["vault"]).await;
-    subscribe(&mut baseline).await;
-    let (catch_up, event) = next_vault_saved(&mut baseline, first).await;
-    assert!(catch_up, "the first entry arrives in the catch-up snapshot");
-    assert!(
-        event.data.get("sealed").is_none(),
-        "a baseline reader never sees the generation: {}",
-        event.data
-    );
-    serde_json::from_value::<BaselineVaultSaved>(event.data.clone())
-        .expect("the published decoder accepts the projected save");
-
-    // A caller that named `vault_update` reads the generation in catch-up.
-    let mut capable = open_socket_with(&running, &token, &["vault", "vault_update"]).await;
-    subscribe(&mut capable).await;
-    let (catch_up, event) = next_vault_saved(&mut capable, first).await;
-    assert!(catch_up);
-    assert!(
-        event.data["sealed"].is_string(),
-        "a capable reader sees the generation: {}",
-        event.data
-    );
-
-    // Live: the same two subscribers receive a save that happens now.
-    let second = save_secret(
-        &mut admin,
-        "second-api-key",
-        "Second API key",
-        "Call the second site",
-        "sk-second-baseline-value",
-    )
-    .await;
-    let (catch_up, event) = next_vault_saved(&mut baseline, second).await;
-    assert!(!catch_up, "the second entry arrives as a live event");
-    assert!(
-        event.data.get("sealed").is_none(),
-        "a baseline reader never sees the live generation: {}",
-        event.data
-    );
-    serde_json::from_value::<BaselineVaultSaved>(event.data.clone())
-        .expect("the published decoder accepts the live save");
-    let (catch_up, event) = next_vault_saved(&mut capable, second).await;
-    assert!(!catch_up);
-    assert_eq!(
-        event.data["sealed"],
-        json!(projected_generation(&running, second).unwrap())
-    );
-
-    baseline.close(None).await.unwrap();
-    capable.close(None).await.unwrap();
-    admin.close(None).await.unwrap();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_bots_change_mid_run_changes_the_next_actions_environment() {
     let (_dir, running, invite) = running().await;
     let value = "sk-bots-mid-run-value-9";
@@ -2987,7 +2918,7 @@ async fn a_session_keeps_scrubbing_a_deleted_vault_value() {
 #[tokio::test(flavor = "multi_thread")]
 async fn ephemeral_only_otp_request_types_blindly_without_second_approval_and_cleans_up() {
     let (_dir, running, invite, tokens, supervisor_task) = worker_running().await;
-    let (mut socket, token) = admin(&running, &invite).await;
+    let (mut socket, _token) = admin(&running, &invite).await;
     let otp = "482910";
     let (base, provider_task, recorded) = scripted_provider_recording(vec![
         // Run 1: omit both `kind` and `name` with `ephemeral_only: true`.
@@ -3057,44 +2988,14 @@ async fn ephemeral_only_otp_request_types_blindly_without_second_approval_and_cl
     let shown = wait_status(&mut socket, run, "waiting").await;
     let request = id_of(&shown["vault_request"]);
 
-    // `vault_list` degrades `ephemeral_only` and `one_time_code` for an older
-    // socket lacking `vault_secure_forms`, while a capable socket reads both
-    // plus the chronological `seq`.
-    let older_listed = command(
+    // `vault_list` carries the one-off secure form and its format, plus the
+    // chronological `seq`.
+    let listed = command(
         &mut socket,
         Id::new(),
         CommandCall::VaultList { chat: Some(chat) },
     )
     .await;
-    let older_card = older_listed["requests"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|row| row["request"] == json!(request))
-        .expect("older client still lists the waiting request");
-    assert!(older_card.get("ephemeral_only").is_none(), "{older_card}");
-    assert!(
-        older_card["schema"]["fields"][0].get("format").is_none(),
-        "one_time_code degrades for older clients: {older_card}"
-    );
-
-    let mut capable = open_socket_with(
-        &running,
-        &token,
-        &[
-            neha::surface::VAULT_CAPABILITY,
-            neha::surface::VAULT_STRUCTURED_CAPABILITY,
-            neha::surface::VAULT_SECURE_FORMS_CAPABILITY,
-        ],
-    )
-    .await;
-    let listed = command(
-        &mut capable,
-        Id::new(),
-        CommandCall::VaultList { chat: Some(chat) },
-    )
-    .await;
-    capable.close(None).await.unwrap();
     let card = listed["requests"]
         .as_array()
         .unwrap()

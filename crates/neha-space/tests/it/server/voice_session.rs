@@ -579,7 +579,7 @@ async fn ledger_rows(running: &Running, account: Id) -> Vec<UsageRecordRow> {
 }
 
 async fn chat_messages(socket: &mut Socket, chat: Id) -> Vec<Value> {
-    command(
+    read_messages(
         socket,
         Id::new(),
         CommandCall::ChatRead {

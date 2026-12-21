@@ -388,7 +388,7 @@ async fn install_one_server_package(
         ..PluginsConfig::default()
     });
     let context = space.context();
-    let installed = super::super::plugin_install(
+    let installed = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         Id::new(),
@@ -564,7 +564,7 @@ async fn the_install_refuses_a_package_this_neha_version_is_outside() {
     assert_eq!(preview.result["compatible"], json!(false));
 
     let error = refused(
-        super::super::plugin_install(
+        super::super::unpinned_plugin_install_for_test(
             &context,
             &admin,
             Id::new(),
@@ -587,7 +587,7 @@ async fn the_package_page_states_the_installed_package_and_what_it_brought() {
     let context = space.context();
     let admin = account(true);
 
-    let installed = super::super::plugin_install(
+    let installed = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         Id::new(),
@@ -661,7 +661,7 @@ async fn the_package_page_answers_not_found_when_the_pinned_copy_is_gone() {
     let context = space.context();
     let admin = account(true);
 
-    let installed = super::super::plugin_install(
+    let installed = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         Id::new(),
@@ -694,7 +694,7 @@ async fn the_package_page_rejects_an_archive_that_changed_under_its_digest() {
     space.set_plugins_config(config);
     let context = space.context();
     let admin = account(true);
-    let installed = super::super::plugin_install(
+    let installed = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         Id::new(),
@@ -738,7 +738,7 @@ async fn the_package_page_preserves_an_unavailable_file_store_error() {
     space.set_plugins_config(config);
     let context = space.context();
     let admin = account(true);
-    let installed = super::super::plugin_install(
+    let installed = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         Id::new(),
@@ -774,7 +774,7 @@ async fn a_start_imports_a_legacy_package_but_a_later_missing_object_stays_missi
     space.set_plugins_config(config);
     let context = space.context();
     let admin = account(true);
-    let installed = super::super::plugin_install(
+    let installed = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         Id::new(),
@@ -822,7 +822,7 @@ async fn a_start_without_legacy_packages_reads_no_archive_bodies() {
     space.set_plugins_config(config);
     let context = space.context();
     let admin = account(true);
-    super::super::plugin_install(
+    super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         Id::new(),
@@ -850,7 +850,7 @@ async fn a_start_checks_an_existing_legacy_candidate_by_metadata_only() {
     space.set_plugins_config(config);
     let context = space.context();
     let admin = account(true);
-    let installed = super::super::plugin_install(
+    let installed = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         Id::new(),
@@ -880,7 +880,7 @@ async fn the_preview_states_what_the_install_would_skip() {
     space.set_plugins_config(config);
     let context = space.context();
     let admin = account(true);
-    super::super::plugin_install(
+    super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         Id::new(),
@@ -922,7 +922,7 @@ async fn the_preview_states_what_the_install_would_skip() {
         "{preview_skipped:?}"
     );
 
-    let installed = super::super::plugin_install(
+    let installed = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         Id::new(),
@@ -967,7 +967,7 @@ async fn the_install_refuses_a_source_that_changed_after_it_was_read() {
     .unwrap();
 
     let error = refused(
-        super::super::plugin_install(
+        super::super::unpinned_plugin_install_for_test(
             &context,
             &admin,
             Id::new(),
@@ -1019,7 +1019,7 @@ async fn a_page_does_not_link_a_homepage_that_is_too_long() {
         "{skipped:?}"
     );
 
-    let installed = super::super::plugin_install(
+    let installed = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         Id::new(),
@@ -1120,7 +1120,7 @@ async fn a_member_cannot_preview_a_source_but_can_read_an_installed_package() {
     let admin = account(true);
     let member = account(false);
 
-    let installed = super::super::plugin_install(
+    let installed = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         Id::new(),
@@ -1158,7 +1158,7 @@ async fn the_admin_installs_a_package_from_a_directory() {
     let admin = account(true);
     let context = space.context();
 
-    let installed = super::super::plugin_install(
+    let installed = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         Id::new(),
@@ -1330,7 +1330,7 @@ async fn a_package_passes_setup_and_read_only_through_and_can_remove_read_only()
         .unwrap();
     assert_eq!(preview.result["setup"], expected_setup);
 
-    let installed = plugin_install(
+    let installed = unpinned_plugin_install_for_test(
         &context,
         &admin,
         Id::new(),
@@ -1373,7 +1373,7 @@ async fn a_package_passes_setup_and_read_only_through_and_can_remove_read_only()
     // Removing readOnly from the manifest takes effect on unchanged script
     // bytes, while the external-read gate stays.
     write_manifest("1.0.1", false);
-    plugin_install(
+    unpinned_plugin_install_for_test(
         &context,
         &admin,
         Id::new(),
@@ -1443,7 +1443,7 @@ async fn a_long_directory_source_identity_survives_preview_and_install() {
         .unwrap();
     assert_eq!(preview.result["source"], json!(source));
     assert_eq!(preview.result["compatible"], json!(true));
-    let installed = super::super::plugin_install(
+    let installed = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         Id::new(),
@@ -1540,7 +1540,7 @@ async fn installing_a_package_skips_stdio_servers_with_migration_guidance() {
         "{preview_skipped:?}"
     );
 
-    let installed = super::super::plugin_install(
+    let installed = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         Id::new(),
@@ -1611,7 +1611,7 @@ async fn installing_a_package_again_replaces_it() {
     let admin = account(true);
     let context = space.context();
     let source = package.display().to_string();
-    let first = super::super::plugin_install(
+    let first = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         Id::new(),
@@ -1633,7 +1633,7 @@ async fn installing_a_package_again_replaces_it() {
     // The same package at a new version is a new digest: it replaces the
     // package the Space holds under that name.
     write_package_source(&space, "2.0.0");
-    let second = super::super::plugin_install(
+    let second = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         Id::new(),
@@ -1717,7 +1717,7 @@ async fn ordinary_installs_keep_version_replacement_behavior() {
     let admin = account(true);
     let context = space.context();
     let source = package.display().to_string();
-    let first = super::super::plugin_install(
+    let first = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         Id::new(),
@@ -1731,7 +1731,7 @@ async fn ordinary_installs_keep_version_replacement_behavior() {
     let before_seq = space.plane.store.last_seq().await.unwrap();
 
     write_package_source(&space, "1.1.0");
-    let older = super::super::plugin_install(
+    let older = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         Id::new(),
@@ -1745,7 +1745,7 @@ async fn ordinary_installs_keep_version_replacement_behavior() {
     assert!(space.plane.store.last_seq().await.unwrap() > before_seq);
 
     write_package_source(&space, "1.3.0");
-    let upgraded = super::super::plugin_install(
+    let upgraded = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         Id::new(),
@@ -1758,7 +1758,7 @@ async fn ordinary_installs_keep_version_replacement_behavior() {
     assert_eq!(upgraded.result["version"], json!("1.3.0"));
 
     // Equal versions keep the existing reinstall behavior.
-    let same = super::super::plugin_install(
+    let same = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         Id::new(),
@@ -1780,7 +1780,7 @@ async fn ordinary_installs_keep_version_replacement_behavior() {
         ),
     )
     .unwrap();
-    let unversioned = super::super::plugin_install(
+    let unversioned = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         Id::new(),
@@ -1794,7 +1794,7 @@ async fn ordinary_installs_keep_version_replacement_behavior() {
 
     // A missing old version is allowed too.
     write_package_source(&space, "1.4.0");
-    let versioned = super::super::plugin_install(
+    let versioned = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         Id::new(),
@@ -2083,7 +2083,7 @@ async fn replacing_a_package_at_the_server_limit_does_not_double_count_its_slot(
         .unwrap();
     assert_eq!(preview.result["servers"].as_array().unwrap().len(), 1);
     assert_eq!(preview.result["skipped"], json!([]));
-    let installed = super::super::plugin_install(
+    let installed = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         Id::new(),
@@ -2136,7 +2136,7 @@ async fn a_package_upgrade_preserves_credentials_bindings_and_rules_and_cleans_r
     let admin = account(true);
     let context = space.context();
     let source = package.display().to_string();
-    let first = super::super::plugin_install(
+    let first = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         Id::new(),
@@ -2233,7 +2233,7 @@ async fn a_package_upgrade_preserves_credentials_bindings_and_rules_and_cleans_r
         ],
     );
     let second_command = Id::new();
-    let second = super::super::plugin_install(
+    let second = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         second_command,
@@ -2450,7 +2450,7 @@ async fn a_package_upgrade_preserves_credentials_bindings_and_rules_and_cleans_r
             ("fresh", "Fresh.", "Fresh body."),
         ],
     );
-    let third = super::super::plugin_install(
+    let third = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         Id::new(),
@@ -2635,7 +2635,7 @@ async fn changing_a_package_source_replaces_every_component_identity() {
     });
     let admin = account(true);
     let context = space.context();
-    let first = super::super::plugin_install(
+    let first = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         Id::new(),
@@ -2661,7 +2661,7 @@ async fn changing_a_package_source_replaces_every_component_identity() {
     // none of the old component identities or their authority may carry over.
     let other = package.with_file_name("weekly-other");
     std::fs::rename(&package, &other).unwrap();
-    let second = super::super::plugin_install(
+    let second = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         Id::new(),
@@ -2798,7 +2798,7 @@ async fn an_old_package_without_source_identity_rebuilds_components() {
         .unwrap();
 
     let context = space.context();
-    let upgraded = super::super::plugin_install(
+    let upgraded = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         Id::new(),
@@ -2877,7 +2877,7 @@ async fn upgrade_and_uninstall_remove_replaced_server_credentials_atomically() {
         .store
         .refuse_next_append_before_commit_for_test("upgrade:rollback");
     let failed = refused(
-        super::super::plugin_install(
+        super::super::unpinned_plugin_install_for_test(
             &context,
             &admin,
             Id::new(),
@@ -2903,7 +2903,7 @@ async fn upgrade_and_uninstall_remove_replaced_server_credentials_atomically() {
 
     // Committing the upgrade removes the old server and its credential in one
     // transaction while keeping the immutable archive.
-    let upgraded = super::super::plugin_install(
+    let upgraded = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         Id::new(),
@@ -3016,7 +3016,7 @@ async fn an_upgrade_removes_another_users_rules_only_for_removed_components() {
     });
     let context = space.context();
     let source = package.display().to_string();
-    let first = super::super::plugin_install(
+    let first = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         Id::new(),
@@ -3076,7 +3076,7 @@ async fn an_upgrade_removes_another_users_rules_only_for_removed_components() {
         ),
     )
     .unwrap();
-    let upgraded = super::super::plugin_install(
+    let upgraded = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         Id::new(),
@@ -3152,7 +3152,7 @@ async fn a_package_part_the_space_already_holds_is_skipped() {
     });
     let admin = account(true);
     let context = space.context();
-    let installed = super::super::plugin_install(
+    let installed = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         Id::new(),
@@ -3220,7 +3220,7 @@ async fn a_package_header_that_carries_a_credential_skips_the_server() {
     let admin = account(true);
     let context = space.context();
 
-    let installed = super::super::plugin_install(
+    let installed = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         Id::new(),
@@ -3282,7 +3282,7 @@ async fn a_package_server_drops_a_header_the_client_generates() {
     let admin = account(true);
     let context = space.context();
 
-    let installed = super::super::plugin_install(
+    let installed = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         Id::new(),
@@ -3345,7 +3345,7 @@ async fn a_broken_mcp_configuration_does_not_stop_a_packages_skills() {
     let admin = account(true);
     let context = space.context();
 
-    let installed = super::super::plugin_install(
+    let installed = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         Id::new(),
@@ -3389,7 +3389,7 @@ async fn an_install_stores_one_reusable_archive_and_no_local_package_directory()
     let context = space.context();
     let source = package.display().to_string();
 
-    let first = super::super::plugin_install(
+    let first = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         Id::new(),
@@ -3408,7 +3408,7 @@ async fn an_install_stores_one_reusable_archive_and_no_local_package_directory()
     assert!(!archive.is_empty());
 
     // The same bytes install again: the named object is reused.
-    let second = super::super::plugin_install(
+    let second = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         Id::new(),
@@ -3451,7 +3451,7 @@ async fn a_failed_archive_write_leaves_no_record_and_a_retry_installs() {
 
     let command = Id::new();
     let error = refused(
-        super::super::plugin_install(
+        super::super::unpinned_plugin_install_for_test(
             &context,
             &admin,
             command,
@@ -3471,7 +3471,7 @@ async fn a_failed_archive_write_leaves_no_record_and_a_retry_installs() {
 
     // With the blocking file gone, the same command installs.
     std::fs::remove_file(&blocked).unwrap();
-    let installed = super::super::plugin_install(
+    let installed = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         command,
@@ -3649,7 +3649,7 @@ async fn a_replayed_removal_keeps_a_later_installation_of_the_same_bytes() {
     let context = space.context();
     let source = package.display().to_string();
 
-    let first = super::super::plugin_install(
+    let first = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         Id::new(),
@@ -3676,7 +3676,7 @@ async fn a_replayed_removal_keeps_a_later_installation_of_the_same_bytes() {
 
     // The same bytes install again: a new package, with a new server and
     // skill, reusing the stored archive under the old removal's digest.
-    let second = super::super::plugin_install(
+    let second = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         Id::new(),
@@ -3743,7 +3743,7 @@ async fn replaying_a_replacing_install_keeps_archives_and_preserves_clean_state(
     let context = space.context();
     let source = package.display().to_string();
 
-    let first = super::super::plugin_install(
+    let first = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         Id::new(),
@@ -3781,10 +3781,16 @@ async fn replaying_a_replacing_install_keeps_archives_and_preserves_clean_state(
     )
     .unwrap();
     let command = Id::new();
-    let second =
-        super::super::plugin_install(&context, &admin, command, "second".to_owned(), source, None)
-            .await
-            .unwrap();
+    let second = super::super::unpinned_plugin_install_for_test(
+        &context,
+        &admin,
+        command,
+        "second".to_owned(),
+        source,
+        None,
+    )
+    .await
+    .unwrap();
     let second_digest = second.result["digest"].as_str().unwrap().to_owned();
     let second_archive = space
         .plane
@@ -3804,7 +3810,7 @@ async fn replaying_a_replacing_install_keeps_archives_and_preserves_clean_state(
         None
     );
 
-    let replay = super::super::plugin_install(
+    let replay = super::super::unpinned_plugin_install_for_test(
         &context,
         &admin,
         command,

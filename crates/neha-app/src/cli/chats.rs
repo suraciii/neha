@@ -656,18 +656,8 @@ pub(super) async fn chat(command: ChatCommand) -> Result<()> {
                 app_context: Vec::new(),
                 locale: None,
             });
-            let answer = client::command_message_send(&credential, command).await?;
-            let result: MessageSendResult = match answer {
-                client::SendAnswer::Receipt(result) => result,
-                client::SendAnswer::Legacy { run, status } => {
-                    // A command recorded before the receipt still settles when
-                    // its Run ends. That result is terminal, so print it rather
-                    // than waiting again.
-                    println!("{}", legacy_send_line(run, &status));
-                    print_uploaded_files(&uploaded);
-                    return Ok(());
-                }
-            };
+            let result: MessageSendResult =
+                client::command_message_send(&credential, command).await?;
             if no_wait {
                 report_send_targets(&result);
                 print_uploaded_files(&uploaded);
@@ -836,14 +826,6 @@ fn in_flight_override(mode: Option<&str>, steer: bool, queue: bool) -> Option<In
     mode.map(|mode| InFlightMode::parse(mode).expect("clap checked the mode"))
         .or_else(|| queue.then_some(InFlightMode::Queue))
         .or_else(|| steer.then_some(InFlightMode::Steer))
-}
-
-/// Formats the terminal output of a pre-receipt legacy `message_send` replay.
-fn legacy_send_line(run: Option<Id>, status: &str) -> String {
-    match run {
-        Some(run) => format!("  run {run} ({status})"),
-        None => status.to_owned(),
-    }
 }
 
 /// Reports the targets of a `--no-wait` send.
@@ -2369,12 +2351,6 @@ mod tests {
             String::from_utf8(empty).unwrap(),
             format!("Sent {message}.\n")
         );
-
-        assert_eq!(
-            super::legacy_send_line(Some(run), "succeeded"),
-            format!("  run {run} (succeeded)")
-        );
-        assert_eq!(super::legacy_send_line(None, "sent"), "sent");
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! The `neha automation` command family, with `standing-work` as its alias.
+//! The `neha automation` command family.
 
 use std::io::Write;
 

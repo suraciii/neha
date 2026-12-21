@@ -1,16 +1,11 @@
 use super::{
-    BotComputer, BotCreate, BotPicture, BotPictureColour, BotUpdate, COMPACTION_CAPABILITY,
-    CatCoatsId, CatEarsId, ClientFrame, CommandCall, ENTITY_DESCRIPTION_CAPABILITY, GrokbotGaze,
-    GrokbotShape, GummyMaterial, MCP_OAUTH_CLIENT_CAPABILITY, MCP_SERVER_AUTH_REQUIRED_CAPABILITY,
-    MEMORY_CAPABILITY, McpAdd, MessageSend, PACKAGE_REPORT_CAPABILITY, PLAN_CAPABILITY,
+    BotComputer, BotCreate, BotPicture, BotPictureColour, BotUpdate, CatCoatsId, CatEarsId,
+    ClientFrame, CommandCall, GrokbotGaze, GrokbotShape, GummyMaterial, McpAdd, MessageSend,
     PixelGuildCompanion, PixelGuildVariant, ProcessSessionInspect, ProcessSessionList,
-    ProcessSessionStop, ProviderAdd, ProviderProtocol, QUESTION_CAPABILITY, SCREEN_CAPABILITY,
-    STANDING_WORK_CAPABILITY, ServerFrame, Thinking, ThinkingApi, ThinkingLevel,
-    ThinkingLevelInput, VAULT_CAPABILITY, VAULT_STRUCTURED_CAPABILITY, VAULT_UPDATE_CAPABILITY,
-    VaultSecret, VaultSet, VaultSubmission, VaultUpdate, event_capability, parse_client_frame,
+    ProcessSessionStop, ProviderAdd, ProviderProtocol, ServerFrame, Thinking, ThinkingApi,
+    ThinkingLevel, VaultSecret, VaultSet, VaultSubmission, VaultUpdate, parse_client_frame,
 };
 use crate::id::Id;
-use crate::record::EventKind;
 
 #[test]
 fn process_session_requests_reject_unknown_fields() {
@@ -411,8 +406,6 @@ fn bot_update_carries_a_model_and_thinking() {
         model: Some(model),
         thinking: Some(ThinkingLevel::Low),
         response_mode: None,
-        manage_bots: None,
-
         instructions: None,
         clear_instructions: false,
         computer: None,
@@ -444,8 +437,6 @@ fn bot_update_carries_a_model_and_thinking() {
             model: None,
             thinking: None,
             response_mode: None,
-            manage_bots: None,
-
             instructions: None,
             clear_instructions: false,
             computer: None,
@@ -475,8 +466,6 @@ fn a_bot_update_can_reset_a_choice() {
         model: None,
         thinking: None,
         response_mode: None,
-        manage_bots: None,
-
         instructions: None,
         clear_instructions: false,
         computer: None,
@@ -522,8 +511,6 @@ fn a_bot_update_names_its_new_name_when_it_has_one() {
         model: None,
         thinking: None,
         response_mode: None,
-        manage_bots: None,
-
         instructions: None,
         clear_instructions: false,
         computer: None,
@@ -559,8 +546,6 @@ fn a_bot_update_names_its_new_name_when_it_has_one() {
             model: None,
             thinking: None,
             response_mode: None,
-            manage_bots: None,
-
             instructions: None,
             clear_instructions: false,
             computer: None,
@@ -610,51 +595,6 @@ fn the_default_mapping_names_the_value_each_level_sends() {
         restricted.api_for(ThinkingLevel::Low),
         None,
         "a level outside the restriction is not offered"
-    );
-}
-
-#[test]
-fn model_thinking_set_round_trips_and_resets_by_omission() {
-    let model = Id::new();
-    let command = CommandCall::ModelThinkingSet {
-        model,
-        levels: Some(vec![
-            ThinkingLevelInput {
-                level: ThinkingLevel::Off,
-                api: None,
-            },
-            ThinkingLevelInput {
-                level: ThinkingLevel::High,
-                api: Some("xhigh".to_owned()),
-            },
-        ]),
-    };
-    let text = serde_json::to_string(&command).unwrap();
-    assert!(text.contains("\"name\":\"model_thinking_set\""), "{text}");
-    assert!(text.contains("\"level\":\"high\""), "{text}");
-    assert!(text.contains("\"api\":\"xhigh\""), "{text}");
-    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), command);
-
-    // An omitted list resets the Model.
-    let reset: CommandCall = serde_json::from_str(&format!(
-        "{{\"name\":\"model_thinking_set\",\"args\":{{\"model\":\"{model}\"}}}}"
-    ))
-    .unwrap();
-    assert_eq!(
-        reset,
-        CommandCall::ModelThinkingSet {
-            model,
-            levels: None
-        }
-    );
-    let text = serde_json::to_string(&CommandCall::ModelThinkingSet {
-        model,
-        levels: None,
-    })
-    .unwrap();
-    assert!(
-        !text.contains("levels"),
-        "a reset omits the level list: {text}"
     );
 }
 
@@ -872,16 +812,6 @@ fn old_hello_and_protocol_error_frames_still_decode() {
             code: None,
             release: None,
         }
-    );
-}
-
-#[test]
-fn a_group_update_needs_the_description_capability() {
-    // A client without this capability has a closed `EventKind`, so the Space
-    // never sends it the kind; a capable client reads the new description.
-    assert_eq!(
-        event_capability(EventKind::GroupUpdated),
-        Some(ENTITY_DESCRIPTION_CAPABILITY)
     );
 }
 
@@ -1216,115 +1146,7 @@ fn a_vault_value_never_prints_but_keeps_its_wire_shape() {
 }
 
 #[test]
-fn the_vault_capability_admits_the_vault_kinds() {
-    for kind in [
-        crate::record::EventKind::VaultRequested,
-        crate::record::EventKind::VaultSaved,
-        crate::record::EventKind::VaultAnswered,
-        crate::record::EventKind::VaultDeclined,
-        crate::record::EventKind::VaultRemoved,
-        crate::record::EventKind::VaultUsed,
-    ] {
-        assert_eq!(event_capability(kind), Some(VAULT_CAPABILITY));
-    }
-    // A capability admits only the kinds it was published with: the update
-    // kind needs its own, so a client that reads the six never misses it.
-    assert_eq!(
-        event_capability(crate::record::EventKind::VaultUpdated),
-        Some(VAULT_UPDATE_CAPABILITY)
-    );
-    // A grant only a schema-aware client can read needs the structured one.
-    assert_eq!(
-        event_capability(crate::record::EventKind::VaultRequestGranted),
-        Some(VAULT_STRUCTURED_CAPABILITY)
-    );
-    assert_eq!(
-        crate::record::EventKind::VaultRequestGranted.class(),
-        crate::event::EventClass::Presentation
-    );
-}
-
-#[test]
-fn the_memory_capability_admits_the_memory_kinds() {
-    let memory_kinds = [
-        crate::record::EventKind::MemoryAdded,
-        crate::record::EventKind::MemoryRemoved,
-        crate::record::EventKind::MemoryAnswered,
-    ];
-    for kind in memory_kinds {
-        assert_eq!(event_capability(kind), Some(MEMORY_CAPABILITY));
-    }
-    assert_eq!(
-        event_capability(crate::record::EventKind::ChatCompacted),
-        Some(COMPACTION_CAPABILITY)
-    );
-    assert_eq!(
-        event_capability(crate::record::EventKind::RunPlanned),
-        Some(PLAN_CAPABILITY)
-    );
-    assert_eq!(
-        event_capability(crate::record::EventKind::PluginReported),
-        Some(PACKAGE_REPORT_CAPABILITY)
-    );
-    for kind in [
-        crate::record::EventKind::ScreenControl,
-        crate::record::EventKind::RunWaiting,
-        crate::record::EventKind::RunResumed,
-    ] {
-        assert_eq!(event_capability(kind), Some(SCREEN_CAPABILITY));
-    }
-    for kind in [
-        crate::record::EventKind::StandingWorkAdded,
-        crate::record::EventKind::StandingWorkUpdated,
-        crate::record::EventKind::StandingWorkRemoved,
-        crate::record::EventKind::StandingWorkFired,
-        crate::record::EventKind::StandingWorkFingerprint,
-        crate::record::EventKind::StandingWorkAutoPaused,
-    ] {
-        assert_eq!(event_capability(kind), Some(STANDING_WORK_CAPABILITY));
-    }
-    for kind in [
-        crate::record::EventKind::QuestionRequested,
-        crate::record::EventKind::QuestionDecided,
-        crate::record::EventKind::QuestionExpired,
-    ] {
-        assert_eq!(event_capability(kind), Some(QUESTION_CAPABILITY));
-    }
-    for kind in [
-        crate::record::EventKind::MessageAdded,
-        crate::record::EventKind::RunReply,
-    ] {
-        assert_eq!(
-            event_capability(kind),
-            None,
-            "an older kind needs no capability"
-        );
-    }
-}
-
-#[test]
-fn the_approval_exceptions_capability_admits_the_exception_kinds() {
-    for kind in [
-        EventKind::ApprovalExceptionAdded,
-        EventKind::ApprovalExceptionRemoved,
-        EventKind::ApprovalExceptionToggled,
-    ] {
-        assert_eq!(
-            event_capability(kind),
-            Some(crate::surface::APPROVAL_EXCEPTIONS_CAPABILITY)
-        );
-        // The kinds are Presentation, so an older reader skips them and reads on.
-        assert_eq!(kind.class(), crate::event::EventClass::Presentation);
-    }
-    assert_eq!(
-        event_capability(EventKind::LabsFlagSet),
-        Some(crate::surface::LABS_CAPABILITY)
-    );
-    assert_eq!(
-        EventKind::LabsFlagSet.class(),
-        crate::event::EventClass::Presentation
-    );
-
+fn approval_exception_commands_round_trip() {
     let add = CommandCall::ApprovalExceptionAdd {
         effect: crate::record::RuleEffect::Ask,
         text: "ask before paying".to_owned(),
@@ -1444,30 +1266,6 @@ fn a_message_send_result_ignores_fields_a_later_release_adds() {
     .expect("a later release's MessageSendResult field is ignored");
 
     assert!(result.targets.is_empty());
-}
-
-#[test]
-fn a_lazy_auth_declaration_needs_its_capability() {
-    assert_eq!(
-        event_capability(EventKind::McpServerAuthRequired),
-        Some(MCP_SERVER_AUTH_REQUIRED_CAPABILITY),
-        "a reader with a closed EventKind must not receive the new Presentation kind"
-    );
-}
-
-#[test]
-fn a_preconfigured_oauth_client_event_needs_its_capability() {
-    for kind in [
-        EventKind::McpOAuthClientSet,
-        EventKind::McpOAuthClientCleared,
-    ] {
-        assert_eq!(
-            event_capability(kind),
-            Some(MCP_OAUTH_CLIENT_CAPABILITY),
-            "an older reader never receives a kind it cannot decode"
-        );
-        assert_eq!(kind.class(), crate::event::EventClass::Presentation);
-    }
 }
 
 #[test]

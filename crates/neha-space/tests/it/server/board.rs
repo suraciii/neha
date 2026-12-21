@@ -232,7 +232,7 @@ async fn standalone_board_claims_a_task_replies_in_its_thread_and_answers_a_foll
     )
     .await;
     wait_status(&mut socket, id_of(&sent["run"]), "succeeded").await;
-    let history = command(
+    let history = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ConversationRead {

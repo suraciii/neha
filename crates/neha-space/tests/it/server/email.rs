@@ -1,7 +1,6 @@
 //! Official mail Plugins through a mock email MCP server.
 
 use neha::record::ApprovalMode;
-use neha::surface::STANDING_WORK_CAPABILITY;
 
 use super::mcp_refresh::{fake_refresh_landscape_with_tools, store_expired_credential};
 use super::*;
@@ -143,7 +142,7 @@ async fn mail_chat(socket: &mut Socket, base: String, server: Id) -> (Id, Id) {
 /// Creates one daily-briefing Automation through the real tool and triggers
 /// it as an unattended Run, returning that Run.
 async fn trigger_briefing(running: &Running, token: &str, bot: Id) -> Id {
-    let mut worker = open_socket_with(running, token, &[STANDING_WORK_CAPABILITY]).await;
+    let mut worker = open_socket_with(running, token, &[]).await;
     let works = command(
         &mut worker,
         Id::new(),

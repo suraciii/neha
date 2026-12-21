@@ -355,7 +355,7 @@ async fn a_download_needs_a_space_name_only_when_the_destination_is_implicit() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_bot_owner_grants_access_and_a_run_can_name_its_directory() {
+async fn a_bot_owner_reads_native_access_and_a_run_can_name_its_directory() {
     if !local_computer_ready() {
         return;
     }
@@ -364,25 +364,7 @@ async fn a_bot_owner_grants_access_and_a_run_can_name_its_directory() {
         .prefix("neha-e2e-access-")
         .tempdir_in("/var/tmp")
         .expect("a writable scratch directory outside /tmp");
-    let granted = directory.path().join("granted");
-    std::fs::create_dir(&granted).unwrap();
     let computer = local_computer(directory, &base, &script);
-
-    // The Space refuses a non-absolute grant and one that spells `..`; the CLI
-    // checks the input before it is stored.
-    for bad in ["relative/path", "/var/tmp/../var/tmp"] {
-        let refused = cli(
-            &computer.home,
-            &computer.credential,
-            &["bot", "grant", &computer.bot, bad],
-        );
-        assert!(!refused.status.success(), "accepted {bad}");
-        let stderr = String::from_utf8_lossy(&refused.stderr);
-        assert!(
-            stderr.contains("absolute") || stderr.contains("`..`"),
-            "stderr: {stderr}"
-        );
-    }
 
     // A native Local Computer runs Bots as the machine user: the listing says
     // so instead of printing a retired folder fence.
@@ -394,31 +376,6 @@ async fn a_bot_owner_grants_access_and_a_run_can_name_its_directory() {
     assert!(access.contains("file access: native"), "{access}");
     assert!(!access.contains("full access:"), "{access}");
     assert!(!access.contains("grants:"), "{access}");
-
-    // A native Local Computer runs with the machine user's own rights, so it
-    // has no fence a folder grant could widen: the grant is refused.
-    let granted_path = granted.to_str().unwrap().to_owned();
-    let refused = cli(
-        &computer.home,
-        &computer.credential,
-        &["bot", "grant", &computer.bot, &granted_path],
-    );
-    assert!(!refused.status.success());
-    let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert!(
-        stderr.contains("does not support granted folders"),
-        "stderr: {stderr}"
-    );
-    let access = run(
-        &computer.home,
-        &computer.credential,
-        &["bot", "access", &computer.bot],
-    );
-    assert!(
-        access.contains("file access: native") && !access.contains("grants:"),
-        "a refused grant leaves the access as it was: {access}"
-    );
-    assert!(granted.is_dir(), "the host folder is untouched");
 
     // A run's working directory is where its shell starts: the relative write
     // below lands there because the run named it.
@@ -448,75 +405,6 @@ async fn a_bot_owner_grants_access_and_a_run_can_name_its_directory() {
     );
 
     provider_task.abort();
-}
-
-#[test]
-fn a_tty_confirms_full_access_before_it_turns_on() {
-    if !tty_available() {
-        eprintln!("skipping the TTY confirmation test: script(1) is not available");
-        return;
-    }
-    if !local_computer_ready() {
-        return;
-    }
-    // Full access belongs to a Local Computer: a new Bot defaults to Hosted,
-    // which has only its Workspace and refuses the change. The provider is
-    // never called here.
-    let directory = tempfile::tempdir().unwrap();
-    let computer = bare_local_computer(directory, "http://127.0.0.1:1");
-    let home = computer.home.clone();
-    let credential = computer.credential.clone();
-    let bot = computer.bot.clone();
-
-    // The risk comes before the question, and anything but yes refuses.
-    let mut tty = TtyCli::spawn(&home, &credential, &["bot", "full-access", &bot, "on"]);
-    let risk = tty.expect_containing("no sandbox");
-    assert!(risk.contains("reads and writes"), "{risk}");
-    let directory_line = tty.expect_containing("~/.config/neha");
-    assert!(
-        directory_line.contains("configuration directory"),
-        "{directory_line}"
-    );
-    tty.expect_containing("saved pairing");
-    // The question ends without a newline, so it is read with the answer.
-    tty.answer("no");
-    let (ok, output) = tty.finish();
-    assert!(!ok, "a refused confirmation must fail:\n{output}");
-    assert!(output.contains("Type yes to confirm"), "{output}");
-    assert!(
-        output.contains(&bot),
-        "the question names the Bot:\n{output}"
-    );
-    assert!(output.contains("answer yes"), "{output}");
-    let access = run(&home, &credential, &["bot", "access", &bot]);
-    assert!(access.contains("file access: native"), "{access}");
-    assert!(!access.contains("full access:"), "{access}");
-
-    // Answering yes turns it on.
-    let mut tty = TtyCli::spawn(&home, &credential, &["bot", "full-access", &bot, "on"]);
-    tty.expect_containing("saved pairing");
-    tty.answer("yes");
-    let (ok, output) = tty.finish();
-    assert!(ok, "the confirmed command must finish:\n{output}");
-    assert!(output.contains("Type yes to confirm"), "{output}");
-    assert!(
-        output.contains("file access: native to the Local Computer's machine user"),
-        "the confirmed command prints the native Local access, not the legacy fence:\n{output}"
-    );
-    assert!(
-        !output
-            .lines()
-            .any(|line| line.starts_with("  full access:") || line.starts_with("  grants:")),
-        "a native Local Computer prints no legacy home full-access or grants block:\n{output}"
-    );
-    let access = run(&home, &credential, &["bot", "access", &bot]);
-    assert!(access.contains("file access: native"), "{access}");
-    assert!(
-        !access.contains("full access:"),
-        "a native Local Computer ignores the legacy full-access setting: {access}"
-    );
-
-    drop(computer);
 }
 
 /// Writes a credential for a fake Space whose account is `owner`.
@@ -643,14 +531,8 @@ fn access_show(bot: serde_json::Value, computer: serde_json::Value) -> serde_jso
     serde_json::json!({"bot": bot, "computer": computer, "chat": null})
 }
 
-/// A `bot_update` answer from one Bot projection.
-fn access_update_result(mut bot: serde_json::Value, owner: neha::id::Id) -> serde_json::Value {
-    bot["user"] = serde_json::json!(owner);
-    bot
-}
-
 #[tokio::test(flavor = "multi_thread")]
-async fn a_native_local_grant_prints_native_access_like_bot_access() {
+async fn a_native_local_bot_access_prints_its_native_access() {
     use neha::surface::CommandCall;
 
     let ids = AccessIds::new();
@@ -661,11 +543,7 @@ async fn a_native_local_grant_prints_native_access_like_bot_access() {
         granted,
         chat: _,
     } = ids;
-    let (url, commands, space) = fake_space(move |command| match command {
-        CommandCall::BotUpdate(_) => Ok(access_update_result(
-            access_bot(&ids, false, &[], &["/data/shared"]),
-            ids.owner,
-        )),
+    let (url, _commands, space) = fake_space(move |command| match command {
         CommandCall::BotShow { .. } => Ok(access_show(
             access_bot(&ids, false, &[], &["/data/shared"]),
             access_computer(ids.home, ids.owner, "local", Some(false)),
@@ -679,36 +557,11 @@ async fn a_native_local_grant_prints_native_access_like_bot_access() {
     let home_dir = directory.path().join("home");
     let credential = access_credential(directory.path(), &url, owner);
     let bot_text = bot.to_string();
-    let granted_text = granted.to_string();
 
-    let output = run(
-        &home_dir,
-        &credential,
-        &[
-            "bot",
-            "grant",
-            &bot_text,
-            "/data/shared",
-            "--computer",
-            &granted_text,
-        ],
-    );
+    let output = run(&home_dir, &credential, &["bot", "access", &bot_text]);
     let expected = format!(
         "Bot {bot} (Scout)\n  home computer: {home} (native)\n  file access: native to the Local Computer's machine user\n  granted computer: {granted}\n    full access: off\n    grant /data/shared\n"
     );
     assert_eq!(output, expected);
-    {
-        let commands = commands.lock().unwrap();
-        assert!(
-            matches!(&commands[0], CommandCall::BotUpdate(update) if update.computer == Some(granted) && update.grant_add.as_deref() == Some("/data/shared")),
-            "{commands:?}"
-        );
-        assert!(
-            matches!(&commands[1], CommandCall::BotShow { bot: shown } if *shown == bot),
-            "the access print reads the Home Computer back: {commands:?}"
-        );
-    }
-    let access = run(&home_dir, &credential, &["bot", "access", &bot_text]);
-    assert_eq!(access, output, "grant and access agree");
     space.abort();
 }

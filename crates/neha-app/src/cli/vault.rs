@@ -43,8 +43,7 @@ pub(super) enum VaultCommand {
     ///
     /// The secret fields come from `--secret-file` or, for a single-value
     /// secret, `NEHA_VAULT_VALUE` or a prompt that hides the input at a
-    /// terminal; they are never arguments. The legacy `set <kind> <name>` form
-    /// is still accepted for a `secret` entry.
+    /// terminal; they are never arguments.
     Set(VaultSetArgs),
     /// Change one of your Vault entries' label, hint, public fields, or Bots.
     ///
@@ -85,9 +84,9 @@ pub(super) enum VaultCommand {
 #[derive(Args)]
 pub(super) struct VaultSetArgs {
     /// The name a tool names and a secret's variables derive from: lower-case
-    /// letters, digits, and dashes. The legacy form names the kind first.
-    #[arg(value_name = "NAME", num_args = 1..=2, required = true)]
-    names: Vec<String>,
+    /// letters, digits, and dashes.
+    #[arg(value_name = "NAME")]
+    name: String,
     /// The text you read for the entry.
     #[arg(long)]
     label: String,
@@ -186,18 +185,6 @@ pub(super) struct VaultSubmitArgs {
     secret_file: Vec<String>,
 }
 
-/// Parses the kind the legacy `neha vault set <kind> <name>` form names.
-///
-/// The whole Vault vocabulary is accepted here; the command refuses a kind this
-/// build cannot store, so the refusal can name the one it can.
-fn parse_vault_kind(value: &str) -> Result<VaultKind> {
-    value
-        .parse()
-        .map_err(|error: neha::vault::UnknownVaultKind| {
-            anyhow!("{error}; a Vault entry kind is key, login, card, contact, or secret")
-        })
-}
-
 /// Parses the template `neha vault set --template` names.
 fn parse_vault_template(value: &str) -> Result<VaultTemplate> {
     value
@@ -205,21 +192,6 @@ fn parse_vault_template(value: &str) -> Result<VaultTemplate> {
         .map_err(|error: neha::vault::UnknownVaultTemplate| {
             anyhow!("{error}; a Vault template is secret, ssh, login, database, contact, or custom")
         })
-}
-
-/// Refuses a Vault kind this build cannot store.
-///
-/// Only a `secret` kind has an exit: every built-in template is a secret with
-/// its own schema.
-fn accept_vault_kind(kind: VaultKind) -> Result<()> {
-    if kind.is_usable() {
-        return Ok(());
-    }
-    bail!(
-        "`neha vault set` saves a secret entry; this build cannot store a {kind} Vault entry. \
-         Pass `<name> --template <secret|ssh|login|database|contact|custom>` to shape the entry \
-         instead"
-    )
 }
 
 /// Lists Vault entries and credential requests, saves, edits, replaces the
@@ -296,23 +268,6 @@ pub(super) async fn run(command: VaultCommand) -> Result<()> {
     Ok(())
 }
 
-/// Reads the name and legacy kind `neha vault set` names.
-///
-/// The legacy form names a kind before the name; the new form names the name
-/// alone. The kind is always `secret` in this build, so a legacy non-secret
-/// kind is refused before a value is asked for.
-fn vault_set_name(names: &[String]) -> Result<(String, VaultKind)> {
-    match names {
-        [name] => Ok((name.clone(), VaultKind::Secret)),
-        [kind, name] => {
-            let kind: VaultKind = parse_vault_kind(kind)?;
-            accept_vault_kind(kind)?;
-            Ok((name.clone(), kind))
-        }
-        _ => bail!("`neha vault set` takes a name, or the legacy form `<kind> <name>`"),
-    }
-}
-
 /// The Bots a set or edit names, or `None` to keep the recorded list.
 fn vault_bots(all_bots: bool, no_bots: bool, bots: Vec<Id>) -> Option<VaultBots> {
     if all_bots {
@@ -339,7 +294,8 @@ fn vault_set(args: VaultSetArgs, interactive: bool) -> Result<(String, VaultSet)
         (None, true) => VaultTemplate::Custom,
         (None, false) => VaultTemplate::Secret,
     };
-    let (name, kind) = vault_set_name(&args.names)?;
+    let name = args.name;
+    let kind = VaultKind::Secret;
     let schema = vault_schema(template, args.schema_file.as_deref())?;
     let bots = vault_bots(args.all_bots, args.no_bots, args.bot);
     let field_pairs = parse_pairs(&args.field, "--field")?;
@@ -1344,11 +1300,10 @@ mod tests {
 
     use super::super::{Cli, Top};
     use super::{
-        VaultCommand, VaultSetArgs, accept_vault_kind, clear_secret_values, parse_pairs,
-        parse_vault_kind, parse_vault_template, public_patch, public_value, public_values,
-        read_secret_file, schema_defaults, secret_values, submit_values, vault_bots,
-        vault_bots_label, vault_edit, vault_entry_row, vault_request_row, vault_schema, vault_set,
-        vault_submit_value,
+        VaultCommand, VaultSetArgs, clear_secret_values, parse_pairs, parse_vault_template,
+        public_patch, public_value, public_values, read_secret_file, schema_defaults,
+        secret_values, submit_values, vault_bots, vault_bots_label, vault_edit, vault_entry_row,
+        vault_request_row, vault_schema, vault_set, vault_submit_value,
     };
     use neha::surface::VaultUpdate;
     use neha::vault::{VaultBots, VaultKind};
@@ -1399,31 +1354,15 @@ mod tests {
             Top::Vault {
                 command:
                     VaultCommand::Set(VaultSetArgs {
-                        names, label, hint, ..
+                        name, label, hint, ..
                     }),
             } => {
-                assert_eq!(names, ["site-api-key"]);
+                assert_eq!(name, "site-api-key");
                 assert_eq!(label, "Deploy key");
                 assert_eq!(hint, "Use it for deploys");
             }
             _ => panic!("vault set did not parse its contract shape"),
         }
-        match parse(&[
-            "vault",
-            "set",
-            "secret",
-            "site-api-key",
-            "--label",
-            "Deploy key",
-            "--hint",
-            "Use it",
-        ]) {
-            Top::Vault {
-                command: VaultCommand::Set(VaultSetArgs { names, .. }),
-            } => assert_eq!(names, ["secret", "site-api-key"]),
-            _ => panic!("the legacy vault set form did not parse"),
-        }
-
         // The structured options all parse.
         match parse(&[
             "vault",
@@ -1445,7 +1384,7 @@ mod tests {
             Top::Vault {
                 command:
                     VaultCommand::Set(VaultSetArgs {
-                        names,
+                        name,
                         template,
                         field,
                         secret_file,
@@ -1453,7 +1392,7 @@ mod tests {
                         ..
                     }),
             } => {
-                assert_eq!(names, ["prod-bastion"]);
+                assert_eq!(name, "prod-bastion");
                 assert_eq!(template, Some(VaultTemplate::Ssh));
                 assert_eq!(field, ["host=10.0.1.5"]);
                 assert_eq!(secret_file, ["private_key=/tmp/key"]);
@@ -1520,22 +1459,13 @@ mod tests {
             );
         }
 
-        // Template and legacy kind parsing refuse what they do not know.
+        // Template parsing refuses what it does not know.
         assert_eq!(parse_vault_template("ssh").unwrap(), VaultTemplate::Ssh);
         assert_eq!(
             parse_vault_template("contact").unwrap(),
             VaultTemplate::Contact
         );
         assert!(parse_vault_template("password").is_err());
-        assert!(parse_vault_kind("secret").is_ok());
-        assert!(parse_vault_kind("password").is_err());
-        let refusal = accept_vault_kind(VaultKind::Login).unwrap_err().to_string();
-        assert!(refusal.contains("secret"), "{refusal}");
-        assert!(
-            refusal.contains("--template"),
-            "the refusal names the way to shape an entry: {refusal}"
-        );
-        assert!(accept_vault_kind(VaultKind::Secret).is_ok());
 
         // The other commands name their ids and options.
         match parse(&[
@@ -1835,7 +1765,7 @@ mod tests {
         let bot = Id::new();
         let (shown, set) = vault_set(
             VaultSetArgs {
-                names: vec!["prod-bastion".to_owned()],
+                name: "prod-bastion".to_owned(),
                 label: "Production bastion".to_owned(),
                 hint: "Reach the production host".to_owned(),
                 template: Some(VaultTemplate::Ssh),
@@ -1902,7 +1832,7 @@ mod tests {
         );
         let (_, set) = vault_set(
             VaultSetArgs {
-                names: vec!["prod-bastion".to_owned()],
+                name: "prod-bastion".to_owned(),
                 label: "Production bastion".to_owned(),
                 hint: "Reach the production host".to_owned(),
                 template: Some(VaultTemplate::Ssh),
@@ -2167,7 +2097,7 @@ mod tests {
     fn a_structured_set_refuses_a_missing_secret_without_a_terminal() {
         let refused = vault_set(
             VaultSetArgs {
-                names: vec!["prod-bastion".to_owned()],
+                name: "prod-bastion".to_owned(),
                 label: "Production bastion".to_owned(),
                 hint: "Reach the production host".to_owned(),
                 template: Some(VaultTemplate::Ssh),
@@ -2193,7 +2123,7 @@ mod tests {
     fn a_contact_entry_needs_no_secret_file() {
         let (shown, set) = vault_set(
             VaultSetArgs {
-                names: vec!["ada-contact".to_owned()],
+                name: "ada-contact".to_owned(),
                 label: "Ada's contact".to_owned(),
                 hint: "Reach Ada.".to_owned(),
                 template: Some(VaultTemplate::Contact),
@@ -2242,7 +2172,7 @@ mod tests {
         let path = write(&directory, "value", "x\n");
         let refused = vault_set(
             VaultSetArgs {
-                names: vec!["ada-contact".to_owned()],
+                name: "ada-contact".to_owned(),
                 label: "Ada's contact".to_owned(),
                 hint: "Reach Ada.".to_owned(),
                 template: Some(VaultTemplate::Contact),

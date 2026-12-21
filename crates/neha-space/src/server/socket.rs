@@ -11,11 +11,12 @@ use axum::response::Response;
 use futures_util::{SinkExt, StreamExt};
 use neha::error::ErrorCode;
 use neha::surface::{
-    BOT_PICTURE_GUMMY_CAPABILITY, ClientFrame, CommandCall, MAX_FRAME_BYTES,
-    MAX_MESSAGE_PAGE_LIMIT, MESSAGE_FILES_CAPABILITY, MESSAGE_PAGINATION_CAPABILITY,
-    MIN_PROTOCOL_VERSION, PROCESS_EVENTS_CAPABILITY, PROTOCOL_VERSION,
+    BACKGROUND_PROCESSES_CAPABILITY, COMPUTER_CHANGES_CAPABILITY, ClientFrame,
+    FEATURE_FLAGS_CAPABILITY, LABS_CAPABILITY, MAX_FRAME_BYTES, MESSAGE_FILES_CAPABILITY,
+    MIN_PROTOCOL_VERSION, OUTGOING_DRAFT_CAPABILITY, PROTOCOL_VERSION,
     STANDING_WORK_WORKDAYS_CAPABILITY, SUBSCRIBE_TAIL_CAPABILITY, ServerFrame,
-    VAULT_SECURE_FORMS_CAPABILITY, parse_client_frame, protocol_version_supported,
+    VOICE_INPUT_CAPABILITY, VOICE_SESSION_CAPABILITY, VOICE_SPEECH_CAPABILITY, parse_client_frame,
+    protocol_version_supported,
 };
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -329,20 +330,14 @@ async fn handle_socket(
     if send_raw(&mut socket, hello_frame).await.is_err() {
         return;
     }
-    server.fanout.register(
-        connection,
-        account.id,
-        session.id,
-        Arc::new(capabilities.clone()),
-    );
+    server.fanout.register(connection, account.id, session.id);
     connection_guard.registered_fanout = true;
 
     let (mut sink, mut stream) = socket.split();
     let mut computer_changes = server.links.changes();
-    let wants_computer_changes = capabilities.contains(neha::surface::COMPUTER_CHANGES_CAPABILITY);
+    let wants_computer_changes = capabilities.contains(COMPUTER_CHANGES_CAPABILITY);
     let mut background_changes = server.links.background_changes();
-    let wants_background_changes =
-        capabilities.contains(neha::surface::BACKGROUND_PROCESSES_CAPABILITY);
+    let wants_background_changes = capabilities.contains(BACKGROUND_PROCESSES_CAPABILITY);
     let (out, mut pending) = mpsc::channel::<ServerFrame>(128);
     let close_server = Arc::clone(&server);
     let writer = tokio::spawn(async move {
@@ -546,10 +541,7 @@ async fn handle_socket(
                             task.abort();
                             let _ = task.await;
                         }
-                        let Some(queue) = server.fanout.subscribe(
-                            connection,
-                            Arc::new(capabilities.clone()),
-                        ) else {
+                        let Some(queue) = server.fanout.subscribe(connection) else {
                             break;
                         };
                         forwarder = Some(spawn_forwarder(
@@ -558,10 +550,9 @@ async fn handle_socket(
                             out.clone(),
                             SubscriptionRequest { cursor, tail, limit },
                             (account.id, session.clone()),
-                            capabilities.clone(),
                         ));
                     }
-                    Ok(ClientFrame::Command { id, mut command }) => {
+                    Ok(ClientFrame::Command { id, command }) => {
                         if server.is_closed() {
                             if !server.pod_draining() {
                                 let _ = send(
@@ -618,87 +609,6 @@ async fn handle_socket(
                                 break;
                             }
                         }
-                        let required = commands::spec(&command).capability;
-                        if let Some(capability) = required
-                            && !capabilities.contains(capability)
-                        {
-                            let _ = send(
-                                &out,
-                                ServerFrame::Error {
-                                    id: Some(id),
-                                    code: ErrorCode::Forbidden,
-                                    message: format!(
-                                        "this command requires the {capability} capability"
-                                    ),
-                                },
-                            )
-                            .await;
-                            continue;
-                        }
-                        // Sending several Files is only safe to a caller that
-                        // declared the capability (and was told the Space
-                        // advertises it). A client that does not would lose
-                        // every File after the first if an older Space
-                        // ignored the additive `files` field.
-                        if let CommandCall::MessageSend(message) = &command
-                            && neha::record::canonical_message_files(message.file, &message.files).len()
-                                > 1
-                            && !capabilities.contains(MESSAGE_FILES_CAPABILITY)
-                        {
-                            let _ = send(
-                                &out,
-                                ServerFrame::Error {
-                                    id: Some(id),
-                                    code: ErrorCode::Forbidden,
-                                    message: format!(
-                                        "sending several Files requires the {MESSAGE_FILES_CAPABILITY} capability"
-                                    ),
-                                },
-                            )
-                            .await;
-                            continue;
-                        }
-                        // Changing a Standing Work trigger is refused unless the
-                        // client knows workday schedules: an older client would
-                        // replace a `workdays` trigger with the `daily` one it
-                        // understands and silently lose the statutory calendar.
-                        // Pausing, renaming, or editing the prompt still works.
-                        // The trigger kind is inspected only for a caller who
-                        // may manage the target, so an unrelated client cannot
-                        // probe across Users by naming a guessed identifier.
-                        let replaces_workdays = match &command {
-                            CommandCall::StandingWorkUpdate(update) if update.trigger.is_some() => {
-                                server
-                                    .plane
-                                    .state
-                                    .read()
-                                    .map(|state| {
-                                        standing_work_update_replaces_workdays(
-                                            &state,
-                                            account.id,
-                                            update,
-                                        )
-                                    })
-                                    .unwrap_or(false)
-                            }
-                            _ => false,
-                        };
-                        if let Some(message) = legacy_standing_work_trigger_refusal(
-                            &capabilities,
-                            &command,
-                            replaces_workdays,
-                        ) {
-                            let _ = send(
-                                &out,
-                                ServerFrame::Error {
-                                    id: Some(id),
-                                    code: ErrorCode::Forbidden,
-                                    message,
-                                },
-                            )
-                            .await;
-                            continue;
-                        }
                         let mut context = server.command_context_for_connection(connection.id());
                         context.browser_origin = browser_origin.clone();
                         let command_span = tracing::info_span!(
@@ -710,62 +620,10 @@ async fn handle_socket(
                         command_span.in_scope(|| {
                             tracing::debug!(target: "neha::command", event = "command.start", command_id = %id, "a command started");
                         });
-                        let secure_forms_projection = if capabilities
-                            .contains(VAULT_SECURE_FORMS_CAPABILITY)
-                        {
-                            None
-                        } else {
-                            match &command {
-                                CommandCall::VaultList { .. } => {
-                                    Some(VaultSecureFormsProjection::VaultList)
-                                }
-                                CommandCall::AttentionList => {
-                                    Some(VaultSecureFormsProjection::AttentionList)
-                                }
-                                _ => None,
-                            }
-                        };
-                        // A client that predates process wakes reads them as
-                        // the ordinary unattended Run its vocabulary knows.
-                        let process_events_projection =
-                            projects_process_event_origins(&capabilities, &command);
-                        // A client that predates voice input or read-aloud
-                        // reads the newer call kinds as the Auto review kind
-                        // its closed vocabulary knows.
-                        let voice_usage_projection = projects_voice_usage(&capabilities, &command);
-                        // A client that predates gummy Bot pictures reads them
-                        // as compatible dice pictures on wire answers.
-                        let gummy_bot_picture_projection =
-                            projects_gummy_bot_pictures(&capabilities, &command);
-                        // A client that predates workday schedules reads them
-                        // as the ordinary daily schedule its vocabulary knows.
-                        let standing_work_workdays_projection =
-                            projects_standing_work_workdays(&capabilities, &command);
-                        // A client that does not declare `message_pagination_v1`
-                        // still receives a bare `Array<MessageView>` safely
-                        // capped to the newest `MAX_MESSAGE_PAGE_LIMIT` entries.
-                        let legacy_message_list =
-                            !capabilities.contains(MESSAGE_PAGINATION_CAPABILITY)
-                                && matches!(
-                                    &command,
-                                    CommandCall::ChatRead { .. }
-                                        | CommandCall::ConversationRead { .. }
-                                );
-                        if legacy_message_list {
-                            match &mut command {
-                                CommandCall::ChatRead { limit, message, .. }
-                                | CommandCall::ConversationRead { limit, message, .. }
-                                    if limit.is_none() && message.is_none() =>
-                                {
-                                    *limit = Some(MAX_MESSAGE_PAGE_LIMIT);
-                                }
-                                _ => {}
-                            }
-                        }
                         let outcome = commands::execute(&context, &account, &session, id, command)
                             .instrument(command_span.clone())
                             .await;
-                        let mut result = match outcome {
+                        let result = match outcome {
                             Ok(outcome) => {
                                 // The pump is woken before any frame whose failure
                                 // ends this loop: a lost answer must not lose the run.
@@ -806,27 +664,6 @@ async fn handle_socket(
                                 continue;
                             }
                         };
-                        if let Some(projection) = secure_forms_projection {
-                            project_vault_secure_forms_response(projection, &mut result);
-                        }
-                        if process_events_projection {
-                            degrade_process_event_origins(&mut result);
-                        }
-                        if let Some(kinds) = &voice_usage_projection {
-                            project_voice_usage_response(&mut result, kinds);
-                        }
-                        if gummy_bot_picture_projection {
-                            neha_record::audience::degrade_gummy_bot_pictures(&mut result);
-                        }
-                        if let Some(projection) = standing_work_workdays_projection {
-                            project_standing_work_workdays_response(projection, &mut result);
-                        }
-                        if legacy_message_list
-                            && let Some(messages) =
-                                result.get_mut("messages").map(serde_json::Value::take)
-                        {
-                            result = messages;
-                        }
                         if send(&out, ServerFrame::Confirmed { id, result }).await.is_err() {
                             break;
                         }
@@ -890,13 +727,13 @@ fn negotiate_hello(
         capabilities: vec![
             SUBSCRIBE_TAIL_CAPABILITY.to_owned(),
             MESSAGE_FILES_CAPABILITY.to_owned(),
-            neha::surface::OUTGOING_DRAFT_CAPABILITY.to_owned(),
+            OUTGOING_DRAFT_CAPABILITY.to_owned(),
             STANDING_WORK_WORKDAYS_CAPABILITY.to_owned(),
-            neha::surface::FEATURE_FLAGS_CAPABILITY.to_owned(),
-            neha::surface::LABS_CAPABILITY.to_owned(),
-            neha::surface::VOICE_INPUT_CAPABILITY.to_owned(),
-            neha::surface::VOICE_SPEECH_CAPABILITY.to_owned(),
-            neha::surface::VOICE_SESSION_CAPABILITY.to_owned(),
+            FEATURE_FLAGS_CAPABILITY.to_owned(),
+            LABS_CAPABILITY.to_owned(),
+            VOICE_INPUT_CAPABILITY.to_owned(),
+            VOICE_SPEECH_CAPABILITY.to_owned(),
+            VOICE_SESSION_CAPABILITY.to_owned(),
         ],
         release,
     })
@@ -939,201 +776,6 @@ async fn send(out: &mpsc::Sender<ServerFrame>, frame: ServerFrame) -> Result<(),
     out.send(frame).await.map_err(|_| ())
 }
 
-#[derive(Clone, Copy)]
-enum VaultSecureFormsProjection {
-    VaultList,
-    AttentionList,
-}
-
-/// Which Standing Work command answer needs the workdays trigger projection.
-#[derive(Clone, Copy)]
-enum StandingWorkWorkdaysProjection {
-    List,
-    Update,
-}
-
-/// Whether `account` may manage `update.work` and it replaces a `workdays`
-/// trigger.
-///
-/// A legacy-client refusal is only safe once the caller is known to be the
-/// Standing Work's creator or its Bot's owner. Otherwise a client could tell
-/// whether an arbitrary identifier exists and holds a workday trigger by the
-/// capability refusal, learning another User's task type. The command handler
-/// still answers the ordinary ownership refusal for an unrelated caller.
-fn standing_work_update_replaces_workdays(
-    state: &neha_record::state::State,
-    account: neha::id::Id,
-    update: &neha::record::StandingWorkUpdate,
-) -> bool {
-    if update.trigger.is_none() {
-        return false;
-    }
-    let Some(work) = state.standing_work.get(&update.work) else {
-        return false;
-    };
-    let manageable = work.creator == account
-        || state
-            .bots
-            .get(&work.bot)
-            .is_some_and(|bot| bot.owner == account);
-    manageable
-        && matches!(
-            &work.trigger,
-            neha::record::StandingTrigger::Schedule(schedule) if schedule.workdays.is_some()
-        )
-}
-
-/// Refuses a Standing Work update that changes the trigger from a client
-/// without [`STANDING_WORK_WORKDAYS_CAPABILITY`].
-///
-/// Such a client cannot name or read the `workdays` schedule, so letting its
-/// update through would replace a workday trigger with a weekday one. Updates
-/// that only pause, rename, or change the prompt keep working. The caller is
-/// told this only after [`standing_work_update_replaces_workdays`] confirms
-/// the caller may manage the work.
-fn legacy_standing_work_trigger_refusal(
-    capabilities: &HashSet<String>,
-    command: &CommandCall,
-    replaces_workdays: bool,
-) -> Option<String> {
-    match command {
-        CommandCall::StandingWorkUpdate(update)
-            if update.trigger.is_some()
-                && replaces_workdays
-                && !capabilities.contains(STANDING_WORK_WORKDAYS_CAPABILITY) =>
-        {
-            Some(format!(
-                "changing a Standing Work trigger requires the {STANDING_WORK_WORKDAYS_CAPABILITY} capability"
-            ))
-        }
-        _ => None,
-    }
-}
-
-/// Whether this command's answer carries a Standing Work trigger a client
-/// without [`STANDING_WORK_WORKDAYS_CAPABILITY`] cannot decode.
-fn projects_standing_work_workdays(
-    capabilities: &HashSet<String>,
-    command: &CommandCall,
-) -> Option<StandingWorkWorkdaysProjection> {
-    if capabilities.contains(STANDING_WORK_WORKDAYS_CAPABILITY) {
-        return None;
-    }
-    match command {
-        CommandCall::StandingWorkList { .. } => Some(StandingWorkWorkdaysProjection::List),
-        CommandCall::StandingWorkUpdate(_) => Some(StandingWorkWorkdaysProjection::Update),
-        _ => None,
-    }
-}
-
-/// Rewrites workday schedules in a Standing Work command answer to the daily
-/// schedule an older client decodes.
-fn project_standing_work_workdays_response(
-    projection: StandingWorkWorkdaysProjection,
-    result: &mut serde_json::Value,
-) {
-    match projection {
-        StandingWorkWorkdaysProjection::List => {
-            if let Some(works) = result.as_array_mut() {
-                for work in works {
-                    neha_record::audience::degrade_standing_work_view(work);
-                }
-            }
-        }
-        StandingWorkWorkdaysProjection::Update => {
-            if let Some(work) = result.get_mut("work") {
-                neha_record::audience::degrade_standing_work_view(work);
-            }
-        }
-    }
-}
-
-/// Strips `ephemeral_only` and degrades `format: "one_time_code"` from Vault
-/// and attention command answers for clients that do not advertise
-/// [`VAULT_SECURE_FORMS_CAPABILITY`], keeping older closed `VaultFieldFormat`
-/// decoders working during a rolling upgrade.
-fn project_vault_secure_forms_response(
-    projection: VaultSecureFormsProjection,
-    result: &mut serde_json::Value,
-) {
-    match projection {
-        VaultSecureFormsProjection::VaultList => {
-            if let Some(entries) = result
-                .get_mut("entries")
-                .and_then(serde_json::Value::as_array_mut)
-            {
-                for entry in entries {
-                    if let Some(schema) = entry.get_mut("schema") {
-                        neha_record::audience::degrade_vault_secure_forms_schema(schema);
-                    }
-                }
-            }
-            if let Some(requests) = result
-                .get_mut("requests")
-                .and_then(serde_json::Value::as_array_mut)
-            {
-                for request in requests {
-                    if let Some(object) = request.as_object_mut() {
-                        object.remove("ephemeral_only");
-                        if let Some(schema) = object.get_mut("schema") {
-                            neha_record::audience::degrade_vault_secure_forms_schema(schema);
-                        }
-                    }
-                }
-            }
-        }
-        VaultSecureFormsProjection::AttentionList => {
-            if let Some(items) = result
-                .get_mut("items")
-                .and_then(serde_json::Value::as_array_mut)
-            {
-                for item in items {
-                    if let Some(request) = item
-                        .get_mut("request")
-                        .and_then(serde_json::Value::as_object_mut)
-                    {
-                        request.remove("ephemeral_only");
-                        if let Some(schema) = request.get_mut("schema") {
-                            neha_record::audience::degrade_vault_secure_forms_schema(schema);
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Rewrites a process-woken Run's origin for a client that cannot decode it.
-///
-/// The closed `RunOrigin` of an older client has no `process_event` value, so
-/// a listing or a trace would fail to parse. The older vocabulary's
-/// `subagent_delivery` names an ordinary unattended Run there, which keeps
-/// every other field meaningful. The record keeps the real origin.
-fn degrade_process_event_origins(value: &mut serde_json::Value) {
-    match value {
-        serde_json::Value::Object(object) => {
-            if object
-                .get("origin")
-                .is_some_and(|origin| origin == "process_event")
-            {
-                object.insert(
-                    "origin".to_owned(),
-                    serde_json::Value::String("subagent_delivery".to_owned()),
-                );
-            }
-            for child in object.values_mut() {
-                degrade_process_event_origins(child);
-            }
-        }
-        serde_json::Value::Array(items) => {
-            for item in items {
-                degrade_process_event_origins(item);
-            }
-        }
-        _ => {}
-    }
-}
-
 /// Whether one connection must re-read after a background-process change.
 ///
 /// A change caused by one User's process is that User's conversation with a
@@ -1161,356 +803,15 @@ fn background_change_is_readable(
     }
 }
 
-/// Whether this command's answer carries Run origins an older client cannot
-/// decode.
-///
-/// A client that predates process wakes reads them as the ordinary unattended
-/// Run its closed vocabulary knows; the record keeps the real origin.
-fn projects_process_event_origins(capabilities: &HashSet<String>, command: &CommandCall) -> bool {
-    !capabilities.contains(PROCESS_EVENTS_CAPABILITY)
-        && matches!(
-            command,
-            CommandCall::RunShow { .. } | CommandCall::RunList(_) | CommandCall::RunTrace(_)
-        )
-}
-
-/// The usage call kinds a client reads as the Auto review origin until it
-/// names the capability that introduced the kind.
-const VOICE_USAGE_KINDS: [(&str, &str); 2] = [
-    (neha::surface::VOICE_INPUT_CAPABILITY, "transcribe"),
-    (neha::surface::VOICE_SPEECH_CAPABILITY, "speech"),
-];
-
-/// The usage call kinds in this command's answer that an older client cannot
-/// decode, when it carries any.
-///
-/// A client that predates voice input reads `transcribe` as the Auto review
-/// origin its closed vocabulary knows, and one that predates read-aloud reads
-/// `speech` the same way; a client that names the capability keeps the real
-/// kind, and the ledger row always does.
-fn projects_voice_usage(
-    capabilities: &HashSet<String>,
-    command: &CommandCall,
-) -> Option<Vec<&'static str>> {
-    if !matches!(command, CommandCall::UsageSummary(_)) {
-        return None;
-    }
-    let kinds: Vec<&'static str> = VOICE_USAGE_KINDS
-        .iter()
-        .filter(|(capability, _)| !capabilities.contains(*capability))
-        .map(|(_, kind)| *kind)
-        .collect();
-    (!kinds.is_empty()).then_some(kinds)
-}
-
-/// Rewrites transcription usage origins in one `usage_summary` answer to the
-/// Auto review origin an older client decodes.
-fn project_voice_usage_response(result: &mut serde_json::Value, kinds: &[&str]) {
-    let Some(rows) = result
-        .get_mut("by_origin")
-        .and_then(serde_json::Value::as_array_mut)
-    else {
-        return;
-    };
-    for row in rows {
-        if row
-            .get("kind")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|kind| kinds.contains(&kind))
-        {
-            row["kind"] = serde_json::Value::String("review".to_owned());
-        }
-    }
-}
-
-/// Whether this command's answer may carry a `BotPicture::Gummy` that a client
-/// without [`BOT_PICTURE_GUMMY_CAPABILITY`] cannot decode.
-fn projects_gummy_bot_pictures(capabilities: &HashSet<String>, command: &CommandCall) -> bool {
-    !capabilities.contains(BOT_PICTURE_GUMMY_CAPABILITY)
-        && matches!(
-            command,
-            CommandCall::BotCreate(_)
-                | CommandCall::BotUpdate(_)
-                | CommandCall::BotMove { .. }
-                | CommandCall::BotSharing(_)
-                | CommandCall::BotList
-                | CommandCall::BotShow { .. }
-                | CommandCall::BotMcpEnable { .. }
-                | CommandCall::BotMcpDisable { .. }
-                | CommandCall::BotSkillEnable { .. }
-                | CommandCall::BotSkillDisable { .. }
-                | CommandCall::ChatList
-                | CommandCall::ChatOpen { .. }
-                | CommandCall::GroupList
-                | CommandCall::GroupShow { .. }
-                | CommandCall::GroupCreate(_)
-                | CommandCall::GroupUpdate(_)
-                | CommandCall::Search(_)
-        )
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        BOT_PICTURE_GUMMY_CAPABILITY, ErrorCode, PROCESS_EVENTS_CAPABILITY, PROTOCOL_VERSION,
-        SERVICE_RESTART, STANDING_WORK_WORKDAYS_CAPABILITY, ServerFrame,
-        StandingWorkWorkdaysProjection, VaultSecureFormsProjection, background_change_is_readable,
-        degrade_process_event_origins, legacy_standing_work_trigger_refusal, negotiate_hello,
-        project_standing_work_workdays_response, project_vault_secure_forms_response,
-        project_voice_usage_response, projects_gummy_bot_pictures, projects_process_event_origins,
-        projects_standing_work_workdays, projects_voice_usage,
-        standing_work_update_replaces_workdays, stopping_close,
+        ErrorCode, PROTOCOL_VERSION, SERVICE_RESTART, STANDING_WORK_WORKDAYS_CAPABILITY,
+        ServerFrame, background_change_is_readable, negotiate_hello, stopping_close,
     };
     use axum::extract::ws::Message;
     use neha::record::{Author, EventDraft, EventKind};
-    use neha::surface::CommandCall;
     use serde_json::json;
-    use std::collections::HashSet;
-
-    #[test]
-    fn an_older_client_reads_a_process_wake_as_a_delivery() {
-        // The listing and trace answers carry the Run's origin; an older
-        // client's closed enum cannot decode `process_event`, so the answer
-        // rewrites it for that reader alone.
-        let mut result = json!({
-            "runs": [
-                {"run": "r1", "origin": "process_event"},
-                {"run": "r2", "origin": "user"},
-            ],
-            "run": {"origin": "process_event"},
-        });
-        degrade_process_event_origins(&mut result);
-        assert_eq!(result["runs"][0]["origin"], json!("subagent_delivery"));
-        assert_eq!(result["runs"][1]["origin"], json!("user"));
-        assert_eq!(result["run"]["origin"], json!("subagent_delivery"));
-    }
-
-    #[test]
-    fn an_older_client_reads_voice_origins_as_review() {
-        // `usage_summary.by_origin` carries the closed call-kind vocabulary;
-        // a client that predates voice input cannot decode `transcribe`, and
-        // one that predates read-aloud cannot decode `speech`. Each kind sits
-        // behind its own capability, so a dictation-era client keeps its real
-        // transcription rows while speech rows are folded.
-        let summary = CommandCall::UsageSummary(neha::surface::UsageSummaryRequest::default());
-        let legacy = HashSet::new();
-        let dictation = HashSet::from([neha::surface::VOICE_INPUT_CAPABILITY.to_owned()]);
-        let read_aloud = HashSet::from([neha::surface::VOICE_SPEECH_CAPABILITY.to_owned()]);
-        let current = HashSet::from([
-            neha::surface::VOICE_INPUT_CAPABILITY.to_owned(),
-            neha::surface::VOICE_SPEECH_CAPABILITY.to_owned(),
-        ]);
-        assert_eq!(
-            projects_voice_usage(&legacy, &summary).as_deref(),
-            Some(&["transcribe", "speech"][..])
-        );
-        assert_eq!(
-            projects_voice_usage(&dictation, &summary).as_deref(),
-            Some(&["speech"][..])
-        );
-        assert_eq!(
-            projects_voice_usage(&read_aloud, &summary).as_deref(),
-            Some(&["transcribe"][..])
-        );
-        assert_eq!(projects_voice_usage(&current, &summary), None);
-        assert_eq!(
-            projects_voice_usage(&legacy, &CommandCall::PreferenceList),
-            None
-        );
-
-        let mut result = json!({
-            "by_origin": [
-                {"kind": "transcribe", "calls": 2},
-                {"kind": "speech", "calls": 5},
-                {"kind": "chat", "calls": 3},
-                {"kind": "review", "calls": 1},
-            ],
-        });
-        let kinds = projects_voice_usage(&dictation, &summary).expect("speech is folded");
-        project_voice_usage_response(&mut result, &kinds);
-        assert_eq!(result["by_origin"][0]["kind"], json!("transcribe"));
-        assert_eq!(result["by_origin"][1]["kind"], json!("review"));
-        assert_eq!(result["by_origin"][2]["kind"], json!("chat"));
-        assert_eq!(result["by_origin"][3]["kind"], json!("review"));
-    }
-
-    #[test]
-    fn an_older_client_reads_a_process_wake_show_as_a_delivery() {
-        // `RunShow` carries the same origin field inside its Run view, so the
-        // same projection must cover it; a capable client keeps the real one.
-        let show = CommandCall::RunShow {
-            run: neha::id::Id::new(),
-        };
-        assert!(projects_process_event_origins(&HashSet::new(), &show));
-        let capable = HashSet::from([PROCESS_EVENTS_CAPABILITY.to_owned()]);
-        assert!(!projects_process_event_origins(&capable, &show));
-        assert!(projects_process_event_origins(
-            &HashSet::new(),
-            &CommandCall::RunList(Default::default())
-        ));
-        assert!(!projects_process_event_origins(
-            &HashSet::new(),
-            &CommandCall::ProcessSessionList(Default::default())
-        ));
-    }
-
-    #[test]
-    fn an_older_client_reads_gummy_bot_pictures_as_dice_on_command_answers() {
-        assert!(projects_gummy_bot_pictures(
-            &HashSet::new(),
-            &CommandCall::BotList
-        ));
-        assert!(projects_gummy_bot_pictures(
-            &HashSet::new(),
-            &CommandCall::ChatList
-        ));
-        let capable = HashSet::from([BOT_PICTURE_GUMMY_CAPABILITY.to_owned()]);
-        assert!(!projects_gummy_bot_pictures(
-            &capable,
-            &CommandCall::BotList
-        ));
-        assert!(!projects_gummy_bot_pictures(
-            &capable,
-            &CommandCall::ChatList
-        ));
-
-        let mut result = json!({
-            "bot": {"picture": {"engine": "gummy", "material": "sea_salt"}},
-            "chats": [{"bot_picture": {"engine": "gummy", "material": "amber"}}],
-        });
-        neha_record::audience::degrade_gummy_bot_pictures(&mut result);
-        assert_eq!(
-            result["bot"]["picture"],
-            json!({"engine": "dice", "colour": "blue", "value": 1})
-        );
-        assert_eq!(
-            result["chats"][0]["bot_picture"],
-            json!({"engine": "dice", "colour": "orange", "value": 1})
-        );
-    }
-
-    #[test]
-    fn an_older_client_reads_a_workdays_schedule_as_daily_and_cannot_change_a_trigger() {
-        use neha::record::{
-            StandingDaily, StandingSchedule, StandingTrigger, StandingWorkUpdate, StandingWorkdays,
-        };
-
-        let daily = StandingTrigger::Schedule(StandingSchedule {
-            daily: Some(StandingDaily {
-                time: "09:00".to_owned(),
-            }),
-            ..StandingSchedule::default()
-        });
-        let workdays = StandingTrigger::Schedule(StandingSchedule {
-            workdays: Some(StandingWorkdays {
-                calendar: "CN".to_owned(),
-                time: "07:30".to_owned(),
-            }),
-            ..StandingSchedule::default()
-        });
-        let update_with_trigger = CommandCall::StandingWorkUpdate(StandingWorkUpdate {
-            work: neha::id::Id::new(),
-            trigger: Some(workdays),
-            ..StandingWorkUpdate::default()
-        });
-        let update_paused = CommandCall::StandingWorkUpdate(StandingWorkUpdate {
-            work: neha::id::Id::new(),
-            paused: Some(true),
-            ..StandingWorkUpdate::default()
-        });
-
-        let baseline = HashSet::new();
-        let capable = HashSet::from([STANDING_WORK_WORKDAYS_CAPABILITY.to_owned()]);
-        // A trigger rewrite from a client without the capability is refused
-        // with the capability name; a pause-only update and a capable
-        // client's update keep working.
-        let refusal = legacy_standing_work_trigger_refusal(&baseline, &update_with_trigger, true)
-            .expect("a legacy trigger update is refused");
-        assert!(
-            refusal.contains(STANDING_WORK_WORKDAYS_CAPABILITY),
-            "{refusal}"
-        );
-        assert!(legacy_standing_work_trigger_refusal(&baseline, &update_paused, true).is_none());
-        assert!(
-            legacy_standing_work_trigger_refusal(&capable, &update_with_trigger, true).is_none()
-        );
-        // A legacy client still edits the trigger of a work that has no
-        // workday schedule; only a workdays trigger would be silently lost.
-        assert!(
-            legacy_standing_work_trigger_refusal(&baseline, &update_with_trigger, false).is_none()
-        );
-        // Even a daily trigger rewrite is refused for a legacy client because
-        // it could overwrite a workdays trigger it cannot see.
-        let daily_update = CommandCall::StandingWorkUpdate(StandingWorkUpdate {
-            work: neha::id::Id::new(),
-            trigger: Some(daily),
-            ..StandingWorkUpdate::default()
-        });
-        assert!(legacy_standing_work_trigger_refusal(&baseline, &daily_update, true).is_some());
-
-        // The listing answer is an array; the update answer carries `work`.
-        let list = CommandCall::StandingWorkList { bot: None };
-        assert!(matches!(
-            projects_standing_work_workdays(&baseline, &list),
-            Some(StandingWorkWorkdaysProjection::List)
-        ));
-        assert!(projects_standing_work_workdays(&capable, &list).is_none());
-        assert!(matches!(
-            projects_standing_work_workdays(&baseline, &update_with_trigger),
-            Some(StandingWorkWorkdaysProjection::Update)
-        ));
-        assert!(projects_standing_work_workdays(&capable, &update_with_trigger).is_none());
-        assert!(
-            projects_standing_work_workdays(
-                &baseline,
-                &CommandCall::StandingWorkRemove {
-                    work: neha::id::Id::new(),
-                },
-            )
-            .is_none()
-        );
-
-        let mut list_result = json!([
-            {
-                "work": neha::id::Id::new(),
-                "trigger": {"kind": "schedule", "workdays": {"calendar": "CN", "time": "07:30"}},
-                "next_due": "2026-02-13T23:30:00Z"
-            },
-            {
-                "work": neha::id::Id::new(),
-                "trigger": {"kind": "schedule", "daily": {"time": "09:00"}}
-            }
-        ]);
-        project_standing_work_workdays_response(
-            StandingWorkWorkdaysProjection::List,
-            &mut list_result,
-        );
-        assert_eq!(
-            list_result[0]["trigger"],
-            json!({"kind": "schedule", "daily": {"time": "07:30"}})
-        );
-        assert_eq!(list_result[0]["next_due"], json!("2026-02-13T23:30:00Z"));
-        assert_eq!(
-            list_result[1]["trigger"],
-            json!({"kind": "schedule", "daily": {"time": "09:00"}})
-        );
-
-        let mut update_result = json!({
-            "user": neha::id::Id::new(),
-            "work": {
-                "work": neha::id::Id::new(),
-                "trigger": {"kind": "schedule", "workdays": {"calendar": "CN", "time": "08:00"}}
-            }
-        });
-        project_standing_work_workdays_response(
-            StandingWorkWorkdaysProjection::Update,
-            &mut update_result,
-        );
-        assert_eq!(
-            update_result["work"]["trigger"],
-            json!({"kind": "schedule", "daily": {"time": "08:00"}})
-        );
-    }
 
     /// A background change caused by one User's process never pings another
     /// User of the same shared Computer or Bot; a machine-wide change still
@@ -1645,17 +946,17 @@ mod tests {
         assert_eq!(
             capabilities,
             vec![
-                neha::surface::SUBSCRIBE_TAIL_CAPABILITY.to_owned(),
-                neha::surface::MESSAGE_FILES_CAPABILITY.to_owned(),
-                neha::surface::OUTGOING_DRAFT_CAPABILITY.to_owned(),
+                super::SUBSCRIBE_TAIL_CAPABILITY.to_owned(),
+                super::MESSAGE_FILES_CAPABILITY.to_owned(),
+                super::OUTGOING_DRAFT_CAPABILITY.to_owned(),
                 STANDING_WORK_WORKDAYS_CAPABILITY.to_owned(),
-                neha::surface::FEATURE_FLAGS_CAPABILITY.to_owned(),
-                neha::surface::LABS_CAPABILITY.to_owned(),
-                neha::surface::VOICE_INPUT_CAPABILITY.to_owned(),
-                neha::surface::VOICE_SPEECH_CAPABILITY.to_owned(),
-                neha::surface::VOICE_SESSION_CAPABILITY.to_owned(),
+                super::FEATURE_FLAGS_CAPABILITY.to_owned(),
+                super::LABS_CAPABILITY.to_owned(),
+                super::VOICE_INPUT_CAPABILITY.to_owned(),
+                super::VOICE_SPEECH_CAPABILITY.to_owned(),
+                super::VOICE_SESSION_CAPABILITY.to_owned(),
             ],
-            "the hello keeps the protocol-44 capabilities, adds workdays, feature_flags, labs, voice input, read-aloud, and the voice conversation, and advertises no direct staging"
+            "the hello advertises the protocol-44 capabilities, including the voice conversation"
         );
         assert!(
             capabilities.contains(&STANDING_WORK_WORKDAYS_CAPABILITY.to_owned()),
@@ -1674,222 +975,5 @@ mod tests {
             assert_eq!(code, Some(ErrorCode::UnsupportedVersion));
             assert_eq!(error_release, release);
         }
-    }
-
-    #[test]
-    fn vault_secure_forms_command_projection_degrades_for_older_clients() {
-        let schema = json!({
-            "type": "object",
-            "fields": [
-                {"key": "code", "title": "Code", "type": "string", "format": "one_time_code", "x-secret": true},
-                {"key": "url", "title": "URL", "type": "string", "format": "uri"}
-            ],
-            "required": ["code"]
-        });
-        let mut vault_list = json!({
-            "entries": [{"schema": schema.clone()}],
-            "requests": [{"ephemeral_only": true, "schema": schema.clone()}]
-        });
-        project_vault_secure_forms_response(VaultSecureFormsProjection::VaultList, &mut vault_list);
-        assert!(
-            vault_list["entries"][0]["schema"]["fields"][0]
-                .get("format")
-                .is_none()
-        );
-        assert_eq!(
-            vault_list["entries"][0]["schema"]["fields"][1]["format"],
-            json!("uri")
-        );
-        assert!(vault_list["requests"][0].get("ephemeral_only").is_none());
-        assert!(
-            vault_list["requests"][0]["schema"]["fields"][0]
-                .get("format")
-                .is_none()
-        );
-
-        let mut attention = json!({
-            "items": [{"kind": "credential", "request": {"ephemeral_only": true, "schema": schema}}]
-        });
-        project_vault_secure_forms_response(
-            VaultSecureFormsProjection::AttentionList,
-            &mut attention,
-        );
-        assert!(
-            attention["items"][0]["request"]
-                .get("ephemeral_only")
-                .is_none()
-        );
-        assert!(
-            attention["items"][0]["request"]["schema"]["fields"][0]
-                .get("format")
-                .is_none()
-        );
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn the_legacy_workdays_refusal_inspects_only_a_manageable_work() {
-        use crate::commands::fixtures::TestSpace;
-        use neha::id::Id;
-        use neha::record::StandingWorkUpdate;
-
-        let space = TestSpace::open().await;
-        let owner = Id::new();
-        let creator = Id::new();
-        let stranger = Id::new();
-        let computer = Id::new();
-        let bot = Id::new();
-        let chat = Id::new();
-        let group = Id::new();
-        let workdays = Id::new();
-        let daily = Id::new();
-        space
-            .record(
-                Id::new(),
-                "legacy-workdays-ownership",
-                vec![
-                    EventDraft::new(
-                        EventKind::UserJoined,
-                        Author::User(owner),
-                        json!({"display_name": "Owner", "is_admin": true}),
-                    ),
-                    EventDraft::new(
-                        EventKind::UserJoined,
-                        Author::User(creator),
-                        json!({"display_name": "Creator", "is_admin": false}),
-                    ),
-                    EventDraft::new(
-                        EventKind::UserJoined,
-                        Author::User(stranger),
-                        json!({"display_name": "Stranger", "is_admin": false}),
-                    ),
-                    EventDraft::new(
-                        EventKind::ComputerCreated,
-                        Author::User(owner),
-                        json!({
-                            "computer": computer,
-                            "owner": owner,
-                            "kind": "hosted",
-                            "workspace": "/tmp/workspace",
-                        }),
-                    ),
-                    EventDraft::new(
-                        EventKind::BotCreated,
-                        Author::User(owner),
-                        json!({
-                            "bot": bot,
-                            "owner": owner,
-                            "name": "Scout",
-                            "computer": computer,
-                            "chat": chat,
-                        }),
-                    ),
-                    EventDraft::new(
-                        EventKind::ChatCreated,
-                        Author::User(owner),
-                        json!({"chat": chat, "owner": owner, "bot": bot}),
-                    ),
-                    EventDraft::new(
-                        EventKind::GroupCreated,
-                        Author::User(owner),
-                        json!({"group": group, "owner": owner, "name": "Ops"}),
-                    ),
-                    EventDraft::new(
-                        EventKind::GroupMemberAdded,
-                        Author::User(owner),
-                        json!({
-                            "group": group,
-                            "member": {"kind": "user", "id": creator},
-                            "added_by": owner,
-                        }),
-                    ),
-                    EventDraft::new(
-                        EventKind::GroupMemberAdded,
-                        Author::User(owner),
-                        json!({
-                            "group": group,
-                            "member": {"kind": "bot", "id": bot},
-                            "added_by": owner,
-                        }),
-                    ),
-                    EventDraft::new(
-                        EventKind::StandingWorkAdded,
-                        Author::Bot(bot),
-                        json!({
-                            "work": workdays,
-                            "bot": bot,
-                            "conversation": group,
-                            "creator": creator,
-                            "name": "Workdays",
-                            "trigger": {
-                                "kind": "schedule",
-                                "workdays": {"calendar": "CN", "time": "07:30"},
-                            },
-                            "prompt": "prepare the lesson",
-                            "time_zone": "UTC",
-                        }),
-                    )
-                    .acting(creator)
-                    .at_version(2),
-                    EventDraft::new(
-                        EventKind::StandingWorkAdded,
-                        Author::Bot(bot),
-                        json!({
-                            "work": daily,
-                            "bot": bot,
-                            "conversation": group,
-                            "creator": creator,
-                            "name": "Daily",
-                            "trigger": {
-                                "kind": "schedule",
-                                "daily": {"time": "09:00"},
-                            },
-                            "prompt": "prepare the lesson",
-                            "time_zone": "UTC",
-                        }),
-                    )
-                    .acting(creator),
-                ],
-                json!({}),
-            )
-            .await;
-        let trigger: neha::record::StandingTrigger = serde_json::from_value(json!({
-            "kind": "schedule",
-            "workdays": {"calendar": "CN", "time": "07:30"},
-        }))
-        .unwrap();
-        let update = |work| StandingWorkUpdate {
-            work,
-            trigger: Some(trigger.clone()),
-            ..StandingWorkUpdate::default()
-        };
-        let state = space.state.read().unwrap();
-        // Both managers may trigger the capability refusal.
-        assert!(standing_work_update_replaces_workdays(
-            &state,
-            creator,
-            &update(workdays)
-        ));
-        assert!(standing_work_update_replaces_workdays(
-            &state,
-            owner,
-            &update(workdays)
-        ));
-        // A stranger learns nothing about an unowned workdays task, a daily
-        // task, or a missing identifier from the legacy guard.
-        assert!(!standing_work_update_replaces_workdays(
-            &state,
-            stranger,
-            &update(workdays)
-        ));
-        assert!(!standing_work_update_replaces_workdays(
-            &state,
-            creator,
-            &update(daily)
-        ));
-        assert!(!standing_work_update_replaces_workdays(
-            &state,
-            stranger,
-            &update(Id::new())
-        ));
     }
 }

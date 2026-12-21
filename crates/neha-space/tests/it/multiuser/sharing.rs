@@ -219,7 +219,6 @@ async fn a_bot_owner_changes_its_picture_and_a_member_cannot() {
             reset_model: false,
             reset_thinking: false,
             response_mode,
-            manage_bots: None,
 
             instructions: None,
             clear_instructions: false,
@@ -450,7 +449,7 @@ async fn a_bot_owner_shares_it_with_a_member() {
     let shown = command(&mut member, CommandCall::BotShow { bot }).await;
     assert_eq!(shown["chat"]["id"], member_chat.to_string());
     assert!(
-        command(
+        read_messages(
             &mut member,
             CommandCall::ChatRead {
                 chat: member_chat,
@@ -533,7 +532,6 @@ async fn a_bot_owner_shares_it_with_a_member() {
                 reset_model: false,
                 reset_thinking: false,
                 response_mode: None,
-                manage_bots: None,
 
                 instructions: None,
                 clear_instructions: false,
@@ -579,7 +577,7 @@ async fn a_bot_owner_shares_it_with_a_member() {
                     && chat["bot_usable"] == false
             })
     );
-    let history = command(
+    let history = read_messages(
         &mut member,
         CommandCall::ChatRead {
             chat: member_chat,
@@ -777,12 +775,8 @@ async fn a_revoked_chat_skips_its_standing_work_with_the_new_reason() {
     )
     .await;
     let bot = fixture.bots[0];
-    let mut member = super::open_socket_with_capabilities(
-        &fixture.running,
-        &fixture.member_token,
-        vec![neha::surface::STANDING_WORK_CAPABILITY.to_owned()],
-    )
-    .await;
+    let mut member =
+        super::open_socket_with_capabilities(&fixture.running, &fixture.member_token, vec![]).await;
     let opened = command(&mut member, CommandCall::ChatOpen { bot }).await;
     let private_chat: Id = serde_json::from_value(opened["chat"]["id"].clone()).unwrap();
     command(
@@ -1671,7 +1665,7 @@ async fn deleting_a_bot_ends_its_work_but_keeps_group_history_and_files_after_re
     assert_eq!(shown_again, shown);
     assert_eq!(
         without_run_summary(
-            command(
+            read_messages(
                 &mut member,
                 CommandCall::ConversationRead {
                     conversation: group,
@@ -1767,12 +1761,8 @@ async fn deleting_a_bot_notifies_other_standing_work_creators_and_messages_only_
     )
     .await;
     let bot = fixture.bots[0];
-    let mut member = super::open_socket_with_capabilities(
-        &fixture.running,
-        &fixture.member_token,
-        vec![neha::surface::STANDING_WORK_CAPABILITY.to_owned()],
-    )
-    .await;
+    let mut member =
+        super::open_socket_with_capabilities(&fixture.running, &fixture.member_token, vec![]).await;
 
     let mut addressed = group_message(fixture.group, "create Group Standing Work");
     addressed.mentions.push(bot);

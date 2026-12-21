@@ -889,7 +889,7 @@ async fn script_safety_history_cap_allows_metadata_updates_and_refuses_new_overf
     };
 
     write_pkg("1.0.0", "First.", "#!/bin/sh\necho v1\n");
-    let installed = super::super::plugin_install(
+    let installed = super::super::unpinned_plugin_install_for_test(
         &space.context(),
         &owner,
         Id::new(),
@@ -932,7 +932,7 @@ async fn script_safety_history_cap_allows_metadata_updates_and_refuses_new_overf
 
     // Metadata-only package update (same script bytes) succeeds and preserves all 256 entries.
     write_pkg("1.0.1", "Updated metadata.", "#!/bin/sh\necho v1\n");
-    super::super::plugin_install(
+    super::super::unpinned_plugin_install_for_test(
         &space.context(),
         &owner,
         Id::new(),
@@ -959,7 +959,7 @@ async fn script_safety_history_cap_allows_metadata_updates_and_refuses_new_overf
     let cursor = space.plane.store.last_seq().await.unwrap();
     write_pkg("1.0.2", "New protected hash.", "#!/bin/sh\necho v2\n");
     let error = refused(
-        super::super::plugin_install(
+        super::super::unpinned_plugin_install_for_test(
             &space.context(),
             &owner,
             Id::new(),

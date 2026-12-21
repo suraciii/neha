@@ -1502,7 +1502,7 @@ async fn a_restored_run_without_a_directory_marker_keeps_its_directory_read_only
             "the failure asks for a new message: {shown}"
         );
     }
-    let messages = command(
+    let messages = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -2787,7 +2787,7 @@ async fn minimal_prompts_skips_a_solo_groups_first_local_use_and_keeps_a_shared_
         wait_run(&mut local.socket, run).await["status"],
         "succeeded"
     );
-    let history = command(
+    let history = read_messages(
         &mut local.socket,
         Id::new(),
         CommandCall::ConversationRead {

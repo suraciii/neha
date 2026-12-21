@@ -3,7 +3,6 @@
 
 use super::*;
 use neha::record::ApprovalMode;
-use neha::surface::STANDING_WORK_CAPABILITY;
 
 /// A Provider with the Run's Model and a second Model Auto review calls.
 fn provider_add_review_models(base_url: String, default_model: Option<&str>) -> CommandCall {
@@ -624,8 +623,7 @@ async fn automation_reviews_with_its_user_prompt() {
             .expect("the automation was created")
     };
 
-    let mut worker =
-        open_socket_with(&running, &token, &[neha::surface::STANDING_WORK_CAPABILITY]).await;
+    let mut worker = open_socket_with(&running, &token, &[]).await;
     let triggered = command(
         &mut worker,
         Id::new(),
@@ -1343,7 +1341,7 @@ async fn never_ask_keeps_a_tainted_first_mcp_write_in_an_automation() {
     // unattended Run.
     let creation = run_of(&submit(&mut socket, chat, "schedule the report", None).await);
     assert_eq!(wait_run(&mut socket, creation).await["status"], "succeeded");
-    let mut worker = open_socket_with(&running, &token, &[STANDING_WORK_CAPABILITY]).await;
+    let mut worker = open_socket_with(&running, &token, &[]).await;
     let works = command(
         &mut worker,
         Id::new(),

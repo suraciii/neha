@@ -165,7 +165,7 @@ async fn a_long_chat_compacts_before_the_run() {
 
     // The Chat keeps every Message; only the boundary is marked, and the
     // flush note is a record entry rather than a Message.
-    let chat_messages = command(
+    let chat_messages = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -213,7 +213,7 @@ async fn a_long_chat_compacts_before_the_run() {
     let boundary_seq = chat_messages[boundary]["seq"].clone();
     // A page that starts after the boundary carries no mark and no summary.
     let after: Seq = serde_json::from_value(boundary_seq.clone()).unwrap();
-    let after_boundary = command(
+    let after_boundary = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -246,11 +246,9 @@ async fn a_long_chat_compacts_before_the_run() {
         "{listed}"
     );
 
-    // A caller that names the capability replays the compaction; one that
-    // does not skips it.
-    let mut capable =
-        open_socket_with(&running, &token, &[neha::surface::COMPACTION_CAPABILITY]).await;
-    let (_, events) = snapshot_events(&mut capable).await;
+    // A reader replays the compaction event.
+    let mut reader = open_socket(&running, &token).await;
+    let (_, events) = snapshot_events(&mut reader).await;
     let compacted = events
         .iter()
         .find(|event| event.kind == neha::record::EventKind::ChatCompacted)
@@ -261,23 +259,14 @@ async fn a_long_chat_compacts_before_the_run() {
         kept == summary || kept.contains("deploy notes live"),
         "the record keeps the summary the cut used: {kept:?}"
     );
-    let mut old = open_socket(&running, &token).await;
-    let (_, old_events) = snapshot_events(&mut old).await;
-    assert!(
-        !old_events
-            .iter()
-            .any(|event| event.kind == neha::record::EventKind::ChatCompacted),
-        "an older reader skips the kind"
-    );
 
     // A restart replays the same projection.
-    capable.close(None).await.unwrap();
-    old.close(None).await.unwrap();
+    reader.close(None).await.unwrap();
     socket.close(None).await.unwrap();
     running.shutdown().await;
     let restarted = crate::start(test_home(dir.path()), 0).await.unwrap();
     let mut socket = open_socket(&restarted, &token).await;
-    let replayed = command(
+    let replayed = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -372,7 +361,7 @@ async fn a_stop_during_pre_run_compaction_records_no_summary_and_starts_no_step(
         requests[3]["tool_choice"], "none",
         "the held request is the pre-run flush"
     );
-    let messages = command(
+    let messages = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -477,7 +466,7 @@ async fn a_provider_that_says_the_input_is_too_long_compacts_and_retries() {
         "the new note reaches the next request's prompt: {system}"
     );
 
-    let chat_messages = command(
+    let chat_messages = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -524,15 +513,14 @@ async fn a_chat_with_no_span_to_compact_sends_only_the_run() {
         "a Chat with no span sends no flush and no summary request"
     );
 
-    let mut capable =
-        open_socket_with(&running, &token, &[neha::surface::COMPACTION_CAPABILITY]).await;
-    let (_, events) = snapshot_events(&mut capable).await;
+    let mut reader = open_socket_with(&running, &token, &[]).await;
+    let (_, events) = snapshot_events(&mut reader).await;
     assert!(
         !events
             .iter()
             .any(|event| event.kind == neha::record::EventKind::ChatCompacted)
     );
-    let chat_messages = command(
+    let chat_messages = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -552,7 +540,7 @@ async fn a_chat_with_no_span_to_compact_sends_only_the_run() {
             .all(|message| message["compacted"] == false)
     );
 
-    capable.close(None).await.unwrap();
+    reader.close(None).await.unwrap();
     socket.close(None).await.unwrap();
     provider_task.abort();
     running.shutdown().await;
@@ -586,16 +574,15 @@ async fn a_short_chat_below_the_retained_tail_is_not_compacted() {
         2,
         "a short Chat below the retained tail sends no flush and no summary request"
     );
-    let mut capable =
-        open_socket_with(&running, &token, &[neha::surface::COMPACTION_CAPABILITY]).await;
-    let (_, events) = snapshot_events(&mut capable).await;
+    let mut reader = open_socket_with(&running, &token, &[]).await;
+    let (_, events) = snapshot_events(&mut reader).await;
     assert!(
         !events
             .iter()
             .any(|event| event.kind == neha::record::EventKind::ChatCompacted),
         "a short Chat is not compacted"
     );
-    let chat_messages = command(
+    let chat_messages = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -615,7 +602,7 @@ async fn a_short_chat_below_the_retained_tail_is_not_compacted() {
             .all(|message| message["compacted"] == false)
     );
 
-    capable.close(None).await.unwrap();
+    reader.close(None).await.unwrap();
     socket.close(None).await.unwrap();
     provider_task.abort();
     running.shutdown().await;

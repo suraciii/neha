@@ -14,11 +14,8 @@ use neha::id::Id;
 use neha::record::RunStatus;
 use neha::surface::MessageSendResult;
 use neha::surface::{
-    APPROVAL_EXCEPTIONS_CAPABILITY, BOT_PICTURE_GUMMY_CAPABILITY, ClientFrame, CommandCall,
-    ENTITY_DESCRIPTION_CAPABILITY, FileSummary, MCP_OAUTH_CLIENT_CAPABILITY,
-    MCP_SERVER_AUTH_REQUIRED_CAPABILITY, MESSAGE_FILES_CAPABILITY, MESSAGE_PAGINATION_CAPABILITY,
-    MODEL_PRICING_CAPABILITY, NOTIFICATION_MUTE_CAPABILITY, PROCESS_EVENTS_CAPABILITY,
-    PROTOCOL_VERSION, STANDING_WORK_CAPABILITY, ServerFrame, VAULT_SECURE_FORMS_CAPABILITY,
+    BACKGROUND_PROCESSES_CAPABILITY, COMPUTER_CHANGES_CAPABILITY, ClientFrame, CommandCall,
+    FileSummary, PROTOCOL_VERSION, ServerFrame,
 };
 use neha_space::channel::api::{
     ChannelAuthPoll, ChannelAuthStarted, ChannelSummary, ChannelsResponse, TelegramAuthStarted,
@@ -1742,40 +1739,8 @@ pub async fn command_typed<T: DeserializeOwned>(
     credential: &Credential,
     command: CommandCall,
 ) -> Result<T> {
-    let (mut socket, capabilities) = connect_with_capabilities(credential).await?;
-    check_feature_flags_capability(&command, &capabilities)?;
+    let mut socket = connect(credential).await?;
     command_on_typed(&mut socket, command).await
-}
-
-/// Refuses feature-flag commands against an older Space that does not advertise
-/// `feature_flags` in its Hello frame.
-pub(crate) fn check_feature_flags_capability(
-    command: &CommandCall,
-    capabilities: &[String],
-) -> Result<()> {
-    match command {
-        CommandCall::FeatureFlags => {
-            if capabilities
-                .iter()
-                .any(|capability| capability == neha::surface::FEATURE_FLAGS_CAPABILITY)
-            {
-                return Ok(());
-            }
-            bail!("this Space does not support feature flags yet; upgrade the Space and try again")
-        }
-        CommandCall::LabsSet(_) => {
-            if capabilities
-                .iter()
-                .any(|capability| capability == neha::surface::LABS_CAPABILITY)
-            {
-                return Ok(());
-            }
-            bail!(
-                "this Space does not support changing experimental features yet; upgrade the Space and try again"
-            )
-        }
-        _ => Ok(()),
-    }
 }
 
 /// Runs one command on an open connection and returns its declared result type.
@@ -1805,118 +1770,14 @@ fn check_declared_result<T: DeserializeOwned>(command: &CommandCall) -> Result<(
     Ok(())
 }
 
-/// The answer a `message_send` gives: the current receipt, or a result
-/// recorded before the receipt existed.
-///
-/// A recorded answer is replayed to the caller that recorded it, so a send
-/// accepted before the v11 receipt still returns what that send recorded. The
-/// declared result type stays [`MessageSendResult`]; the two legacy shapes are
-/// recognized here, in the client seam, so the CLI reads every answer through
-/// one typed enum.
-#[derive(Debug)]
-pub enum SendAnswer {
-    /// The v11 receipt.
-    Receipt(MessageSendResult),
-    /// A result recorded before the receipt: terminal when replayed.
-    Legacy {
-        /// The Run, for a Chat send.
-        run: Option<Id>,
-        /// The recorded status.
-        status: String,
-    },
-}
-
-/// Runs one `message_send` and reads its receipt or its legacy recorded answer.
+/// Runs one `message_send` and returns its receipt.
 pub async fn command_message_send(
     credential: &Credential,
     command: CommandCall,
-) -> Result<SendAnswer> {
-    let (mut socket, capabilities) = connect_with_capabilities(credential).await?;
-    check_message_files_capability(&command, &capabilities)?;
+) -> Result<MessageSendResult> {
     check_declared_result::<MessageSendResult>(&command)?;
-    let result = command_on(&mut socket, command).await?;
-    decode_message_send(result)
-}
-
-/// Refuses a multi-File send to a Space that does not advertise the
-/// `message_files_v1` capability. Without this check an older Space accepts the
-/// additive request and records only its first File.
-pub(crate) fn check_message_files_capability(
-    command: &CommandCall,
-    capabilities: &[String],
-) -> Result<()> {
-    let CommandCall::MessageSend(send) = command else {
-        return Ok(());
-    };
-    if neha::record::canonical_message_files(send.file, &send.files).len() <= 1 {
-        return Ok(());
-    }
-    if capabilities
-        .iter()
-        .any(|capability| capability == MESSAGE_FILES_CAPABILITY)
-    {
-        return Ok(());
-    }
-    bail!(
-        "this Space cannot accept several Files in one Message; update the Space or send one File at a time"
-    )
-}
-
-/// Recognizes the v11 receipt, or the two historical result shapes.
-fn decode_message_send(result: Value) -> Result<SendAnswer> {
-    if result.get("targets").is_some() {
-        let receipt = serde_json::from_value(result)
-            .context("the Space returned a malformed Message result")?;
-        return Ok(SendAnswer::Receipt(receipt));
-    }
-    // The two shapes recorded before the receipt. Anything else is malformed,
-    // not an old success.
-    if result.get("run").is_some() {
-        let run = result["run"]
-            .as_str()
-            .and_then(|run| run.parse().ok())
-            .context("the legacy result names no valid Run")?;
-        let status = result["status"]
-            .as_str()
-            .filter(|status| {
-                matches!(
-                    *status,
-                    "queued" | "answered" | "expired" | "succeeded" | "failed" | "cancelled"
-                )
-            })
-            .context("the legacy result names no valid status")?;
-        return Ok(SendAnswer::Legacy {
-            run: Some(run),
-            status: status.to_owned(),
-        });
-    }
-    if result.get("runs").is_some() {
-        let runs = result["runs"]
-            .as_array()
-            .context("the legacy Group result has no Runs")?;
-        for run in runs {
-            run.get("bot")
-                .and_then(Value::as_str)
-                .and_then(|bot| bot.parse::<Id>().ok())
-                .context("a legacy Group Run names no valid Bot")?;
-            run.get("run")
-                .and_then(Value::as_str)
-                .and_then(|run| run.parse::<Id>().ok())
-                .context("a legacy Group Run names no valid Run")?;
-            run.get("position")
-                .and_then(Value::as_u64)
-                .context("a legacy Group Run names no position")?;
-        }
-        let status = result["status"]
-            .as_str()
-            .filter(|status| matches!(*status, "sent" | "queued"))
-            .context("the legacy Group result names no valid status")?;
-        return Ok(SendAnswer::Legacy {
-            run: None,
-            status: status.to_owned(),
-        });
-    }
-    bail!("the Space returned no Message result")
+    let mut socket = connect(credential).await?;
+    command_on_typed(&mut socket, command).await
 }
 
 /// Maps the Space's HTTP origin to the command socket's scheme.
@@ -1956,15 +1817,7 @@ fn session_refused(error: &anyhow::Error) -> Option<anyhow::Error> {
     }
 }
 
-async fn connect(credential: &Credential) -> Result<Socket> {
-    connect_with_capabilities(credential)
-        .await
-        .map(|(socket, _)| socket)
-}
-
-pub(crate) async fn connect_with_capabilities(
-    credential: &Credential,
-) -> Result<(Socket, Vec<String>)> {
+pub(crate) async fn connect(credential: &Credential) -> Result<Socket> {
     let url = socket_url(&credential.url);
     let mut request = format!("{url}/api/socket")
         .into_client_request()
@@ -2001,11 +1854,7 @@ pub(crate) async fn connect_with_capabilities(
         bail!("the Space did not greet the CLI");
     };
     match serde_json::from_str::<ServerFrame>(text.as_str()) {
-        Ok(ServerFrame::Hello {
-            version,
-            capabilities,
-            ..
-        }) if version == PROTOCOL_VERSION => Ok((socket, capabilities)),
+        Ok(ServerFrame::Hello { version, .. }) if version == PROTOCOL_VERSION => Ok(socket),
         Ok(ServerFrame::ProtocolError { message, .. }) => {
             bail!("the Space disagreed on the protocol: {message}");
         }
@@ -2091,29 +1940,16 @@ pub mod test_support {
     }
 }
 
-/// The capabilities the CLI names when it opens its event socket.
+/// The capabilities the CLI names when it opens its command socket.
 ///
-/// A capability is the client's promise that it decodes the fields and kinds
-/// that capability added; the Space withholds those from a client that does
-/// not name it.
+/// Only the push opt-ins are named: the CLI sends one command per connection
+/// and reads its answer, so it never needs unsolicited change frames from
+/// another surface. The Space tolerates capability strings it does not know,
+/// so a newer or older CLI's list never refuses the handshake.
 fn hello_capabilities() -> Vec<String> {
     vec![
-        STANDING_WORK_CAPABILITY.to_owned(),
-        NOTIFICATION_MUTE_CAPABILITY.to_owned(),
-        MODEL_PRICING_CAPABILITY.to_owned(),
-        MCP_OAUTH_CLIENT_CAPABILITY.to_owned(),
-        MCP_SERVER_AUTH_REQUIRED_CAPABILITY.to_owned(),
-        VAULT_SECURE_FORMS_CAPABILITY.to_owned(),
-        PROCESS_EVENTS_CAPABILITY.to_owned(),
-        ENTITY_DESCRIPTION_CAPABILITY.to_owned(),
-        BOT_PICTURE_GUMMY_CAPABILITY.to_owned(),
-        MESSAGE_PAGINATION_CAPABILITY.to_owned(),
-        MESSAGE_FILES_CAPABILITY.to_owned(),
-        neha::surface::OUTGOING_DRAFT_CAPABILITY.to_owned(),
-        neha::surface::STANDING_WORK_WORKDAYS_CAPABILITY.to_owned(),
-        NOTIFICATION_MUTE_CAPABILITY.to_owned(),
-        APPROVAL_EXCEPTIONS_CAPABILITY.to_owned(),
-        neha::surface::LABS_CAPABILITY.to_owned(),
+        BACKGROUND_PROCESSES_CAPABILITY.to_owned(),
+        COMPUTER_CHANGES_CAPABILITY.to_owned(),
     ]
 }
 
@@ -2144,115 +1980,15 @@ mod tests {
     }
 
     #[test]
-    fn the_cli_hello_names_the_entity_description_capability() {
+    fn the_cli_hello_names_the_push_opt_in_capabilities() {
         let capabilities = hello_capabilities();
-        assert!(
-            capabilities
-                .iter()
-                .any(|capability| capability == neha::surface::ENTITY_DESCRIPTION_CAPABILITY),
-            "the Hello carries the description capability: {capabilities:?}"
+        assert_eq!(
+            capabilities,
+            vec![
+                neha::surface::BACKGROUND_PROCESSES_CAPABILITY.to_owned(),
+                neha::surface::COMPUTER_CHANGES_CAPABILITY.to_owned(),
+            ]
         );
-        assert!(
-            capabilities
-                .iter()
-                .any(|capability| capability == neha::surface::NOTIFICATION_MUTE_CAPABILITY),
-            "the Hello carries the notification mute capability: {capabilities:?}"
-        );
-        assert!(
-            capabilities
-                .iter()
-                .any(|capability| capability == neha::surface::APPROVAL_EXCEPTIONS_CAPABILITY),
-            "the Hello carries the approval exceptions capability: {capabilities:?}"
-        );
-        assert!(
-            capabilities
-                .iter()
-                .any(|capability| capability == neha::surface::BOT_PICTURE_GUMMY_CAPABILITY),
-            "the Hello carries the gummy picture capability: {capabilities:?}"
-        );
-        assert!(
-            capabilities
-                .iter()
-                .any(|capability| capability == neha::surface::MESSAGE_FILES_CAPABILITY),
-            "the Hello carries the multi-File capability: {capabilities:?}"
-        );
-        assert!(
-            capabilities.iter().any(|capability| {
-                capability == neha::surface::STANDING_WORK_WORKDAYS_CAPABILITY
-            }),
-            "the Hello carries the workday schedule capability: {capabilities:?}"
-        );
-    }
-
-    #[test]
-    fn a_multi_file_send_requires_the_message_files_capability() {
-        let first = neha::id::Id::new();
-        let second = neha::id::Id::new();
-        let send = |files: Vec<neha::id::Id>| {
-            neha::surface::CommandCall::MessageSend(neha::surface::MessageSend {
-                chat: neha::id::Id::new(),
-                text: "both".to_owned(),
-                file: files.first().copied(),
-                files,
-                cwd: None,
-                cwd_writable: None,
-                mentions: Vec::new(),
-                all_bots: false,
-                reply_to: None,
-                in_flight_mode: None,
-                app_context: Vec::new(),
-                locale: None,
-            })
-        };
-        let several = send(vec![first, second]);
-        let missing = super::check_message_files_capability(&several, &[])
-            .unwrap_err()
-            .to_string();
-        assert!(missing.contains("cannot accept several Files"), "{missing}");
-        super::check_message_files_capability(
-            &several,
-            &[neha::surface::MESSAGE_FILES_CAPABILITY.to_owned()],
-        )
-        .unwrap();
-        super::check_message_files_capability(&send(vec![first]), &[]).unwrap();
-    }
-
-    #[test]
-    fn feature_flags_command_requires_the_feature_flags_capability() {
-        let missing =
-            super::check_feature_flags_capability(&neha::surface::CommandCall::FeatureFlags, &[])
-                .unwrap_err()
-                .to_string();
-        assert!(
-            missing.contains("does not support feature flags"),
-            "{missing}"
-        );
-        super::check_feature_flags_capability(
-            &neha::surface::CommandCall::FeatureFlags,
-            &[neha::surface::FEATURE_FLAGS_CAPABILITY.to_owned()],
-        )
-        .unwrap();
-        let labs_missing = super::check_feature_flags_capability(
-            &neha::surface::CommandCall::LabsSet(neha::surface::LabsSet {
-                key: "demo".to_owned(),
-                enabled: Some(true),
-            }),
-            &[neha::surface::FEATURE_FLAGS_CAPABILITY.to_owned()],
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(
-            labs_missing.contains("does not support changing experimental features"),
-            "{labs_missing}"
-        );
-        super::check_feature_flags_capability(
-            &neha::surface::CommandCall::LabsSet(neha::surface::LabsSet {
-                key: "demo".to_owned(),
-                enabled: Some(true),
-            }),
-            &[neha::surface::LABS_CAPABILITY.to_owned()],
-        )
-        .unwrap();
     }
 
     #[test]
@@ -2329,273 +2065,5 @@ mod tests {
             .filter(|name| name.starts_with(".credential.json."))
             .collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
-    }
-
-    #[test]
-    fn decode_message_send_accepts_receipt_and_legacy_shapes_and_refuses_malformed() {
-        use neha::id::Id;
-
-        use super::{SendAnswer, decode_message_send};
-
-        let message = Id::new();
-        let sender = Id::new();
-        let bot = Id::new();
-        let run = Id::new();
-
-        // Current v11 receipt.
-        let receipt = decode_message_send(serde_json::json!({
-            "message": message,
-            "sender": sender,
-            "targets": [{"kind": "queued", "bot": bot, "run": run, "position": 2}],
-        }))
-        .unwrap();
-        assert!(
-            matches!(receipt, SendAnswer::Receipt(r) if r.message == message && r.targets.len() == 1)
-        );
-
-        // Legacy Chat replay.
-        let legacy_chat =
-            decode_message_send(serde_json::json!({"run": run, "status": "succeeded"})).unwrap();
-        assert!(matches!(
-            legacy_chat,
-            SendAnswer::Legacy { run: Some(shown), status } if shown == run && status == "succeeded"
-        ));
-
-        // Legacy Group replay.
-        let legacy_group = decode_message_send(serde_json::json!({
-            "runs": [{"bot": bot, "run": run, "position": 1}],
-            "status": "queued",
-        }))
-        .unwrap();
-        assert!(matches!(
-            legacy_group,
-            SendAnswer::Legacy { run: None, status } if status == "queued"
-        ));
-
-        // Malformed shapes are all refused cleanly.
-        let malformed = [
-            serde_json::json!({
-                "message": Id::new(),
-                "sender": Id::new(),
-                "targets": [{"kind": "bogus"}],
-            }),
-            serde_json::json!({"run": Id::new(), "status": 17}),
-            serde_json::json!({"runs": [null], "status": "bogus"}),
-            serde_json::json!({
-                "message": Id::new(),
-                "sender": Id::new(),
-            }),
-        ];
-        for payload in malformed {
-            let error = decode_message_send(payload.clone())
-                .unwrap_err()
-                .to_string();
-            assert!(
-                error.contains("Message result") || error.contains("legacy"),
-                "{payload}: {error}"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn a_pair_token_create_sends_the_session_and_parses_the_token() {
-        use std::sync::{Arc, Mutex};
-
-        use axum::extract::Json;
-        use axum::http::HeaderMap;
-        use axum::routing::post;
-        use base64::Engine as _;
-        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-
-        use super::{Credential, SignedIn, create_pair_token};
-
-        let token = URL_SAFE_NO_PAD.encode([5_u8; 32]);
-        let captured = Arc::new(Mutex::new(None::<(Option<String>, serde_json::Value)>));
-        let recorder = Arc::clone(&captured);
-        let served_token = token.clone();
-        let app = axum::Router::new().route(
-            "/api/computers/pair-token",
-            post(
-                move |headers: HeaderMap, Json(body): Json<serde_json::Value>| {
-                    let recorder = Arc::clone(&recorder);
-                    let served_token = served_token.clone();
-                    async move {
-                        let authorization = headers
-                            .get("authorization")
-                            .and_then(|value| value.to_str().ok())
-                            .map(str::to_owned);
-                        *recorder.lock().unwrap() = Some((authorization, body));
-                        Json(serde_json::json!({
-                            "token": served_token,
-                            "expires_in": 600,
-                        }))
-                    }
-                },
-            ),
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move {
-            axum::serve(listener, app).await.unwrap();
-        });
-        let credential = Credential {
-            url: url.clone(),
-            token: "session-token".to_owned(),
-            account: SignedIn {
-                id: neha::id::Id::new(),
-                display_name: "Ada".to_owned(),
-                is_admin: true,
-                role: None,
-            },
-            space_id: None,
-            address: None,
-        };
-
-        let issued = create_pair_token(&credential, Some("Lab")).await.unwrap();
-        server.abort();
-
-        assert_eq!(issued.token, token);
-        assert_eq!(issued.expires_in, 600);
-        let (authorization, body) = captured
-            .lock()
-            .unwrap()
-            .clone()
-            .expect("the create request was received");
-        assert_eq!(authorization.as_deref(), Some("Bearer session-token"));
-        assert_eq!(body, serde_json::json!({"name": "Lab"}));
-    }
-
-    #[tokio::test]
-    async fn a_pair_token_redemption_maps_refusals_and_keeps_transients_retryable() {
-        use std::sync::atomic::{AtomicU16, Ordering};
-        use std::sync::{Arc, Mutex};
-
-        use axum::Json;
-        use axum::extract::Json as AxumJson;
-        use axum::http::StatusCode;
-        use axum::routing::post;
-        use base64::Engine as _;
-        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-
-        use super::{PairTokenRefused, redeem_pair_token};
-
-        let token = URL_SAFE_NO_PAD.encode([6_u8; 32]);
-        let credential = URL_SAFE_NO_PAD.encode([7_u8; 32]);
-        let computer = "01890a5d-ac96-774b-bcce-b302099a8057";
-        let answer = Arc::new(AtomicU16::new(200));
-        let captured = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
-        let recorder = Arc::clone(&captured);
-        let status = Arc::clone(&answer);
-        let app = axum::Router::new().route(
-            "/api/computer/pair-token",
-            post(move |AxumJson(body): AxumJson<serde_json::Value>| {
-                let recorder = Arc::clone(&recorder);
-                let status = Arc::clone(&status);
-                async move {
-                    let code = StatusCode::from_u16(status.load(Ordering::SeqCst)).unwrap();
-                    // The error body reflects the secret, as a careless
-                    // Space might; the client must never show it.
-                    let reflected = format!("rejected {}", body["token"]);
-                    recorder.lock().unwrap().push(body);
-                    let answer = serde_json::json!({
-                        "message": reflected,
-                        "computer": computer,
-                    });
-                    (code, Json(answer))
-                }
-            }),
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move {
-            axum::serve(listener, app).await.unwrap();
-        });
-
-        let paired = redeem_pair_token(
-            &url,
-            &token,
-            "request-1",
-            &credential,
-            "Lab",
-            "/workspaces/a",
-        )
-        .await
-        .unwrap();
-        assert_eq!(paired.computer, computer);
-        assert_eq!(paired.credential, credential);
-        let first = captured.lock().unwrap()[0].clone();
-        assert_eq!(
-            first,
-            serde_json::json!({
-                "token": token,
-                "request_id": "request-1",
-                "credential": credential,
-                "name": "Lab",
-                "workspace": "/workspaces/a",
-            })
-        );
-
-        // A refused token cannot be retried: the error is the typed refusal
-        // and never reflects the Space's body.
-        for (code, reason) in [
-            (401, "not valid or has expired"),
-            (400, "not usable"),
-            (403, "refused"),
-        ] {
-            answer.store(code, Ordering::SeqCst);
-            let error = redeem_pair_token(
-                &url,
-                &token,
-                "request-1",
-                &credential,
-                "Lab",
-                "/workspaces/a",
-            )
-            .await
-            .unwrap_err();
-            let refusal = error
-                .downcast_ref::<PairTokenRefused>()
-                .unwrap_or_else(|| panic!("HTTP {code} must be a refusal: {error:#}"));
-            assert_eq!(refusal.status, code);
-            assert!(refusal.reason.contains(reason), "{}", refusal.reason);
-            let shown = format!("{error:#}");
-            assert!(shown.contains(&format!("HTTP {code}")), "{shown}");
-            assert!(
-                !shown.contains(&token)
-                    && !shown.contains(&credential)
-                    && !shown.contains(computer),
-                "the refusal reflected the Space's body: {shown}"
-            );
-        }
-
-        // A rate limit, a busy Space, and a server error stay retryable.
-        for (code, reason) in [
-            (429, "limiting pairing attempts"),
-            (503, "busy"),
-            (500, "failed the pairing request"),
-        ] {
-            answer.store(code, Ordering::SeqCst);
-            let error = redeem_pair_token(
-                &url,
-                &token,
-                "request-1",
-                &credential,
-                "Lab",
-                "/workspaces/a",
-            )
-            .await
-            .unwrap_err();
-            assert!(
-                error.downcast_ref::<PairTokenRefused>().is_none(),
-                "HTTP {code} must stay retryable: {error:#}"
-            );
-            let shown = format!("{error:#}");
-            assert!(shown.contains(reason), "{shown}");
-            assert!(
-                !shown.contains(&token) && !shown.contains(&credential),
-                "the error reflected the Space's body: {shown}"
-            );
-        }
-        server.abort();
     }
 }

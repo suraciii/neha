@@ -136,6 +136,16 @@ async fn command(socket: &mut Socket, command: CommandCall) -> Value {
     try_command(socket, command).await.unwrap()
 }
 
+/// Runs a `chat_read` or `conversation_read` and returns its MessagePage's
+/// messages, asserting the current page shape.
+async fn read_messages(socket: &mut Socket, call: CommandCall) -> Value {
+    let result = command(socket, call).await;
+    result
+        .get("messages")
+        .cloned()
+        .unwrap_or_else(|| panic!("a read must answer a MessagePage: {result}"))
+}
+
 /// The pre-receipt view of a Group Message result, for tests that predate it.
 fn group_send_view(result: &Value) -> Value {
     let runs = result["targets"]
@@ -763,7 +773,7 @@ async fn group_fixture_with_presence(
 }
 
 async fn group_history(fixture: &mut GroupFixture) -> Vec<Value> {
-    command(
+    read_messages(
         &mut fixture.owner,
         CommandCall::ConversationRead {
             conversation: fixture.group,

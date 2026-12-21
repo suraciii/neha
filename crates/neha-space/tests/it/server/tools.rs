@@ -43,7 +43,7 @@ async fn a_bot_writes_and_reads_a_file_with_tools() {
         "{}",
         actions[1]["output"]
     );
-    let messages = command(
+    let messages = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -688,7 +688,7 @@ async fn a_blank_tool_call_id_gets_a_stable_fallback_and_replays() {
 
     // The record keeps the stable fallback identifier in the reply and in the
     // answer, so the projection accepts it and a replay lines them up.
-    let mut reader = open_socket_with(&running, &token, &[neha::surface::MEMORY_CAPABILITY]).await;
+    let mut reader = open_socket_with(&running, &token, &[]).await;
     let (_cursor, events) = snapshot_events(&mut reader).await;
     let reply = events
         .iter()

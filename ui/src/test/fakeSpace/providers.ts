@@ -272,11 +272,9 @@ type ProviderCommandName =
   | "provider_connect"
   | "provider_edit"
   | "provider_test"
-  | "provider_update"
   | "provider_remove"
   | "provider_refresh"
   | "model_default"
-  | "model_thinking_set"
   | "model_set"
   | "model_reset";
 
@@ -702,12 +700,6 @@ export function providerCommand(
         scope: "space",
       } satisfies CommandResultMap["provider_edit"];
     }
-    case "provider_update": {
-      const asked = args as { provider: string; api_key: string };
-      state.replaces.push({ provider: asked.provider, api_key: asked.api_key });
-      emit("neha.provider.key_replaced", { provider: asked.provider });
-      return { provider: asked.provider } satisfies CommandResultMap["provider_update"];
-    }
     case "provider_remove": {
       const asked = args as { provider: string };
       state.removals.push(asked.provider);
@@ -789,45 +781,6 @@ export function providerCommand(
         models: state.models.filter((entry) => entry.provider === known.provider),
         default_model: state.models.find((entry) => entry.is_default)?.id ?? null,
       } satisfies CommandResultMap["model_reset"];
-    }
-    case "model_thinking_set": {
-      const asked = args as {
-        model: string;
-        levels?: { level: ThinkingLevel; api?: string | null }[];
-      };
-      const known = state.models.find((entry) => entry.id === asked.model);
-      if (known) {
-        // A reset restores a mapping only for a Model that had one; a Model
-        // the Space records without one stays a nonthinking Model.
-        known.thinking =
-          asked.levels === undefined
-            ? known.thinking === null
-              ? null
-              : {
-                  levels: (["off", "minimal", "low", "medium", "high", "max"] as const).map(
-                    (level) => ({ level, api: level === "off" ? null : level }),
-                  ),
-                }
-            : {
-                levels: asked.levels.map(({ level, api }) => ({
-                  level,
-                  api: api ?? null,
-                })),
-              };
-        known.thinks = known.thinking?.levels.some((option) => option.level !== "off") ?? false;
-        known.thinking_levels =
-          known.thinking?.levels.map((option) => option.level).filter((level) => level !== "off") ??
-          [];
-        state.models = [...state.models];
-        emit("neha.provider.models_updated", { provider: known.provider });
-      }
-      return {
-        provider: known?.provider ?? "",
-        models: state.models
-          .filter((entry) => entry.provider === known?.provider)
-          .map((entry) => ({ ...entry })),
-        default_model: state.models.find((entry) => entry.is_default)?.id ?? null,
-      } satisfies CommandResultMap["model_thinking_set"];
     }
   }
 }

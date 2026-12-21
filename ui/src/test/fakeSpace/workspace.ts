@@ -476,21 +476,6 @@ export function workspaceCommand(ctx: FakeContext, name: string, args: unknown):
         users: space.users.map((known) => ({ ...known })),
       } satisfies CommandResultMap["user_transfer"];
     }
-    case "user_primary_bot_set": {
-      const asked = args as { bot: string | null };
-      if (asked.bot !== null) {
-        const known = botFor(asked.bot);
-        if (known.id !== asked.bot || known.owner !== account.id) {
-          throw refuseCommand("not_found", "no such Bot");
-        }
-      }
-      space.primaryBot = asked.bot;
-      emit("neha.user.primary_bot_set", { user: account.id, bot: asked.bot });
-      return {
-        user: account.id,
-        primary_bot: asked.bot,
-      } satisfies CommandResultMap["user_primary_bot_set"];
-    }
     case "subagent_list": {
       return { subagents: space.subagentRows } satisfies CommandResultMap["subagent_list"];
     }

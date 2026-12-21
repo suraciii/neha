@@ -66,20 +66,9 @@ async fn a_new_space_offers_the_owner_neha_as_primary_before_any_provider() {
     assert_eq!(known[0]["primary"], true);
     assert_eq!(
         known[0]["picture"],
-        json!({"engine": "dice", "colour": "red", "value": 1}),
-        "a baseline client reads Neha's raspberry gummy as a compatible dice picture"
+        json!({"engine": "gummy", "material": "raspberry"}),
+        "the current protocol reads Neha's gummy picture"
     );
-    let mut gummy_reader = open_socket_with(
-        &running,
-        &token,
-        &[neha::surface::BOT_PICTURE_GUMMY_CAPABILITY],
-    )
-    .await;
-    assert_eq!(
-        bots(&mut gummy_reader).await[0]["picture"],
-        json!({"engine": "gummy", "material": "raspberry"})
-    );
-    gummy_reader.close(None).await.unwrap();
     assert!(known[0]["model"].is_null());
     let bot: Id = serde_json::from_value(known[0]["id"].clone()).unwrap();
     assert!(
@@ -114,122 +103,7 @@ async fn a_new_space_offers_the_owner_neha_as_primary_before_any_provider() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_legacy_clear_is_refused_and_keeps_neha_primary() {
-    let (_dir, running, invite) = running().await;
-    let (mut owner, token) = admin(&running, &invite).await;
-    let initial = bots(&mut owner).await;
-    assert_eq!(initial.len(), 1);
-    assert_eq!(initial[0]["name"], "Neha");
-    assert_eq!(initial[0]["primary"], true);
-    let bot: Id = serde_json::from_value(initial[0]["id"].clone()).unwrap();
-
-    // An old client's clear cannot empty the fixed Primary Bot slot.
-    let refused = try_command(
-        &mut owner,
-        Id::new(),
-        CommandCall::UserPrimaryBotSet { bot: None },
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(refused.0, ErrorCode::InvalidArgument);
-    assert_eq!(refused.1, "Primary Bot cannot be changed");
-
-    command(
-        &mut owner,
-        Id::new(),
-        provider_add("http://127.0.0.1:9/v1".to_owned()),
-    )
-    .await;
-
-    let known = bots(&mut owner).await;
-    assert_eq!(
-        known.len(),
-        1,
-        "the refused clear never triggers a second offer"
-    );
-    assert_eq!(known[0]["id"], json!(bot));
-    assert_eq!(known[0]["primary"], true);
-
-    let mut again = open_socket(&running, &token).await;
-    assert_eq!(bots(&mut again).await.len(), 1, "the offer happens once");
-    again.close(None).await.unwrap();
-    owner.close(None).await.unwrap();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn setting_the_current_primary_bot_is_idempotent_and_switches_are_refused() {
-    let (_dir, running, invite) = running().await;
-    let (mut owner, _token) = admin(&running, &invite).await;
-    command(
-        &mut owner,
-        Id::new(),
-        provider_add("http://127.0.0.1:9/v1".to_owned()),
-    )
-    .await;
-    let known = bots(&mut owner).await;
-    let primary: Id = serde_json::from_value(known[0]["id"].clone()).unwrap();
-    let owner_id: Id = serde_json::from_value(known[0]["owner"].clone()).unwrap();
-    let created = command(&mut owner, Id::new(), add_bot("Writer", None)).await;
-    let other: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
-    assert_ne!(primary, other);
-
-    let before = record_events(&running).await.len();
-    let confirmed = command(
-        &mut owner,
-        Id::new(),
-        CommandCall::UserPrimaryBotSet { bot: Some(primary) },
-    )
-    .await;
-    assert_eq!(confirmed["primary_bot"], json!(primary));
-    assert_eq!(confirmed["user"], json!(owner_id));
-    assert_eq!(
-        record_events(&running).await.len(),
-        before,
-        "an idempotent confirmation writes no event"
-    );
-
-    let switched = try_command(
-        &mut owner,
-        Id::new(),
-        CommandCall::UserPrimaryBotSet { bot: Some(other) },
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(switched.0, ErrorCode::InvalidArgument);
-    assert_eq!(switched.1, "Primary Bot cannot be changed");
-    let cleared = try_command(
-        &mut owner,
-        Id::new(),
-        CommandCall::UserPrimaryBotSet { bot: None },
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(cleared.0, ErrorCode::InvalidArgument);
-    assert_eq!(cleared.1, "Primary Bot cannot be changed");
-
-    let known = bots(&mut owner).await;
-    assert_eq!(
-        known
-            .iter()
-            .find(|bot| bot["id"] == json!(primary))
-            .expect("the Primary Bot remains")["primary"],
-        true
-    );
-    assert_eq!(
-        known
-            .iter()
-            .find(|bot| bot["id"] == json!(other))
-            .expect("the other Bot remains")["primary"],
-        false
-    );
-
-    owner.close(None).await.unwrap();
-    running.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_primary_bot_cannot_be_deleted_shared_or_switched() {
+async fn a_primary_bot_cannot_be_deleted_or_shared() {
     let (_dir, running, invite) = running().await;
     let (mut owner, _token) = admin(&running, &invite).await;
     command(
@@ -293,25 +167,6 @@ async fn a_primary_bot_cannot_be_deleted_shared_or_switched() {
     .await;
     assert_eq!(shared["access"], json!({"kind": "everyone"}));
 
-    let switched = try_command(
-        &mut owner,
-        Id::new(),
-        CommandCall::UserPrimaryBotSet { bot: Some(other) },
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(switched.0, ErrorCode::InvalidArgument);
-    assert_eq!(switched.1, "Primary Bot cannot be changed");
-    let cleared = try_command(
-        &mut owner,
-        Id::new(),
-        CommandCall::UserPrimaryBotSet { bot: None },
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(cleared.0, ErrorCode::InvalidArgument);
-    assert_eq!(cleared.1, "Primary Bot cannot be changed");
-
     let known = bots(&mut owner).await;
     assert_eq!(known.len(), 2, "the refused delete keeps both Bots");
     let row = known
@@ -326,7 +181,7 @@ async fn a_primary_bot_cannot_be_deleted_shared_or_switched() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_slot_names_only_a_bot_the_caller_owns() {
+async fn every_member_has_their_own_primary_bot() {
     let (_dir, running, invite) = running().await;
     let (mut owner, _token) = admin(&running, &invite).await;
     command(
@@ -371,57 +226,17 @@ async fn the_slot_names_only_a_bot_the_caller_owns() {
     let own_id: Id = serde_json::from_value(own["id"].clone()).unwrap();
     assert_ne!(own_id, owner_primary);
 
-    // The member cannot point their slot at the owner's shared Bot.
-    let refused = try_command(
-        &mut member,
-        Id::new(),
-        CommandCall::UserPrimaryBotSet {
-            bot: Some(shared_bot),
-        },
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(refused.0, ErrorCode::NotFound);
-    assert_eq!(refused.1, "no such Bot");
-
-    // Confirming the member's current Primary Bot is idempotent.
-    let set = command(
-        &mut member,
-        Id::new(),
-        CommandCall::UserPrimaryBotSet { bot: Some(own_id) },
-    )
-    .await;
-    assert_eq!(set["primary_bot"], json!(own_id));
-    assert_eq!(set["user"], json!(eve));
-
-    // Clearing it or switching to another owned Bot is refused.
-    let cleared = try_command(
-        &mut member,
-        Id::new(),
-        CommandCall::UserPrimaryBotSet { bot: None },
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(cleared.0, ErrorCode::InvalidArgument);
-    assert_eq!(cleared.1, "Primary Bot cannot be changed");
-    let second = command(&mut member, Id::new(), add_bot("Writer", None)).await;
-    let second: Id = serde_json::from_value(second["bot"]["id"].clone()).unwrap();
-    let switched = try_command(
-        &mut member,
-        Id::new(),
-        CommandCall::UserPrimaryBotSet { bot: Some(second) },
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(switched.0, ErrorCode::InvalidArgument);
-    assert_eq!(switched.1, "Primary Bot cannot be changed");
-
     let marked = bots(&mut member)
         .await
         .into_iter()
         .find(|bot| bot["id"] == json!(own_id))
         .unwrap();
     assert_eq!(marked["primary"], true);
+    assert_eq!(
+        marked["id"],
+        json!(own_id),
+        "the member's own Bot stays the Primary Bot"
+    );
 
     member.close(None).await.unwrap();
     owner.close(None).await.unwrap();

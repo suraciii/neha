@@ -146,7 +146,7 @@ async fn standing_work_commands_print_their_details_and_send_the_named_change() 
     let listed = run(
         &home,
         &credential,
-        &["standing-work", "list", "--bot", &bot.to_string()],
+        &["automation", "list", "--bot", &bot.to_string()],
     );
     assert_eq!(
         listed.trim(),
@@ -155,7 +155,7 @@ async fn standing_work_commands_print_their_details_and_send_the_named_change() 
         )
     );
 
-    let shown = run(&home, &credential, &["standing-work", "show", &work_text]);
+    let shown = run(&home, &credential, &["automation", "show", &work_text]);
     assert!(
         shown.starts_with(&format!("Automation {work}: active\n")),
         "{shown}"
@@ -177,12 +177,12 @@ async fn standing_work_commands_print_their_details_and_send_the_named_change() 
         "{shown}"
     );
 
-    let paused = run(&home, &credential, &["standing-work", "pause", &work_text]);
+    let paused = run(&home, &credential, &["automation", "pause", &work_text]);
     assert_eq!(
         paused,
         format!("Paused Automation {work} (daily report).\n  next run none\n")
     );
-    let resumed = run(&home, &credential, &["standing-work", "resume", &work_text]);
+    let resumed = run(&home, &credential, &["automation", "resume", &work_text]);
     assert_eq!(
         resumed,
         format!(
@@ -190,7 +190,7 @@ async fn standing_work_commands_print_their_details_and_send_the_named_change() 
         )
     );
 
-    let ran = run(&home, &credential, &["standing-work", "run", &work_text]);
+    let ran = run(&home, &credential, &["automation", "run", &work_text]);
     assert!(
         ran.starts_with(&format!("Ran Automation {work}.\n")),
         "{ran}"
@@ -204,7 +204,7 @@ async fn standing_work_commands_print_their_details_and_send_the_named_change() 
         "{ran}"
     );
 
-    let deleted = run(&home, &credential, &["standing-work", "delete", &work_text]);
+    let deleted = run(&home, &credential, &["automation", "delete", &work_text]);
     assert_eq!(deleted.trim(), format!("Deleted Automation {work}."));
 
     // The recorded commands carry the selected Bot and each named change.
@@ -246,7 +246,7 @@ async fn standing_work_commands_print_their_details_and_send_the_named_change() 
         )),
     });
     let credential = fake_credential(directory.path(), &url);
-    let refused = cli(&home, &credential, &["standing-work", "pause", &work_text]);
+    let refused = cli(&home, &credential, &["automation", "pause", &work_text]);
     assert!(!refused.status.success());
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(
@@ -256,11 +256,10 @@ async fn standing_work_commands_print_their_details_and_send_the_named_change() 
     space.abort();
 }
 
-/// `neha automation` is the canonical name; `standing-work` stays an alias
-/// that prints the same lines, and help names it so an older script's
-/// command still reads as real.
+/// `neha automation` is the only command name; the `standing-work` alias is
+/// gone from the parser and from help.
 #[tokio::test(flavor = "multi_thread")]
-async fn automation_is_the_canonical_name_and_standing_work_stays_its_alias() {
+async fn automation_is_the_command_and_standing_work_is_gone() {
     use neha::surface::CommandCall;
 
     let owner = Id::new();
@@ -297,28 +296,25 @@ async fn automation_is_the_canonical_name_and_standing_work_stays_its_alias() {
     let credential = fake_credential(directory.path(), &url);
 
     let canonical = run(&home, &credential, &["automation", "list"]);
-    let alias = run(&home, &credential, &["standing-work", "list"]);
-    assert_eq!(canonical, alias, "the alias prints the canonical lines");
     assert!(canonical.contains(&work.to_string()), "{canonical}");
-    // The catalog names the alias beside the canonical command, and the
-    // alias's own help prints the canonical name.
+    let refused = cli(&home, &credential, &["standing-work", "list"]);
+    assert!(
+        !refused.status.success(),
+        "the standing-work alias is removed"
+    );
     let catalog = run(&home, &credential, &["--help"]);
     assert!(
         catalog.lines().any(|line| {
             line.trim_start().starts_with("automation")
-                && line.contains("List and manage Automations [alias: standing-work]")
+                && line.contains("List and manage Automations")
         }),
         "{catalog}"
     );
+    assert!(!catalog.contains("alias: standing-work"), "{catalog}");
     let help = run(&home, &credential, &["automation", "--help"]);
     assert!(
         help.contains("List Automations"),
         "help names the Automations the command manages: {help}"
-    );
-    let alias_help = run(&home, &credential, &["standing-work", "--help"]);
-    assert!(
-        alias_help.contains("Usage: neha automation"),
-        "{alias_help}"
     );
     let misspelled = cli(&home, &credential, &["automations", "list"]);
     assert!(!misspelled.status.success(), "a near name is no alias");
@@ -329,8 +325,8 @@ async fn automation_is_the_canonical_name_and_standing_work_stays_its_alias() {
             .iter()
             .filter(|command| matches!(command, CommandCall::StandingWorkList { .. }))
             .count(),
-        2,
-        "each entry listed once: {commands:?}"
+        1,
+        "the entry is listed once: {commands:?}"
     );
     drop(commands);
     space.abort();

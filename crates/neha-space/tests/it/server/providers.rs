@@ -1090,7 +1090,6 @@ async fn a_provider_write_waits_for_the_bot_selection_lock() {
             model: None,
             thinking: None,
             response_mode: None,
-            manage_bots: None,
 
             instructions: None,
             clear_instructions: false,
@@ -1242,7 +1241,6 @@ async fn a_provider_add_leaves_a_stranded_bot_to_its_next_request() {
             model: None,
             thinking: None,
             response_mode: None,
-            manage_bots: None,
 
             instructions: None,
             clear_instructions: false,
@@ -1643,12 +1641,9 @@ async fn an_admin_replaces_a_provider_key_once() {
     );
 
     let command_id = Id::new();
-    let update = CommandCall::ProviderUpdate(ProviderUpdate {
-        provider,
-        api_key: "sk-replaced".to_owned(),
-    });
+    let update = provider_key_edit(provider, "sk-replaced");
     let first = command(&mut socket, command_id, update.clone()).await;
-    assert_eq!(first, json!({"provider": provider}));
+    assert_eq!(first, json!({"provider": provider, "scope": "space"}));
     assert_eq!(
         running
             .test_fields()
@@ -1738,14 +1733,11 @@ async fn provider_key_and_removal_commands_are_admin_only() {
     let refused = try_command(
         &mut member,
         Id::new(),
-        CommandCall::ProviderUpdate(ProviderUpdate {
-            provider,
-            api_key: "sk-stolen".to_owned(),
-        }),
+        provider_key_edit(provider, "sk-stolen"),
     )
     .await;
     assert!(
-        matches!(refused, Err((ErrorCode::Forbidden, ref message)) if message.contains("key")),
+        matches!(refused, Err((ErrorCode::Forbidden, ref message)) if message.contains("changes a Provider")),
         "{refused:?}"
     );
     let refused = try_command(
@@ -1780,15 +1772,7 @@ async fn provider_key_and_removal_commands_are_admin_only() {
 
     // Even for an Admin, key update and removal require a known Provider.
     let unknown = Id::new();
-    let refused = try_command(
-        &mut admin,
-        Id::new(),
-        CommandCall::ProviderUpdate(ProviderUpdate {
-            provider: unknown,
-            api_key: "sk-new".to_owned(),
-        }),
-    )
-    .await;
+    let refused = try_command(&mut admin, Id::new(), provider_key_edit(unknown, "sk-new")).await;
     assert!(
         matches!(refused, Err((ErrorCode::NotFound, ref message)) if message == "no such Provider"),
         "{refused:?}"
@@ -2036,7 +2020,7 @@ async fn removing_the_provider_of_the_default_model_leaves_no_default() {
     // The Bot's next request fails before any Model call.
     let result = send(&mut socket, chat, "hello").await;
     assert_eq!(result["status"], "failed");
-    let messages = command(
+    let messages = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -2123,7 +2107,7 @@ async fn removing_a_provider_a_bot_uses_keeps_its_choice() {
     // The next request is refused before any Model call and names the Model.
     let result = send(&mut socket, chat, "hello").await;
     assert_eq!(result["status"], "failed");
-    let messages = command(
+    let messages = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -2847,23 +2831,17 @@ async fn an_admin_sets_a_manual_models_thinking_values() {
     let updated = command(
         &mut socket,
         Id::new(),
-        CommandCall::ModelThinkingSet {
-            model: thinker,
-            levels: Some(vec![
-                ThinkingLevelInput {
-                    level: ThinkingLevel::Off,
-                    api: Some(String::new()),
-                },
-                ThinkingLevelInput {
-                    level: ThinkingLevel::High,
-                    api: Some("xhigh".to_owned()),
-                },
-                ThinkingLevelInput {
-                    level: ThinkingLevel::Medium,
-                    api: None,
-                },
-            ]),
-        },
+        model_thinking_set(
+            thinker,
+            vec![
+                (ThinkingLevel::Off, Some(ThinkingApi::Text(String::new()))),
+                (
+                    ThinkingLevel::High,
+                    Some(ThinkingApi::Text("xhigh".to_owned())),
+                ),
+                (ThinkingLevel::Medium, None),
+            ],
+        ),
     )
     .await;
     let view = updated["models"]
@@ -3009,7 +2987,6 @@ async fn a_bot_change_answers_with_its_models_name() {
             model: Some(beta),
             thinking: None,
             response_mode: None,
-            manage_bots: None,
 
             instructions: None,
             clear_instructions: false,
@@ -3040,7 +3017,6 @@ async fn a_bot_change_answers_with_its_models_name() {
             model: None,
             thinking: None,
             response_mode: None,
-            manage_bots: None,
 
             instructions: None,
             clear_instructions: false,
@@ -3107,38 +3083,25 @@ async fn a_thinking_edit_refuses_bad_levels_and_leaves_a_stranded_bot() {
     )
     .await;
     let before = running.test_fields().store.last_seq().await.unwrap();
-    let edit = |model: Id, levels: Vec<ThinkingLevelInput>| CommandCall::ModelThinkingSet {
-        model,
-        levels: Some(levels),
+    let edit = |model: Id, levels: Vec<(ThinkingLevel, Option<ThinkingApi>)>| {
+        model_thinking_set(model, levels)
     };
     for (levels, expected) in [
         (
             vec![
-                ThinkingLevelInput {
-                    level: ThinkingLevel::High,
-                    api: Some("a".to_owned()),
-                },
-                ThinkingLevelInput {
-                    level: ThinkingLevel::High,
-                    api: Some("b".to_owned()),
-                },
+                (ThinkingLevel::High, Some(ThinkingApi::Text("a".to_owned()))),
+                (ThinkingLevel::High, Some(ThinkingApi::Text("b".to_owned()))),
             ],
             "twice",
         ),
         (
-            vec![ThinkingLevelInput {
-                level: ThinkingLevel::Off,
-                api: Some("none".to_owned()),
-            }],
+            vec![(
+                ThinkingLevel::Off,
+                Some(ThinkingApi::Text("none".to_owned())),
+            )],
             "carries no API value",
         ),
-        (
-            vec![ThinkingLevelInput {
-                level: ThinkingLevel::Off,
-                api: None,
-            }],
-            "level other than off",
-        ),
+        (vec![(ThinkingLevel::Off, None)], "level other than off"),
     ] {
         let refused = try_command(&mut socket, Id::new(), edit(thinker, levels)).await;
         assert!(
@@ -3178,14 +3141,11 @@ async fn a_thinking_edit_refuses_bad_levels_and_leaves_a_stranded_bot() {
         edit(
             thinker,
             vec![
-                ThinkingLevelInput {
-                    level: ThinkingLevel::Off,
-                    api: None,
-                },
-                ThinkingLevelInput {
-                    level: ThinkingLevel::Low,
-                    api: Some("low".to_owned()),
-                },
+                (ThinkingLevel::Off, None),
+                (
+                    ThinkingLevel::Low,
+                    Some(ThinkingApi::Text("low".to_owned())),
+                ),
             ],
         ),
     )
@@ -3227,7 +3187,6 @@ async fn a_thinking_edit_refuses_bad_levels_and_leaves_a_stranded_bot() {
             model: None,
             thinking: None,
             response_mode: None,
-            manage_bots: None,
 
             instructions: None,
             clear_instructions: false,
@@ -3238,10 +3197,15 @@ async fn a_thinking_edit_refuses_bad_levels_and_leaves_a_stranded_bot() {
     let reset = command(
         &mut socket,
         Id::new(),
-        CommandCall::ModelThinkingSet {
+        CommandCall::ModelSet(ModelSet {
             model: thinker,
-            levels: None,
-        },
+            overrides: ModelOverrides {
+                thinking: Some(ThinkingOverride::Mapping(Thinking::defaults(
+                    ProviderProtocol::ChatCompletions,
+                ))),
+                ..ModelOverrides::default()
+            },
+        }),
     )
     .await;
     let view = reset["models"]
@@ -3266,9 +3230,9 @@ async fn a_thinking_edit_refuses_bad_levels_and_leaves_a_stranded_bot() {
     let reset = command(
         &mut socket,
         Id::new(),
-        CommandCall::ModelThinkingSet {
+        CommandCall::ModelReset {
             model: fast,
-            levels: None,
+            fields: vec![ModelOverrideField::Thinking],
         },
     )
     .await;
@@ -3287,13 +3251,7 @@ async fn a_thinking_edit_refuses_bad_levels_and_leaves_a_stranded_bot() {
     let refused = try_command(
         &mut grace_socket,
         Id::new(),
-        edit(
-            thinker,
-            vec![ThinkingLevelInput {
-                level: ThinkingLevel::Off,
-                api: None,
-            }],
-        ),
+        edit(thinker, vec![(ThinkingLevel::Off, None)]),
     )
     .await;
     assert!(
@@ -3337,19 +3295,16 @@ async fn a_catalog_vendors_thinking_values_can_be_overridden_and_reset() {
     command(
         &mut socket,
         Id::new(),
-        CommandCall::ModelThinkingSet {
+        model_thinking_set(
             model,
-            levels: Some(vec![
-                ThinkingLevelInput {
-                    level: ThinkingLevel::Off,
-                    api: None,
-                },
-                ThinkingLevelInput {
-                    level: ThinkingLevel::High,
-                    api: Some("high".to_owned()),
-                },
-            ]),
-        },
+            vec![
+                (ThinkingLevel::Off, None),
+                (
+                    ThinkingLevel::High,
+                    Some(ThinkingApi::Text("high".to_owned())),
+                ),
+            ],
+        ),
     )
     .await;
     let models = command(&mut socket, Id::new(), CommandCall::ModelList).await;
@@ -3444,19 +3399,16 @@ async fn a_manual_refresh_keeps_an_admins_thinking_values() {
     command(
         &mut socket,
         Id::new(),
-        CommandCall::ModelThinkingSet {
-            model: m1,
-            levels: Some(vec![
-                ThinkingLevelInput {
-                    level: ThinkingLevel::Off,
-                    api: None,
-                },
-                ThinkingLevelInput {
-                    level: ThinkingLevel::High,
-                    api: Some("xhigh".to_owned()),
-                },
-            ]),
-        },
+        model_thinking_set(
+            m1,
+            vec![
+                (ThinkingLevel::Off, None),
+                (
+                    ThinkingLevel::High,
+                    Some(ThinkingApi::Text("xhigh".to_owned())),
+                ),
+            ],
+        ),
     )
     .await;
 
@@ -3839,7 +3791,6 @@ async fn a_bot_uses_the_model_and_thinking_its_owner_chose() {
             model: None,
             thinking: Some(ThinkingLevel::Low),
             response_mode: None,
-            manage_bots: None,
 
             instructions: None,
             clear_instructions: false,
@@ -3870,7 +3821,6 @@ async fn a_bot_uses_the_model_and_thinking_its_owner_chose() {
             model: None,
             thinking: Some(ThinkingLevel::Minimal),
             response_mode: None,
-            manage_bots: None,
 
             instructions: None,
             clear_instructions: false,
@@ -4122,7 +4072,6 @@ async fn a_bot_owner_resets_its_model_and_thinking() {
             model,
             thinking,
             response_mode: None,
-            manage_bots: None,
 
             instructions: None,
             clear_instructions: false,
@@ -4292,7 +4241,6 @@ async fn a_model_reset_checks_the_inherited_model_can_call_tools() {
         model: None,
         thinking: None,
         response_mode: None,
-        manage_bots: None,
 
         instructions: None,
         clear_instructions: false,
@@ -4392,7 +4340,6 @@ async fn a_model_reset_keeps_a_thinking_level_its_next_model_can_use() {
             model: None,
             thinking: None,
             response_mode: None,
-            manage_bots: None,
 
             instructions: None,
             clear_instructions: false,
@@ -4472,7 +4419,6 @@ async fn a_model_reset_keeps_a_thinking_level_its_next_model_can_use() {
             model: Some(thinker),
             thinking: None,
             response_mode: None,
-            manage_bots: None,
 
             instructions: None,
             clear_instructions: false,

@@ -40,6 +40,8 @@ class FakeSocket {
   static capabilities: string[] = [
     "subscribe_tail",
     "message_files_v1",
+    "outgoing_draft_v1",
+    "standing_work_workdays",
     "feature_flags",
     "labs",
     "voice_input",
@@ -225,6 +227,8 @@ afterEach(() => {
   FakeSocket.capabilities = [
     "subscribe_tail",
     "message_files_v1",
+    "outgoing_draft_v1",
+    "standing_work_workdays",
     "feature_flags",
     "labs",
     "voice_input",
@@ -286,83 +290,12 @@ describe("record subscription", () => {
       type: "hello",
       version: SERVER_PROTOCOL_VERSION,
       time_zone: new Intl.DateTimeFormat().resolvedOptions().timeZone,
-      capabilities: [
-        "memory",
-        "compaction",
-        "plan",
-        "thinking",
-        "bot_picture",
-        "bot_picture_update",
-        "bot_picture_gummy",
-        "bot_response",
-        "bot_management",
-        "bot_instructions",
-        "bot_workspace_dir",
-        "computer_workspace",
-        "entity_description",
-        "vault",
-        "vault_update",
-        "vault_structured",
-        "vault_secure_forms",
-        "page",
-        "question",
-        "expiry",
-        "notification_mute",
-        "in_flight_mode",
-        "approval_mode",
-        "approval_exceptions",
-        "primary_bot",
-        "presence",
-        "standing_work",
-        "standing_work_workdays",
-        "process_events",
-        "background_processes",
-        "mcp_oauth_client",
-        "mcp_server_auth_required",
-        "computer_changes",
-        "model_metadata",
-        "model_metadata_fields",
-        "model_pricing",
-        "provider_management",
-        "cursor_expiry",
-        "run_working_dir",
-        "message_pagination_v1",
-        "message_files_v1",
-        "outgoing_draft_v1",
-        "labs",
-        "voice_input",
-        "voice_speech",
-        "voice_session",
-      ],
+      capabilities: ["background_processes", "computer_changes"],
     });
     await commands.close();
   });
 
-  it("keeps outgoing draft edits off when the hello negotiates an older version", async () => {
-    FakeSocket.helloVersion = 42;
-    vi.stubGlobal("WebSocket", FakeSocket);
-    const commands = new Commands();
-    await commands.subscribe({ onSnapshot: vi.fn() });
-    expect(commands.serverProtocolVersion()).toBe(42);
-    expect(commands.supportsOutgoingDraftEdits()).toBe(false);
-    await commands.close();
-  });
-
-  it("does not claim multi-File support when the Space does not advertise it", async () => {
-    FakeSocket.capabilities = ["subscribe_tail"];
-    vi.stubGlobal("WebSocket", FakeSocket);
-    const commands = new Commands();
-    await commands.subscribe({ onSnapshot: vi.fn() });
-    expect(commands.supportsMessageFiles()).toBe(false);
-    expect(commands.supportsFeatureFlags()).toBe(false);
-    expect(commands.supportsLabs()).toBe(false);
-    expect(commands.supportsVoiceInput()).toBe(false);
-    expect(commands.supportsVoiceSpeech()).toBe(false);
-    expect(commands.supportsVoiceSession()).toBe(false);
-    await commands.close();
-  });
-
-  it("keeps the last hello's multi-File answer across a transient disconnect", async () => {
+  it("keeps the handshake gate open across a transient disconnect", async () => {
     vi.useFakeTimers();
     try {
       vi.stubGlobal("WebSocket", FakeSocket);
@@ -375,13 +308,14 @@ describe("record subscription", () => {
       expect(commands.isConnected()).toBe(false);
       expect(commands.supportsMessageFiles()).toBe(true);
 
-      // The replacement is an older Space: its hello replaces the cached
-      // capability instead of inheriting the previous connection's answer.
-      FakeSocket.capabilities = ["subscribe_tail"];
+      // The replacement keeps speaking this build's protocol: its hello
+      // leaves every handshake-completed gate true.
       await vi.advanceTimersByTimeAsync(1_000);
       await vi.advanceTimersByTimeAsync(0);
       expect(commands.isConnected()).toBe(true);
-      expect(commands.supportsMessageFiles()).toBe(false);
+      expect(commands.supportsMessageFiles()).toBe(true);
+      expect(commands.supportsFeatureFlags()).toBe(true);
+      expect(commands.supportsVoiceSession()).toBe(true);
       await commands.close();
     } finally {
       vi.useRealTimers();
@@ -489,9 +423,9 @@ describe("record subscription", () => {
       await expect(commands.command("bot_list")).rejects.toMatchObject({
         code: "unsupported_version",
       });
-      // The empty-Chat suggestions command arrived with protocol 40; a Space
-      // that refused this build's hello is never asked for it, so no unknown
-      // command frame leaves and the page keeps its static copy.
+      // A Space that refused this build's hello never passed the handshake
+      // gate, so no unknown command frame leaves and the page keeps its
+      // static copy.
       expect(commands.supportsChatSuggestions()).toBe(false);
       await expect(
         commands.command("chat_suggestions", { bot: "b1", locale: "en" }),
@@ -515,61 +449,12 @@ describe("record subscription", () => {
     await commands.subscribe(handlers, { cursor: "4" });
     await Promise.resolve();
     const socket = FakeSocket.instances[0]!;
-    // The client declares the Presentation kinds it reads, so the Space sends
-    // it the memory, compaction, plan, Vault, Vault update, and Page events,
-    // and that it reads the recorded thinking shape; an older client that
-    // stays silent receives the shape written before the mapping existed.
+    // The client names only its two push opt-ins; the Space's protocol-44
+    // hello confirms every other current shape.
     expect(socket.sent.find((frame) => frame.type === "hello")).toMatchObject({
       version: SERVER_PROTOCOL_VERSION,
       time_zone: new Intl.DateTimeFormat().resolvedOptions().timeZone,
-      capabilities: [
-        "memory",
-        "compaction",
-        "plan",
-        "thinking",
-        "bot_picture",
-        "bot_picture_update",
-        "bot_picture_gummy",
-        "bot_response",
-        "bot_management",
-        "bot_instructions",
-        "bot_workspace_dir",
-        "computer_workspace",
-        "entity_description",
-        "vault",
-        "vault_update",
-        "vault_structured",
-        "vault_secure_forms",
-        "page",
-        "question",
-        "expiry",
-        "notification_mute",
-        "in_flight_mode",
-        "approval_mode",
-        "approval_exceptions",
-        "primary_bot",
-        "presence",
-        "standing_work",
-        "standing_work_workdays",
-        "process_events",
-        "background_processes",
-        "mcp_oauth_client",
-        "mcp_server_auth_required",
-        "computer_changes",
-        "model_metadata",
-        "model_metadata_fields",
-        "model_pricing",
-        "provider_management",
-        "cursor_expiry",
-        "run_working_dir",
-        "message_pagination_v1",
-        "message_files_v1",
-        "outgoing_draft_v1",
-        "labs",
-        "voice_input",
-        "voice_speech",
-        "voice_session",
-      ],
+      capabilities: ["background_processes", "computer_changes"],
     });
     expect(socket.sent.find((frame) => frame.type === "subscribe")).toMatchObject({
       cursor: "4",

@@ -4,15 +4,13 @@
 //! still a Member, the Space is not write-frozen, the command's fingerprint is
 //! stable, and the Record decides the role because a role change writes the
 //! Record and Membership row separately. The second layer classifies the
-//! WebSocket command surface with [`spec`], so a write's admission and its
-//! protocol capability live in one exhaustive table.
+//! WebSocket command surface with [`spec`], so a write's admission lives in
+//! one exhaustive table.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as BASE64_URL_SAFE_NO_PAD;
 use neha::id::Id;
-use neha::surface::{
-    CommandCall, NOTIFICATION_MUTE_CAPABILITY, PRESENCE_CAPABILITY, STANDING_WORK_CAPABILITY,
-};
+use neha::surface::CommandCall;
 use sha2::{Digest, Sha256};
 
 use crate::error::ApiError;
@@ -100,36 +98,18 @@ pub(crate) enum Access {
 pub(crate) struct Spec {
     /// Whether the command is a write.
     pub(crate) access: Access,
-    /// The protocol capability a connection needs to send it.
-    pub(crate) capability: Option<&'static str>,
 }
 
 impl Spec {
     const fn read() -> Self {
         Self {
             access: Access::Read,
-            capability: None,
         }
     }
 
     const fn write() -> Self {
         Self {
             access: Access::Write,
-            capability: None,
-        }
-    }
-
-    const fn read_with(capability: &'static str) -> Self {
-        Self {
-            access: Access::Read,
-            capability: Some(capability),
-        }
-    }
-
-    const fn write_with(capability: &'static str) -> Self {
-        Self {
-            access: Access::Write,
-            capability: Some(capability),
         }
     }
 }
@@ -157,7 +137,7 @@ macro_rules! command_specs {
         /// The number of classified variants.
         pub(crate) const SPEC_ARMS: usize = SPEC_READ_ARMS + SPEC_WRITE_ARMS;
 
-        /// Returns whether one command writes and what capability it needs.
+        /// Returns whether one command writes.
         pub(crate) fn spec(command: &CommandCall) -> Spec {
             match command {
                 $($read => $read_spec,)+
@@ -169,10 +149,10 @@ macro_rules! command_specs {
 
 command_specs! {
     read {
-        CommandCall::NotificationList => Spec::read_with(NOTIFICATION_MUTE_CAPABILITY),
+        CommandCall::NotificationList => Spec::read(),
         CommandCall::PreferenceList => Spec::read(),
-        CommandCall::StandingWorkList { .. } => Spec::read_with(STANDING_WORK_CAPABILITY),
-        CommandCall::StandingWorkHistory { .. } => Spec::read_with(STANDING_WORK_CAPABILITY),
+        CommandCall::StandingWorkList { .. } => Spec::read(),
+        CommandCall::StandingWorkHistory { .. } => Spec::read(),
         CommandCall::SubagentList { .. } => Spec::read(),
         CommandCall::SubagentShow { .. } => Spec::read(),
         CommandCall::CatalogList => Spec::read(),
@@ -257,7 +237,7 @@ command_specs! {
         CommandCall::SpaceQuotaGet => Spec::read(),
     }
     write {
-        CommandCall::NotificationMute { .. } => Spec::write_with(NOTIFICATION_MUTE_CAPABILITY),
+        CommandCall::NotificationMute { .. } => Spec::write(),
         CommandCall::PreferenceSet { .. } => Spec::write(),
         CommandCall::PreferenceApprovalModeSet { .. } => Spec::write(),
         CommandCall::ApprovalExceptionAdd { .. } => Spec::write(),
@@ -265,25 +245,22 @@ command_specs! {
         CommandCall::ApprovalExceptionToggle { .. } => Spec::write(),
         CommandCall::LabsSet(_) => Spec::write(),
         CommandCall::SpaceReviewModelSet { .. } => Spec::write(),
-        CommandCall::UserPrimaryBotSet { .. } => Spec::write(),
-        CommandCall::PresenceReport { .. } => Spec::write_with(PRESENCE_CAPABILITY),
+        CommandCall::PresenceReport { .. } => Spec::write(),
         // The digest watermark is process-local state, so it is a write even
         // though it appends no event; repeating it with no newer outcome only
         // advances the reported time.
         CommandCall::DigestAck { .. } => Spec::write(),
-        CommandCall::StandingWorkCreate(_) => Spec::write_with(STANDING_WORK_CAPABILITY),
-        CommandCall::StandingWorkUpdate(_) => Spec::write_with(STANDING_WORK_CAPABILITY),
-        CommandCall::StandingWorkRemove { .. } => Spec::write_with(STANDING_WORK_CAPABILITY),
-        CommandCall::StandingWorkRun { .. } => Spec::write_with(STANDING_WORK_CAPABILITY),
+        CommandCall::StandingWorkCreate(_) => Spec::write(),
+        CommandCall::StandingWorkUpdate(_) => Spec::write(),
+        CommandCall::StandingWorkRemove { .. } => Spec::write(),
+        CommandCall::StandingWorkRun { .. } => Spec::write(),
         CommandCall::ProviderAdd(_) => Spec::write(),
         CommandCall::ProviderConnect(_) => Spec::write(),
         CommandCall::ProviderRefresh { .. } => Spec::write(),
-        CommandCall::ProviderUpdate(_) => Spec::write(),
         CommandCall::ProviderEdit(_) => Spec::write(),
         CommandCall::ProviderRemove { .. } => Spec::write(),
         CommandCall::CatalogRefresh => Spec::write(),
         CommandCall::ModelDefault { .. } => Spec::write(),
-        CommandCall::ModelThinkingSet { .. } => Spec::write(),
         CommandCall::ModelSet(_) => Spec::write(),
         CommandCall::ModelSetEnabled(_) => Spec::write(),
         CommandCall::ModelReset { .. } => Spec::write(),
@@ -367,7 +344,6 @@ command_specs! {
         CommandCall::McpOAuthClientClear { .. } => Spec::write(),
         CommandCall::BotMcpEnable { .. } => Spec::write(),
         CommandCall::BotMcpDisable { .. } => Spec::write(),
-        CommandCall::PluginInstall { .. } => Spec::write(),
         CommandCall::PluginInstallPinned { .. } => Spec::write(),
         CommandCall::PluginInstallIndex { .. } => Spec::write(),
         CommandCall::PluginInstallUrl(_) => Spec::write(),

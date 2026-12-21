@@ -57,7 +57,6 @@ macro_rules! with_command_results {
             "approval_exception_remove" => $crate::responses::ApprovalExceptionsResult,
             "approval_exception_toggle" => $crate::responses::ApprovalExceptionsResult,
             "space_review_model_set" => $crate::responses::SpaceReviewModelSetResult,
-            "user_primary_bot_set" => $crate::responses::UserPrimaryBotSetResult,
             "presence_report" => $crate::responses::PresenceReportResult,
             "standing_work_list" => ::std::vec::Vec<$crate::state::StandingWorkView>,
             "standing_work_create" => $crate::responses::StandingWorkCreateResult,
@@ -68,7 +67,6 @@ macro_rules! with_command_results {
             "provider_add" => $crate::responses::ProviderWriteResult,
             "provider_connect" => $crate::responses::ProviderWriteResult,
             "provider_refresh" => $crate::responses::ProviderRefreshResult,
-            "provider_update" => $crate::responses::ProviderKeyResult,
             "provider_edit" => $crate::responses::ProviderEditResult,
             "provider_remove" => $crate::responses::ProviderKeyResult,
             "catalog_list" => ::std::vec::Vec<$crate::responses::CatalogVendor>,
@@ -79,7 +77,6 @@ macro_rules! with_command_results {
             "provider_list" => ::std::vec::Vec<$crate::state::ProviderView>,
             "model_list" => ::std::vec::Vec<$crate::state::ModelView>,
             "model_default" => $crate::responses::ModelDefaultResult,
-            "model_thinking_set" => $crate::responses::ProviderModelsUpdatedResult,
             "model_set" => $crate::responses::ProviderModelsUpdatedResult,
             "model_set_enabled" => $crate::responses::ModelSetEnabledResult,
             "model_reset" => $crate::responses::ProviderModelsUpdatedResult,
@@ -212,7 +209,6 @@ macro_rules! with_command_results {
             "mcp_oauth_info" => $crate::responses::McpOAuthInfoResult,
             "bot_mcp_enable" => $crate::responses::BotMcpResult,
             "bot_mcp_disable" => $crate::responses::BotMcpResult,
-            "plugin_install" => $crate::responses::PluginInstallResult,
             "plugin_install_pinned" => $crate::responses::PluginInstallResult,
             "plugin_detail" => $crate::plugins::PackageView,
             "plugin_preview" => $crate::plugins::PackageView,
@@ -303,39 +299,9 @@ macro_rules! command_results_table {
 crate::with_command_results!(command_results_table);
 
 /// Checks one handler answer against the command's declared result type.
-///
-/// A command whose id was recorded before the current protocol may replay the
-/// settlement an older client read instead of today's answer; that shape is
-/// accepted here without widening the client's map to a shape it cannot use.
 #[cfg(any(test, feature = "test-support"))]
 pub fn validate(command: &str, result: &serde_json::Value) {
-    if command == "message_send" && fits::<LegacySendSettlement>(result) {
-        return;
-    }
     validate_declared(command, result);
-}
-
-/// Whether one JSON value can be read as `T`.
-#[cfg(any(test, feature = "test-support"))]
-fn fits<T: serde::de::DeserializeOwned>(value: &serde_json::Value) -> bool {
-    serde_json::from_value::<T>(value.clone()).is_ok()
-}
-
-/// The answer a pre-upgrade Chat command replayed when its Run ended.
-///
-/// Current clients never send that command, so the client's map names today's
-/// answer; the validator still has to read the old settlement.
-#[cfg(any(test, feature = "test-support"))]
-#[derive(serde::Deserialize)]
-#[allow(dead_code)]
-struct LegacySendSettlement {
-    message: Id,
-    run: Id,
-    status: String,
-    reply: Option<Id>,
-    silent: bool,
-    text: Option<String>,
-    usage: Option<Usage>,
 }
 
 /// The wire name of one command, for tests and the debug result check.
@@ -468,16 +434,6 @@ pub struct ApprovalExceptionsResult {
     /// The caller's effective approval exceptions, the built-in payment
     /// exception first.
     pub approval_exceptions: Vec<ApprovalExceptionView>,
-}
-
-/// The Primary Bot a `user_primary_bot_set` recorded.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export_to = "commands.ts")]
-pub struct UserPrimaryBotSetResult {
-    /// The User whose Primary Bot changed.
-    pub user: Id,
-    /// The Bot the User now resolves as Primary, or null when cleared.
-    pub primary_bot: Option<Id>,
 }
 
 /// The empty answer of a presence report.
@@ -3917,11 +3873,6 @@ mod tests {
                         .expect("the map answers space_review_model_set");
                     "space_review_model_set"
                 }
-                CommandCall::UserPrimaryBotSet { .. } => {
-                    result_type("user_primary_bot_set")
-                        .expect("the map answers user_primary_bot_set");
-                    "user_primary_bot_set"
-                }
                 CommandCall::PresenceReport { .. } => {
                     result_type("presence_report").expect("the map answers presence_report");
                     "presence_report"
@@ -3966,10 +3917,6 @@ mod tests {
                     result_type("provider_refresh").expect("the map answers provider_refresh");
                     "provider_refresh"
                 }
-                CommandCall::ProviderUpdate(..) => {
-                    result_type("provider_update").expect("the map answers provider_update");
-                    "provider_update"
-                }
                 CommandCall::ProviderEdit(..) => {
                     result_type("provider_edit").expect("the map answers provider_edit");
                     "provider_edit"
@@ -4009,10 +3956,6 @@ mod tests {
                 CommandCall::ModelDefault { .. } => {
                     result_type("model_default").expect("the map answers model_default");
                     "model_default"
-                }
-                CommandCall::ModelThinkingSet { .. } => {
-                    result_type("model_thinking_set").expect("the map answers model_thinking_set");
-                    "model_thinking_set"
                 }
                 CommandCall::ModelSet(..) => {
                     result_type("model_set").expect("the map answers model_set");
@@ -4553,10 +4496,6 @@ mod tests {
                 CommandCall::BotMcpDisable { .. } => {
                     result_type("bot_mcp_disable").expect("the map answers bot_mcp_disable");
                     "bot_mcp_disable"
-                }
-                CommandCall::PluginInstall { .. } => {
-                    result_type("plugin_install").expect("the map answers plugin_install");
-                    "plugin_install"
                 }
                 CommandCall::PluginInstallPinned { .. } => {
                     result_type("plugin_install_pinned")

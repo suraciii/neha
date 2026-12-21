@@ -7,10 +7,7 @@ use neha::id::Id;
 use neha::record::{
     ApprovalMode, EventKind, NotificationScope, RunOrigin, RunStatus, StandingOutcome,
 };
-use neha::surface::{
-    CommandCall, MessageSend, NOTIFICATION_MUTE_CAPABILITY, STANDING_WORK_CAPABILITY,
-    STANDING_WORK_WORKDAYS_CAPABILITY,
-};
+use neha::surface::{CommandCall, MessageSend};
 use neha_space::HotControlState;
 use neha_space::test_support::expiry::{Clock, ManualClock};
 use neha_space::test_support::server::start_with_clock;
@@ -44,7 +41,7 @@ async fn fixture_with_config(config: &str, script: Vec<ScriptedReply>) -> Fixtur
     let invite = String::new();
     let (local, recorded, gates, script) =
         local_bot_recording_gated_script(&running, &invite, script).await;
-    let mut events = open_socket_with(&running, &local.token, &[STANDING_WORK_CAPABILITY]).await;
+    let mut events = open_socket_with(&running, &local.token, &[]).await;
     subscribe(&mut events).await;
     Fixture {
         _directory: directory,
@@ -89,10 +86,10 @@ impl Fixture {
             .as_str()
             .unwrap()
             .to_owned();
-        let mut socket = open_socket_with(&running, &token, &[STANDING_WORK_CAPABILITY]).await;
+        let mut socket = open_socket_with(&running, &token, &[]).await;
         let device = connect_computer(&running, &machine, computer).await;
         wait_online_yield(&mut socket, computer).await;
-        let mut events = open_socket_with(&running, &token, &[STANDING_WORK_CAPABILITY]).await;
+        let mut events = open_socket_with(&running, &token, &[]).await;
         subscribe(&mut events).await;
         Self {
             _directory: directory,
@@ -120,12 +117,7 @@ impl Fixture {
     }
 
     async fn work(&self) -> Value {
-        let mut socket = open_socket_with(
-            &self.running,
-            &self.local.token,
-            &[STANDING_WORK_CAPABILITY],
-        )
-        .await;
+        let mut socket = open_socket_with(&self.running, &self.local.token, &[]).await;
         let listed = command(
             &mut socket,
             Id::new(),
@@ -312,12 +304,7 @@ async fn standing_work_listing_run_now_and_retries_keep_the_creator_record() {
     ])
     .await;
     let (_created, work, _) = create_work(&mut fixture).await;
-    let mut socket = open_socket_with(
-        &fixture.running,
-        &fixture.local.token,
-        &[STANDING_WORK_CAPABILITY],
-    )
-    .await;
+    let mut socket = open_socket_with(&fixture.running, &fixture.local.token, &[]).await;
 
     // A list without a Bot returns every usable Bot's Automation.
     let listed = command(
@@ -371,12 +358,8 @@ async fn standing_work_listing_run_now_and_retries_keep_the_creator_record() {
         }),
     )
     .await;
-    let mut grace_socket = open_socket_with(
-        &fixture.running,
-        joined["token"].as_str().unwrap(),
-        &[STANDING_WORK_CAPABILITY],
-    )
-    .await;
+    let mut grace_socket =
+        open_socket_with(&fixture.running, joined["token"].as_str().unwrap(), &[]).await;
     let refused = try_command(
         &mut grace_socket,
         Id::new(),
@@ -455,7 +438,7 @@ async fn standing_work_listing_run_now_and_retries_keep_the_creator_record() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_legacy_client_reads_workdays_as_daily_and_cannot_rewrite_the_trigger() {
+async fn a_workdays_schedule_round_trips_and_updates_across_sockets() {
     let mut fixture = fixture(vec![
         tool(
             "automation_create",
@@ -472,59 +455,38 @@ async fn a_legacy_client_reads_workdays_as_daily_and_cannot_rewrite_the_trigger(
     ])
     .await;
     let (_created, work, _) = create_work(&mut fixture).await;
-    let mut legacy = open_socket_with(
-        &fixture.running,
-        &fixture.local.token,
-        &[STANDING_WORK_CAPABILITY],
-    )
-    .await;
-    let listed = list_work(&mut legacy, fixture.local.bot).await;
-    assert_eq!(
-        listed[0]["trigger"],
-        json!({"kind": "schedule", "daily": {"time": "07:30"}})
-    );
-    let rewrite = CommandCall::StandingWorkUpdate(neha::record::StandingWorkUpdate {
-        work,
-        trigger: Some(
-            serde_json::from_value(json!({"kind": "schedule", "daily": {"time": "08:00"}}))
-                .unwrap(),
-        ),
-        ..neha::record::StandingWorkUpdate::default()
-    });
-    let refused = try_command(&mut legacy, Id::new(), rewrite)
-        .await
-        .unwrap_err();
-    assert_eq!(refused.0, neha::error::ErrorCode::Forbidden);
-    assert!(
-        refused.1.contains(STANDING_WORK_WORKDAYS_CAPABILITY),
-        "{}",
-        refused.1
-    );
-    // Pausing or renaming still works for the same legacy client.
-    let paused = try_command(
-        &mut legacy,
-        Id::new(),
-        CommandCall::StandingWorkUpdate(neha::record::StandingWorkUpdate {
-            work,
-            paused: Some(true),
-            ..neha::record::StandingWorkUpdate::default()
-        }),
-    )
-    .await;
-    assert!(paused.is_ok(), "{paused:?}");
-    let mut capable = open_socket_with(
-        &fixture.running,
-        &fixture.local.token,
-        &[STANDING_WORK_CAPABILITY, STANDING_WORK_WORKDAYS_CAPABILITY],
-    )
-    .await;
-    let listed = list_work(&mut capable, fixture.local.bot).await;
+    let mut first = open_socket_with(&fixture.running, &fixture.local.token, &[]).await;
+    let listed = list_work(&mut first, fixture.local.bot).await;
     assert_eq!(
         listed[0]["trigger"]["workdays"],
         json!({"calendar": "CN", "time": "07:30"})
     );
-    legacy.close(None).await.unwrap();
-    capable.close(None).await.unwrap();
+    let rewrite = CommandCall::StandingWorkUpdate(neha::record::StandingWorkUpdate {
+        work,
+        trigger: Some(
+            serde_json::from_value(json!({
+                "kind": "schedule",
+                "workdays": {"calendar": "CN", "time": "08:00"}
+            }))
+            .unwrap(),
+        ),
+        ..neha::record::StandingWorkUpdate::default()
+    });
+    let updated = command(&mut first, Id::new(), rewrite).await;
+    assert_eq!(
+        updated["work"]["trigger"]["workdays"],
+        json!({"calendar": "CN", "time": "08:00"})
+    );
+    first.close(None).await.unwrap();
+
+    // Another connection reads the updated workday trigger from the record.
+    let mut second = open_socket_with(&fixture.running, &fixture.local.token, &[]).await;
+    let listed = list_work(&mut second, fixture.local.bot).await;
+    assert_eq!(
+        listed[0]["trigger"]["workdays"],
+        json!({"calendar": "CN", "time": "08:00"})
+    );
+    second.close(None).await.unwrap();
     fixture.shutdown().await;
 }
 
@@ -647,7 +609,7 @@ async fn answer_incomplete_shell(device: &mut Socket) {
 
 async fn messages(fixture: &Fixture) -> Vec<Value> {
     let mut socket = open_socket_with(&fixture.running, &fixture.local.token, &[]).await;
-    let messages = command(
+    let messages = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -1411,12 +1373,7 @@ async fn a_denied_quiet_check_publishes_one_terminal_event() {
         .last_seq()
         .await
         .unwrap();
-    let mut subscriber = open_socket_with(
-        &fixture.running,
-        &fixture.local.token,
-        &[STANDING_WORK_CAPABILITY, NOTIFICATION_MUTE_CAPABILITY],
-    )
-    .await;
+    let mut subscriber = open_socket_with(&fixture.running, &fixture.local.token, &[]).await;
     assert!(subscribe_events(&mut subscriber, cursor).await.is_empty());
     let mut internal = fixture.running.test_fields().events.subscribe();
 
@@ -1453,12 +1410,7 @@ async fn a_denied_quiet_check_publishes_one_terminal_event() {
 
     // A later recorded event is an ordering barrier: any duplicate terminal
     // event from the denial would appear before this marker.
-    let mut marker = open_socket_with(
-        &fixture.running,
-        &fixture.local.token,
-        &[NOTIFICATION_MUTE_CAPABILITY],
-    )
-    .await;
+    let mut marker = open_socket_with(&fixture.running, &fixture.local.token, &[]).await;
     command(
         &mut marker,
         Id::new(),
@@ -1831,12 +1783,7 @@ async fn pausing_during_a_changed_check_skips_the_handoff_and_keeps_the_baseline
         neha_computer::channel::HostFrame::Action { id, .. } => id,
         other => panic!("expected the second check action, got {other:?}"),
     };
-    let mut manager = open_socket_with(
-        &fixture.running,
-        &fixture.local.token,
-        &[STANDING_WORK_CAPABILITY],
-    )
-    .await;
+    let mut manager = open_socket_with(&fixture.running, &fixture.local.token, &[]).await;
     command(
         &mut manager,
         Id::new(),
@@ -1929,12 +1876,8 @@ async fn watcher_handoff_and_member_removal_share_one_replayable_boundary() {
             .clone(),
     )
     .unwrap();
-    let mut creator_socket = open_socket_with(
-        &fixture.running,
-        joined["token"].as_str().unwrap(),
-        &[STANDING_WORK_CAPABILITY],
-    )
-    .await;
+    let mut creator_socket =
+        open_socket_with(&fixture.running, joined["token"].as_str().unwrap(), &[]).await;
     let created = command(
         &mut creator_socket,
         Id::new(),
@@ -2037,12 +1980,7 @@ async fn watcher_handoff_and_member_removal_share_one_replayable_boundary() {
     tokio::time::timeout(Duration::from_secs(10), reached.wait())
         .await
         .expect("the handoff reaches its admission boundary");
-    let mut owner_socket = open_socket_with(
-        &fixture.running,
-        &fixture.local.token,
-        &[STANDING_WORK_CAPABILITY],
-    )
-    .await;
+    let mut owner_socket = open_socket_with(&fixture.running, &fixture.local.token, &[]).await;
     let removal = tokio::spawn(async move {
         command(
             &mut owner_socket,
@@ -2124,12 +2062,7 @@ async fn changing_the_watch_command_never_reuses_an_older_generation_baseline() 
                 .is_some_and(|history| history.len() == 1)
         })
         .await;
-    let mut manager = open_socket_with(
-        &fixture.running,
-        &fixture.local.token,
-        &[STANDING_WORK_CAPABILITY],
-    )
-    .await;
+    let mut manager = open_socket_with(&fixture.running, &fixture.local.token, &[]).await;
     command(
         &mut manager,
         Id::new(),
@@ -2240,12 +2173,7 @@ async fn a_quiet_check_resume_uses_the_command_recorded_at_dispatch() {
             .approval
             .unwrap()
     };
-    let mut manager = open_socket_with(
-        &fixture.running,
-        &fixture.local.token,
-        &[STANDING_WORK_CAPABILITY],
-    )
-    .await;
+    let mut manager = open_socket_with(&fixture.running, &fixture.local.token, &[]).await;
     command(
         &mut manager,
         Id::new(),
@@ -2383,12 +2311,8 @@ async fn history_returns_run_details_only_to_creator_or_bot_owner() {
         }),
     )
     .await;
-    let mut creator_socket = open_socket_with(
-        &fixture.running,
-        creator["token"].as_str().unwrap(),
-        &[STANDING_WORK_CAPABILITY],
-    )
-    .await;
+    let mut creator_socket =
+        open_socket_with(&fixture.running, creator["token"].as_str().unwrap(), &[]).await;
     let group: Id = serde_json::from_value(
         command(
             &mut creator_socket,
@@ -2446,18 +2370,9 @@ async fn history_returns_run_details_only_to_creator_or_bot_owner() {
         })
         .await;
 
-    let mut owner_socket = open_socket_with(
-        &fixture.running,
-        &fixture.local.token,
-        &[STANDING_WORK_CAPABILITY],
-    )
-    .await;
-    let mut member_socket = open_socket_with(
-        &fixture.running,
-        member["token"].as_str().unwrap(),
-        &[STANDING_WORK_CAPABILITY],
-    )
-    .await;
+    let mut owner_socket = open_socket_with(&fixture.running, &fixture.local.token, &[]).await;
+    let mut member_socket =
+        open_socket_with(&fixture.running, member["token"].as_str().unwrap(), &[]).await;
     for socket in [&mut creator_socket, &mut owner_socket, &mut member_socket] {
         let listed = command(
             socket,
@@ -2546,12 +2461,8 @@ async fn a_creator_leaving_a_group_pauses_their_standing_work() {
             .clone(),
     )
     .unwrap();
-    let mut socket = open_socket_with(
-        &fixture.running,
-        joined["token"].as_str().unwrap(),
-        &[STANDING_WORK_CAPABILITY],
-    )
-    .await;
+    let mut socket =
+        open_socket_with(&fixture.running, joined["token"].as_str().unwrap(), &[]).await;
     let run = command(
         &mut socket,
         Id::new(),
@@ -2670,12 +2581,8 @@ async fn only_the_creator_and_the_bot_owner_manage_a_group_automation() {
             .clone(),
     )
     .unwrap();
-    let mut creator_socket = open_socket_with(
-        &fixture.running,
-        joined["token"].as_str().unwrap(),
-        &[STANDING_WORK_CAPABILITY],
-    )
-    .await;
+    let mut creator_socket =
+        open_socket_with(&fixture.running, joined["token"].as_str().unwrap(), &[]).await;
     let run = command(
         &mut creator_socket,
         Id::new(),
@@ -2713,12 +2620,7 @@ async fn only_the_creator_and_the_bot_owner_manage_a_group_automation() {
         .unwrap();
     assert_eq!(created["can_manage"], json!(true));
 
-    let mut owner_socket = open_socket_with(
-        &fixture.running,
-        &fixture.local.token,
-        &[STANDING_WORK_CAPABILITY],
-    )
-    .await;
+    let mut owner_socket = open_socket_with(&fixture.running, &fixture.local.token, &[]).await;
     let owned = list_work(&mut owner_socket, fixture.local.bot).await;
     let owned = owned
         .as_array()
@@ -2728,12 +2630,8 @@ async fn only_the_creator_and_the_bot_owner_manage_a_group_automation() {
         .unwrap();
     assert_eq!(owned["can_manage"], json!(true), "the Bot owner manages it");
 
-    let mut reader_socket = open_socket_with(
-        &fixture.running,
-        reader["token"].as_str().unwrap(),
-        &[STANDING_WORK_CAPABILITY],
-    )
-    .await;
+    let mut reader_socket =
+        open_socket_with(&fixture.running, reader["token"].as_str().unwrap(), &[]).await;
     let read = list_work(&mut reader_socket, fixture.local.bot).await;
     let read = read
         .as_array()
@@ -3033,12 +2931,7 @@ async fn a_reconnected_computer_runs_the_latest_queued_occurrence() {
         .find(|run| run.standing_work == Some(work) && run.status == RunStatus::Queued)
         .unwrap()
         .id;
-    let mut manager = open_socket_with(
-        &fixture.running,
-        &fixture.local.token,
-        &[STANDING_WORK_CAPABILITY],
-    )
-    .await;
+    let mut manager = open_socket_with(&fixture.running, &fixture.local.token, &[]).await;
     fixture.clock.advance(Duration::from_secs(1));
     let manual = command(
         &mut manager,
@@ -3148,12 +3041,7 @@ async fn removing_queued_work_cancels_it_and_releases_its_slot() {
         .find(|run| run.standing_work == Some(work) && run.status == RunStatus::Queued)
         .unwrap()
         .id;
-    let mut manager = open_socket_with(
-        &fixture.running,
-        &fixture.local.token,
-        &[STANDING_WORK_CAPABILITY],
-    )
-    .await;
+    let mut manager = open_socket_with(&fixture.running, &fixture.local.token, &[]).await;
     command(
         &mut manager,
         Id::new(),
@@ -3596,12 +3484,7 @@ async fn never_ask_asks_an_automations_local_use_with_a_narrowed_rule() {
     )
     .await;
     let (_created, work, _) = create_work(&mut fixture).await;
-    let mut worker = open_socket_with(
-        &fixture.running,
-        &fixture.local.token,
-        &[STANDING_WORK_CAPABILITY],
-    )
-    .await;
+    let mut worker = open_socket_with(&fixture.running, &fixture.local.token, &[]).await;
     let triggered = command(
         &mut worker,
         Id::new(),
@@ -3997,12 +3880,7 @@ async fn a_waiting_watcher_run_stays_tainted_without_its_check_row() {
 #[tokio::test(flavor = "multi_thread")]
 async fn standing_work_create_command_opens_chat_and_replays_idempotently() {
     let fixture = fixture(vec![]).await;
-    let mut socket = open_socket_with(
-        &fixture.running,
-        &fixture.local.token,
-        &[STANDING_WORK_CAPABILITY],
-    )
-    .await;
+    let mut socket = open_socket_with(&fixture.running, &fixture.local.token, &[]).await;
 
     let cmd_id = Id::new();
     let call = CommandCall::StandingWorkCreate(neha::surface::StandingWorkCreate {
@@ -4053,12 +3931,8 @@ async fn standing_work_create_command_opens_chat_and_replays_idempotently() {
         }),
     )
     .await;
-    let mut member_socket = open_socket_with(
-        &fixture.running,
-        member["token"].as_str().unwrap(),
-        &[STANDING_WORK_CAPABILITY],
-    )
-    .await;
+    let mut member_socket =
+        open_socket_with(&fixture.running, member["token"].as_str().unwrap(), &[]).await;
     let member_created = command(
         &mut member_socket,
         Id::new(),

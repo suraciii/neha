@@ -258,9 +258,8 @@ async fn a_bot_forgets_the_note_its_owner_asks_it_to() {
     // no longer shows it.
     let listed = command(&mut socket, Id::new(), CommandCall::MemoryList { bot }).await;
     assert!(listed["entries"].as_array().unwrap().is_empty(), "{listed}");
-    // A reader that names the memory capability reads the answer and removal;
-    // the browser-shaped socket the admin used names none and skips them.
-    let mut reader = open_socket_with(&running, &token, &[neha::surface::MEMORY_CAPABILITY]).await;
+    // The record keeps the answer and removal for a new reader to replay.
+    let mut reader = open_socket_with(&running, &token, &[]).await;
     let (_cursor, events) = snapshot_events(&mut reader).await;
     let answered = events
         .iter()
@@ -338,7 +337,7 @@ async fn a_refused_memory_call_records_the_refusal_as_its_answer() {
         "{credential_answer}"
     );
 
-    let mut reader = open_socket_with(&running, &token, &[neha::surface::MEMORY_CAPABILITY]).await;
+    let mut reader = open_socket_with(&running, &token, &[]).await;
     let (_cursor, events) = snapshot_events(&mut reader).await;
     assert!(
         events
@@ -367,7 +366,7 @@ async fn a_refused_memory_call_records_the_refusal_as_its_answer() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn memory_events_reach_only_a_caller_that_names_the_capability() {
+async fn memory_events_reach_a_reader_without_a_special_capability() {
     let (_dir, running, invite) = running().await;
     let (mut socket, token) = admin(&running, &invite).await;
     let (base, provider_task, _gates, _recorded) = gated_provider(vec![
@@ -387,70 +386,35 @@ async fn memory_events_reach_only_a_caller_that_names_the_capability() {
     let first = send(&mut socket, chat, "remember the first note").await;
     assert_eq!(first["status"], "succeeded");
 
-    // The browser-shaped reader names no capability; the new one names
-    // `memory`.
-    let mut old = open_socket(&running, &token).await;
-    let mut capable = open_socket_with(&running, &token, &[neha::surface::MEMORY_CAPABILITY]).await;
-    let (_, old_events) = snapshot_events(&mut old).await;
+    let mut reader = open_socket(&running, &token).await;
+    let (_, events) = snapshot_events(&mut reader).await;
     assert!(
-        old_events
-            .iter()
-            .any(|event| event.kind == neha::record::EventKind::MessageAdded),
-        "an old reader still reads the Messages"
-    );
-    assert!(
-        !old_events.iter().any(|event| matches!(
-            event.kind,
-            neha::record::EventKind::MemoryAdded
-                | neha::record::EventKind::MemoryRemoved
-                | neha::record::EventKind::MemoryAnswered
-        )),
-        "an old reader skips the memory kinds: {:?}",
-        old_events
-            .iter()
-            .map(|event| event.kind)
-            .collect::<Vec<_>>()
-    );
-    let (_, capable_events) = snapshot_events(&mut capable).await;
-    assert!(
-        capable_events
+        events
             .iter()
             .any(|event| event.kind == neha::record::EventKind::MemoryAdded),
-        "a capable reader reads the entries"
+        "the reader reads the entries"
     );
     assert!(
-        capable_events
+        events
             .iter()
             .any(|event| event.kind == neha::record::EventKind::MemoryAnswered),
-        "a capable reader reads the answers"
+        "the reader reads the answers"
     );
 
-    // The live forwarder filters the same way: the second run's memory events
-    // reach the capable reader and never the old one.
+    // The live forwarder delivers the second run's memory events too.
     let second = send(&mut socket, chat, "remember the second note").await;
     assert_eq!(second["status"], "succeeded");
-    let old_kinds = event_kinds_until_run_finished(&mut old).await;
+    let kinds = event_kinds_until_run_finished(&mut reader).await;
     assert!(
-        !old_kinds.iter().any(|kind| matches!(
-            kind,
-            neha::record::EventKind::MemoryAdded
-                | neha::record::EventKind::MemoryRemoved
-                | neha::record::EventKind::MemoryAnswered
-        )),
-        "the old reader receives no memory event live: {old_kinds:?}"
-    );
-    let capable_kinds = event_kinds_until_run_finished(&mut capable).await;
-    assert!(
-        capable_kinds.contains(&neha::record::EventKind::MemoryAdded),
-        "the capable reader receives the entry live: {capable_kinds:?}"
+        kinds.contains(&neha::record::EventKind::MemoryAdded),
+        "the reader receives the entry live: {kinds:?}"
     );
     assert!(
-        capable_kinds.contains(&neha::record::EventKind::MemoryAnswered),
-        "the capable reader receives the answer live: {capable_kinds:?}"
+        kinds.contains(&neha::record::EventKind::MemoryAnswered),
+        "the reader receives the answer live: {kinds:?}"
     );
 
-    old.close(None).await.unwrap();
-    capable.close(None).await.unwrap();
+    reader.close(None).await.unwrap();
     socket.close(None).await.unwrap();
     provider_task.abort();
     running.shutdown().await;
@@ -495,8 +459,7 @@ async fn a_restart_before_a_memory_call_runs_it_once() {
     assert_eq!(entries.len(), 1, "A is written once: {listed}");
     assert_eq!(entries[0]["text"], "A");
 
-    let mut reader =
-        open_socket_with(&restarted, &token, &[neha::surface::MEMORY_CAPABILITY]).await;
+    let mut reader = open_socket_with(&restarted, &token, &[]).await;
     let (_cursor, events) = snapshot_events(&mut reader).await;
     assert_eq!(
         events
@@ -582,8 +545,7 @@ async fn a_restart_after_a_memory_answer_replays_it_once() {
     assert_eq!(entries.len(), 1, "A is not written twice: {listed}");
     assert_eq!(entries[0]["text"], "A");
 
-    let mut reader =
-        open_socket_with(&restarted, &token, &[neha::surface::MEMORY_CAPABILITY]).await;
+    let mut reader = open_socket_with(&restarted, &token, &[]).await;
     let (_cursor, events) = snapshot_events(&mut reader).await;
     assert_eq!(
         events
@@ -827,7 +789,6 @@ async fn the_owner_sets_and_clears_the_bots_instructions() {
             model: None,
             thinking: None,
             response_mode: None,
-            manage_bots: None,
             instructions: instructions.map(str::to_owned),
             clear_instructions: clear,
             computer: None,

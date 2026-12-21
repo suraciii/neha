@@ -75,6 +75,31 @@ function runFinished(options: {
   } as unknown as RecordEvent;
 }
 
+function runWaiting(options: {
+  run: string;
+  request?: string | null;
+  reason?: "takeover" | "control";
+  answer?: "take_control" | "not_now" | null;
+  acting?: string;
+}): RecordEvent {
+  return {
+    seq: "3",
+    kind: "neha.run.waiting",
+    version: 1,
+    at: "2026-01-02T10:00:02.000Z",
+    author: { kind: "bot", id: "b1" },
+    acting: options.acting ?? "u1",
+    data: {
+      run: options.run,
+      computer: "c1",
+      reason: options.reason ?? "takeover",
+      text: "Take the screen",
+      answer: options.answer ?? null,
+      request: options.request ?? null,
+    },
+  } as unknown as RecordEvent;
+}
+
 afterEach(() => {
   vi.restoreAllMocks();
   Reflect.deleteProperty(window, "nehaDesktop");
@@ -206,6 +231,27 @@ describe("desktop notifications", () => {
       body: "Scout finished.",
       chat: "h1",
       message: "m-card-128",
+    });
+  });
+
+  it("notifies once for an unanswered takeover request and ignores control or answered waits", () => {
+    const notify = vi.fn();
+    installDesktopNotify(notify);
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    const desktop = createNotifier();
+
+    desktop.notify(runWaiting({ run: "r1", request: "q1" }));
+    desktop.notify(runWaiting({ run: "r1", request: "q1" }));
+    desktop.notify(runWaiting({ run: "r2", request: "q2", reason: "control" }));
+    desktop.notify(runWaiting({ run: "r3", request: "q3", answer: "not_now" }));
+    desktop.notify(runWaiting({ run: "r4", request: "q4", acting: "u2" }));
+
+    expect(notify).toHaveBeenCalledOnce();
+    expect(notify).toHaveBeenCalledWith({
+      title: "Scout",
+      body: "Scout is waiting for you.",
+      chat: "h1",
+      message: null,
     });
   });
 });

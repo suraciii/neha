@@ -4,14 +4,13 @@
 
 use anyhow::Result;
 use clap::Subcommand;
-use neha::id::Id;
 use neha::record::{ApprovalMode, InFlightMode};
 use neha::surface::CommandCall;
 use neha_space::commands::responses::{
     PreferenceApprovalModeSetResult, PreferenceListResult, PreferenceSetResult, ReviewModelSource,
 };
 
-use super::spaces::{set_review_model, write_review_model};
+use super::spaces::write_review_model;
 use crate::client::{self, Credential};
 
 #[derive(Subcommand)]
@@ -27,25 +26,6 @@ pub(super) enum PreferenceCommand {
         /// steer joins the working Run; queue starts a new Run behind it.
         #[arg(value_parser = ["steer", "queue"])]
         mode: String,
-    },
-    /// Choose the Model the Space's Auto review calls; moved to
-    /// `neha space review-model`, kept here so older scripts keep working.
-    #[command(
-        hide = true,
-        group(
-            clap::ArgGroup::new("review_model_choice")
-                .args(["model", "clear"])
-                .required(true)
-        )
-    )]
-    ReviewModel {
-        /// The Space or deployment Model id; pass --clear to follow the
-        /// automatic choice.
-        #[arg(value_name = "MODEL_ID")]
-        model: Option<Id>,
-        /// Clear the Space's choice and follow the automatic choice.
-        #[arg(long, conflicts_with = "model")]
-        clear: bool,
     },
     /// Choose how often your Bots ask before acting.
     ApprovalMode {
@@ -85,14 +65,6 @@ pub(super) async fn run(command: PreferenceCommand) -> Result<()> {
                     );
                 }
             }
-        }
-        PreferenceCommand::ReviewModel { model, clear } => {
-            // The note goes to stderr, so a script that reads stdout sees the
-            // same lines it always did.
-            eprintln!(
-                "note: `neha preference review-model` moved to `neha space review-model`; this alias keeps working"
-            );
-            set_review_model(&credential, if clear { None } else { model }).await?;
         }
         PreferenceCommand::Set { mode } => {
             let mode = InFlightMode::parse(&mode).expect("clap checked the mode");

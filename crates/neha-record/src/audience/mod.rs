@@ -5,7 +5,7 @@
 //! [`candidate_accounts`] tells the live fanout which connections may queue an
 //! event; it is a deliberate superset because the record, not the queue, is the
 //! authority. [`project_for_viewer`] tells a subscription what one account
-//! finally receives after the projection, redaction, and capability rules.
+//! finally receives after the projection and redaction rules.
 //! Both read the one kind table in [`of`], and both resolve a resource that Hot
 //! State no longer holds through the same [`AudienceContext`]:
 //!
@@ -25,14 +25,6 @@ use std::str::FromStr;
 use neha::id::Id;
 use neha::record::{
     Author, BotAccess, Event, EventKind, GroupMemberRef, GroupPrincipal, PageAccess,
-};
-use neha::surface::{
-    BOT_INSTRUCTIONS_CAPABILITY, BOT_MANAGEMENT_CAPABILITY, BOT_PICTURE_CAPABILITY,
-    BOT_PICTURE_GUMMY_CAPABILITY, BOT_PICTURE_UPDATE_CAPABILITY, BOT_RESPONSE_CAPABILITY,
-    BOT_WORKSPACE_DIR_CAPABILITY, COMPUTER_WORKSPACE_CAPABILITY, ENTITY_DESCRIPTION_CAPABILITY,
-    MODEL_METADATA_CAPABILITY, MODEL_METADATA_FIELDS_CAPABILITY, PROCESS_EVENTS_CAPABILITY,
-    RUN_WORKING_DIR_CAPABILITY, THINKING_CAPABILITY, VAULT_SECURE_FORMS_CAPABILITY,
-    VAULT_STRUCTURED_CAPABILITY, VAULT_UPDATE_CAPABILITY,
 };
 use neha::vault::VaultTemplate;
 use serde_json::Value;
@@ -355,7 +347,7 @@ pub fn of(kind: EventKind) -> Kind {
         | EventKind::BoardCanvasSaved
         | EventKind::BoardDeleted => Kind::BoardAccess,
         // The compacted span belongs to its Conversation: every Chat or Group
-        // Thread reader with the compaction capability receives it.
+        // Thread reader receives it.
         EventKind::MessageAdded
         | EventKind::FileAdded
         | EventKind::FileDeleted
@@ -1973,397 +1965,32 @@ fn conversation_of_event(event: &Event, view: &Visibility) -> Option<Id> {
         })
 }
 
-/// Projects one recorded event onto the fields a reader without a newer
-/// capability decodes.
+/// Resolves the schema of a built-in Vault template onto a `VaultRequested`
+/// event, so every client renders the form from one shape.
 ///
-/// A caller that named the thinking capability reads the recorded payload; a
-/// caller that does not reads the shape written before the mapping existed.
-/// Its `ModelData` rejects the new `thinking` field, and its level vocabulary
-/// has no `off`, so the keys are removed for that reader alone. Events are
-/// notifications either way: a current client refetches the Providers and Bots
-/// it cares about, and the command surface (`model_list`, `provider_list`,
-/// `bot_show`) carries a Model's thinking mapping. Only the wire frame
-/// changes; the recorded event stays as written.
-pub fn project_event(mut event: Event, capabilities: &HashSet<String>) -> Event {
-    let kind = event.kind;
+/// The recorded event keeps the template alone; the projection fills the
+/// resolved schema when the event carries none.
+pub fn project_event(mut event: Event) -> Event {
+    if event.kind != EventKind::VaultRequested {
+        return event;
+    }
     let Some(data) = event.data.as_object_mut() else {
         return event;
     };
-    // A client that did not declare the outgoing-draft capability reads the
-    // approval event shape written before the draft field existed: the key is
-    // removed and the version falls back to 1 for that reader alone. The
-    // recorded event keeps the draft and version 2 either way.
-    if matches!(
-        kind,
-        EventKind::ApprovalRequested | EventKind::ApprovalDecided
-    ) && !capabilities.contains(neha::surface::OUTGOING_DRAFT_CAPABILITY)
-    {
-        data.remove("outgoing_draft");
-        if event.version > 1 {
-            event.version = 1;
-        }
-    }
-    // The outgoing-draft feature changed the package, Skill, and MCP server
-    // events alongside the Approval. A client without the capability reads the
-    // shapes published before it: the package's MCP draft declarations, the
-    // safety metadata on Skill scripts, and the raised event versions all
-    // existed only for that feature. The recorded event keeps them, and the
-    // capability projection above keeps them for a current reader.
-    if !capabilities.contains(neha::surface::OUTGOING_DRAFT_CAPABILITY) {
-        match kind {
-            EventKind::PluginInstalled | EventKind::PluginUpdated => {
-                data.remove("mcp_outgoing_drafts");
-                data.remove("mcp_outgoing_drafts_forced");
-                if event.version > 1 {
-                    event.version = 1;
-                }
-            }
-            EventKind::SkillAdded => {
-                if event.version > 2 {
-                    strip_skill_script_safety(data);
-                    // A SkillAdded at version 1 predates references and assets;
-                    // their keys would make the downgraded event fail the v1
-                    // version check.
-                    data.remove("references");
-                    data.remove("assets");
-                    event.version = 1;
-                }
-            }
-            EventKind::SkillUpdated => {
-                if event.version > 1 {
-                    strip_skill_script_safety(data);
-                    event.version = 1;
-                }
-            }
-            EventKind::McpServerAdded | EventKind::McpServerUpdated if event.version > 1 => {
-                event.version = 1;
-            }
-            _ => {}
-        }
-    }
-    // A workday schedule is a trigger shape and field an older reader's
-    // schedule decoder cannot decode. Such a reader reads the same local time
-    // as a daily schedule and the version written before workdays existed.
-    // The recorded event keeps the workdays trigger and version 2 either way.
-    if matches!(
-        kind,
-        EventKind::StandingWorkAdded | EventKind::StandingWorkUpdated
-    ) && !capabilities.contains(neha::surface::STANDING_WORK_WORKDAYS_CAPABILITY)
-    {
-        if let Some(trigger) = data.get_mut("trigger") {
-            degrade_standing_workdays_trigger(trigger);
-        }
-        if event.version > neha::record::KIND_VERSION {
-            event.version = neha::record::KIND_VERSION;
-        }
-    }
-    // A Run a background process woke is a value an older client's closed
-    // `RunOrigin` cannot decode. It reads the older vocabulary's ordinary
-    // unattended Run instead: the record and a capable client keep the real
-    // origin.
-    if !capabilities.contains(PROCESS_EVENTS_CAPABILITY)
-        && data
-            .get("origin")
-            .is_some_and(|origin| origin == "process_event")
-    {
-        data.insert(
-            "origin".to_owned(),
-            Value::String("subagent_delivery".to_owned()),
-        );
-    }
-    // A client that declared only the original `vault` capability reads the
-    // event shape it published: its `VaultSaved` decoder has no `sealed` field
-    // and rejects unknown keys, so the generation reference is absent for that
-    // reader alone. A caller that named `vault_update` reads the generation
-    // (replacement events only reach such callers). The recorded event keeps
-    // it either way.
-    if kind == EventKind::VaultSaved && !capabilities.contains(VAULT_UPDATE_CAPABILITY) {
-        data.remove("sealed");
-    }
-    // A schema-aware client renders a form from the schema. A built-in
-    // template names its own, so the projection fills the resolved shape a
-    // client would otherwise have to know how to expand; the recorded event
-    // keeps the template alone. A client without the capability never reads
-    // either key.
-    if kind == EventKind::VaultRequested
-        && capabilities.contains(VAULT_STRUCTURED_CAPABILITY)
-        && data.get("schema").is_none_or(Value::is_null)
-    {
-        let resolved = data
-            .get("template")
-            .and_then(Value::as_str)
-            .and_then(|template| VaultTemplate::from_str(template).ok())
-            .and_then(VaultTemplate::schema);
-        if let Some(schema) = resolved
-            && let Ok(value) = serde_json::to_value(schema)
-        {
-            data.insert("schema".to_owned(), value);
-        }
-    }
-    // The schema-shaped Vault fields were added after the base vocabulary. A
-    // reader that did not name `vault_structured` decodes the shape it
-    // published: an older `VaultRequested`/`VaultSaved`/`VaultUpdated` has no
-    // template, schema, values, defaults, or one-off run, and never receives
-    // the grant event at all.
-    if !capabilities.contains(VAULT_STRUCTURED_CAPABILITY) {
-        match kind {
-            EventKind::VaultRequested => {
-                data.remove("template");
-                data.remove("schema");
-                data.remove("defaults");
-                data.remove("ephemeral_only");
-            }
-            EventKind::VaultSaved => {
-                data.remove("template");
-                data.remove("schema");
-                data.remove("values");
-                data.remove("ephemeral_run");
-            }
-            EventKind::VaultUpdated => {
-                data.remove("values");
-            }
-            _ => {}
-        }
-        // A reader that reads the shape before schemas also reads the version
-        // that shape was published at: the record's v2 marker would otherwise
-        // tell it the payload is newer than the one it holds.
-        if matches!(
-            kind,
-            EventKind::VaultRequested | EventKind::VaultSaved | EventKind::VaultUpdated
-        ) {
-            event.version = neha::record::KIND_VERSION;
-        }
-    }
-    // One-off secure forms (`ephemeral_only`) and the `one_time_code` field
-    // format arrived after `vault_structured`. A client that names
-    // `vault_structured` without `vault_secure_forms` has a strict decoder on
-    // `VaultRequested` and a closed `VaultFieldFormat` enum, so remove
-    // `ephemeral_only` and degrade `one_time_code` to an unformatted secret
-    // string for that reader alone.
-    if !capabilities.contains(VAULT_SECURE_FORMS_CAPABILITY) {
-        match kind {
-            EventKind::VaultRequested => {
-                data.remove("ephemeral_only");
-                if let Some(schema) = data.get_mut("schema") {
-                    degrade_vault_secure_forms_schema(schema);
-                }
-            }
-            EventKind::VaultSaved => {
-                if let Some(schema) = data.get_mut("schema") {
-                    degrade_vault_secure_forms_schema(schema);
-                }
-            }
-            _ => {}
-        }
-    }
-    // The picture was added to the create event after the base vocabulary. A
-    // reader that did not name the capability still decodes the shape it
-    // published; the current client reads the field.
-    if kind == EventKind::BotCreated && !capabilities.contains(BOT_PICTURE_CAPABILITY) {
-        data.remove("picture");
-    }
-    if kind == EventKind::BotUpdated && !capabilities.contains(BOT_PICTURE_UPDATE_CAPABILITY) {
-        data.remove("picture");
-    }
-    if matches!(kind, EventKind::BotCreated | EventKind::BotUpdated)
-        && !capabilities.contains(BOT_PICTURE_GUMMY_CAPABILITY)
-        && let Some(picture) = data.get_mut("picture")
-    {
-        degrade_gummy_bot_picture_value(picture);
-    }
-    if matches!(kind, EventKind::BotCreated | EventKind::BotUpdated)
-        && !capabilities.contains(BOT_RESPONSE_CAPABILITY)
-    {
-        data.remove("response_mode");
-    }
-    if matches!(kind, EventKind::BotCreated | EventKind::BotUpdated)
-        && !capabilities.contains(BOT_MANAGEMENT_CAPABILITY)
-    {
-        data.remove("manage_bots");
-    }
-    if matches!(kind, EventKind::BotCreated | EventKind::BotUpdated)
-        && !capabilities.contains(BOT_INSTRUCTIONS_CAPABILITY)
-    {
-        data.remove("instructions");
-        data.remove("clear_instructions");
-    }
-    // A Bot's locked folder is a new field on the create event; a reader that
-    // did not name the capability sees the shape written before names were
-    // locked. The recorded event keeps it either way.
-    if kind == EventKind::BotCreated && !capabilities.contains(BOT_WORKSPACE_DIR_CAPABILITY) {
-        data.remove("workspace_dir");
-    }
-    // A Local Computer's working directory travels in `workspace` on a version
-    // 2 update; a reader without the capability reads the old shape it knows.
-    // A version 1 SSH directory keeps its published shape.
-    if kind == EventKind::ComputerUpdated
-        && event.version > 1
-        && !capabilities.contains(COMPUTER_WORKSPACE_CAPABILITY)
-    {
-        data.remove("workspace");
-    }
-    // The Run's working-directory source arrived after the base RunContext
-    // vocabulary. A reader without the capability reads the version 1 shape it
-    // published: no configured marker, and the version that shape was
-    // published at.
-    if kind == EventKind::RunContext && !capabilities.contains(RUN_WORKING_DIR_CAPABILITY) {
-        data.remove("configured");
-        if event.version > neha::record::KIND_VERSION {
-            event.version = neha::record::KIND_VERSION;
-        }
-    }
-    // A discovery description is an index an older reader can read past. The
-    // same capability also carries `GroupUpdated`, whose kind that reader's
-    // closed vocabulary cannot decode.
-    if !capabilities.contains(ENTITY_DESCRIPTION_CAPABILITY)
-        && matches!(
-            kind,
-            EventKind::BotCreated
-                | EventKind::BotUpdated
-                | EventKind::BoardCreated
-                | EventKind::BoardUpdated
-                | EventKind::GroupCreated
-                | EventKind::GroupUpdated
-        )
-    {
-        data.remove("description");
-        data.remove("clear_description");
-    }
-    // The catalog-first metadata was added to Provider events after the base
-    // vocabulary. A reader that did not name the capability still decodes the
-    // shape it published; the current client reads these fields.
-    if !capabilities.contains(neha::surface::MODEL_PRICING_CAPABILITY)
-        && kind == EventKind::SpaceUpdated
-    {
-        data.remove("allow_personal_providers");
-    }
-    if !capabilities.contains(neha::surface::MODEL_PRICING_CAPABILITY)
-        && matches!(
-            kind,
-            EventKind::ProviderAdded
-                | EventKind::ProviderModelsUpdated
-                | EventKind::ProviderKeyReplaced
-                | EventKind::ProviderRemoved
-        )
-    {
-        data.remove("owner");
-        if let Some(models) = data.get_mut("models").and_then(Value::as_array_mut) {
-            for model in models {
-                if let Some(model) = model.as_object_mut() {
-                    model.remove("pricing");
-                    if let Some(overrides) =
-                        model.get_mut("overrides").and_then(Value::as_object_mut)
-                    {
-                        overrides.remove("pricing");
-                    }
-                    if let Some(sources) = model
-                        .get_mut("field_sources")
-                        .and_then(Value::as_object_mut)
-                    {
-                        sources.remove("pricing");
-                    }
-                }
-            }
-        }
-    }
-    if !capabilities.contains(MODEL_METADATA_CAPABILITY)
-        && matches!(
-            kind,
-            EventKind::ProviderAdded | EventKind::ProviderModelsUpdated
-        )
-    {
-        data.remove("metadata_vendor");
-        data.remove("discovery_mode");
-        if let Some(models) = data.get_mut("models").and_then(Value::as_array_mut) {
-            for model in models {
-                if let Some(model) = model.as_object_mut() {
-                    model.remove("source");
-                    model.remove("overrides");
-                    model.remove("display_name");
-                    model.remove("status");
-                    model.remove("release_date");
-                    model.remove("metadata_unavailable");
-                    model.remove("field_sources");
-                }
-            }
-        }
-    }
-    if !capabilities.contains(neha::surface::PROVIDER_MANAGEMENT_CAPABILITY)
-        && matches!(
-            kind,
-            EventKind::ProviderAdded | EventKind::ProviderModelsUpdated
-        )
-        && let Some(models) = data.get_mut("models").and_then(Value::as_array_mut)
-    {
-        for model in models {
-            if let Some(overrides) = model.get_mut("overrides").and_then(Value::as_object_mut) {
-                overrides.remove("enabled");
-            }
-        }
-    }
-    if !capabilities.contains(MODEL_METADATA_FIELDS_CAPABILITY)
-        && matches!(
-            kind,
-            EventKind::ProviderAdded | EventKind::ProviderModelsUpdated
-        )
-        && let Some(models) = data.get_mut("models").and_then(Value::as_array_mut)
-    {
-        for model in models {
-            if let Some(model) = model.as_object_mut() {
-                model.remove("metadata_unavailable");
-                model.remove("field_sources");
-            }
-        }
-    }
-    if capabilities.contains(THINKING_CAPABILITY) {
+    if data.get("schema").is_some_and(|schema| !schema.is_null()) {
         return event;
     }
-    if matches!(
-        kind,
-        EventKind::ProviderAdded | EventKind::ProviderModelsUpdated
-    ) && let Some(models) = data.get_mut("models").and_then(Value::as_array_mut)
+    let resolved = data
+        .get("template")
+        .and_then(Value::as_str)
+        .and_then(|template| VaultTemplate::from_str(template).ok())
+        .and_then(VaultTemplate::schema);
+    if let Some(schema) = resolved
+        && let Ok(value) = serde_json::to_value(schema)
     {
-        for model in models {
-            if let Some(model) = model.as_object_mut() {
-                // The accepted-level list beside it is what the older reader
-                // understands; the mapping is not.
-                model.remove("thinking");
-            }
-        }
-    }
-    // A level the older vocabulary cannot name is absent for it: a Provider
-    // keeps its protocol default, and a Bot inherits its Model's level.
-    if data.get("thinking").is_some_and(|level| level == "off") {
-        data.remove("thinking");
-        if kind == EventKind::BotUpdated {
-            // The older vocabulary clears a level with `reset_thinking`;
-            // without it the reader would keep the level it already had.
-            data.insert("reset_thinking".to_owned(), Value::Bool(true));
-        }
+        data.insert("schema".to_owned(), value);
     }
     event
-}
-
-/// Removes the per-script safety metadata a Skill event gained at version 3.
-fn strip_skill_script_safety(data: &mut serde_json::Map<String, Value>) {
-    if let Some(scripts) = data.get_mut("scripts").and_then(Value::as_array_mut) {
-        for script in scripts {
-            if let Some(script) = script.as_object_mut() {
-                script.remove("external_read");
-                script.remove("always_ask");
-                script.remove("outgoing_draft");
-            }
-        }
-    }
-}
-
-/// Returns whether a caller's declared capabilities admit one event kind.
-///
-/// A kind the protocol version already carries needs no capability; a later
-/// Presentation kind reaches only a caller that named the capability the
-/// command surface gives it.
-fn admits(capabilities: &HashSet<String>, kind: EventKind) -> bool {
-    neha::surface::event_capability(kind).is_none_or(|capability| capabilities.contains(capability))
 }
 
 /// Returns whether an Approval event's owner-local fields must be hidden from
@@ -2401,21 +2028,7 @@ fn hidden_event_summary(data: &Value) -> Value {
 /// `GroupStateChanged` instead of the Run, a shared Bot User receives only a
 /// picture or description change, a deleted Board drops the audience it
 /// carried, and a Group Approval is redacted for everyone but the Acting User.
-///
-/// Capability admission happens before that aggregate rewrite. The live queue
-/// drops a kind the connection's capabilities do not admit before it ever
-/// reaches this projection, so a Group reader without the `screen` capability
-/// receives nothing for `RunWaiting` or `RunResumed`; catch-up must not
-/// resurrect those as `GroupStateChanged`.
-pub fn project_for_viewer(
-    account: Id,
-    event: Event,
-    view: &Visibility,
-    capabilities: &HashSet<String>,
-) -> Option<Event> {
-    if !admits(capabilities, event.kind) {
-        return None;
-    }
+pub fn project_for_viewer(account: Id, event: Event, view: &Visibility) -> Option<Event> {
     if matches!(
         event.kind,
         EventKind::RunQueued
@@ -2439,31 +2052,14 @@ pub fn project_for_viewer(
     }
     // A shared Reader learns that a Bot's picture or description changed, but
     // none of the private settings that may share the same update. The owner
-    // keeps the full event; capability projection may still remove a field
-    // from an older Reader below.
-    // A reader from before schemas rejects an empty chosen list, because its
-    // own rule names 1 to 64 Bots. The event is presentation, so a reader
-    // without the capability skips it and keeps the entries it already lists
-    // instead of reading a payload its rules refuse. The cursor still advances:
-    // the event stays in the record.
-    if !capabilities.contains(VAULT_STRUCTURED_CAPABILITY)
-        && matches!(event.kind, EventKind::VaultSaved | EventKind::VaultUpdated)
-        && event
-            .data
-            .get("bots")
-            .and_then(|bots| bots.get("chosen"))
-            .and_then(Value::as_array)
-            .is_some_and(Vec::is_empty)
-    {
-        return None;
-    }
+    // keeps the full event.
     let shared_bot_update = event.kind == EventKind::BotUpdated
         && event_bot(&event).is_some_and(|bot| !view.owned_bots.contains(&bot));
-    let mut event = project_event(event, capabilities);
+    let mut event = project_event(event);
     if event.kind == EventKind::RunContext {
         // A Run's working directory on a Local Computer belongs to the
         // machine's owner. Another User acting for a shared Bot receives the
-        // event without the host path; capability projection still applies.
+        // event without the host path.
         let hide = match event_id(&event, "run")
             .and_then(|run| view.run_local_owners.get(&run).copied())
         {
@@ -2490,8 +2086,8 @@ pub fn project_for_viewer(
                 "bot" | "picture" | "description" | "clear_description"
             )
         });
-        // After the capability and private-field cuts, a reader with nothing
-        // new to apply would only refresh for an empty `{bot}` payload.
+        // After the private-field cuts, a reader with nothing new to apply
+        // would only refresh for an empty `{bot}` payload.
         if data.len() <= 1 {
             return None;
         }
@@ -2672,109 +2268,6 @@ fn approval_audience_data(
             "can_answer": false,
         }),
         _ => data.clone(),
-    }
-}
-
-/// Strips `format: "one_time_code"` from a serialized `VaultSchema` so a client
-/// without [`VAULT_SECURE_FORMS_CAPABILITY`] still decodes the closed
-/// `VaultFieldFormat` enum as an unformatted single-line secret string.
-pub fn degrade_vault_secure_forms_schema(schema: &mut Value) {
-    let Some(fields) = schema.get_mut("fields").and_then(Value::as_array_mut) else {
-        return;
-    };
-    for field in fields {
-        let Some(object) = field.as_object_mut() else {
-            continue;
-        };
-        if object.get("format").and_then(Value::as_str) == Some("one_time_code") {
-            object.remove("format");
-        }
-    }
-}
-
-/// Rewrites a serialized Standing Work trigger whose schedule names
-/// `workdays` to the equivalent `daily` schedule an older reader decodes.
-///
-/// Returns whether the trigger carried a workdays schedule and was rewritten.
-pub fn degrade_standing_workdays_trigger(trigger: &mut Value) -> bool {
-    let Some(object) = trigger.as_object_mut() else {
-        return false;
-    };
-    if object.get("kind").and_then(Value::as_str) != Some("schedule") {
-        return false;
-    }
-    let Some(time) = object
-        .get("workdays")
-        .and_then(|workdays| workdays.get("time"))
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-    else {
-        return false;
-    };
-    for key in ["at", "every_seconds", "daily", "weekly", "monthly"] {
-        object.remove(key);
-    }
-    object.insert("daily".to_owned(), serde_json::json!({ "time": time }));
-    object.remove("workdays");
-    true
-}
-
-/// Rewrites a serialized Standing Work view's `trigger` for a reader without
-/// [`neha::surface::STANDING_WORK_WORKDAYS_CAPABILITY`].
-///
-/// Returns whether the view carried a workdays trigger and was rewritten.
-pub fn degrade_standing_work_view(value: &mut Value) -> bool {
-    value
-        .get_mut("trigger")
-        .is_some_and(degrade_standing_workdays_trigger)
-}
-
-/// Rewrites a serialized `BotPicture::Gummy` value to a compatible `dice`
-/// picture so a client without [`BOT_PICTURE_GUMMY_CAPABILITY`] still decodes
-/// the closed `BotPicture` enum. The record keeps the true gummy material.
-pub fn degrade_gummy_bot_picture_value(picture: &mut Value) {
-    let Some(object) = picture.as_object_mut() else {
-        return;
-    };
-    if object.get("engine").and_then(Value::as_str) != Some("gummy") {
-        return;
-    }
-    let colour = match object.get("material").and_then(Value::as_str) {
-        Some("sea_salt") => "blue",
-        Some("galaxy") => "violet",
-        Some("lime") => "green",
-        Some("amber") => "orange",
-        Some("peach") => "magenta",
-        _ => "red",
-    };
-    object.clear();
-    object.insert("engine".to_owned(), Value::String("dice".to_owned()));
-    object.insert("colour".to_owned(), Value::String(colour.to_owned()));
-    object.insert("value".to_owned(), Value::from(1u8));
-}
-
-/// Recursively degrades any `"picture"` or `"bot_picture"` fields carrying the
-/// `gummy` engine in a command response for a client without
-/// [`BOT_PICTURE_GUMMY_CAPABILITY`].
-pub fn degrade_gummy_bot_pictures(value: &mut Value) {
-    match value {
-        Value::Object(object) => {
-            if let Some(picture) = object.get_mut("picture") {
-                degrade_gummy_bot_picture_value(picture);
-            }
-            if let Some(picture) = object.get_mut("bot_picture") {
-                degrade_gummy_bot_picture_value(picture);
-            }
-            for child in object.values_mut() {
-                degrade_gummy_bot_pictures(child);
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                degrade_gummy_bot_pictures(item);
-            }
-        }
-        _ => {}
     }
 }
 

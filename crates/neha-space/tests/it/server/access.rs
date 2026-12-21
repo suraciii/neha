@@ -255,7 +255,6 @@ async fn full_access_and_read_grants_require_the_current_answer() {
             model: None,
             thinking: None,
             response_mode: None,
-            manage_bots: None,
             instructions: None,
             clear_instructions: false,
             computer: None,
@@ -325,7 +324,6 @@ async fn full_access_and_read_grants_require_the_current_answer() {
             model: None,
             thinking: None,
             response_mode: None,
-            manage_bots: None,
             instructions: None,
             clear_instructions: false,
             computer: None,
@@ -361,7 +359,6 @@ async fn full_access_and_read_grants_require_the_current_answer() {
         model: None,
         thinking: None,
         response_mode: None,
-        manage_bots: None,
         instructions: None,
         clear_instructions: false,
         computer: None,
@@ -428,7 +425,6 @@ async fn full_access_and_read_grants_require_the_current_answer() {
         model: None,
         thinking: None,
         response_mode: None,
-        manage_bots: None,
         instructions: None,
         clear_instructions: false,
         computer: None,
@@ -485,7 +481,6 @@ async fn full_access_and_read_grants_require_the_current_answer() {
             model: None,
             thinking: None,
             response_mode: None,
-            manage_bots: None,
             instructions: None,
             clear_instructions: false,
             computer: None,
@@ -562,7 +557,6 @@ async fn renaming_a_bot_is_owner_only_and_changes_only_its_name() {
             model: None,
             thinking: None,
             response_mode: None,
-            manage_bots: None,
             instructions: None,
             clear_instructions: false,
             computer: None,
@@ -649,7 +643,6 @@ async fn renaming_a_bot_is_owner_only_and_changes_only_its_name() {
             model: None,
             thinking: Some(ThinkingLevel::Low),
             response_mode: None,
-            manage_bots: None,
             instructions: None,
             clear_instructions: false,
             computer: None,
@@ -1015,7 +1008,7 @@ async fn a_working_directory_needs_the_requests_write_authorization() {
         .unwrap()
         .events;
     assert_eq!(events.len(), before, "a refused request records no run");
-    let messages = command(
+    let messages = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ChatRead {

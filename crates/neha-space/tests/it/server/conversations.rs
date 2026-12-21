@@ -45,7 +45,7 @@ async fn a_chat_round_trip_writes_messages_and_a_run() {
     assert_eq!(sent["text"], "Hello from fake");
     let run = run_of(&sent);
 
-    let messages = command(
+    let messages = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -101,7 +101,7 @@ async fn a_restart_keeps_the_record_and_the_sign_in() {
     let second = crate::start(home, 0).await.unwrap();
     let signed_in = neha_space::test_support::server::sign_in(&second, "Ada").await;
     let mut socket = open_socket(&second, signed_in["token"].as_str().unwrap()).await;
-    let messages = command(
+    let messages = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -494,7 +494,7 @@ async fn a_message_send_replay_changes_nothing() {
     let second = command(&mut socket, send, message).await;
     assert_eq!(second["run"], first["run"]);
     assert_eq!(second["status"], "queued");
-    let messages = command(
+    let messages = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -624,7 +624,7 @@ async fn a_retry_while_the_run_works_returns_the_snapshot() {
         "succeeded"
     );
 
-    let messages = command(
+    let messages = read_messages(
         &mut first_socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -669,7 +669,7 @@ async fn a_failed_provider_leaves_a_failure_message_and_run() {
     let result = send(&mut socket, chat, "hello").await;
 
     assert_eq!(result["status"], "failed");
-    let messages = command(
+    let messages = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -739,7 +739,7 @@ async fn a_missing_provider_key_fails_the_next_run() {
     assert_eq!(result["status"], "failed");
     let shown = show_run(&mut socket, run_of(&result)).await;
     assert_eq!(shown["status"], "failed");
-    let messages = command(
+    let messages = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -766,11 +766,11 @@ async fn a_missing_provider_key_fails_the_next_run() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn message_pagination_capability_negotiation_and_frame_budget() {
+async fn message_page_is_bounded_and_fits_one_frame() {
     let (_dir, running, invite) = running().await;
-    let (mut legacy_socket, token) = admin(&running, &invite).await;
+    let (mut socket, _token) = admin(&running, &invite).await;
     let bot = command(
-        &mut legacy_socket,
+        &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
             description: None,
@@ -805,35 +805,9 @@ async fn message_pagination_capability_negotiation_and_frame_budget() {
         .await
         .unwrap();
 
-    // 1) Legacy socket without `message_pagination_v1` receives a bare Array capped at 200 newest messages.
-    let legacy_res = command(
-        &mut legacy_socket,
-        Id::new(),
-        CommandCall::ChatRead {
-            chat,
-            from: None,
-            before_seq: None,
-            limit: None,
-            message: None,
-        },
-    )
-    .await;
-    let legacy_arr = legacy_res
-        .as_array()
-        .expect("legacy client receives a bare array");
-    assert_eq!(legacy_arr.len(), neha::surface::MAX_MESSAGE_PAGE_LIMIT);
-    assert_eq!(legacy_arr[0]["text"], json!("history-20"));
-    assert_eq!(legacy_arr[199]["text"], json!("history-219"));
-
-    // 2) Capable socket with `message_pagination_v1` receives `MessagePage` defaulting to 50 newest messages.
-    let mut paged_socket = open_socket_with(
-        &running,
-        &token,
-        &[neha::surface::MESSAGE_PAGINATION_CAPABILITY],
-    )
-    .await;
+    // Every client receives a MessagePage defaulting to the 50 newest messages.
     let page = command(
-        &mut paged_socket,
+        &mut socket,
         Id::new(),
         CommandCall::ChatRead {
             chat,
@@ -852,7 +826,7 @@ async fn message_pagination_capability_negotiation_and_frame_budget() {
     let older_cursor: Seq = serde_json::from_value(page["older_cursor"].clone()).unwrap();
 
     let prev = command(
-        &mut paged_socket,
+        &mut socket,
         Id::new(),
         CommandCall::ChatRead {
             chat,
@@ -869,7 +843,8 @@ async fn message_pagination_capability_negotiation_and_frame_budget() {
     assert_eq!(prev_msgs[49]["text"], json!("history-169"));
     assert_eq!(prev["has_more"], json!(true));
 
-    // 3) Frame-budget trimmer keeps oversized message pages below `MAX_FRAME_BYTES` without killing the socket.
+    // The frame-budget trimmer keeps oversized message pages below
+    // `MAX_FRAME_BYTES` without killing the socket.
     let big_text = "x".repeat(400_000);
     let big_drafts = (0..4usize)
         .map(|idx| {
@@ -889,7 +864,7 @@ async fn message_pagination_capability_negotiation_and_frame_budget() {
         .await
         .unwrap();
     let trimmed = command(
-        &mut paged_socket,
+        &mut socket,
         Id::new(),
         CommandCall::ChatRead {
             chat,
@@ -916,8 +891,7 @@ async fn message_pagination_capability_negotiation_and_frame_budget() {
             .starts_with("big-3:")
     );
 
-    legacy_socket.close(None).await.unwrap();
-    paged_socket.close(None).await.unwrap();
+    socket.close(None).await.unwrap();
     running.shutdown().await;
 }
 
@@ -969,12 +943,7 @@ async fn large_message_chat_opens_with_bounded_frame() {
             .unwrap();
     }
 
-    let mut paged = open_socket_with(
-        &running,
-        &token,
-        &[neha::surface::MESSAGE_PAGINATION_CAPABILITY],
-    )
-    .await;
+    let mut paged = open_socket_with(&running, &token, &[]).await;
     let page = command(
         &mut paged,
         Id::new(),
@@ -1082,7 +1051,7 @@ async fn a_message_send_carries_several_files_and_refuses_unscoped_or_too_many()
     )
     .await;
     wait_run(&mut socket, run_of(&sent)).await;
-    let messages = command(
+    let messages = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -1124,7 +1093,7 @@ async fn a_message_send_carries_several_files_and_refuses_unscoped_or_too_many()
     )
     .await;
     wait_run(&mut socket, run_of(&legacy)).await;
-    let messages = command(
+    let messages = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ChatRead {
@@ -1229,15 +1198,15 @@ async fn a_message_send_carries_several_files_and_refuses_unscoped_or_too_many()
         "more than ten Files must be refused: {error:?}"
     );
 
-    // A caller that did not declare the multi-File capability is refused
-    // instead of being narrowed silently to the first File.
-    let mut legacy = super::open_socket_with(&running, &token, &[]).await;
-    let (code, message) = try_command(
-        &mut legacy,
+    // A caller that names no capability still sends several Files; the
+    // protocol no longer gates the multi-File path on a connection capability.
+    let mut plain = super::open_socket_with(&running, &token, &[]).await;
+    let sent = command(
+        &mut plain,
         Id::new(),
         CommandCall::MessageSend(MessageSend {
             chat,
-            text: "legacy client".to_owned(),
+            text: "plain client".to_owned(),
             file: None,
             files: vec![first, second],
             cwd: None,
@@ -1250,14 +1219,28 @@ async fn a_message_send_carries_several_files_and_refuses_unscoped_or_too_many()
             locale: None,
         }),
     )
-    .await
-    .unwrap_err();
-    assert_eq!(code, ErrorCode::Forbidden);
-    assert!(
-        message.contains(neha::surface::MESSAGE_FILES_CAPABILITY),
-        "the refusal names the capability: {message}"
-    );
-    legacy.close(None).await.unwrap();
+    .await;
+    wait_run(&mut plain, run_of(&sent)).await;
+    let history = read_messages(
+        &mut plain,
+        Id::new(),
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
+    )
+    .await;
+    let carrier = history
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message["text"] == "plain client")
+        .expect("the multi-file Message");
+    assert_eq!(carrier["files"], json!([first, second]));
+    plain.close(None).await.unwrap();
 
     socket.close(None).await.unwrap();
     provider_task.abort();
@@ -1326,7 +1309,7 @@ async fn a_group_send_requires_every_file_to_belong_to_the_group() {
         }),
     )
     .await;
-    let history = command(
+    let history = read_messages(
         &mut socket,
         Id::new(),
         CommandCall::ConversationRead {
