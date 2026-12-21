@@ -216,6 +216,7 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
         ctx.userQuitting = true;
         event.preventDefault();
         ctx.desktopUpdater?.stop();
+        ctx.spaceMonitor?.stop();
         void (async () => {
           try {
             await ctx.quiesce();
@@ -231,6 +232,7 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
             ctx.resumeComputerControllers();
             ctx.installMenu();
             ctx.desktopUpdater?.start();
+            ctx.spaceMonitor?.start();
             const copy = desktopMessages(ctx.effectiveLocale());
             dialog.showErrorBox(copy.quitFailedTitle, copy.quitFailedMessage);
             return;
@@ -313,6 +315,9 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
           // online in the background, whichever Space is on screen. A Space without
           // a pairing record is never started or paired here.
           ctx.startSavedComputerControllers();
+          // Start lightweight polling for saved remote Spaces not currently
+          // resident in `ctx.spaces`.
+          ctx.spaceMonitor?.start();
           // Opening the saved Space comes first, so an invitation link that
           // arrived during startup replaces it instead of racing it.
           ctx.markDesktopLinkReady();

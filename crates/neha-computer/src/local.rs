@@ -36,6 +36,8 @@ mod process;
 mod process_sessions;
 #[cfg(unix)]
 mod pty;
+#[cfg(windows)]
+mod pty_windows;
 mod shell;
 mod toolchain_path;
 #[cfg(windows)]

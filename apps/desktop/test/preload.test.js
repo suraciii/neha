@@ -329,3 +329,47 @@ test("a Space page opens its Workspace and Files only through the narrow bridge"
   });
   assert.equal(await refused.exposed.nehaDesktop.resolveDroppedFolderPath({}), null);
 });
+
+test("onNotificationOpen buffers cold-start payloads and replays the latest on first subscribe", () => {
+  const { exposed, listeners } = load("space", "https:");
+  const dispatch = listeners.get("desktop:notification-open");
+  assert.equal(typeof dispatch, "function");
+
+  // Two clicks arrive before SolidJS registers `onNotificationOpen`: the latest
+  // unconsumed payload is buffered and replayed once on first subscribe.
+  dispatch({}, { chat: "chat-old", message: null });
+  dispatch({}, { chat: "chat-latest", message: "msg-1" });
+
+  const received = [];
+  const stop = exposed.nehaDesktop.onNotificationOpen((target) => received.push(target));
+  assert.deepEqual(JSON.parse(JSON.stringify(received)), [
+    { chat: "chat-latest", message: "msg-1" },
+  ]);
+
+  // A second subscriber must not receive the already-consumed buffered payload.
+  const second = [];
+  const stopSecond = exposed.nehaDesktop.onNotificationOpen((target) => second.push(target));
+  assert.deepEqual(second, []);
+
+  // Live events deliver to active subscribers and stop after unsubscribe.
+  dispatch({}, { chat: "chat-live", message: null });
+  assert.deepEqual(JSON.parse(JSON.stringify(received)), [
+    { chat: "chat-latest", message: "msg-1" },
+    { chat: "chat-live", message: null },
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(second)), [{ chat: "chat-live", message: null }]);
+
+  stop();
+  stopSecond();
+  dispatch({}, { chat: "chat-after-unsub", message: null });
+  assert.equal(received.length, 2);
+  assert.equal(second.length, 1);
+
+  // After all listeners unsubscribe, a new click buffers again for the next mount.
+  const remounted = [];
+  const stopRemount = exposed.nehaDesktop.onNotificationOpen((target) => remounted.push(target));
+  assert.deepEqual(JSON.parse(JSON.stringify(remounted)), [
+    { chat: "chat-after-unsub", message: null },
+  ]);
+  stopRemount();
+});

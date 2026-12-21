@@ -30,6 +30,8 @@ type MessageBoxOptions = import("electron").MessageBoxOptions;
 type MessageBoxReturnValue = import("electron").MessageBoxReturnValue;
 /** The live desktop updater the lifecycle owns. */
 type DesktopUpdater = ReturnType<typeof import("./updater").createDesktopUpdater>;
+/** The lightweight non-resident Space attention monitor. */
+type SpaceMonitor = ReturnType<typeof import("./space-monitor").createSpaceMonitor>;
 /** The configured desktop log (electron-log). */
 type DesktopLog = ReturnType<typeof import("./logs").configure>;
 
@@ -180,6 +182,7 @@ export interface ShellContext {
   cleanupTask: Promise<void> | null;
   cleanupGeneration: number;
   desktopUpdater: DesktopUpdater | null;
+  spaceMonitor?: SpaceMonitor | null;
   confirmingInstall: boolean;
   computerControllers: Map<string, ComputerController>;
   pairingSessions: Set<PairingSession>;
@@ -534,6 +537,7 @@ export interface ShellContext {
   pickerRoot: () => { root: string; key: string | null } | null;
   registerIpc: () => void;
   rootForSender: (sender: unknown) => { key: string; root: string } | null;
+  showSpaceNotification: (key: string, payload: unknown) => boolean;
   workspaceMountProblem: (workspace: unknown) => string | null;
 
   // --- Trusted links and protocols (deep-link.js, desktop-link.js) --------
@@ -563,6 +567,7 @@ export interface ShellElectron {
   net: import("electron").Net;
   Notification: typeof import("electron").Notification;
   nativeTheme: import("electron").NativeTheme;
+  powerMonitor?: import("electron").PowerMonitor;
   powerSaveBlocker: import("electron").PowerSaveBlocker;
   protocol: import("electron").Protocol;
   session: typeof import("electron").session;

@@ -392,6 +392,16 @@ const MESSAGES = Object.freeze({
     linkFailedMessage: "This invitation could not open",
     linkFailedDetail: (/** @type {string} */ origin) =>
       `The link from ${origin} may have expired. Return to the invitation page and try again.`,
+    monitorWaitApproval: (/** @type {string} */ bot) =>
+      bot ? `${bot} needs your approval` : "Approval needed",
+    monitorWaitQuestion: (/** @type {string} */ bot) =>
+      bot ? `${bot} has a question` : "Question waiting",
+    monitorWaitVault: (/** @type {string} */ bot) =>
+      bot ? `${bot} requested a credential` : "Credential requested",
+    monitorWaitTakeover: (/** @type {string} */ bot) =>
+      bot ? `${bot} requested screen takeover` : "Screen takeover requested",
+    monitorWaitDefault: (/** @type {string} */ bot) =>
+      bot ? `${bot} is waiting for you` : "Waiting for you",
   }),
   "zh-CN": Object.freeze({
     openNeha: "打开 Neha",
@@ -507,6 +517,16 @@ const MESSAGES = Object.freeze({
     linkFailedMessage: "无法打开这个邀请",
     linkFailedDetail: (/** @type {string} */ origin) =>
       `来自 ${origin} 的链接可能已过期。请回到邀请页面再试一次。`,
+    monitorWaitApproval: (/** @type {string} */ bot) =>
+      bot ? `${bot} 需要你的审批` : "有待处理审批",
+    monitorWaitQuestion: (/** @type {string} */ bot) =>
+      bot ? `${bot} 有问题等你回答` : "有待回答问题",
+    monitorWaitVault: (/** @type {string} */ bot) =>
+      bot ? `${bot} 请求提供凭据` : "有待处理凭据请求",
+    monitorWaitTakeover: (/** @type {string} */ bot) =>
+      bot ? `${bot} 请求接管屏幕` : "有待处理屏幕接管请求",
+    monitorWaitDefault: (/** @type {string} */ bot) =>
+      bot ? `${bot} 正在等你回复` : "有待处理事项",
   }),
 });
 

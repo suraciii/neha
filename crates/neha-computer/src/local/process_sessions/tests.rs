@@ -1009,7 +1009,7 @@ async fn an_interrupt_after_the_session_ended_sends_no_signal() {
 /// written.
 #[cfg(windows)]
 #[tokio::test]
-async fn a_terminal_request_falls_back_to_pipes_and_says_so() {
+async fn a_terminal_request_runs_on_windows_conpty() {
     let (_directory, runtime) = workspace();
     let manager = ProcessManager::new();
     let owner = Owner {
@@ -1022,11 +1022,10 @@ async fn a_terminal_request_falls_back_to_pipes_and_says_so() {
             StartRequest {
                 bot: owner.bot,
                 run: owner.run,
-                // A filter that answers the lines it is given.
-                command: "findstr x",
+                command: "$line = [Console]::ReadLine(); Write-Output \"ECHO:$line\"",
                 cwd: None,
                 pty: true,
-                wait: Duration::from_secs(5),
+                wait: Duration::from_secs(2),
                 env: &[],
                 secret_files: &[],
                 background: false,
@@ -1039,25 +1038,21 @@ async fn a_terminal_request_falls_back_to_pipes_and_says_so() {
             },
         )
         .await
-        .expect("the session starts over pipes");
-    assert!(!reply.pty, "the session has no terminal");
+        .expect("the session starts on ConPTY");
     assert!(
-        reply
-            .note
-            .as_deref()
-            .is_some_and(|note| note.contains("no terminal")),
-        "the answer says the session runs over pipes: {:?}",
+        reply.pty,
+        "the session has a ConPTY terminal: {:?}",
+        reply.note
+    );
+    assert!(
+        reply.note.is_none(),
+        "unexpected fallback note: {:?}",
         reply.note
     );
     manager
-        .write(owner, &reply.session, Some("xenon\n"), None, None)
+        .write(owner, &reply.session, Some("xenon\r\n"), None, None)
         .await
         .expect("the session receives input");
-    // The end-of-file ends the filter, so its output is complete.
-    manager
-        .write(owner, &reply.session, None, Some(ProcessSignal::Eof), None)
-        .await
-        .expect("the session receives end-of-file");
     let mut cursors = Cursors::default();
     let mut text = reply.stdout.text.clone();
     for _ in 0..20 {
@@ -1079,7 +1074,7 @@ async fn a_terminal_request_falls_back_to_pipes_and_says_so() {
             break;
         }
     }
-    assert!(text.contains("xenon"), "the filter saw the input: {text:?}");
+    assert!(text.contains("ECHO:xenon"), "missing ConPTY echo: {text:?}");
 }
 
 /// A Windows leader that exits leaves its background child to the

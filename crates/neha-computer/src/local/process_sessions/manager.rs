@@ -458,32 +458,18 @@ impl ProcessManager {
                     .to_owned(),
             );
         }
-        // A Windows sandbox has no terminal: its restricted token serves the
-        // pipe mode, so the request falls back and the answer says so.
-        #[cfg(windows)]
-        let (pty, note) = if request.pty {
-            (
-                false,
-                Some(
-                    "this Computer runs a managed session over pipes only, so the session has no terminal"
-                        .to_owned(),
-                ),
-            )
-        } else {
-            (false, None)
-        };
-        #[cfg(not(windows))]
-        let (pty, note) = (request.pty, None);
         let spawned = runtime
             .spawn_session(
                 request.command,
                 request.cwd,
-                pty,
+                request.pty,
                 request.env,
                 request.secret_files,
             )
             .await
             .map_err(|result| result.error.unwrap_or(result.output.text))?;
+        let pty = spawned.pty;
+        let note = spawned.note;
         // A session may only signal a leader it can name. The child handle is
         // still held here, so a leader whose identity the platform cannot read
         // is ended through that handle and the start is refused: a session
@@ -579,6 +565,8 @@ impl ProcessManager {
             _guards: Mutex::new(Some(spawned.guards)),
             #[cfg(windows)]
             job: Mutex::new(spawned.job),
+            #[cfg(windows)]
+            pseudo_console: Mutex::new(spawned.windows_pty),
             #[cfg(target_os = "macos")]
             tree: Mutex::new(spawned.tree),
             _pumps: Mutex::new(Vec::new()),
@@ -679,6 +667,22 @@ impl ProcessManager {
                 *session.input.lock().await = Some(SessionInput::Terminal(Arc::clone(&terminal)));
                 pumps.push(tokio::spawn(pump_terminal(
                     Arc::clone(&terminal),
+                    Arc::clone(&session),
+                )));
+                expected += 1;
+            }
+        }
+        #[cfg(windows)]
+        {
+            if let Some(writer) = spawned.windows_terminal_in {
+                let mut input = session.input.lock().await;
+                if session.require_live().is_ok() {
+                    *input = Some(SessionInput::WindowsTerminal(Arc::new(writer)));
+                }
+            }
+            if let Some(reader) = spawned.windows_terminal_out {
+                pumps.push(tokio::spawn(pump_windows_terminal(
+                    reader,
                     Arc::clone(&session),
                 )));
                 expected += 1;
