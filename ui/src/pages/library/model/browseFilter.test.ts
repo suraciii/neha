@@ -121,6 +121,9 @@ describe("Discover filtering", () => {
       ["drawio", "白板"],
       ["gmail", "邮箱"],
       ["coding", "代码助手"],
+      ["github", "议题"],
+      ["github", "拉取请求"],
+      ["github", "代码评审"],
       ["notion", "表格"],
     ] as const) {
       expect(
@@ -147,6 +150,7 @@ describe("Discover filtering", () => {
       "gmail",
       "notion",
       "coding",
+      "github",
       "excalidraw",
       "drawio",
     ];
@@ -165,6 +169,7 @@ describe("Discover filtering", () => {
       "drawio",
       "excalidraw",
       "coding",
+      "github",
       "notion",
       "gmail",
       "linear",
@@ -175,7 +180,7 @@ describe("Discover filtering", () => {
     expect(
       orderedZh.filter((item) => !isBuiltinBrowseEntry(item, data)).map((item) => item.name),
     ).toEqual(["remote-z", "remote-a"]);
-    expect(orderedZh.slice(11).map((item) => item.name)).toEqual(["remote-z", "remote-a"]);
+    expect(orderedZh.slice(12).map((item) => item.name)).toEqual(["remote-z", "remote-a"]);
 
     flush(() => setLocale("en-US"));
     expect(orderBrowseEntries(mixed, data)).toEqual(mixed);

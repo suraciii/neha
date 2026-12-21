@@ -35,6 +35,7 @@ const BUILT_INS = [
   ["email", 3],
   ["office", 3],
   ["coding", 3],
+  ["github", 3],
   ["drawio", 2],
   ["excalidraw", 2],
   ["notion", 2],
@@ -57,6 +58,10 @@ const TITLES: Record<string, { en: string[]; zh: string[] }> = {
   coding: {
     en: ["Set up coding agents", "Read and edit code", "Verify the result"],
     zh: ["配置编程工具", "阅读和修改代码", "验证结果"],
+  },
+  github: {
+    en: ["Follow issues and pull requests", "Triage reviews", "Daily progress digest"],
+    zh: ["跟进议题与拉取请求", "梳理代码评审", "定时进展简报"],
   },
   drawio: { en: ["Draw a flowchart", "Edit the diagram"], zh: ["画流程图", "编辑图表"] },
   excalidraw: { en: ["Sketch an idea", "Map a process"], zh: ["把想法画出来", "梳理流程"] },
