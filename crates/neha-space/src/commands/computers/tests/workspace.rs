@@ -576,7 +576,7 @@ async fn a_refused_workspace_rollback_disconnects_the_channel() {
 }
 
 #[tokio::test]
-async fn a_local_workspace_change_refuses_bad_paths_offline_daemons_and_old_versions() {
+async fn a_local_workspace_change_refuses_bad_paths_and_offline_daemons() {
     let (space, account, computer) = local_computer_space("/home/ada/Neha").await;
     let links = crate::computer_link::ComputerLinks::new();
     let mut context = space.context();
@@ -642,30 +642,6 @@ async fn a_local_workspace_change_refuses_bad_paths_offline_daemons_and_old_vers
         error.message(),
         "This computer is offline. Connect it before changing its working directory."
     );
-
-    // An older daemon cannot receive the request.
-    let (old, mut old_outgoing) = connect_test_link(
-        &links,
-        computer,
-        neha_computer::channel::WORKSPACE_MANAGEMENT_VERSION - 1,
-    );
-    let error = computer_update(
-        &context,
-        &account,
-        Id::new(),
-        "old-daemon".to_owned(),
-        workspace_update(computer, Some("/home/ada/Work")),
-    )
-    .await
-    .err()
-    .expect("an older daemon refuses the change");
-    assert_eq!(error.code(), ErrorCode::InvalidArgument, "{error}");
-    assert!(error.message().contains("older channel version"), "{error}");
-    assert!(
-        old_outgoing.try_recv().is_err(),
-        "no workspace frame is sent to an older daemon"
-    );
-    links.disconnect(&old);
 
     // A Windows Local Computer uses its own path style.
     let windows = Id::new();

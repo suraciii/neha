@@ -1637,9 +1637,6 @@ pub(crate) async fn notify_screen_generation(
     let Some(link) = links.link(computer) else {
         return;
     };
-    if link.channel_version() < neha_computer::channel::SCREEN_GEOMETRY_VERSION {
-        return;
-    }
     let bots: Vec<Id> = state
         .read()
         .map(|state| {

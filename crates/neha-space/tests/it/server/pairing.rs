@@ -1542,17 +1542,13 @@ async fn a_computer_channel_needs_its_token_and_a_valid_hello() {
     native.close(None).await.unwrap();
     wait_offline(&mut socket, computer).await;
 
-    // Every older version in the rolling window is accepted, while the version
-    // just before it and a future version are refused in either direction of
-    // upgrade.
-    for version in MIN_CHANNEL_VERSION..CHANNEL_VERSION {
-        let mut older = raw_computer(&running, &machine).await;
-        send_hello(&mut older, version, &computer.to_string(), true).await;
-        wait_online(&mut socket, computer).await;
-        older.close(None).await.unwrap();
-        wait_offline(&mut socket, computer).await;
-    }
-    for version in [MIN_CHANNEL_VERSION - 1, CHANNEL_VERSION + 1] {
+    // Only the current channel version is accepted; an older version and a
+    // future version are both refused, so each side upgrades in turn.
+    for version in [
+        CHANNEL_VERSION - 1,
+        MIN_CHANNEL_VERSION - 1,
+        CHANNEL_VERSION + 1,
+    ] {
         let mut other = raw_computer(&running, &machine).await;
         send_hello(&mut other, version, &computer.to_string(), true).await;
         assert!(
@@ -1572,7 +1568,7 @@ async fn a_computer_channel_needs_its_token_and_a_valid_hello() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_previous_version_computer_is_accepted_and_receives_cancel() {
+async fn a_previous_version_computer_is_refused_at_handshake() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _account_token) = admin(&running, &invite).await;
     let (computer, machine) = paired_computer(&mut socket, &running).await;
@@ -1599,62 +1595,15 @@ async fn a_previous_version_computer_is_accepted_and_receives_cancel() {
         .send(Message::Text(hello.to_string().into()))
         .await
         .unwrap();
-    let Message::Text(welcome) = device.next().await.unwrap().unwrap() else {
-        panic!("the previous-version channel must begin with Welcome");
-    };
-    assert_eq!(
-        serde_json::from_str::<HostFrame>(&welcome).unwrap(),
-        HostFrame::Welcome
-    );
-    wait_online(&mut socket, computer).await;
-
-    let links = &running.test_fields().links;
-    let (screen, permissions) = links.screen(computer, "local");
     assert!(
-        screen,
-        "the previous-version Computer keeps its declared screen capability"
+        closed(&mut device).await,
+        "the previous version is refused instead of registered"
     );
-    assert_eq!(
-        permissions.len(),
-        2,
-        "the previous-version permissions are preserved"
-    );
-    assert!(links.app_control(computer, "local"));
-
-    // Queue a Cancel frame followed by a Ping: version 12 introduced Cancel,
-    // so the previous-version writer must deliver both without closing the
-    // link.
-    let link = links.link(computer).expect("the v12 link is registered");
-    assert!(link.notify(HostFrame::Cancel { id: 42 }));
-    assert!(link.notify(HostFrame::Ping));
-    let cancelled = tokio::time::timeout(Duration::from_secs(5), async {
-        let mut cancelled = false;
-        loop {
-            let Message::Text(text) = device.next().await.unwrap().unwrap() else {
-                continue;
-            };
-            let frame: HostFrame = serde_json::from_str(&text).unwrap();
-            match frame {
-                HostFrame::Cancel { id } => {
-                    assert_eq!(id, 42, "the cancellation names the request");
-                    cancelled = true;
-                }
-                HostFrame::Ping => return cancelled,
-                // Screen notices and permission queries may share the channel;
-                // only Cancel before Ping decides this test.
-                _ => {}
-            }
-        }
-    })
-    .await
-    .expect("Cancel and Ping must arrive on the previous-version channel");
+    let listed = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
     assert!(
-        cancelled,
-        "a version 12 Computer receives the Cancel it was introduced with"
+        !online_of(&listed, computer),
+        "a refused previous version never comes online: {listed}"
     );
-
-    device.close(None).await.unwrap();
-    wait_offline(&mut socket, computer).await;
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }

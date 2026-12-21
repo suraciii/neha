@@ -837,20 +837,11 @@ fn local_computer_prompt(
     let mut text = format!(
         "\n\nLocal Computer: you run natively on the owner's machine in {shell}.{syntax_note}"
     );
-    // A daemon that predates workspace management always opens the folder
-    // named by the Bot's identifier; it cannot read a locked folder name.
-    let locked_folders = links
-        .and_then(|links| links.channel_version(home))
-        .is_none_or(|version| version >= neha::computer::WORKSPACE_MANAGEMENT_VERSION);
     // The Run's own pinned directory wins over the record and the live
     // greeting, so a Run that keeps working across a mid-Run workspace change
     // still names the folder it actually uses.
     if let Some(workspace) = crate::computer_access::run_workspace(state, run_view, home, links) {
-        let folder = if locked_folders {
-            bot_view.effective_workspace_dir()
-        } else {
-            std::borrow::Cow::Owned(bot_view.id.to_string())
-        };
+        let folder = bot_view.effective_workspace_dir();
         text.push_str(&format!(
             " Your default directory on this machine is `{}`.",
             prompt_line(&format!(
@@ -916,11 +907,7 @@ fn hosted_computer_prompt(
 
 /// Whether the Run works on a Computer more than one Bot uses: a Shared Hosted
 /// Computer, or a Local Computer that is more than one Bot's Home or Grant.
-///
-/// A Local daemon older than workspace management always works in the Bot's
-/// identifier folder and cannot create the shared directory, so it receives no
-/// `../shared/` guidance.
-fn shares_computer(state: &State, run: Id, links: Option<&dyn BotLinksPort>) -> bool {
+fn shares_computer(state: &State, run: Id) -> bool {
     let Some(run_view) = state.runs.get(&run) else {
         return false;
     };
@@ -937,12 +924,6 @@ fn shares_computer(state: &State, run: Id, links: Option<&dyn BotLinksPort>) -> 
             // Another User's Local Run hides the owner's directories, so it
             // gets no shared-directory guidance either.
             if run_view.acting != computer.owner {
-                return false;
-            }
-            if links
-                .and_then(|links| links.channel_version(computer_id))
-                .is_some_and(|version| version < neha::computer::WORKSPACE_MANAGEMENT_VERSION)
-            {
                 return false;
             }
             let mut holders: std::collections::BTreeSet<Id> = state
@@ -1251,10 +1232,7 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale(
             }
             None => prompt.push_str(SUBAGENT_FILE_PROMPT),
         }
-        if state
-            .read()
-            .is_ok_and(|state| shares_computer(&state, run, links))
-        {
+        if state.read().is_ok_and(|state| shares_computer(&state, run)) {
             prompt.push_str(SHARED_FILES_PROMPT);
         }
         if ssh_home.is_none() {
@@ -1322,10 +1300,7 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale(
     if group {
         prompt.push_str(GROUP_CONTEXT_PROMPT);
     }
-    if state
-        .read()
-        .is_ok_and(|state| shares_computer(&state, run, links))
-    {
+    if state.read().is_ok_and(|state| shares_computer(&state, run)) {
         prompt.push_str(SHARED_FILES_PROMPT);
     }
     prompt.push_str(&memory_tool_prompt(
@@ -2662,13 +2637,7 @@ pub fn screen_tools_visible(
         return false;
     };
     match view.kind.as_str() {
-        "local" => {
-            links.offers_apps(view, acting)
-                && !matches!(
-                    links.channel_version(view.id),
-                    Some(version) if version < neha::computer::APP_OBSERVE_VERSION
-                )
-        }
+        "local" => links.offers_apps(view, acting),
         _ => false,
     }
 }
@@ -2806,7 +2775,7 @@ pub fn run_tools_and_skills(
     let screen_tools = matches!(
         screens,
         super::ScreenOffer::Local {
-            app_tools: super::AppToolsOffer::Current,
+            app_tools: true,
             ..
         }
     );
@@ -2846,14 +2815,8 @@ pub fn run_tools_and_skills(
             app_tools,
             takeover,
         } => {
-            match app_tools {
-                super::AppToolsOffer::Legacy => {
-                    tools.extend(neha_loop::tools::legacy_app_specs());
-                }
-                super::AppToolsOffer::Current => {
-                    tools.extend(neha_loop::tools::app_specs());
-                }
-                super::AppToolsOffer::None => {}
+            if app_tools {
+                tools.extend(neha_loop::tools::app_specs());
             }
             if takeover {
                 tools.push(neha_loop::tools::takeover_spec());
@@ -5577,7 +5540,7 @@ mod tests {
     }
 
     #[test]
-    fn a_local_computer_on_an_old_daemon_names_its_id_folder_and_no_shared_directory() {
+    fn a_local_computer_names_its_locked_folder_and_shared_directory() {
         let mut local = fixture(false, true);
         {
             let computer = local.state.computers.get_mut(&local.computer).unwrap();
@@ -5585,60 +5548,37 @@ mod tests {
             computer.workspace = "/home/ada/Neha".to_owned();
         }
         local.state.bots.get_mut(&local.bot).unwrap().workspace_dir = Some("English".to_owned());
-        // A second Bot on the same machine makes the shared directory available
-        // to a current daemon.
+        // A second Bot on the same machine makes the shared directory available.
         let mut second = local.state.bots[&local.bot].clone();
         second.id = Id::new();
         second.chat = Id::new();
         local.state.bots.insert(second.id, second);
         let state = neha_record::state::SharedState::from_state(local.state.hot().clone());
-        let prompt_with = |version: Option<u32>| {
-            let links = DeclaredPathLinks {
-                styles: HashMap::new(),
-                versions: version
-                    .map(|version| HashMap::from([(local.computer, version)]))
-                    .unwrap_or_default(),
-                reported: HashMap::new(),
-                pinned: HashMap::new(),
-                hosted_workers: false,
-                office_python: HashMap::new(),
-            };
-            prompt_for_with_previews(
-                &state,
-                "Scout",
-                local.bot,
-                local.chat,
-                local.run,
-                local.owner,
-                "",
-                "",
-                &[],
-                Some(&links),
-            )
+        let links = DeclaredPathLinks {
+            styles: HashMap::new(),
+            versions: HashMap::new(),
+            reported: HashMap::new(),
+            pinned: HashMap::new(),
+            hosted_workers: false,
+            office_python: HashMap::new(),
         };
-
-        // An older daemon always opens the Bot's identifier folder and never
-        // receives the shared-folder flag.
-        let old = prompt_with(Some(neha::computer::WORKSPACE_MANAGEMENT_VERSION - 1));
-        assert!(
-            old.contains(&format!("/home/ada/Neha/{}", local.bot)),
-            "the old daemon's folder is the Bot's id: {old}"
+        let prompt = prompt_for_with_previews(
+            &state,
+            "Scout",
+            local.bot,
+            local.chat,
+            local.run,
+            local.owner,
+            "",
+            "",
+            &[],
+            Some(&links),
         );
-        assert!(!old.contains("English"), "{old}");
-        assert!(!old.contains("../shared/"), "{old}");
-
-        // A current daemon receives the locked folder and the shared guide.
-        let current = prompt_with(Some(neha::computer::WORKSPACE_MANAGEMENT_VERSION));
         assert!(
-            current.contains("/home/ada/Neha/English"),
-            "the locked folder is named: {current}"
+            prompt.contains("/home/ada/Neha/English"),
+            "the locked folder is named: {prompt}"
         );
-        assert!(current.contains("../shared/"), "{current}");
-
-        // An unknown version (offline or not yet greeted) keeps today's prompt.
-        let unknown = prompt_with(None);
-        assert!(unknown.contains("/home/ada/Neha/English"), "{unknown}");
-        assert!(unknown.contains("../shared/"), "{unknown}");
+        assert!(prompt.contains("../shared/"), "{prompt}");
     }
 
     #[test]
@@ -5654,10 +5594,7 @@ mod tests {
         let prompt = |reported: HashMap<Id, String>, pinned: HashMap<(Id, Id), String>| {
             let links = DeclaredPathLinks {
                 styles: HashMap::from([(local.computer, PathStyle::Posix)]),
-                versions: HashMap::from([(
-                    local.computer,
-                    neha::computer::WORKSPACE_MANAGEMENT_VERSION,
-                )]),
+                versions: HashMap::new(),
                 reported,
                 pinned,
                 hosted_workers: false,
@@ -5727,10 +5664,7 @@ mod tests {
             let state = neha_record::state::SharedState::from_state(state);
             let links = DeclaredPathLinks {
                 styles: HashMap::new(),
-                versions: HashMap::from([(
-                    local.computer,
-                    neha::computer::WORKSPACE_MANAGEMENT_VERSION,
-                )]),
+                versions: HashMap::new(),
                 reported: HashMap::new(),
                 pinned: HashMap::new(),
                 hosted_workers: false,
@@ -7084,10 +7018,10 @@ mod tests {
     }
 
     #[test]
-    fn local_application_tool_offers_follow_the_channel_version() {
+    fn local_application_tool_offers_follow_app_tool_availability() {
         let fixture = fixture(false, false);
         let state = neha_record::state::SharedState::from_state(fixture.state.hot().clone());
-        let offered = |app_tools: crate::run::AppToolsOffer| {
+        let offered = |app_tools: bool| {
             run_tools_and_skills(
                 &state,
                 fixture.bot,
@@ -7107,28 +7041,7 @@ mod tests {
             .map(|tool| tool.name)
             .collect::<Vec<_>>()
         };
-        let legacy = offered(crate::run::AppToolsOffer::Legacy);
-        for name in [
-            "app_windows",
-            "app_snapshot",
-            "app_click",
-            "app_type",
-            "app_type_secret",
-            "app_set_value",
-            "app_scroll",
-        ] {
-            assert!(
-                legacy.contains(&name.to_owned()),
-                "legacy offer lacks {name}: {legacy:?}"
-            );
-        }
-        for name in ["app_observe", "app_act"] {
-            assert!(
-                !legacy.contains(&name.to_owned()),
-                "legacy offer leaks {name}"
-            );
-        }
-        let current = offered(crate::run::AppToolsOffer::Current);
+        let current = offered(true);
         for name in ["app_windows", "app_observe", "app_act"] {
             assert!(
                 current.contains(&name.to_owned()),
@@ -7148,12 +7061,12 @@ mod tests {
                 "current offer leaks {name}"
             );
         }
-        let none = offered(crate::run::AppToolsOffer::None);
+        let none = offered(false);
         assert!(
             !none.iter().any(|name| neha::tool::is_app_tool(name)),
             "no application tools are offered without a ready driver: {none:?}"
         );
-        // Both offers keep the same desktop guidance.
+        // The desktop guidance does not depend on the application-tool offer.
         let (_, text) = run_tools_and_skills(
             &state,
             fixture.bot,
@@ -7161,7 +7074,7 @@ mod tests {
             false,
             false,
             crate::run::ScreenOffer::Local {
-                app_tools: crate::run::AppToolsOffer::Legacy,
+                app_tools: true,
                 takeover: false,
             },
             Some(fixture.run),

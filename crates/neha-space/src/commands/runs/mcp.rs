@@ -1336,9 +1336,8 @@ pub(crate) async fn discover_tools(
 ///
 /// A Computer MCP server belongs to one Computer and its owner: only the
 /// owner acting in an attended Run sees the tools, and only while the
-/// Computer's channel speaks [`neha::computer::COMPUTER_MCP_VERSION`]. A
-/// server that fails or times out becomes one unavailable line and never
-/// blocks the Run or the other servers' tools.
+/// Computer's channel is live. A server that fails or times out becomes one
+/// unavailable line and never blocks the Run or the other servers' tools.
 /// Discovers and exposes the tool list of the Home Computer's local MCP servers.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn discover_computer_mcp(

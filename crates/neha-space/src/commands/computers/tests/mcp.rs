@@ -219,7 +219,7 @@ async fn a_non_owner_including_an_admin_cannot_read_or_change_computer_mcp_confi
 }
 
 #[tokio::test]
-async fn mcp_config_refuses_ssh_process_local_hosted_offline_and_old_channels() {
+async fn mcp_config_refuses_ssh_process_local_hosted_and_offline() {
     // SSH Computers dial no daemon.
     let (space, account, computer) = computer_of_kind("ssh", "/srv").await;
     let links = ComputerLinks::new();
@@ -265,42 +265,6 @@ async fn mcp_config_refuses_ssh_process_local_hosted_offline_and_old_channels() 
         .err()
         .expect("an offline Computer cannot answer");
     assert!(error.message().contains("offline"), "{}", error.message());
-
-    // A version 26 daemon cannot read the v27 frames; no frame is sent.
-    let links = ComputerLinks::new();
-    let (_link, mut outgoing) = connect_test_link(
-        &links,
-        computer,
-        neha::computer::COMPUTER_MCP_CONFIG_VERSION - 1,
-    );
-    let mut context = space.context();
-    context.links = &links;
-    let error = computer_mcp_config_get(&context, &account, computer)
-        .await
-        .err()
-        .expect("a v26 daemon cannot read its MCP configuration");
-    assert!(
-        error
-            .message()
-            .contains("cannot read or change its Computer MCP servers"),
-        "{}",
-        error.message()
-    );
-    let error = computer_mcp_config_set(&context, &account, computer, vec![])
-        .await
-        .err()
-        .expect("a v26 daemon cannot change its MCP configuration");
-    assert!(
-        error
-            .message()
-            .contains("cannot read or change its Computer MCP servers"),
-        "{}",
-        error.message()
-    );
-    assert!(
-        outgoing.try_recv().is_err(),
-        "an upgrade refusal never reaches a v26 Computer"
-    );
 }
 
 #[tokio::test]

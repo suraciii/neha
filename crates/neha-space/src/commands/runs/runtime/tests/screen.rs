@@ -89,7 +89,6 @@ fn mcp_test_tool(computer: Id, tool: &str) -> neha_bot::run::ExposedMcpTool {
 #[tokio::test]
 async fn computer_mcp_answers_and_errors_scrub_current_and_historical_vault_values() {
     use crate::computer_link::{AccessCapabilities, Answer, McpResultBlock, ScreenDeclaration};
-    use neha_computer::channel::COMPUTER_MCP_VERSION;
 
     let (space, owner, computer, bot, chat, run) = protocol_space().await;
     space.plane.state.write().unwrap().attended_runs.insert(run);
@@ -111,7 +110,7 @@ async fn computer_mcp_answers_and_errors_scrub_current_and_historical_vault_valu
         None,
         None,
         ScreenDeclaration::default(),
-        COMPUTER_MCP_VERSION,
+        neha_computer::channel::CHANNEL_VERSION,
         None,
     );
     let responder = {
@@ -136,7 +135,8 @@ async fn computer_mcp_answers_and_errors_scrub_current_and_historical_vault_valu
         })
     };
     let groups = GroupLocks::default();
-    let (inner, _outgoing, _remote) = remote_runtime(computer, bot, COMPUTER_MCP_VERSION);
+    let (inner, _outgoing, _remote) =
+        remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
     let runtime = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
     let failed = runtime
         .computer_mcp_call(Id::new(), &mcp_test_tool(computer, "fail"), &json!({}))
@@ -192,7 +192,6 @@ async fn computer_mcp_answers_and_errors_scrub_current_and_historical_vault_valu
 #[tokio::test]
 async fn computer_mcp_withholds_text_when_vault_history_is_unreadable() {
     use crate::computer_link::{AccessCapabilities, ScreenDeclaration};
-    use neha_computer::channel::COMPUTER_MCP_VERSION;
 
     let (space, owner, computer, bot, chat, run) = protocol_space().await;
     space.plane.state.write().unwrap().attended_runs.insert(run);
@@ -207,11 +206,12 @@ async fn computer_mcp_withholds_text_when_vault_history_is_unreadable() {
         None,
         None,
         ScreenDeclaration::default(),
-        COMPUTER_MCP_VERSION,
+        neha_computer::channel::CHANNEL_VERSION,
         None,
     );
     let groups = GroupLocks::default();
-    let (inner, _outgoing, _remote) = remote_runtime(computer, bot, COMPUTER_MCP_VERSION);
+    let (inner, _outgoing, _remote) =
+        remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
     let runtime = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
     let result = runtime
         .computer_mcp_call(Id::new(), &mcp_test_tool(computer, "ok"), &json!({}))
@@ -938,55 +938,11 @@ async fn three_unchanged_screen_act_tails_warn_about_the_loop() {
 }
 
 #[tokio::test]
-async fn an_older_computer_refuses_browser_tools_and_horizontal_scroll_before_sending() {
+async fn browser_tools_reach_the_current_channel() {
     use neha_computer::{Action, ActionStatus, ComputerRuntime as _};
 
-    let old_version = neha_computer::channel::BROWSER_CDP_VERSION - 1;
-    let (inner, mut outgoing, _link) = remote_runtime(Id::new(), Id::new(), old_version);
-    let navigate = Action::Screen {
-        command: neha_computer::ScreenCommand::BrowserNavigate {
-            url: "https://example.com".to_owned(),
-        },
-    };
-    let refused = inner.execute(navigate).await;
-    assert_eq!(refused.status, ActionStatus::Failed, "{refused:?}");
-    let error = refused.error.unwrap_or_default();
-    assert!(
-        error.contains(&format!("channel version {old_version}")),
-        "{error}"
-    );
-    assert!(
-        error.contains(&neha::computer::BROWSER_CDP_VERSION.to_string()),
-        "{error}"
-    );
-    assert!(
-        outgoing.try_recv().is_err(),
-        "an old daemon receives no unknown command variant"
-    );
-
-    let horizontal = Action::Screen {
-        command: neha_computer::ScreenCommand::Pointer {
-            pointer: neha_computer::Pointer::Scroll {
-                x: 1,
-                y: 2,
-                delta: 0,
-                dx: 3,
-            },
-        },
-    };
-    let refused = inner.execute(horizontal).await;
-    let error = refused.error.unwrap_or_default();
-    assert!(error.contains("scroll horizontally"), "{error}");
-    assert!(
-        error.contains(&neha::computer::HORIZONTAL_SCROLL_VERSION.to_string()),
-        "{error}"
-    );
-    assert!(
-        outgoing.try_recv().is_err(),
-        "an old daemon never receives the horizontal axis"
-    );
-
-    // A current daemon receives the same browser command.
+    // A current daemon receives the browser command and the horizontal
+    // pointer scroll axis.
     let (inner, mut outgoing, link) = remote_runtime(
         Id::new(),
         Id::new(),
@@ -1012,6 +968,34 @@ async fn an_older_computer_refuses_browser_tools_and_horizontal_scroll_before_se
         link.deliver(id, answer("navigated"));
     });
     assert_eq!(ran.status, ActionStatus::Succeeded, "{ran:?}");
+
+    let horizontal = Action::Screen {
+        command: neha_computer::ScreenCommand::Pointer {
+            pointer: neha_computer::Pointer::Scroll {
+                x: 1,
+                y: 2,
+                delta: 0,
+                dx: 3,
+            },
+        },
+    };
+    let (scrolled, ()) = tokio::join!(inner.execute(horizontal), async {
+        let neha_computer::channel::HostFrame::Action { id, action, .. } =
+            outgoing.recv().await.expect("a frame")
+        else {
+            panic!("expected an action frame");
+        };
+        assert!(matches!(
+            action,
+            neha_computer::channel::WireAction::Screen {
+                command: neha_computer::ScreenCommand::Pointer {
+                    pointer: neha_computer::Pointer::Scroll { dx: 3, .. }
+                }
+            }
+        ));
+        link.deliver(id, answer("scrolled"));
+    });
+    assert_eq!(scrolled.status, ActionStatus::Succeeded, "{scrolled:?}");
 }
 
 #[tokio::test]
@@ -1106,46 +1090,6 @@ async fn browser_act_requires_a_look_and_fills_vault_secrets_without_echoing_the
     assert!(
         uses.contains(&entry.to_string()),
         "the Vault entry use is recorded: {uses}"
-    );
-
-    // An older Computer refuses the browser secret fill before the Vault
-    // use is recorded or a frame leaves.
-    let (space, owner, computer, bot, chat, run) = protocol_space().await;
-    save_environment_credential(&space, owner, "site-login", "s3cr3t-value").await;
-    let old_version = neha_computer::channel::BROWSER_CDP_VERSION - 1;
-    let (inner, mut outgoing, _link) = remote_runtime(computer, bot, old_version);
-    let old_runtime = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
-    let refused = neha_loop::run::Runtime::serve_on(
-        &old_runtime,
-        None,
-        Id::new(),
-        SpaceCall::BrowserAct(BrowserBatch {
-            actions: vec![BrowserStep::FillSecret {
-                target: "@e2".to_owned(),
-                entry: "site-login".to_owned(),
-                field: None,
-            }],
-        }),
-    )
-    .await
-    .expect("the runtime answers");
-    assert_eq!(refused.status, ActionStatus::Failed, "{refused:?}");
-    assert!(
-        refused
-            .output
-            .text
-            .contains(&format!("channel version {old_version}"))
-            && refused
-                .output
-                .text
-                .contains(&neha::computer::BROWSER_CDP_VERSION.to_string()),
-        "{}",
-        refused.output.text
-    );
-    assert!(outgoing.try_recv().is_err());
-    assert!(
-        vault_uses(&space).await.is_empty(),
-        "a refused browser command records no Vault use"
     );
 
     // A buggy daemon that echoes the value back is still scrubbed through

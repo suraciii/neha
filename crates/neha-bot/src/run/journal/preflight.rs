@@ -2,14 +2,12 @@
 //!
 //! Phase 1 ([`check_target_capabilities`]) rejects actions whose target
 //! Computer cannot accept them — draining Workers, unreachable owner-only
-//! Local Computers, offline Local Computers, and incompatible process/browser
-//! channel versions — strictly before `transfer_precheck` and before the
-//! `local && PROCESS_STOP` early allow.
+//! Local Computers, and offline Local Computers — strictly before
+//! `transfer_precheck` and before the `local && PROCESS_STOP` early allow.
 //!
 //! Phase 2 ([`check_app_and_secret_screen`]) runs after SSH read-only,
 //! process-lifecycle, and Skill script resolution, enforcing Local app-control
-//! readiness (`offers_apps`), channel versions for app observation (v22) and
-//! blind secret typing (v16), and Vault entry/field availability.
+//! readiness (`offers_apps`) and Vault entry/field availability.
 
 use neha::id::Id;
 use neha_loop::RecordedCall as LoopCall;
@@ -105,13 +103,9 @@ pub(super) fn screen_secret_fills(call: &LoopCall) -> Vec<(String, Option<String
 /// 1. Target Computer draining (`quota.draining_reason`)
 /// 2. Unreachable owner-only Local Computer (`LOCAL_OWNER_ONLY_REFUSAL`)
 /// 3. Offline Local Computer (`neha::computer::local_offline_refusal`)
-/// 4. Managed process tool channel versions (`is_process`)
-/// 5. Hosted browser tool channel version (`is_browser`)
 ///
-/// Runs strictly before `transfer_precheck` (so an offline Local target fails
-/// with offline wording rather than a path-style error) and strictly before
-/// the `local && PROCESS_STOP` early allow (so an older channel never receives
-/// a process frame it cannot decode).
+/// Runs strictly before `transfer_precheck`, so an offline Local target fails
+/// with offline wording rather than a path-style error.
 pub(super) fn check_target_capabilities(
     state: &State,
     quota: &dyn BotQuotaPort,
@@ -150,64 +144,6 @@ pub(super) fn check_target_capabilities(
     if computer_view.kind == "local" && !links.online(computer) {
         return Err(neha::computer::local_offline_refusal(&computer_view.name));
     }
-    // A Computer whose known channel version predates the process frames
-    // cannot serve any of these tools, and one older than
-    // `PROCESS_CWD_WAIT_VERSION` cannot serve `cwd` or `wait_for_exit`.
-    // Refusing here keeps the first-use card (and the Vault audit behind it)
-    // from asking for work the machine will never accept; the final gate after
-    // the lazy bind stays as the last word.
-    if neha_loop::tools::is_process(&call.tool)
-        && let Some(version) = links.channel_version(computer)
-    {
-        if let Some(reason) = neha::computer::process_version_refusal(version) {
-            return Err(reason);
-        }
-        if call.tool == neha_loop::tools::PROCESS_START
-            && call.arguments.get("cwd").is_some_and(|cwd| !cwd.is_null())
-            && let Some(reason) = neha::computer::process_cwd_version_refusal(version)
-        {
-            return Err(reason);
-        }
-        if call.tool == neha_loop::tools::PROCESS_READ
-            && call.arguments.get("wait_for_exit").and_then(Value::as_bool) == Some(true)
-            && let Some(reason) = neha::computer::process_wait_for_exit_version_refusal(version)
-        {
-            return Err(reason);
-        }
-        // A Computer older than the background frames would drop the whole
-        // channel on an unknown field or silently ignore the request. Refuse
-        // here so no card promises work the machine cannot accept.
-        let present = |name: &str| {
-            call.arguments
-                .get(name)
-                .is_some_and(|value| !value.is_null())
-        };
-        let background_requested = call.tool == neha_loop::tools::PROCESS_START
-            && (call.arguments.get("background").and_then(Value::as_bool) == Some(true)
-                || present("label")
-                || present("notify_on_exit")
-                || present("watch_idle_secs")
-                || present("watch_max_secs"))
-            || call.tool == neha_loop::tools::PROCESS_READ
-                && (call.arguments.get("view").and_then(Value::as_str) == Some("screen")
-                    || present("watch_idle_secs"))
-            || call.tool == neha_loop::tools::PROCESS_WRITE && present("watch_idle_secs");
-        if background_requested
-            && let Some(reason) = neha::computer::process_background_version_refusal(version)
-        {
-            return Err(reason);
-        }
-    }
-    // A Worker older than the Hosted browser tools would close its channel on
-    // the command or ignore the scroll axis. Refusing here keeps a first-use
-    // card (and the Vault audit behind a `fill_secret`) from asking for work
-    // the machine will never accept; the dispatch gate stays as the last word.
-    if neha_loop::tools::is_browser(&call.tool)
-        && let Some(version) = links.channel_version(computer)
-        && let Some(reason) = neha::computer::browser_cdp_version_refusal(version)
-    {
-        return Err(reason);
-    }
     Ok(())
 }
 
@@ -217,9 +153,7 @@ pub(super) fn check_target_capabilities(
 /// Runs after SSH read-only, process-lifecycle, and Skill script resolution.
 /// Enforces exact refusal precedence:
 /// 1. App-control availability (`offers_apps` -> [`neha::computer::LOCAL_APP_CONTROL_REFUSAL`])
-/// 2. App-observation / action channel version (`app_observe_version_refusal`, v22)
-/// 3. Blind secret-typing channel version (`secret_screen_version_refusal`, v16)
-/// 4. Vault secret entry availability and field-key validation
+/// 2. Vault secret entry availability and field-key validation
 #[allow(clippy::too_many_arguments)]
 pub(super) fn check_app_and_secret_screen(
     state: &State,
@@ -231,27 +165,9 @@ pub(super) fn check_app_and_secret_screen(
     call: &LoopCall,
     run_vault_requests: Option<&[VaultRequestView]>,
 ) -> Result<AppSecretPreflight, String> {
-    let computer = computer_view.id;
     let app_tool = neha::tool::is_app_tool(&call.tool);
     if app_tool && !links.offers_apps(computer_view, acting) {
         return Err(neha::computer::LOCAL_APP_CONTROL_REFUSAL.to_owned());
-    }
-    // The application observation and action surface arrived in channel
-    // version 22. A daemon older than that would reject the new frame or
-    // ignore a query, so refuse before approval and again after binding.
-    if app_tool
-        && (matches!(
-            call.tool.as_str(),
-            neha_loop::tools::APP_OBSERVE | neha_loop::tools::APP_ACT
-        ) || (call.tool == neha_loop::tools::APP_WINDOWS
-            && call
-                .arguments
-                .get("query")
-                .is_some_and(|query| !query.is_null())))
-        && let Some(version) = links.channel_version(computer)
-        && let Some(reason) = neha::computer::app_observe_version_refusal(version)
-    {
-        return Err(reason);
     }
     // Blind typing a secret into a screen or desktop app resolves every named
     // entry before Approval. Current-Run submissions and grants were just
@@ -259,12 +175,6 @@ pub(super) fn check_app_and_secret_screen(
     // one-time confirmation so untrusted screen content cannot silently
     // exfiltrate saved passwords.
     let secret_fills = screen_secret_fills(call);
-    if !secret_fills.is_empty()
-        && let Some(version) = links.channel_version(computer)
-        && let Some(reason) = neha::computer::secret_screen_version_refusal(version)
-    {
-        return Err(reason);
-    }
     let mut forced_secret_fill = false;
     for (entry_name, field) in &secret_fills {
         let Some(entry) = state
@@ -542,7 +452,7 @@ mod tests {
     }
 
     #[test]
-    fn early_phase_enforces_draining_owner_only_offline_and_version_precedence() {
+    fn early_phase_enforces_draining_owner_only_and_offline_precedence() {
         let owner = Id::new();
         let other = Id::new();
         let chat = Id::new();
@@ -619,113 +529,10 @@ mod tests {
             .unwrap_err(),
             expected_offline
         );
-
-        // 4. Process channel version check precedes PROCESS_STOP early allow,
-        //    and sub-feature / browser version gates refuse older daemons.
-        let old_process = StubLinks::new(true, Some(neha::computer::PROCESS_VERSION - 1), false);
-        assert_eq!(
-            check_target_capabilities(
-                &state,
-                &clean_quota,
-                &old_process,
-                &non_owner_run,
-                &bot,
-                &computer,
-                &call(neha_loop::tools::PROCESS_STOP, json!({"session": "s1"})),
-            )
-            .unwrap_err(),
-            neha::computer::process_version_refusal(neha::computer::PROCESS_VERSION - 1).unwrap()
-        );
-
-        let old_cwd_wait = StubLinks::new(
-            true,
-            Some(neha::computer::PROCESS_CWD_WAIT_VERSION - 1),
-            false,
-        );
-        assert_eq!(
-            check_target_capabilities(
-                &state,
-                &clean_quota,
-                &old_cwd_wait,
-                &owner_run,
-                &bot,
-                &computer,
-                &call(
-                    neha_loop::tools::PROCESS_START,
-                    json!({"command": "pwd", "cwd": "/tmp"})
-                ),
-            )
-            .unwrap_err(),
-            neha::computer::process_cwd_version_refusal(
-                neha::computer::PROCESS_CWD_WAIT_VERSION - 1
-            )
-            .unwrap()
-        );
-        assert_eq!(
-            check_target_capabilities(
-                &state,
-                &clean_quota,
-                &old_cwd_wait,
-                &owner_run,
-                &bot,
-                &computer,
-                &call(
-                    neha_loop::tools::PROCESS_READ,
-                    json!({"session": "s1", "wait_for_exit": true})
-                ),
-            )
-            .unwrap_err(),
-            neha::computer::process_wait_for_exit_version_refusal(
-                neha::computer::PROCESS_CWD_WAIT_VERSION - 1
-            )
-            .unwrap()
-        );
-
-        let old_bg = StubLinks::new(
-            true,
-            Some(neha::computer::PROCESS_BACKGROUND_VERSION - 1),
-            false,
-        );
-        assert_eq!(
-            check_target_capabilities(
-                &state,
-                &clean_quota,
-                &old_bg,
-                &owner_run,
-                &bot,
-                &computer,
-                &call(
-                    neha_loop::tools::PROCESS_START,
-                    json!({"command": "sleep 1", "background": true})
-                ),
-            )
-            .unwrap_err(),
-            neha::computer::process_background_version_refusal(
-                neha::computer::PROCESS_BACKGROUND_VERSION - 1
-            )
-            .unwrap()
-        );
-
-        let old_browser =
-            StubLinks::new(true, Some(neha::computer::BROWSER_CDP_VERSION - 1), false);
-        assert_eq!(
-            check_target_capabilities(
-                &state,
-                &clean_quota,
-                &old_browser,
-                &owner_run,
-                &bot,
-                &computer,
-                &call(neha_loop::tools::BROWSER_ACT, json!({"actions": []})),
-            )
-            .unwrap_err(),
-            neha::computer::browser_cdp_version_refusal(neha::computer::BROWSER_CDP_VERSION - 1)
-                .unwrap()
-        );
     }
 
     #[test]
-    fn late_phase_enforces_offers_apps_v22_v16_and_vault_key_precedence() {
+    fn late_phase_enforces_offers_apps_and_vault_key_precedence() {
         let owner = Id::new();
         let bot = Id::new();
         let run = Id::new();
@@ -742,12 +549,12 @@ mod tests {
             }),
         );
 
-        // 1. offers_apps refusal beats v22, v16, and missing Vault entry.
-        let no_apps_old = StubLinks::new(true, Some(15), false);
+        // 1. offers_apps refusal precedes missing Vault entry lookup.
+        let no_apps = StubLinks::new(true, Some(neha::computer::CHANNEL_VERSION), false);
         assert_eq!(
             check_app_and_secret_screen(
                 &state,
-                &no_apps_old,
+                &no_apps,
                 owner,
                 bot,
                 run,
@@ -759,63 +566,31 @@ mod tests {
             neha::computer::LOCAL_APP_CONTROL_REFUSAL
         );
 
-        // 2. v22 app_observe_version_refusal beats v16 secret_screen_version_refusal
-        //    and missing Vault entry for APP_ACT.
-        let v15_apps = StubLinks::new(true, Some(15), true);
-        assert_eq!(
-            check_app_and_secret_screen(
-                &state,
-                &v15_apps,
-                owner,
-                bot,
-                run,
-                &computer,
-                &app_act_secret,
-                None,
-            )
-            .unwrap_err(),
-            neha::computer::app_observe_version_refusal(15).unwrap()
-        );
-
-        // 3. For APP_TYPE_SECRET (not v22-gated), v16 secret_screen_version_refusal
-        //    beats missing Vault entry lookup.
+        // 2. With a ready app driver, a missing Vault entry refuses cleanly for
+        //    both APP_ACT's secret fill and the pre-version-22 APP_TYPE_SECRET.
         let app_type_secret = call(
             neha_loop::tools::APP_TYPE_SECRET,
             json!({ "entry": "github_login", "field": "password" }),
         );
-        assert_eq!(
-            check_app_and_secret_screen(
-                &state,
-                &v15_apps,
-                owner,
-                bot,
-                run,
-                &computer,
-                &app_type_secret,
-                None,
-            )
-            .unwrap_err(),
-            neha::computer::secret_screen_version_refusal(15).unwrap()
-        );
+        let apps = StubLinks::new(true, Some(neha::computer::CHANNEL_VERSION), true);
+        for secret_call in [&app_act_secret, &app_type_secret] {
+            assert_eq!(
+                check_app_and_secret_screen(
+                    &state,
+                    &apps,
+                    owner,
+                    bot,
+                    run,
+                    &computer,
+                    secret_call,
+                    None,
+                )
+                .unwrap_err(),
+                "no Vault entry named \"github_login\" is available to you"
+            );
+        }
 
-        // 4. With v22+ and offers_apps, missing Vault entry refuses cleanly.
-        let v22_apps = StubLinks::new(true, Some(neha::computer::APP_OBSERVE_VERSION), true);
-        assert_eq!(
-            check_app_and_secret_screen(
-                &state,
-                &v22_apps,
-                owner,
-                bot,
-                run,
-                &computer,
-                &app_act_secret,
-                None,
-            )
-            .unwrap_err(),
-            "no Vault entry named \"github_login\" is available to you"
-        );
-
-        // 5. With a structured Login entry, an invalid field key refuses, while
+        // 3. With a structured Login entry, an invalid field key refuses, while
         //    a valid field marks pre-existing saved entries as forced_secret_fill
         //    and current-Run granted entries as not forced.
         let entry_id = Id::new();
@@ -845,7 +620,7 @@ mod tests {
         assert!(
             check_app_and_secret_screen(
                 &state,
-                &v22_apps,
+                &apps,
                 owner,
                 bot,
                 run,
@@ -860,7 +635,7 @@ mod tests {
         assert_eq!(
             check_app_and_secret_screen(
                 &state,
-                &v22_apps,
+                &apps,
                 owner,
                 bot,
                 run,
@@ -904,7 +679,7 @@ mod tests {
         assert_eq!(
             check_app_and_secret_screen(
                 &state,
-                &v22_apps,
+                &apps,
                 owner,
                 bot,
                 run,

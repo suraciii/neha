@@ -138,9 +138,6 @@ async fn calibrate(plane: Arc<CommandPlane>) {
         let Some(link) = plane.links.link(computer) else {
             continue;
         };
-        if link.channel_version() < neha_computer::PROCESS_VERSION {
-            continue;
-        }
         let id = plane
             .links
             .ids()
@@ -207,9 +204,6 @@ async fn calibrate(plane: Arc<CommandPlane>) {
         let Some(link) = plane.links.link(computer) else {
             continue;
         };
-        if link.channel_version() < neha_computer::PROCESS_BACKGROUND_VERSION {
-            continue;
-        }
         let id = plane
             .links
             .ids()
@@ -268,9 +262,6 @@ fn end_run(plane: &CommandPlane, bot: Id, run: Id) {
         let Some(link) = plane.links.link(computer) else {
             continue;
         };
-        if link.channel_version() < neha_computer::PROCESS_VERSION {
-            continue;
-        }
         // The notice must arrive: a Run's sessions must not outlive it, and a
         // bounded queue that refuses it closes the channel instead, which makes
         // the Computer end everything it started.

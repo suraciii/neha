@@ -689,7 +689,7 @@ async fn a_direct_ssh_allow_holds_only_for_the_bound_snapshot() {
 }
 
 #[tokio::test]
-async fn a_transfer_write_carries_the_destination_working_directory_or_refuses_old_daemons() {
+async fn a_transfer_write_carries_the_destination_working_directory() {
     use neha_computer::channel::HostFrame;
 
     let panel = pending(
@@ -738,43 +738,6 @@ async fn a_transfer_write_carries_the_destination_working_directory_or_refuses_o
     assert!(working_dir_fallback);
     link.deliver(id, Answer::Bytes(Vec::new()));
     write.await.unwrap();
-
-    // A v20 daemon ignores the working-directory fields; a relative
-    // transfer to it is refused before any Write frame is sent.
-    let (frames, mut outgoing) = tokio::sync::mpsc::channel(crate::computer_link::FRAME_QUEUE);
-    let link = panel.space.plane.links.connect_with_version(
-        panel.home,
-        frames,
-        AccessCapabilities::SUPPORTED,
-        None,
-        None,
-        ScreenDeclaration::default(),
-        neha_computer::channel::WRITE_WORKING_DIR_VERSION - 1,
-        None,
-    );
-    let destination = RunRuntime::Remote(
-        RemoteRuntime::new(
-            Arc::clone(&link),
-            panel.bot,
-            panel.space.plane.links.ids(),
-            Duration::from_millis(200),
-        )
-        .with_working_dir("/configured")
-        .with_working_dir_fallback(true),
-    );
-    let runtime = redacting(&panel, destination);
-    let refused = runtime
-        .write_transfer(panel.home, &runtime.inner, "copied.txt", b"hello".to_vec())
-        .await;
-    let Err(neha_computer::ByteError::Failed(message)) = refused else {
-        panic!("a v20 daemon must refuse a relative transfer into the working folder: {refused:?}");
-    };
-    assert!(message.contains("channel version 20"), "{message}");
-    assert!(message.contains("21"), "{message}");
-    assert!(
-        outgoing.try_recv().is_err(),
-        "no Write frame reaches a daemon that cannot honor the folder"
-    );
 }
 
 #[tokio::test]
@@ -1085,89 +1048,6 @@ async fn vault_uses(space: &TestSpace) -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// A Computer that reaches the action at version 12, after the run's Vault
-/// read saw no live link, cannot receive the file credential: the action
-/// fails visibly before its use is recorded, and the ordinary shell path
-/// still works.
-#[tokio::test]
-async fn a_computer_that_reaches_the_action_at_version_twelve_refuses_the_file_credential() {
-    use neha_computer::{Action, ActionStatus, ComputerRuntime as _};
-
-    let (space, owner, computer, bot, chat, run) = protocol_space().await;
-    let entry = save_file_credential(&space, owner).await;
-    // The wake/reconnect window the old pre-bind check missed: no live
-    // link when the run reads the Vault, but the bound runtime speaks 12.
-    assert_eq!(space.plane.links.channel_version(computer), None);
-    let (inner, mut outgoing, link) = remote_runtime(
-        computer,
-        bot,
-        neha_computer::channel::SECRET_FILES_VERSION - 1,
-    );
-    let groups = GroupLocks::default();
-    let runtime = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
-
-    let refused = runtime
-        .execute(Action::Shell {
-            command: "printf '%s' \"$PROD_BASTION_PRIVATE_KEY_FILE\"".to_owned(),
-        })
-        .await;
-    assert_eq!(refused.status, ActionStatus::Failed, "{refused:?}");
-    let error = refused.error.unwrap_or_default();
-    assert!(
-        error.contains("cannot receive the Vault file credential"),
-        "the refusal is visible to the run: {error}"
-    );
-    assert!(
-        error.contains(&format!(
-            "channel version {}",
-            neha_computer::channel::SECRET_FILES_VERSION - 1
-        )),
-        "the refusal names the version the runtime will send over: {error}"
-    );
-    assert!(
-        outgoing.try_recv().is_err(),
-        "a refused action sends no frame"
-    );
-    assert!(
-        vault_uses(&space).await.is_empty(),
-        "a refused action records no Vault use"
-    );
-
-    // The User removes the entry: the same version 12 runtime runs an
-    // ordinary shell action, so the refusal gates only the credential it
-    // cannot deliver.
-    space
-        .record(
-            Id::new(),
-            "vault-protocol-removed",
-            vec![
-                EventDraft::new(
-                    EventKind::VaultRemoved,
-                    Author::User(owner),
-                    json!({"entry": entry}),
-                )
-                .acting(owner),
-            ],
-            json!({}),
-        )
-        .await;
-    let (ran, ()) = tokio::join!(
-        runtime.execute(Action::Shell {
-            command: "printf '%s' 'plain output'".to_owned(),
-        }),
-        async {
-            let neha_computer::channel::HostFrame::Action { id, .. } =
-                outgoing.recv().await.unwrap()
-            else {
-                panic!("expected an action frame");
-            };
-            link.deliver(id, answer("plain output"));
-        }
-    );
-    assert_eq!(ran.status, ActionStatus::Succeeded, "{ran:?}");
-    assert!(ran.output.text.contains("plain output"));
-}
-
 /// The Vault reaches the actions that can read it, and no other: a File or
 /// screen action carries no Vault value and records no use.
 #[tokio::test]
@@ -1314,10 +1194,10 @@ async fn vault_delivery_follows_the_action_not_the_selection() {
 }
 
 /// A lazy remote runtime binds on the first action that delivers Vault
-/// credentials: an offline Computer or a version 12 channel fails before
-/// any `neha.vault.used` records a use that never reached the Computer.
+/// credentials: an offline Computer fails before any `neha.vault.used`
+/// records a use that never reached the Computer.
 #[tokio::test]
-async fn a_lazy_computer_refuses_offline_or_v12_delivery_before_auditing_use() {
+async fn a_lazy_computer_refuses_offline_delivery_before_auditing_use() {
     use super::RemoteConnector;
     use neha_computer::{Action, ActionStatus, ComputerRuntime as _};
 
@@ -1325,7 +1205,7 @@ async fn a_lazy_computer_refuses_offline_or_v12_delivery_before_auditing_use() {
     let _entry = save_file_credential(&space, owner).await;
     let groups = GroupLocks::default();
 
-    // First: an offline lazy Local Computer fails before auditing use.
+    // An offline lazy Local Computer fails before auditing use.
     let offline_connector = Arc::new(RemoteConnector::new(
         computer,
         owner,
@@ -1363,72 +1243,8 @@ async fn a_lazy_computer_refuses_offline_or_v12_delivery_before_auditing_use() {
         vault_uses(&space).await.is_empty(),
         "an offline lazy Computer records no Vault use"
     );
-
-    // Second: a lazy runtime that binds to a version 12 link refuses the
-    // file credential before auditing use and sends no frame.
-    let (frames, mut outgoing) = tokio::sync::mpsc::channel(8);
-    let _link = space.plane.links.connect_with_version(
-        computer,
-        frames,
-        AccessCapabilities::UNSUPPORTED,
-        None,
-        None,
-        ScreenDeclaration::default(),
-        neha_computer::channel::SECRET_FILES_VERSION - 1,
-        None,
-    );
-    let v12_connector = Arc::new(RemoteConnector::new(
-        computer,
-        owner,
-        owner,
-        run,
-        false,
-        "test-v12",
-        Arc::clone(&space.plane.links),
-        None,
-        None,
-        space.plane.runs.drain_changes(),
-        space.plane.state.clone(),
-        space.plane.runs.stop_changes(),
-        None,
-    ));
-    let v12_remote = RemoteRuntime::lazy(
-        v12_connector,
-        bot,
-        Arc::new(std::sync::atomic::AtomicU64::new(0)),
-        Duration::from_secs(5),
-    );
-    assert_eq!(
-        v12_remote.channel_version(),
-        None,
-        "lazy runtime starts unbound"
-    );
-    let v12_runtime = runtime(
-        &space,
-        (owner, computer, bot, chat, run),
-        Arc::new(RunRuntime::Remote(v12_remote)),
-        &groups,
-    );
-    let refused = v12_runtime
-        .execute(Action::Shell {
-            command: "printf '%s' \"$PROD_BASTION_PRIVATE_KEY_FILE\"".to_owned(),
-        })
-        .await;
-    assert_eq!(refused.status, ActionStatus::Failed, "{refused:?}");
-    let error = refused.error.unwrap_or_default();
-    assert!(
-        error.contains("cannot receive the Vault file credential"),
-        "the refusal is visible to the run: {error}"
-    );
-    assert!(
-        outgoing.try_recv().is_err(),
-        "a refused lazy v12 action sends no frame"
-    );
-    assert!(
-        vault_uses(&space).await.is_empty(),
-        "a refused lazy v12 action records no Vault use"
-    );
 }
+
 /// A start the Space cannot record is stopped again, never handed to the
 /// Model as a success: an unrecorded background process would be an orphan
 /// no read, stop, cascade, or wake could reach.
@@ -1443,7 +1259,7 @@ async fn an_unrecordable_background_start_is_stopped_and_fails() {
         None,
         None,
         crate::computer_link::ScreenDeclaration::default(),
-        neha_computer::channel::PROCESS_BACKGROUND_VERSION,
+        neha_computer::channel::CHANNEL_VERSION,
         None,
     );
     let inner = Arc::new(RunRuntime::Remote(RemoteRuntime::new(
@@ -1543,7 +1359,7 @@ async fn a_short_screen_secret_with_a_quote_is_scrubbed_before_serialization() {
     let (space, owner, computer, bot, chat, run) = protocol_space().await;
     let groups = GroupLocks::default();
     let (inner, _outgoing, _link) =
-        remote_runtime(computer, bot, neha_computer::PROCESS_BACKGROUND_VERSION);
+        remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
     let runtime = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
     let secret = "a\"b";
     let launch = Arc::new(super::LaunchSecrets {
@@ -1617,7 +1433,7 @@ async fn present_card_stages_for_non_primary_bot_enforces_two_card_cap_and_refus
     let (space, owner, computer, bot, chat, run) = protocol_space().await;
     let groups = GroupLocks::default();
     let (inner, _outgoing, _link) =
-        remote_runtime(computer, bot, neha_computer::PROCESS_BACKGROUND_VERSION);
+        remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
     let mut rt = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
     rt.plane = Some(&space.plane);
 
@@ -1742,7 +1558,7 @@ async fn present_card_scrubs_vault_secrets_and_rejects_base64_smuggling() {
     let _entry = save_environment_credential(&space, owner, "stripe-key", secret).await;
     let groups = GroupLocks::default();
     let (inner, _outgoing, _link) =
-        remote_runtime(computer, bot, neha_computer::PROCESS_BACKGROUND_VERSION);
+        remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
     let mut rt = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
     rt.plane = Some(&space.plane);
 
@@ -1849,7 +1665,7 @@ async fn present_card_fails_closed_on_unreadable_vault_and_hides_local_workspace
 
     let groups = GroupLocks::default();
     let (inner, _outgoing, _link) =
-        remote_runtime(computer, bot, neha_computer::PROCESS_BACKGROUND_VERSION);
+        remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
     let mut rt = runtime(
         &space,
         (non_owner, computer, bot, chat, run),
@@ -2002,7 +1818,7 @@ async fn present_card_prewrite_redactor_scrubs_secrets_and_avoids_short_key_fals
     //    even though the Vault holds a short secret "copy".
     let groups = GroupLocks::default();
     let (inner, _outgoing, _link) =
-        remote_runtime(computer, bot, neha_computer::PROCESS_BACKGROUND_VERSION);
+        remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
     let mut rt = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
     rt.plane = Some(&space.plane);
     let benign: ViewCardInput = serde_json::from_value(json!({

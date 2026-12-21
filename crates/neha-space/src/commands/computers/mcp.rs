@@ -72,10 +72,9 @@ pub(crate) async fn computer_mcp_config_set(
 ///
 /// A non-owner is refused as if the Computer did not exist, so the command
 /// never confirms a stranger's machine or its configuration. An SSH Computer
-/// dials no daemon, a process-local Hosted Computer has no channel, an offline
-/// Computer has no live link, and a daemon older than
-/// [`neha::computer::COMPUTER_MCP_CONFIG_VERSION`] would close its channel on
-/// the unknown frame; each gets a readable refusal before any frame is sent.
+/// dials no daemon, a process-local Hosted Computer has no channel, and an
+/// offline Computer has no live link; each gets a readable refusal before any
+/// frame is sent.
 fn mcp_config_link(
     context: &CommandContext<'_>,
     account: &Account,
@@ -118,11 +117,6 @@ fn mcp_config_link(
             "This computer is offline. Connect it before reading or changing its MCP servers.",
         )
     })?;
-    if let Some(reason) =
-        neha::computer::computer_mcp_config_version_refusal(link.channel_version())
-    {
-        return Err(ApiError::invalid_argument(reason));
-    }
     Ok(link)
 }
 

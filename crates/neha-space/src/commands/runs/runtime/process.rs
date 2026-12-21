@@ -359,15 +359,10 @@ impl RedactingRuntime<'_> {
         if let Err(error) = runtime.bind().await {
             return ActionResult::failed(error);
         }
-        // A Computer whose channel predates the process frames would drop the
-        // whole channel on an unknown frame, and one older than
-        // `PROCESS_CWD_WAIT_VERSION` would silently ignore `cwd` or
-        // `wait_for_exit`. Plain reads on `< v17` clamp their wait to 30s so
-        // rolling upgrades continue seamlessly.
         let list_owner = matches!(call, neha_computer::ProcessCall::List)
             .then(|| self.derived_owner_key())
             .flatten();
-        let owner_key = background
+        let dispatch_owner = background
             .as_ref()
             .map(|row| row.owner_key.clone())
             .or_else(|| {
@@ -376,31 +371,6 @@ impl RedactingRuntime<'_> {
                     .map(|start| start.owner_key.clone())
             })
             .or(list_owner);
-        // A version 17 Computer still serves plain Run-bound sessions. It
-        // cannot list an owner's background sessions, so that one field is
-        // dropped instead of refusing a listing the Model may need for an
-        // ordinary Run-bound session.
-        let mut dispatch_owner = owner_key.clone();
-        if let Some(version) = match runtime_channel_version(&runtime).await {
-            Ok(version) => version,
-            Err(error) => return ActionResult::failed(error),
-        } {
-            if let Some(reason) =
-                crate::remote::process_call_version_refusal(version, &call, owner_key.as_deref())
-            {
-                if !(matches!(call, neha_computer::ProcessCall::List)
-                    && version < neha_computer::channel::PROCESS_BACKGROUND_VERSION)
-                {
-                    return ActionResult::failed(reason);
-                }
-                dispatch_owner = None;
-            }
-            if version < neha_computer::channel::PROCESS_CWD_WAIT_VERSION
-                && let neha_computer::ProcessCall::Read { wait_ms, .. } = &mut call
-            {
-                *wait_ms = (*wait_ms).min(crate::remote::LEGACY_PROCESS_READ_WAIT_MS);
-            }
-        }
         // One selection decides the environment, the audit, and the scrubber of
         // this call: the Vault may have changed since the call before it.
         let selection = match if starting {
@@ -519,7 +489,7 @@ impl RedactingRuntime<'_> {
                 }
                 None => ActionResult::failed("this start lost its ownership metadata"),
             },
-            RunRuntime::Managed(_) if owner_key.is_some() => {
+            RunRuntime::Managed(_) if dispatch_owner.is_some() => {
                 self.call_managed_background(
                     target,
                     call_for_dispatch,
@@ -1143,9 +1113,6 @@ impl RedactingRuntime<'_> {
         let Some(link) = plane.links.link(computer) else {
             return;
         };
-        if link.channel_version() < neha_computer::channel::PROCESS_BACKGROUND_VERSION {
-            return;
-        }
         link.notify_reliably(neha_computer::HostFrame::ProcessStopScope {
             bot: self.bot.to_string(),
             owner_key: Some(start.owner_key.clone()),

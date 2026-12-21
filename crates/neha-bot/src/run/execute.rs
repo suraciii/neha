@@ -1151,32 +1151,13 @@ pub fn screens_offered_in(
     links.offers_screen(computer.id, &computer.kind) && model.reads_images
 }
 
-/// Which application tool family a Local Run offers its Model.
-///
-/// The daemon's negotiated channel version decides this at Run start: a
-/// daemon older than `APP_OBSERVE_VERSION` keeps the seven legacy tools so an
-/// upgraded Space does not take its application control away, while a current
-/// daemon receives the three fluent tools.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum AppToolsOffer {
-    #[default]
-    None,
-    Legacy,
-    Current,
-}
-
 /// Whether one run offers the Hosted browser semantic tools.
 ///
 /// The semantic browser tools return text, so a Model that cannot read images
 /// may use them whenever the Hosted Worker desktop is available. A
-/// process-local Hosted Computer has no desktop and offers neither. A live
-/// Worker older than [`neha::computer::BROWSER_CDP_VERSION`] cannot speak the
-/// tools, so the Run does not advertise them to it.
+/// process-local Hosted Computer has no desktop and offers neither.
 pub fn browsers_offered_in(computer: &ComputerView, links: &dyn BotLinksPort) -> bool {
     links.offers_screen(computer.id, &computer.kind)
-        && links
-            .channel_version(computer.id)
-            .is_none_or(|version| version >= neha::computer::BROWSER_CDP_VERSION)
 }
 
 /// The model tool family permitted on the run's Computer.
@@ -1192,7 +1173,8 @@ pub enum ScreenOffer {
         browser: bool,
     },
     Local {
-        app_tools: AppToolsOffer,
+        /// Whether the Local Computer's application-control tools are offered.
+        app_tools: bool,
         takeover: bool,
     },
 }
@@ -1207,16 +1189,7 @@ pub fn screens_offered(
     };
     match state.computers.get(&pending.computer) {
         Some(view) if view.kind == "local" => {
-            let app_tools = if links.offers_apps(view, pending.acting) {
-                match links.channel_version(view.id) {
-                    Some(version) if version < neha::computer::APP_OBSERVE_VERSION => {
-                        AppToolsOffer::Legacy
-                    }
-                    _ => AppToolsOffer::Current,
-                }
-            } else {
-                AppToolsOffer::None
-            };
+            let app_tools = links.offers_apps(view, pending.acting);
             ScreenOffer::Local {
                 app_tools,
                 takeover: pending.bot.owner == pending.acting

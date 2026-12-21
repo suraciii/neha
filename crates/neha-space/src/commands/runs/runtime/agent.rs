@@ -510,16 +510,13 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                     if let Some(reason) = runtime.stale_reason() {
                         return Ok(ActionResult::failed(reason));
                     }
-                    if !selection.entries.is_empty() {
-                        let version = match runtime_channel_version(&runtime).await {
-                            Ok(version) => version,
-                            Err(error) => return Ok(ActionResult::failed(error)),
-                        };
-                        if let Some(reason) =
-                            vault_delivery_refusal(&script_action, &selection.secret_files, version)
-                        {
-                            return Ok(ActionResult::failed(reason));
-                        }
+                    // Bind a lazy channel before the Vault use is audited,
+                    // so an offline Computer fails before `neha.vault.used`
+                    // is recorded.
+                    if !selection.entries.is_empty()
+                        && let Err(error) = runtime.bind().await
+                    {
+                        return Ok(ActionResult::failed(error));
                     }
                     if self.is_closed() {
                         return Ok(ActionResult::failed("the Space is closed"));
