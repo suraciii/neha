@@ -429,6 +429,26 @@ class DeploymentLayoutTests(unittest.TestCase):
         ):
             self.assertIn(fact, worker_stage)
 
+    def test_ui_build_copies_patched_dependencies_before_install(self) -> None:
+        dockerfile = (ROOT / "space.Dockerfile").read_text(encoding="utf-8")
+        ui_build = [
+            block
+            for block in re.split(r"(?m)^(?=FROM )", dockerfile)
+            if block.startswith("FROM ") and " AS ui-build" in block.splitlines()[0]
+        ]
+        self.assertEqual(len(ui_build), 1, "space.Dockerfile must have one ui-build stage")
+        workspace = (REPO_ROOT / "ui" / "pnpm-workspace.yaml").read_text(encoding="utf-8")
+        patch_paths = re.findall(r'":\s*(patches/\S+)', workspace)
+        self.assertTrue(patch_paths, "ui/pnpm-workspace.yaml must declare its patched dependencies")
+        for relative in patch_paths:
+            self.assertTrue((REPO_ROOT / "ui" / relative).is_file(), relative)
+        install = ui_build[0].index("pnpm install --frozen-lockfile")
+        self.assertIn(
+            "COPY ui/patches ./patches",
+            ui_build[0][:install],
+            "ui-build must copy ui/patches before pnpm install reads patchedDependencies",
+        )
+
     def test_compose_pulls_published_images_and_preserves_the_r1_contract(self) -> None:
         compose = (ROOT / "compose.yml").read_text(encoding="utf-8")
         postgres = service_block(compose, "postgres")
