@@ -343,6 +343,11 @@ enum LoopEvent {
         milliseconds: u64,
         result: Result<TranscribeReply, ModelError>,
     },
+    /// The realtime transcription handshake's answer for that generation.
+    SttOpened {
+        generation: u64,
+        result: Result<RealtimeSttSession, ModelError>,
+    },
 }
 
 /// What the Model adapter of one Run step reports to the conversation.
@@ -452,6 +457,10 @@ struct Conversation {
     /// The in-flight synthesis tasks by sequence number, aborted on a
     /// barge-in, a Provider restart, or conversation close.
     tts_tasks: HashMap<u32, AbortHandle>,
+    /// Sentences whose synthesis task was aborted on a Provider restart;
+    /// a Done that was already queued for one is ignored so it cannot free a
+    /// slot a second time.
+    aborted_tts: BTreeSet<u32>,
     /// Whether a realtime transcription attempt already failed in this
     /// conversation; the recording endpoint serves the rest of it.
     stt_fallback: bool,
@@ -459,8 +468,15 @@ struct Conversation {
     /// The in-flight recording-endpoint transcription, aborted when the
     /// utterance is cancelled or the conversation closes.
     stt_task: Option<AbortHandle>,
-    /// Invalidates a transcription result that belongs to an earlier
-    /// utterance or a closed fallback attempt.
+    /// The in-flight realtime transcription handshake, so a stop, barge-in,
+    /// or conversation close can cancel it instead of awaiting the socket.
+    stt_open_task: Option<AbortHandle>,
+    /// Whether the current utterance's original quota reservation was
+    /// replaced when the conversation switched to its HTTP fallback target;
+    /// the fallback must then admit its own meter before the WAV request.
+    fallback_unreserved: bool,
+    /// Invalidates a transcription result or handshake that belongs to an
+    /// earlier utterance or a closed fallback attempt.
     stt_generation: u64,
     utterance: Utterance,
     /// Whether `stop` committed the utterance and the loop waits for its
@@ -872,9 +888,12 @@ async fn serve(
         epoch,
         synthesizing: 0,
         tts_tasks: HashMap::new(),
+        aborted_tts: BTreeSet::new(),
         stt_fallback: false,
         stt_session: None,
         stt_task: None,
+        stt_open_task: None,
+        fallback_unreserved: false,
         stt_generation: 0,
         utterance: Utterance::new(),
         finalizing: false,
@@ -1147,6 +1166,9 @@ impl Drop for Conversation {
         if let Some(task) = self.stt_task.take() {
             task.abort();
         }
+        if let Some(task) = self.stt_open_task.take() {
+            task.abort();
+        }
         for (_, task) in self.tts_tasks.drain() {
             task.abort();
         }
@@ -1218,6 +1240,9 @@ impl Conversation {
                 result,
             } => {
                 self.on_transcribed(generation, milliseconds, result).await;
+            }
+            LoopEvent::SttOpened { generation, result } => {
+                self.on_stt_opened(generation, result).await;
             }
         }
     }
@@ -1297,7 +1322,7 @@ impl Conversation {
             return;
         }
         self.utterance.recording = true;
-        self.open_streaming_stt().await;
+        self.start_streaming_stt();
         self.set_state("listening", None).await;
     }
 
@@ -1326,8 +1351,18 @@ impl Conversation {
         } else if let Some(session) = &self.stt_session {
             session.commit();
             self.finalizing = true;
+        } else if self.stt_open_task.is_some() {
+            // The live handshake has not answered by the end of the
+            // utterance: cancel it and take the recording-endpoint fallback
+            // (or report there is none) without waiting for the socket.
+            self.cancel_stt_tasks();
+            if self.enable_http_fallback() {
+                self.start_recording_transcription().await;
+            } else {
+                self.fail_transcription().await;
+            }
         } else {
-            self.start_recording_transcription();
+            self.start_recording_transcription().await;
         }
     }
 
@@ -1338,6 +1373,7 @@ impl Conversation {
         for (_, task) in self.tts_tasks.drain() {
             task.abort();
         }
+        self.aborted_tts.clear();
         self.splitter.reset();
         self.speech = Speech::new();
         self.synthesizing = 0;
@@ -1375,15 +1411,20 @@ impl Conversation {
     /// Forgets the utterance and the realtime session feeding it.
     fn cancel_utterance(&mut self) {
         self.finalizing = false;
-        self.cancel_recording_transcription();
+        self.cancel_stt_tasks();
         // Dropping the session closes it; its forwarder then ends.
         self.stt_session = None;
+        self.fallback_unreserved = false;
         self.utterance.reset();
     }
 
-    /// Aborts an in-flight recording transcription and makes its answer stale.
-    fn cancel_recording_transcription(&mut self) {
+    /// Aborts in-flight transcription work (a WAV request or a live
+    /// handshake) and makes any answer already queued for it stale.
+    fn cancel_stt_tasks(&mut self) {
         if let Some(task) = self.stt_task.take() {
+            task.abort();
+        }
+        if let Some(task) = self.stt_open_task.take() {
             task.abort();
         }
         self.stt_generation = self.stt_generation.wrapping_add(1);
@@ -1450,6 +1491,11 @@ impl Conversation {
         plan.target = fallback;
         plan.streaming = false;
         self.stt_fallback = true;
+        // The new target may have a different scope, quota, or credit
+        // admission; release the old reservation and admit the fallback's
+        // own meter before the WAV request leaves the Space.
+        self.utterance.reservation = None;
+        self.fallback_unreserved = true;
         true
     }
 
@@ -1467,9 +1513,9 @@ impl Conversation {
         self.set_state("listening", None).await;
     }
 
-    /// Opens a realtime transcription session, or marks the conversation as
-    /// served by the recording endpoint from now on.
-    async fn open_streaming_stt(&mut self) {
+    /// Starts the realtime transcription handshake without blocking the
+    /// socket loop; its answer arrives as `LoopEvent::SttOpened`.
+    fn start_streaming_stt(&mut self) {
         let Some(plan) = self.stt.as_ref() else {
             return;
         };
@@ -1479,18 +1525,50 @@ impl Conversation {
         let Some(kind) = streaming_transcribe_kind(&plan.target.model_name) else {
             return;
         };
-        let request = RealtimeSttRequest {
-            base_url: &plan.target.base_url,
-            api_key: &plan.target.api_key,
-            model: &plan.target.model_name,
-            provider: &plan.target.provider_id.to_string(),
-            provider_scope: plan.target.scope,
-            protocol: plan.target.protocol,
-            dialect: SttDialect::from(kind),
-            language: None,
-        };
-        match self.server.model.connect_realtime_stt(request).await {
+        let target = plan.target.clone();
+        let provider = target.provider_id.to_string();
+        self.stt_generation = self.stt_generation.wrapping_add(1);
+        let generation = self.stt_generation;
+        let server = Arc::clone(&self.server);
+        let events = self.events.clone();
+        let task = tokio::spawn(async move {
+            let request = RealtimeSttRequest {
+                base_url: &target.base_url,
+                api_key: &target.api_key,
+                model: &target.model_name,
+                provider: &provider,
+                provider_scope: target.scope,
+                protocol: target.protocol,
+                dialect: SttDialect::from(kind),
+                language: None,
+            };
+            let result = server.model.connect_realtime_stt(request).await;
+            let _ = events.send(LoopEvent::SttOpened { generation, result });
+        });
+        self.stt_open_task = Some(task.abort_handle());
+    }
+
+    /// Accepts a realtime transcription handshake, or falls back to the
+    /// recording endpoint for this utterance.
+    async fn on_stt_opened(
+        &mut self,
+        generation: u64,
+        result: Result<RealtimeSttSession, ModelError>,
+    ) {
+        if generation != self.stt_generation {
+            return;
+        }
+        self.stt_open_task = None;
+        if !self.utterance.recording {
+            return;
+        }
+        match result {
             Ok(mut session) => {
+                // Audio captured before the socket answered was buffered in
+                // the utterance; feed it now so the live transcript keeps it.
+                if !self.utterance.pcm.is_empty() {
+                    session.send_pcm16(&self.utterance.pcm);
+                }
                 // The session's events reach the loop through a forwarder,
                 // so the loop keeps the session itself to feed audio.
                 let mut receiver =
@@ -1551,7 +1629,7 @@ impl Conversation {
                 );
                 if self.enable_http_fallback() {
                     if self.finalizing {
-                        self.start_recording_transcription();
+                        self.start_recording_transcription().await;
                     }
                 } else {
                     self.fail_transcription().await;
@@ -1564,7 +1642,7 @@ impl Conversation {
                 }
                 if self.enable_http_fallback() {
                     if self.finalizing {
-                        self.start_recording_transcription();
+                        self.start_recording_transcription().await;
                     }
                 } else {
                     self.fail_transcription().await;
@@ -1616,13 +1694,23 @@ impl Conversation {
     /// Starts the recording endpoint's transcription without blocking the
     /// socket loop, so a close or a barge-in can abort it and let the
     /// conversation slot go immediately.
-    fn start_recording_transcription(&mut self) {
+    async fn start_recording_transcription(&mut self) {
         self.finalizing = false;
         self.stt_session = None;
-        if let Some(task) = self.stt_task.take() {
-            task.abort();
+        self.cancel_stt_tasks();
+        if self.fallback_unreserved {
+            self.fallback_unreserved = false;
+            // The fallback target may belong to another scope/quota than the
+            // original live target; admit it under its own meter before the
+            // WAV upload leaves the Space.
+            if !self.reserve_transcription(MAX_UTTERANCE_MS).await {
+                self.utterance.reset();
+                if self.waiting.is_empty() {
+                    self.set_state("listening", None).await;
+                }
+                return;
+            }
         }
-        self.stt_generation = self.stt_generation.wrapping_add(1);
         let generation = self.stt_generation;
         let Some(plan) = self.stt.as_ref() else {
             self.utterance.reset();
@@ -1745,7 +1833,7 @@ impl Conversation {
         self.stt_session = None;
         self.finalizing = false;
         if self.enable_http_fallback() {
-            self.start_recording_transcription();
+            self.start_recording_transcription().await;
         } else {
             self.fail_transcription().await;
         }
@@ -1869,6 +1957,7 @@ impl Conversation {
         for seq in dropped {
             if let Some(task) = self.tts_tasks.remove(&seq) {
                 task.abort();
+                self.aborted_tts.insert(seq);
                 self.synthesizing = self.synthesizing.saturating_sub(1);
             }
         }
@@ -1965,10 +2054,17 @@ impl Conversation {
                 // A completion from an older generation must not free a slot
                 // of the current one: barge-in already reset the count, and
                 // late old tasks may finish after new sentences started.
-                if !retire_synthesis(epoch == current, &mut self.synthesizing) {
+                if epoch != current {
+                    return;
+                }
+                if self.aborted_tts.remove(&seq) {
+                    // A Provider restart already freed this slot when it
+                    // aborted the task; a Done that was already queued must
+                    // not free a second one.
                     return;
                 }
                 self.tts_tasks.remove(&seq);
+                let _ = retire_synthesis(epoch == current, &mut self.synthesizing);
                 let is_head = self
                     .speech
                     .head
@@ -2188,10 +2284,11 @@ impl Conversation {
                     self.flush_sentences();
                     let status =
                         serde_json::from_value::<RunStatus>(event.data["status"].clone()).ok();
-                    if self.waiting.resolve(run).is_some() && self.state == Some("waiting") {
-                        if let Some(entry) = self.waiting.latest() {
-                            self.send(text_frame(entry.frame())).await;
-                        }
+                    if self.waiting.resolve(run).is_some()
+                        && self.state == Some("waiting")
+                        && let Some(entry) = self.waiting.latest()
+                    {
+                        self.send(text_frame(entry.frame())).await;
                     }
                     self.working_tool = None;
                     match status {
@@ -2199,7 +2296,9 @@ impl Conversation {
                         // said it: nothing to tell, back to listening.
                         Some(RunStatus::Cancelled) | None => {
                             self.run_outcome = None;
-                            self.set_state("listening", None).await;
+                            if self.waiting.is_empty() {
+                                self.set_state("listening", None).await;
+                            }
                         }
                         Some(status) => self.run_outcome = Some(status),
                     }

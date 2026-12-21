@@ -87,6 +87,8 @@ struct Upstream {
     tts_requests: Arc<Mutex<Vec<RecordedTts>>>,
     /// Holds the next transcription request until released.
     stt_hold: Arc<Mutex<Option<TtsHold>>>,
+    /// Holds the next realtime transcription handshake until released.
+    realtime_hold: Arc<Mutex<Option<TtsHold>>>,
     /// Holds the next speech request for one sentence until released.
     tts_hold: Arc<Mutex<Option<TtsHold>>>,
     /// Sends a speech request's first chunk, then holds the rest.
@@ -167,6 +169,17 @@ impl FakeUpstream {
         let arrived = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());
         *self.state.stt_hold.lock().unwrap() = Some(TtsHold {
+            input: String::new(),
+            arrived: Arc::clone(&arrived),
+            release: Arc::clone(&release),
+        });
+        (arrived, release)
+    }
+
+    fn hold_realtime(&self) -> (Arc<Notify>, Arc<Notify>) {
+        let arrived = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        *self.state.realtime_hold.lock().unwrap() = Some(TtsHold {
             input: String::new(),
             arrived: Arc::clone(&arrived),
             release: Arc::clone(&release),
@@ -353,6 +366,11 @@ async fn realtime_handler(
     if state.realtime.lock().unwrap().refuse {
         return StatusCode::UNAUTHORIZED.into_response();
     }
+    let hold = state.realtime_hold.lock().unwrap().take();
+    if let Some(hold) = hold {
+        hold.arrived.notify_one();
+        hold.release.notified().await;
+    }
     ws.on_upgrade(move |socket| realtime_session(socket, state))
 }
 
@@ -482,6 +500,15 @@ fn speech_pricing() -> ModelPricing {
 /// Adds one Space Provider at the fake upstream declaring the speech Models
 /// named, priced, and enabled.
 async fn add_speech_models(socket: &mut Socket, base_url: &str, models: &[&str]) {
+    add_speech_models_as(socket, base_url, models, false).await;
+}
+
+async fn add_speech_models_as(
+    socket: &mut Socket,
+    base_url: &str,
+    models: &[&str],
+    personal: bool,
+) {
     let declarations: Vec<ModelDeclaration> = models
         .iter()
         .map(|model| ModelDeclaration {
@@ -514,7 +541,7 @@ async fn add_speech_models(socket: &mut Socket, base_url: &str, models: &[&str])
             thinking: None,
             vendor: None,
             discover: false,
-            personal: false,
+            personal,
         }),
     )
     .await;
@@ -1643,6 +1670,39 @@ async fn two_waiting_runs_resolve_independently_and_voice_stays_closed() {
         "resolving the latest wait must not clear the earlier one"
     );
 
+    // The resolved Run ending as cancelled must not clear the remaining
+    // wait's state either; a third Run's wait follows immediately.
+    let third = Id::new();
+    let later = vec![
+        event(
+            6,
+            EventKind::RunFinished,
+            json!({"run": second, "chat": fixture.chat, "status": "cancelled"}),
+        ),
+        event(
+            7,
+            EventKind::RunQueued,
+            json!({"run": third, "chat": fixture.chat}),
+        ),
+        event(
+            8,
+            EventKind::ApprovalRequested,
+            json!({
+                "run": third,
+                "chat": fixture.chat,
+                "approval": Id::new(),
+                "summary": "the third approval",
+            }),
+        ),
+    ];
+    neha_space::test_support::server::broadcast(&fixture.running, &later);
+    let (third_wait, seen) = voice.until("waiting").await;
+    assert_eq!(third_wait["summary"], json!("the third approval"));
+    assert!(
+        !has_state(&seen, "listening"),
+        "the cancelled resolved Run must not return the Dock to listening while waits remain: {seen:?}"
+    );
+
     // A barge-in while any Approval still waits must not stop Runs.
     voice.send(json!({"type": "barge_in"})).await;
     let (state, _) = voice.until("state").await;
@@ -1780,5 +1840,94 @@ async fn closing_while_transcription_waits_releases_the_chat_and_writes_nothing(
         "a transcription aborted by hang-up bills nothing: {rows:?}"
     );
 
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn closing_during_a_realtime_handshake_releases_the_chat_and_writes_nothing() {
+    let mut fixture = fixture(&["gpt-4o-transcribe"], &["tts-1"]).await;
+    let (arrived, release) = fixture.upstream.hold_realtime();
+    let (mut voice, _) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+
+    voice
+        .send(json!({"type": "start", "mode": "hands_free"}))
+        .await;
+    tokio::time::timeout(Duration::from_secs(5), arrived.notified())
+        .await
+        .expect("the realtime handshake reaches the Provider");
+    // The handshake is still held; hanging up releases the Chat's slot
+    // without waiting for the Provider's answer.
+    voice.close().await;
+    wait_for_slot(&fixture.running, &fixture.token, fixture.chat).await;
+    release.notify_one();
+    tokio::time::sleep(Duration::from_millis(250)).await;
+
+    let messages = chat_messages(&mut fixture.socket, fixture.chat).await;
+    assert!(user_messages(&messages).is_empty(), "{messages:?}");
+    assert_eq!(
+        fixture.upstream.stt_requests(),
+        0,
+        "a cancelled handshake falls back to no WAV upload"
+    );
+    let rows = ledger_rows(&fixture.running, fixture.owner).await;
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row.call_kind == UsageCallKind::Transcribe),
+        "a cancelled handshake bills nothing: {rows:?}"
+    );
+
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fallback_transcription_admits_its_own_quota_before_uploading() {
+    let mut fixture = fixture(&["whisper-1"], &["tts-1"]).await;
+    let (member, member_token) = add_joined_member(&fixture.running, "Member").await;
+    let mut member_socket = open_socket(&fixture.running, &member_token).await;
+    // The Member's own realtime-only Model is Personal (not counted against
+    // the Space quota); the HTTP fallback is the Space's whisper-1.
+    add_speech_models_as(
+        &mut member_socket,
+        &fixture.upstream.base_url,
+        &["qwen3-asr-flash-realtime"],
+        true,
+    )
+    .await;
+    command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::SpaceQuotaDefaultSet(SpaceQuotaDefaultSet {
+            monthly_limit_micro_usd: Some(0),
+        }),
+    )
+    .await;
+    let (_, member_chat, _) = hosted_bot(&mut member_socket).await;
+    let (mut voice, ready) = open_voice(&fixture.running, &member_token, member_chat).await;
+    assert_eq!(ready["stt"], json!("qwen3-asr-flash-realtime"));
+
+    voice.say(600).await;
+    let (error, _) = voice.until("error").await;
+    assert_eq!(
+        error["code"],
+        json!("quota"),
+        "the Space fallback's quota is admitted before WAV upload: {error}"
+    );
+    voice.send(json!({"type": "ping"})).await;
+    voice.until("pong").await;
+    assert_eq!(
+        fixture.upstream.stt_requests(),
+        0,
+        "a refused fallback reaches no transcription endpoint"
+    );
+    let messages = chat_messages(&mut member_socket, member_chat).await;
+    assert!(user_messages(&messages).is_empty(), "{messages:?}");
+    assert!(
+        ledger_rows(&fixture.running, member).await.is_empty(),
+        "a refused fallback writes no ledger row"
+    );
+
+    voice.close().await;
+    member_socket.close(None).await.ok();
     shutdown(fixture).await;
 }
