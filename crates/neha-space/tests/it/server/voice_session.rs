@@ -1737,6 +1737,24 @@ async fn two_waiting_runs_resolve_independently_and_voice_stays_closed() {
         "a silent utterance while an Approval waits must not return to listening: {seen:?}"
     );
 
+    // Rejected audio is another terminal STT path; it also keeps waiting.
+    voice
+        .send(json!({"type": "start", "mode": "hands_free"}))
+        .await;
+    voice
+        .socket
+        .send(Message::Binary(vec![0_u8; 64 * 1024 + 1].into()))
+        .await
+        .unwrap();
+    let (error, _) = voice.until("error").await;
+    assert_eq!(error["code"], json!("bad_request"), "{error}");
+    voice.send(json!({"type": "ping"})).await;
+    let (_, seen) = voice.until("pong").await;
+    assert!(
+        !has_state(&seen, "listening"),
+        "a rejected audio frame while an Approval waits must not return to listening: {seen:?}"
+    );
+
     // A barge-in while any Approval still waits must not stop Runs.
     voice.send(json!({"type": "barge_in"})).await;
     let (state, _) = voice.until("state").await;

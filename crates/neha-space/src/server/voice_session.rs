@@ -1317,7 +1317,7 @@ impl Conversation {
     async fn reject_audio(&mut self, message: &'static str) {
         self.cancel_utterance();
         self.error("bad_request", message).await;
-        self.force_state("listening", None).await;
+        self.settle_listening().await;
     }
 
     /// Starts one utterance: fresh audio, and a realtime transcription
