@@ -50,7 +50,7 @@ def format_version(version: tuple[int, int, int]) -> str:
 
 
 def read_rust_requirements(root: Path) -> tuple[tuple[int, int, int], str | None]:
-    msrv = (1, 94, 0)
+    msrv = (1, 95, 0)
     cargo_toml = root / "Cargo.toml"
     if cargo_toml.is_file():
         text = cargo_toml.read_text(encoding="utf-8")

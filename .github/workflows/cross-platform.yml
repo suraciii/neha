@@ -266,7 +266,7 @@ jobs:
             if ($info.LastTaskResult -ne 0) { throw "Headless probe exited $($info.LastTaskResult)" }
           } finally { $task | Unregister-ScheduledTask -Confirm:$false }
 
-  # The workspace promises rust-version 1.94 in Cargo.toml. This job checks that
+  # The workspace promises rust-version 1.95 in Cargo.toml. This job checks that
   # promise with the oldest toolchain the manifest names, on main, pull
   # requests, and merge-queue groups whose changed paths set `rust` to true.
   msrv:
@@ -277,14 +277,14 @@ jobs:
     timeout-minutes: 15
     env:
       # Overrides the toolchain in rust-toolchain.toml for this job.
-      RUSTUP_TOOLCHAIN: 1.94.0
+      RUSTUP_TOOLCHAIN: 1.95.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Install the minimum supported Rust
-        run: rustup toolchain install 1.94.0 --profile minimal
+        run: rustup toolchain install 1.95.0 --profile minimal
 
       - name: Restore Cargo cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

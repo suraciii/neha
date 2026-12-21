@@ -4,7 +4,7 @@ The Command surface protocol is version 43 (the Space serves versions 33 through
 
 ## Requirements
 
-- Rust, pinned by [`rust-toolchain.toml`](../rust-toolchain.toml); the MSRV is 1.94.
+- Rust, pinned by [`rust-toolchain.toml`](../rust-toolchain.toml); the MSRV is 1.95.
 - `just` for the recipes in [Justfile](../Justfile).
 - `cargo-deny` for the dependency policy check, installed with `cargo install cargo-deny --locked`.
 - Python 3.11 or newer for the documentation and hygiene checks in `scripts/`.
