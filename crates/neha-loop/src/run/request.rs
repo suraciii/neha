@@ -14,7 +14,10 @@ use super::projection::{
     project_for_request, prompt_tokens, retain_tokens, wire_max_output, with_system,
 };
 use super::resume::PreparedStep;
-use super::{CompactionMode, LoopError, Recorder, RunOutcome, Runtime};
+use super::{
+    CompactionMode, FAILURE_STREAK_THRESHOLD, FailureKind, FailureSignature, LoopError, Recorder,
+    RunOutcome, Runtime,
+};
 
 /// The maximum automatic retries inside one Run when a reply is cut off at the
 /// single-response output limit before completing a tool call or producing text.
@@ -31,6 +34,9 @@ pub(super) struct RequestConfig<'a> {
     pub(super) allow_empty: bool,
     pub(super) allow_silent: bool,
     pub(super) reads_images: bool,
+    /// A one-shot factual hint about a repeated tool failure; it rides only
+    /// this request's projection.
+    pub(super) failure_hint: Option<String>,
 }
 
 /// The run state one fresh Model request advances.
@@ -76,6 +82,7 @@ where
         allow_empty,
         allow_silent,
         reads_images,
+        failure_hint,
     } = config;
     let RequestState {
         messages,
@@ -149,6 +156,12 @@ where
     let note = recorder.one_shot_note().await?;
     if let Some(note) = note.as_deref() {
         projection.messages.push(Message::user(note));
+    }
+    // A repeated tool failure the last step observed rides this projection
+    // only, like the one-shot note, and merges onto a trailing User turn so
+    // strict role-alternation Providers never see consecutive user messages.
+    if let Some(hint) = failure_hint.as_deref() {
+        projection.messages = with_user_hint(projection.messages, hint);
     }
     // The step's setup waited on the record: a stop that landed while it did
     // must not reach the Provider.
@@ -233,6 +246,9 @@ where
                     if let Some(note) = note.as_deref() {
                         candidate.messages.push(Message::user(note));
                     }
+                    if let Some(hint) = failure_hint.as_deref() {
+                        candidate.messages = with_user_hint(candidate.messages, hint);
+                    }
                     if chars_of(&candidate.messages) < chars_of(&projection.messages) {
                         truncation_base = None;
                         projection = candidate;
@@ -257,7 +273,7 @@ where
                         .get_or_insert_with(|| projection.messages.clone())
                         .clone();
                     let hint = truncation_retry_hint(wire_output, tools);
-                    projection.messages = with_truncation_hint(base, &hint);
+                    projection.messages = with_user_hint(base, &hint);
                     projection.estimate = estimate_tokens(&projection.messages, tools);
                     continue;
                 }
@@ -394,9 +410,44 @@ fn truncation_retry_hint(wire_output: Option<u32>, tools: &[ToolSpec]) -> String
     }
 }
 
-/// Attaches a truncation retry hint to `messages`, merging into a trailing
-/// `User` message so consecutive `user` turns are never emitted.
-fn with_truncation_hint(mut messages: Vec<Message>, hint: &str) -> Vec<Message> {
+/// The longest target text a repeated-failure hint names.
+const HINT_TARGET_CHARS: usize = 160;
+
+/// Builds the factual hint appended once when the same tool call has failed or
+/// timed out [`FAILURE_STREAK_THRESHOLD`] times in a row.
+pub(super) fn repeated_failure_hint(signature: &FailureSignature) -> String {
+    let outcome = match signature.kind {
+        FailureKind::Failed => "failed",
+        FailureKind::TimedOut => "timed out",
+    };
+    let call = match &signature.target {
+        Some(target) => format!(
+            "the `{}` tool with `{}`",
+            signature.tool,
+            clip_hint_target(target)
+        ),
+        None => format!("the `{}` tool", signature.tool),
+    };
+    format!(
+        "The same tool call has {outcome} {FAILURE_STREAK_THRESHOLD} times in a row: {call}. \
+         Stop repeating it: change the approach, split the work into smaller steps, or tell the \
+         User what is blocking you and deliver what is already complete."
+    )
+}
+
+/// Clips a long target to a bounded hint length without splitting a character.
+fn clip_hint_target(target: &str) -> String {
+    if target.chars().count() <= HINT_TARGET_CHARS {
+        return target.to_owned();
+    }
+    let mut clipped: String = target.chars().take(HINT_TARGET_CHARS).collect();
+    clipped.push('…');
+    clipped
+}
+
+/// Attaches a factual hint to `messages`, merging into a trailing `User`
+/// message so consecutive `user` turns are never emitted.
+fn with_user_hint(mut messages: Vec<Message>, hint: &str) -> Vec<Message> {
     if let Some(last) = messages
         .last_mut()
         .filter(|message| message.role == crate::model::Role::User)

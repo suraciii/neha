@@ -1,0 +1,28 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "office",
+  "version": "1.0.0",
+  "description": "Use whenever a task needs a Word, PowerPoint, Excel, or PDF file created, read, edited, converted, or validated, then deliver the finished file in chat.",
+  "author": { "name": "Neha" },
+  "keywords": [
+    "office",
+    "word",
+    "docx",
+    "excel",
+    "xlsx",
+    "powerpoint",
+    "pptx",
+    "pdf",
+    "document",
+    "documents",
+    "presentation",
+    "spreadsheet",
+    "lesson-plan"
+  ],
+  "extensions": {
+    "ai.neha": {
+      "icon": "assets/icon.svg",
+      "engines": { "neha": ">=2026.12.0" }
+    }
+  }
+}

@@ -45,6 +45,10 @@ describe("Discover filtering", () => {
     for (const query of ["gmail", "收件箱", "通信", "inbox", "builtin://official"]) {
       expect(matchesBrowseFilter(gmail, data, { ...browseFilterStart, query })).toBe(true);
     }
+    const office = entry({ name: "office", category: "productivity" });
+    for (const query of ["office", "办公文档", "PPT", "课件", "教案", "办公"]) {
+      expect(matchesBrowseFilter(office, data, { ...browseFilterStart, query })).toBe(true);
+    }
     expect(matchesBrowseFilter(gmail, data, { ...browseFilterStart, query: "  " })).toBe(true);
     expect(
       matchesBrowseFilter(gmail, data, { ...browseFilterStart, query: "not-in-this-package" }),
@@ -135,6 +139,7 @@ describe("Discover filtering", () => {
   it("orders only the official built-ins for zh-CN and keeps remote indexes in place", () => {
     const names = [
       "email",
+      "office",
       "context7",
       "sentry",
       "fastmail",
@@ -156,6 +161,7 @@ describe("Discover filtering", () => {
       orderedZh.filter((item) => isBuiltinBrowseEntry(item, data)).map((item) => item.name),
     ).toEqual([
       "email",
+      "office",
       "drawio",
       "excalidraw",
       "coding",
@@ -169,7 +175,7 @@ describe("Discover filtering", () => {
     expect(
       orderedZh.filter((item) => !isBuiltinBrowseEntry(item, data)).map((item) => item.name),
     ).toEqual(["remote-z", "remote-a"]);
-    expect(orderedZh.slice(10).map((item) => item.name)).toEqual(["remote-z", "remote-a"]);
+    expect(orderedZh.slice(11).map((item) => item.name)).toEqual(["remote-z", "remote-a"]);
 
     flush(() => setLocale("en-US"));
     expect(orderBrowseEntries(mixed, data)).toEqual(mixed);

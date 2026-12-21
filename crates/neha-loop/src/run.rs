@@ -39,7 +39,9 @@ pub use projection::{
 };
 #[cfg(test)]
 use request::final_reply;
-use request::{RequestConfig, RequestState, RequestStep, budget_outcome, request_step};
+use request::{
+    RequestConfig, RequestState, RequestStep, budget_outcome, repeated_failure_hint, request_step,
+};
 use resume::{PreparedStep, prepare_resume};
 
 /// What the Model reads for a call the run did not execute because a User
@@ -996,6 +998,105 @@ fn runs_on_computer(call: &Result<tools::Call, String>) -> bool {
     )
 }
 
+/// How many consecutive failures of one signature earn a convergence hint.
+const FAILURE_STREAK_THRESHOLD: u8 = 3;
+
+/// The argument keys that name what a tool acts on, most specific first.
+const FAILURE_TARGET_KEYS: [&str; 3] = ["command", "path", "name"];
+
+/// How a dispatched tool call failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FailureKind {
+    /// The tool returned a failure.
+    Failed,
+    /// The tool ran past its limit and was stopped.
+    TimedOut,
+}
+
+/// The identity of one repeated tool failure.
+///
+/// The signature names the tool, what it acted on (a normalized command, path,
+/// or name), and how it failed, so a different tool, target, or failure kind
+/// starts a new streak.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FailureSignature {
+    tool: String,
+    target: Option<String>,
+    kind: FailureKind,
+}
+
+impl FailureSignature {
+    /// Returns the signature of one dispatched action's result, or `None` for a
+    /// success or an unknown result, neither of which is a failure.
+    fn of(tool: &str, arguments: &Value, status: ActionStatus) -> Option<Self> {
+        let kind = match status {
+            ActionStatus::Failed => FailureKind::Failed,
+            ActionStatus::TimedOut => FailureKind::TimedOut,
+            ActionStatus::Succeeded | ActionStatus::Unknown => return None,
+        };
+        Some(Self {
+            tool: tool.to_owned(),
+            target: failure_target(arguments),
+            kind,
+        })
+    }
+}
+
+/// Returns the normalized target a call's arguments name: its command, path, or
+/// name, trimmed with whitespace runs collapsed to one space.
+fn failure_target(arguments: &Value) -> Option<String> {
+    let object = arguments.as_object()?;
+    FAILURE_TARGET_KEYS.iter().find_map(|key| {
+        let text = object.get(*key)?.as_str()?;
+        let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        (!normalized.is_empty()).then_some(normalized)
+    })
+}
+
+/// A run of consecutive dispatched failures of one signature.
+#[derive(Default)]
+struct FailureStreak {
+    signature: Option<FailureSignature>,
+    count: u8,
+    hinted: bool,
+    /// The hint the next Model request reads, queued once per streak.
+    pending_hint: Option<String>,
+}
+
+impl FailureStreak {
+    /// Records one dispatched action's result.
+    ///
+    /// A success clears the streak, including a hint not yet read; a different
+    /// failure signature starts a new streak at one; the same signature
+    /// accumulates. The streak's third failure queues the convergence hint for
+    /// the next request, once per streak.
+    fn observe(&mut self, tool: &str, arguments: &Value, status: ActionStatus) {
+        if status == ActionStatus::Succeeded {
+            *self = Self::default();
+            return;
+        }
+        let Some(signature) = FailureSignature::of(tool, arguments, status) else {
+            return;
+        };
+        if self.signature.as_ref() == Some(&signature) {
+            self.count = self.count.saturating_add(1);
+        } else {
+            *self = Self::default();
+            self.signature = Some(signature);
+            self.count = 1;
+        }
+        if self.count == FAILURE_STREAK_THRESHOLD && !self.hinted {
+            self.hinted = true;
+            self.pending_hint = self.signature.as_ref().map(repeated_failure_hint);
+        }
+    }
+
+    /// Takes the convergence hint the next Model request reads, if one is owed.
+    fn take_hint(&mut self) -> Option<String> {
+        self.pending_hint.take()
+    }
+}
+
 /// Runs one Bot run to its end, or until an action waits for an approval.
 pub async fn run<R, M, Rec>(
     runtime: &R,
@@ -1053,6 +1154,9 @@ where
     // Truncated tool calls and empty truncated replies get bounded in-run
     // self-recovery retries so the Model can split large writes into chunks.
     let mut truncation_retries = 0u8;
+    // Consecutive failures of one tool call feed a light convergence hint: the
+    // next Model request reminds the Model once to stop repeating the call.
+    let mut failure_streak = FailureStreak::default();
     // A run that resumes after a User held its screen observes the screen
     // before its first input action: the coordinates the old reply assumed
     // changed with the User's own work.
@@ -1097,6 +1201,7 @@ where
                     allow_empty,
                     allow_silent,
                     reads_images,
+                    failure_hint: failure_streak.take_hint(),
                 };
                 let state = RequestState {
                     messages: &mut messages,
@@ -1456,12 +1561,16 @@ where
                 // A call the Space served may ask the run to wait: its result
                 // is recorded like any action's, and the run ends after it.
                 let mut aside = None;
+                // Whether the call reached the Computer or the Space's server
+                // runtime. A call refused before that never feeds the streak.
+                let mut ran = false;
                 let result = match (refused, mismatch, effective_parsed) {
                     (Some(reason), _, _) => ActionResult::failed(reason),
                     (None, true, _) => ActionResult::failed(
                         "the recorded action is not the one the answer names, so it did not run",
                     ),
                     (None, false, Ok(tools::Call::Computer(computer_action))) => {
+                        ran = true;
                         let result = runtime
                             .execute_on(dispatched.computer, computer_action)
                             .await;
@@ -1469,9 +1578,11 @@ where
                         result
                     }
                     (None, false, Ok(tools::Call::Process(process_call))) => {
+                        ran = true;
                         runtime.process_on(dispatched.computer, process_call).await
                     }
                     (None, false, Ok(tools::Call::Space(space_call))) => {
+                        ran = true;
                         // A screen_act batch takes its trailing picture through
                         // the same runtime slot a plain screenshot uses; a
                         // Computer MCP result may return an inline picture the
@@ -1506,6 +1617,17 @@ where
                     }
                     (None, false, Err(error)) => ActionResult::failed(error),
                 };
+                // Only an action that actually ran feeds the failure streak: a
+                // call refused by approval or by parsing is not a tool failure,
+                // and a success clears the streak. The third consecutive failure
+                // queues a convergence hint for the next Model request.
+                if ran {
+                    failure_streak.observe(
+                        &call.recorded.tool,
+                        &effective_arguments,
+                        result.status,
+                    );
+                }
                 let observation = tools::observes_screen_result(
                     &call.recorded.tool,
                     &effective_arguments,

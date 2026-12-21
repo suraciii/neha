@@ -290,6 +290,22 @@ impl State {
             .find(|skill| skill.name == name)
     }
 
+    /// Whether the Bot should see the read-only built-in `office` Skill.
+    ///
+    /// The built-in Skill answers only while the Bot has no enabled Skill
+    /// named `office` and the Space has not installed a package named
+    /// `office`. Enabling a same-name Skill shadows the built-in, and
+    /// installing the package takes over explicitly: disabling the package
+    /// then hides the built-in too instead of bringing it back.
+    #[must_use]
+    pub fn offers_implicit_office_skill(&self, bot: Id) -> bool {
+        !self
+            .skills_of(bot)
+            .into_iter()
+            .any(|skill| skill.name == "office")
+            && !self.plugins.iter().any(|plugin| plugin.name == "office")
+    }
+
     /// Whether a skill a User adds to a library is theirs to add.
     #[must_use]
     pub fn skill_library_allowed(&self, library: SkillLibrary, bot: Option<Id>, user: Id) -> bool {
@@ -443,5 +459,83 @@ mod tests {
             view.script_safety_history
                 .contains_key(&script_safety_key("read.sh", &format!("{:064x}", 0)))
         );
+    }
+
+    #[test]
+    fn implicit_office_skill_yields_to_enabled_namesakes_and_installed_packages() {
+        let owner = Id::new();
+        let mut state = State::default();
+        let bot = super::super::tests::a_bot(&mut state, owner, 1);
+        assert!(
+            state.offers_implicit_office_skill(bot),
+            "a Space without the package offers the read-only office Skill"
+        );
+
+        // A same-name Skill shadows the built-in only while this Bot enables it.
+        let skill = Id::new();
+        state
+            .apply(&super::super::tests::event(
+                EventKind::SkillAdded,
+                Author::User(owner),
+                serde_json::json!({
+                    "skill": skill,
+                    "library": "space",
+                    "name": "office",
+                    "description": "Custom office workflow.",
+                    "body": "Body.",
+                }),
+                3,
+            ))
+            .unwrap();
+        assert!(
+            state.offers_implicit_office_skill(bot),
+            "an unenabled same-name Skill does not shadow the built-in"
+        );
+        state
+            .apply(&super::super::tests::event(
+                EventKind::BotSkillEnabled,
+                Author::User(owner),
+                serde_json::json!({"bot": bot, "skill": skill}),
+                4,
+            ))
+            .unwrap();
+        assert!(!state.offers_implicit_office_skill(bot));
+        state
+            .apply(&super::super::tests::event(
+                EventKind::BotSkillDisabled,
+                Author::User(owner),
+                serde_json::json!({"bot": bot, "skill": skill}),
+                5,
+            ))
+            .unwrap();
+        assert!(state.offers_implicit_office_skill(bot));
+
+        // Installing an `office` package takes over; disabling it keeps the
+        // built-in hidden, so the User's explicit choice stands.
+        let plugin = Id::new();
+        state
+            .apply(&super::super::tests::event(
+                EventKind::PluginInstalled,
+                Author::User(owner),
+                serde_json::json!({
+                    "plugin": plugin,
+                    "name": "office",
+                    "version": "1.0.0",
+                    "digest": "a".repeat(64),
+                    "source": "builtin://official",
+                }),
+                6,
+            ))
+            .unwrap();
+        assert!(!state.offers_implicit_office_skill(bot));
+        state
+            .apply(&super::super::tests::event(
+                EventKind::PluginDisabled,
+                Author::User(owner),
+                serde_json::json!({"plugin": plugin}),
+                7,
+            ))
+            .unwrap();
+        assert!(!state.offers_implicit_office_skill(bot));
     }
 }

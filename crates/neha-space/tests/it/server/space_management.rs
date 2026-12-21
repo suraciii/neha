@@ -599,10 +599,10 @@ async fn a_historical_primary_pointer_moves_the_management_offer_and_authority()
         "the former Primary Bot is offered no Space tool: {offered:?}"
     );
     assert!(
-        !offered
+        offered
             .iter()
             .any(|name| name == neha_loop::tools::LOAD_TOOLS),
-        "a non-manager is offered no loader: {offered:?}"
+        "a non-manager still gets the loader for the automation group: {offered:?}"
     );
     assert!(
         !offer["messages"][0]["content"]
@@ -662,10 +662,10 @@ async fn a_historical_primary_pointer_moves_the_management_offer_and_authority()
         "a shared member is offered no Space tool: {offered:?}"
     );
     assert!(
-        !offered
+        offered
             .iter()
             .any(|name| name == neha_loop::tools::LOAD_TOOLS),
-        "a shared member is offered no loader: {offered:?}"
+        "a shared member still gets the loader for the automation group: {offered:?}"
     );
     assert!(
         !offer["messages"][0]["content"]

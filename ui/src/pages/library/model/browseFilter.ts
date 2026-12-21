@@ -64,11 +64,13 @@ function matchesText(
   ].some((field) => field.toLowerCase().includes(needle));
 }
 
-// The order a Chinese reader reaches for first: everyday mail and diagram
-// tools before the developer utilities. Only the official built-in packages
-// are ranked; every remote index keeps the order it reported.
+// The order a Chinese reader reaches for first: everyday mail, office
+// documents, and diagram tools before the developer utilities. Only the
+// official built-in packages are ranked; every remote index keeps the order
+// it reported.
 const ZH_BUILTIN_ORDER = [
   "email",
+  "office",
   "drawio",
   "excalidraw",
   "coding",
