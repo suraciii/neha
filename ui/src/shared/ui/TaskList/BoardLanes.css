@@ -244,10 +244,18 @@
 
   .board-lanes__stack {
     display: grid;
+    /* One flexible column: the stack never widens to its cards' min-content,
+       so a narrow lane or a docked Thread keeps every card inside the column. */
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--gap-item);
+    min-width: 0;
     margin: 0;
     padding: 0;
     list-style: none;
+  }
+
+  .board-lanes__stack > li {
+    min-width: 0;
   }
 
   .board-lanes__card {
@@ -256,6 +264,7 @@
     justify-content: space-between;
     gap: var(--gap-detail);
     width: 100%;
+    min-width: 0;
     min-height: 44px;
     padding: var(--sp-3) var(--sp-4);
     border: 1px solid var(--line);
@@ -310,6 +319,20 @@
   .board-lanes__request {
     flex: none;
     margin-left: auto;
+  }
+
+  /* A long request label wraps inside the card instead of widening the head
+     past a narrow lane or clipping the count. */
+  .board-lanes__card-head .board-lanes__request {
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
+    height: auto;
+    min-height: var(--h-badge);
+    padding-block: var(--sp-1);
+    line-height: 1.4;
+    white-space: normal;
   }
 
   .board-lanes__request .icon {
@@ -425,6 +448,15 @@
 
   .board-lanes__person .bav {
     flex: none;
+  }
+
+  /* The Bot or "Unassigned" name stays on one line; a long name shortens with
+     an ellipsis instead of breaking into a single-character column. */
+  .board-lanes__person > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .board-lanes__labels {
@@ -612,7 +644,7 @@
     .board-lanes__lane[data-lane="done"] .board-lanes__card,
     .board-lanes__canceled .board-lanes__card {
       position: relative;
-      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-columns: minmax(0, 1fr) fit-content(50%);
       align-items: center;
       gap: var(--gap-detail) var(--gap-cluster);
       min-height: var(--h-ctl-lg);
@@ -645,7 +677,7 @@
       grid-row: 1 / span 2;
       align-self: center;
       justify-self: end;
-      max-width: 48%;
+      min-width: 0;
     }
 
     .board-lanes__lane[data-lane="done"] .board-lanes__attachment,

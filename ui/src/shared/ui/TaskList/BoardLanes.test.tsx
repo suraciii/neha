@@ -87,9 +87,14 @@ describe("BoardLanes stylesheet", () => {
     const lane = declarationsOf(ruleFor(rules, ".board-lanes__lane"));
     expect(lane.get("display")).toBe("flex");
     expect(lane.get("gap")).toBe("0");
-    expect(declarationsOf(ruleFor(rules, ".board-lanes__stack")).get("gap")).toBe(
-      "var(--gap-item)",
-    );
+    const stack = declarationsOf(ruleFor(rules, ".board-lanes__stack"));
+    expect(stack.get("gap")).toBe("var(--gap-item)");
+    // The stack is one flexible column: no card's min-content widens the lane
+    // past 879/880 or a 1440 column, and each row can shrink its own content.
+    expect(stack.get("grid-template-columns")).toBe("minmax(0, 1fr)");
+    expect(stack.get("min-width")).toBe("0");
+    expect(declarationsOf(ruleFor(rules, ".board-lanes__stack > li")).get("min-width")).toBe("0");
+    expect(declarationsOf(ruleFor(rules, ".board-lanes__card")).get("min-width")).toBe("0");
     expect(declarationsOf(ruleFor(rules, ".board-lanes__card-copy")).get("gap")).toBe(
       "var(--gap-detail)",
     );
@@ -123,6 +128,18 @@ describe("BoardLanes stylesheet", () => {
     expect(declarationsOf(ruleFor(rules, ".board-lanes__why")).get("font-size")).toBe(
       "var(--text-md)",
     );
+
+    // The executor name stays on one horizontal line; a long name shortens
+    // with an ellipsis rather than breaking one character per line, and a long
+    // request label wraps inside a narrow lane.
+    const personName = declarationsOf(ruleFor(rules, ".board-lanes__person > span"));
+    expect(personName.get("white-space")).toBe("nowrap");
+    expect(personName.get("overflow")).toBe("hidden");
+    expect(personName.get("text-overflow")).toBe("ellipsis");
+    expect(personName.get("min-width")).toBe("0");
+    const request = declarationsOf(ruleFor(rules, ".board-lanes__card-head .board-lanes__request"));
+    expect(request.get("max-width")).toBe("100%");
+    expect(request.get("white-space")).toBe("normal");
 
     // Every card is one whole target: no extra trailing chevron duplicates
     // the button's own affordance.
@@ -178,6 +195,14 @@ describe("BoardLanes stylesheet", () => {
     expect(compactCard.get("border-radius")).toBe("0");
     expect(compactCard.get("background")).toBe("transparent");
     expect(compactCard.get("min-height")).toBe("var(--h-ctl-lg)");
+    // The executor column takes its natural width (capped at half the row)
+    // instead of collapsing to a single character.
+    expect(compactCard.get("grid-template-columns")).toBe("minmax(0, 1fr) fit-content(50%)");
+    const compactPerson = declarationsOf(
+      ruleFor(stackedRules, '.board-lanes__lane[data-lane="done"] .board-lanes__person'),
+    );
+    expect(compactPerson.get("min-width")).toBe("0");
+    expect(compactPerson.get("max-width")).toBeUndefined();
     const separator = stackedRules.find((rule) =>
       rule.selectors.some((selector) => selector.includes("li + li::before")),
     );
