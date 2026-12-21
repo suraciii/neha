@@ -169,6 +169,8 @@ const ARGUMENT_COMMAND_NAMES = [
   "computer_ssh_probe",
   "computer_ssh_create",
   "computer_ssh_update",
+  "computer_mcp_config_get",
+  "computer_mcp_config_set",
   "computer_update",
   "computer_execution_policy_set",
   "computer_permission_request",

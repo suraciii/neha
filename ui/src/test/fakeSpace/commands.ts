@@ -1308,6 +1308,8 @@ export class FakeCommands {
           | "space_info"
           | "chat_suggestions"
           | "computer_grant_add"
+          | "computer_mcp_config_get"
+          | "computer_mcp_config_set"
           | "computer_grant_remove"
           | "computer_permission_request"
           | "conversation_list"
