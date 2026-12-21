@@ -618,9 +618,9 @@ pub fn redacted_result(
     mut result: neha::computer::ActionResult,
     scrubbed: &Scrubbed,
 ) -> neha::computer::ActionResult {
-    result.output.text = scrubbed.text(&result.output.text);
+    result.output.text = neha::computer::sanitize_nul(scrubbed.text(&result.output.text));
     if let Some(error) = &mut result.error {
-        *error = scrubbed.text(error);
+        *error = neha::computer::sanitize_nul(scrubbed.text(error));
     }
     let complete_shell = result
         .output
@@ -630,10 +630,11 @@ pub fn redacted_result(
     if !complete_shell {
         result.output.shell = None;
     } else if let Some(shell) = result.output.shell.as_mut() {
-        // Fingerprint the redacted stdout, never the secret-bearing bytes
-        // or their digest. Redaction is deterministic, so unchanged output
-        // keeps a stable fingerprint without recording a secret hash.
-        let redacted = scrubbed.text(&shell.stdout);
+        // Fingerprint the redacted, NUL-sanitized stdout, never the
+        // secret-bearing bytes or their digest. Redaction is deterministic, so
+        // unchanged output keeps a stable fingerprint without recording a
+        // secret hash.
+        let redacted = neha::computer::sanitize_nul(scrubbed.text(&shell.stdout));
         shell.stdout_sha256 = neha::blob::digest(redacted.as_bytes());
         let display = neha::computer::truncate(redacted);
         shell.stdout_truncated = display.truncated;
@@ -1807,5 +1808,36 @@ mod tests {
             .expect("the window answers");
         assert_eq!(second.stdout.text, "superficial");
         assert_eq!(second.stderr.text, "");
+    }
+
+    #[test]
+    fn redacted_result_sanitizes_nul_before_digesting_shell_stdout() {
+        let scrubber = Scrubbed::new(None, &["topsecret".to_owned()]);
+        let dirty = neha::computer::ActionResult {
+            status: neha::computer::ActionStatus::Failed,
+            output: neha::computer::ToolOutput {
+                text: "out\0topsecret\0end".to_owned(),
+                truncated: false,
+                omitted_bytes: 0,
+                shell: Some(Box::new(neha::computer::ShellOutput {
+                    exit_code: Some(1),
+                    stdout_sha256: String::new(),
+                    stdout: "a\0topsecret\0b".to_owned(),
+                    stdout_truncated: false,
+                    stdout_complete: true,
+                })),
+            },
+            error: Some("err\0msg".to_owned()),
+        };
+        let clean = super::redacted_result(dirty, &scrubber);
+        assert_eq!(clean.output.text, "out\u{FFFD}[redacted]\u{FFFD}end");
+        assert_eq!(clean.error.as_deref(), Some("err\u{FFFD}msg"));
+        let shell = clean.output.shell.expect("complete shell preserved");
+        assert_eq!(shell.stdout, "a\u{FFFD}[redacted]\u{FFFD}b");
+        assert_eq!(
+            shell.stdout_sha256,
+            neha::blob::digest(shell.stdout.as_bytes()),
+            "stdout_sha256 must match the NUL-sanitized redacted stdout"
+        );
     }
 }

@@ -595,7 +595,8 @@ pub(super) fn parse_call_result(
         if content.len() >= 128 {
             return;
         }
-        let clean = redact_text_against(config, &text, &inherited_proxy);
+        let clean =
+            neha::computer::sanitize_nul(redact_text_against(config, &text, &inherited_proxy));
         if clean.is_empty() {
             return;
         }

@@ -1333,6 +1333,8 @@ impl Recorder for RunRecorder<'_> {
         picture: Option<Picture>,
         skipped: &[neha::record::SkippedCall],
     ) -> Result<(), LoopError> {
+        let output = output.sanitize_nul();
+        let error = error.map(neha::computer::sanitize_nul);
         let status = match status {
             ActionStatus::Succeeded => RecordedActionStatus::Succeeded,
             ActionStatus::Failed => RecordedActionStatus::Failed,

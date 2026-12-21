@@ -895,6 +895,12 @@ fn a_tail_snapshot_skips_a_split_character_instead_of_dropping_the_rest() {
     // A byte that can never be a character is replaced in place; the text
     // after it must survive.
     assert_eq!(super::decode_tail_lossy(b"a\xffb"), "a\u{FFFD}b");
+    // Embedded NUL bytes are also replaced so process output stays PostgreSQL-safe.
+    assert_eq!(super::decode_tail_lossy(b"a\x00b"), "a\u{FFFD}b");
+    assert_eq!(
+        super::decode(b"a\x00b", false),
+        ("a\u{FFFD}b".to_owned(), 3)
+    );
 }
 
 /// More than one read-window of Chinese output keeps its readable newest
