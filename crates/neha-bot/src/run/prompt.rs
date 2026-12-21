@@ -374,6 +374,12 @@ const VAULT_PROMPT: &str = "\n\n         Vault & secure forms: before asking for
 /// guide remains the one authority for the routing rules and approval boundary.
 const SPACE_MANAGEMENT_PROMPT: &str = "\n\n         Space management: call `load_tools` to load the `neha` group's `space_*` tools for the acting User's Bots, Computers, Groups, and Boards before using them. Read the `neha:doc` reference `primary-bot` first; it holds the routing rules and the approval boundary.";
 
+/// The one-line pointer to the on-demand Automation tools.
+///
+/// They are not offered statically: a non-Subagent loads them through
+/// `load_tools` only when the User asks to create or manage a scheduled task.
+const AUTOMATION_PROMPT: &str = "\n\n         Automations: call `load_tools` with query `automation` only when the User asks to create or manage a scheduled task.";
+
 /// The read-only fact appended after the management guidance in a personal
 /// Local Space.
 ///
@@ -878,8 +884,9 @@ fn local_computer_prompt(
     if let Some(python) = links.and_then(|links| links.local_office_python(home)) {
         text.push_str(&format!(
             " Managed office Python (docx, pptx, openpyxl, pypdf, reportlab, PIL, matplotlib) \
-             is ready at `{}`, and `uv` is on PATH. Use it to create, inspect, or edit \
-             Office/PDF/chart files, and verify generated .docx/.pptx/.xlsx by reopening them.",
+             is ready at `{}`; the environment variable `NEHA_OFFICE_PYTHON` names that \
+             interpreter, and `uv` is on PATH. Use it to create, inspect, or edit Office/PDF/chart \
+             files, and verify generated .docx/.pptx/.xlsx by reopening them.",
             prompt_line(&python)
         ));
     }
@@ -2743,8 +2750,8 @@ pub fn guide_visible(
 /// Returns the tools a Bot may call, and the skills it may load.
 ///
 /// A skill's name and description enter the Bot's context; its body enters
-/// only when the Bot loads the skill. A Run without user skills or visible
-/// built-in guides is offered neither skill tool.
+/// only when the Bot loads the skill. A Run without user skills, the built-in
+/// Office Skill, or visible built-in guides is offered no skill tool.
 #[allow(clippy::too_many_arguments)]
 pub fn run_tools_and_skills(
     state: neha_record::state::StateRef<'_>,
@@ -2761,10 +2768,10 @@ pub fn run_tools_and_skills(
         .read()
         .map(|state| state.manages_space(bot, acting))
         .unwrap_or(false);
-    let skills = state
+    let (skills, subagent) = state
         .read()
         .map(|state| {
-            state
+            let mut skills = state
                 .skills_of(bot)
                 .into_iter()
                 .map(|skill| {
@@ -2774,7 +2781,23 @@ pub fn run_tools_and_skills(
                         !skill.scripts.is_empty(),
                     )
                 })
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            // The read-only built-in Office Skill is visible before the User
+            // installs the package, unless an explicit install, a disabled
+            // package, or an enabled same-name Skill takes over.
+            if state.offers_implicit_office_skill(bot)
+                && let Some(package) = neha::builtin_plugins::find("office")
+            {
+                skills.push((
+                    package.name.to_owned(),
+                    package.description.to_owned(),
+                    false,
+                ));
+            }
+            let subagent = run
+                .and_then(|run| state.runs.get(&run))
+                .is_some_and(|view| view.subagent.is_some());
+            (skills, subagent)
         })
         .unwrap_or_default();
     // The `computer-use` guide documents the current Local application tools
@@ -2844,7 +2867,7 @@ pub fn run_tools_and_skills(
         name if ssh_only && neha_loop::tools::PROCESS_NAMES.contains(&name) => false,
         _ => true,
     });
-    if skills.is_empty() && guides.is_empty() && !manages_space {
+    if skills.is_empty() && guides.is_empty() && !manages_space && subagent {
         return (tools, String::new());
     }
     let mut text = String::new();
@@ -2859,6 +2882,9 @@ pub fn run_tools_and_skills(
         text.push_str(
             "Use the `skill` tool with a skill's name to read its body before you follow it.",
         );
+    }
+    if !subagent {
+        text.push_str(AUTOMATION_PROMPT);
     }
     if manages_space {
         text.push_str(SPACE_MANAGEMENT_PROMPT);
@@ -3310,6 +3336,100 @@ mod tests {
         assert!(
             !text.contains("# neha:doc"),
             "only the index line enters the prompt; the body loads on demand"
+        );
+    }
+
+    #[test]
+    fn a_main_run_points_at_the_automation_group_and_a_subagent_does_not() {
+        let fixture = fixture(false, false);
+        let state = neha_record::state::SharedState::from_state(fixture.state.hot().clone());
+        let (_, text) = run_tools_and_skills(
+            &state,
+            fixture.bot,
+            fixture.owner,
+            false,
+            false,
+            crate::run::ScreenOffer::None,
+            Some(fixture.run),
+            Some(fixture.chat),
+            None,
+        );
+        assert!(text.contains(AUTOMATION_PROMPT), "{text}");
+        assert!(
+            AUTOMATION_PROMPT.contains("`load_tools`")
+                && AUTOMATION_PROMPT.contains("`automation`")
+                && AUTOMATION_PROMPT.contains("scheduled task"),
+            "the one-line anchor names the loader, the group, and when to use it"
+        );
+        assert_eq!(
+            AUTOMATION_PROMPT
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .count(),
+            1,
+            "the Automation anchor stays one compact line"
+        );
+        assert!(
+            AUTOMATION_PROMPT.len() <= 160,
+            "the Automation anchor stays short: {}",
+            AUTOMATION_PROMPT.len()
+        );
+        assert!(
+            !text.contains("- automation:"),
+            "the static prompt never lists the automation tools themselves: {text}"
+        );
+
+        let mut subagent = fixture;
+        subagent.state.runs.get_mut(&subagent.run).unwrap().subagent = Some(Id::new());
+        let state = neha_record::state::SharedState::from_state(subagent.state.hot().clone());
+        let (_, text) = run_tools_and_skills(
+            &state,
+            subagent.bot,
+            subagent.owner,
+            false,
+            false,
+            crate::run::ScreenOffer::None,
+            Some(subagent.run),
+            Some(subagent.chat),
+            None,
+        );
+        assert!(
+            !text.contains(AUTOMATION_PROMPT),
+            "a Subagent never manages Automations: {text}"
+        );
+    }
+
+    #[test]
+    fn the_builtin_office_skill_is_indexed_once_without_its_body() {
+        let fixture = fixture(false, false);
+        let state = neha_record::state::SharedState::from_state(fixture.state.hot().clone());
+        let (tools, text) = run_tools_and_skills(
+            &state,
+            fixture.bot,
+            fixture.owner,
+            false,
+            false,
+            crate::run::ScreenOffer::None,
+            Some(fixture.run),
+            Some(fixture.chat),
+            None,
+        );
+        assert!(
+            tools
+                .iter()
+                .any(|tool| tool.name == neha_loop::tools::SKILL),
+            "the default Office Skill makes the loader worth offering"
+        );
+        let office = neha::builtin_plugins::find("office").expect("the built-in office package");
+        let line = format!("- office: {}\n", office.description);
+        assert_eq!(
+            text.matches(&line).count(),
+            1,
+            "the index carries one Office line: {text}"
+        );
+        assert!(
+            !text.contains("# Office documents"),
+            "only the index line enters the prompt; the body loads on demand: {text}"
         );
     }
 
@@ -5715,8 +5835,9 @@ mod tests {
         );
         let expected = format!(
             "Managed office Python (docx, pptx, openpyxl, pypdf, reportlab, PIL, matplotlib) \
-             is ready at `{python}`, and `uv` is on PATH. Use it to create, inspect, or edit \
-             Office/PDF/chart files, and verify generated .docx/.pptx/.xlsx by reopening them."
+             is ready at `{python}`; the environment variable `NEHA_OFFICE_PYTHON` names that \
+             interpreter, and `uv` is on PATH. Use it to create, inspect, or edit Office/PDF/chart \
+             files, and verify generated .docx/.pptx/.xlsx by reopening them."
         );
         assert!(
             prompt.contains(&expected),

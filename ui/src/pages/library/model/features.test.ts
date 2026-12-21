@@ -33,6 +33,7 @@ function view(overrides: Partial<PackageView> = {}): PackageView {
 
 const BUILT_INS = [
   ["email", 3],
+  ["office", 3],
   ["coding", 3],
   ["drawio", 2],
   ["excalidraw", 2],
@@ -48,6 +49,10 @@ const TITLES: Record<string, { en: string[]; zh: string[] }> = {
   email: {
     en: ["Find mail", "Draft a reply", "Send email"],
     zh: ["查找邮件", "起草回复", "发送邮件"],
+  },
+  office: {
+    en: ["Create Office files", "Edit an existing file", "Check before delivery"],
+    zh: ["生成办公文档", "修改已有文档", "交付前检查"],
   },
   coding: {
     en: ["Set up coding agents", "Read and edit code", "Verify the result"],

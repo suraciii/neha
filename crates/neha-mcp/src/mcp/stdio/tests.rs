@@ -634,7 +634,8 @@ async fn a_call_past_its_deadline_is_killed() {
 #[tokio::test]
 async fn a_line_past_the_cap_is_refused() {
     let mut reader = tokio::io::BufReader::new(tokio::io::repeat(b'x'));
-    let error = read_line(&mut reader)
+    let mut buffer = neha::mcp::LineFrameBuffer::new(crate::mcp::MAX_ANSWER_BYTES);
+    let error = read_line(&mut reader, &mut buffer)
         .await
         .expect_err("an endless line is refused");
     assert!(matches!(error, StdioError::Protocol(_)));
@@ -645,12 +646,13 @@ async fn a_line_at_the_cap_is_read() {
     let mut bytes = vec![b'x'; crate::mcp::MAX_ANSWER_BYTES];
     bytes.push(b'\n');
     let mut reader = tokio::io::BufReader::new(bytes.as_slice());
-    let line = read_line(&mut reader)
+    let mut buffer = neha::mcp::LineFrameBuffer::new(crate::mcp::MAX_ANSWER_BYTES);
+    let line = read_line(&mut reader, &mut buffer)
         .await
         .expect("a line of exactly the bound is read");
     assert_eq!(
         line.len(),
-        crate::mcp::MAX_ANSWER_BYTES + 1,
-        "the newline is framing"
+        crate::mcp::MAX_ANSWER_BYTES,
+        "the newline is framing and stripped from the returned payload"
     );
 }

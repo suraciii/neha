@@ -222,18 +222,18 @@ pub const NAMES: [&str; 80] = [
     ASK_USER,
     REQUEST_CREDENTIAL,
     LIST_CREDENTIALS,
-    AUTOMATION_CREATE,
-    AUTOMATION_LIST,
-    AUTOMATION_UPDATE,
-    AUTOMATION_PAUSE,
-    AUTOMATION_DELETE,
-    AUTOMATION_RUN,
     PROCESS_START,
     PROCESS_READ,
     PROCESS_WRITE,
     PROCESS_STOP,
     PROCESS_LIST,
     PRESENT_CARD,
+    AUTOMATION_CREATE,
+    AUTOMATION_LIST,
+    AUTOMATION_UPDATE,
+    AUTOMATION_PAUSE,
+    AUTOMATION_DELETE,
+    AUTOMATION_RUN,
     SPACE_LIST_BOTS,
     SPACE_LIST_COMPUTERS,
     SPACE_LIST_GROUPS,
@@ -1186,7 +1186,6 @@ pub fn specs_for(shell: ShellTarget) -> Vec<ToolSpec> {
             }),
         },
     ];
-    tools.extend(automation_specs());
     tools.extend(process_specs(shell));
     tools.push(present_card_spec());
     tools
@@ -1360,14 +1359,18 @@ fn process_specs(shell: ShellTarget) -> Vec<ToolSpec> {
 }
 
 /// Returns the Automation tool schemas.
-fn automation_specs() -> Vec<ToolSpec> {
+///
+/// A Run loads these on demand through `load_tools`: they are not part of
+/// [`specs`], so an ordinary conversation never offers them up front.
+#[must_use]
+pub fn automation_specs() -> Vec<ToolSpec> {
     let work =
         json!({"type": "string", "format": "uuid", "description": "The Automation identifier."});
     let when = automation_when_schema();
     vec![
         ToolSpec {
             name: AUTOMATION_CREATE.to_owned(),
-            description: "Create an Automation for the acting User in this Conversation. Translate timing into the structured `when` trigger; Chinese statutory workdays use `workdays` (calendar CN). Result has `next_due`; on `space_paused: true`, say it is saved but all Automations are paused and will run after resuming."
+            description: "Create an Automation for the acting User in this Conversation. Translate timing into the structured `when` trigger (Chinese statutory workdays use `workdays`, CN). Result has `next_due`; after saving, confirm the schedule to the User and end this turn — do not test-run it or install dependencies unless this turn's request explicitly asks to run now or check the environment. On `space_paused: true`, say it is saved but all Automations are paused and will run after resuming."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -1388,7 +1391,7 @@ fn automation_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: AUTOMATION_UPDATE.to_owned(),
-            description: "Change an Automation's name, trigger, prompt, or paused state. Only its creator or the Bot owner may."
+            description: "Change an Automation's name, trigger, prompt, or paused state. Only its creator or the Bot owner may. Call only when the User explicitly asks this turn to change an existing Automation."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -1405,13 +1408,13 @@ fn automation_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: AUTOMATION_PAUSE.to_owned(),
-            description: "Pause an Automation without deleting it. Only its creator or the Bot owner may."
+            description: "Pause an Automation without deleting it. Only its creator or the Bot owner may. Call only when the User explicitly asks this turn to stop an existing Automation."
                 .to_owned(),
             parameters: json!({"type": "object", "properties": {"work": work}, "required": ["work"], "additionalProperties": false}),
         },
         ToolSpec {
             name: AUTOMATION_DELETE.to_owned(),
-            description: "Delete an Automation. Only its creator or the Bot owner may."
+            description: "Delete an Automation. Only its creator or the Bot owner may. Call only when the User explicitly asks this turn to delete an existing Automation."
                 .to_owned(),
             parameters: json!({"type": "object", "properties": {"work": work}, "required": ["work"], "additionalProperties": false}),
         },
@@ -1791,15 +1794,15 @@ const MAX_LOAD_CHARS: usize = 200;
 
 /// Returns the on-demand tool loader, which a run offers when its discovered
 /// MCP catalog is larger than its direct-exposure limit or it may load the
-/// built-in `neha` group.
+/// built-in `neha` or `automation` group.
 #[must_use]
 pub fn load_tools_spec() -> ToolSpec {
     ToolSpec {
         name: LOAD_TOOLS.to_owned(),
-        description: "Load the schemas of MCP tools and the built-in `neha` Space-management \
-                      tools into this Run's tool list before calling them. Pass exact names \
-                      from the catalog in `tools`, or a `query` to search group and server \
-                      names, tool names, and descriptions."
+        description: "Load the schemas of MCP tools and the built-in `neha` (Space management) \
+                      and `automation` tools into this Run's tool list before calling them. Pass \
+                      exact names from the catalog in `tools` (e.g. `space_info`), or a `query` \
+                      to search group and server names, tool names, and descriptions."
             .to_owned(),
         parameters: json!({
             "type": "object",
@@ -1813,7 +1816,7 @@ pub fn load_tools_spec() -> ToolSpec {
                     },
                     "minItems": 1,
                     "maxItems": MAX_LOAD_TOOLS,
-                    "description": "Exact tool names from the catalog (e.g. 'linear/list_issues', a model-facing MCP name, or a `neha` tool name) to add to your tool list."
+                    "description": "Exact tool names from the catalog (e.g. 'linear/list_issues', a model-facing MCP name, or a `neha`/`automation` tool name) to add to your tool list."
                 },
                 "query": {
                     "type": "string",
@@ -4347,17 +4350,18 @@ mod tests {
         REQUEST_TAKEOVER, RUN_SKILL_SCRIPT, ReadHistoryCall, SCREEN_ACT, SCREEN_NAMES, SCREENSHOT,
         SEARCH_HISTORY, SHELL, SKILL, ScreenBatch, SearchHistoryCall, SpaceCall, StandingWorkCall,
         TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_PLAN, TASK_RELEASE, TRANSFER_FILE, VaultCall,
-        WRITE_FILE, action, granted_output, is_automation, is_builtin, is_computer, is_credential,
-        is_load_tools, is_memory, is_plan, is_present_action, is_present_card, is_question,
-        is_screen, is_space_management, is_takeover, list_output, load_tools_spec,
-        multi_computer_specs, observes_screen, observes_screen_result, parse, plan_output,
-        present_action_spec, request_output, screen_specs, space_management_specs, specs,
-        takeover_spec, vault,
+        WRITE_FILE, action, automation_specs, granted_output, is_automation, is_builtin,
+        is_computer, is_credential, is_load_tools, is_memory, is_plan, is_present_action,
+        is_present_card, is_question, is_screen, is_space_management, is_takeover, list_output,
+        load_tools_spec, multi_computer_specs, observes_screen, observes_screen_result, parse,
+        plan_output, present_action_spec, request_output, screen_specs, space_management_specs,
+        specs, takeover_spec, vault,
     };
 
     #[test]
     fn every_builtin_name_is_a_declared_tool() {
         let mut declared: Vec<String> = specs().into_iter().map(|spec| spec.name).collect();
+        declared.extend(automation_specs().into_iter().map(|spec| spec.name));
         declared.extend(space_management_specs().into_iter().map(|spec| spec.name));
         declared.extend(screen_specs().into_iter().map(|spec| spec.name));
         declared.extend(super::browser_specs().into_iter().map(|spec| spec.name));
@@ -4692,7 +4696,8 @@ mod tests {
     fn every_tool_has_a_strict_schema() {
         use super::{ShellTarget, specs_for};
 
-        assert_eq!(specs().len(), 38);
+        assert_eq!(specs().len(), 32);
+        assert_eq!(super::automation_specs().len(), 6);
         assert_eq!(screen_specs().len(), 2);
         assert_eq!(super::browser_specs().len(), 3);
         let present = present_action_spec();
@@ -4726,19 +4731,30 @@ mod tests {
             ShellTarget::Mixed,
         ] {
             let declared = specs_for(target);
-            assert_eq!(declared.len(), 38);
+            assert_eq!(declared.len(), 32);
             for spec in declared
                 .iter()
                 .chain(screen_specs().iter())
                 .chain(super::browser_specs().iter())
                 .chain(space_management_specs().iter())
+                .chain(super::automation_specs().iter())
             {
                 assert_eq!(
                     spec.parameters["additionalProperties"], false,
                     "{}",
                     spec.name
                 );
-                assert!(spec.description.len() < 300, "{}", spec.name);
+                let description_limit = if super::is_automation(&spec.name) {
+                    500
+                } else {
+                    300
+                };
+                assert!(
+                    spec.description.len() < description_limit,
+                    "{}: {}",
+                    spec.name,
+                    spec.description.len()
+                );
                 assert_arrays_define_items(&spec.name, &spec.parameters);
             }
             let process_cost: usize = declared
@@ -5608,7 +5624,7 @@ mod tests {
             80,
             "the built-in vocabulary plus space_list_members, space_create_invite, present_action, present_card, library_search, and task_plan leaves 80 built-in slots after delete_credential is retired"
         );
-        let declared = specs();
+        let declared: Vec<_> = specs().into_iter().chain(automation_specs()).collect();
         for name in super::AUTOMATION_NAMES {
             assert!(
                 declared.iter().any(|spec| spec.name == name),
@@ -5616,6 +5632,10 @@ mod tests {
             );
             assert!(is_automation(name), "{name} is an Automation tool");
         }
+        assert!(
+            !specs().iter().any(|spec| is_automation(&spec.name)),
+            "Automation tools are loaded on demand, never offered by default"
+        );
         for name in CREDENTIAL_NAMES {
             assert!(
                 declared.iter().any(|spec| spec.name == name),
@@ -5676,6 +5696,56 @@ mod tests {
         assert_eq!(
             parse(LIST_CREDENTIALS, "{}").unwrap(),
             Call::Vault(VaultCall::List)
+        );
+    }
+
+    #[test]
+    fn automation_tools_state_when_to_use_them_and_how_to_finish() {
+        let declared = automation_specs();
+        assert_eq!(
+            declared
+                .iter()
+                .map(|spec| spec.name.as_str())
+                .collect::<Vec<_>>(),
+            super::AUTOMATION_NAMES.as_slice(),
+            "the group carries the six Automation tools in a stable order"
+        );
+        let find = |name: &str| {
+            declared
+                .iter()
+                .find(|spec| spec.name == name)
+                .unwrap_or_else(|| panic!("{name} has a schema"))
+        };
+        let create = find(AUTOMATION_CREATE);
+        for phrase in [
+            "next_due",
+            "confirm the schedule to the User and end this turn",
+            "do not test-run it or install dependencies",
+            "explicitly asks to run now or check the environment",
+            "space_paused: true",
+        ] {
+            assert!(
+                create.description.contains(phrase),
+                "automation_create states {phrase:?}: {}",
+                create.description
+            );
+        }
+        for name in [AUTOMATION_UPDATE, AUTOMATION_PAUSE, AUTOMATION_DELETE] {
+            let description = &find(name).description;
+            assert!(
+                description.contains("Call only when the User explicitly asks this turn"),
+                "{name} states its call boundary: {description}"
+            );
+        }
+        assert!(find(AUTOMATION_LIST).description.contains("next due time"));
+        assert!(
+            find(AUTOMATION_RUN)
+                .description
+                .contains("Run an Automation once now")
+        );
+        assert!(
+            !specs().iter().any(|spec| is_automation(&spec.name)),
+            "the default offer never carries an Automation tool"
         );
     }
 
@@ -7299,6 +7369,7 @@ mod tests {
             .chain(super::subagent_specs())
             .chain(super::multi_computer_specs())
             .chain(super::space_management_specs())
+            .chain(super::automation_specs())
             .chain(std::iter::once(super::load_tools_spec()))
             .chain(std::iter::once(super::takeover_spec()))
             .chain(std::iter::once(super::present_action_spec()))
@@ -7514,7 +7585,7 @@ mod library_tests {
             assert!(parse(AUTOMATION_CREATE, &create).is_err(), "{bad}");
         }
 
-        let specs = specs();
+        let specs = super::automation_specs();
         let create = specs
             .iter()
             .find(|spec| spec.name == AUTOMATION_CREATE)
@@ -7525,7 +7596,7 @@ mod library_tests {
             create.description
         );
         assert!(
-            create.description.len() < 300,
+            create.description.len() < 500,
             "the create description stays short: {}",
             create.description.len()
         );

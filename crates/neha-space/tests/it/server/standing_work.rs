@@ -3619,9 +3619,11 @@ async fn every_automation_tool_runs_end_to_end_under_its_new_name() {
         .expect("the created Automation");
     {
         let mut script = fixture.script.lock().unwrap();
-        script[2] = tool("automation_run", json!({"work": work}));
-        script[3] = tool("automation_pause", json!({"work": work}));
-        script[4] = tool("automation_delete", json!({"work": work}));
+        // Each Automation call follows its own loader step: the create reply
+        // sits at 1, then list at 3, then run, pause, and delete after it.
+        script[5] = tool("automation_run", json!({"work": work}));
+        script[7] = tool("automation_pause", json!({"work": work}));
+        script[9] = tool("automation_delete", json!({"work": work}));
     }
     for gate in &fixture.gates {
         gate.open();

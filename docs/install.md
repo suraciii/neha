@@ -61,16 +61,16 @@ docker compose -f compose.yml -f compose.dev.yml up -d
 
 ## Linux archive
 
-The release publishes `neha-v<version>-linux-x86_64.tar.gz` and `neha-v<version>-linux-x86_64.tar.gz.sha256`. This path runs one `neha` process on a host, with Hosted Computers in the Space process. The preview publishes `x86_64` only; build from source for another architecture.
+The release publishes Linux archives for both `x86_64` and `aarch64` (`arm64`): `neha-v<version>-linux-x86_64.tar.gz` and `neha-v<version>-linux-aarch64.tar.gz`, each with a `.sha256` checksum and build provenance attestation. This path runs one `neha` process on a host (with Hosted Computers in the Space process) or installs the `neha` CLI to pair a remote Linux server as a Local Computer.
 
-1. Download both files from the release. Verify the checksum before you extract the archive:
+1. Download the archive matching your CPU architecture (`uname -m`) and its `.sha256` file from the release. Verify the checksum before you extract the archive:
 
    ```bash
    sha256sum -c neha-v2026.12.0-beta.1-linux-x86_64.tar.gz.sha256
    tar -xzf neha-v2026.12.0-beta.1-linux-x86_64.tar.gz
    ```
 
-2. The archive extracts to `neha-<version>-linux-x86_64/` and holds the release binary and the built browser client under `./ui`. Enter that directory and start the Space with a data directory you choose:
+2. The archive extracts to `neha-<version>-linux-<arch>/` and holds the release binary and the built browser client under `./ui`. Enter that directory and start the Space with a data directory you choose:
 
    ```bash
    cd neha-<version>-linux-x86_64

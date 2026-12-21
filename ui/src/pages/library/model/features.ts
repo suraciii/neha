@@ -53,6 +53,23 @@ const BUILT_IN_FEATURES: Record<string, readonly FeatureCopy[]> = {
       description: "plugins.features.email.send.description",
     },
   ],
+  office: [
+    {
+      icon: "edit",
+      title: "plugins.features.office.create.title",
+      description: "plugins.features.office.create.description",
+    },
+    {
+      icon: "wrench",
+      title: "plugins.features.office.edit.title",
+      description: "plugins.features.office.edit.description",
+    },
+    {
+      icon: "check",
+      title: "plugins.features.office.verify.title",
+      description: "plugins.features.office.verify.description",
+    },
+  ],
   coding: [
     {
       icon: "terminal",

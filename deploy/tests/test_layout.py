@@ -590,8 +590,21 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertNotIn("NEHA_SMOKE_BINARY: target/release/neha", self.workflow)
         self.assertNotIn("NEHA_SMOKE_UI: ui/dist", self.workflow)
         self.assertIn("neha-v${VERSION}-linux-x86_64.tar.gz", self.workflow)
+        self.assertIn("neha-v${VERSION}-linux-aarch64.tar.gz", self.workflow)
         self.assertIn("neha-relay-v${VERSION}-linux-x86_64.tar.gz", self.workflow)
         self.assertIn("neha-relay-v${VERSION}-linux-aarch64.tar.gz", self.workflow)
+        self.assertIn(
+            "f\"neha-v{version}-linux-x86_64.tar.gz\"", self.workflow
+        )
+        self.assertIn(
+            "f\"neha-v{version}-linux-x86_64.tar.gz.sha256\"", self.workflow
+        )
+        self.assertIn(
+            "f\"neha-v{version}-linux-aarch64.tar.gz\"", self.workflow
+        )
+        self.assertIn(
+            "f\"neha-v{version}-linux-aarch64.tar.gz.sha256\"", self.workflow
+        )
         self.assertIn(
             "f\"neha-relay-v{version}-linux-x86_64.tar.gz\"", self.workflow
         )
@@ -632,10 +645,11 @@ class ReleaseWorkflowTests(unittest.TestCase):
         for target in ("space", "supervisor", "worker", "supervisor-k8s", "relay"):
             self.assertIn(f'"{target}"', release_group.group(1))
 
-    def test_relay_binaries_are_attested_and_uploaded_for_both_architectures(
+    def test_linux_binaries_are_attested_and_uploaded_for_both_architectures(
         self,
     ) -> None:
-        build = (
+        neha_build = "cargo build --locked --release -p neha-app --bin neha"
+        relay_build = (
             "cargo build --locked --release -p neha-relay --bin neha-relay "
             "--no-default-features --features server"
         )
@@ -643,12 +657,34 @@ class ReleaseWorkflowTests(unittest.TestCase):
         arm64 = workflow_job(self.workflow, "linux-arm64")
 
         self.assertIn("runs-on: ubuntu-24.04-arm", arm64)
-        self.assertIn(build, arm64)
-        self.assertIn(build, linux)
-        self.assertNotIn("pnpm", arm64)
-        self.assertNotIn("ui/dist", arm64)
+        self.assertIn(neha_build, arm64)
+        self.assertIn(neha_build, linux)
+        self.assertIn(relay_build, arm64)
+        self.assertIn(relay_build, linux)
+        self.assertIn("pnpm --dir ui build", arm64)
+        self.assertIn('cp -R ui/dist "dist/${directory}/ui"', arm64)
 
         for job, arch in ((linux, "x86_64"), (arm64, "aarch64")):
+            self.assertIn(
+                f'directory="neha-${{VERSION}}-linux-{arch}"', job
+            )
+            self.assertIn(
+                f'artifact="neha-v${{VERSION}}-linux-{arch}.tar.gz"', job
+            )
+            self.assertIn(
+                'install -m 0755 target/release/neha "dist/${directory}/neha"',
+                job,
+            )
+            self.assertIn(
+                f"subject-path: dist/neha-v${{{{ needs.validate.outputs.version }}}}-linux-{arch}.tar.gz",
+                job,
+            )
+            self.assertIn(
+                f'"dist/neha-v${{VERSION}}-linux-{arch}.tar.gz"', job
+            )
+            self.assertIn(
+                f'"dist/neha-v${{VERSION}}-linux-{arch}.tar.gz.sha256"', job
+            )
             self.assertIn(
                 f'directory="neha-relay-${{VERSION}}-linux-{arch}"', job
             )
@@ -677,8 +713,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 f'"dist/neha-relay-v${{VERSION}}-linux-{arch}.tar.gz.sha256"', job
             )
             self.assertIn("gh release upload", job)
-        # The arm64 job needs only the relay binary: no UI build, no pnpm, and
-        # no browser smoke.
+        # Browser Playwright smoke runs on x86_64 only; arm64 ships the binary
+        # and UI archive without launching Chromium.
         self.assertNotIn("scripts/e2e/smoke.mjs", arm64)
 
     def test_containers_build_on_native_architectures_and_merge_manifests(self) -> None:

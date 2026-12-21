@@ -646,11 +646,12 @@ pub(super) async fn connect_and_serve(
     // A Hosted Worker runs in a container and serves no host runtime, and
     // `NEHA_OFFICE_RUNTIME=0` — the switch that stops the Desktop's
     // installation — also hides a runtime an earlier install left behind.
-    let office_python = if worker || !crate::local::office_runtime::office_runtime_enabled() {
+    // The shared probe owns the switch and receipt check; the Worker check
+    // stays here because only a Local Computer has a machine home to report.
+    let office_python = if worker {
         None
     } else {
-        crate::local::machine_home()
-            .and_then(|home| crate::local::office_python(&home))
+        crate::local::office_runtime::managed_office_python()
             .map(|path| path.to_string_lossy().into_owned())
     };
     let hello_frame = DeviceFrame::Hello {
