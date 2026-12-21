@@ -29,10 +29,10 @@ A client that cannot subscribe through Web Push says why and offers no enable co
 | Insecure origin, including a `*.localhost` development address | Notifications need the Space's public HTTPS address |
 | The Electron desktop shell | The desktop app shows native notifications; the operating system controls them |
 | iPhone or iPad outside an installed Home Screen app | Add Neha to the Home Screen first |
-| The Android app's system WebView | The app cannot receive them; add the Space to the browser's Home Screen |
+| The Android app's system WebView | Enable notifications in the Android app's Space chooser via UnifiedPush, or add the Space to the browser's Home Screen |
 | A browser without Web Push | This browser cannot receive notifications |
 
-The Android app from [Use Neha on Android](android.md) runs the client in the system WebView, which has no Web Push. Install the browser client from the Space's public HTTPS origin instead.
+The Android app from [Use Neha on Android](android.md) runs the client in the system WebView, which has no browser Web Push. Install a UnifiedPush distributor to enable native notifications per Space in the Android app's Space chooser, or install the browser client from the Space's public HTTPS origin.
 
 ## Enable Web Push
 
@@ -148,7 +148,7 @@ Subscriptions and the VAPID signing key stay in the Space's database. The key is
 | --- | --- |
 | Notifications says the Space needs its public HTTPS address | Open the Space at its public HTTPS origin; a `*.localhost` or loopback address cannot subscribe. |
 | Notifications says the browser cannot receive them | The browser does not support Web Push; try a current Chrome, Edge, Firefox, or Safari. |
-| Notifications says the Android app cannot receive them | Android's WebView has no Web Push; add the Space to your browser's Home Screen. |
+| Notifications says to use UnifiedPush or Home Screen on Android | Enable UnifiedPush per Space in the Android app's Space chooser (requires a UnifiedPush distributor), or add the Space to your browser's Home Screen. |
 | Notifications says the desktop app shows native notices | Expected: the Electron shell does not subscribe to Web Push. |
 | The desktop app shows no native notice | The window is focused, a Bot, Group, or Space mute applies, the app is not running, or the operating system blocks its notifications. |
 | A native notice opens the Chat but not a Card | A waiting notice opens the Chat; the request Card waits there. A completion notice opens its reply Message. |

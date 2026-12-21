@@ -73,10 +73,12 @@ function element(tag = "div") {
 
 function openChooser(initialUpdate, options = {}) {
   let update = initialUpdate;
+  let pushState = options.pushState || { distributors: [], defaultDistributor: null, spaces: [] };
   let scan = options.scan || (async () => ({ cancelled: true }));
   const state = options.state || { origin: null, spaces: [], active: null, limit: 20 };
   const betaCalls = [];
   const connectCalls = [];
+  const pushCalls = [];
   const elements = new Map();
   const listeners = new Map();
   const intervals = [];
@@ -112,6 +114,33 @@ function openChooser(initialUpdate, options = {}) {
       update = { ...update, receiveBeta: enabled };
       return update;
     },
+    pushState: async () => pushState,
+    setPushEnabled: async (args) => {
+      pushCalls.push({
+        origin: args.origin,
+        enabled: args.enabled,
+        distributor: args.distributor,
+      });
+      if (options.pushError) throw options.pushError;
+      pushState = {
+        ...pushState,
+        spaces: pushState.spaces.map((s) =>
+          s.origin === args.origin
+            ? {
+                ...s,
+                enabled: args.enabled,
+                status: args.enabled ? "registering" : "off",
+                distributor: args.enabled ? args.distributor : null,
+              }
+            : s,
+        ),
+      };
+      return pushState;
+    },
+    setPushDistributor: async ({ distributor }) => {
+      pushState = { ...pushState, defaultDistributor: distributor };
+      return pushState;
+    },
   };
   const sandbox = {
     Capacitor: { Plugins: { NehaSpace: plugin } },
@@ -139,6 +168,9 @@ function openChooser(initialUpdate, options = {}) {
     update(next) {
       update = next;
     },
+    setPushState(next) {
+      pushState = next;
+    },
     emit(event) {
       const listener = listeners.get(event);
       assert.ok(listener, `${event} listener is registered`);
@@ -147,6 +179,7 @@ function openChooser(initialUpdate, options = {}) {
     intervals,
     betaCalls,
     connectCalls,
+    pushCalls,
     scan(handler) {
       scan = handler;
     },
@@ -518,6 +551,8 @@ test("the bundled pages carry the ids their localized scripts rewrite", () => {
     "scan",
     "submit",
     "cancel",
+    "push-title",
+    "push-distributor-label",
     "update-action",
     "update-beta-label",
     "update-beta-hint",
@@ -577,4 +612,122 @@ test("the error page restores its localized retry action after a failed retry", 
   assert.equal(chinese.element("retry").disabled, false);
   assert.equal(chinese.element("retry").textContent, "重试");
   assert.equal(chinese.element("error").textContent, "仍然无法连接这个 Space。");
+});
+
+test("UnifiedPush stays completely hidden when zero distributors are installed", async () => {
+  const chooser = openChooser(undefined, {
+    state: {
+      origin: "https://a.example.com",
+      spaces: [{ origin: "https://a.example.com", label: "a.example.com", active: true }],
+      active: "https://a.example.com",
+      limit: 20,
+    },
+    pushState: {
+      distributors: [],
+      defaultDistributor: null,
+      spaces: [
+        { origin: "https://a.example.com", label: "a.example.com", enabled: false, status: "off" },
+      ],
+    },
+  });
+  await settle();
+
+  assert.equal(chooser.element("push-section").hidden, true);
+});
+
+test("UnifiedPush renders distributor picker and per-Space toggle when a distributor exists", async () => {
+  const initialPush = {
+    distributors: [
+      { pkg: "io.heckel.ntfy", label: "ntfy" },
+      { pkg: "org.unifiedpush.distributor.nextpush", label: "NextPush" },
+    ],
+    defaultDistributor: "io.heckel.ntfy",
+    spaces: [
+      {
+        origin: "https://a.example.com",
+        label: "a.example.com",
+        enabled: false,
+        status: "off",
+        distributor: null,
+      },
+    ],
+  };
+  const chooser = openChooser(undefined, {
+    state: {
+      origin: "https://a.example.com",
+      spaces: [{ origin: "https://a.example.com", label: "a.example.com", active: true }],
+      active: "https://a.example.com",
+      limit: 20,
+    },
+    pushState: initialPush,
+  });
+  await settle();
+
+  assert.equal(chooser.element("push-section").hidden, false);
+  assert.equal(chooser.hasListener("pushChanged"), true);
+  const select = chooser.element("push-distributor");
+  assert.equal(select.children.length, 2);
+  assert.equal(select.value, "io.heckel.ntfy");
+
+  const [row] = chooser.element("push-spaces").children;
+  const toggle = row.children[0].children[0];
+  assert.equal(toggle.checked, false);
+  assert.equal(row.children[1].textContent, "Off");
+
+  toggle.checked = true;
+  toggle.fire("change");
+  await settle();
+
+  assert.deepEqual(chooser.pushCalls, [
+    { origin: "https://a.example.com", enabled: true, distributor: "io.heckel.ntfy" },
+  ]);
+  const [updatedRow] = chooser.element("push-spaces").children;
+  assert.equal(updatedRow.children[1].textContent, "Connecting…");
+
+  // Distributor NEW_ENDPOINT pushes active state via pushChanged.
+  chooser.setPushState({
+    ...initialPush,
+    spaces: [
+      {
+        origin: "https://a.example.com",
+        label: "a.example.com",
+        enabled: true,
+        status: "active",
+        distributor: "io.heckel.ntfy",
+      },
+    ],
+  });
+  chooser.emit("pushChanged");
+  await settle();
+  const [activeRow] = chooser.element("push-spaces").children;
+  assert.equal(activeRow.children[1].textContent, "On");
+});
+
+test("UnifiedPush permission denial shows a note and restores the toggle", async () => {
+  const denied = new Error("Allow notifications to enable UnifiedPush.");
+  denied.code = "NOTIFICATION_PERMISSION_DENIED";
+  const chooser = openChooser(undefined, {
+    locale: { language: "zh-CN", languages: ["zh-CN"] },
+    pushError: denied,
+    pushState: {
+      distributors: [{ pkg: "io.heckel.ntfy", label: "ntfy" }],
+      defaultDistributor: "io.heckel.ntfy",
+      spaces: [
+        { origin: "https://a.example.com", label: "a.example.com", enabled: false, status: "off" },
+      ],
+    },
+  });
+  await settle();
+
+  assert.equal(chooser.element("push-title").textContent, "通知（UnifiedPush）");
+  const [row] = chooser.element("push-spaces").children;
+  const toggle = row.children[0].children[0];
+  toggle.checked = true;
+  toggle.fire("change");
+  await settle();
+
+  const [restoredRow] = chooser.element("push-spaces").children;
+  assert.equal(restoredRow.children[0].children[0].checked, false);
+  assert.equal(chooser.element("error").hidden, true);
+  assert.match(chooser.element("note").textContent, /Allow notifications/);
 });

@@ -5,6 +5,7 @@ import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.os.Build;
 import android.webkit.CookieManager;
 import androidx.activity.result.ActivityResult;
 import androidx.core.content.ContextCompat;
@@ -38,33 +39,41 @@ import org.json.JSONObject;
  */
 @CapacitorPlugin(
     name = "NehaSpace",
-    permissions = { @Permission(alias = "camera", strings = { Manifest.permission.CAMERA }) }
+    permissions = {
+        @Permission(alias = "camera", strings = { Manifest.permission.CAMERA }),
+        @Permission(alias = "notifications", strings = { Manifest.permission.POST_NOTIFICATIONS })
+    }
 )
 public class NehaSpacePlugin extends Plugin {
 
     private static final int NETWORK_TIMEOUT_MS = 5000;
     private static final int MAX_BOOTSTRAP_BYTES = 64 * 1024;
     private static final String CAMERA_PERMISSION_DENIED = "CAMERA_PERMISSION_DENIED";
+    private static final String NOTIFICATION_PERMISSION_DENIED = "NOTIFICATION_PERMISSION_DENIED";
 
     private SpaceStore store;
     private AppUpdater updateUpdater;
     private Runnable updateListener;
+    private Runnable pushListener;
 
     @Override
     public void load() {
         store = new SpaceStore(getContext());
         registerUpdateListener();
+        registerPushListener();
     }
 
     @Override
     protected void handleOnStart() {
         super.handleOnStart();
         registerUpdateListener();
+        registerPushListener();
     }
 
     @Override
     protected void handleOnDestroy() {
         clearUpdateListener();
+        clearPushListener();
         super.handleOnDestroy();
     }
 
@@ -257,6 +266,9 @@ public class NehaSpacePlugin extends Plugin {
         call.setKeepAlive(true);
         new Thread(
             () -> {
+                // Clean up UnifiedPush subscriptions & distributor state BEFORE
+                // revoking the Space session cookie.
+                UnifiedPushManager.cleanupForForget(getContext(), saved);
                 boolean logoutConfirmed = signOut(saved, savedAddressMode);
                 MainActivity current = shell();
                 if (current == null) {
@@ -369,6 +381,192 @@ public class NehaSpacePlugin extends Plugin {
                 call.resolve(updateState(updater));
             }
         );
+    }
+
+    @PluginMethod
+    public void pushState(PluginCall call) {
+        onBundledPage(call, () -> call.resolve(buildPushState()));
+    }
+
+    @PluginMethod
+    public void setPushDistributor(PluginCall call) {
+        onBundledPage(
+            call,
+            () -> {
+                String distributor = call.getString("distributor");
+                if (
+                    distributor == null
+                        || !UnifiedPushManager.setDefaultDistributor(getContext(), distributor)
+                ) {
+                    call.reject(getContext().getString(R.string.error_push_distributor_required));
+                    return;
+                }
+                call.resolve(buildPushState());
+            }
+        );
+    }
+
+    @PluginMethod
+    public void setPushEnabled(PluginCall call) {
+        onBundledPage(
+            call,
+            () -> {
+                String originRaw = call.getString("origin");
+                Boolean enabled = call.getBoolean("enabled");
+                if (originRaw == null || enabled == null) {
+                    call.reject(getContext().getString(R.string.error_push_unavailable));
+                    return;
+                }
+                String origin;
+                try {
+                    origin = SpaceAddress.parse(originRaw).origin();
+                } catch (IllegalArgumentException refused) {
+                    call.reject(addressErrorMessage(refused));
+                    return;
+                }
+                if (store.savedOrigin(origin) == null) {
+                    call.reject(getContext().getString(R.string.error_space_not_saved));
+                    return;
+                }
+                if (
+                    enabled.booleanValue()
+                        && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                        && ContextCompat.checkSelfPermission(
+                            getContext(),
+                            Manifest.permission.POST_NOTIFICATIONS
+                        ) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    requestPermissionForAlias("notifications", call, "notificationPermissionResult");
+                    return;
+                }
+                applyPushEnabled(call, origin, enabled.booleanValue(), call.getString("distributor"));
+            }
+        );
+    }
+
+    @PermissionCallback
+    private void notificationPermissionResult(PluginCall call) {
+        if (call == null) return;
+        if (getPermissionState("notifications") != PermissionState.GRANTED) {
+            call.reject(
+                getContext().getString(R.string.push_permission_denied),
+                NOTIFICATION_PERMISSION_DENIED
+            );
+            return;
+        }
+        String originRaw = call.getString("origin");
+        if (originRaw == null) {
+            call.reject(getContext().getString(R.string.error_push_unavailable));
+            return;
+        }
+        String origin;
+        try {
+            origin = SpaceAddress.parse(originRaw).origin();
+        } catch (IllegalArgumentException refused) {
+            call.reject(addressErrorMessage(refused));
+            return;
+        }
+        applyPushEnabled(call, origin, true, call.getString("distributor"));
+    }
+
+    private void applyPushEnabled(
+        PluginCall call,
+        String origin,
+        boolean enabled,
+        String distributor
+    ) {
+        call.setKeepAlive(true);
+        new Thread(
+            () -> {
+                try {
+                    if (enabled) {
+                        UnifiedPushManager.enable(getContext(), origin, distributor);
+                    } else {
+                        UnifiedPushManager.disable(getContext(), origin);
+                    }
+                    MainActivity current = shell();
+                    if (current == null) {
+                        call.setKeepAlive(false);
+                        call.reject(getContext().getString(R.string.error_shell_unavailable));
+                        return;
+                    }
+                    current.runOnUiThread(() -> {
+                        call.setKeepAlive(false);
+                        call.resolve(buildPushState());
+                    });
+                } catch (IllegalStateException refused) {
+                    MainActivity current = shell();
+                    String msg = refused.getMessage() == null
+                        ? getContext().getString(R.string.error_push_unavailable)
+                        : refused.getMessage();
+                    if (current != null) {
+                        current.runOnUiThread(() -> {
+                            call.setKeepAlive(false);
+                            call.reject(msg);
+                        });
+                    } else {
+                        call.setKeepAlive(false);
+                        call.reject(msg);
+                    }
+                }
+            },
+            "neha-push-toggle"
+        ).start();
+    }
+
+    private JSObject buildPushState() {
+        java.util.List<UnifiedPushManager.Distributor> installed =
+            UnifiedPushManager.listDistributors(getContext());
+        String defaultDist = UnifiedPushManager.defaultDistributor(getContext(), installed);
+        JSArray distributors = new JSArray();
+        for (UnifiedPushManager.Distributor dist : installed) {
+            JSObject entry = new JSObject();
+            entry.put("pkg", dist.packageName);
+            entry.put("label", dist.label);
+            distributors.put(entry);
+        }
+        java.util.List<String> origins = store.spaces().origins();
+        java.util.List<UnifiedPushManager.SpacePushState> states =
+            UnifiedPushManager.statesForSpaces(getContext(), origins);
+        JSArray spaces = new JSArray();
+        for (UnifiedPushManager.SpacePushState item : states) {
+            JSObject entry = new JSObject();
+            entry.put("origin", item.origin);
+            entry.put("label", label(item.origin));
+            entry.put("enabled", item.enabled);
+            entry.put("status", item.status);
+            entry.put("distributor", item.distributor == null ? JSONObject.NULL : item.distributor);
+            spaces.put(entry);
+        }
+        JSObject result = new JSObject();
+        result.put("distributors", distributors);
+        result.put("defaultDistributor", defaultDist == null ? JSONObject.NULL : defaultDist);
+        result.put("spaces", spaces);
+        return result;
+    }
+
+    private void registerPushListener() {
+        if (pushListener != null) return;
+        pushListener = () -> {
+            MainActivity activity = shell();
+            if (activity == null) return;
+            activity.runOnUiThread(() -> {
+                try {
+                    if (!isBundledPage()) return;
+                    notifyListeners("pushChanged", buildPushState());
+                } catch (RuntimeException ignored) {
+                    // The bridge may be tearing down.
+                }
+            });
+        };
+        UnifiedPushManager.setChangeListener(pushListener);
+    }
+
+    private void clearPushListener() {
+        if (pushListener != null) {
+            UnifiedPushManager.setChangeListener(null);
+            pushListener = null;
+        }
     }
 
     private void onBundledPage(PluginCall call, Runnable action) {

@@ -47,4 +47,26 @@
     <string name="media_permission_microphone">the microphone</string>
     <string name="media_permission_camera_microphone">the camera and microphone</string>
     <string name="file_chooser_camera_permission_denied">Allow camera access to take a photo.</string>
+
+    <!-- UnifiedPush notifications -->
+    <string name="push_channel_name">Space notifications</string>
+    <string name="push_channel_description">Notifications from your connected Spaces.</string>
+    <string name="push_permission_denied">Allow notifications to enable UnifiedPush.</string>
+    <string name="error_push_bundled_only">Notification settings are available only in the Neha app.</string>
+    <string name="error_push_distributor_required">Choose an installed UnifiedPush distributor first.</string>
+    <string name="error_push_signin_required">Sign in to this Space before enabling notifications.</string>
+    <string name="error_push_unavailable">This Space could not enable notifications right now.</string>
+
+    <!-- Deep links and shared addresses -->
+    <string name="deeplink_open_title">Connect to this Space?</string>
+    <string name="deeplink_open_message">Open and save %1$s on this device?</string>
+    <string name="deeplink_join_title">Join Space?</string>
+    <string name="deeplink_join_message">Sign in and open the invited Space on %1$s?</string>
+    <string name="deeplink_confirm_open">Open Space</string>
+    <string name="deeplink_confirm_join">Join</string>
+    <string name="deeplink_join_failed">That invitation link is no longer valid or could not be redeemed.</string>
+
+    <!-- Chrome Custom Tabs OIDC -->
+    <string name="oidc_browser_unavailable">No browser is available to finish sign-in.</string>
+    <string name="oidc_start_failed">Could not start sign-in. Try again.</string>
 </resources>

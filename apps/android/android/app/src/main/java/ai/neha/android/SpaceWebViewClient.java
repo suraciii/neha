@@ -32,7 +32,17 @@ final class SpaceWebViewClient extends WebViewClient {
         String scheme = lower(url.getScheme());
         if (scheme.equals("http") || scheme.equals("https")) {
             String target = url.toString();
-            if (activity.isSpaceAddress(target)) return false;
+            if (activity.isSpaceAddress(target)) {
+                if (request.isForMainFrame()) {
+                    String activeOrigin = activity.activeSpaceOrigin();
+                    String provider = OidcHandoff.extractOAuthStartProvider(activeOrigin, target);
+                    if (provider != null) {
+                        activity.startCustomTabsOAuth(activeOrigin, provider, activeOrigin + "/", false);
+                        return true;
+                    }
+                }
+                return false;
+            }
             if (request.isForMainFrame()) {
                 String rootOrigin = activity.activeRootOrigin();
                 if (rootOrigin != null && SpaceBootstrap.isSpaceToRootTarget(rootOrigin, target)) {

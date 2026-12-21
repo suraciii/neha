@@ -53,10 +53,15 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -117,6 +122,8 @@ public class MainActivity extends BridgeActivity {
     private WebView local;
     private WebView space;
     private AppUpdater updater;
+    private CustomTabsAuth customTabsAuth;
+    private AlertDialog deepLinkDialog;
     private FrameLayout authLayer;
     private WebView auth;
     private Button authClose;
@@ -165,6 +172,7 @@ public class MainActivity extends BridgeActivity {
         local = getBridge().getWebView();
         configureLocalWebView();
         createSpaceWebView();
+        customTabsAuth = new CustomTabsAuth(this);
         applySurfaceTheme();
         if (updater != null) updater.start();
         fileChooserLauncher = registerForActivityResult(
@@ -199,8 +207,21 @@ public class MainActivity extends BridgeActivity {
         );
         watchBack();
 
-        String saved = new SpaceStore(this).spaces().activeOrigin();
-        if (saved != null) openSpace(saved);
+        if (handleIncomingIntent(getIntent())) {
+            clearHandledIntent();
+        } else {
+            String saved = new SpaceStore(this).spaces().activeOrigin();
+            if (saved != null) openSpace(saved);
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (handleIncomingIntent(intent)) {
+            clearHandledIntent();
+        }
     }
 
     @Override
@@ -224,6 +245,7 @@ public class MainActivity extends BridgeActivity {
         if (auth != null) auth.onResume();
         if (rootView != null) rootView.onResume();
         if (updater != null) updater.onResume();
+        if (customTabsAuth != null) customTabsAuth.pokePoll();
     }
 
     @Override
@@ -238,6 +260,11 @@ public class MainActivity extends BridgeActivity {
         openGeneration++;
         cancelPendingFileChooser();
         denyAllMediaPermissions();
+        dismissDeepLinkDialog();
+        if (customTabsAuth != null) {
+            customTabsAuth.cancel();
+            customTabsAuth = null;
+        }
         closeRoot();
         closeAuth();
         if (space != null) {
@@ -434,8 +461,17 @@ public class MainActivity extends BridgeActivity {
     }
 
     void openSpace(String url, boolean discoverBootstrap) {
+        if (OidcHandoff.extractSpaceInviteToken(url) != null && customTabsAuth != null) {
+            customTabsAuth.maybeStartInvite(url, () -> openSpaceDirect(url, discoverBootstrap));
+            return;
+        }
+        openSpaceDirect(url, discoverBootstrap);
+    }
+
+    private void openSpaceDirect(String url, boolean discoverBootstrap) {
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed()) return;
+            if (customTabsAuth != null) customTabsAuth.cancel();
             lastRequested = url;
             if (space == null || local == null) return;
             closeAuth();
@@ -536,6 +572,7 @@ public class MainActivity extends BridgeActivity {
     void showChooser(String query) {
         runOnUiThread(() -> {
             openGeneration++;
+            if (customTabsAuth != null) customTabsAuth.cancel();
             closeAuth();
             closeRoot();
             lastRequested = null;
@@ -597,6 +634,293 @@ public class MainActivity extends BridgeActivity {
             if (local != null) local.setVisibility(View.GONE);
             if (updater != null) updater.setSpaceVisible(true);
         });
+    }
+
+    /** Returns the active Space origin, or null. */
+    String activeSpaceOrigin() {
+        return new SpaceStore(this).spaces().activeOrigin();
+    }
+
+    /** Starts a Chrome Custom Tabs OIDC sign-in handoff for the given provider. */
+    void startCustomTabsOAuth(
+        String rootOrigin,
+        String provider,
+        String targetUrl,
+        boolean reloadRootOverlay
+    ) {
+        if (customTabsAuth == null) return;
+        customTabsAuth.startOAuth(rootOrigin, provider, targetUrl, reloadRootOverlay);
+    }
+
+    /** Applies an approved Custom Tabs OIDC session by reloading the active surface. */
+    void onCustomTabsOAuthApproved(String rootOrigin, String targetUrl, boolean reloadRootOverlay) {
+        if (reloadRootOverlay && rootView != null) {
+            rootView.reload();
+            return;
+        }
+        String destination = targetUrl != null ? targetUrl : (rootOrigin + "/");
+        SpaceAddress parsed;
+        try {
+            parsed = SpaceAddress.parse(destination);
+        } catch (IllegalArgumentException invalid) {
+            showChooser();
+            return;
+        }
+        SpaceStore store = new SpaceStore(this);
+        if (store.savedOrigin(parsed.origin()) == null) {
+            try {
+                if (!store.add(parsed.origin())) {
+                    Toast.makeText(
+                        this,
+                        getString(R.string.error_space_limit, SpaceList.MAX_SPACES),
+                        Toast.LENGTH_LONG
+                    ).show();
+                    showChooser();
+                    return;
+                }
+            } catch (IllegalArgumentException conflict) {
+                Toast.makeText(this, R.string.error_hostname_conflict, Toast.LENGTH_LONG).show();
+                showChooser();
+                return;
+            }
+        } else {
+            store.switchTo(parsed.origin());
+        }
+        openSpaceDirect(parsed.page(), true);
+    }
+
+    private void clearHandledIntent() {
+        Intent cleared = new Intent(Intent.ACTION_MAIN);
+        setIntent(cleared);
+    }
+
+    private boolean handleIncomingIntent(Intent intent) {
+        if (intent == null) return false;
+
+        // 1. UnifiedPush notification tap (internal extras; only trusted for saved Spaces).
+        String pushOrigin = intent.getStringExtra(UnifiedPushManager.EXTRA_PUSH_ORIGIN);
+        String pushPath = intent.getStringExtra(UnifiedPushManager.EXTRA_PUSH_PATH);
+        if (pushOrigin != null) {
+            SpaceStore store = new SpaceStore(this);
+            String saved = store.savedOrigin(pushOrigin);
+            String target = saved == null
+                ? null
+                : PushPayload.resolveTargetUrl(saved, pushPath == null ? "/" : pushPath);
+            if (saved != null && target != null) {
+                store.switchTo(saved);
+                openSpaceDirect(target, true);
+                return true;
+            }
+            return false;
+        }
+
+        String action = intent.getAction();
+        // 2. neha:// deep links (ACTION_VIEW).
+        if (Intent.ACTION_VIEW.equals(action)) {
+            DeepLink link = DeepLink.parseUri(intent.getDataString());
+            if (link == null) return false;
+            if (link.kind() == DeepLink.Kind.AUTH_DONE) {
+                if (customTabsAuth != null) customTabsAuth.pokePoll();
+                return true;
+            }
+            if (link.kind() == DeepLink.Kind.JOIN) {
+                confirmAndRedeemJoin(link);
+                return true;
+            }
+            if (link.kind() == DeepLink.Kind.OPEN) {
+                handleDeepLinkOpen(link);
+                return true;
+            }
+            return false;
+        }
+
+        // 3. Shared HTTPS Space or invitation links (ACTION_SEND text/plain).
+        if (Intent.ACTION_SEND.equals(action) && "text/plain".equals(intent.getType())) {
+            String shared = intent.getStringExtra(Intent.EXTRA_TEXT);
+            DeepLink link = DeepLink.parseSharedText(shared);
+            if (link == null) return false;
+            handleDeepLinkOpen(link);
+            return true;
+        }
+
+        return false;
+    }
+
+    private void handleDeepLinkOpen(DeepLink link) {
+        SpaceStore store = new SpaceStore(this);
+        SpaceList list = store.spaces();
+        if (list.savedOrigin(link.origin()) != null) {
+            store.switchTo(link.origin());
+            openSpace(link.url());
+            return;
+        }
+        if (list.hasHostnameConflict(link.origin())) {
+            Toast.makeText(this, R.string.error_hostname_conflict, Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (list.origins().size() >= SpaceList.MAX_SPACES) {
+            Toast.makeText(
+                this,
+                getString(R.string.error_space_limit, SpaceList.MAX_SPACES),
+                Toast.LENGTH_LONG
+            ).show();
+            return;
+        }
+        dismissDeepLinkDialog();
+        AlertDialog dialog = new AlertDialog.Builder(
+            this,
+            androidx.appcompat.R.style.Theme_AppCompat_DayNight_Dialog
+        )
+            .setTitle(R.string.deeplink_open_title)
+            .setMessage(getString(R.string.deeplink_open_message, link.origin()))
+            .setPositiveButton(R.string.deeplink_confirm_open, (ignored, which) -> {
+                SpaceStore confirmStore = new SpaceStore(this);
+                try {
+                    if (!confirmStore.add(link.origin())) {
+                        Toast.makeText(
+                            this,
+                            getString(R.string.error_space_limit, SpaceList.MAX_SPACES),
+                            Toast.LENGTH_LONG
+                        ).show();
+                        return;
+                    }
+                } catch (IllegalArgumentException conflict) {
+                    Toast.makeText(this, R.string.error_hostname_conflict, Toast.LENGTH_LONG).show();
+                    return;
+                }
+                openSpace(link.url());
+            })
+            .setNegativeButton(R.string.action_cancel, null)
+            .create();
+        deepLinkDialog = dialog;
+        dialog.show();
+    }
+
+    private void confirmAndRedeemJoin(DeepLink link) {
+        dismissDeepLinkDialog();
+        AlertDialog dialog = new AlertDialog.Builder(
+            this,
+            androidx.appcompat.R.style.Theme_AppCompat_DayNight_Dialog
+        )
+            .setTitle(R.string.deeplink_join_title)
+            .setMessage(getString(R.string.deeplink_join_message, link.origin()))
+            .setPositiveButton(R.string.deeplink_confirm_join, (ignored, which) -> redeemJoin(link))
+            .setNegativeButton(R.string.action_cancel, null)
+            .create();
+        deepLinkDialog = dialog;
+        dialog.show();
+    }
+
+    private void redeemJoin(DeepLink link) {
+        new Thread(
+            () -> {
+                HttpURLConnection conn = null;
+                String redeemedUrl = null;
+                List<String> hostCookies = Collections.emptyList();
+                try {
+                    byte[] body = DeepLink.buildRedeemRequestBody(link.code())
+                        .getBytes(StandardCharsets.UTF_8);
+                    conn = (HttpURLConnection) new URL(
+                        link.origin() + "/api/host/space-invitations/desktop-redeem"
+                    ).openConnection();
+                    conn.setRequestMethod("POST");
+                    conn.setInstanceFollowRedirects(false);
+                    conn.setConnectTimeout(8000);
+                    conn.setReadTimeout(8000);
+                    conn.setRequestProperty("Accept", "application/json");
+                    conn.setRequestProperty("Content-Type", "application/json");
+                    conn.setDoOutput(true);
+                    conn.setFixedLengthStreamingMode(body.length);
+                    try (OutputStream out = conn.getOutputStream()) {
+                        out.write(body);
+                    }
+                    int status = conn.getResponseCode();
+                    if (status >= 200 && status < 300) {
+                        List<String> setCookies = new ArrayList<>();
+                        Map<String, List<String>> headers = conn.getHeaderFields();
+                        if (headers != null) {
+                            for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
+                                if (
+                                    entry.getKey() != null
+                                        && entry.getKey().equalsIgnoreCase("Set-Cookie")
+                                        && entry.getValue() != null
+                                ) {
+                                    setCookies.addAll(entry.getValue());
+                                }
+                            }
+                        }
+                        hostCookies = OidcHandoff.extractHostSetCookies(setCookies);
+                        try (InputStream in = conn.getInputStream()) {
+                            ByteArrayOutputStream out = new ByteArrayOutputStream();
+                            byte[] buf = new byte[2048];
+                            int total = 0;
+                            int read;
+                            while ((read = in.read(buf)) != -1) {
+                                total += read;
+                                if (total > 16 * 1024) break;
+                                out.write(buf, 0, read);
+                            }
+                            if (total <= 16 * 1024) {
+                                redeemedUrl = DeepLink.parseRedeemResponseUrl(
+                                    new String(out.toByteArray(), StandardCharsets.UTF_8)
+                                );
+                            }
+                        }
+                    }
+                } catch (IOException | RuntimeException ignored) {
+                    redeemedUrl = null;
+                } finally {
+                    if (conn != null) conn.disconnect();
+                }
+
+                String finalUrl = redeemedUrl;
+                List<String> finalCookies = hostCookies;
+                if (finalUrl == null) {
+                    runOnUiThread(() -> {
+                        if (!isFinishing() && !isDestroyed()) {
+                            Toast.makeText(this, R.string.deeplink_join_failed, Toast.LENGTH_LONG).show();
+                        }
+                    });
+                    return;
+                }
+                String targetOrigin = SpaceAddress.originOf(finalUrl);
+                SpaceBootstrap bootstrap = targetOrigin == null
+                    ? null
+                    : NehaSpacePlugin.fetchBootstrap(targetOrigin);
+
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed() || targetOrigin == null) return;
+                    CookieManager cookies = CookieManager.getInstance();
+                    for (String header : finalCookies) {
+                        cookies.setCookie(link.origin(), header);
+                    }
+                    cookies.flush();
+
+                    SpaceStore store = new SpaceStore(this);
+                    try {
+                        if (!store.saveSpaceWithBootstrap(targetOrigin, bootstrap)) {
+                            Toast.makeText(
+                                this,
+                                getString(R.string.error_space_limit, SpaceList.MAX_SPACES),
+                                Toast.LENGTH_LONG
+                            ).show();
+                            return;
+                        }
+                    } catch (IllegalArgumentException conflict) {
+                        Toast.makeText(this, R.string.error_hostname_conflict, Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    openSpaceDirect(finalUrl, false);
+                });
+            },
+            "neha-deeplink-redeem"
+        ).start();
+    }
+
+    private void dismissDeepLinkDialog() {
+        AlertDialog dialog = deepLinkDialog;
+        deepLinkDialog = null;
+        if (dialog != null) dialog.dismiss();
     }
 
     /** Returns the active Space's validated deployment root origin, or null. */
@@ -843,6 +1167,7 @@ public class MainActivity extends BridgeActivity {
         if (SpaceAddress.sameOrigin(url, origin)) {
             lastRequested = origin;
             lastSpaceUrl = SpaceBootstrap.isHandoffPath(url) ? origin + "/" : url;
+            UnifiedPushManager.syncSessionIfNeeded(this, origin);
             return;
         }
         if (SpaceAddress.canonicalLocalRedirect(origin, url)) {
@@ -850,6 +1175,7 @@ public class MainActivity extends BridgeActivity {
             if (canonical != null) {
                 if (store.replaceOrigin(origin, canonical)) lastRequested = canonical;
                 lastSpaceUrl = url;
+                UnifiedPushManager.syncSessionIfNeeded(this, canonical);
             }
         }
     }

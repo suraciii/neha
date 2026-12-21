@@ -54,8 +54,13 @@ camera access is refused, type the address instead; manual entry keeps working.
 ## What the app does
 
 - A link outside the Space opens in your browser.
-- A provider sign-in the Space starts opens in a Neha window and returns to the
-  same Space; the window closes when the Space answers.
+- External OIDC identity provider sign-in opens in Chrome Custom Tabs using the
+  deployment's `/api/host/connect` handoff and returns to the app automatically
+  through `neha://auth-done`; MCP sign-in stays in an in-app bridge-free window.
+- Deep links (`neha://join`, `neha://open`, `neha://auth-done`) and plain-text
+  `https://` Space or invitation links shared from other apps open in Neha,
+  confirming unknown origins or join codes in a native dialog before saving or
+  redeeming.
 - A File in a Chat downloads to Android's Downloads folder.
 - A Space that cannot be reached shows a retry screen; it holds no offline
   Messages.
@@ -103,10 +108,19 @@ development build is `0.0.0-dev`.
 
 ## Notifications
 
-The Android app does not receive notifications: Android's system WebView has no
-Web Push, so Settings → Personal → Notifications states that this client cannot
-receive them. Use the installed browser client on the Space's public origin,
-including in a desktop browser, for notifications.
+Android's system WebView has no browser Web Push, so the Android shell supports
+native push notifications via **UnifiedPush** (for example with ntfy or
+NextPush). When one or more UnifiedPush distributors are installed on the
+device, the Spaces screen shows a **Notifications (UnifiedPush)** section at the
+bottom where you can pick a distributor and enable notifications per Space. When
+no distributor is installed, the section stays hidden.
+
+Each Space gets its own P-256 encryption keypair and authenticates incoming
+messages with RFC 8291 `aes128gcm` decryption before showing a body-free local
+notification. Removing a Space unregisters its subscription before signing out.
+Server-side Space, Bot, Group, and Board mute settings apply automatically. If
+you do not use UnifiedPush, you can also install the browser client on the
+Space's public HTTPS origin for Web Push.
 
 ## Build it yourself
 

@@ -42,4 +42,26 @@
     <string name="media_permission_microphone">麦克风</string>
     <string name="media_permission_camera_microphone">相机和麦克风</string>
     <string name="file_chooser_camera_permission_denied">请允许相机权限以拍照。</string>
+
+    <!-- UnifiedPush notifications -->
+    <string name="push_channel_name">Space 通知</string>
+    <string name="push_channel_description">来自已连接 Space 的通知。</string>
+    <string name="push_permission_denied">请允许通知权限以开启 UnifiedPush。</string>
+    <string name="error_push_bundled_only">仅在 Neha 应用内可管理通知设置。</string>
+    <string name="error_push_distributor_required">请先选择一个已安装的 UnifiedPush 分发器。</string>
+    <string name="error_push_signin_required">请先登录这个 Space，再开启通知。</string>
+    <string name="error_push_unavailable">暂时无法为此 Space 开启通知。</string>
+
+    <!-- Deep links and shared addresses -->
+    <string name="deeplink_open_title">连接到这个 Space？</string>
+    <string name="deeplink_open_message">要在此设备上保存并打开 %1$s 吗？</string>
+    <string name="deeplink_join_title">加入 Space？</string>
+    <string name="deeplink_join_message">要登录并打开 %1$s 上的受邀 Space 吗？</string>
+    <string name="deeplink_confirm_open">打开 Space</string>
+    <string name="deeplink_confirm_join">加入</string>
+    <string name="deeplink_join_failed">该邀请链接已失效或无法兑现。</string>
+
+    <!-- Chrome Custom Tabs OIDC -->
+    <string name="oidc_browser_unavailable">没有可用的浏览器来完成登录。</string>
+    <string name="oidc_start_failed">无法发起登录，请重试。</string>
 </resources>
