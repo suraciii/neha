@@ -4625,7 +4625,7 @@ mod process_events {
                 cleared.watch_idle_secs,
                 cleared.watch_max_secs
             ),
-            (None, None, None)
+            (None, None, Some(900))
         );
         running.shutdown().await;
     }
@@ -4697,8 +4697,8 @@ mod process_events {
                 cleared.watch_idle_secs,
                 cleared.watch_max_secs
             ),
-            (None, None, None),
-            "the spent generation is cleared after the wake"
+            (None, None, Some(10)),
+            "the spent generation is cleared after the wake while watch_max_secs stays for renewals"
         );
         running.shutdown().await;
     }
@@ -5007,7 +5007,17 @@ mod process_events {
             "old-exit",
             BackgroundProcessStatus::Exited,
         );
-        old_exit.exited_at = Some(now_millis() - 3_600_000);
+        old_exit.exited_at = Some(now_millis() - 8 * 86_400_000);
+        let mut one_hour_exit = row(
+            computer,
+            bot,
+            chat,
+            acting,
+            &owner,
+            "one-hour-exit",
+            BackgroundProcessStatus::Exited,
+        );
+        one_hour_exit.exited_at = Some(now_millis() - 3_600_000);
         let mut new_exit = row(
             computer,
             bot,
@@ -5018,13 +5028,21 @@ mod process_events {
             BackgroundProcessStatus::Exited,
         );
         new_exit.exited_at = Some(now_millis());
-        for row in [expired, live, old_exit, new_exit] {
+        for row in [expired, live, old_exit, one_hour_exit, new_exit] {
             plane.store.insert_background_process(row).await.unwrap();
         }
         store_launch_secrets(
             plane.secrets.as_ref(),
             computer,
             "expired",
+            &LaunchSecrets::default(),
+        )
+        .await
+        .unwrap();
+        store_launch_secrets(
+            plane.secrets.as_ref(),
+            computer,
+            "one-hour-exit",
             &LaunchSecrets::default(),
         )
         .await
@@ -5063,7 +5081,22 @@ mod process_events {
                 .await
                 .unwrap()
                 .is_none(),
-            "an exited tombstone past retention is reaped"
+            "an exited tombstone past the 7-day metadata retention is reaped"
+        );
+        assert!(
+            plane
+                .store
+                .background_process(computer, "one-hour-exit".to_owned())
+                .await
+                .unwrap()
+                .is_some(),
+            "an exited row inside the 7-day metadata retention stays copyable"
+        );
+        assert!(
+            load_launch_secrets(plane.secrets.as_ref(), computer, "one-hour-exit")
+                .await
+                .is_none(),
+            "sealed launch secrets still clear after the 30-minute output-buffer window"
         );
         assert!(
             plane
@@ -5075,6 +5108,66 @@ mod process_events {
             "a fresh tombstone keeps the final exit readable"
         );
         delete_launch_secrets(plane.secrets.as_ref(), computer, "live").await;
+    }
+
+    #[tokio::test]
+    async fn renewing_a_silence_watch_without_max_secs_preserves_the_existing_ceiling() {
+        let space = TestSpace::open().await;
+        let plane = space.deps().plane.clone();
+        let (computer, bot, chat, acting) = (Id::new(), Id::new(), Id::new(), Id::new());
+        let owner = owner_key(chat, None, acting);
+        let mut proc_row = row(
+            computer,
+            bot,
+            chat,
+            acting,
+            &owner,
+            "watch-keep-max",
+            BackgroundProcessStatus::Running,
+        );
+        proc_row.watch_id = Some(1);
+        proc_row.watch_idle_secs = Some(180);
+        proc_row.watch_max_secs = Some(1800);
+        plane
+            .store
+            .insert_background_process(proc_row)
+            .await
+            .unwrap();
+
+        // Exercise the real post-fire renewal path: firing clears the spent
+        // watch generation first, then the wake Run renews with only idle_secs.
+        assert_eq!(
+            plane
+                .store
+                .clear_background_process_watch(computer, "watch-keep-max".to_owned(), 1)
+                .await
+                .unwrap(),
+            1
+        );
+
+        neha_bot::process_events::record_watch_request(
+            &plane,
+            computer,
+            "watch-keep-max",
+            Some(2),
+            Some(180),
+            None,
+        )
+        .await;
+
+        let updated = plane
+            .store
+            .background_process(computer, "watch-keep-max".to_owned())
+            .await
+            .unwrap()
+            .expect("process row present");
+        assert_eq!(updated.watch_id, Some(2));
+        assert_eq!(updated.watch_idle_secs, Some(180));
+        assert_eq!(
+            updated.watch_max_secs,
+            Some(1800),
+            "renewing a fired watch without watch_max_secs preserves the previously configured ceiling"
+        );
     }
 }
 

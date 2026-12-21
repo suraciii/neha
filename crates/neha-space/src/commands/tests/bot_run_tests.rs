@@ -2475,6 +2475,44 @@ mod approval {
     }
 
     #[tokio::test]
+    async fn a_process_event_wake_on_allow_policy_skips_first_use_local() {
+        let panel = panel_with("local", false, None).await;
+        panel.set_policy(LocalExecutionPolicy::Allow);
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state.attended_runs.remove(&panel.run.id);
+            state.runs.get_mut(&panel.run.id).expect("the Run").origin =
+                neha::record::RunOrigin::ProcessEvent;
+        }
+
+        // Read-only shell commands run directly on a ProcessEvent wake instead
+        // of triggering an un-persisting FirstUseLocal loop.
+        assert!(matches!(
+            panel.plan("shell", json!({"command": "git status"})),
+            ApprovalPlan::Allow(_)
+        ));
+
+        // Mutating commands proceed to auto-reviewable Review, not FirstUseLocal.
+        let card = wait_card(panel.plan(
+            "process_start",
+            json!({"command": "codex exec 'fix'", "wait_ms": 0}),
+        ));
+        assert_eq!(card.reason, ApprovalReason::Review);
+        assert!(card.auto_review);
+        assert_eq!(card.lasting_scope, None);
+
+        // process_write during a ProcessEvent wake stays human-only Review (no
+        // auto-review, no FirstUseLocal loop).
+        let card = wait_card(panel.plan(
+            neha_loop::tools::PROCESS_WRITE,
+            json!({"session": "bg-1", "input": "y\n"}),
+        ));
+        assert_eq!(card.reason, ApprovalReason::Review);
+        assert!(!card.auto_review);
+        assert_eq!(card.lasting_scope, None);
+    }
+
+    #[tokio::test]
     async fn external_taint_reviews_mutations_but_not_reads() {
         let panel = panel_with("local", false, None).await;
         panel.set_policy(LocalExecutionPolicy::Allow);

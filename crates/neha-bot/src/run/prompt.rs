@@ -1205,6 +1205,9 @@ pub(crate) fn prompt_for_with_previews_and_memories_and_locale(
                 .replace(SOLO_LOCAL_SPACE_PROMPT, ""),
         );
         prompt.push_str(&tool_language_prompt(locale));
+        if let Some(computers) = multi_computer_prompt(state, run, bot, links) {
+            prompt.push_str(&computers);
+        }
         if group {
             prompt.push_str(SUBAGENT_GROUP_CONTEXT_PROMPT);
         }

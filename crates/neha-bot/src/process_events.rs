@@ -32,10 +32,29 @@ use tokio::sync::mpsc::Receiver;
 use tokio::sync::mpsc::UnboundedReceiver;
 use zeroize::Zeroizing;
 
-use crate::ports::{BotLinksPort, BotSecrets, PlaneHolder};
+use crate::ports::{BotHost, BotLinksPort, BotSecrets, PlaneHolder};
 use crate::process_sessions::{LaunchSecrets, ProcessSessions};
 use crate::run::process_wake::{EndStage, WakeOutcome, has_final_output};
+use futures_util::future::BoxFuture;
 use neha_record::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
+
+/// Re-evaluates bound Board Tasks in one Thread after a `notify_on_exit`
+/// background process ends or is removed without appending a wake Run.
+pub trait BoardTaskSettler: Send + Sync {
+    /// Settles or rebinds any bound Board Tasks in `(chat, thread)`.
+    fn settle_thread_tasks<'a>(&'a self, chat: Id, thread: Id)
+    -> BoxFuture<'a, Result<(), String>>;
+}
+
+impl BoardTaskSettler for Arc<dyn BotHost> {
+    fn settle_thread_tasks<'a>(
+        &'a self,
+        chat: Id,
+        thread: Id,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        BotHost::settle_thread_tasks(self.as_ref(), chat, thread)
+    }
+}
 
 /// The most writes one Computer's event worker may have queued.
 ///
@@ -786,6 +805,16 @@ async fn wake_ended(
             .process_sessions()
             .note_user_stop_reported(computer, session);
     }
+    if matches!(outcome, WakeOutcome::Refused)
+        && let Ok(Some(row)) = plane
+            .store
+            .background_process(computer, session.to_owned())
+            .await
+        && row.notify_on_exit
+    {
+        let thread = row.thread_id.unwrap_or(row.origin_message_id);
+        let _ = plane.host.settle_thread_tasks(row.chat_id, thread).await;
+    }
     outcome.settled()
 }
 
@@ -1145,6 +1174,8 @@ pub async fn stop_background(
         .await
     {
         Ok(Some(row)) if row.owner_key == owner_key => {
+            let notify_was_running =
+                row.status == BackgroundProcessStatus::Running && row.notify_on_exit;
             let _ = plane
                 .store
                 .delete_background_process(computer, row.session_id.clone())
@@ -1156,6 +1187,10 @@ pub async fn stop_background(
             plane
                 .links
                 .notify_background_changed(computer, Some(row.acting_user_id));
+            if notify_was_running {
+                let thread = row.thread_id.unwrap_or(row.origin_message_id);
+                let _ = plane.host.settle_thread_tasks(row.chat_id, thread).await;
+            }
         }
         Ok(Some(_)) | Ok(None) => {}
         Err(error) => log_failure("stop", error),
@@ -1192,15 +1227,29 @@ pub async fn startup_reconcile(
     let rows = plane.store.background_processes_all().await?;
     let local_hosted = plane.in_process_hosted;
     let sessions = plane.process_sessions();
+    let now = now_millis();
+    let output_retention =
+        i64::try_from(neha::computer::EXITED_BACKGROUND_RETENTION.as_millis()).unwrap_or(i64::MAX);
     for row in rows {
         if row.status == BackgroundProcessStatus::Exited {
-            // An exited tombstone inside its retention window still answers
-            // reads and wakes, so its launch rules must survive the restart
-            // exactly like a running session's. The retention sweep deletes
-            // the row and its sealed secret together.
-            let launch =
-                load_launch_secrets(plane.secrets.as_ref(), row.computer_id, &row.session_id).await;
-            sessions.hydrate_background(&row, launch);
+            let inside_output_retention = row
+                .exited_at
+                .or(Some(row.updated_at))
+                .is_some_and(|exited| exited.saturating_add(output_retention) > now);
+            if inside_output_retention {
+                // An exited tombstone inside the Computer's 30-minute output
+                // buffer window still answers reads and wakes, so its launch
+                // rules survive the restart. Beyond 30 minutes only SQL
+                // metadata (cwd/session id) stays copyable, and launch secrets
+                // are not kept in RAM or SQL.
+                let launch =
+                    load_launch_secrets(plane.secrets.as_ref(), row.computer_id, &row.session_id)
+                        .await;
+                sessions.hydrate_background(&row, launch);
+            } else {
+                delete_launch_secrets(plane.secrets.as_ref(), row.computer_id, &row.session_id)
+                    .await;
+            }
             continue;
         }
         let stale_in_process = local_hosted
@@ -1248,6 +1297,7 @@ pub struct Cleanup<'a> {
     secrets: &'a dyn BotSecrets,
     links: &'a dyn BotLinksPort,
     sessions: Arc<ProcessSessions>,
+    settler: Option<&'a dyn BoardTaskSettler>,
 }
 
 impl<'a> Cleanup<'a> {
@@ -1263,7 +1313,15 @@ impl<'a> Cleanup<'a> {
             secrets,
             links,
             sessions,
+            settler: None,
         }
+    }
+
+    /// Attaches a Board Task settler so removing a `notify_on_exit` process
+    /// re-evaluates any bound Board Task waiting on it.
+    pub fn with_settler(mut self, settler: &'a dyn BoardTaskSettler) -> Self {
+        self.settler = Some(settler);
+        self
     }
 
     /// Ends every background process one Bot started.
@@ -1396,8 +1454,13 @@ impl<'a> Cleanup<'a> {
             return;
         }
         let mut scopes: BTreeMap<(Id, Id, String), ()> = BTreeMap::new();
+        let mut settle_threads: HashSet<(Id, Id)> = HashSet::new();
         for row in &rows {
             scopes.insert((row.computer_id, row.bot_id, row.owner_key.clone()), ());
+            if row.status == BackgroundProcessStatus::Running && row.notify_on_exit {
+                settle_threads
+                    .insert((row.chat_id, row.thread_id.unwrap_or(row.origin_message_id)));
+            }
         }
         for ((computer, bot, owner_key), ()) in scopes {
             self.stop_scope(computer, bot, Some(&owner_key), None);
@@ -1415,6 +1478,11 @@ impl<'a> Cleanup<'a> {
                 .forget_background(row.computer_id, &row.session_id);
             self.links
                 .notify_background_changed(row.computer_id, Some(row.acting_user_id));
+        }
+        if let Some(settler) = self.settler {
+            for (chat, thread) in settle_threads {
+                let _ = settler.settle_thread_tasks(chat, thread).await;
+            }
         }
     }
 
@@ -1475,13 +1543,17 @@ pub async fn reap_computer(deps: &crate::run::RunDeps, computer: Id, reason: &st
     stop_and_forget(Some(deps), &deps.plane, rows, Some(reason)).await;
 }
 
-/// Sweeps expired Hosted lifetimes and retention-expired tombstones.
+/// Sweeps expired Hosted lifetimes, expired output-buffer launch secrets, and
+/// metadata-retention-expired tombstones.
 ///
-/// The Computer enforces the same two limits locally even while disconnected;
-/// this Space-side sweep is the belt to that brace. A row whose Space-side
-/// deadline passed is stopped and forgotten, and a wake is sent once when the
-/// process asked for one. An exited tombstone is removed after the same
-/// retention the Computer gives its own record.
+/// The Computer enforces Hosted lifetime and the 30-minute output-buffer
+/// retention locally even while disconnected; this Space-side sweep is the
+/// belt to that brace. A row whose Space-side lifetime deadline passed is
+/// stopped and forgotten, and a wake is sent once when the process asked for
+/// one. An exited row drops its sealed launch secrets and in-memory session
+/// handle once the Computer's 30-minute output window passes, while keeping
+/// its SQL metadata row (working directory, command summary, session id)
+/// copyable until the 7-day metadata retention expires.
 pub async fn sweep(plane: Arc<PlaneHolder>) {
     // A Space that never installed Run dependencies (a unit test) still reaps
     // expired rows; it just cannot append the terminal wake.
@@ -1497,9 +1569,13 @@ pub async fn sweep(plane: Arc<PlaneHolder>) {
         }
     };
     let now = now_millis();
-    let retention =
+    let output_retention =
         i64::try_from(neha::computer::EXITED_BACKGROUND_RETENTION.as_millis()).unwrap_or(i64::MAX);
+    let metadata_retention =
+        i64::try_from(neha::computer::EXITED_BACKGROUND_METADATA_RETENTION.as_millis())
+            .unwrap_or(i64::MAX);
     let mut expired = Vec::new();
+    let mut scrub_secrets = Vec::new();
     let mut reaped = Vec::new();
     for row in rows {
         match row.status {
@@ -1509,12 +1585,11 @@ pub async fn sweep(plane: Arc<PlaneHolder>) {
                 }
             }
             BackgroundProcessStatus::Exited => {
-                if row
-                    .exited_at
-                    .or(Some(row.updated_at))
-                    .is_some_and(|exited| exited.saturating_add(retention) <= now)
-                {
+                let exited = row.exited_at.or(Some(row.updated_at));
+                if exited.is_some_and(|at| at.saturating_add(metadata_retention) <= now) {
                     reaped.push(row);
+                } else if exited.is_some_and(|at| at.saturating_add(output_retention) <= now) {
+                    scrub_secrets.push(row);
                 }
             }
         }
@@ -1527,6 +1602,13 @@ pub async fn sweep(plane: Arc<PlaneHolder>) {
             Some("the Hosted Computer's background-process lifetime limit was reached"),
         )
         .await;
+    }
+    if !scrub_secrets.is_empty() {
+        let sessions = plane.process_sessions();
+        for row in scrub_secrets {
+            delete_launch_secrets(plane.secrets.as_ref(), row.computer_id, &row.session_id).await;
+            sessions.forget_background(row.computer_id, &row.session_id);
+        }
     }
     if !reaped.is_empty() {
         stop_and_forget(deps.as_ref(), &plane, reaped, None).await;
@@ -1552,6 +1634,7 @@ async fn stop_and_forget(
         secrets: plane.secrets.as_ref(),
         links: plane.links.as_ref(),
         sessions: plane.process_sessions(),
+        settler: Some(&plane.host),
     };
     // Stop the computers first; the rows are still readable for the wake text.
     // Every scope names its own session: this list is a selected subset (one
@@ -1600,6 +1683,7 @@ async fn stop_and_forget(
             )
             .await;
         }
+        let notify_was_running = running && row.notify_on_exit;
         if let Err(error) = plane
             .store
             .delete_background_process(row.computer_id, row.session_id.clone())
@@ -1614,6 +1698,10 @@ async fn stop_and_forget(
         plane
             .links
             .notify_background_changed(row.computer_id, Some(row.acting_user_id));
+        if notify_was_running {
+            let thread = row.thread_id.unwrap_or(row.origin_message_id);
+            let _ = plane.host.settle_thread_tasks(row.chat_id, thread).await;
+        }
     }
 }
 
@@ -1630,7 +1718,22 @@ pub async fn record_watch_request(
     max_secs: Option<u32>,
 ) {
     let idle = watch.filter(|secs| *secs > 0);
-    let max = idle.map(|_| max_secs.unwrap_or(neha::computer::DEFAULT_WATCH_MAX_SECS));
+    let existing_max = if idle.is_some() && max_secs.is_none() {
+        plane
+            .store
+            .background_process(computer, session.to_owned())
+            .await
+            .ok()
+            .flatten()
+            .and_then(|row| row.watch_max_secs)
+    } else {
+        None
+    };
+    let max = idle.map(|_| {
+        max_secs
+            .or(existing_max)
+            .unwrap_or(neha::computer::DEFAULT_WATCH_MAX_SECS)
+    });
     let watch_id = idle.and(watch_id);
     if let Err(error) = plane
         .store

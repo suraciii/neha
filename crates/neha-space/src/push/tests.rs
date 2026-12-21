@@ -3191,3 +3191,101 @@ async fn a_card_only_process_wake_notifies_after_hot_eviction() {
     assert_eq!(notice.account, owner);
     assert_eq!(notice.kind, "finished");
 }
+
+#[tokio::test]
+async fn takeover_request_emits_web_push_and_ignores_control_or_answered_waits() {
+    let (state, user, _bot, chat, run) = state();
+    let (_directory, push) = push().await;
+    push.subscribe(
+        user,
+        Id::new(),
+        "https://push.example.com/a".to_owned(),
+        P256DH.to_owned(),
+        AUTH.to_owned(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let takeover_event = event(
+        EventKind::RunWaiting,
+        user,
+        serde_json::json!({
+            "run": run,
+            "reason": "takeover",
+            "text": "Sign in to GitHub on the screen",
+        }),
+    );
+    let notice = push
+        .notices(&takeover_event, &state)
+        .into_iter()
+        .next()
+        .expect("an unanswered Takeover wait emits a push notice");
+    assert_eq!(notice.kind, "takeover");
+    assert_eq!(notice.account, user);
+    assert_eq!(notice.url, format!("/?chat={chat}&takeover={run}"));
+    assert_eq!(notice.run, Some(run));
+
+    // A passive Control pause or an answered Takeover emits nothing.
+    let control_event = event(
+        EventKind::RunWaiting,
+        user,
+        serde_json::json!({
+            "run": run,
+            "reason": "control",
+        }),
+    );
+    assert!(push.notices(&control_event, &state).is_empty());
+
+    let answered_event = event(
+        EventKind::RunWaiting,
+        user,
+        serde_json::json!({
+            "run": run,
+            "reason": "takeover",
+            "answer": "take_control",
+        }),
+    );
+    assert!(push.notices(&answered_event, &state).is_empty());
+}
+
+#[tokio::test]
+async fn failed_replyless_process_event_still_pushes_while_succeeded_stays_silent() {
+    let (mut state, user, _bot, _chat, run) = state();
+    state.runs.get_mut(&run).unwrap().origin = RunOrigin::ProcessEvent;
+    state.runs.get_mut(&run).unwrap().reply = None;
+    let (_directory, push) = push().await;
+    push.subscribe(
+        user,
+        Id::new(),
+        "https://push.example.com/a".to_owned(),
+        P256DH.to_owned(),
+        AUTH.to_owned(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let succeeded = event(
+        EventKind::RunFinished,
+        user,
+        serde_json::json!({"run": run, "status": "succeeded"}),
+    );
+    assert!(
+        push.notices(&succeeded, &state).is_empty(),
+        "a silent NO_REPLY ProcessEvent success does not push"
+    );
+
+    let failed = event(
+        EventKind::RunFinished,
+        user,
+        serde_json::json!({"run": run, "status": "failed"}),
+    );
+    let notice = push
+        .notices(&failed, &state)
+        .into_iter()
+        .next()
+        .expect("a failed ProcessEvent without a reply still pushes");
+    assert_eq!(notice.kind, "failed");
+    assert_eq!(notice.account, user);
+}

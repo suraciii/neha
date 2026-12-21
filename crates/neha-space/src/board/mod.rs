@@ -10,9 +10,13 @@
 mod continuation;
 mod reactor;
 
-use neha::id::Id;
+use std::collections::{HashMap, HashSet};
 
-use neha_record::state::{BoardView, State};
+use neha::id::Id;
+use neha::record::TaskState;
+
+use neha_record::state::{BoardView, State, StateAccess as _};
+use neha_record_sql::store::{AppendRequest, ProjectedStore, StoreError};
 
 pub(crate) use continuation::{
     Batch, Step, drafts as continuation_drafts, is_bound, snapshot, steps as continuation_steps,
@@ -23,6 +27,97 @@ pub(crate) use reactor::commit_reactor;
 #[cfg(test)]
 pub(crate) use reactor::derive_task_transitions;
 pub(crate) use reactor::{cascade_drafts, cascade_drafts_except};
+
+/// Re-evaluates any bound Board Tasks in `(chat, thread)` outside a Run event
+/// batch (for example when a `notify_on_exit` background process is removed by
+/// a cascade or its terminal wake is refused).
+pub(crate) async fn settle_thread_tasks(
+    store: &ProjectedStore,
+    chat: Id,
+    thread: Id,
+) -> Result<bool, StoreError> {
+    let threaded = {
+        let shared = store.shared_state();
+        let state = shared
+            .read()
+            .map_err(|_| StoreError::Corrupt("the Space state is locked".to_owned()))?;
+        state.is_threaded_container(chat)
+    };
+    if !threaded {
+        return Ok(false);
+    }
+    let tasks = store.reader().tasks_for_threads(&[(chat, thread)]).await?;
+    let mut completed_any = false;
+    let mut transitioned = HashSet::new();
+    let mut completed = HashSet::new();
+    for task in tasks {
+        if !is_bound(task.state) || transitioned.contains(&task.task) {
+            continue;
+        }
+        let snap = snapshot(
+            store,
+            &store.shared_state(),
+            &task,
+            &Batch::default(),
+            &HashMap::new(),
+        )
+        .await?;
+        let steps = continuation_steps(&snap);
+        if steps.is_empty() {
+            continue;
+        }
+        transitioned.insert(task.task);
+        let mut drafts = continuation_drafts(&task, &steps)?;
+        if steps.iter().any(|step| {
+            matches!(
+                step,
+                Step::Settle {
+                    state: TaskState::Completed,
+                    ..
+                }
+            )
+        }) {
+            completed_any = true;
+            completed.insert(task.task);
+            if let Some(bot) = task.claimed_by {
+                drafts.extend(
+                    reactor::ready_dependents(store, &task, bot, &mut transitioned, &completed)
+                        .await?,
+                );
+            }
+        }
+        if steps.iter().any(|step| matches!(step, Step::Settle { .. })) {
+            let shared = store.shared_state();
+            let ending_ids: Vec<Id> = {
+                let state = shared
+                    .read()
+                    .map_err(|_| StoreError::Corrupt("the Space state is locked".to_owned()))?;
+                snap.chain.ending_runs(&state)
+            };
+            let pending_approvals = neha_bot::run::drafts::load_pending_approvals_for_runs(
+                &store.reader(),
+                &shared,
+                &ending_ids,
+            )
+            .await?;
+            let state = shared
+                .read()
+                .map_err(|_| StoreError::Corrupt("the Space state is locked".to_owned()))?;
+            drafts.extend(cascade_drafts(&state, &snap.chain, &pending_approvals));
+        }
+        if drafts.is_empty() {
+            continue;
+        }
+        store
+            .append(AppendRequest::new(
+                Id::new(),
+                format!("board.task.background_settle:{}", task.task),
+                drafts,
+            ))
+            .await?;
+    }
+    Ok(completed_any)
+}
 
 /// Returns whether `account` may read `board`.
 ///

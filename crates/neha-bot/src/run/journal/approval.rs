@@ -786,8 +786,21 @@ fn plan_approval_bound_with_taint(
         // Group's first-use answer is deliberately Run-scoped, so the later
         // Run asks the human once before words from an untrusted terminal are
         // typed into the machine. The human's own decision outranks the
-        // reviewer model's.
-        if writes && cross_run_background && first_use && !never_ask && !scheduled {
+        // reviewer model's. When the owner already configured `Allow` on this
+        // machine in their solo container, a `ProcessEvent` wake is past
+        // first-use and falls through to the human `Review` gate below.
+        let solo_allow_process_wake = local
+            && tier != neha_record::state::LocalTrustTier::Shared
+            && run.origin == neha::record::RunOrigin::ProcessEvent
+            && state.effective_local_execution_policy(&computer_view)
+                == LocalExecutionPolicy::Allow;
+        if writes
+            && cross_run_background
+            && first_use
+            && !never_ask
+            && !scheduled
+            && !solo_allow_process_wake
+        {
             return Ok(process_card(
                 ApprovalReason::FirstUseLocal,
                 None,
@@ -1336,8 +1349,16 @@ fn plan_approval_bound_with_taint(
         // taint can only tighten an approval, never turn this card into an
         // auto-reviewed one. Minimal prompts skips the first-use card of a
         // paired Local Computer only in the owner's watched solo conversation.
+        // When the owner already configured this Local Computer to `Allow`
+        // ("Run directly"), a solo `ProcessEvent` wake is past the first-use
+        // gate and continues to the unattended/tainted boundary below instead
+        // of trapping every wake in a non-persisting `FirstUseLocal` loop.
+        let process_wake_allowed = run.origin == neha::record::RunOrigin::ProcessEvent
+            && policy == LocalExecutionPolicy::Allow;
         let first_use_card = first_use
-            && (!solo || !watched || policy == LocalExecutionPolicy::AskFirst)
+            && (!solo
+                || policy == LocalExecutionPolicy::AskFirst
+                || (!watched && !process_wake_allowed))
             && !never_ask;
         if first_use_card {
             return Ok(local_card(

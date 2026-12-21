@@ -1374,6 +1374,7 @@ async fn catch_up(context: &PushContext, cursor: &mut Seq) {
 fn event_notices(event: &Event, state: &State, projections: &PushNotifications) -> Vec<Notice> {
     match event.kind {
         EventKind::RunFinished => finished(event, state, projections).into_iter().collect(),
+        EventKind::RunWaiting => takeover(event, state, projections).into_iter().collect(),
         EventKind::ApprovalRequested => approval(event, state, projections).into_iter().collect(),
         EventKind::VaultRequested => credential(event, state, projections).into_iter().collect(),
         EventKind::QuestionRequested => question(event, state, projections).into_iter().collect(),
@@ -1400,6 +1401,15 @@ fn push_request(events: &[Event]) -> PushNotificationRequest {
                     if let Some(reply) = data.reply {
                         messages.insert(reply);
                     }
+                }
+            }
+            EventKind::RunWaiting => {
+                if let Ok(data) =
+                    serde_json::from_value::<neha::record::RunWaiting>(event.data.clone())
+                    && data.reason == neha::record::RunWaitReason::Takeover
+                    && data.answer.is_none()
+                {
+                    runs.insert(data.run);
                 }
             }
             EventKind::ApprovalRequested => {
@@ -1525,12 +1535,17 @@ fn finished(event: &Event, state: &State, projections: &PushNotifications) -> Op
     if run.quiet || run.subagent.is_some() {
         return None;
     }
-    // A process wake that chose NO_REPLY changed nothing a person can see: it
-    // renewed a watch or kept waiting. Only a real reply reaches the User's
-    // notifications, or every quiet poll would buzz a phone.
+    // A process wake that succeeded with NO_REPLY changed nothing a person can
+    // see: it renewed a watch or kept waiting. Only a real reply, a presented
+    // view card, or a failure reaches the User's notifications, or every quiet
+    // poll would buzz a phone.
     let reply = data.reply.or(run.reply);
     let process_event = run.origin == RunOrigin::ProcessEvent;
-    if process_event && reply.is_none() && !run.presented_view_card {
+    if process_event
+        && data.status == RunStatus::Succeeded
+        && reply.is_none()
+        && !run.presented_view_card
+    {
         return None;
     }
     // A Standing Work Run that chose NO_REPLY has nothing to tell the User: it
@@ -1556,10 +1571,14 @@ fn finished(event: &Event, state: &State, projections: &PushNotifications) -> Op
     // Group Task Root can address its Bot, and a claim Run may finish before,
     // or instead of, settling the Task. An ordinary Group delivery names no
     // binding parent and keeps the Group notice rule.
-    let task_run = projections.task_threads.contains(&(run.chat, source.id));
+    let thread_root = run.thread.or(source.thread).unwrap_or(source.id);
+    let task_run = projections.task_threads.contains(&(run.chat, thread_root));
     if task_run
         && (run.origin == RunOrigin::BoardTask
-            || (run.origin == RunOrigin::SubagentDelivery && run.subagent_parent.is_some()))
+            || (matches!(
+                run.origin,
+                RunOrigin::SubagentDelivery | RunOrigin::ProcessEvent
+            ) && run.subagent_parent.is_some()))
     {
         return None;
     }
@@ -1670,6 +1689,30 @@ fn task_notice(event: &Event, state: &State, projections: &PushNotifications) ->
         tag: format!("chat-{}", task.group),
         run: None,
     })
+}
+
+fn takeover(event: &Event, state: &State, projections: &PushNotifications) -> Option<Notice> {
+    let data: neha::record::RunWaiting = serde_json::from_value(event.data.clone()).ok()?;
+    if data.reason != neha::record::RunWaitReason::Takeover || data.answer.is_some() {
+        return None;
+    }
+    let (run, source) = run_route(projections, data.run)?;
+    if run.quiet || run.subagent.is_some() {
+        return None;
+    }
+    let title = projections.bot_names.get(&run.bot)?;
+    waiting_notice(
+        state,
+        event.acting?,
+        run.acting,
+        run.bot,
+        run.chat,
+        "takeover",
+        &format!("takeover={}", data.request.unwrap_or(data.run)),
+        run,
+        source,
+        title,
+    )
 }
 
 fn approval(event: &Event, state: &State, projections: &PushNotifications) -> Option<Notice> {

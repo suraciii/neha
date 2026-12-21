@@ -161,6 +161,66 @@ echo hi
     Reflect.deleteProperty(navigator, "clipboard");
   });
 
+  it("styles diff and patch code blocks semantically and copies the exact raw diff", async () => {
+    const rawDiff = [
+      "diff --git a/src/app.ts b/src/app.ts",
+      "index 1111111..2222222 100644",
+      "--- a/src/app.ts",
+      "+++ b/src/app.ts",
+      "@@ -1,3 +1,3 @@",
+      " const keep = 1;",
+      "-const oldValue = 2;",
+      "+const newValue = 3;",
+      "----",
+      "+++x",
+    ].join("\n");
+
+    for (const lang of ["diff", "DIFF", "patch"]) {
+      cleanup();
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { writeText },
+      });
+
+      const screen = view(`\`\`\`${lang}\n${rawDiff}\n\`\`\``);
+      const block = screen.container.querySelector(".md-code");
+      expect(block?.classList.contains("md-code--diff")).toBe(true);
+      expect(screen.container.querySelector(".md-code pre")?.getAttribute("tabindex")).toBe("0");
+
+      const lines = [...screen.container.querySelectorAll(".md-diff-line")];
+      expect(lines.map((line) => line.textContent)).toEqual(rawDiff.split("\n"));
+      expect(lines[0]?.className).toBe("md-diff-line md-diff-line--meta");
+      expect(lines[1]?.className).toBe("md-diff-line md-diff-line--meta");
+      expect(lines[2]?.className).toBe("md-diff-line md-diff-line--meta");
+      expect(lines[3]?.className).toBe("md-diff-line md-diff-line--meta");
+      expect(lines[4]?.className).toBe("md-diff-line md-diff-line--hunk");
+      expect(lines[5]?.className).toBe("md-diff-line");
+      expect(lines[6]?.className).toBe("md-diff-line md-diff-line--remove");
+      expect(lines[7]?.className).toBe("md-diff-line md-diff-line--add");
+      expect(lines[8]?.className).toBe("md-diff-line md-diff-line--remove");
+      expect(lines[9]?.className).toBe("md-diff-line md-diff-line--add");
+
+      const button = screen.container.querySelector<HTMLButtonElement>(".md-code__copy");
+      if (!button) throw new Error("no copy control");
+      fireEvent.click(button);
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith(rawDiff));
+      Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+
+  it("leaves ordinary code block languages untouched", () => {
+    for (const lang of ["ts", "rust"]) {
+      cleanup();
+      const code = "+added\n-removed\n@@ hunk @@";
+      const screen = view(`\`\`\`${lang}\n${code}\n\`\`\``);
+      const block = screen.container.querySelector(".md-code");
+      expect(block?.classList.contains("md-code--diff")).toBe(false);
+      expect(screen.container.querySelector(".md-diff-line")).toBeNull();
+      expect(screen.container.querySelector(".md-code pre code")?.textContent).toBe(code);
+    }
+  });
+
   it("falls back to literal text beyond the renderer's bounds", () => {
     const screen = view("x".repeat(MARKDOWN_TEXT_LIMIT + 1));
     expect(screen.container.querySelector(".chat__text--markdown")).toBeNull();

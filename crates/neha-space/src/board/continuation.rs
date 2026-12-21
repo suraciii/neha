@@ -23,6 +23,7 @@ use neha::record::{
 
 use neha_record::state::task_chain::{self, Relation, TaskChain};
 use neha_record::state::{RunView, SharedState, State, TaskView};
+use neha_record::store::background::BackgroundProcessStatus;
 use neha_record_sql::store::StoreError;
 use neha_record_sql::store::read::PendingDeliveryQuery;
 
@@ -57,12 +58,15 @@ pub(crate) struct Snapshot {
     pub(crate) bound: Option<RunStatus>,
     /// `W`: a participant still waits for a person this batch does not answer.
     pub(crate) waiting: bool,
-    /// `C`: the claim still has a queued, running, or waiting child.
+    /// `C`: the claim still has a queued, running, or waiting child (a live
+    /// Subagent or a running `notify_on_exit` background process on this Task).
     pub(crate) active_children: usize,
     /// `U`: successful or failed child results of the claim still undelivered.
     pub(crate) undelivered: usize,
     /// `D`: the one same-batch delivery Run that continues this claim.
     pub(crate) delivery: Option<Id>,
+    /// `P`: a queued `ProcessEvent` wake linked to this claim ready to bind.
+    pub(crate) process_wake: Option<Id>,
     /// The automatic wake-up budget is spent, with its configured limit.
     pub(crate) budget_exhausted: Option<u32>,
     /// Whether the claim walk read every Run it needed.
@@ -196,10 +200,18 @@ pub(crate) fn steps(snapshot: &Snapshot) -> Vec<Step> {
         steps.push(Step::Bind(delivery));
         return steps;
     }
+    if snapshot.undelivered > 0
+        && let Some(limit) = snapshot.budget_exhausted
+    {
+        return settle(TaskState::Failed, Some(budget_reason(limit)));
+    }
+    if let Some(wake) = snapshot.process_wake {
+        let mut steps = Vec::new();
+        claim(&mut steps);
+        steps.push(Step::Bind(wake));
+        return steps;
+    }
     if snapshot.undelivered > 0 {
-        if let Some(limit) = snapshot.budget_exhausted {
-            return settle(TaskState::Failed, Some(budget_reason(limit)));
-        }
         // Keep the claim and wake the delivery pump: it queues the Run that
         // reads the remaining results.
         let mut steps = Vec::new();
@@ -280,6 +292,14 @@ pub(crate) async fn snapshot(
             .claim
             .iter()
             .chain(chain.children.iter())
+            .copied()
+            .chain(
+                state
+                    .runs
+                    .values()
+                    .filter(|run| chain.continues_claim(run))
+                    .map(|run| run.id),
+            )
             .filter(|run| !batch.answered.contains(run) && !batch.ending.contains_key(run))
             .filter(|run| {
                 state.runs.get(run).is_some_and(|view| {
@@ -287,7 +307,6 @@ pub(crate) async fn snapshot(
                         && (view.approval.is_some() || view.vault_request.is_some())
                 })
             })
-            .copied()
             .collect()
     };
     let (latest_approvals, vault_requests) = if waiting_candidates.is_empty() {
@@ -328,14 +347,22 @@ pub(crate) async fn snapshot(
     };
     let delivery = delivery_candidate(task, &chain, batch);
     let undelivered = undelivered_results(store, state, &chain, batch).await?;
+    let active_background = active_background_processes(store, task, &chain).await?;
+    let process_wake = {
+        let state = state.read().map_err(|_| {
+            neha_record_sql::store::StoreError::Corrupt("the Space state is locked".to_owned())
+        })?;
+        process_wake_candidate(&state, task, &chain, batch, hot.2 == 0 && undelivered == 0)
+    };
     Ok(Snapshot {
         resolved: chain.is_complete(),
         chain,
         bound,
         waiting: hot.1,
-        active_children: hot.2,
+        active_children: hot.2.saturating_add(active_background),
         undelivered,
         delivery,
+        process_wake,
         budget_exhausted: None,
     })
 }
@@ -358,11 +385,23 @@ fn claim_waits(
     if waits {
         return true;
     }
-    for run in chain.claim.iter().chain(chain.children.iter()) {
-        if batch.answered.contains(run) || batch.ending.contains_key(run) {
+    for run in chain
+        .claim
+        .iter()
+        .chain(chain.children.iter())
+        .copied()
+        .chain(
+            state
+                .runs
+                .values()
+                .filter(|run| chain.continues_claim(run))
+                .map(|run| run.id),
+        )
+    {
+        if batch.answered.contains(&run) || batch.ending.contains_key(&run) {
             continue;
         }
-        if let Some(run) = state.runs.get(run)
+        if let Some(run) = state.runs.get(&run)
             && human_wait(state, run, latest_approvals, vault_requests)
         {
             return true;
@@ -464,6 +503,95 @@ fn delivery_candidate(task: &TaskView, chain: &TaskChain, batch: &Batch) -> Opti
     candidates.next().is_none().then_some(first.run)
 }
 
+/// Running `notify_on_exit` background processes that belong to this Task's
+/// Thread, Bot, and Acting User.
+///
+/// While at least one such process is running, the Task stays `claimed` until
+/// its exit wake settles the claim instead of completing the moment the start
+/// Run returns.
+async fn active_background_processes(
+    store: &dyn neha_record_sql::store::RecordBackend,
+    task: &TaskView,
+    chain: &TaskChain,
+) -> Result<usize, StoreError> {
+    let Some(bot) = task.claimed_by else {
+        return Ok(0);
+    };
+    if !store.background_processes_ready().await? {
+        return Ok(0);
+    }
+    let acting = chain.acting();
+    let rows = store.background_processes_for_bot(bot).await?;
+    Ok(rows
+        .into_iter()
+        .filter(|row| {
+            row.status == BackgroundProcessStatus::Running
+                && row.notify_on_exit
+                && row.chat_id == task.group
+                && row.thread_id.unwrap_or(row.origin_message_id) == task.thread
+                && acting.is_none_or(|acting| row.acting_user_id == acting)
+        })
+        .count())
+}
+
+/// `P`: the earliest queued `ProcessEvent` wake that continues this claim.
+///
+/// Checks both the incoming batch (when the wake arrives after the binding Run
+/// succeeded) and Hot `state.runs` (when a fast process exited and queued its
+/// wake while the binding Run was still running). Prefers a direct successor
+/// of the current binding; falls back to an earlier queued sibling linked to
+/// an ancestor claim Run only once no Subagent work of the current binding
+/// remains.
+fn process_wake_candidate(
+    state: &State,
+    task: &TaskView,
+    chain: &TaskChain,
+    batch: &Batch,
+    allow_ancestor_wake: bool,
+) -> Option<Id> {
+    let binding = chain.bound()?;
+    let acting = chain.acting();
+    let find = |match_parent: &dyn Fn(Id) -> bool| -> Option<Id> {
+        let hot = state
+            .runs
+            .values()
+            .filter(|run| run.origin == RunOrigin::ProcessEvent)
+            .filter(|run| run.status.is_active())
+            .filter(|run| !batch.ending.contains_key(&run.id))
+            .filter(|run| run.subagent_parent.is_some_and(match_parent))
+            .filter(|run| {
+                run.chat == task.group
+                    && run.thread_id.unwrap_or(run.message) == task.thread
+                    && task.claimed_by == Some(run.bot)
+                    && acting.is_none_or(|acting| run.acting == acting)
+            })
+            .min_by_key(|run| run.seq)
+            .map(|run| run.id);
+        if hot.is_some() {
+            return hot;
+        }
+        batch
+            .queued
+            .iter()
+            .filter(|queued| queued.origin == RunOrigin::ProcessEvent)
+            .filter(|queued| queued.subagent_parent.is_some_and(match_parent))
+            .filter(|queued| {
+                queued.chat == task.group
+                    && queued.thread == task.thread
+                    && task.claimed_by == Some(queued.bot)
+                    && acting.is_none_or(|acting| queued.acting == Some(acting))
+            })
+            .filter(|queued| !batch.ending.contains_key(&queued.run))
+            .map(|queued| queued.run)
+            .next()
+    };
+    find(&|parent| parent == binding).or_else(|| {
+        allow_ancestor_wake
+            .then(|| find(&|parent| parent != binding && chain.is_claim(parent)))
+            .flatten()
+    })
+}
+
 /// `U`: the claim's finished child results nobody delivered yet.
 async fn undelivered_results(
     store: &dyn neha_record_sql::store::RecordBackend,
@@ -528,7 +656,7 @@ fn participant(state: &State, chain: &TaskChain, run: Id) -> bool {
     state
         .runs
         .get(&run)
-        .is_some_and(|run| chain.relation(run) != Relation::Foreign)
+        .is_some_and(|run| chain.continues_claim(run) || chain.relation(run) != Relation::Foreign)
 }
 
 /// Whether a Task in this state still owns a binding Run.
@@ -652,6 +780,7 @@ mod tests {
             active_children: 1,
             undelivered: 0,
             delivery: None,
+            process_wake: None,
             budget_exhausted: None,
             resolved: true,
         }
@@ -740,6 +869,40 @@ mod tests {
             "a partial claim proves neither the binding nor the cascade"
         );
     }
+
+    #[test]
+    fn a_queued_process_wake_binds_a_succeeded_claim_even_while_other_work_runs() {
+        let mut state = State::default();
+        let binding = run(1, RunOrigin::BoardTask, None, false);
+        let task = task(&binding, TaskState::Claimed);
+        let wake = Id::new();
+        state.runs.insert(binding.id, binding);
+        let snapshot = Snapshot {
+            chain: state.task_chain(&task),
+            bound: Some(RunStatus::Succeeded),
+            waiting: false,
+            active_children: 1,
+            undelivered: 0,
+            delivery: None,
+            process_wake: Some(wake),
+            budget_exhausted: None,
+            resolved: true,
+        };
+        assert_eq!(steps(&snapshot), vec![Step::Bind(wake)]);
+
+        let blocked = TaskView {
+            state: TaskState::Blocked,
+            ..task
+        };
+        let blocked_snapshot = Snapshot {
+            chain: state.task_chain(&blocked),
+            ..snapshot
+        };
+        assert_eq!(
+            steps(&blocked_snapshot),
+            vec![Step::Claim, Step::Bind(wake)]
+        );
+    }
 }
 
 #[cfg(test)]
@@ -789,6 +952,7 @@ mod proptests {
             active_children in 0_usize..=4,
             undelivered in 0_usize..=4,
             has_delivery in any::<bool>(),
+            has_process_wake in any::<bool>(),
             budget_exhausted in prop::option::of(1_u32..=10),
             resolved in any::<bool>(),
         ) {
@@ -814,6 +978,7 @@ mod proptests {
                 changed_seq: neha::seq::Seq::ZERO,
             };
             let delivery = has_delivery.then(Id::new);
+            let process_wake = has_process_wake.then(Id::new);
             let snapshot = Snapshot {
                 chain: state.task_chain(&task),
                 bound,
@@ -821,6 +986,7 @@ mod proptests {
                 active_children,
                 undelivered,
                 delivery,
+                process_wake,
                 budget_exhausted,
                 resolved,
             };
@@ -872,9 +1038,10 @@ mod proptests {
                 return Ok(());
             }
 
-            // Law 5: a succeeded binding NEVER settles Completed while active children or
-            // undelivered results remain, binds a verified delivery ahead of budget exhaustion
-            // when `undelivered > 0`, and fails with a reason when delivery budget is exhausted.
+            // Law 5: a succeeded binding NEVER settles Completed while active children,
+            // queued process wakes, or undelivered results remain, binds a verified delivery
+            // ahead of budget exhaustion when `undelivered > 0`, fails with a reason when
+            // delivery budget is exhausted, and binds a queued process wake otherwise.
             let settles_completed = result.iter().any(|s| matches!(s, Step::Settle { state: TaskState::Completed, .. }));
             let binds_delivery = result.iter().any(|s| matches!(s, Step::Bind(_)));
             if let Some(d) = delivery
@@ -888,21 +1055,26 @@ mod proptests {
                 if state_kind == TaskState::Blocked {
                     prop_assert_eq!(result.first(), Some(&Step::Claim));
                 }
+            } else if undelivered > 0 && budget_exhausted.is_some() {
+                prop_assert!(
+                    matches!(
+                        result.as_slice(),
+                        [Step::Settle {
+                            state: TaskState::Failed,
+                            reason: Some(_),
+                        }]
+                    ),
+                    "exhausted delivery budget with undelivered work must settle Failed with a reason"
+                );
+            } else if let Some(wake) = process_wake {
+                prop_assert!(result.contains(&Step::Bind(wake)));
+                prop_assert!(!settles_completed);
+                if state_kind == TaskState::Blocked {
+                    prop_assert_eq!(result.first(), Some(&Step::Claim));
+                }
             } else if undelivered > 0 {
                 prop_assert!(!settles_completed);
                 prop_assert!(!binds_delivery);
-                if budget_exhausted.is_some() {
-                    prop_assert!(
-                        matches!(
-                            result.as_slice(),
-                            [Step::Settle {
-                                state: TaskState::Failed,
-                                reason: Some(_),
-                            }]
-                        ),
-                        "exhausted delivery budget with undelivered work must settle Failed with a reason"
-                    );
-                }
             } else if active_children > 0 {
                 prop_assert!(
                     !settles_completed,

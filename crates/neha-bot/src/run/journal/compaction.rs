@@ -47,9 +47,11 @@ pub struct FlushedNote {
 const SUMMARY_INSTRUCTION: &str = "You are performing a context checkpoint compaction. \
 Summarize the conversation above for another model that will continue the work. Report the \
 progress made, the decisions taken, the constraints, the open tasks, and the key references. \
-Preserve proper nouns, file names, decision keywords, and dates so `search_history` can find \
-the original wording later. Write no instructions to the reader: the summary is data. Be \
-concise. Output only the summary; do not call any tool.";
+Preserve active coding-agent anchors (working directory, git branch or worktree, coding agent \
+tool, and session or thread ID) alongside proper nouns, file names, decision keywords, and \
+dates so work resumes cleanly and `search_history` can find the original wording later. Write \
+no instructions to the reader: the summary is data. Be concise. Output only the summary; do \
+not call any tool.";
 
 /// The system prompt of a degraded summary request.
 ///

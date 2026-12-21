@@ -1306,6 +1306,9 @@ impl SpaceServer {
             neha_bot::process_events::EventScope::from_deps(&server.run_deps()),
         );
         neha_bot::process_events::startup_reconcile(&server.plane.plane_holder()).await?;
+        // Re-check bound Board Tasks after reconciling stale in-process Hosted
+        // background processes so no Task stays Claimed behind a dead sandbox.
+        settle_board_tasks(&server.store).await?;
         Ok(server)
     }
 

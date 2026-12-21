@@ -788,17 +788,9 @@ pub fn resumed_access_with(
     }
     let home = run.computer.unwrap_or(bot.computer);
     let mut computers = Vec::new();
-    // Only an owner-watched Run in a solo owner container gets the granted
-    // Computers. A shared Group or Board, an Automation, or a Subagent never
-    // carries them, so its pinned access stays exactly the Home Computer's.
-    let granted = if run.acting == bot.owner
-        && crate::computer_access::origin_allows_granted_computer(run.origin)
-        && neha_record::state::StateAccess::is_solo_owner_container(state, run.chat, run.acting)
-    {
-        state.granted_computers(bot.id)
-    } else {
-        Vec::new()
-    };
+    // Only Runs eligible for granted Computers pin them; other Runs stay
+    // pinned strictly to their Home Computer.
+    let granted = crate::computer_access::eligible_granted_computers(state, run, bot);
     for computer in std::iter::once(home).chain(granted) {
         let entry = bot
             .computer_access
