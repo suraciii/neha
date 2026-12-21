@@ -267,7 +267,6 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
           ctx.lastSystemLocale = ctx.systemLocale();
           ctx.installTray();
           ctx.createWindow();
-          ctx.archiveLegacyData();
           ctx.registerIpc();
           // The first pairing read happens while a Space opens; a cold binary
           // would otherwise stall the menu that asks for it.

@@ -363,7 +363,9 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
           }
         }
         if (target.add === true) requestComputerAdd();
-        route.openSettingsLink(target.section);
+        // A historical General action target lands on the Members pane that
+        // now owns its content.
+        route.openSettingsLink(target.section === "general" ? "members" : target.section);
         return null;
       }
       case "remote_access":

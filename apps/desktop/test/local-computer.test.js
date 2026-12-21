@@ -17,8 +17,6 @@ const {
   localComputerConnectFailure,
   localComputerId,
   machineName,
-  migratePairing,
-  migrationCandidate,
   pathsOverlap,
   pollRemotePairing,
   prefetchPairings,
@@ -353,48 +351,6 @@ test("refreshing a Local Space pairing updates only that record", async (t) => {
   );
 });
 
-test("an old loopback pairing is a candidate once and migrates through the CLI", async (t) => {
-  const file = fixture(t, {
-    version: 2,
-    spaces: [
-      {
-        space_url: "http://127.0.0.1:7337",
-        computer: COMPUTER,
-        token: "secret",
-        workspace: "/work/local",
-      },
-      record(
-        "https://acme.example.com",
-        "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5f",
-        "/work/acme",
-        "other",
-      ),
-    ],
-  });
-  const migration = migrationCandidate(
-    FAKE_CLI,
-    file,
-    "http://neha-0123456789abcdef.localhost:7444",
-    "/work/local",
-  );
-  assert.equal(migration.fromKey, "http://127.0.0.1:7337");
-  assert.equal(await migratePairing(FAKE_CLI, path.dirname(file), migration), true);
-  const saved = read(file);
-  assert.equal(saved.spaces[0].space_key, "http://neha-0123456789abcdef.localhost");
-  assert.equal(saved.spaces[0].space_url, "http://neha-0123456789abcdef.localhost:7444");
-  assert.equal(raw(file).spaces[0].token, "secret");
-  assert.equal(saved.spaces[1].computer, "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5f");
-  assert.equal(
-    migrationCandidate(
-      FAKE_CLI,
-      file,
-      "http://neha-0123456789abcdef.localhost:7555",
-      "/work/local",
-    ),
-    null,
-  );
-});
-
 test("Workspace roots stay disjoint by path segment", () => {
   assert.equal(pathsOverlap("/home/me/workspace", "/home/me/workspaces/a"), false);
   assert.equal(pathsOverlap("/home/me/workspaces", "/home/me/workspaces/a"), true);
@@ -438,39 +394,6 @@ test("the Workspace slug matches the Rust pairing::workspace_slug vectors", () =
   assert.equal(workspaceSlug("local"), "local-25bf8e1a2393f110");
   assert.notEqual(workspaceSlug("local"), "local");
   assert.notEqual(workspaceSlug("https://local"), "local");
-});
-
-test("an old loopback pairing migrates with the legacy Desktop Workspace default", (t) => {
-  const file = fixture(t, {
-    version: 2,
-    spaces: [
-      {
-        space_url: "http://127.0.0.1:7337",
-        computer: COMPUTER,
-        token: "secret",
-        workspace: "/old/userdata/workspace",
-      },
-    ],
-  });
-  const migration = migrationCandidate(
-    FAKE_CLI,
-    file,
-    "http://neha-0123456789abcdef.localhost:7444",
-    ["/new/default/local", "/old/userdata/workspace"],
-  );
-  assert.equal(migration.fromKey, "http://127.0.0.1:7337");
-  assert.equal(migration.workspace, "/old/userdata/workspace");
-  // Neither the new default alone nor an empty list claims the old record.
-  assert.equal(
-    migrationCandidate(FAKE_CLI, file, "http://neha-0123456789abcdef.localhost:7444", [
-      "/new/default/local",
-    ]),
-    null,
-  );
-  assert.equal(
-    migrationCandidate(FAKE_CLI, file, "http://neha-0123456789abcdef.localhost:7444", []),
-    null,
-  );
 });
 
 test("the pairing protocol sends secrets in the body and never in a header", async () => {

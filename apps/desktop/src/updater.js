@@ -140,8 +140,7 @@ function isNoPublishedRelease(error) {
 function buildSupport(app, env) {
   if (app.isPackaged !== true) return { supported: false, reason: "development" };
   const version = String(app.getVersion?.() ?? "0.0.0");
-  const channel = String(env.NEHA_DESKTOP_UPDATE_CHANNEL ?? env.UPDATE_CHANNEL ?? "").toLowerCase();
-  // The prefixed channel wins; the old name stays a compatibility fallback.
+  const channel = String(env.NEHA_DESKTOP_UPDATE_CHANNEL ?? "").toLowerCase();
   // A channel nobody serves is not a test build and needs its own explanation.
   if (channel !== "" && channel !== "stable" && channel !== "beta" && channel !== "nightly") {
     return { supported: false, reason: "unsupported", channel };
@@ -742,8 +741,6 @@ function createUpdater(options) {
   function databaseSources(root) {
     /** @type {Array<{ source: string, relative: string }>} */
     const sources = [];
-    const legacy = path.join(root, "db", "neha.sqlite3");
-    if (fs.existsSync(legacy)) sources.push({ source: legacy, relative: "neha.sqlite3" });
     const host = path.join(root, "host", "host.db");
     if (fs.existsSync(host)) sources.push({ source: host, relative: path.join("host", "host.db") });
     const spaces = path.join(root, "spaces");
@@ -1263,15 +1260,9 @@ module.exports = {
   CLEANUP_TIMEOUT_MS,
   FIRST_CHECK_MS,
   INSTALL_WATCHDOG_MS,
-  RELEASES_URL,
   STATUS,
-  buildSupport,
   compareVersions,
   createDesktopUpdater,
   createUpdater,
-  formatVersion,
-  isPrereleaseVersion,
   isNewerVersion,
-  parseVersion,
-  releaseUrlFor,
 };

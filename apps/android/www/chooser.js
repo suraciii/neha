@@ -436,18 +436,10 @@
 
   function listenForUpdates() {
     const bridge = nativePlugin();
-    if (!bridge || typeof bridge.addListener !== "function") return;
-    try {
-      Promise.resolve(
-        bridge.addListener("updateChanged", () => {
-          void refreshUpdate();
-        }),
-      ).catch(() => {
-        // An older shell has no push; the initial read and visibility fallback remain.
-      });
-    } catch {
-      // A bridge that is still starting falls back to the initial read.
-    }
+    if (!bridge) return;
+    void bridge.addListener("updateChanged", () => {
+      void refreshUpdate();
+    });
   }
 
   updateAction.addEventListener("click", async () => {

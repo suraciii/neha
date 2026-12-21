@@ -25,7 +25,6 @@ export {
   type BoardFocus,
   type BoardFocusRequest,
   boardRole,
-  boardTaskSettled,
   canDeleteBoardFile,
   canManageBoard,
   canManageBoardTask,
@@ -52,7 +51,6 @@ export { externalLink } from "./externalLink";
 export { canManageGroup, canManageTask, canPostGroup } from "./groupAuthority";
 export { type InvitationKind, type InvitationLink, readInvitationLink } from "./invitationLink";
 export {
-  badgeSource,
   deprecated,
   type FieldSource,
   fieldSource,

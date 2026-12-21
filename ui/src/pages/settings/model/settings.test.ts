@@ -191,13 +191,7 @@ function harness(
 
 describe("Solo Local settings section authority", () => {
   it("folds hidden sections onto Preferences only for a personal Local Space", () => {
-    for (const section of [
-      "general",
-      "members",
-      "invitations",
-      "space-usage",
-      "space-computers",
-    ] as const) {
+    for (const section of ["members", "space-usage", "space-computers", "space-labs"] as const) {
       expect(effectiveSettingsSection(section, true)).toBe("preferences");
     }
     expect(effectiveSettingsSection(null, true)).toBeNull();
@@ -205,33 +199,9 @@ describe("Solo Local settings section authority", () => {
     expect(effectiveSettingsSection("computers", true)).toBe("computers");
     expect(effectiveSettingsSection("account", true)).toBe("account");
 
-    expect(effectiveSettingsSection("invitations", false)).toBe("members");
-    // General is retired: its content lives in Members, so a historical
-    // address lands there instead of on an empty pane.
-    expect(effectiveSettingsSection("general", false)).toBe("members");
     expect(effectiveSettingsSection("members", false)).toBe("members");
     expect(effectiveSettingsSection("space-usage", false)).toBe("space-usage");
     expect(effectiveSettingsSection(null, false)).toBeNull();
-  });
-
-  it("lands a historical General address on the Members reads outside a personal Local Space", async () => {
-    vi.spyOn(api, "spaceMembers").mockResolvedValue([]);
-    const spaceInvitations = vi.spyOn(api, "spaceInvitations").mockResolvedValue([]);
-    const local = { ...config, deployment_mode: "local" as const };
-    const h = harness(account, local, undefined, undefined, {
-      soloLocal: false,
-      reactiveRoute: true,
-    });
-
-    h.setOpen(true);
-    h.setSection("general");
-    flush();
-    await Promise.resolve();
-    await Promise.resolve();
-    // The pane is Members: the Users and invitation reads run, and the
-    // personal Preferences read that General used to fold onto never does.
-    expect(spaceInvitations).toHaveBeenCalled();
-    expect(h.readInFlightMode).not.toHaveBeenCalled();
   });
 
   it("reads Preferences and skips the hidden reads when a solo Local address names a folded section", async () => {
@@ -244,7 +214,7 @@ describe("Solo Local settings section authority", () => {
     });
 
     h.setOpen(true);
-    h.setSection("general");
+    h.setSection("members");
     flush();
     await Promise.resolve();
     await Promise.resolve();

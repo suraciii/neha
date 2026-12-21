@@ -510,22 +510,6 @@ function normalizeRemoteUrl(value) {
   return url.href;
 }
 
-/**
- * The URL a trusted main-process request uses to reach a Space.
- *
- * Chromium resolves `*.localhost` for the window, but Node's Windows resolver
- * does not. A `.localhost` Space is on this machine, so its probe goes to the
- * same port on 127.0.0.1; the browser still loads the named origin.
- * @param {string} origin
- */
-function probeUrl(origin) {
-  const url = new URL(origin);
-  if (url.hostname.endsWith(".localhost")) {
-    url.hostname = "127.0.0.1";
-  }
-  return url.href;
-}
-
 /** A saved list with nothing in it.
  * @returns {Model}
  */
@@ -1486,15 +1470,6 @@ function withoutRemote(model, key) {
   return { ...model, remotes, dismissed, last };
 }
 
-/** Whether one saved Space is also paired as a Local Computer here.
- * @param {Model} model
- * @param {unknown} key
- */
-function remoteLocalComputer(model, key) {
-  const entry = model.remotes.find((candidate) => originKey(candidate.url) === key);
-  return entry?.localComputer === true;
-}
-
 /** Records whether one saved Space is also paired as a Local Computer here.
  * @param {Model} model
  * @param {unknown} key
@@ -1864,7 +1839,6 @@ module.exports = {
   nextAfterRemoval,
   normalizeRemoteUrl,
   originKey,
-  probeUrl,
   readRemoteAccess,
   isSpaceCookie,
   isHostCookie,
@@ -1872,7 +1846,6 @@ module.exports = {
   isRootEntryPath,
   readModel,
   remoteAccessConfig,
-  remoteIndexOf,
   rememberedRemoteUrl,
   rename,
   hasOtherViewOnHost,
@@ -1891,9 +1864,7 @@ module.exports = {
   sameRemoteAccess,
   settledRemoteUrl,
   spaceEntries,
-  spaceHost,
   spaceLabel,
-  remoteLocalComputer,
   setRemoteLocalComputer,
   validateRemoteAccess,
   validateSpaceBootstrap,

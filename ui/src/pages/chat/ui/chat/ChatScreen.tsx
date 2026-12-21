@@ -161,10 +161,7 @@ export default function ChatScreen(props: ChatScreenProps) {
     const state = history.state as Record<string, unknown> | null;
     return state !== null && typeof state === "object" ? state : null;
   };
-  // Keys the entry could name the Chat by: this client writes `chat`, and an
-  // entry the client before this one wrote names only `nehaChat`.
-  const stateChat = (state: Record<string, unknown> | null): unknown =>
-    state?.chat ?? state?.nehaChat;
+  const stateChat = (state: Record<string, unknown> | null): unknown => state?.chat;
   const screenEntry = (): boolean => {
     const state = screenState();
     return state?.nehaScreen === stepToken && stateChat(state) === props.conversationId;
@@ -191,11 +188,7 @@ export default function ChatScreen(props: ChatScreenProps) {
       }
       if (open && mobile) {
         if (!screenEntry()) {
-          // Write the current `chat` key and drop the legacy `nehaChat`: the
-          // step must be recognizable after this Chat restored from an older
-          // entry.
-          const { nehaChat: _legacy, ...rest } = state ?? {};
-          history.pushState({ ...rest, chat, nehaScreen: stepToken }, "");
+          history.pushState({ ...state, chat, nehaScreen: stepToken }, "");
         }
         screenStep = true;
         return;

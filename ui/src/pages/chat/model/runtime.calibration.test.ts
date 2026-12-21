@@ -612,7 +612,7 @@ describe("calibration", () => {
       if (name === "chat_list") return [chat];
       if (name === "group_list") return [];
       if (name === "attention_list") return { items } satisfies AttentionListResult;
-      if (name === "chat_read") return [];
+      if (name === "chat_read") return { messages: [], has_more: false };
       if (name === "file_list") return [];
       if (name === "approval_list") return [];
       // A plain conversation read: no attention identity rides on this row.
@@ -688,7 +688,7 @@ describe("calibration", () => {
       if (name === "group_list") return [];
       if (name === "attention_list")
         return { items: [chatTakeoverItem()] } satisfies AttentionListResult;
-      if (name === "chat_read") return [];
+      if (name === "chat_read") return { messages: [], has_more: false };
       if (name === "file_list") return [];
       if (name === "approval_list") return [];
       if (name === "question_list") return [];
@@ -796,7 +796,7 @@ describe("calibration", () => {
         return {
           items: listed ? [boundedGroupApprovalItem()] : [],
         } satisfies AttentionListResult;
-      if (name === "chat_read") return [];
+      if (name === "chat_read") return { messages: [], has_more: false };
       if (name === "file_list") return [];
       if (name === "approval_list") return [];
       if (name === "question_list") return [];

@@ -3564,10 +3564,6 @@
     text-align: start;
   }
 
-  .chat-onboarding__flow .provider-key-field + .field__hint {
-    display: block;
-  }
-
   .chat-onboarding__personal-hint {
     margin: 0;
     color: var(--ink-3);

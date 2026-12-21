@@ -1,4 +1,3 @@
-import type { PlatformPermission } from "@/shared/api";
 import { t } from "./i18n";
 
 // Permission names arrive as platform identifiers. Keep unknown identifiers
@@ -24,10 +23,4 @@ export function permissionState(state: string): string {
   if (state === "granted") return t("computer.permission.granted");
   if (state === "denied") return t("computer.permission.denied");
   return t("computer.permission.unknown");
-}
-
-export function permissionSummary(permissions: readonly PlatformPermission[]): string {
-  return permissions
-    .map((permission) => `${permissionKind(permission.kind)} ${permissionState(permission.state)}`)
-    .join(" · ");
 }

@@ -12,7 +12,6 @@ import type {
   BoardTaskOutcome,
   BoardView,
   Bot,
-  CatalogPreview,
   ChatStatus,
   Commands,
   Group,
@@ -259,7 +258,6 @@ export interface ChatPageSurface {
     busy: Accessor<boolean>;
     connectVendor: ChatRuntime["connectVendor"];
     connectProvider: ChatRuntime["connectProvider"];
-    previewCatalog: (vendor: string, protocol: ProviderProtocol | null) => Promise<CatalogPreview>;
     previewProvider: (input: ProviderPreviewInput) => Promise<ProviderPreviewResult>;
     testProvider: (input: {
       baseUrl: string;
@@ -292,7 +290,6 @@ export interface ChatPageDeps {
     model: string | null,
     thinking: ThinkingLevel | null,
   ) => Promise<boolean>;
-  previewCatalog: (vendor: string, protocol: ProviderProtocol | null) => Promise<CatalogPreview>;
   previewProvider: (input: ProviderPreviewInput) => Promise<ProviderPreviewResult>;
   testProvider: (input: {
     baseUrl: string;
@@ -414,7 +411,6 @@ export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
       busy: deps.providerBusy,
       connectVendor: runtime.connectVendor,
       connectProvider: runtime.connectProvider,
-      previewCatalog: deps.previewCatalog,
       previewProvider: deps.previewProvider,
       testProvider: deps.testProvider,
     },

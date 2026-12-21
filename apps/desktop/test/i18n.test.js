@@ -238,8 +238,6 @@ test("native pairing dialogs use Add wording in both locales", () => {
 
 test("native dialog failures use calm user-facing copy", () => {
   const stringKeys = [
-    "archiveTitle",
-    "archiveMessage",
     "updateFailedTitle",
     "updateFailedMessage",
     "releaseNotesFailedTitle",

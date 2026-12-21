@@ -24,7 +24,7 @@ import type {
   PageSummary,
   User,
 } from "@/shared/api";
-import { ApiError, formatBytes, ProtocolError } from "@/shared/api";
+import { formatBytes } from "@/shared/api";
 import {
   openSpaceFileInDesktop,
   saveSpaceFileAsInDesktop,
@@ -40,7 +40,6 @@ import SearchInput from "@/shared/ui/SearchInput";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import "./BotLibrary.css";
 import {
-  clearLegacyPins,
   fileDownloadUrl,
   filterLibrary,
   groupLibrary,
@@ -51,9 +50,6 @@ import {
   type LibraryItem,
   libraryItems,
   pinKey,
-  pinOfKey,
-  pinStorageKey,
-  readLegacyPins,
   searchLibrary,
 } from "../model/library";
 import { type LibraryOrigin, resolveLibraryOrigin } from "../model/libraryOrigin";
@@ -92,27 +88,6 @@ function desktopFiles(): boolean {
 }
 
 type LibraryStatus = "loading" | "ready" | "failed";
-
-// A refused pin is final when the item is gone or the scope is full. A closed
-// connection, timeout, or server failure keeps the legacy entry for the next
-// open instead of silently dropping it.
-function definitivePinRefusal(reason: unknown): boolean {
-  if (reason instanceof ProtocolError) {
-    return (
-      reason.certain &&
-      (reason.code === "not_found" ||
-        reason.code === "invalid_argument" ||
-        reason.code === "conflict")
-    );
-  }
-  return (
-    reason instanceof ApiError &&
-    reason.status >= 400 &&
-    reason.status < 500 &&
-    reason.status !== 408 &&
-    reason.status !== 429
-  );
-}
 
 export default function BotLibrary(props: BotLibraryProps) {
   const [openPage, setOpenPage] = createSignal<string | null>(null);
@@ -184,49 +159,10 @@ export default function BotLibrary(props: BotLibraryProps) {
         setBusyFile(null);
         setPins(new Set<string>());
         setPinError(null);
-        // The carry-over runs beside the first read, so the rows land as soon
-        // as ever; a read that answered before the Space received the pins is
-        // repeated, and then names them.
-        void carryOverLegacyPins(bot, commands, account).then((carried) => {
-          if (carried && shownBot === bot && !disposed) void load(bot, commands);
-        });
       }
       void load(bot, commands);
     },
   );
-
-  // An earlier build kept the reader's pins in this browser alone. The first
-  // open of each Bot hands them to the Space once and forgets the local copy,
-  // silently: a pin the Space refuses (an item it no longer lists) is simply
-  // not carried over, and nothing here ever interrupts the reader. Answers
-  // whether the browser kept anything to carry over.
-  async function carryOverLegacyPins(
-    bot: string,
-    commands: Commands,
-    account: string,
-  ): Promise<boolean> {
-    const key = pinStorageKey(account, bot);
-    const legacy = readLegacyPins(key);
-    if (legacy === null) return false;
-    let complete = true;
-    for (const entry of legacy) {
-      if (disposed) return false;
-      const pin = pinOfKey(entry);
-      if (pin === null) continue;
-      try {
-        await commands.command("library_pin_set", { scope: bot, ...pin, pinned: true });
-      } catch (reason) {
-        // A refused item is not carried over, but a transient transport or
-        // Space failure must keep the local copy for the next open to retry.
-        if (!definitivePinRefusal(reason)) {
-          complete = false;
-          break;
-        }
-      }
-    }
-    if (complete) clearLegacyPins(key);
-    return true;
-  }
 
   async function load(bot = props.bot.id, commands = props.commands) {
     if (disposed) return;

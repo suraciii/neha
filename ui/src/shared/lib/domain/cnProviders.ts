@@ -19,7 +19,6 @@ export const CN_DIRECT_VENDOR_IDS = [
 ] as const;
 
 // The familiar international order the English popular grid has always shown.
-// Callers import it from the form; the form re-exports it for compatibility.
 export const POPULAR_VENDOR_ORDER = [
   "openai",
   "anthropic",

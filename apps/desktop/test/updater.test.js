@@ -210,7 +210,7 @@ test("only packaged stable builds schedule the 20 second and 12 hour checks", as
   assert.equal((await testBuild.updater.check({ manual: true })).reason, "nightly");
   assert.deepEqual(testBuild.fake.calls, []);
 
-  const channel = harness(t, { env: { UPDATE_CHANNEL: "nightly" } });
+  const channel = harness(t, { env: { NEHA_DESKTOP_UPDATE_CHANNEL: "nightly" } });
   const channelBuild = channel.make();
   channelBuild.updater.start();
   assert.deepEqual(channel.clock.pending(), []);
@@ -484,7 +484,7 @@ test("install waits for cleanup, backs up only the three database files, then qu
       h.flags.cleanupDone = true;
     },
   });
-  const db = path.join(h.spaceHome, "db");
+  const db = path.join(h.spaceHome, "spaces", "space-1", "db");
   fs.mkdirSync(db, { recursive: true });
   for (const suffix of ["", "-wal", "-shm"]) {
     fs.writeFileSync(path.join(db, `neha.sqlite3${suffix}`), `database${suffix}`);
@@ -517,11 +517,10 @@ test("install waits for cleanup, backs up only the three database files, then qu
     "copy:neha.sqlite3-shm",
     ["quitAndInstall", true, true],
   ]);
-  assert.deepEqual(fs.readdirSync(path.join(h.userData, "space-db-backup")).sort(), [
-    "neha.sqlite3",
-    "neha.sqlite3-shm",
-    "neha.sqlite3-wal",
-  ]);
+  assert.deepEqual(
+    fs.readdirSync(path.join(h.userData, "space-db-backup", "spaces", "space-1")).sort(),
+    ["neha.sqlite3", "neha.sqlite3-shm", "neha.sqlite3-wal"],
+  );
   assert.equal(fs.existsSync(path.join(h.userData, "space-db-backup.tmp")), false);
   assert.deepEqual(h.flags, { quitting: true, cleanupDone: true });
   assert.equal(fake.calls.at(-1)[0], "quitAndInstall");
@@ -798,7 +797,6 @@ test("an explicit no-update result never downloads", async (t) => {
 
 test("reads one desktop channel variable and refuses unknown channels", async (t) => {
   for (const [env, reason] of [
-    [{ UPDATE_CHANNEL: "nightly" }, "nightly"],
     [{ NEHA_DESKTOP_UPDATE_CHANNEL: "nightly" }, "nightly"],
     [{ NEHA_DESKTOP_UPDATE_CHANNEL: "canary" }, "unsupported"],
     [{ NEHA_DESKTOP_UPDATE_CHANNEL: "nightly", GITHUB_RUN_NUMBER: "4" }, "nightly"],
@@ -836,7 +834,7 @@ test("reads one desktop channel variable and refuses unknown channels", async (t
 
 test("retries a Windows-locked backup rename before publishing", async (t) => {
   const h = harness(t);
-  const db = path.join(h.spaceHome, "db");
+  const db = path.join(h.spaceHome, "spaces", "space-1", "db");
   fs.mkdirSync(db, { recursive: true });
   fs.writeFileSync(path.join(db, "neha.sqlite3"), "database");
   let renames = 0;
@@ -861,13 +859,15 @@ test("retries a Windows-locked backup rename before publishing", async (t) => {
   assert.equal(answer.ok, true);
   assert.deepEqual(sleeps, [40, 80]);
   assert.equal(renames, 3);
-  assert.deepEqual(fs.readdirSync(path.join(h.userData, "space-db-backup")), ["neha.sqlite3"]);
+  assert.deepEqual(fs.readdirSync(path.join(h.userData, "space-db-backup", "spaces", "space-1")), [
+    "neha.sqlite3",
+  ]);
   assert.equal(fs.existsSync(path.join(h.userData, "space-db-backup.tmp")), false);
 });
 
 test("a backup rename that stays locked fails the install and leaves no temporary directory", async (t) => {
   const h = harness(t);
-  const db = path.join(h.spaceHome, "db");
+  const db = path.join(h.spaceHome, "spaces", "space-1", "db");
   fs.mkdirSync(db, { recursive: true });
   fs.writeFileSync(path.join(db, "neha.sqlite3"), "database");
   const lockedFs = {
@@ -1032,7 +1032,7 @@ test("an install that starts during a check owns the state", async (t) => {
 
 test("restores the previous backup with the rename retry policy", async (t) => {
   const h = harness(t);
-  const db = path.join(h.spaceHome, "db");
+  const db = path.join(h.spaceHome, "spaces", "space-1", "db");
   fs.mkdirSync(db, { recursive: true });
   fs.writeFileSync(path.join(db, "neha.sqlite3"), "database");
   const backup = path.join(h.userData, "space-db-backup");
@@ -1074,7 +1074,7 @@ test("restores the previous backup with the rename retry policy", async (t) => {
 
 test("keeps the last recoverable backup when the rollback also stays locked", async (t) => {
   const h = harness(t);
-  const db = path.join(h.spaceHome, "db");
+  const db = path.join(h.spaceHome, "spaces", "space-1", "db");
   fs.mkdirSync(db, { recursive: true });
   fs.writeFileSync(path.join(db, "neha.sqlite3"), "database");
   const backup = path.join(h.userData, "space-db-backup");
@@ -1193,7 +1193,7 @@ test("a stale check cannot revive a missing installer as Ready", async (t) => {
 
 test("two consecutive failed backups keep the last recoverable copy", async (t) => {
   const h = harness(t);
-  const db = path.join(h.spaceHome, "db");
+  const db = path.join(h.spaceHome, "spaces", "space-1", "db");
   fs.mkdirSync(db, { recursive: true });
   fs.writeFileSync(path.join(db, "neha.sqlite3"), "database");
   const backup = path.join(h.userData, "space-db-backup");
@@ -1318,7 +1318,7 @@ test("a cleanup exception and a backup failure both leave the app quit-safe", as
 
   const recovered = [];
   const h = harness(t, { onInstallAborted: (error) => recovered.push(error) });
-  const db = path.join(h.spaceHome, "db");
+  const db = path.join(h.spaceHome, "spaces", "space-1", "db");
   fs.mkdirSync(db, { recursive: true });
   fs.writeFileSync(path.join(db, "neha.sqlite3"), "database");
   const failingFs = {

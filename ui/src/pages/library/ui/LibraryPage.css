@@ -22,12 +22,6 @@
     gap: var(--sp-2);
   }
 
-  .library__back {
-    display: flex;
-    align-items: center;
-    flex: none;
-  }
-
   .library__head h1 {
     flex: 1;
     min-width: 0;
@@ -343,27 +337,6 @@
   .plugin-bot__state {
     color: var(--ink-3);
     font-size: var(--text-sm);
-  }
-
-  .plugin-flow {
-    margin-top: var(--sp-5);
-  }
-
-  .plugin-flow__lede {
-    margin-top: var(--sp-2);
-  }
-
-  .library__actions.plugin-flow__actions {
-    justify-content: flex-start;
-    margin-top: var(--sp-4);
-  }
-
-  .plugin-flow__enabled {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--sp-3);
-    margin-top: var(--sp-3);
   }
 
   .library__signin {
@@ -748,12 +721,6 @@
     font-weight: 500;
   }
 
-  .package-detail__version {
-    margin: 0;
-    font-size: var(--text-sm);
-    letter-spacing: 0;
-  }
-
   .package-detail__preview {
     display: block;
     max-width: 100%;
@@ -764,10 +731,6 @@
 
   .package-detail > .facts {
     margin-top: var(--sp-3);
-  }
-
-  .package-detail__admin {
-    margin-top: var(--sp-6);
   }
 
   .package-detail__technical {
@@ -927,13 +890,6 @@
     color: var(--ink-3);
     font-size: var(--text-sm);
     line-height: 1.5;
-  }
-
-  /* The preview page's install question: one line on what installing from an
-   index means, then the command runs only on the Admin's Confirm. */
-
-  .package-detail__confirm {
-    margin-top: var(--sp-4);
   }
 
   /* The intro's marks share one line with a quiet gap, so a state and an

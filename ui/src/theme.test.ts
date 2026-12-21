@@ -427,7 +427,6 @@ const TEXT_PAIRS: [string, string][] = [
   // the accent instead of the screen's white ink.
   ["--screen-note", "--screen-ground"],
   ["--screen-note", "--screen-control"],
-  ["--screen-error", "--screen-ground"],
   ["--bg", "--accent"],
 ];
 

@@ -4,140 +4,6 @@
    text, and one quiet action. The phone keeps one column and folds the extra
    category chips behind More. */
 
-  .browse__toolbar {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-  }
-
-  .browse__search {
-    flex: 1;
-    min-width: 0;
-  }
-
-  .browse__manual {
-    flex: none;
-  }
-
-  .browse__filters {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-    margin-top: 8px;
-  }
-
-  /* The chip strip and its More control share one measured row. The strip only
-     shows whole chips, so More never clips a label and stays reachable. */
-  .browse__category-wrap {
-    position: relative;
-    display: flex;
-    align-items: center;
-    flex: 1;
-    gap: 8px;
-    min-width: 0;
-  }
-
-  .browse__measure {
-    position: absolute;
-    inset: 0 auto auto 0;
-    display: flex;
-    gap: 8px;
-    height: 0;
-    overflow: hidden;
-    visibility: hidden;
-    pointer-events: none;
-    white-space: nowrap;
-  }
-
-  /* The chip row is a single scrolling line. The focus ring needs room outside
-     the pills, so the scroller carries a 4px pad and pulls it back out of the
-     toolbar's edge. */
-  .browse__categories {
-    flex: 1;
-    flex-wrap: nowrap;
-    min-width: 0;
-    margin: -4px 0 -4px -4px;
-    padding: 4px;
-    overflow: hidden;
-  }
-
-  .browse__categories .chip--button {
-    flex: none;
-    min-width: 0;
-    max-width: 220px;
-    overflow: hidden;
-  }
-
-  .browse__chip-label {
-    display: block;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .browse__more {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-    flex: none;
-    gap: 4px;
-    min-height: var(--h-ctl-sm);
-    padding: 0 var(--sp-3);
-    border: 1px solid var(--line);
-    border-radius: var(--r-pill);
-    background: transparent;
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    font-weight: 500;
-    white-space: nowrap;
-    cursor: pointer;
-    transition:
-      border-color var(--dur-fast) var(--ease-soft),
-      background-color var(--dur-fast) var(--ease-soft),
-      color var(--dur-fast) var(--ease-soft);
-  }
-
-  .browse__more:hover {
-    border-color: var(--line-strong);
-    color: var(--ink);
-  }
-
-  .browse__more.is-active {
-    border-color: var(--accent-line);
-    background: var(--accent-soft);
-    color: var(--accent-2);
-  }
-
-  /* A selected long category stays inside the same budget as the word More,
-     so the row cannot overflow on the narrowest phone. */
-  .browse__more > span {
-    max-width: 6em;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .browse__more:focus-within {
-    outline: none;
-    box-shadow: var(--focus-ring);
-  }
-
-  .browse__more-select {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    border: 0;
-    opacity: 0;
-    cursor: pointer;
-  }
-
-  .browse__refresh {
-    flex: none;
-  }
-
   .browse__source {
     margin-top: var(--sp-3);
   }
@@ -364,25 +230,9 @@
     .browse__chevron {
       min-height: 44px;
     }
-
-    .browse__categories .chip--button {
-      max-width: 46vw;
-    }
-
-    .browse__more {
-      min-height: var(--h-ctl-md);
-    }
   }
 
   @media (max-width: 560px) {
-    .browse__toolbar {
-      gap: 8px;
-    }
-
-    .browse__manual {
-      padding: 0 10px;
-    }
-
     .browse__section-head {
       margin-top: var(--sp-5);
     }

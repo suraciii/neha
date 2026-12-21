@@ -99,7 +99,6 @@ const core = {
   "auth.spaceInvite.hint": "Check the Space and the invitation before you continue.",
   "auth.spaceInvite.invalid": "This invitation is not valid. Ask for a new link.",
   "auth.spaceInvite.inviter": "Invited by",
-  "auth.spaceInvite.join": "Join Space",
   "auth.spaceInvite.joinBrowser": "Join in browser",
   "auth.spaceInvite.openDesktop": "Open in Neha Desktop",
   "auth.spaceInvite.desktopHint":
@@ -182,7 +181,6 @@ const core = {
   "bot.picture.cats.state.thinking": "Think",
   "bot.picture.cats.state.waiting": "Wait",
   "bot.picture.cats.state.working": "Work",
-  "bot.picture.change": "Change",
   "bot.picture.close": "Close Change picture",
   "bot.picture.dice.updated": "{colour} · Pose updated",
   "bot.picture.engine.catCoats": "Illustrated Cat",
@@ -708,8 +706,6 @@ const core = {
     "Use 64 characters or fewer, without control characters or bidirectional controls.",
   "settings.account.passkeys.nameLabel": "Passkey name (optional)",
   "settings.account.passkeys.namePlaceholder": "e.g. Security key",
-  "settings.account.passkeys.note":
-    "Sign in with your fingerprint, face, or security key instead of the password.",
   "settings.account.passkeys.one": "Passkey",
   "settings.account.passkeys.remove": "Remove",
   "settings.account.passkeys.remove.confirm": "Remove passkey?",
@@ -751,8 +747,6 @@ const core = {
     "Add a password so you can also sign in without an email code.",
   "settings.account.password.setHintLocal":
     "Set a password so you can sign in from another browser with this username and password.",
-  "settings.account.password.setTitle": "Set a password",
-  "settings.account.password.title": "Change password",
   "settings.account.phone.approve": "Approve",
   "settings.account.phone.approved": "Phone connected",
   "settings.account.phone.approved.hint": "The phone is signed in and listed under Sessions.",
@@ -786,11 +780,6 @@ const core = {
   "settings.account.phone.title": "Connect phone",
   "settings.account.phone.url": "Or open this link on the phone",
   "settings.account.phone.waiting": "Approve the request from {client}.",
-  "settings.account.security.note":
-    "Passkeys, Authenticator, Sessions, password, and terminal approval live in the Console.",
-  "settings.account.security.open": "Manage Account",
-  "settings.account.security.title": "Account & security",
-  "settings.account.security.unavailable": "The Console is unavailable.",
   "settings.account.session.actions": "Session actions for {name}",
   "settings.account.session.current": "Current session",
   "settings.account.session.end": "Sign out {name}",
@@ -803,7 +792,6 @@ const core = {
   "settings.account.sessions.empty": "No other sessions.",
   "settings.account.sessions.error": "Sessions could not be read.",
   "settings.account.sessions.loading": "Loading sessions…",
-  "settings.account.sessions.note": "Neha does not record IP addresses.",
   "settings.account.sessions.less": "Show fewer sessions",
   "settings.account.sessions.more": "Show more ({count})",
   "settings.account.sessions.retry": "Try again",
@@ -820,12 +808,6 @@ const core = {
   "settings.account.signOut.others.hint":
     "Sign out all {count} other sessions across Spaces? You’ll stay signed in here.",
   "settings.accountDevices": "Devices & security",
-  "settings.account.yourSpaces.failed": "Your Spaces could not be opened.",
-  "settings.account.yourSpaces.note":
-    "This Space belongs to a hosted deployment. Open Your Spaces to manage the Spaces on your account.",
-  "settings.account.yourSpaces.open": "Open Your Spaces",
-  "settings.account.yourSpaces.title": "Your Spaces",
-  "settings.account.yourSpaces.unavailable": "Your Spaces is unavailable for this Space.",
   "settings.command.copied": "Command copied",
   "settings.command.copy": "Copy command",
   "settings.command.copyFailed": "The command could not be copied. Select it and copy it yourself.",
@@ -999,7 +981,6 @@ const core = {
   "task.filter.entry": "Filter",
   "task.filter.resultCount": "{count} shown",
   "task.filter.tags": "Filter by tags",
-  "task.group.empty": "No Tasks on this Board.",
   "task.list.empty": "No Tasks yet.",
   "task.needs": "Needs",
   "task.noNeeds": "No needs",
@@ -1028,7 +1009,6 @@ const core = {
   "usage.counter.reasoning": "Reasoning",
   "usage.counter.uncachedInput": "Uncached input",
   "usage.cost.unknown": "Unknown",
-  "usage.cost.unpriced": "{count} unpriced",
   "usage.tokens.one": "{count} token",
   "usage.tokens.other": "{count} tokens",
 } as const;

@@ -62,12 +62,9 @@ export function resolveNightlyVersion(env = process.env) {
   return { version: `0.0.${run}-ci.g${sha.slice(0, 7).toLowerCase()}`, versionCode: run };
 }
 
-/**
- * Reads the one desktop packaging channel. The prefixed variable wins and the
- * old name stays a compatibility fallback; a value nobody serves is refused.
- */
+/** Reads the one desktop packaging channel; a value nobody serves is refused. */
 export function releaseChannel(env = process.env) {
-  const channel = env.NEHA_DESKTOP_UPDATE_CHANNEL ?? env.UPDATE_CHANNEL;
+  const channel = env.NEHA_DESKTOP_UPDATE_CHANNEL;
   if (channel === undefined || channel === "" || channel === "stable") return "stable";
   if (channel === "beta") return "beta";
   if (channel === "nightly") return "nightly";

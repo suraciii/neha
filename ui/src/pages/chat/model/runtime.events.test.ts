@@ -44,7 +44,7 @@ function runtime(
     }
     if (name === "chat_list" || name === "approval_list") return [];
     if (name === "conversation_read" || name === "chat_read") {
-      return options.messages ? { messages: options.messages, has_more: false } : [];
+      return { messages: options.messages ?? [], has_more: false };
     }
     if (name === "file_list") return [];
     if (name === "bot_show") return { bot: null, computer: null };

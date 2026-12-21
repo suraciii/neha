@@ -8,16 +8,6 @@
     min-width: 0;
   }
 
-  .added__head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-3);
-    margin-top: var(--sp-6);
-    margin-bottom: var(--sp-2);
-  }
-
-  .added__head h2,
   .added__group-head h2 {
     display: flex;
     align-items: center;
@@ -25,17 +15,6 @@
     font-size: var(--text-lg);
     font-weight: 600;
     letter-spacing: var(--tracking-tight);
-  }
-
-  /* Manage is a quiet text action with a 40px line; the chevron says it leaves
-   the compact list for the management screen. */
-
-  .added__manage-button {
-    margin-right: -6px;
-  }
-
-  .added__list {
-    display: grid;
   }
 
   /* A row is five slots; the stretched action button is a sixth child that
@@ -239,25 +218,6 @@
     margin-top: var(--sp-4);
   }
 
-  /* The management screen narrows its own list. The search field mirrors
-   Discover's, and the Bot picker is the one control Discover does not have. */
-
-  .added__toolbar {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-3);
-    margin-top: var(--sp-3);
-  }
-
-  .added__search {
-    flex: 1;
-    min-width: 0;
-  }
-
-  .added__select {
-    max-width: 180px;
-  }
-
   .added__no-match {
     margin-top: var(--sp-5);
   }
@@ -274,10 +234,6 @@
    while the Bot stack and chevron stay on the right. */
 
   @media (max-width: 900px) {
-    .added__head {
-      margin-top: var(--sp-5);
-    }
-
     .added__row {
       grid-template-columns: 44px minmax(0, 1fr) auto auto;
       grid-template-areas:
@@ -325,18 +281,6 @@
 
     .added__manage {
       padding-left: 0;
-    }
-  }
-
-  @media (max-width: 560px) {
-    .added__toolbar {
-      flex-wrap: wrap;
-      gap: var(--sp-2);
-    }
-
-    .added__select {
-      width: 100%;
-      max-width: none;
     }
   }
 }

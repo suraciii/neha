@@ -950,12 +950,9 @@ export type ChannelSyncMode = "smart" | "channel_only" | "wechat_only";
 // The command answers, generated from the Rust response types.
 import type { ComputerCapability, MessagePage, VaultRequest } from "@/generated/commands";
 
-// Normalizes a `chat_read` / `conversation_read` response across paginated and
-// legacy array shapes so callers always work with one typed page.
-export function unpackMessagePage(
-  raw: MessagePage | MessageView[] | null | undefined,
-): MessagePage {
-  if (Array.isArray(raw)) return { messages: raw, has_more: false };
+// Returns the `chat_read` / `conversation_read` page, or an empty page when
+// the answer is missing.
+export function unpackMessagePage(raw: MessagePage | null | undefined): MessagePage {
   if (raw && Array.isArray(raw.messages)) return raw;
   return { messages: [], has_more: false };
 }

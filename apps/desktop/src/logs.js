@@ -73,7 +73,6 @@ function tail(app, lines = 20) {
 }
 
 module.exports = {
-  LOG_FILE,
   MAX_BYTES,
   configure,
   logFile,

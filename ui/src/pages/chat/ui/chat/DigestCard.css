@@ -199,10 +199,4 @@
     color: var(--ink-3);
     font-size: var(--text-sm);
   }
-
-  .digest-card__actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--gap-cluster);
-  }
 }

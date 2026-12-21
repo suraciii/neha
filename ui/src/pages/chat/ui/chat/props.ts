@@ -301,7 +301,6 @@ export interface ChatViewProps {
   providerBusy?: boolean;
   onConnectVendor?: (input: ProviderConnectInput) => Promise<boolean>;
   onConnectProvider?: (input: CustomProviderInput) => Promise<boolean>;
-  onPreviewCatalog?: ProviderConnectFormProps["onPreviewCatalog"];
   onPreviewProvider?: ProviderConnectFormProps["onPreviewProvider"];
   onTestProvider?: ProviderConnectFormProps["onTestProvider"];
   onGroupAction?: (action: GroupAction) => Promise<string | null>;

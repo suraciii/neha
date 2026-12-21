@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createDictationRecorder,
   DictationRecorderError,
-  isDictationSupported,
   isSilentTake,
   pickRecorderMimeType,
   SILENCE_MIN_ACTIVE_MS,
@@ -121,29 +120,6 @@ describe("recorder format negotiation", () => {
       },
     } as unknown as typeof MediaRecorder;
     expect(pickRecorderMimeType(partial)).toBe("");
-  });
-
-  it("reports support only when both MediaRecorder and a microphone API exist", () => {
-    const getUserMedia = vi.fn();
-    const navigatorLike = mediaDevices(getUserMedia);
-    expect(
-      isDictationSupported({
-        navigator: navigatorLike as unknown as Navigator,
-        MediaRecorder: FakeMediaRecorder as unknown as typeof MediaRecorder,
-      }),
-    ).toBe(true);
-    expect(
-      isDictationSupported({
-        navigator: navigatorLike as unknown as Navigator,
-        MediaRecorder: undefined,
-      }),
-    ).toBe(false);
-    expect(
-      isDictationSupported({
-        navigator: { mediaDevices: {} } as unknown as Navigator,
-        MediaRecorder: FakeMediaRecorder as unknown as typeof MediaRecorder,
-      }),
-    ).toBe(false);
   });
 });
 

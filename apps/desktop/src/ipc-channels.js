@@ -50,7 +50,6 @@ const CHANNELS = Object.freeze({
   localComputerRetry: "desktop:local-computer-retry",
   localComputerStatus: "desktop:local-computer-status",
   localComputerId: "desktop:local-computer-id",
-  localComputerCode: "desktop:local-computer-code",
   localComputerState: "desktop:local-computer-state",
   // A Space page's native folder picker. The main process authorizes the
   // Space on every call.

@@ -207,7 +207,6 @@ test("the Space bridge maps each method to its own channel", async () => {
       CHANNELS.setTimeZone,
     ],
   );
-  page.exposed.nehaDesktop.onLocalComputerCode(() => {});
   page.exposed.nehaDesktop.onLocalComputerState(() => {});
   page.exposed.nehaDesktop.onOpenPhoneConnect(() => {});
   page.exposed.nehaDesktop.onSpaceAttention(() => {});
@@ -216,7 +215,6 @@ test("the Space bridge maps each method to its own channel", async () => {
     [...page.listeners.keys()],
     [
       CHANNELS.notificationOpen,
-      CHANNELS.localComputerCode,
       CHANNELS.localComputerState,
       CHANNELS.spaceOpenPhoneConnect,
       CHANNELS.spaceAttention,

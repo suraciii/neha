@@ -46,7 +46,6 @@ const CHANNELS = Object.freeze({
   localComputerRetry: "desktop:local-computer-retry",
   localComputerStatus: "desktop:local-computer-status",
   localComputerId: "desktop:local-computer-id",
-  localComputerCode: "desktop:local-computer-code",
   localComputerState: "desktop:local-computer-state",
   pickLocalFolder: "desktop:pick-local-folder",
   openLocalWorkspace: "desktop:open-local-workspace",
@@ -151,7 +150,6 @@ const CHANNELS = Object.freeze({
  *   openSpaceFile: (fileId: unknown, fileName: unknown) => Promise<unknown>,
  *   saveSpaceFileAs: (fileId: unknown, fileName: unknown) => Promise<unknown>,
  *   saveSpaceExportAs: (fileName: unknown) => Promise<unknown>,
- *   onLocalComputerCode: (callback: (payload: unknown) => void) => () => void,
  *   onLocalComputerState: (callback: (payload: unknown) => void) => () => void,
  *   notify: (payload: NotifyPayload | null | undefined) => void,
  *   onNotificationOpen: (callback: (target: unknown) => void) => () => void,
@@ -402,11 +400,6 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
         CHANNELS.saveSpaceExportAs,
         typeof fileName === "string" ? fileName : "",
       ),
-    onLocalComputerCode: (callback) => {
-      const listener = channelListener(callback);
-      ipcRenderer.on(CHANNELS.localComputerCode, listener);
-      return () => ipcRenderer.removeListener(CHANNELS.localComputerCode, listener);
-    },
     onLocalComputerState: (callback) => {
       const listener = channelListener(callback);
       ipcRenderer.on(CHANNELS.localComputerState, listener);

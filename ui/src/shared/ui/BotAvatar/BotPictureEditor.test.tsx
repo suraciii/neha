@@ -28,7 +28,7 @@ type SecondPicture = { engine: "mock_bot"; colour: BotColour; variant: string };
 function makeSecondEngine(): AnyAvatarEngine {
   return {
     id: "mock_bot" as BotPicture["engine"],
-    labelKey: "bot.info.picture",
+    labelKey: "bot.picture.title",
     isValid(picture): picture is BotPicture {
       if (picture == null || typeof picture !== "object") return false;
       const candidate = picture as Record<string, unknown>;

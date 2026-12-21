@@ -144,54 +144,6 @@ export function groupLibrary(
   return groups;
 }
 
-// Where an earlier build kept one viewer's pins for one Bot, in this browser
-// alone. The Space keeps pins now; the key is read once to carry those pins
-// over and then cleared.
-export function pinStorageKey(account: string, bot: string): string {
-  return `neha.library.pins:${account}:${bot}`;
-}
-
-// The pins an earlier build left in this browser, as `kind:id` keys, or null
-// when the browser keeps none for the key. A browser that blocks storage or
-// holds a broken value simply has no pins to carry over.
-export function readLegacyPins(key: string): string[] | null {
-  let raw: string | null;
-  try {
-    raw = localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-  if (raw === null) return null;
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter((value): value is string => typeof value === "string");
-  } catch {
-    return [];
-  }
-}
-
-// Forgets the pins an earlier build kept, once the Space holds them. Storage
-// may be blocked; the key then simply stays, and the next visit tries again.
-export function clearLegacyPins(key: string): void {
-  try {
-    localStorage.removeItem(key);
-  } catch {
-    // The key stays for the next visit.
-  }
-}
-
-// The pin a `kind:id` key names, or null when the key names no kind the Space
-// knows.
-export function pinOfKey(key: string): LibraryPinKey | null {
-  const at = key.indexOf(":");
-  if (at <= 0) return null;
-  const kind = key.slice(0, at);
-  const id = key.slice(at + 1);
-  if (id === "" || (kind !== "page" && kind !== "file")) return null;
-  return { item_kind: kind, item_id: id };
-}
-
 // Where one File downloads from. The row links to this same-origin route; the
 // Library never reads a File's bytes into the page.
 export function fileDownloadUrl(file: string): string {

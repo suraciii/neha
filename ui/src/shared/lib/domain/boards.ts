@@ -1,4 +1,4 @@
-import type { Account, BoardView, Bot, FileSummary, GroupRole, TaskView } from "@/shared/api";
+import type { Account, BoardView, Bot, FileSummary, GroupRole } from "@/shared/api";
 
 // Where a Search result lands inside a standalone Board: the Task Thread a
 // Message lives in, the File Library shows, or the Board's Canvas.
@@ -92,10 +92,4 @@ export function assignableBoardBots(board: BoardView | null | undefined, bots: B
       ? bots.filter((bot) => bot.id === member.member.id)
       : [],
   );
-}
-
-// Tasks that a Board can still move: canceled is terminal, and a Task already
-// done is reopened rather than canceled.
-export function boardTaskSettled(task: TaskView): boolean {
-  return task.state === "completed" || task.state === "failed" || task.state === "canceled";
 }

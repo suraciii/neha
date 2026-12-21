@@ -8,6 +8,7 @@ import {
   api,
   type Commands,
   type ComputerCapability,
+  type DeploymentConfig,
   type SpaceInvitation,
   type SpaceMember,
 } from "@/shared/api";
@@ -45,6 +46,23 @@ const sampleCapability: ComputerCapability = {
   compute_rate_micro_usd_per_hour: 0,
   compute_paused: false,
 };
+const deployment: DeploymentConfig = {
+  initialized: true,
+  ux_mode: "single",
+  address_mode: "single_origin",
+  require_email: false,
+  email_delivery: false,
+  email_otp_enabled: false,
+  registration_mode: "invite_only",
+  default_space_quota: 0,
+  passkey_enabled: false,
+  default_space_id: "s1",
+  root_origin: "https://neha.test",
+  domain: "neha.test",
+  password_login: true,
+  external_providers: [],
+  account: null,
+};
 
 const disposers: (() => void)[] = [];
 afterEach(() => {
@@ -72,7 +90,7 @@ function setup(account: Account = adminAccount) {
   });
 
   vi.spyOn(api, "spaceBootstrap").mockRejectedValue(new ApiError(404, "not_found", "not found"));
-  vi.spyOn(api, "deploymentConfig").mockRejectedValue(new ApiError(404, "not_found", "not found"));
+  vi.spyOn(api, "deploymentConfig").mockResolvedValue(deployment);
   const spaceMembers = vi.spyOn(api, "spaceMembers").mockResolvedValue([
     {
       local_user_id: account.id,

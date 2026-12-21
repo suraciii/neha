@@ -24,7 +24,6 @@ export type {
 } from "./arguments";
 export {
   customProviderArguments,
-  POPULAR_VENDOR_ORDER,
   vendorConnectArguments,
 } from "./arguments";
 

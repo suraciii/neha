@@ -13,7 +13,6 @@ import {
 import {
   ApiError,
   api,
-  type CatalogPreview,
   type Commands,
   consoleUrl,
   type DeploymentConfig,
@@ -126,18 +125,6 @@ export function createAccountActions(inputs: AccountActionsInputs) {
       updateSettings({ managing: false, manageError: reason });
       return false;
     }
-  }
-
-  // First run previews inherit the same read-only answers Settings uses: a
-  // catalog vendor's Models and an endpoint's discovery. Neither writes.
-  async function previewCatalog(
-    vendor: string,
-    protocol: ProviderProtocol | null,
-  ): Promise<CatalogPreview> {
-    return await commands.command("catalog_show", {
-      vendor,
-      ...(protocol === null ? {} : { protocol }),
-    });
   }
 
   async function previewProvider(input: {
@@ -312,7 +299,6 @@ export function createAccountActions(inputs: AccountActionsInputs) {
     enterWorkspace,
     leaveDevice,
     saveChatBotModel,
-    previewCatalog,
     previewProvider,
     testProviderDraft,
     openModelsSettings,

@@ -81,26 +81,6 @@
     flex-basis: 100%;
   }
 
-  .detail-row__picture {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--sp-3);
-    justify-content: flex-end;
-  }
-
-  .detail-row__picture-value {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-2);
-    min-width: 0;
-  }
-
-  .detail-row__picture-summary {
-    font-size: var(--text-sm);
-    color: var(--ink-2);
-  }
-
   .detail-row .field-row {
     width: 100%;
   }

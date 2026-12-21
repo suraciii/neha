@@ -146,7 +146,6 @@ public final class OidcHandoffTest {
         );
         assertNotNull(started);
         assertEquals("dev1234567890123456789", started.device());
-        assertEquals("ABCD-EFGH", started.formattedCode());
         assertEquals(900, started.expiresInSecs());
         assertEquals(2000, started.intervalMs());
 
