@@ -163,7 +163,19 @@ host and does not need the daemon.
 
 ## Pair another machine
 
-A Space with a public `https://` origin pairs a machine on another network through a code. On that machine, name the Space:
+A Space with a public `https://` origin pairs a machine on another network through a one-time pairing token or a code. Sign in to the Space on any client and choose **Settings → Personal Computers** → **Add a computer** → **Add another computer or server (command line)**. In a browser, the **Add a computer** list starts with **Add this computer (recommended)**, which points to the Neha desktop app for adding the machine you are using without a command line.
+
+By default that view offers a one-time pairing token. Choose **Generate pairing token**; the page shows the token with a copy button, a hint that it works once and expires in ten minutes, and the command to run on the target machine:
+
+```bash
+neha computer pair --connect --space https://neha.example.com
+```
+
+Run the command on the machine you want to add and paste the token when it asks; `--connect-stdin` reads the token from one line of standard input for a script. Add `--install-service` on a Linux server to install and start the systemd user service automatically. The token belongs to the signed-in User who generated it, works once, and expires after ten minutes; choose **Generate a new token** if it expires. After the machine pairs, the new Computer appears in the list on its own; open it to see its detail page, and if the machine is still offline the page repeats the command to bring it online. The page also keeps a link to download the prebuilt Linux `x86_64`/`aarch64` CLI archive, the `--install-service` hint, and the post-pairing `neha computer service install` / `neha computer run` commands.
+
+A signed-in CLI can mint the same token with `neha computer pair-token`; add `--name <label>` to preset the new Computer's name, or `--json` for the token and its lifetime. A pairing started with `--connect` or `--connect-stdin` keeps a pending request under the machine's Neha configuration directory: if the network drops before the Space answers, run the same command again with the same token and it finishes the same pairing. A refused or expired token clears that pending request, so generate a new token and start again. An unused token lives only in the Space's memory: restarting the Space forgets it, while a machine that already paired and is retrying a lost answer is still matched by its saved credential.
+
+The same view keeps the two-way code flow behind **Use an 8-character pairing code**. On the target machine, name the Space:
 
 ```bash
 target/debug/neha computer pair --space https://neha.example.com
@@ -176,7 +188,7 @@ To pair this Computer, sign in to https://neha.example.com and enter code 7K3M-9
 Waiting for approval...
 ```
 
-Sign in to the Space on any client. In **Settings → Personal Computers**, choose **Add a computer** → **Add another computer or server (command line)**. That view holds the copyable pairing command, the code field, a link to download the prebuilt Linux `x86_64`/`aarch64` CLI archive, a hint to add `--install-service` on Linux servers to install and start the systemd user service automatically, and the post-pairing `neha computer service install` / `neha computer run` commands. In a browser, the **Add a computer** list starts with **Add this computer (recommended)**, which points to the Neha desktop app for adding the machine you are using without a command line. You can also enter the code with `neha computer add <code>`, or paste it to your Primary Bot in Chat: the Bot asks on a one-time Approval card to claim the code, with an optional name for the Computer, and claims it after you allow. After the code is accepted the view opens the new Computer's detail page; if the machine is still offline, the page repeats the command to bring it online. The machine polls the Space and saves the pairing when a signed-in User approves it, then prints the new Computer:
+Open the fold to see the copyable command, the Space address, and the code field. Enter the code as `XXXX-XXXX` and choose **Add computer**, or enter it with `neha computer add <code>`, or paste it to your Primary Bot in Chat: the Bot asks on a one-time Approval card to claim the code, with an optional name for the Computer, and claims it after you allow. After the code is accepted the view opens the new Computer's detail page; if the machine is still offline, the page repeats the command to bring it online. The machine polls the Space and saves the pairing when a signed-in User approves it, then prints the new Computer:
 
 ```text
 Paired Computer <computer-id> with https://neha.example.com.
@@ -349,6 +361,32 @@ target/debug/neha computer delete <computer-id>
 An SSH Computer is shared by default, and `--exclusive` keeps it to one Bot.
 
 The Space seals the credential in its own storage: no client shows it again and no Bot reads it. Deleting the Computer removes the credential, and so does the owner leaving the Space. A User may own at most 20 SSH Computers.
+
+### Upgrade an SSH Computer to a Local Computer
+
+An SSH Computer runs its actions over SSH with no Neha installed on the host. Upgrading it installs Neha on that server as the account that signs in, pairs it as a Local Computer, and installs its user service, so from then on the server dials this Space outbound. It needs a writable SSH Computer (not read-only) whose host is Linux on `x86_64` or `aarch64`, with `curl` or `wget`, `sha256sum` or `shasum`, and a systemd user manager that can enable lingering for the account. It also needs a Space the server can reach at its public origin or, when the Space runs on the same machine, at its loopback address. Every command runs over the existing SSH connection, and nothing on the server needs root unless `loginctl enable-linger` itself requires an administrator.
+
+Run the upgrade in the CLI:
+
+```bash
+target/debug/neha computer ssh upgrade <computer-id>
+```
+
+The command prints its plan and asks for confirmation; pass `--yes` for a script. Without a terminal and without `--yes` it refuses and says so. The Space runs the upgrade as a background job, and the CLI prints each step as it starts:
+
+1. **probe**: check the host runs Linux (`uname -s`) on `x86_64` or `aarch64` (`uname -m`) and read its home directory (`$HOME`). A host running another system or an unsupported architecture fails here with the system or architecture it found named.
+2. **download**: fetch `neha-v<version>-linux-<arch>.tar.gz` and its `.sha256` file into a staging directory under `~/.cache/neha-upgrade-<job>`, verify the archive against the digest in the `.sha256` file, and extract it. A missing download tool, a failed download, a malformed checksum file, or a digest mismatch stops the upgrade before anything is installed or paired. The default release base is `https://github.com/suraciii/neha/releases/download/v<version>`, pinned to the version this Space was built with; pass `--release-base <url>` to use a mirror instead. The archive is downloaded from `<url>/neha-v<version>-linux-<arch>.tar.gz` and its checksum from that URL plus `.sha256`; the base must be an `http` or `https` URL with no user name, password, query, or fragment.
+3. **install**: copy the archive's `neha` binary to `~/.local/bin/neha`, creating the directory and moving the executable into place atomically, without root.
+4. **pair**: mint a ten-minute, single-use pairing token for you with the SSH Computer's name as the new Local Computer's preset name, and run `~/.local/bin/neha computer pair --space <space-url> --connect-stdin --install-service --yes` on the server. The token is written to that command's standard input only; it never appears in its arguments, its environment, a log line, or a result. After the service starts, the Space tries `loginctl enable-linger <user>` and checks that lingering is on, so the user service keeps running after the SSH session ends. If lingering is still off, the step fails with the new Computer's identifier and a fallback instead of reporting a success that stops minutes later.
+5. **wait**: wait up to 60 seconds for the new Local Computer to come online in this Space.
+
+On success the command prints the new Local Computer's identifier. The original SSH Computer is never deleted: it stays in **Settings → Personal Computers** with its stored credential, and you can remove it yourself once the new Local Computer works. Move or recreate your Bots on the new Computer as needed; their folders and Bot assignments on the old SSH Computer are not moved.
+
+On failure the command exits non-zero, names the failed step, and prints the Space's error with a manual fallback. The fallback never contains the pairing token; to finish by hand, mint a fresh token from **Add another computer** (or `neha computer pair-token`), download and verify the release, install the binary to `~/.local/bin/neha`, and run `neha computer pair --space <space-url> --connect --install-service` on the server, pasting the token at the prompt. If pairing succeeded and the new Local Computer was created but its user service could not persist, the fallback names the new Computer and suggests `sudo loginctl enable-linger <user>` when the account cannot enable it itself, then `neha computer service install --space <space-url>` or running `neha computer run --space <space-url>` in the foreground. A read-only SSH Computer is refused before any command runs; turn read-only off first to upgrade it.
+
+The same job is the HTTP API the Settings page uses: `POST /api/computers/{computer}/ssh-upgrade` with `{"confirm": true, "release_base": "<optional url>"}` returns `202 {"job": "<id>"}` to the Computer's owner, and `GET /api/computers/{computer}/ssh-upgrade/{job}` returns `{"state": "running|succeeded|failed", "step": "probe|download|install|pair|wait|done", "completed": [...], "computer": "<new id>", "error": "...", "manual_command": "..."}` with the optional fields present only when they apply. One upgrade runs at a time per SSH Computer (a second start answers `409`); the job stops if the Space closes, and its status is kept for ten minutes after it finishes.
+
+On a writable SSH Computer's page in **Settings → Personal Computers**, **Upgrade to Local Computer** installs Neha on the machine and pairs it as a Local Computer. The confirmation card names the steps — check the system, download and verify Neha, install it, pair the machine, and wait for it to come online — and keeps **Cancel** on the left; its **Download source (optional)** fold accepts a mirror on your own network, and an empty value downloads from the official address. Nothing is sent until you confirm. The page then shows each step as the Space reports it, and a failure shows the error with a copyable manual command while the SSH Computer stays unchanged. When the upgrade succeeds, the new Local Computer's page opens and a note says the SSH Computer stays in the list; remove it yourself when you no longer need it. A read-only SSH Computer shows why it cannot be upgraded instead of the entry, and a machine that is not Linux (`x86_64` or `aarch64`) fails at the check-the-system step with the reason.
 
 ## Run Hosted Computers in local containers
 

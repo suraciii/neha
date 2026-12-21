@@ -12,6 +12,7 @@ import type {
   Computer,
   ComputerMcpConfigResult,
   ComputerMcpServerConfig,
+  ComputerPairToken,
   ComputerSshCreate,
   ComputerSshProbe,
   ComputerSshUpdate,
@@ -32,6 +33,7 @@ import type {
   ScreenGeometry,
   SpaceMember,
   SshProbeResult,
+  SshUpgradeJob,
   UsagePeriod,
   User,
 } from "@/shared/api";
@@ -1503,6 +1505,60 @@ export function createSettings(deps: SettingsDeps) {
     }
   }
 
+  // Mints a one-time pairing token for adding another Computer. It is a read
+  // of a fresh secret rather than a Computer write, so it neither owns the
+  // dialog's busy flag nor touches the list; a refusal answers null so the Add
+  // view can show the failure beside the button, while the dialog banners the
+  // Space's reason.
+  async function createComputerPairToken(): Promise<ComputerPairToken | null> {
+    const current = capturePane();
+    patch({ manageError: null });
+    try {
+      return await api.createComputerPairToken();
+    } catch (reason) {
+      if (current()) patch({ manageError: reason });
+      return null;
+    }
+  }
+
+  // Starts an SSH Computer's upgrade to a Local Computer. The owner confirmed
+  // it before this call; the Space runs the work in the background and answers
+  // the job the section polls, so this request never waits for the upgrade.
+  async function startSshUpgrade(computer: string, releaseBase?: string): Promise<string | null> {
+    const fail = beginWrite();
+    try {
+      const base = releaseBase?.trim() ?? "";
+      const started = await api.startSshUpgrade(computer, {
+        confirm: true,
+        ...(base === "" ? {} : { release_base: base }),
+      });
+      patch({ managing: false });
+      return typeof started.job === "string" && started.job !== "" ? started.job : null;
+    } catch (reason) {
+      fail(reason);
+      return null;
+    }
+  }
+
+  // Reads one SSH upgrade job. A finished job rereads the Computers list
+  // before answering, so the new Local Computer is ready to open; a read that
+  // fails answers null and leaves the failure to the section's own step view.
+  async function readSshUpgrade(computer: string, job: string): Promise<SshUpgradeJob | null> {
+    try {
+      const status = await api.sshUpgradeJob(computer, job);
+      if (
+        status.state === "succeeded" &&
+        typeof status.computer === "string" &&
+        status.computer !== ""
+      ) {
+        await refreshComputers();
+      }
+      return status;
+    } catch {
+      return null;
+    }
+  }
+
   async function revokeComputer(computer: string): Promise<boolean> {
     const fail = beginWrite();
     try {
@@ -1643,15 +1699,16 @@ export function createSettings(deps: SettingsDeps) {
     },
   );
 
-  // Another client's Computer change reaches an open Admin inventory, even
-  // though the caller's own row list already refreshes in the runtime.
+  // Another client's Computer change reaches an open Admin inventory, and an
+  // open Personal Computers list: a Computer created by another client or
+  // redeemed with a one-time pairing token appears without a manual retry.
   createEffect(
     () => deps.computerEvents(),
     (count, previous) => {
       if (previous === undefined || count === previous) return;
-      if (untrack(() => deps.open() && effectiveSection() === "space-computers")) {
-        void refreshAdminComputers();
-      }
+      const section = untrack(() => (deps.open() ? effectiveSection() : null));
+      if (section === "space-computers") void refreshAdminComputers();
+      else if (section === "computers") void refreshComputers();
     },
   );
 
@@ -1700,6 +1757,9 @@ export function createSettings(deps: SettingsDeps) {
     requestComputerPermission,
     setComputerScreenGeometry,
     addComputer,
+    createComputerPairToken,
+    startSshUpgrade,
+    readSshUpgrade,
     revokeComputer,
     grantBot,
     revokeBotGrant,

@@ -19,6 +19,7 @@ import ComputerPermissionSection from "./ComputerPermissionSection";
 import ComputerRuntimeSection from "./ComputerRuntimeSection";
 import ComputerWorkspaceSection from "./ComputerWorkspaceSection";
 import { kindOf, rowActionLabel, sharingOf, sshAddress, testSshConnection } from "./presentation";
+import SshUpgradeSection from "./SshUpgradeSection";
 import type {
   ComputersDetailState,
   ComputersViewContext,
@@ -603,6 +604,21 @@ export default function ComputerDetailView(props: {
       </div>
 
       {renderRenameEditor(computer)}
+
+      <Show when={computer().kind === "ssh"}>
+        <SshUpgradeSection
+          computer={computer}
+          busy={sectionProps.busy}
+          onStart={sectionProps.onStartSshUpgrade}
+          onStatus={sectionProps.onSshUpgradeStatus}
+          onNote={sectionProps.onNote}
+          onUpgraded={(id) => {
+            // The new Local Computer may be listed already; otherwise the
+            // refreshed list opens its page as soon as it lands.
+            if (!ctx.revealComputer(id)) ctx.setPendingDetail(id);
+          }}
+        />
+      </Show>
 
       <ComputerBotsSection ctx={ctx} computer={computer} />
 

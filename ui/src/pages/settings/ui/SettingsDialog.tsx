@@ -14,6 +14,7 @@ import type {
   Computer,
   ComputerMcpConfigResult,
   ComputerMcpServerConfig,
+  ComputerPairToken,
   ComputerSshCreate,
   ComputerSshProbe,
   ComputerSshUpdate,
@@ -43,6 +44,7 @@ import type {
   SpaceMember,
   SpaceQuotaGetResult,
   SshProbeResult,
+  SshUpgradeJob,
   ThinkingLevel,
   UsagePeriod,
   UsageSummaryResult,
@@ -383,6 +385,12 @@ export interface SettingsDialogActions {
   onCreateSsh: (input: ComputerSshCreate) => Promise<boolean>;
   /** From createSettings().updateSshComputer. */
   onUpdateSsh: (input: ComputerSshUpdate) => Promise<boolean>;
+  /** From createSettings().createComputerPairToken; a refusal answers null. */
+  onCreatePairToken: () => Promise<ComputerPairToken | null>;
+  /** From createSettings().startSshUpgrade; answers the job the section polls. */
+  onStartSshUpgrade: (computer: string, releaseBase?: string) => Promise<string | null>;
+  /** From createSettings().readSshUpgrade; null when the job cannot be read. */
+  onSshUpgradeStatus: (computer: string, job: string) => Promise<SshUpgradeJob | null>;
   /** From createSettings().connectVendor. */
   onConnect: (input: ProviderConnectInput) => Promise<boolean>;
   /** From createSettings().connectProvider. */
@@ -1287,6 +1295,9 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               onProbeSsh={props.actions.onProbeSsh}
               onCreateSsh={props.actions.onCreateSsh}
               onUpdateSsh={props.actions.onUpdateSsh}
+              onCreatePairToken={props.actions.onCreatePairToken}
+              onStartSshUpgrade={props.actions.onStartSshUpgrade}
+              onSshUpgradeStatus={props.actions.onSshUpgradeStatus}
               onNote={noteFor("computers")}
             />
 

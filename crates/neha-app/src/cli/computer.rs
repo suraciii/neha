@@ -75,6 +75,12 @@ pub(super) enum ComputerCommand {
         /// Pair with a pairing code even when the Space is on this machine.
         #[arg(long)]
         pairing_code: bool,
+        /// Pair with a one-time pairing token, pasted at a hidden prompt.
+        #[arg(long, conflicts_with_all = ["connect_stdin", "pairing_code", "ticket_file"])]
+        connect: bool,
+        /// Read the one-time pairing token from one line of standard input.
+        #[arg(long, conflicts_with_all = ["connect", "pairing_code", "ticket_file"])]
+        connect_stdin: bool,
         /// The ticket file; defaults to a Space ticket under the Neha
         /// configuration directory.
         #[arg(long)]
@@ -88,6 +94,19 @@ pub(super) enum ComputerCommand {
         /// After pairing, install and start the Linux user systemd service.
         #[arg(long)]
         install_service: bool,
+    },
+    /// Create a one-time pairing token for another machine.
+    ///
+    /// A signed-in User copies the token to the machine being added, where
+    /// `neha computer pair --connect --space <url>` asks for it. It works once
+    /// and expires after ten minutes.
+    PairToken {
+        /// A name for the Computer the token will create.
+        #[arg(long)]
+        name: Option<String>,
+        /// Print the token and its lifetime as JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Run this container as a Hosted Computer worker.
     Worker,
@@ -389,6 +408,8 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
         ComputerCommand::Pair {
             space,
             pairing_code,
+            connect,
+            connect_stdin,
             ticket_file,
             workspace,
             yes,
@@ -400,6 +421,8 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
             let paired = computer_runtime::pair(
                 space,
                 pairing_code,
+                connect,
+                connect_stdin,
                 ticket_file,
                 workspace,
                 yes,
@@ -417,6 +440,34 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
                      run `neha computer run` in the foreground or retry \
                      `neha computer service install`",
                 )?;
+            }
+        }
+        ComputerCommand::PairToken { name, json } => {
+            let credential = Credential::load()?;
+            let issued = client::create_pair_token(&credential, name.as_deref())
+                .await
+                .context("cannot create a pairing token")?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "token": issued.token,
+                        "expires_in": issued.expires_in,
+                    }))?
+                );
+            } else {
+                println!(
+                    "Pairing token (expires in {} minutes; works once):",
+                    issued.expires_in.div_ceil(60)
+                );
+                println!("  {}", issued.token);
+                println!();
+                println!("On the machine you want to add, run:");
+                println!(
+                    "  neha computer pair --connect --space {}",
+                    credential.url.trim_end_matches('/')
+                );
+                println!("and paste the token when asked.");
             }
         }
         ComputerCommand::Run { space, workspace } => {

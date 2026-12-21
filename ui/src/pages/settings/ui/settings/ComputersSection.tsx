@@ -248,7 +248,8 @@ export default function ComputersSection(props: ComputersSectionProps) {
 
   // Leaving the section is leaving its page: a later visit starts at the list,
   // while the add drafts (and their own navigation) stay where the User left
-  // them.
+  // them. A one-time pairing token is a secret rather than a draft, so it is
+  // cleared here; coming back never shows it again.
   createEffect(
     () => props.shown,
     (shown) => {
@@ -257,6 +258,7 @@ export default function ComputersSection(props: ComputersSectionProps) {
       setSelectedComputer(null);
       setRenaming(null);
       setPendingDetail(null);
+      props.state.setPairToken(null);
     },
   );
 
@@ -340,6 +342,7 @@ export default function ComputersSection(props: ComputersSectionProps) {
   }
 
   function openAdd() {
+    props.state.setPairToken(null);
     setAddOrigin("add");
     setAddStage("choose");
     setAddOpen(true);
@@ -381,6 +384,7 @@ export default function ComputersSection(props: ComputersSectionProps) {
   function leaveAdd() {
     editReturnTo = null;
     setPendingDetail(null);
+    props.state.setPairToken(null);
     setAddOpen(false);
     setAddStage("choose");
     setAddOrigin("add");
@@ -391,6 +395,7 @@ export default function ComputersSection(props: ComputersSectionProps) {
   // back to a grey row. The add page closes first so the detail page owns the pane.
   function showComputer(id: string) {
     editReturnTo = null;
+    props.state.setPairToken(null);
     setAddOpen(false);
     setAddStage("choose");
     setAddOrigin("add");
@@ -427,6 +432,7 @@ export default function ComputersSection(props: ComputersSectionProps) {
   }
 
   function chooseAddStage(stage: AddStage) {
+    props.state.setPairToken(null);
     if (stage === "ssh") props.state.setSshOpen(true);
     setAddStage(stage);
     focusAddBack();
@@ -434,6 +440,7 @@ export default function ComputersSection(props: ComputersSectionProps) {
 
   function backFromAdd() {
     const stage = addStage();
+    props.state.setPairToken(null);
     if (stage === "choose") {
       leaveAdd();
       return;
@@ -484,6 +491,7 @@ export default function ComputersSection(props: ComputersSectionProps) {
   function closeSshStage() {
     if (headBusy()) return;
     setSshBusy(false);
+    props.state.setPairToken(null);
     const target = editReturnTo;
     editReturnTo = null;
     setAddOpen(false);
@@ -497,6 +505,7 @@ export default function ComputersSection(props: ComputersSectionProps) {
   // credential, folder, and read-only change there.
   function editSsh(computer: Computer) {
     beginSshEdit(props.state, computer);
+    props.state.setPairToken(null);
     editReturnTo = computer.id;
     setAddOrigin("edit");
     setAddStage("ssh");

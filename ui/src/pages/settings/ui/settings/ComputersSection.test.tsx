@@ -10,6 +10,7 @@ import type {
   LocalExecutionPolicy,
   ScreenGeometry,
   SshProbeResult,
+  SshUpgradeJob,
 } from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
@@ -131,6 +132,9 @@ function defaults(overrides: Partial<Props> = {}): Props {
     onProbeSsh: async () => null,
     onCreateSsh: async () => true,
     onUpdateSsh: async () => true,
+    onCreatePairToken: async () => ({ token: "t".repeat(43), expires_in: 600 }),
+    onStartSshUpgrade: async () => "job-1",
+    onSshUpgradeStatus: async () => null,
     onNote: () => {},
     ...overrides,
   };
@@ -1273,17 +1277,50 @@ describe("ComputersSection confirmations", () => {
     ).toBeTruthy();
   });
 
-  it("shows and copies the pairing command for this Space", async () => {
+  it("generates a one-time pairing token and shows the command for this Space", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
       value: { writeText },
     });
-    const view = renderSection();
+    const token = "t".repeat(43);
+    const onCreatePairToken = vi.fn(async () => ({ token, expires_in: 600 }));
+    const view = renderSection({ onCreatePairToken });
     openPairAdd(view);
-    const command = `neha computer pair --space ${location.origin}`;
 
-    expect(view.container.querySelector(".command-snippet__code")?.textContent).toBe(command);
+    // The 8-character code flow waits collapsed behind its own fold, with its
+    // command and the Space's address kept as code literals.
+    const fold = view.container.querySelector<HTMLDetailsElement>("details.computers-add__code");
+    if (!fold) throw new Error("no pairing code fold");
+    expect(fold.open).toBe(false);
+    expect(fold.querySelector("summary")?.textContent).toContain("Use an 8-character pairing code");
+    expect(fold.querySelector(".command-snippet__code")?.textContent).toBe(
+      `neha computer pair --space ${location.origin}`,
+    );
+    expect(fold.querySelector(".computers-add__address-value")?.textContent).toBe(location.origin);
+
+    // The default path mints a token for this Space and shows the command that
+    // takes it to the target machine.
+    press(view.getByRole("button", { name: "Generate pairing token" }));
+    await waitFor(() => expect(onCreatePairToken).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(view.getByText(token)).toBeTruthy());
+    expect(view.getByText("This pairing token works once and expires in 10 minutes.")).toBeTruthy();
+    const commands = [...view.container.querySelectorAll(".command-snippet__code")].map(
+      (node) => node.textContent,
+    );
+    expect(commands).toEqual([
+      `neha computer pair --connect --space ${location.origin}`,
+      `neha computer pair --space ${location.origin}`,
+    ]);
+    press(view.getByRole("button", { name: "Copy pairing token" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(token));
+    press(view.getAllByRole("button", { name: "Copy command" })[0] as HTMLElement);
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith(
+        `neha computer pair --connect --space ${location.origin}`,
+      ),
+    );
+
     // Pairing is not yet online: the page names the Next commands for the
     // target machine, with the commands kept as code literals.
     expect(view.container.textContent).toContain("After pairing, on the target machine run");
@@ -1294,18 +1331,17 @@ describe("ComputersSection confirmations", () => {
     expect(cliLink.getAttribute("href")).toBe("https://github.com/suraciii/neha/releases");
     expect(cliLink.getAttribute("target")).toBe("_blank");
     expect(cliLink.getAttribute("rel")).toBe("noopener noreferrer");
-    press(view.getByRole("button", { name: "Copy command" }));
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith(command));
-    await waitFor(() =>
-      expect(view.container.querySelector(".command-snippet__status")?.textContent).toBe(
-        "Command copied",
-      ),
-    );
 
-    // The Space's address stays one press away beside the pairing command.
-    expect(view.container.querySelector(".computers-add__address-value")?.textContent).toBe(
-      location.origin,
-    );
+    // A new token replaces the one on screen.
+    const next = "u".repeat(43);
+    onCreatePairToken.mockResolvedValueOnce({ token: next, expires_in: 600 });
+    press(view.getByRole("button", { name: "Generate a new token" }));
+    await waitFor(() => expect(view.getByText(next)).toBeTruthy());
+    expect(view.queryByText(token)).toBeNull();
+
+    // The old flow keeps the Space's address one press away beside its command.
+    press(fold.querySelector("summary") as HTMLElement);
+    expect(fold.open).toBe(true);
     const writeTextAgain = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
@@ -1313,6 +1349,255 @@ describe("ComputersSection confirmations", () => {
     });
     press(view.getByRole("button", { name: "Copy Space address" }));
     await waitFor(() => expect(writeTextAgain).toHaveBeenCalledWith(location.origin));
+  });
+
+  it("reports a failed pairing token and lets the reader try again", async () => {
+    const token = "u".repeat(43);
+    const onCreatePairToken = vi.fn();
+    onCreatePairToken.mockResolvedValueOnce(null).mockResolvedValueOnce({ token, expires_in: 600 });
+    const view = renderSection({ onCreatePairToken });
+    openPairAdd(view);
+
+    press(view.getByRole("button", { name: "Generate pairing token" }));
+    await waitFor(() =>
+      expect(view.getByRole("alert").textContent).toBe(
+        "A pairing token could not be generated. Try again.",
+      ),
+    );
+    expect(view.queryByText(token)).toBeNull();
+    expect(view.queryByRole("button", { name: "Generate a new token" })).toBeNull();
+
+    press(view.getByRole("button", { name: "Generate pairing token" }));
+    await waitFor(() => expect(view.getByText(token)).toBeTruthy());
+    expect(view.queryByRole("alert")).toBeNull();
+    expect(view.getByRole("button", { name: "Generate a new token" })).toBeTruthy();
+  });
+
+  it("keeps the code flow behind its fold and clears a generated token when the add flow closes", async () => {
+    const state = createComputersSectionState();
+    const token = "t".repeat(43);
+    const [computers, setComputers] = createSignal<Computer[]>([]);
+    const onAdd = vi.fn(async (code: string) => {
+      expect(code).toBe("ABCD-2345");
+      setComputers([
+        makeComputer({ id: "new-1", kind: "local", name: "Studio", online: false, paired: true }),
+      ]);
+      return "new-1";
+    });
+    const onNote = vi.fn();
+    const props = defaults({
+      state,
+      onAdd,
+      onNote,
+      onCreatePairToken: async () => ({ token, expires_in: 600 }),
+    });
+    const view = render(() => <ComputersSection {...props} computers={computers()} />);
+    openPairAdd(view);
+
+    // Leaving the pair step for the chooser or closing the add flow clears
+    // the generated secret.
+    press(view.getByRole("button", { name: "Generate pairing token" }));
+    await waitFor(() => expect(state.pairToken()?.token).toBe(token));
+    press(view.getByRole("button", { name: "Back" }));
+    expect(state.pairToken()).toBeNull();
+    press(view.getByRole("button", { name: "Back" }));
+    expect(state.pairToken()).toBeNull();
+    expect(view.container.querySelector(".computers-add")).toBeNull();
+
+    // The folded code flow still pairs a machine and opens its detail page.
+    openPairAdd(view);
+    const fold = view.container.querySelector<HTMLDetailsElement>("details.computers-add__code");
+    if (!fold) throw new Error("no pairing code fold");
+    expect(fold.open).toBe(false);
+    press(fold.querySelector("summary") as HTMLElement);
+    expect(fold.open).toBe(true);
+    const code = view.container.querySelector<HTMLInputElement>('[name="pairing_code"]');
+    if (!code) throw new Error("no pairing code field");
+    flush(() => fireEvent.input(code, { target: { value: "ABCD-2345" } }));
+    press(view.getByRole("button", { name: "Add computer" }));
+    await waitFor(() =>
+      expect(view.container.querySelector('.computers-detail[data-computer="new-1"]')).toBeTruthy(),
+    );
+    expect(onNote).toHaveBeenCalledWith("settings.computers.add.done");
+    expect(state.pairToken()).toBeNull();
+  });
+
+  it("drops a pairing token that answers after the pair step closed", async () => {
+    const state = createComputersSectionState();
+    const token = "l".repeat(43);
+    const pending = deferred<{ token: string; expires_in: number } | null>();
+    const onCreatePairToken = vi.fn(() => pending.promise);
+    const view = renderSection({ state, onCreatePairToken });
+    openPairAdd(view);
+
+    press(view.getByRole("button", { name: "Generate pairing token" }));
+    expect(view.container.querySelector(".computers-add__token-actions .spinner")).toBeTruthy();
+    // Back to the chooser while the request is still pending.
+    press(view.getByRole("button", { name: "Back" }));
+    pending.resolve({ token, expires_in: 600 });
+    await Promise.resolve();
+    await Promise.resolve();
+    flush();
+
+    // The answer arrived after the User left the pair step, so it is dropped
+    // and the next visit starts ready to generate instead of showing it.
+    expect(state.pairToken()).toBeNull();
+    press(view.getByRole("button", { name: "Add another computer or server (command line)" }));
+    expect(view.queryByText(token)).toBeNull();
+    expect(view.queryByText("Pairing token")).toBeNull();
+    const generate = view.getByRole<HTMLButtonElement>("button", {
+      name: "Generate pairing token",
+    });
+    expect(generate.disabled).toBe(false);
+    expect(view.container.querySelector(".computers-add__token-actions .spinner")).toBeNull();
+  });
+
+  it("drops a pairing failure that answers after the add flow closed", async () => {
+    const state = createComputersSectionState();
+    const pending = deferred<{ token: string; expires_in: number } | null>();
+    const onCreatePairToken = vi.fn(() => pending.promise);
+    const view = renderSection({ state, onCreatePairToken });
+    openPairAdd(view);
+
+    press(view.getByRole("button", { name: "Generate pairing token" }));
+    press(view.getByRole("button", { name: "Back" }));
+    press(view.getByRole("button", { name: "Back" }));
+    expect(view.container.querySelector(".computers-add")).toBeNull();
+    pending.resolve(null);
+    await Promise.resolve();
+    await Promise.resolve();
+    flush();
+    expect(state.pairToken()).toBeNull();
+
+    // Reopening the pair step shows neither a token nor the late refusal, and
+    // the button is ready to ask again.
+    openPairAdd(view);
+    expect(view.queryByRole("alert")).toBeNull();
+    expect(
+      view.getByRole<HTMLButtonElement>("button", { name: "Generate pairing token" }).disabled,
+    ).toBe(false);
+    expect(view.container.querySelector(".computers-add__token-actions .spinner")).toBeNull();
+  });
+
+  it("clears a stale pairing token when a new add flow opens", () => {
+    const state = createComputersSectionState();
+    const stale = "s".repeat(43);
+    state.setPairToken({ token: stale, expires_in: 600 });
+    const view = renderSection({ state });
+
+    openPairAdd(view);
+    expect(state.pairToken()).toBeNull();
+    expect(view.queryByText(stale)).toBeNull();
+    expect(view.getByRole("button", { name: "Generate pairing token" })).toBeTruthy();
+  });
+
+  it("clears a generated token when the add flow is left through SSH cancel", async () => {
+    const state = createComputersSectionState();
+    const token = "t".repeat(43);
+    const onProbeSsh = vi.fn(async () => ({
+      reachable: true,
+      host_key_fingerprint: "SHA256:fresh",
+      key_type: "ssh-ed25519",
+      methods: ["publickey"],
+      auth_ok: false,
+      sftp_ok: false,
+    }));
+    const view = renderSection({
+      state,
+      onProbeSsh,
+      onCreatePairToken: async () => ({ token, expires_in: 600 }),
+    });
+    openPairAdd(view);
+    press(view.getByRole("button", { name: "Generate pairing token" }));
+    await waitFor(() => expect(state.pairToken()?.token).toBe(token));
+    press(view.getByRole("button", { name: "Back" }));
+    expect(state.pairToken()).toBeNull();
+
+    // Choose SSH, check the host so the form shows its Cancel, and leave the
+    // add flow: the next pair step shows no old token.
+    press(view.getByRole("button", { name: "Connect over SSH" }));
+    const field = (name: string) => {
+      const input = view.container.querySelector<HTMLInputElement>(`[name="${name}"]`);
+      if (!input) throw new Error(`no ${name} field`);
+      return input;
+    };
+    flush(() => fireEvent.input(field("ssh_name"), { target: { value: "Build" } }));
+    flush(() => fireEvent.input(field("ssh_host"), { target: { value: "build.example.com" } }));
+    flush(() => fireEvent.input(field("ssh_username"), { target: { value: "deploy" } }));
+    press(view.getByRole("button", { name: "Check host" }));
+    await waitFor(() => expect(onProbeSsh).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(view.getByText("SHA256:fresh")).toBeTruthy());
+    flush(() =>
+      fireEvent.click(view.getByRole("checkbox", { name: "I compared this fingerprint" })),
+    );
+    press(view.getByRole("button", { name: "Cancel" }));
+    expect(view.container.querySelector(".computers-add")).toBeNull();
+    expect(state.pairToken()).toBeNull();
+
+    openPairAdd(view);
+    expect(state.pairToken()).toBeNull();
+    expect(view.queryByText(token)).toBeNull();
+    expect(view.getByRole("button", { name: "Generate pairing token" })).toBeTruthy();
+  });
+
+  it("clears the pairing token when the section closes and keeps other add drafts", async () => {
+    const [shown, setShown] = createSignal(true);
+    const state = createComputersSectionState();
+    const token = "t".repeat(43);
+    const props = defaults({
+      state,
+      onCreatePairToken: async () => ({ token, expires_in: 600 }),
+    });
+    const view = render(() => <ComputersSection {...props} shown={shown()} />);
+    openPairAdd(view);
+    const code = view.container.querySelector<HTMLInputElement>('[name="pairing_code"]');
+    if (!code) throw new Error("no pairing code field");
+    flush(() => fireEvent.input(code, { target: { value: "ABCD-2345" } }));
+    press(view.getByRole("button", { name: "Generate pairing token" }));
+    await waitFor(() => expect(view.getByText(token)).toBeTruthy());
+
+    // Switching Settings sections hides the add flow; the one-time token is
+    // cleared while the other add drafts stay for the next visit.
+    setShown(false);
+    flush();
+    expect(state.pairToken()).toBeNull();
+    setShown(true);
+    flush();
+    expect(view.container.querySelector(".computers-add")).toBeTruthy();
+    expect(view.queryByText(token)).toBeNull();
+    expect(view.getByRole("button", { name: "Generate pairing token" })).toBeTruthy();
+    expect(state.pairingCode()).toBe("ABCD-2345");
+  });
+
+  it("drops a pending token when the section closes and reopens", async () => {
+    const [shown, setShown] = createSignal(true);
+    const state = createComputersSectionState();
+    const token = "p".repeat(43);
+    const pending = deferred<{ token: string; expires_in: number } | null>();
+    const onCreatePairToken = vi.fn(() => pending.promise);
+    const props = defaults({ state, onCreatePairToken });
+    const view = render(() => <ComputersSection {...props} shown={shown()} />);
+    openPairAdd(view);
+    press(view.getByRole("button", { name: "Generate pairing token" }));
+    expect(view.container.querySelector(".computers-add__token-actions .spinner")).toBeTruthy();
+
+    setShown(false);
+    flush();
+    pending.resolve({ token, expires_in: 600 });
+    await Promise.resolve();
+    await Promise.resolve();
+    flush();
+    setShown(true);
+    flush();
+    // Back on the pair step: no token, no refusal, and the button is ready.
+    expect(state.pairToken()).toBeNull();
+    expect(view.queryByText(token)).toBeNull();
+    expect(view.queryByRole("alert")).toBeNull();
+    const generate = view.getByRole<HTMLButtonElement>("button", {
+      name: "Generate pairing token",
+    });
+    expect(generate.disabled).toBe(false);
+    expect(view.container.querySelector(".computers-add__token-actions .spinner")).toBeNull();
   });
 
   it("opens the add flow once for a navigation request", async () => {
@@ -2629,6 +2914,185 @@ describe("ComputersSection SSH Computers", () => {
   });
 });
 
+describe("ComputersSection SSH upgrade", () => {
+  it("offers the upgrade only for writable SSH Computers and explains a read-only refusal", () => {
+    const ssh = sshComputer({ id: "s1", name: "Build" }).ssh;
+    if (!ssh) throw new Error("no SSH settings");
+    const view = renderSection({
+      computers: [
+        makeComputer({ id: "work", kind: "hosted", name: "Work" }),
+        makeComputer({ id: "laptop", kind: "local", name: "Laptop" }),
+        sshComputer({ id: "s1", name: "Build" }),
+        sshComputer({ id: "s2", name: "Locked", ssh: { ...ssh, read_only: true } }),
+      ],
+    });
+
+    openDetail(view, "Work");
+    expect(view.queryByRole("button", { name: "Upgrade to Local Computer" })).toBeNull();
+    backToList(view);
+    openDetail(view, "Laptop");
+    expect(view.queryByRole("button", { name: "Upgrade to Local Computer" })).toBeNull();
+    backToList(view);
+    const build = openDetail(view, "Build");
+    expect(within(build).getByRole("button", { name: "Upgrade to Local Computer" })).toBeTruthy();
+    backToList(view);
+    const locked = openDetail(view, "Locked");
+    expect(within(locked).queryByRole("button", { name: "Upgrade to Local Computer" })).toBeNull();
+    expect(locked.textContent).toContain(
+      "This SSH Computer is read-only, so it cannot be upgraded. Edit the connection and turn off Read-only first.",
+    );
+  });
+
+  it("confirms before starting, shows the job's real steps, and opens the new Local Computer", async () => {
+    vi.useFakeTimers();
+    try {
+      const [computers, setComputers] = createSignal<Computer[]>([
+        sshComputer({ id: "s1", name: "Build" }),
+      ]);
+      const onNote = vi.fn();
+      const onStartSshUpgrade = vi.fn(async () => "job-1");
+      const running: SshUpgradeJob = {
+        state: "running",
+        step: "download",
+        completed: ["probe"],
+      };
+      const done: SshUpgradeJob = {
+        state: "succeeded",
+        step: "done",
+        completed: ["probe", "download", "install", "pair", "wait"],
+        computer: "local-1",
+      };
+      const onSshUpgradeStatus = vi
+        .fn()
+        .mockResolvedValueOnce(running)
+        .mockImplementationOnce(async () => {
+          setComputers((current) => [
+            ...current,
+            makeComputer({ id: "local-1", kind: "local", name: "Build", paired: true }),
+          ]);
+          return done;
+        });
+      const props = defaults({ onNote, onStartSshUpgrade, onSshUpgradeStatus });
+      const view = render(() => <ComputersSection {...props} computers={computers()} />);
+      const detail = openDetail(view, "Build");
+      const entry = () =>
+        within(detail).queryByRole<HTMLButtonElement>("button", {
+          name: "Upgrade to Local Computer",
+        });
+
+      // Nothing is requested until the User confirms.
+      press(entry() as HTMLButtonElement);
+      expect(onStartSshUpgrade).not.toHaveBeenCalled();
+      expect(detail.textContent).toContain("Upgrade this SSH Computer to a Local Computer?");
+      expect(detail.textContent).toContain(
+        "Neha checks the system, downloads and verifies Neha, installs it, pairs this machine, and waits for it to come online.",
+      );
+      const cancel = within(detail).getByRole("button", { name: "Cancel" });
+      const confirm = within(detail).getByRole("button", { name: "Start upgrade" });
+      expect(
+        cancel.compareDocumentPosition(confirm) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      press(cancel);
+      expect(onStartSshUpgrade).not.toHaveBeenCalled();
+      expect(entry()).toBeTruthy();
+
+      // A download mirror can be named inside the card.
+      press(entry() as HTMLButtonElement);
+      const source = detail.querySelector<HTMLElement>(".computer-ssh-upgrade__source summary");
+      if (!source) throw new Error("no download source fold");
+      press(source);
+      const mirror = detail.querySelector<HTMLInputElement>('[name="ssh_upgrade_release_base"]');
+      if (!mirror) throw new Error("no download source field");
+      flush(() =>
+        fireEvent.input(mirror, { target: { value: " https://mirror.example.com/neha " } }),
+      );
+      press(within(detail).getByRole("button", { name: "Start upgrade" }));
+      await vi.advanceTimersByTimeAsync(0);
+      flush();
+      expect(onStartSshUpgrade).toHaveBeenCalledWith("s1", "https://mirror.example.com/neha");
+      expect(onSshUpgradeStatus).toHaveBeenCalledWith("s1", "job-1");
+      const step = (name: string) =>
+        detail.querySelector<HTMLElement>(`.computer-ssh-upgrade__step[data-step="${name}"]`);
+      expect(step("probe")?.className).toContain("is-done");
+      expect(step("download")?.className).toContain("is-current");
+      expect(step("install")?.className).toContain("is-pending");
+      expect(step("download")?.getAttribute("aria-current")).toBe("step");
+      expect(detail.querySelector(".computer-ssh-upgrade .spinner")).toBeTruthy();
+      expect(entry()).toBeNull();
+
+      // The next poll finds the job finished: the new Local Computer opens and
+      // the old SSH Computer stays in the list.
+      await vi.advanceTimersByTimeAsync(900);
+      flush();
+      await vi.advanceTimersByTimeAsync(0);
+      flush();
+      expect(
+        view.container.querySelector('.computers-detail[data-computer="local-1"]'),
+      ).toBeTruthy();
+      // The new Local Computer carries the same name as the SSH record that
+      // stays listed, so its row name is disambiguated by the id suffix.
+      expect(view.container.querySelector(".computers-detail__name")?.textContent).toContain(
+        "Build",
+      );
+      expect(onNote).toHaveBeenCalledWith("settings.computers.ssh.upgrade.done");
+      expect(computers().some((known) => known.id === "s1")).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows a failed upgrade's error and manual command and keeps the SSH Computer", async () => {
+    vi.useFakeTimers();
+    try {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { writeText },
+      });
+      const onStartSshUpgrade = vi.fn(async () => "job-1");
+      const failed: SshUpgradeJob = {
+        state: "failed",
+        step: "download",
+        completed: ["probe"],
+        error: "The download checksum did not match.",
+        manual_command: "curl -fsSL https://mirror.example.com/neha | sh",
+      };
+      const onSshUpgradeStatus = vi.fn(async () => failed);
+      const onNote = vi.fn();
+      const view = renderSection({
+        computers: [sshComputer({ id: "s1", name: "Build" })],
+        onNote,
+        onStartSshUpgrade,
+        onSshUpgradeStatus,
+      });
+      const detail = openDetail(view, "Build");
+      press(within(detail).getByRole("button", { name: "Upgrade to Local Computer" }));
+      press(within(detail).getByRole("button", { name: "Start upgrade" }));
+      await vi.advanceTimersByTimeAsync(0);
+      flush();
+
+      expect(onStartSshUpgrade).toHaveBeenCalledWith("s1");
+      expect(detail.textContent).toContain("The download checksum did not match.");
+      expect(
+        detail.querySelector(".computer-ssh-upgrade__step[data-step='download']")?.className,
+      ).toContain("is-failed");
+      const manual = detail.querySelector(".command-snippet__code");
+      expect(manual?.textContent).toBe("curl -fsSL https://mirror.example.com/neha | sh");
+      press(within(detail).getByRole("button", { name: "Copy command" }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(writeText).toHaveBeenCalledWith("curl -fsSL https://mirror.example.com/neha | sh");
+      // The SSH Computer stays open and unchanged, and the upgrade can be
+      // tried again.
+      expect(view.container.querySelector('.computers-detail[data-computer="s1"]')).toBeTruthy();
+      expect(view.container.querySelector(".computers-detail__name")?.textContent).toBe("Build");
+      expect(within(detail).getByRole("button", { name: "Try again" })).toBeTruthy();
+      expect(onNote).not.toHaveBeenCalledWith("settings.computers.ssh.upgrade.done");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("ComputersSection pages", () => {
   it("opens one Computer from its row and returns the keyboard to that row", async () => {
     const view = renderSection({
@@ -2724,6 +3188,9 @@ describe("ComputersSection pages", () => {
     const props = defaults({ onAdd, onNote, bots: [bot] });
     const view = render(() => <ComputersSection {...props} computers={computers()} />);
     openPairAdd(view);
+    const fold = view.container.querySelector<HTMLDetailsElement>("details.computers-add__code");
+    if (!fold) throw new Error("no pairing code fold");
+    press(fold.querySelector("summary") as HTMLElement);
     const code = view.container.querySelector<HTMLInputElement>('[name="pairing_code"]');
     if (!code) throw new Error("no pairing code field");
     flush(() => fireEvent.input(code, { target: { value: "ABCD-2345" } }));

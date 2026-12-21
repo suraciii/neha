@@ -7,6 +7,7 @@ import {
   type Commands,
   type Computer,
   type ComputerMcpServerConfig,
+  type ComputerPairToken,
   type ComputerSshCreate,
   type CreatedSpaceInvitation,
   type DeploymentConfig,
@@ -15,6 +16,7 @@ import {
   type SpaceBootstrap,
   type SpaceInvitation,
   type SpaceMember,
+  type SshUpgradeJob,
   type UsageSummaryResult,
 } from "@/shared/api";
 import { effectiveSettingsSection, type SettingsSection } from "./route";
@@ -791,6 +793,103 @@ describe("Adding and renaming a Computer", () => {
     expect(setComputers).toHaveBeenCalledWith([renamed]);
     expect(state.managing).toBe(false);
     expect(state.manageError).toBeNull();
+  });
+});
+
+describe("One-time pairing tokens", () => {
+  it("mints a pairing token over HTTP and answers it without marking the dialog busy", async () => {
+    const token: ComputerPairToken = { token: "t".repeat(43), expires_in: 600 };
+    const create = vi.spyOn(api, "createComputerPairToken").mockResolvedValue(token);
+    const { settings, state, command } = harness(account, config);
+
+    expect(await settings.createComputerPairToken()).toEqual(token);
+    expect(create).toHaveBeenCalledOnce();
+    expect(command).not.toHaveBeenCalled();
+    expect(state.managing).toBe(false);
+    expect(state.manageError).toBeNull();
+  });
+
+  it("answers null and reports the refusal when a token cannot be minted", async () => {
+    const refusal = new ApiError(429, "rate_limited", "too many pairing tokens");
+    vi.spyOn(api, "createComputerPairToken").mockRejectedValue(refusal);
+    const { settings, state } = harness(account, config);
+
+    expect(await settings.createComputerPairToken()).toBeNull();
+    expect(state.managing).toBe(false);
+    expect(state.manageError).toBe(refusal);
+  });
+});
+
+describe("SSH Computer upgrade", () => {
+  it("starts the upgrade with explicit confirmation and answers the job id", async () => {
+    const start = vi.spyOn(api, "startSshUpgrade").mockResolvedValue({ job: "job-1" });
+    const { settings, state, command } = harness(account, config);
+
+    expect(await settings.startSshUpgrade("s1")).toBe("job-1");
+    expect(start).toHaveBeenCalledWith("s1", { confirm: true });
+    expect(command).not.toHaveBeenCalled();
+    expect(state.managing).toBe(false);
+    expect(state.manageError).toBeNull();
+  });
+
+  it("passes a download mirror as the release source", async () => {
+    const start = vi.spyOn(api, "startSshUpgrade").mockResolvedValue({ job: "job-2" });
+    const { settings } = harness(account, config);
+
+    expect(await settings.startSshUpgrade("s1", " https://mirror.example.com/neha ")).toBe("job-2");
+    expect(start).toHaveBeenCalledWith("s1", {
+      confirm: true,
+      release_base: "https://mirror.example.com/neha",
+    });
+  });
+
+  it("reports a refused start and leaves it retryable", async () => {
+    const refusal = new ApiError(409, "conflict", "an upgrade is already running");
+    vi.spyOn(api, "startSshUpgrade").mockRejectedValue(refusal);
+    const { settings, state } = harness(account, config);
+
+    expect(await settings.startSshUpgrade("s1")).toBeNull();
+    expect(state.managing).toBe(false);
+    expect(state.manageError).toBe(refusal);
+  });
+
+  it("reads job progress and rereads the list when the new Local Computer is ready", async () => {
+    const added = { id: "local-1", kind: "local" } as Computer;
+    const done: SshUpgradeJob = {
+      state: "succeeded",
+      step: "done",
+      completed: ["probe", "download", "install", "pair", "wait"],
+      computer: "local-1",
+    };
+    const read = vi.spyOn(api, "sshUpgradeJob").mockResolvedValue(done);
+    const { settings, command, setComputers } = harness(account, config, (name) => {
+      if (name === "computer_list") return [added];
+      return undefined;
+    });
+
+    expect(await settings.readSshUpgrade("s1", "job-1")).toEqual(done);
+    expect(read).toHaveBeenCalledWith("s1", "job-1");
+    expect(command.mock.calls.filter(([name]) => name === "computer_list")).toHaveLength(1);
+    expect(setComputers).toHaveBeenCalledWith([added]);
+  });
+
+  it("keeps the list untouched while the job runs and answers null when its status cannot be read", async () => {
+    const running: SshUpgradeJob = {
+      state: "running",
+      step: "pair",
+      completed: ["probe", "download", "install"],
+    };
+    const read = vi.spyOn(api, "sshUpgradeJob").mockResolvedValueOnce(running);
+    const { settings, command } = harness(account, config, (name) => {
+      if (name === "computer_list") return [];
+      return undefined;
+    });
+
+    expect(await settings.readSshUpgrade("s1", "job-1")).toEqual(running);
+    expect(command.mock.calls.filter(([name]) => name === "computer_list")).toHaveLength(0);
+    read.mockRejectedValueOnce(new ApiError(404, "not_found", "no such job"));
+    expect(await settings.readSshUpgrade("s1", "job-2")).toBeNull();
+    expect(command.mock.calls.filter(([name]) => name === "computer_list")).toHaveLength(0);
   });
 });
 

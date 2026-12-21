@@ -31,6 +31,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
+use neha::computer::{ActionResult, ActionStatus, ToolOutput};
 use neha::id::Id;
 use neha::ssh::SshProbeResult;
 use neha_net::net::{OutboundAllowEntry, resolve_outbound_tcp};
@@ -566,6 +567,51 @@ impl SshPool {
             .get(&computer)
             .cloned()
             .unwrap_or(SshStatus::Ready)
+    }
+
+    /// Runs one command on a Computer over this pool and returns its bounded
+    /// output.
+    ///
+    /// This is the narrow public seam for a Space action that runs a fixed
+    /// command on an SSH Computer outside a Run (upgrading it to a Local
+    /// Computer): it takes the same consistent snapshot, pooled connection,
+    /// output bounds, and timeout cleanup as a Run's shell action. A
+    /// read-only Computer refuses every command here with the sentence
+    /// [`read_only_refusal`](super::read_only_refusal) gives for the upgrade.
+    ///
+    /// `generation` must come from the same [`Self::consistent`] snapshot as
+    /// `target`; a generation that moved before this call is refused without
+    /// dialing. The time limit covers waiting for a channel slot, opening the
+    /// channel, and the command itself.
+    pub async fn exec_once(
+        self: &Arc<Self>,
+        target: &SshTarget,
+        generation: u64,
+        command: String,
+        stdin: Vec<u8>,
+        timeout: Duration,
+    ) -> ActionResult {
+        if target.config.read_only {
+            return ActionResult::failed(
+                super::read_only_refusal("ssh_upgrade").unwrap_or("this SSH Computer is read-only"),
+            );
+        }
+        let deadline = tokio::time::Instant::now() + timeout;
+        match tokio::time::timeout_at(deadline, self.acquire(target, generation)).await {
+            Ok(Ok(lease)) => super::exec::run(&lease, command, stdin, timeout, deadline).await,
+            Ok(Err(error)) => ActionResult::failed(error.message().to_owned()),
+            Err(_) => {
+                let message = format!(
+                    "the command did not start within {}s",
+                    timeout.as_secs_f64()
+                );
+                ActionResult {
+                    status: ActionStatus::TimedOut,
+                    output: ToolOutput::full(message.clone()),
+                    error: Some(message),
+                }
+            }
+        }
     }
 
     /// Dials a host once, without keeping the connection.

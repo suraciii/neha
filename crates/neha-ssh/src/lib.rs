@@ -438,6 +438,9 @@ pub fn read_only_refusal(tool: &str) -> Option<&'static str> {
         "run_skill_script" => {
             Some("this SSH Computer is read-only, so run_skill_script is refused")
         }
+        "ssh_upgrade" => {
+            Some("this SSH Computer is read-only, so it cannot be upgraded to a Local Computer")
+        }
         _ => None,
     }
 }

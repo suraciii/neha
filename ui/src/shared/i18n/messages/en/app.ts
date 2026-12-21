@@ -2404,6 +2404,25 @@ const app = {
   "settings.computers.pair.next.after": "to bring it online.",
   "settings.computers.pair.next.before": "After pairing, on the target machine run",
   "settings.computers.pair.next.linux": "(Linux), or",
+  "settings.computers.pair.code.hint":
+    "Run this command on the machine to get a code, then enter the code here.",
+  "settings.computers.pair.code.title": "Use an 8-character pairing code",
+  "settings.computers.pair.token.after":
+    "After the machine pairs, the new Computer appears in the list.",
+  "settings.computers.pair.token.commandHint":
+    "Run this on the computer or server you want to add, then paste the token when it asks.",
+  "settings.computers.pair.token.copied": "Pairing token copied",
+  "settings.computers.pair.token.copy": "Copy pairing token",
+  "settings.computers.pair.token.copyFailed":
+    "The pairing token could not be copied. Select it and copy it yourself.",
+  "settings.computers.pair.token.error": "A pairing token could not be generated. Try again.",
+  "settings.computers.pair.token.expiry":
+    "This pairing token works once and expires in {minutes} minutes.",
+  "settings.computers.pair.token.generate": "Generate pairing token",
+  "settings.computers.pair.token.intro":
+    "Generate a one-time pairing token, then run the command on the computer or server you want to add and paste the token when it asks.",
+  "settings.computers.pair.token.label": "Pairing token",
+  "settings.computers.pair.token.regenerate": "Generate a new token",
   "settings.computers.policy.allow": "Run directly",
   "settings.computers.policy.allow.hint":
     "Runs your actions directly in private Chats and solo Groups or Boards; Auto review still checks changes after reading external content.",
@@ -2525,6 +2544,39 @@ const app = {
   "settings.computers.ssh.test.failed": "The SSH connection test failed",
   "settings.computers.ssh.title": "Connect a machine over SSH",
   "settings.computers.ssh.updated": "SSH Computer updated",
+  "settings.computers.ssh.upgrade.action": "Upgrade to Local Computer",
+  "settings.computers.ssh.upgrade.confirm": "Upgrade this SSH Computer to a Local Computer?",
+  "settings.computers.ssh.upgrade.confirmAction": "Start upgrade",
+  "settings.computers.ssh.upgrade.confirmDetail":
+    "Neha checks the system, downloads and verifies Neha, installs it, pairs this machine, and waits for it to come online. This SSH Computer stays in the list; remove it yourself when you no longer need it.",
+  "settings.computers.ssh.upgrade.done":
+    "This machine is now a Local Computer. The SSH Computer stays in the list; remove it when you no longer need it.",
+  "settings.computers.ssh.upgrade.error.failed":
+    "The upgrade did not finish. The SSH Computer is unchanged.",
+  "settings.computers.ssh.upgrade.error.missing":
+    "The upgrade finished, but the new Local Computer was not found. Check the Computers list.",
+  "settings.computers.ssh.upgrade.error.start": "The upgrade could not start. Try again.",
+  "settings.computers.ssh.upgrade.error.status":
+    "The upgrade status could not be read. Check the Computers list to see whether it finished.",
+  "settings.computers.ssh.upgrade.hint":
+    "Install Neha on this machine and pair it as a Local Computer, so its Bots get background terminals and a working directory. Neha checks that the machine runs Linux first, and this SSH Computer stays in the list.",
+  "settings.computers.ssh.upgrade.manualHint":
+    "To finish by hand, run these commands on the machine:",
+  "settings.computers.ssh.upgrade.progress": "Upgrade progress",
+  "settings.computers.ssh.upgrade.readOnly":
+    "This SSH Computer is read-only, so it cannot be upgraded. Edit the connection and turn off Read-only first.",
+  "settings.computers.ssh.upgrade.source.hint":
+    "Leave it empty to download Neha from its official download address. Fill it in only when the machine downloads Neha from a mirror on your own network.",
+  "settings.computers.ssh.upgrade.source.label": "Mirror address",
+  "settings.computers.ssh.upgrade.source.placeholder": "https://downloads.example.com/neha",
+  "settings.computers.ssh.upgrade.source.title": "Download source (optional)",
+  "settings.computers.ssh.upgrade.step.download": "Download and verify Neha",
+  "settings.computers.ssh.upgrade.step.install": "Install Neha",
+  "settings.computers.ssh.upgrade.step.pair": "Pair this machine",
+  "settings.computers.ssh.upgrade.step.probe": "Check the system",
+  "settings.computers.ssh.upgrade.step.wait": "Wait for it to come online",
+  "settings.computers.ssh.upgrade.title": "Upgrade this SSH Computer",
+  "settings.computers.ssh.upgrade.working": "Upgrading this machine…",
   "settings.computers.ssh.username": "User",
   "settings.computers.ssh.workspace": "Default remote directory (optional)",
   "settings.computers.ssh.workspace.hint":

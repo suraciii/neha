@@ -7,12 +7,14 @@ import {
   type ComputerMcpConfigResult,
   type ComputerMcpServerConfig,
   type McpServerInfo,
+  type SshUpgradeJob,
 } from "@/shared/api";
-import { setLocale } from "@/shared/i18n";
+import { type MessageKey, setLocale } from "@/shared/i18n";
 import ComputerInfoSection from "./ComputerInfoSection";
 import ComputerPermissionSection from "./ComputerPermissionSection";
 import ComputerRuntimeSection from "./ComputerRuntimeSection";
 import ComputerWorkspaceSection from "./ComputerWorkspaceSection";
+import SshUpgradeSection from "./SshUpgradeSection";
 import type {
   PermissionDetailState,
   PolicyDraft,
@@ -829,5 +831,200 @@ describe("Computer MCP section", () => {
     expect(
       within(workerHosted.view.container).getByRole("button", { name: "Edit alpha" }),
     ).toBeTruthy();
+  });
+});
+
+describe("SSH upgrade section", () => {
+  const ssh: NonNullable<Computer["ssh"]> = {
+    host: "build.example.com",
+    port: 2222,
+    username: "deploy",
+    host_key_fingerprint: "SHA256:recorded",
+    auth_kind: "private_key",
+    read_only: false,
+  };
+  function sshComputer(overrides: Partial<Computer> = {}): Computer {
+    return makeComputer({
+      kind: "ssh",
+      name: "Build",
+      workspace: "/srv/app",
+      ssh,
+      ssh_status: "ready",
+      ...overrides,
+    });
+  }
+  function renderUpgrade(
+    computer: Computer = sshComputer(),
+    options: {
+      onStart?: (computer: string, releaseBase?: string) => Promise<string | null>;
+      onStatus?: (computer: string, job: string) => Promise<SshUpgradeJob | null>;
+      onUpgraded?: (computer: string) => void;
+      onNote?: (note: MessageKey | null) => void;
+    } = {},
+  ) {
+    const [current, setCurrent] = createSignal(computer);
+    const onStart = options.onStart ?? vi.fn(async () => "job-1");
+    const onStatus = options.onStatus ?? vi.fn(async () => null);
+    const onUpgraded = options.onUpgraded ?? vi.fn();
+    const onNote = options.onNote ?? vi.fn();
+    const view = render(() => (
+      <SshUpgradeSection
+        computer={current}
+        onStart={onStart}
+        onStatus={onStatus}
+        onUpgraded={onUpgraded}
+        onNote={onNote}
+      />
+    ));
+    return { view, setCurrent, onStart, onStatus, onUpgraded, onNote };
+  }
+
+  it("shows the reported steps and opens the new Local Computer when the job succeeds", async () => {
+    vi.useFakeTimers();
+    try {
+      const installing: SshUpgradeJob = {
+        state: "running",
+        step: "install",
+        completed: ["probe", "download"],
+      };
+      const done: SshUpgradeJob = {
+        state: "succeeded",
+        step: "done",
+        completed: ["probe", "download", "install", "pair", "wait"],
+        computer: "local-1",
+      };
+      const onStatus = vi.fn().mockResolvedValueOnce(installing).mockResolvedValueOnce(done);
+      const { view, onStart, onUpgraded, onNote } = renderUpgrade(sshComputer(), { onStatus });
+      expect(view.container.querySelector(".computer-ssh-upgrade__confirm")).toBeNull();
+
+      fireEvent.click(view.getByRole("button", { name: "Upgrade to Local Computer" }));
+      flush();
+      expect(onStart).not.toHaveBeenCalled();
+      expect(view.container.querySelector(".computer-ssh-upgrade__confirm")).toBeTruthy();
+      const cancel = view.getByRole("button", { name: "Cancel" });
+      const start = view.getByRole("button", { name: "Start upgrade" });
+      expect(cancel.compareDocumentPosition(start) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      fireEvent.click(start);
+      flush();
+      await vi.advanceTimersByTimeAsync(0);
+      flush();
+      expect(onStart).toHaveBeenCalledWith("c1");
+      expect(onStatus).toHaveBeenCalledWith("c1", "job-1");
+
+      const step = (name: string) =>
+        view.container.querySelector<HTMLElement>(
+          `.computer-ssh-upgrade__step[data-step="${name}"]`,
+        );
+      expect(step("probe")?.className).toContain("is-done");
+      expect(step("download")?.className).toContain("is-done");
+      expect(step("install")?.className).toContain("is-current");
+      expect(step("install")?.getAttribute("aria-current")).toBe("step");
+      expect(step("pair")?.className).toContain("is-pending");
+      expect(step("wait")?.className).toContain("is-pending");
+      expect(view.container.querySelector(".spinner")).toBeTruthy();
+      expect(view.queryByRole("button", { name: "Upgrade to Local Computer" })).toBeNull();
+
+      await vi.advanceTimersByTimeAsync(900);
+      flush();
+      expect(onUpgraded).toHaveBeenCalledWith("local-1");
+      expect(onNote).toHaveBeenCalledWith("settings.computers.ssh.upgrade.done");
+      for (const name of ["probe", "download", "install", "pair", "wait"]) {
+        expect(step(name)?.className).toContain("is-done");
+      }
+      expect(view.container.querySelector(".spinner")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("explains why a read-only SSH Computer cannot be upgraded", () => {
+    const { view } = renderUpgrade(sshComputer({ ssh: { ...ssh, read_only: true } }));
+    expect(view.queryByRole("button", { name: "Upgrade to Local Computer" })).toBeNull();
+    expect(view.container.textContent).toContain(
+      "This SSH Computer is read-only, so it cannot be upgraded. Edit the connection and turn off Read-only first.",
+    );
+  });
+
+  it("shows a failed job's error and manual command, then allows a retry", async () => {
+    vi.useFakeTimers();
+    try {
+      const failed: SshUpgradeJob = {
+        state: "failed",
+        step: "pair",
+        completed: ["probe", "download", "install"],
+        error: "The machine could not pair.",
+        manual_command: "neha computer pair --space http://127.0.0.1:9",
+      };
+      const onStatus = vi.fn(async () => failed);
+      const { view, onStart, onNote } = renderUpgrade(sshComputer(), { onStatus });
+      fireEvent.click(view.getByRole("button", { name: "Upgrade to Local Computer" }));
+      flush();
+      fireEvent.click(view.getByRole("button", { name: "Start upgrade" }));
+      flush();
+      await vi.advanceTimersByTimeAsync(0);
+      flush();
+      expect(onStart).toHaveBeenCalledWith("c1");
+      expect(view.getByRole("alert").textContent).toBe("The machine could not pair.");
+      expect(view.container.querySelector(".command-snippet__code")?.textContent).toBe(
+        "neha computer pair --space http://127.0.0.1:9",
+      );
+      expect(
+        view.container.querySelector(".computer-ssh-upgrade__step[data-step='pair']")?.className,
+      ).toContain("is-failed");
+      expect(onNote).not.toHaveBeenCalledWith("settings.computers.ssh.upgrade.done");
+
+      // Retrying clears the failure and asks for confirmation again before a
+      // second request goes out.
+      fireEvent.click(view.getByRole("button", { name: "Try again" }));
+      flush();
+      expect(view.container.querySelector(".computer-ssh-upgrade__confirm")).toBeTruthy();
+      expect(view.queryByRole("alert")).toBeNull();
+      expect(onStart).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("offers to check again when the job status cannot be read", async () => {
+    vi.useFakeTimers();
+    try {
+      const running: SshUpgradeJob = { state: "running", step: "probe", completed: [] };
+      const done: SshUpgradeJob = {
+        state: "succeeded",
+        step: "done",
+        completed: ["probe", "download", "install", "pair", "wait"],
+        computer: "local-1",
+      };
+      const onStatus = vi
+        .fn()
+        .mockResolvedValueOnce(running)
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(done);
+      const { view, onUpgraded } = renderUpgrade(sshComputer(), { onStatus });
+      fireEvent.click(view.getByRole("button", { name: "Upgrade to Local Computer" }));
+      flush();
+      fireEvent.click(view.getByRole("button", { name: "Start upgrade" }));
+      flush();
+      await vi.advanceTimersByTimeAsync(0);
+      flush();
+      expect(
+        view.container.querySelector(".computer-ssh-upgrade__step[data-step='probe']")?.className,
+      ).toContain("is-current");
+
+      await vi.advanceTimersByTimeAsync(900);
+      flush();
+      expect(view.getByRole("alert").textContent).toBe(
+        "The upgrade status could not be read. Check the Computers list to see whether it finished.",
+      );
+      expect(view.queryByRole("button", { name: "Upgrade to Local Computer" })).toBeNull();
+      fireEvent.click(view.getByRole("button", { name: "Try again" }));
+      flush();
+      await vi.advanceTimersByTimeAsync(0);
+      flush();
+      expect(onStatus).toHaveBeenCalledTimes(3);
+      expect(onUpgraded).toHaveBeenCalledWith("local-1");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

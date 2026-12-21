@@ -189,4 +189,45 @@ describe("the API transport", () => {
       JSON.stringify({ return_to: "/login?space=s1", invite: "invitation-secret" }),
     );
   });
+
+  it("mints a pairing token and reads SSH upgrade jobs over the Space API", async () => {
+    const answer = (body: unknown) =>
+      new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(answer({ token: "t".repeat(43), expires_in: 600 }))
+      .mockResolvedValueOnce(answer({ job: "job-1" }))
+      .mockResolvedValueOnce(answer({ state: "running", step: "download", completed: ["probe"] }));
+
+    await expect(api.createComputerPairToken()).resolves.toEqual({
+      token: "t".repeat(43),
+      expires_in: 600,
+    });
+    expect(fetchSpy.mock.calls[0]?.[0]).toBe("/api/computers/pair-token");
+    expect(fetchSpy.mock.calls[0]?.[1]?.method).toBe("POST");
+    expect(fetchSpy.mock.calls[0]?.[1]?.body).toBe("{}");
+
+    await expect(
+      api.startSshUpgrade("s1", {
+        confirm: true,
+        release_base: "https://mirror.example.com/neha",
+      }),
+    ).resolves.toEqual({ job: "job-1" });
+    expect(fetchSpy.mock.calls[1]?.[0]).toBe("/api/computers/s1/ssh-upgrade");
+    expect(fetchSpy.mock.calls[1]?.[1]?.method).toBe("POST");
+    expect(fetchSpy.mock.calls[1]?.[1]?.body).toBe(
+      JSON.stringify({ confirm: true, release_base: "https://mirror.example.com/neha" }),
+    );
+
+    await expect(api.sshUpgradeJob("s1", "job-1")).resolves.toEqual({
+      state: "running",
+      step: "download",
+      completed: ["probe"],
+    });
+    expect(fetchSpy.mock.calls[2]?.[0]).toBe("/api/computers/s1/ssh-upgrade/job-1");
+    expect(fetchSpy.mock.calls[2]?.[1]?.method).toBeUndefined();
+  });
 });
