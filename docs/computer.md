@@ -575,7 +575,7 @@ A Local Computer daemon older than channel version 22 is offered the seven earli
 
 ### Approvals
 
-Application control shares the Local Computer’s consent. The first use asks with the unified `first_use_local` card (**Only {Bot}** allows that Bot there and **Allow all Bots on {Computer}** records the machine’s policy as Allow). Once the owner has consented or set the machine policy to Run directly, later application observations and actions follow the same machine policy as `shell`, with Auto review checking a change after external content, without an extra app-control approval card. The owner’s explicit `Ask` or `Deny` rules still win, and an unattended Run or a non-owner never receives application control. Blind typing into a saved Vault entry still asks a one-time `Review` confirmation for every use (even after a lasting Allow) and lasting approval cannot cover it.
+Application control shares the Local Computer’s consent. The first use asks with the unified `first_use_local` card (**Only {Bot}** allows that Bot there and **Allow all Bots on {Computer}** records the machine’s policy as Run directly). Once the owner has consented or set the machine policy to Run directly, later application observations and actions follow the same machine policy as `shell`, with Auto review checking a change after external content, without an extra app-control approval card. The owner’s explicit `Ask` or `Deny` rules still win, and an unattended Run or a non-owner never receives application control. Blind typing into a saved Vault entry still asks a one-time `Review` confirmation for every use (even after a lasting Allow) and lasting approval cannot cover it.
 
 ### Common errors and recovery
 

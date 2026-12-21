@@ -209,4 +209,25 @@ describe("PluginConnection credential scope", () => {
     flush(() => fireEvent.click(button(view, t("integrations.signIn"))));
     await waitFor(() => expect(onSignIn).toHaveBeenCalledWith("s1", "space"));
   });
+
+  it("shows a historical stdio server's refusal and offers no token or sign-in", () => {
+    const refusal =
+      "this Space no longer supports stdio MCP servers: connect a cloud service instead";
+    const stdio: McpServer = {
+      ...server,
+      transport: "stdio",
+      url: null,
+      command: "node",
+      connected: false,
+      credential: "none",
+      reason: refusal,
+    };
+    const { view } = renderConnection({ servers: [stdio] });
+    expect(view.container.textContent).toContain(refusal);
+    const labels = Array.from(view.container.querySelectorAll("button")).map(
+      (known) => known.textContent?.trim() ?? "",
+    );
+    expect(labels).not.toContain(t("plugins.connection.useToken"));
+    expect(labels).not.toContain(t("integrations.signIn"));
+  });
 });

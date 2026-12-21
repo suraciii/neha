@@ -191,7 +191,7 @@ mail-send send --to <address> [--subject <text>] [--body <text>]
 - Every `mail-send` call requires an Approval card with no lasting allow,
   including `mail-send delete --folder <name> --id <id>` and
   `mail-send move --from <name> --to <name> --id <id>`. Auto review and a
-  Local Computer's `Allow` policy cannot skip these cards.
+  Local Computer's `Run directly` policy cannot skip these cards.
 - In an unattended Automation Run, `mail-send` waits on its card; it never
   sends on its own. Have the Automation summarize and call `mail-read draft`
   instead, and send from a conversation you are watching.

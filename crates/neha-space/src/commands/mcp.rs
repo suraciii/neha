@@ -486,6 +486,11 @@ pub(super) async fn mcp_add(
                 "the Space already holds an MCP server under this name",
             ));
         }
+        // A historical stdio row has no address to keep: the Space refuses it
+        // with the same migration guidance as every other stdio path.
+        if existing.transport() == McpTransport::Stdio {
+            return Err(ApiError::invalid_argument(crate::mcp::STDIO_REFUSAL));
+        }
         if existing.url.as_deref() != Some(url.as_str()) {
             return Err(ApiError::invalid_argument(
                 "connecting an existing server keeps the address the Space connected",
@@ -983,6 +988,11 @@ pub(super) async fn mcp_connect(
         return Err(ApiError::forbidden(
             "only the User who connected an MCP server attaches their credential to it",
         ));
+    }
+    // A historical stdio row holds no address and launches nothing: refuse the
+    // credential before anything reaches the Vault or the record.
+    if existing.transport() == McpTransport::Stdio {
+        return Err(ApiError::invalid_argument(crate::mcp::STDIO_REFUSAL));
     }
     let user = Some(account.id);
     let secret_writes = context

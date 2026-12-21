@@ -448,8 +448,8 @@ export function createLibrary(deps: LibraryDeps) {
     const effectiveScope = known?.scope === "space" ? scope : "user";
     if (effectiveScope === "space") {
       if (!isAdmin() || known === undefined) return Promise.resolve(false);
-      // mcp_add attaches a Space credential to an existing server. An empty URL
-      // names the existing stdio server of that name.
+      // mcp_add attaches a Space credential to an existing Space HTTP server by
+      // its name and address. A historical stdio row is refused by the Space.
       return libraryCommand(() =>
         commands.command("mcp_add", {
           name: known.name,

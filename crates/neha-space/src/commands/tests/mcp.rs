@@ -3082,6 +3082,78 @@ async fn an_mcp_add_without_an_address_is_refused() {
 }
 
 #[tokio::test]
+async fn connecting_a_historical_stdio_server_is_refused_without_a_credential() {
+    let space = TestSpace::open().await;
+    let admin = account(true);
+    let server = record_historical_stdio_server(&space, admin.id, "stdio.tools").await;
+    let cursor = space.plane.store.last_seq().await.unwrap();
+
+    let error = refused(
+        super::super::mcp_connect(
+            &space.context(),
+            &admin,
+            Id::new(),
+            "connect-historical-stdio".to_owned(),
+            server,
+            Some("space-token".to_owned()),
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert!(
+        error.to_string().contains(crate::mcp::STDIO_REFUSAL),
+        "{error}"
+    );
+    assert_eq!(
+        space.plane.store.last_seq().await.unwrap(),
+        cursor,
+        "a refused stdio connection writes no event"
+    );
+    assert_eq!(
+        space
+            .plane
+            .secrets
+            .mcp_credential(server, None)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        space
+            .plane
+            .secrets
+            .mcp_credential(server, Some(admin.id))
+            .await
+            .unwrap(),
+        None
+    );
+
+    let add = refused(
+        super::super::mcp_add(
+            &space.context(),
+            &admin,
+            Id::new(),
+            "add-over-historical-stdio".to_owned(),
+            neha::surface::McpAdd {
+                name: "stdio-tools".to_owned(),
+                url: "https://example.com/mcp".to_owned(),
+                scope: neha::record::McpScope::Space,
+                credential: Some("space-token".to_owned()),
+                probe_only: false,
+            },
+        )
+        .await,
+    );
+    assert_eq!(add.code(), ErrorCode::InvalidArgument);
+    assert!(add.to_string().contains(crate::mcp::STDIO_REFUSAL), "{add}");
+    assert_eq!(
+        space.plane.store.last_seq().await.unwrap(),
+        cursor,
+        "a refused registration writes no event"
+    );
+}
+
+#[tokio::test]
 async fn mcp_tools_reports_a_historical_stdio_server_as_refused() {
     let space = TestSpace::open().await;
     let admin = account(true);
