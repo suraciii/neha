@@ -397,7 +397,8 @@ mod tests {
             "Soft warnings",
             "recommended_plugins",
             "starter_prompts",
-            "View details",
+            "public link",
+            ".neha-bot",
         ] {
             assert!(
                 body.contains(needle),

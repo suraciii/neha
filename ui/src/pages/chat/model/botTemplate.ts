@@ -562,12 +562,23 @@ export interface BotTemplateCardState {
   action: BotTemplateCardAction;
 }
 
+function draftIsPostRevoke(
+  messageAt: string | null | undefined,
+  link: BotTemplateStatusResult | null | undefined,
+): boolean {
+  if (!messageAt || !link?.revoked_at) return false;
+  const messageMs = Date.parse(messageAt);
+  const revokedMs = Date.parse(link.revoked_at);
+  return Number.isFinite(messageMs) && Number.isFinite(revokedMs) && messageMs > revokedMs;
+}
+
 export function deriveBotTemplateCardState(input: {
   reference: BotTemplateCardReference;
   latest: boolean;
   publicPagesEnabled: boolean;
   owned: boolean;
   link?: BotTemplateStatusResult | null;
+  messageAt?: string | null;
 }): BotTemplateCardState {
   if (input.reference.mode === "import") return { status: "import", action: "download" };
   // Only the newest draft in the Chat is actionable; every earlier draft is
@@ -585,14 +596,18 @@ export function deriveBotTemplateCardState(input: {
       ? { status: "published", action: "download" }
       : { status: "draft", action: "update" };
   }
-  if (kind === "revoked") return { status: "revoked", action: "download" };
+  if (kind === "revoked") {
+    return draftIsPostRevoke(input.messageAt, input.link)
+      ? { status: "draft", action: "publish" }
+      : { status: "revoked", action: "download" };
+  }
   return { status: "draft", action: "publish" };
 }
 
 // Whether the Chat's newest draft Card is already the live public snapshot.
 // Such a draft does not block a fresh Share as template request: the owner is
-// updating the same link with a new draft, while an unpublished, revoked, or
-// out-of-date draft keeps PR1's protection against overwriting work.
+// updating the same link with a new draft, while an unpublished or out-of-date
+// draft keeps PR1's protection against overwriting work.
 export function latestDraftTemplateIsPublished(input: {
   messages: readonly { id: string; card?: Card | null }[];
   publicPagesEnabled: boolean;
@@ -605,6 +620,23 @@ export function latestDraftTemplateIsPublished(input: {
   const reference = botTemplateCardReference(message?.card);
   if (reference === null) return false;
   return templateLinkKind(input.link) === "active" && input.link.snapshot === reference.file;
+}
+
+// Whether the Chat's newest draft Card predates a revoked public link and is
+// therefore settled rather than an in-progress post-revoke draft. Such a Card
+// lets "Prepare new copy" send a fresh curation prompt cleanly.
+export function latestDraftTemplateIsRevoked(input: {
+  messages: readonly { id: string; at?: string | null; card?: Card | null }[];
+  publicPagesEnabled: boolean;
+  link?: BotTemplateStatusResult | null;
+}): boolean {
+  if (!input.publicPagesEnabled || input.link == null) return false;
+  if (templateLinkKind(input.link) !== "revoked") return false;
+  const latest = latestDraftTemplateMessageId(input.messages);
+  if (latest === null) return false;
+  const message = input.messages.find((row) => row.id === latest);
+  if (!message) return false;
+  return !draftIsPostRevoke(message.at, input.link);
 }
 
 // Whether a request to prepare a copy may send the curation prompt on its own:

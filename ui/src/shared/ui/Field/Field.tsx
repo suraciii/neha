@@ -92,6 +92,7 @@ export interface InputProps {
   onInput?: JSX.EventHandlerUnion<HTMLInputElement, InputEvent>;
   onChange?: JSX.EventHandlerUnion<HTMLInputElement, Event>;
   onKeyDown?: JSX.EventHandlerUnion<HTMLInputElement, KeyboardEvent>;
+  onPaste?: JSX.EventHandlerUnion<HTMLInputElement, ClipboardEvent>;
   onFocus?: JSX.EventHandlerUnion<HTMLInputElement, FocusEvent>;
   onBlur?: JSX.EventHandlerUnion<HTMLInputElement, FocusEvent>;
   onCompositionStart?: JSX.EventHandlerUnion<HTMLInputElement, CompositionEvent>;
@@ -136,6 +137,7 @@ export function Input(props: InputProps) {
       onInput={props.onInput}
       onChange={props.onChange}
       onKeyDown={props.onKeyDown}
+      onPaste={props.onPaste}
       onFocus={props.onFocus}
       onBlur={props.onBlur}
       onCompositionStart={props.onCompositionStart}
@@ -163,6 +165,7 @@ export interface TextareaProps {
   ariaDescribedBy?: string;
   onInput?: JSX.EventHandlerUnion<HTMLTextAreaElement, InputEvent>;
   onKeyDown?: JSX.EventHandlerUnion<HTMLTextAreaElement, KeyboardEvent>;
+  onPaste?: JSX.EventHandlerUnion<HTMLTextAreaElement, ClipboardEvent>;
   onFocus?: JSX.EventHandlerUnion<HTMLTextAreaElement, FocusEvent>;
   onBlur?: JSX.EventHandlerUnion<HTMLTextAreaElement, FocusEvent>;
   ref?: (element: HTMLTextAreaElement) => void;
@@ -203,6 +206,7 @@ export function Textarea(props: TextareaProps) {
       value={props.value ?? ""}
       onInput={props.onInput}
       onKeyDown={props.onKeyDown}
+      onPaste={props.onPaste}
       onFocus={props.onFocus}
       onBlur={props.onBlur}
     />
