@@ -24,6 +24,9 @@ const MAX_CACHED_SESSIONS: usize = 256;
 /// How long an idle cached session stays usable without a call.
 const IDLE_SESSION_TTL: Duration = Duration::from_secs(10 * 60);
 
+/// How often the background reaper sweeps the cache for idle sessions.
+const REAPER_INTERVAL: Duration = Duration::from_secs(30);
+
 /// The identity of one cached session, within one Run.
 #[derive(Clone, PartialEq, Eq)]
 struct SessionKey {
@@ -85,6 +88,76 @@ fn sessions() -> &'static Mutex<Vec<CachedSession>> {
     SESSIONS.get_or_init(|| Mutex::new(Vec::new()))
 }
 
+/// Drops every session in one cache idle for at least [`IDLE_SESSION_TTL`].
+///
+/// Expired entries leave the cache lock before they are dropped, so tearing
+/// down one client's HTTP pool never blocks a concurrent lookup.
+fn evict_expired_in(cache: &Mutex<Vec<CachedSession>>, now: Instant) {
+    let expired = {
+        let mut sessions = cache.lock().unwrap_or_else(|error| error.into_inner());
+        let mut expired = Vec::new();
+        let mut index = 0;
+        while index < sessions.len() {
+            if now.saturating_duration_since(sessions[index].last_used) >= IDLE_SESSION_TTL {
+                expired.push(sessions.swap_remove(index));
+            } else {
+                index += 1;
+            }
+        }
+        expired
+    };
+    drop(expired);
+}
+
+/// Drops every cached session idle for at least [`IDLE_SESSION_TTL`].
+pub(super) fn evict_expired(now: Instant) {
+    evict_expired_in(sessions(), now);
+}
+
+/// Starts the process-wide idle-session reaper once.
+///
+/// The reaper is a named OS thread rather than a Tokio task, so the sweep
+/// does not depend on any one runtime staying alive. It wakes every
+/// [`REAPER_INTERVAL`] and drops sessions idle for [`IDLE_SESSION_TTL`], so a
+/// credential held by an idle cache lives at most that timeout plus one sweep.
+///
+/// # Errors
+///
+/// Returns [`McpError::Unreachable`] when the reaper thread could not start: a
+/// cache without its reaper would keep an idle credential past the timeout, so
+/// the call fails instead of degrading silently.
+fn ensure_reaper() -> Result<(), McpError> {
+    static REAPER: OnceLock<bool> = OnceLock::new();
+    let started = *REAPER.get_or_init(|| {
+        match std::thread::Builder::new()
+            .name("neha-mcp-session-reaper".to_owned())
+            .spawn(|| {
+                loop {
+                    std::thread::sleep(REAPER_INTERVAL);
+                    evict_expired(Instant::now());
+                }
+            }) {
+            Ok(_) => true,
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::mcp",
+                    event = "mcp.reaper_failed",
+                    %error,
+                    "the MCP session reaper could not start"
+                );
+                false
+            }
+        }
+    });
+    if started {
+        Ok(())
+    } else {
+        Err(McpError::Unreachable(
+            "the MCP session cache could not start its reaper".to_owned(),
+        ))
+    }
+}
+
 /// Returns the cached client for one Run's server identity, creating it on
 /// first use.
 ///
@@ -106,46 +179,114 @@ pub fn session_client(
     headers: &BTreeMap<String, String>,
     security: crate::SecurityPolicy,
 ) -> Result<Arc<tokio::sync::Mutex<McpClient>>, McpError> {
+    ensure_reaper()?;
     let key = SessionKey::new(scope, url, credential, headers, &security);
     let now = Instant::now();
-    {
+    evict_expired(now);
+    let rotated = {
         let mut sessions = sessions().lock().unwrap_or_else(|error| error.into_inner());
-        sessions
-            .retain(|session| now.saturating_duration_since(session.last_used) < IDLE_SESSION_TTL);
         if let Some(cached) = sessions.iter_mut().find(|cached| cached.key == key) {
             cached.last_used = now;
             return Ok(Arc::clone(&cached.client));
         }
-        sessions.retain(|cached| !cached.key.same_server(&key));
-    }
+        let mut rotated = Vec::new();
+        let mut index = 0;
+        while index < sessions.len() {
+            if sessions[index].key.same_server(&key) {
+                rotated.push(sessions.swap_remove(index));
+            } else {
+                index += 1;
+            }
+        }
+        rotated
+    };
+    drop(rotated);
     // Build outside the cache lock: the first client for a policy loads the
     // process TLS pool.
     let http = super::http::shared_http_client(&security)?;
     let client =
         McpClient::with_http_client(url, credential, security, http)?.with_headers(headers);
     let client = Arc::new(tokio::sync::Mutex::new(client));
-    let mut sessions = sessions().lock().unwrap_or_else(|error| error.into_inner());
-    // Another call may have cached the same identity while the lock was free.
-    if let Some(cached) = sessions.iter_mut().find(|cached| cached.key == key) {
-        cached.last_used = now;
-        return Ok(Arc::clone(&cached.client));
-    }
-    sessions.push(CachedSession {
-        key,
-        client: Arc::clone(&client),
-        last_used: now,
-    });
-    while sessions.len() > MAX_CACHED_SESSIONS {
-        let Some(oldest) = sessions
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, session)| session.last_used)
-            .map(|(index, _)| index)
-        else {
-            break;
-        };
-        sessions.swap_remove(oldest);
-    }
+    let removed = {
+        let mut sessions = sessions().lock().unwrap_or_else(|error| error.into_inner());
+        // Another call may have cached the same identity while the lock was free.
+        if let Some(cached) = sessions.iter_mut().find(|cached| cached.key == key) {
+            cached.last_used = now;
+            return Ok(Arc::clone(&cached.client));
+        }
+        // A concurrent call may have cached another credential for the same
+        // Run and server while the lock was free: remove it so only the
+        // current credential entry remains.
+        let mut removed = Vec::new();
+        let mut index = 0;
+        while index < sessions.len() {
+            if sessions[index].key.same_server(&key) {
+                removed.push(sessions.swap_remove(index));
+            } else {
+                index += 1;
+            }
+        }
+        sessions.push(CachedSession {
+            key,
+            client: Arc::clone(&client),
+            last_used: now,
+        });
+        while sessions.len() > MAX_CACHED_SESSIONS {
+            let Some(oldest) = sessions
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, session)| session.last_used)
+                .map(|(index, _)| index)
+            else {
+                break;
+            };
+            removed.push(sessions.swap_remove(oldest));
+        }
+        removed
+    };
+    drop(removed);
 
     Ok(client)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cached(scope: Id, last_used: Instant) -> CachedSession {
+        let security = crate::SecurityPolicy::default();
+        let http = super::super::http::shared_http_client(&security).unwrap();
+        let client =
+            McpClient::with_http_client("https://example.com/mcp", None, security, http).unwrap();
+
+        CachedSession {
+            key: SessionKey::new(
+                scope,
+                "https://example.com/mcp",
+                None,
+                &BTreeMap::new(),
+                &crate::SecurityPolicy::default(),
+            ),
+            client: Arc::new(tokio::sync::Mutex::new(client)),
+            last_used,
+        }
+    }
+
+    #[test]
+    fn the_reaper_drops_only_sessions_idle_for_the_whole_ttl() {
+        let now = Instant::now();
+        let stale_scope = Id::new();
+        let fresh_scope = Id::new();
+        let cache = Mutex::new(vec![
+            cached(stale_scope, now),
+            cached(fresh_scope, now + IDLE_SESSION_TTL / 2),
+        ]);
+
+        evict_expired_in(&cache, now + IDLE_SESSION_TTL);
+
+        let remaining = cache.lock().unwrap();
+        assert_eq!(remaining.len(), 1, "only the idle entry is dropped");
+        assert_eq!(remaining[0].key.scope, fresh_scope);
+        assert_ne!(remaining[0].key.scope, stale_scope);
+    }
 }

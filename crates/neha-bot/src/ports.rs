@@ -382,6 +382,19 @@ pub trait BotComputerPort: Send + Sync {
     ) -> BoxFuture<'a, Result<SshCreatePlan, crate::error::BotError>>;
     /// Decodes one stored JPEG into a Picture the Model can read.
     fn picture_from_jpeg(&self, bytes: Vec<u8>) -> Option<Picture>;
+
+    /// Decodes one stored JPEG into a Picture without blocking the caller's
+    /// async worker when the implementation can move the decode off it.
+    ///
+    /// The default runs the synchronous decode in place; a host that owns a
+    /// blocking pool overrides it. Validation and the returned picture are
+    /// identical either way.
+    fn picture_from_jpeg_off_thread<'a>(
+        &'a self,
+        bytes: Vec<u8>,
+    ) -> BoxFuture<'a, Option<Picture>> {
+        Box::pin(async move { self.picture_from_jpeg(bytes) })
+    }
 }
 
 /// The delivery, metrics, event, and membership services a Bot calls on its

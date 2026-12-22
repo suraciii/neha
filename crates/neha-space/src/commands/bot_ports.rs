@@ -1005,6 +1005,20 @@ impl BotComputerPort for CommandPlane {
     fn picture_from_jpeg(&self, bytes: Vec<u8>) -> Option<neha::computer::Picture> {
         neha_computer::picture::from_jpeg(bytes)
     }
+
+    fn picture_from_jpeg_off_thread<'a>(
+        &'a self,
+        bytes: Vec<u8>,
+    ) -> BoxFuture<'a, Option<neha::computer::Picture>> {
+        Box::pin(async move {
+            // A full JPEG decode validates and sizes the image on CPU; keep it
+            // off the Tokio worker that replays the Run.
+            tokio::task::spawn_blocking(move || neha_computer::picture::from_jpeg(bytes))
+                .await
+                .ok()
+                .flatten()
+        })
+    }
 }
 
 /// Returns the planned-settings digest for one resolved target and pinned key.

@@ -19,6 +19,7 @@ use futures_util::StreamExt as _;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 use serde_json::{Value, json};
 use tracing::Instrument as _;
+use zeroize::Zeroizing;
 
 use crate::net::{apply_outbound_policy, endpoint_is_allowed, find_policy_error, url_is_loopback};
 
@@ -90,7 +91,7 @@ pub struct McpClient {
     /// The server's address: HTTPS anywhere, or HTTP on a loopback address.
     url: reqwest::Url,
     /// The bearer token the server requires, when the Space has one.
-    credential: Option<String>,
+    credential: Option<Zeroizing<String>>,
     /// The connection pool every request of this client shares, reused across
     /// clients under the same deployment policy.
     http: Arc<reqwest::Client>,
@@ -162,7 +163,7 @@ impl McpClient {
     fn assemble(url: reqwest::Url, credential: Option<String>, http: Arc<reqwest::Client>) -> Self {
         Self {
             url,
-            credential,
+            credential: credential.map(Zeroizing::new),
             http,
             next_id: 1,
             session_id: None,
@@ -227,7 +228,7 @@ impl McpClient {
             headers.insert(SESSION_ID_HEADER, value);
         }
         if let Some(credential) = &self.credential
-            && let Ok(value) = HeaderValue::from_str(&format!("Bearer {credential}"))
+            && let Ok(value) = HeaderValue::from_str(&format!("Bearer {}", credential.as_str()))
         {
             headers.insert(AUTHORIZATION, value);
         }
@@ -614,7 +615,11 @@ impl McpClient {
     /// supplied.
     fn redact(&self, text: &str) -> String {
         let scrubber = self.scrubber.get_or_init(|| {
-            build_http_scrubber(self.credential.as_deref(), self.url.as_str(), &self.headers)
+            build_http_scrubber(
+                self.credential.as_ref().map(|token| token.as_str()),
+                self.url.as_str(),
+                &self.headers,
+            )
         });
         let scrubbed = scrubber.scrub_text(text);
         if scrubber.contains_unredacted_in_text(&scrubbed) {

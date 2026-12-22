@@ -383,9 +383,12 @@ pub(crate) struct VaultReasoningRedactor<'a> {
 struct CachedVaultScrubber {
     /// The Vault redaction epoch this set was built at.
     epoch: u64,
-    /// The compiled set. It carries only the Aho-Corasick automatons: the
-    /// plaintext values it was built from are dropped and cleared before it is
-    /// stored, and no streaming pattern tails are kept.
+    /// The compiled set. It keeps only the compiled Aho-Corasick automatons,
+    /// with no extra plaintext value list and no streaming pattern-tail
+    /// copies: the values it was built from are dropped and cleared before it
+    /// is stored. The automatons still carry secret-derived material; they
+    /// live as long as this Run's redactor holds this epoch and are released
+    /// when the epoch changes or the Run ends.
     secrets: Arc<neha::redact::SecretSet>,
 }
 
@@ -467,9 +470,11 @@ impl<'a> VaultReasoningRedactor<'a> {
             &selection,
         )
         .await?;
-        // The cached set holds only the compiled automatons. The plaintext
-        // values are cleared as `build` drops them, so caching never extends a
-        // secret's lifetime.
+        // The cached set keeps only the compiled automatons, never the extra
+        // plaintext value list or streaming tail copies: `build` clears the
+        // values it was built from. The automatons still carry secret-derived
+        // material and live as long as this Run's redactor holds this epoch,
+        // being released when the epoch changes or the Run ends.
         let secrets = Arc::new(neha::redact::run(self.secret.as_deref(), &values));
         #[cfg(test)]
         self.rebuilds
@@ -1089,10 +1094,13 @@ mod tests {
         let one = Id::new();
         let two = Id::new();
         let gated = Id::new();
-        let secret_one = "sk-cache-epoch-one-111";
-        let rotated_one = "sk-cache-epoch-one-rotated-999";
-        let secret_two = "sk-cache-epoch-two-222";
-        let secret_gate = "sk-cache-epoch-gate-333";
+        // Non-vendor spellings: the vendor secret-token fallback would scrub
+        // an `sk-...` token even without a Vault entry, which would hide the
+        // cache-hit and invalidation assertions below.
+        let secret_one = "cache-epoch-one-111";
+        let rotated_one = "cache-epoch-one-rotated-999";
+        let secret_two = "cache-epoch-two-222";
+        let secret_gate = "cache-epoch-gate-333";
 
         save_entry(
             &space,
