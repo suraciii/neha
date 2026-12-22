@@ -23,7 +23,8 @@ pub const SPACE_LIST_GROUPS: &str = "space_list_groups";
 pub const SPACE_LIST_BOARDS: &str = "space_list_boards";
 /// Reads one readable Board's Canvas, Tasks, and recent Library items.
 pub const SPACE_READ_BOARD: &str = "space_read_board";
-/// Lists the Models, Skills, MCP servers, and uninstalled official Plugins available to this Run.
+/// Lists the Models, Skills, MCP servers, installed Plugins, and uninstalled
+/// official Plugins available to this Run.
 pub const SPACE_LIST_CAPABILITIES: &str = "space_list_capabilities";
 /// Creates a Bot on the owner's Space Computer.
 pub const SPACE_CREATE_BOT: &str = "space_create_bot";
@@ -304,6 +305,16 @@ pub struct SpaceManagementApproval {
     /// Whether this call sets the initial instructions of a Bot the Run
     /// created, which still has none.
     pub new_bot_initial_instructions: bool,
+    /// Whether creating or updating a Bot with Plugins or Skills asks for one
+    /// confirmation card that no lasting Allow rule can cover.
+    ///
+    /// The caller derives this from the Space state: a new Bot that only binds
+    /// already-installed, enabled, no-script, no-MCP components in a clean
+    /// attended private Chat is not a capability change; installing an official
+    /// Plugin, enabling a component with an MCP server or script, changing
+    /// capabilities outside that Chat, and every update that changes
+    /// capabilities are.
+    pub capability_change_requires_confirmation: bool,
 }
 
 impl SpaceManagementApproval {
@@ -348,7 +359,9 @@ fn boundary_call_always_asks(call: &SpaceManagementCall) -> bool {
     }
     match call {
         SpaceManagementCall::UpdateBot(arguments) => {
-            arguments.instructions.is_some() || arguments.clear_instructions
+            arguments.instructions.is_some()
+                || arguments.clear_instructions
+                || update_changes_capabilities(arguments)
         }
         SpaceManagementCall::AddGroupMember(arguments)
         | SpaceManagementCall::RemoveGroupMember(arguments) => {
@@ -465,11 +478,17 @@ pub fn space_management_always_asks(
             return !binding_shortcut(approval);
         }
         SpaceManagementCall::CreateBot(arguments) => {
-            return approval.target_executes_without_asking
+            return approval.capability_change_requires_confirmation
+                || approval.target_executes_without_asking
                 || !approval.all_named_computers_owned
                 || (arguments.instructions.is_some() && !approval.clean_attended_private_chat());
         }
         SpaceManagementCall::UpdateBot(arguments) => {
+            if approval.capability_change_requires_confirmation
+                || update_changes_capabilities(arguments)
+            {
+                return true;
+            }
             let instruction_change =
                 arguments.instructions.is_some() || arguments.clear_instructions;
             let initial = approval.new_bot_initial_instructions
@@ -535,12 +554,17 @@ pub fn space_management_rule_may_cover(
         return false;
     }
     match call {
-        SpaceManagementCall::CreateBot(arguments) if arguments.instructions.is_some() => false,
+        SpaceManagementCall::CreateBot(arguments)
+            if arguments.instructions.is_some() || create_changes_capabilities(arguments) =>
+        {
+            false
+        }
         SpaceManagementCall::UpdateBot(arguments)
             if arguments.model.is_some()
                 || arguments.thinking.is_some()
                 || arguments.instructions.is_some()
-                || arguments.clear_instructions =>
+                || arguments.clear_instructions
+                || update_changes_capabilities(arguments) =>
         {
             false
         }
@@ -566,7 +590,7 @@ pub fn space_management_lasting_scope(call: &SpaceManagementCall) -> Option<Appr
         return None;
     }
     if let SpaceManagementCall::CreateBot(arguments) = call
-        && arguments.instructions.is_some()
+        && (arguments.instructions.is_some() || create_changes_capabilities(arguments))
     {
         return None;
     }
@@ -580,7 +604,8 @@ pub fn space_management_lasting_scope(call: &SpaceManagementCall) -> Option<Appr
         && (arguments.model.is_some()
             || arguments.thinking.is_some()
             || arguments.instructions.is_some()
-            || arguments.clear_instructions)
+            || arguments.clear_instructions
+            || update_changes_capabilities(arguments))
     {
         return None;
     }
@@ -588,6 +613,22 @@ pub fn space_management_lasting_scope(call: &SpaceManagementCall) -> Option<Appr
         tool: call.name().to_owned(),
     })
 }
+
+/// Returns whether a Bot create asks for any Plugin or Skill change.
+fn create_changes_capabilities(arguments: &CreateBotArguments) -> bool {
+    !arguments.plugins.is_empty() || !arguments.skills.is_empty()
+}
+
+/// Returns whether a Bot update asks for any Plugin or Skill change.
+fn update_changes_capabilities(arguments: &UpdateBotArguments) -> bool {
+    !arguments.enable_plugins.is_empty()
+        || !arguments.disable_plugins.is_empty()
+        || !arguments.enable_skills.is_empty()
+        || !arguments.disable_skills.is_empty()
+}
+
+/// The most names one capability list accepts.
+pub const MAX_CAPABILITY_NAMES: usize = 20;
 
 /// What one Space management tool call asks for.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
@@ -604,7 +645,8 @@ pub enum SpaceManagementCall {
     ReadBoard(ReadBoardArguments),
     /// Reads one Task Thread tail or one Library Page body.
     ReadContext(ReadContextArguments),
-    /// Lists the Models, Skills, MCP servers, and uninstalled official Plugins available to this Run.
+    /// Lists the Models, Skills, MCP servers, installed Plugins, and uninstalled
+    /// official Plugins available to this Run.
     ListCapabilities,
     /// Reports this Space's name, external origin, and supported Computers.
     Info,
@@ -614,9 +656,9 @@ pub enum SpaceManagementCall {
     ListMembers,
     /// Creates a restricted Space invitation link and shows it as a Card.
     CreateInvite(CreateInviteArguments),
-    /// Creates a Bot with management off on the owner's Space Computer.
+    /// Creates a Bot with management off and optional Plugins and Skills.
     CreateBot(CreateBotArguments),
-    /// Changes a Bot's name, Model, or thinking level.
+    /// Changes a Bot's fields, or enables or disables its Plugins and Skills.
     UpdateBot(UpdateBotArguments),
     /// Deletes a Bot other than the one running the call.
     DeleteBot {
@@ -763,6 +805,14 @@ pub struct CreateBotArguments {
     /// The Computer to start on; absent uses the owner's Space Computer.
     #[serde(default)]
     pub computer: Option<BotComputer>,
+    /// Installed Plugins, by name or identifier, to enable for the new Bot;
+    /// an Admin may name an uninstalled official built-in Plugin.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugins: Vec<String>,
+    /// Skills available to the acting User, by name or identifier, to enable
+    /// for the new Bot.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<String>,
 }
 
 /// The arguments of `space_create_group`.
@@ -829,6 +879,19 @@ pub struct UpdateBotArguments {
     /// Whether it goes back to having no instructions.
     #[serde(default)]
     pub clear_instructions: bool,
+    /// Installed Plugins, by name or identifier, to enable for the Bot; an
+    /// Admin may name an uninstalled official built-in Plugin.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub enable_plugins: Vec<String>,
+    /// Plugins to stop enabling for the Bot; the Space keeps each package.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disable_plugins: Vec<String>,
+    /// Skills to enable for the Bot.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub enable_skills: Vec<String>,
+    /// Skills to disable for the Bot.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disable_skills: Vec<String>,
 }
 
 /// The arguments of a Group member write.
@@ -1080,6 +1143,14 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
             "description": "Set true to remove the description; do not send description with it."
         })
     };
+    let name_list = |description: &str| {
+        json!({
+            "type": "array",
+            "maxItems": MAX_CAPABILITY_NAMES,
+            "items": {"type": "string", "minLength": 1},
+            "description": description
+        })
+    };
     vec![
         ToolSpec {
             name: SPACE_LIST_BOTS.to_owned(),
@@ -1102,13 +1173,13 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
 
         ToolSpec {
             name: SPACE_LIST_CAPABILITIES.to_owned(),
-            description: "List the Models, Skills, and MCP servers available to this Run, plus uninstalled official Plugins the User can install."
+            description: "List the Models, Skills, and MCP servers available to this Run, installed Plugins (with their Skills, MCP servers, and connection state), and uninstalled official Plugins the User can install."
                 .to_owned(),
             parameters: json!({"type": "object", "properties": {}, "additionalProperties": false}),
         },
         ToolSpec {
             name: SPACE_CREATE_BOT.to_owned(),
-            description: "Create a Bot you own on your Space Computer or a Computer you name. Pass the name, a one-line description of its purpose, its instructions, and its Computer in this one call so that Computer becomes its Home Computer. Space management belongs to the owner's Primary Bot."
+            description: "Create a Bot you own on a Computer you name, with its name, one-line description, instructions, and optional Plugins and Skills in one call. An Admin naming an uninstalled official Plugin installs and binds it after one card. Call space_list_capabilities first. Primary Bot only."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -1125,7 +1196,9 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
                             {"const": "hosted"},
                             {"type": "string", "format": "uuid"}
                         ]
-                    }
+                    },
+                    "plugins": name_list("Installed Plugin names or ids to enable for the new Bot; an Admin may name an uninstalled official built-in Plugin to install and enable it in this approved call."),
+                    "skills": name_list("Skill names or ids to enable for the new Bot.")
                 },
                 "required": ["name"],
                 "additionalProperties": false
@@ -1133,7 +1206,7 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: SPACE_UPDATE_BOT.to_owned(),
-            description: "Change a Bot you own: its name, one-line description, Model, thinking level, or instructions. This cannot change sharing, file access, Computer, Skills, MCP servers, or management capability."
+            description: "Change a Bot you own: name, description, Model, thinking, instructions, or its Plugins and Skills. Plugin or Skill changes always ask once and never become a lasting allow; an Admin can install an uninstalled official Plugin in that card. Cannot change sharing, file access, or Computer."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -1145,7 +1218,11 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
                     "model": model(),
                     "thinking": {"type": "string", "enum": ["off", "minimal", "low", "medium", "high", "max"]},
                     "instructions": {"type": "string", "maxLength": 4096},
-                    "clear_instructions": {"type": "boolean"}
+                    "clear_instructions": {"type": "boolean"},
+                    "enable_plugins": name_list("Installed Plugin names or ids to enable for this Bot; an Admin may name an uninstalled official built-in Plugin to install and enable it in this approved call."),
+                    "disable_plugins": name_list("Plugin names or ids to stop enabling for this Bot; the Space keeps each package installed and enabled."),
+                    "enable_skills": name_list("Skill names or ids to enable for this Bot."),
+                    "disable_skills": name_list("Skill names or ids to disable for this Bot.")
                 },
                 "required": ["bot"],
                 "additionalProperties": false
@@ -1515,7 +1592,7 @@ pub fn space_management_call(name: &str, arguments: &Value) -> Result<SpaceManag
         return Err("Space management arguments must be a JSON object".to_owned());
     }
     check_argument_shapes(name, arguments)?;
-    let call = match name {
+    let mut call = match name {
         SPACE_LIST_BOTS
         | SPACE_LIST_COMPUTERS
         | SPACE_LIST_GROUPS
@@ -1582,8 +1659,58 @@ pub fn space_management_call(name: &str, arguments: &Value) -> Result<SpaceManag
         SPACE_MOVE_BOT => SpaceManagementCall::MoveBot(parse_value(arguments)?),
         _ => return Err(format!("unknown Space management tool {name}")),
     };
+    normalize_management_call(&mut call)?;
     validate_management_call(&call)?;
     Ok(call)
+}
+
+/// Trims and deduplicates the Plugin and Skill names a Bot call asks for.
+fn normalize_management_call(call: &mut SpaceManagementCall) -> Result<(), String> {
+    match call {
+        SpaceManagementCall::CreateBot(arguments) => {
+            arguments.plugins = normalize_capability_names(&arguments.plugins, "plugins")?;
+            arguments.skills = normalize_capability_names(&arguments.skills, "skills")?;
+        }
+        SpaceManagementCall::UpdateBot(arguments) => {
+            arguments.enable_plugins =
+                normalize_capability_names(&arguments.enable_plugins, "enable_plugins")?;
+            arguments.disable_plugins =
+                normalize_capability_names(&arguments.disable_plugins, "disable_plugins")?;
+            arguments.enable_skills =
+                normalize_capability_names(&arguments.enable_skills, "enable_skills")?;
+            arguments.disable_skills =
+                normalize_capability_names(&arguments.disable_skills, "disable_skills")?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Trims, deduplicates, and bounds one requested Plugin or Skill name list.
+///
+/// The tool parser and the Space command share this one rule, so a name a tool
+/// accepted is exactly the name the command sees.
+pub fn normalize_capability_names(raw: &[String], field: &str) -> Result<Vec<String>, String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut names = Vec::with_capacity(raw.len());
+    for value in raw {
+        let name = value.trim();
+        if name.is_empty() {
+            return Err(format!("{field} accepts non-empty names only"));
+        }
+        if name.chars().any(char::is_control) {
+            return Err(format!("{field} names carry no control characters"));
+        }
+        if seen.insert(name.to_owned()) {
+            names.push(name.to_owned());
+        }
+    }
+    if names.len() > MAX_CAPABILITY_NAMES {
+        return Err(format!(
+            "{field} accepts at most {MAX_CAPABILITY_NAMES} names"
+        ));
+    }
+    Ok(names)
 }
 
 /// Refuses a nested argument Serde would otherwise accept in another shape.
@@ -1677,7 +1804,8 @@ fn validate_management_call(call: &SpaceManagementCall) -> Result<(), String> {
                 && arguments.model.is_none()
                 && arguments.thinking.is_none()
                 && arguments.instructions.is_none()
-                && !arguments.clear_instructions =>
+                && !arguments.clear_instructions
+                && !update_changes_capabilities(arguments) =>
         {
             return Err("a Bot update needs a change".to_owned());
         }
@@ -3283,5 +3411,149 @@ mod tests {
             json!(["board", "group"])
         );
         assert_eq!(spec.parameters["properties"]["max_uses"]["maximum"], 10);
+    }
+
+    #[test]
+    fn bot_capability_arguments_are_normalized_and_bounded() {
+        let bot = Id::new();
+        let call = space_management_call(
+            SPACE_CREATE_BOT,
+            &json!({
+                "name": "Bob",
+                "plugins": [" coding ", "coding", "office"],
+                "skills": [" helper ", "helper"],
+            }),
+        )
+        .unwrap();
+        let SpaceManagementCall::CreateBot(arguments) = call else {
+            panic!("space_create_bot decodes as CreateBot");
+        };
+        assert_eq!(arguments.plugins, vec!["coding", "office"]);
+        assert_eq!(arguments.skills, vec!["helper"]);
+
+        // A call without capability arguments serializes as it did before the
+        // fields existed, so its recorded tool fingerprint stays stable.
+        let plain = space_management_call(SPACE_CREATE_BOT, &json!({"name": "Bob"})).unwrap();
+        let value = serde_json::to_value(&plain).unwrap();
+        let create = value["CreateBot"].as_object().unwrap();
+        assert!(create.get("plugins").is_none(), "{value}");
+        assert!(create.get("skills").is_none(), "{value}");
+
+        // Changing only capabilities is a valid Bot update.
+        let update = space_management_call(
+            SPACE_UPDATE_BOT,
+            &json!({
+                "bot": bot,
+                "disable_plugins": ["coding"],
+                "enable_skills": ["helper"],
+            }),
+        )
+        .unwrap();
+        let SpaceManagementCall::UpdateBot(arguments) = update else {
+            panic!("space_update_bot decodes as UpdateBot");
+        };
+        assert_eq!(arguments.disable_plugins, vec!["coding"]);
+        assert_eq!(arguments.enable_skills, vec!["helper"]);
+
+        let many_plugins = (0..=MAX_CAPABILITY_NAMES)
+            .map(|index| format!("p{index}"))
+            .collect::<Vec<_>>();
+        for arguments in [
+            json!({"name": "Bob", "plugins": [""]}),
+            json!({"name": "Bob", "plugins": ["bad\nname"]}),
+            json!({"name": "Bob", "skills": ["  "]}),
+            json!({"name": "Bob", "plugins": ["bad\0name"]}),
+            json!({"name": "Bob", "plugins": many_plugins}),
+        ] {
+            assert!(
+                space_management_call(SPACE_CREATE_BOT, &arguments).is_err(),
+                "space_create_bot refuses {arguments}"
+            );
+        }
+        assert!(
+            space_management_call(
+                SPACE_CREATE_BOT,
+                &json!({"name": "Bob", "plugins": ["coding", " coding ", "Coding"]}),
+            )
+            .is_ok(),
+            "trimming and deduplication happen before the bound is counted"
+        );
+    }
+
+    #[test]
+    fn bot_capability_changes_follow_the_confirmation_boundary() {
+        let bot = Id::new();
+        let computer = Id::new();
+        let call = |name: &str, arguments: Value| space_management_call(name, &arguments).unwrap();
+        let create = call(
+            SPACE_CREATE_BOT,
+            json!({"name": "Bob", "computer": computer, "plugins": ["coding"]}),
+        );
+        let update = call(
+            SPACE_UPDATE_BOT,
+            json!({"bot": bot, "enable_plugins": ["coding"]}),
+        );
+        let clean = clean_private();
+        let capability = SpaceManagementApproval {
+            capability_change_requires_confirmation: true,
+            ..clean
+        };
+
+        // A safe binding in a clean attended private Chat runs without a card.
+        assert_eq!(
+            space_management_risk(&create, clean),
+            SpaceManagementRisk::Allow
+        );
+        assert!(!space_management_always_asks(&create, clean));
+        assert!(!space_management_rule_may_cover(&create, clean));
+        assert!(space_management_lasting_scope(&create).is_none());
+
+        // A capability change always asks once and offers no lasting answer.
+        assert_eq!(
+            space_management_risk(&create, capability),
+            SpaceManagementRisk::Ask
+        );
+        assert!(space_management_always_asks(&create, capability));
+        assert!(!space_management_rule_may_cover(&create, capability));
+
+        // Updating an existing Bot's capabilities always asks, even in a clean
+        // attended private Chat with no state-derived flag.
+        assert_eq!(
+            space_management_risk(&update, clean),
+            SpaceManagementRisk::Ask
+        );
+        assert!(space_management_always_asks(&update, clean));
+        assert!(!space_management_rule_may_cover(&update, clean));
+        assert!(space_management_lasting_scope(&update).is_none());
+
+        for context in [
+            SpaceManagementApproval {
+                attended: false,
+                ..clean
+            },
+            SpaceManagementApproval {
+                private_chat: false,
+                ..clean
+            },
+            SpaceManagementApproval {
+                external_taint: true,
+                ..clean
+            },
+            SpaceManagementApproval {
+                target_executes_without_asking: true,
+                ..clean
+            },
+        ] {
+            assert!(
+                space_management_always_asks(
+                    &create,
+                    SpaceManagementApproval {
+                        capability_change_requires_confirmation: true,
+                        ..context
+                    }
+                ),
+                "a capability binding outside the clean private Chat always asks"
+            );
+        }
     }
 }

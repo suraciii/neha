@@ -56,7 +56,7 @@ static PACKAGES: LazyLock<[BuiltinPackage; 12]> = LazyLock::new(|| {
     [
         package(
             "linear",
-            "1.0.0",
+            "1.0.1",
             "Plan and track Linear issues and projects from Neha.",
             "project-management",
             &["linear", "issues", "projects", "planning"],
@@ -78,7 +78,7 @@ static PACKAGES: LazyLock<[BuiltinPackage; 12]> = LazyLock::new(|| {
         ),
         package(
             "notion",
-            "1.0.0",
+            "1.0.1",
             "Search and work with Notion pages and databases from Neha.",
             "knowledge",
             &["notion", "pages", "databases", "search"],
@@ -100,7 +100,7 @@ static PACKAGES: LazyLock<[BuiltinPackage; 12]> = LazyLock::new(|| {
         ),
         package(
             "sentry",
-            "1.0.0",
+            "1.0.1",
             "Inspect Sentry issues and events from Neha.",
             "monitoring",
             &["sentry", "errors", "issues", "monitoring"],
@@ -188,7 +188,7 @@ static PACKAGES: LazyLock<[BuiltinPackage; 12]> = LazyLock::new(|| {
         ),
         package(
             "fastmail",
-            "1.0.1",
+            "1.0.2",
             "Triage your Fastmail inbox, draft replies, and review them before sending.",
             "communication",
             &["fastmail", "email", "inbox", "mail", "triage"],
@@ -239,7 +239,7 @@ static PACKAGES: LazyLock<[BuiltinPackage; 12]> = LazyLock::new(|| {
         ),
         package(
             "coding",
-            "1.3.1",
+            "1.3.2",
             "Drive coding agents (dsh, pi, Claude Code, Codex, Antigravity, OpenCode) to read, change, and verify software, and install or configure them on your Computer.",
             "development",
             &[

@@ -152,7 +152,7 @@ fn every_official_package_is_valid_embeddable_package_data() {
         );
 
         if coding {
-            assert_eq!(package.version, "1.3.1");
+            assert_eq!(package.version, "1.3.2");
             assert_eq!(package.category, "development");
             assert!(
                 !package_files.contains_key("mcp.json"),
@@ -196,9 +196,10 @@ fn every_official_package_is_valid_embeddable_package_data() {
             assert_eq!(
                 skill.description,
                 "Use whenever the task involves software, a codebase, or a coding agent (dsh, pi, \
-                 Claude Code, Codex, Antigravity, OpenCode)—building, reading, reviewing, \
-                 debugging, editing, or setup. Load before touching code: work through a coding \
-                 agent rather than directly."
+                 Claude Code, Codex, Antigravity, OpenCode)—investigating bugs, reading, \
+                 reviewing, editing, building, or setup. Load FIRST before reading or searching \
+                 any source code: delegate code investigation and changes to a coding agent \
+                 rather than inspecting code directly."
             );
             assert!(skill.scripts.is_empty());
             assert!(skill.assets.is_empty());
@@ -288,6 +289,17 @@ fn every_official_package_is_valid_embeddable_package_data() {
                     "the coding Skill covers {needle}"
                 );
             }
+            assert!(
+                skill.body.contains(
+                    "Investigating a bug's root cause, searching the codebase, reading source \
+                     files, and checking git history are code investigation too"
+                ),
+                "the coding Skill delegates bug, source, and git-history investigation"
+            );
+            assert!(
+                skill.body.contains("not source snippets you dug up"),
+                "the coding Skill passes User context, not pre-read source"
+            );
             for reference in [
                 "dsh.md",
                 "pi.md",
@@ -616,8 +628,11 @@ fn every_official_package_is_valid_embeddable_package_data() {
             assert!(address.fragment().is_none());
             assert_eq!(
                 server.auth_required,
-                matches!(package.name, "gmail" | "github"),
-                "{} declares lazy auth exactly when its endpoint needs it",
+                matches!(
+                    package.name,
+                    "fastmail" | "github" | "gmail" | "linear" | "notion" | "sentry"
+                ),
+                "{} declares sign-in exactly when its tools need it",
                 package.name
             );
             if github {

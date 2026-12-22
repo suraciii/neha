@@ -28,12 +28,15 @@ use neha_record::state::{
     primary_bot_restore_command,
 };
 
+use crate::commands::bot_capabilities::{
+    BotCapabilities, PreparedCapabilities, apply_bot_capabilities,
+};
 use crate::commands::{
-    CommandContext, Outcome, append, checked_grant, computer_users, discard_hosted_workspace,
-    effective_space_default_model_id, existing, existing_outcome, fresh_hosted, hosted_workspace,
-    json_error, load_deployment_catalog, local_computer, normalized_grants_for, offer_computer,
-    read, recorded_outcome, replay_owned, stop_end_events, store_error, viewed_computer,
-    viewed_computer_for,
+    CommandContext, Outcome, append, append_with_secrets, checked_grant, computer_users,
+    discard_hosted_workspace, effective_space_default_model_id, existing, existing_outcome,
+    fresh_hosted, hosted_workspace, json_error, load_deployment_catalog, local_computer,
+    normalized_grants_for, offer_computer, read, recorded_outcome, replay_owned, stop_end_events,
+    store_error, viewed_computer, viewed_computer_for,
 };
 
 /// Notes that a Bot was assigned to a Hosted Computer.
@@ -746,6 +749,56 @@ pub(crate) async fn bot_create(
     fingerprint: String,
     arguments: BotCreate,
 ) -> Result<Outcome, ApiError> {
+    bot_create_inner(
+        context,
+        account,
+        command_id,
+        fingerprint,
+        arguments,
+        BotCapabilities::default(),
+        None,
+        false,
+    )
+    .await
+}
+
+/// Creates a Bot and binds the Plugins and Skills its management call asks for
+/// in the same atomic append.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn bot_create_with_capabilities(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    arguments: BotCreate,
+    capabilities: BotCapabilities,
+    prepared: &mut PreparedCapabilities,
+    approved: bool,
+) -> Result<Outcome, ApiError> {
+    bot_create_inner(
+        context,
+        account,
+        command_id,
+        fingerprint,
+        arguments,
+        capabilities,
+        Some(prepared),
+        approved,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn bot_create_inner(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    arguments: BotCreate,
+    capabilities: BotCapabilities,
+    prepared: Option<&mut PreparedCapabilities>,
+    approved: bool,
+) -> Result<Outcome, ApiError> {
     let fields = check_bot_create_fields(
         &arguments.name,
         arguments.picture,
@@ -784,6 +837,28 @@ pub(crate) async fn bot_create(
     )
     .await?;
     let effects = plan.effects.clone();
+    let applied = match prepared {
+        Some(prepared) => {
+            match apply_bot_capabilities(
+                context,
+                account,
+                plan.bot,
+                None,
+                &capabilities,
+                prepared,
+                approved,
+            )
+            .await
+            {
+                Ok(applied) => Some(applied),
+                Err(error) => {
+                    effects.rollback(context);
+                    return Err(error);
+                }
+            }
+        }
+        None => None,
+    };
     let mut created = json!({
             "id": plan.bot,
             "owner": account.id,
@@ -811,19 +886,38 @@ pub(crate) async fn bot_create(
     if let Some(name) = &plan.created_model_name {
         created["model_name"] = json!(name);
     }
-    let result = json!({
+    let mut result = json!({
         "bot": created,
         "computer": plan.computer_view,
         "chat": {"id": plan.chat, "owner": account.id, "bot": plan.bot},
         "user": account.id,
     });
-    let appended = match append(
+    let mut drafts = Vec::new();
+    let mut secret_writes = Vec::new();
+    let mut component_drafts = Vec::new();
+    let mut installed_any = false;
+    if let Some(applied) = applied {
+        installed_any = applied.installed_any;
+        drafts.extend(applied.install_drafts);
+        secret_writes.extend(applied.secret_writes);
+        component_drafts = applied.component_drafts;
+        if let Some(object) = result.as_object_mut()
+            && let Some(fields) = applied.result.as_object()
+        {
+            for (key, value) in fields {
+                object.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    drafts.extend(plan.drafts);
+    drafts.extend(component_drafts);
+    let appended = match append_with_secrets(
         context.store,
         command_id,
         fingerprint.clone(),
-        plan.drafts,
+        drafts,
         Some(result.clone()),
-        None,
+        secret_writes,
     )
     .await
     {
@@ -838,6 +932,9 @@ pub(crate) async fn bot_create(
         return replay_owned_bot_create(context.store, command_id, &fingerprint, account)
             .await?
             .ok_or_else(|| ApiError::internal("the recorded Bot create vanished"));
+    }
+    if installed_any {
+        context.mcp_tools.invalidate();
     }
     effects.note_assigned(context).await;
     Ok(Outcome {
@@ -2343,6 +2440,56 @@ pub(crate) async fn bot_update(
     fingerprint: String,
     update: BotUpdate,
 ) -> Result<Outcome, ApiError> {
+    bot_update_inner(
+        context,
+        account,
+        command_id,
+        fingerprint,
+        update,
+        BotCapabilities::default(),
+        None,
+        false,
+    )
+    .await
+}
+
+/// Updates a Bot and changes the Plugins and Skills it may use in the same
+/// atomic append.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn bot_update_with_capabilities(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    update: BotUpdate,
+    capabilities: BotCapabilities,
+    prepared: &mut PreparedCapabilities,
+    approved: bool,
+) -> Result<Outcome, ApiError> {
+    bot_update_inner(
+        context,
+        account,
+        command_id,
+        fingerprint,
+        update,
+        capabilities,
+        Some(prepared),
+        approved,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn bot_update_inner(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    update: BotUpdate,
+    capabilities: BotCapabilities,
+    prepared: Option<&mut PreparedCapabilities>,
+    approved: bool,
+) -> Result<Outcome, ApiError> {
     // A recorded answer belongs to the caller even if the Bot has since been
     // deleted. Replay it before the live ownership check, as the Primary Bot
     // command does; a foreign caller still cannot read another User's result.
@@ -2369,7 +2516,9 @@ pub(crate) async fn bot_update(
         None
     };
     let checked = check_update(&update)?;
-    checked.shape.refuse_empty_or_multiple_grant_changes()?;
+    checked
+        .shape
+        .refuse_empty_or_multiple_grant_changes(capabilities.is_requested())?;
     {
         let state = context
             .state
@@ -2416,13 +2565,45 @@ pub(crate) async fn bot_update(
     // it: a background process started under the old access must not keep
     // running with rights its owner just revoked.
     let narrowed = access_narrowing_target(context, &update);
-    let drafts = plan.drafts(update.bot, account.id);
+    let plan_drafts = plan.drafts(update.bot, account.id);
+    let mut result = plan.result;
+    let mut drafts = Vec::new();
+    let mut secret_writes = Vec::new();
+    let mut installed_any = false;
+    if let Some(prepared) = prepared {
+        let applied = apply_bot_capabilities(
+            context,
+            account,
+            update.bot,
+            Some(update.bot),
+            &capabilities,
+            prepared,
+            approved,
+        )
+        .await?;
+        installed_any = applied.installed_any;
+        drafts.extend(applied.install_drafts);
+        secret_writes.extend(applied.secret_writes);
+        if let Some(object) = result.as_object_mut()
+            && let Some(fields) = applied.result.as_object()
+        {
+            for (key, value) in fields {
+                object.insert(key.clone(), value.clone());
+            }
+            object.insert("skills".to_owned(), json!(applied.skills));
+            object.insert("mcps".to_owned(), json!(applied.mcps));
+        }
+        drafts.extend(plan_drafts);
+        drafts.extend(applied.component_drafts);
+    } else {
+        drafts.extend(plan_drafts);
+    }
     if drafts.is_empty() {
         // A repeated picture is already the Bot's picture. Record the answer so
         // a retry keeps it without writing an unchanged event.
         context
             .store
-            .record_command_result(command_id, fingerprint.clone(), plan.result.clone())
+            .record_command_result(command_id, fingerprint.clone(), result.clone())
             .await
             .map_err(store_error)?;
         if let Some(outcome) =
@@ -2432,22 +2613,25 @@ pub(crate) async fn bot_update(
         }
         return Ok(Outcome {
             committed: None,
-            result: plan.result,
+            result,
             queued: Vec::new(),
             events: Vec::new(),
         });
     }
-    let appended = append(
+    let appended = append_with_secrets(
         context.store,
         command_id,
         fingerprint,
         drafts,
-        Some(plan.result.clone()),
-        None,
+        Some(result.clone()),
+        secret_writes,
     )
     .await?;
     if appended.existing {
         return recorded_outcome(context.store, command_id).await;
+    }
+    if installed_any {
+        context.mcp_tools.invalidate();
     }
     // A narrowed access ends the Bot's background processes on the Computer
     // whose rights changed. Other Computers keep theirs: their access is a
@@ -2460,7 +2644,7 @@ pub(crate) async fn bot_update(
 
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
-        result: plan.result,
+        result,
         queued: Vec::new(),
         events: appended.events,
     })
@@ -2557,8 +2741,12 @@ struct ChangeShape {
 impl ChangeShape {
     /// Refuses an update that changes nothing, and one that names more than
     /// one grant change at once.
-    fn refuse_empty_or_multiple_grant_changes(&self) -> Result<(), ApiError> {
-        if !self.full_access
+    fn refuse_empty_or_multiple_grant_changes(
+        &self,
+        capability_change: bool,
+    ) -> Result<(), ApiError> {
+        if !capability_change
+            && !self.full_access
             && !self.picture
             && self.grant_changes == 0
             && !self.selection

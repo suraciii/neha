@@ -1978,6 +1978,12 @@ struct PlannedInstall {
     servers: Vec<Id>,
     /// The skills the install created or kept in the Space's library.
     skills: Vec<Id>,
+    /// The servers' names and sign-in facts, in creation order.
+    server_views: Vec<InstalledServer>,
+    /// The skills' names and script facts, in creation order.
+    skill_views: Vec<InstalledSkill>,
+    /// Components the install left out, one reported line each.
+    skipped: Vec<String>,
     /// The install's event drafts in record order.
     drafts: Vec<EventDraft>,
     /// The credentials that leave atomically with servers the install removes.
@@ -2023,11 +2029,38 @@ async fn plan_package_install(
     };
     let servers = components.server_ids.clone();
     let skills = components.skill_ids.clone();
+    let server_views = plan
+        .servers
+        .iter()
+        .zip(&components.server_ids)
+        .map(|(server, id)| {
+            let crate::plugins::PackageTransport::Http { url, .. } = &server.transport;
+            InstalledServer {
+                id: *id,
+                auth_required: server.auth_required,
+                url: Some(url.clone()),
+            }
+        })
+        .collect();
+    let skill_views = plan
+        .skills
+        .iter()
+        .zip(&components.skill_ids)
+        .map(|(skill, id)| InstalledSkill {
+            id: *id,
+            name: skill.name.clone(),
+            has_scripts: !skill.scripts.is_empty(),
+        })
+        .collect();
+    let skipped = plan.skipped.clone();
     let (drafts, result) = install_record(prepared, &plan, &components, rule_drafts, account.id);
 
     Ok(PlannedInstall {
         servers,
         skills,
+        server_views,
+        skill_views,
+        skipped,
         drafts,
         secret_writes,
         result,
@@ -2067,6 +2100,12 @@ pub(super) struct InstalledOfficial {
     pub(super) servers: Vec<Id>,
     /// The skills the install created or kept in the Space's library.
     pub(super) skills: Vec<Id>,
+    /// The servers' names and sign-in facts, in creation order.
+    pub(super) server_views: Vec<InstalledServer>,
+    /// The skills' names and script facts, in creation order.
+    pub(super) skill_views: Vec<InstalledSkill>,
+    /// Components the install left out, one reported line each.
+    pub(super) skipped: Vec<String>,
     /// The install's event drafts, in record order: rule removals, the
     /// package event, component events, and any skipped report.
     pub(super) drafts: Vec<EventDraft>,
@@ -2091,9 +2130,34 @@ pub(super) async fn install_official(
     Ok(InstalledOfficial {
         servers: planned.servers,
         skills: planned.skills,
+        server_views: planned.server_views,
+        skill_views: planned.skill_views,
+        skipped: planned.skipped,
         drafts: planned.drafts,
         secret_writes: planned.secret_writes,
     })
+}
+
+/// One MCP server an official install created or kept.
+#[derive(Clone, Debug)]
+pub(super) struct InstalledServer {
+    /// The server the record names.
+    pub(super) id: Id,
+    /// Whether the package declared that its tools need a sign-in.
+    pub(super) auth_required: bool,
+    /// The server's endpoint.
+    pub(super) url: Option<String>,
+}
+
+/// One Skill an official install created or kept.
+#[derive(Clone, Debug)]
+pub(super) struct InstalledSkill {
+    /// The Skill the record names.
+    pub(super) id: Id,
+    /// The name the Space registers it under.
+    pub(super) name: String,
+    /// Whether the Skill carries an executable script.
+    pub(super) has_scripts: bool,
 }
 
 /// A package read that passed every check a lock is not needed for, with the

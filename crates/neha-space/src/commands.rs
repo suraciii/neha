@@ -82,6 +82,7 @@ pub(crate) mod attention;
 pub(crate) mod authority;
 mod billing;
 mod board;
+mod bot_capabilities;
 mod bot_template;
 pub(crate) mod bot_template_fetch;
 mod bot_template_import;

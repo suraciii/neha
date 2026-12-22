@@ -16,6 +16,10 @@ use neha_loop::tools::{
 };
 use serde_json::{Value, json};
 
+use crate::commands::bot_capabilities::{
+    BotCapabilities, PreparedCapabilities, mcp_connected, prepare_capabilities,
+    replay_capability_action,
+};
 use crate::commands::bot_ports::planned_digest;
 use crate::commands::plane::CommandPlane;
 use crate::commands::responses::BoardLibraryResult;
@@ -27,6 +31,7 @@ use neha_bot::run::ssh_plan::{SshCreateTarget, ssh_create_target};
 use neha_record::conversation::drafts::MessageDraft;
 use neha_record::state::{HasGrants, State, StateAccess, TaskView};
 
+use super::CommandContext;
 use super::board::{BotTaskOrigin, task_create_from_bot};
 use crate::commands::viewed_computer;
 
@@ -110,6 +115,9 @@ async fn serve(
             unreachable!("the SSH Computer arm was matched above");
         };
         return serve_add_ssh_computer(plane, log, action, arguments).await;
+    }
+    if is_capability_bot_call(&call) {
+        return serve_bot_capabilities(plane, log, action, call).await;
     }
     let _management = plane.locks.management().await;
     check_authority(log)?;
@@ -1114,6 +1122,146 @@ async fn ssh_approval_pin(
     Ok((pin, digest))
 }
 
+/// Returns whether one management call asks to change a Bot's Plugins or Skills.
+fn is_capability_bot_call(call: &SpaceManagementCall) -> bool {
+    match call {
+        SpaceManagementCall::CreateBot(arguments) => {
+            !arguments.plugins.is_empty() || !arguments.skills.is_empty()
+        }
+        SpaceManagementCall::UpdateBot(arguments) => {
+            !arguments.enable_plugins.is_empty()
+                || !arguments.disable_plugins.is_empty()
+                || !arguments.enable_skills.is_empty()
+                || !arguments.disable_skills.is_empty()
+        }
+        _ => false,
+    }
+}
+
+/// Serves a Bot creation or update that also assembles Plugins and Skills.
+///
+/// The official packages are read before the lock order starts; roles,
+/// management, and library are then taken in order, and the Bot handler takes
+/// its own approvals and Computer-assignment locks after them. Every draft
+/// lands in the handler's single append.
+async fn serve_bot_capabilities(
+    plane: &CommandPlane,
+    log: &RunLog<'_>,
+    action: Id,
+    call: SpaceManagementCall,
+) -> Result<Value, ApiError> {
+    check_authority(log)?;
+    let command = Id::from_deterministic(0, &[b"space-tool", action.as_uuid().as_bytes()]);
+    let fingerprint = tool_fingerprint(&call);
+    let account = plane.acting_account(log.acting)?;
+    let request_context = plane.context(action);
+    if let Some(result) =
+        replay_capability_action(&request_context, &account, command, &fingerprint).await?
+    {
+        return Ok(result);
+    }
+    let tool_name = call.name();
+    let approved = plane
+        .store
+        .reader()
+        .approval_for_action(log.run, action)
+        .await
+        .map_err(crate::commands::store_error)?
+        .is_some_and(|view| {
+            view.decided == Some(true)
+                && view.reason == ApprovalReason::SpaceManagement
+                && view.tool == tool_name
+        });
+    let capabilities = match &call {
+        SpaceManagementCall::CreateBot(arguments) => BotCapabilities {
+            enable_plugins: arguments.plugins.clone(),
+            disable_plugins: Vec::new(),
+            enable_skills: arguments.skills.clone(),
+            disable_skills: Vec::new(),
+        },
+        SpaceManagementCall::UpdateBot(arguments) => BotCapabilities {
+            enable_plugins: arguments.enable_plugins.clone(),
+            disable_plugins: arguments.disable_plugins.clone(),
+            enable_skills: arguments.enable_skills.clone(),
+            disable_skills: arguments.disable_skills.clone(),
+        },
+        _ => unreachable!("only a capability-bearing Bot call reaches this branch"),
+    };
+    let mut prepared: PreparedCapabilities =
+        prepare_capabilities(&request_context, &account, &capabilities.enable_plugins).await?;
+    let _roles = plane.locks.roles().await;
+    let _management = plane.locks.management().await;
+    check_authority(log)?;
+    let _library = plane.locks.library().await;
+    let mut context = plane.context(action);
+    context.management_held = true;
+    let (result, queued) = match call {
+        SpaceManagementCall::CreateBot(arguments) => {
+            let outcome = crate::commands::bots::bot_create_with_capabilities(
+                &context,
+                &account,
+                command,
+                fingerprint,
+                BotCreate {
+                    name: arguments.name,
+                    description: arguments.description,
+                    computer: arguments.computer,
+                    thinking: arguments.thinking,
+                    model: arguments.model,
+                    picture: None,
+                    instructions: arguments.instructions,
+                },
+                capabilities,
+                &mut prepared,
+                approved,
+            )
+            .await?;
+            (outcome.result, outcome.queued)
+        }
+        SpaceManagementCall::UpdateBot(arguments) => {
+            let outcome = crate::commands::bots::bot_update_with_capabilities(
+                &context,
+                &account,
+                command,
+                fingerprint,
+                BotUpdate {
+                    picture: None,
+                    bot: arguments.bot,
+                    computer: None,
+                    name: arguments.name,
+                    description: arguments.description,
+                    clear_description: arguments.clear_description,
+                    full_access: None,
+                    full_access_consent: None,
+                    grants: None,
+                    grant_add: None,
+                    read_grants: None,
+                    read_grant_add: None,
+                    read_grant_remove: None,
+                    grant_remove: None,
+                    model: arguments.model,
+                    thinking: arguments.thinking,
+                    reset_model: false,
+                    reset_thinking: false,
+                    response_mode: None,
+                    instructions: arguments.instructions,
+                    clear_instructions: arguments.clear_instructions,
+                },
+                capabilities,
+                &mut prepared,
+                approved,
+            )
+            .await?;
+            (outcome.result, outcome.queued)
+        }
+        _ => unreachable!("only a capability-bearing Bot call reaches this branch"),
+    };
+    for bot in queued {
+        plane.runs.enqueue_deps(log.deps, bot);
+    }
+    Ok(result)
+}
+
 /// Executes one approved SSH Computer create against the pinned host key.
 ///
 /// The egress policy, address resolution, and authenticated host-key probe
@@ -2056,8 +2204,8 @@ async fn read(
                     .map_err(|_| ApiError::internal("state lock"))?;
                 check_authority_state(&state, log)?;
             }
-            let plugins = match plane.deployment_plugins().await {
-                Ok(deployment) => Some(deployment.plugins),
+            let (plugins, oauth_clients) = match plane.deployment_plugins().await {
+                Ok(deployment) => (Some(deployment.plugins), Some(deployment.oauth_clients)),
                 Err(error) => {
                     tracing::warn!(
                         target: "neha::space",
@@ -2065,15 +2213,19 @@ async fn read(
                         error = %neha::diagnostics::scrub_error(&error.to_string()),
                         "omitting available_plugins because deployment plugin settings cannot be read"
                     );
-                    None
+                    (None, None)
                 }
             };
-            let state = plane
-                .state
-                .read()
-                .map_err(|_| ApiError::internal("state lock"))?;
-            check_authority_state(&state, log)?;
-            Ok(list_capabilities(&state, log.acting, plugins.as_ref()))
+            let snapshot = {
+                let state = plane
+                    .state
+                    .read()
+                    .map_err(|_| ApiError::internal("state lock"))?;
+                check_authority_state(&state, log)?;
+                capabilities_snapshot(&state, log.acting, plugins.as_ref())
+            };
+            let context = plane.context(action);
+            render_capabilities(&context, snapshot, log.acting, oauth_clients.as_deref()).await
         }
         SpaceManagementCall::ListMembers => {
             let state = plane
@@ -2783,11 +2935,34 @@ fn list_computers(state: &State, plane: &CommandPlane, acting: Id) -> Vec<Value>
         .collect()
 }
 
-fn list_capabilities(
+/// The owned State snapshot one capabilities read renders after releasing
+/// the State lock: everything except the async package descriptions and MCP
+/// connection checks.
+struct CapabilitiesSnapshot {
+    models: Vec<Value>,
+    skills: Vec<Value>,
+    mcp_servers: Vec<Value>,
+    available_plugins: Vec<Value>,
+    installed: Vec<InstalledPluginSnapshot>,
+}
+
+/// One installed Plugin's projected components and display facts.
+struct InstalledPluginSnapshot {
+    plugin: Id,
+    name: String,
+    description: Option<String>,
+    digest: String,
+    enabled: bool,
+    skills: Vec<String>,
+    mcps: Vec<neha_record::state::McpServerView>,
+    requires_confirmation: bool,
+}
+
+fn capabilities_snapshot(
     state: &State,
     acting: Id,
     plugins: Option<&crate::config::PluginsConfig>,
-) -> Value {
+) -> CapabilitiesSnapshot {
     let mut models = state.models.values().collect::<Vec<_>>();
     models.sort_by(|left, right| {
         left.name
@@ -2853,12 +3028,101 @@ fn list_capabilities(
             .collect::<Vec<_>>(),
         _ => Vec::new(),
     };
-    json!({
-        "models": models,
-        "skills": skills,
-        "mcp_servers": mcps,
-        "available_plugins": available_plugins,
-    })
+    let installed = state
+        .plugins
+        .iter()
+        .map(|view| {
+            let mut skill_names = Vec::with_capacity(view.skills.len());
+            let mut has_scripts = false;
+            for id in &view.skills {
+                if let Some(skill) = state.skill(*id) {
+                    if skill.library != SkillLibrary::Space {
+                        continue;
+                    }
+                    skill_names.push(skill.name.clone());
+                    has_scripts |= !skill.scripts.is_empty();
+                }
+            }
+            let servers = view
+                .servers
+                .iter()
+                .filter_map(|id| state.mcp(*id).cloned())
+                .filter(|server| {
+                    server.scope == McpScope::Space
+                        || (server.scope == McpScope::User && server.user == Some(acting))
+                })
+                .collect::<Vec<_>>();
+            let requires_confirmation = !view.servers.is_empty() || has_scripts;
+            let description = (view.source == crate::builtin_plugins::OFFICIAL)
+                .then(|| {
+                    crate::builtin_plugins::find(&view.name)
+                        .map(|package| package.description.to_owned())
+                })
+                .flatten();
+            InstalledPluginSnapshot {
+                plugin: view.plugin,
+                name: view.name.clone(),
+                description,
+                digest: view.digest.clone(),
+                enabled: view.enabled,
+                skills: skill_names,
+                mcps: servers,
+                requires_confirmation,
+            }
+        })
+        .collect();
+    CapabilitiesSnapshot {
+        models,
+        skills,
+        mcp_servers: mcps,
+        available_plugins,
+        installed,
+    }
+}
+
+/// Renders one capabilities snapshot, reading package descriptions and MCP
+/// connection facts without holding the State lock.
+async fn render_capabilities(
+    context: &CommandContext<'_>,
+    snapshot: CapabilitiesSnapshot,
+    acting: Id,
+    oauth_clients: Option<&[crate::config::OAuthClientConfig]>,
+) -> Result<Value, ApiError> {
+    let mut installed_plugins = Vec::with_capacity(snapshot.installed.len());
+    for plugin in snapshot.installed {
+        let description = match plugin.description {
+            Some(description) => description,
+            None => super::plugins::read_installed_archive(context.blobs, &plugin.digest)
+                .await
+                .ok()
+                .and_then(|files| crate::plugins::validate(&files).ok())
+                .and_then(|package| package.manifest.description)
+                .unwrap_or_default(),
+        };
+        let mut mcps = Vec::with_capacity(plugin.mcps.len());
+        for server in &plugin.mcps {
+            mcps.push(json!({
+                "name": server.name,
+                "connected": mcp_connected(context, server, acting, oauth_clients).await?,
+            }));
+        }
+        installed_plugins.push(json!({
+            "id": plugin.plugin,
+            "name": plugin.name,
+            "description": description,
+            "enabled": plugin.enabled,
+            "skills": plugin.skills,
+            "mcps": mcps,
+            "requires_confirmation": plugin.requires_confirmation,
+        }));
+    }
+    Ok(json!({
+        "models": snapshot.models,
+        "skills": snapshot.skills,
+        "mcp_servers": snapshot.mcp_servers,
+        "available_plugins": snapshot.available_plugins,
+        "installed_plugins": installed_plugins,
+    }))
 }
 
 #[cfg(test)]
@@ -3060,10 +3324,9 @@ mod tests {
             ..Default::default()
         };
 
-        let listed = list_capabilities(&state, acting, Some(&config));
-        let names: Vec<&str> = listed["available_plugins"]
-            .as_array()
-            .unwrap()
+        let listed = capabilities_snapshot(&state, acting, Some(&config));
+        let names: Vec<&str> = listed
+            .available_plugins
             .iter()
             .map(|entry| entry["name"].as_str().unwrap())
             .collect();
@@ -3075,9 +3338,8 @@ mod tests {
             !names.contains(&"linear"),
             "hidden built-in packages stay out of available_plugins: {names:?}"
         );
-        let coding = listed["available_plugins"]
-            .as_array()
-            .unwrap()
+        let coding = listed
+            .available_plugins
             .iter()
             .find(|entry| entry["name"] == "coding")
             .unwrap();
@@ -3105,14 +3367,29 @@ mod tests {
             skipped: Vec::new(),
             seq: neha::seq::Seq::from_i64(1).unwrap(),
         });
-        let after_install = list_capabilities(&state, acting, Some(&config));
+        let after_install = capabilities_snapshot(&state, acting, Some(&config));
         assert!(
-            !after_install["available_plugins"]
-                .as_array()
-                .unwrap()
+            !after_install
+                .available_plugins
                 .iter()
                 .any(|entry| entry["name"] == "coding"),
-            "installed official plugins leave available_plugins: {after_install}"
+            "installed official plugins leave available_plugins"
+        );
+        assert_eq!(
+            after_install
+                .installed
+                .iter()
+                .map(|plugin| plugin.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["coding"],
+            "installed plugins are listed with their components"
+        );
+        assert!(
+            after_install.installed[0]
+                .description
+                .as_deref()
+                .is_some_and(|text| !text.is_empty()),
+            "an installed official plugin keeps its description"
         );
 
         // Disabling the built-in index or failing to read Deployment settings
@@ -3121,13 +3398,15 @@ mod tests {
             builtin_index: false,
             ..Default::default()
         };
-        assert_eq!(
-            list_capabilities(&State::default(), acting, Some(&disabled))["available_plugins"],
-            json!([])
+        assert!(
+            capabilities_snapshot(&State::default(), acting, Some(&disabled))
+                .available_plugins
+                .is_empty()
         );
-        assert_eq!(
-            list_capabilities(&State::default(), acting, None)["available_plugins"],
-            json!([])
+        assert!(
+            capabilities_snapshot(&State::default(), acting, None)
+                .available_plugins
+                .is_empty()
         );
     }
 

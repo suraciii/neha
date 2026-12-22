@@ -421,14 +421,15 @@ mod space_management_boundaries {
 
     use neha::id::Id;
     use neha::record::{ActionStatus, ApprovalMode, LocalExecutionPolicy, RuleEffect};
+    use neha::role::Role;
     use neha_loop::RecordedCall as LoopCall;
     use neha_loop::tools::{
         SPACE_CREATE_BOT, SPACE_CREATE_INVITE, SPACE_DELETE_BOT, SPACE_GRANT_COMPUTER,
         SPACE_MOVE_BOT, SPACE_UPDATE_BOT, space_management_call,
     };
     use neha_record::state::{
-        ActionView, BotView, ChatView, ComputerView, GroupView, RuleView, RunView, State,
-        StateCollections,
+        ActionView, BotView, ChatView, ComputerView, GroupView, PluginView, RuleView, RunView,
+        SkillView, State, StateCollections, UserView,
     };
     use serde_json::{Value, json};
 
@@ -617,6 +618,62 @@ mod space_management_boundaries {
             .unwrap();
             self.state.rules.push(view);
             id
+        }
+
+        fn set_admin(&mut self, id: Id, is_admin: bool) {
+            self.state.users.insert(
+                id,
+                UserView {
+                    id,
+                    display_name: "Ada".to_owned(),
+                    role: if is_admin { Role::Owner } else { Role::Member },
+                    authenticator: false,
+                },
+            );
+        }
+
+        fn add_space_skill(&mut self, name: &str, scripted: bool) -> Id {
+            let id = Id::new();
+            let scripts = if scripted {
+                json!([{"name": "run.sh", "sha256": "a".repeat(64)}])
+            } else {
+                json!([])
+            };
+            let view: SkillView = serde_json::from_value(json!({
+                "id": id,
+                "library": "space",
+                "name": name,
+                "description": "A skill.",
+                "body": "Do the thing.",
+                "scripts": scripts,
+                "by": self.acting,
+                "seq": "1",
+            }))
+            .unwrap();
+            self.state.skills.push(view);
+            id
+        }
+
+        fn add_installed_plugin(&mut self, name: &str, skills: &[&str], servers: &[Id]) -> Id {
+            let plugin = Id::new();
+            let skill_ids = skills
+                .iter()
+                .map(|skill| self.add_space_skill(skill, false))
+                .collect::<Vec<_>>();
+            let view: PluginView = serde_json::from_value(json!({
+                "plugin": plugin,
+                "name": name,
+                "version": "1.0.0",
+                "digest": "b".repeat(64),
+                "source": "https://example.com/acme/plugin",
+                "enabled": true,
+                "servers": servers,
+                "skills": skill_ids,
+                "seq": "1",
+            }))
+            .unwrap();
+            self.state.plugins.push(view);
+            plugin
         }
 
         fn gate(&self, tool: &str, arguments: Value, created: &HashSet<Id>) -> ManagementGate {
@@ -1726,6 +1783,175 @@ mod space_management_boundaries {
             "the card never prints a foreign Computer identifier: {summary}"
         );
         assert!(summary.contains("on a Computer"), "{summary}");
+    }
+
+    #[test]
+    fn bot_capability_bindings_take_the_state_derived_boundary() {
+        let mut fixture = new_fixture(true);
+        let created = HashSet::new();
+        let args = json!({
+            "name": "Bob",
+            "computer": fixture.computer,
+            "plugins": ["coding"],
+        });
+        fixture.add_installed_plugin("coding", &["coding"], &[]);
+        assert_eq!(
+            fixture.gate(SPACE_CREATE_BOT, args.clone(), &created),
+            ManagementGate::Allow,
+            "an installed scriptless no-MCP plugin runs unasked in a clean private Chat"
+        );
+        let call = space_management_call(SPACE_CREATE_BOT, &args).unwrap();
+        let summary = space_management_summary(&fixture.state, fixture.acting, &call, None);
+        assert!(summary.contains("enable plugin: coding"), "{summary}");
+
+        // An installed Plugin with an MCP server always asks once.
+        fixture.add_installed_plugin("github", &["github"], &[Id::new()]);
+        let github = json!({
+            "name": "Bob",
+            "computer": fixture.computer,
+            "plugins": ["github"],
+        });
+        let ManagementGate::Ask(card) = fixture.gate(SPACE_CREATE_BOT, github, &created) else {
+            panic!("a Plugin with an MCP server asks once");
+        };
+        assert!(card.lasting_scope.is_none());
+        assert!(!card.reviewable);
+        fixture.add_rule(RuleEffect::Allow, SPACE_CREATE_BOT);
+        assert!(matches!(
+            fixture.gate(
+                SPACE_CREATE_BOT,
+                json!({
+                    "name": "Bob",
+                    "computer": fixture.computer,
+                    "plugins": ["github"],
+                }),
+                &created
+            ),
+            ManagementGate::Ask(_)
+        ));
+
+        // A Space Skill with a script is a capability change too.
+        let scripted = fixture.add_space_skill("mail", true);
+        let call = space_management_call(
+            SPACE_CREATE_BOT,
+            &json!({
+                "name": "Bob",
+                "computer": fixture.computer,
+                "skills": [scripted],
+            }),
+        )
+        .unwrap();
+        let ManagementGate::Ask(card) = fixture.gate(
+            SPACE_CREATE_BOT,
+            json!({
+                "name": "Bob",
+                "computer": fixture.computer,
+                "skills": [scripted],
+            }),
+            &created,
+        ) else {
+            panic!("a scripted Skill asks once");
+        };
+        assert!(card.lasting_scope.is_none());
+        let summary = space_management_summary(&fixture.state, fixture.acting, &call, None);
+        assert!(summary.contains("enable skill: mail"), "{summary}");
+
+        // Installing an uninstalled official Plugin needs an Admin and asks
+        // once; the card names the install.
+        let mut installing = new_fixture(true);
+        installing.set_admin(installing.acting, true);
+        let args = json!({
+            "name": "Bob",
+            "computer": installing.computer,
+            "plugins": ["linear"],
+        });
+        let ManagementGate::Ask(card) = installing.gate(SPACE_CREATE_BOT, args.clone(), &created)
+        else {
+            panic!("an official Plugin install asks once");
+        };
+        assert!(card.lasting_scope.is_none());
+        assert!(card.rule.is_none());
+        assert!(!card.reviewable);
+        let call = space_management_call(SPACE_CREATE_BOT, &args).unwrap();
+        let summary = space_management_summary(&installing.state, installing.acting, &call, None);
+        assert!(
+            summary.contains("install official plugin: linear"),
+            "{summary}"
+        );
+
+        // Outside the clean attended private Chat the safe binding asks too.
+        let mut group = new_fixture(false);
+        group.add_installed_plugin("coding", &["coding"], &[]);
+        group.add_rule(RuleEffect::Allow, SPACE_CREATE_BOT);
+        let ManagementGate::Ask(card) = group.gate(
+            SPACE_CREATE_BOT,
+            json!({
+                "name": "Bob",
+                "computer": group.computer,
+                "plugins": ["coding"],
+            }),
+            &created,
+        ) else {
+            panic!("a Group create with a Plugin asks even under an Allow rule");
+        };
+        assert!(card.lasting_scope.is_none());
+        assert!(card.rule.is_none());
+        assert!(!card.reviewable);
+        let mut tainted = new_fixture(true);
+        tainted.add_installed_plugin("coding", &["coding"], &[]);
+        assert!(matches!(
+            tainted.gate_tainted(
+                SPACE_CREATE_BOT,
+                json!({
+                    "name": "Bob",
+                    "computer": tainted.computer,
+                    "plugins": ["coding"],
+                }),
+                &created,
+                true
+            ),
+            ManagementGate::Ask(_)
+        ));
+        let mut unattended = new_fixture(true);
+        unattended.add_installed_plugin("coding", &["coding"], &[]);
+        unattended.state.attended_runs.clear();
+        assert!(matches!(
+            unattended.gate(
+                SPACE_CREATE_BOT,
+                json!({
+                    "name": "Bob",
+                    "computer": unattended.computer,
+                    "plugins": ["coding"],
+                }),
+                &created
+            ),
+            ManagementGate::Ask(_)
+        ));
+
+        // Any capability change on an existing Bot asks once in every context.
+        let bot = fixture.add_bot(fixture.owner, None);
+        for arguments in [
+            json!({"bot": bot, "enable_plugins": ["coding"]}),
+            json!({"bot": bot, "disable_plugins": ["github"]}),
+            json!({"bot": bot, "enable_skills": [scripted]}),
+            json!({"bot": bot, "disable_skills": [scripted]}),
+        ] {
+            let ManagementGate::Ask(card) =
+                fixture.gate(SPACE_UPDATE_BOT, arguments.clone(), &created)
+            else {
+                panic!("a Bot capability update asks once: {arguments}");
+            };
+            assert!(card.lasting_scope.is_none(), "{arguments}");
+            assert!(!card.reviewable, "{arguments}");
+        }
+        let call = space_management_call(
+            SPACE_UPDATE_BOT,
+            &json!({"bot": bot, "enable_plugins": ["coding"], "disable_skills": [scripted]}),
+        )
+        .unwrap();
+        let summary = space_management_summary(&fixture.state, fixture.acting, &call, None);
+        assert!(summary.contains("enable plugin: coding"), "{summary}");
+        assert!(summary.contains("disable skill: mail"), "{summary}");
     }
 }
 
