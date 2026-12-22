@@ -1016,6 +1016,8 @@ mod tests {
             cache_write: 1,
             output: 3,
             reasoning: 4,
+
+            web_search_requests: 0,
         };
         run.actions.push(ActionView {
             id: Id::new(),
@@ -1041,6 +1043,8 @@ mod tests {
             usage: Some(usage),
             tool_calls: 1,
             skipped: Vec::new(),
+
+            web_activities: Vec::new(),
         });
         run.plan = vec![neha::record::PlanEntry {
             title: "Inspect the receipts".to_owned(),
@@ -1250,6 +1254,8 @@ mod tests {
             cache_write: 5,
             output: 6,
             reasoning: 7,
+
+            web_search_requests: 0,
         });
         run.usage_seq = Seq::from_i64(42).unwrap();
         run.actions.push(ActionView {
@@ -1280,6 +1286,7 @@ mod tests {
                 }),
                 tool_calls: 0,
                 skipped: Vec::new(),
+                web_activities: Vec::new(),
             })
             .collect();
 

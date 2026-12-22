@@ -7,7 +7,7 @@
 //! tests.
 
 use std::fmt;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -164,6 +164,281 @@ pub fn endpoint_is_allowed(security: &SecurityPolicy, host: &str, allow_loopback
         return true;
     }
     destination_is_allowed_with_allowlist(host, allow_loopback, &security.outbound_allowlist)
+}
+
+/// Applies the dedicated `web_fetch` egress policy to a `reqwest` client.
+///
+/// Unlike the general Provider policy, this always disables automatic
+/// redirects and refuses loopback, unspecified, multicast, link-local, and
+/// cloud-metadata destinations, even in Local mode or through an Operator
+/// proxy. Local mode keeps ambient proxies and private/Fake-IP destinations;
+/// strict mode disables ambient proxies and admits only public or explicitly
+/// allowlisted addresses. The Fetch caller still validates every redirect and
+/// performs a DNS preflight because a proxy resolves destination names itself.
+pub fn apply_web_fetch_policy(
+    builder: reqwest::ClientBuilder,
+    security: &SecurityPolicy,
+) -> Result<reqwest::ClientBuilder, reqwest::Error> {
+    let mut proxy_hosts = Vec::new();
+    if let Some(proxy) = security.outbound_proxy.as_deref() {
+        push_proxy_host(&mut proxy_hosts, proxy);
+    } else if security.allow_private_endpoints {
+        // Local mode keeps reqwest's ambient proxy support. Those proxy hosts
+        // may themselves be loopback/private; only their dial addresses are
+        // exempt, never a Fetch destination with the same name.
+        for key in [
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "all_proxy",
+        ] {
+            if let Ok(proxy) = std::env::var(key) {
+                push_proxy_host(&mut proxy_hosts, &proxy);
+            }
+        }
+    }
+    let builder = builder
+        .redirect(reqwest::redirect::Policy::none())
+        .dns_resolver(Arc::new(WebFetchResolver::with_proxy_hosts(
+            security.clone(),
+            proxy_hosts,
+        )));
+    if let Some(proxy_url) = security.outbound_proxy.as_deref() {
+        return Ok(builder.no_proxy().proxy(reqwest::Proxy::all(proxy_url)?));
+    }
+    if !security.allow_private_endpoints {
+        return Ok(builder.no_proxy());
+    }
+    Ok(builder)
+}
+
+/// Checks the destination spelling that can be checked before DNS.
+///
+/// A hostname is admitted here and filtered again by [`WebFetchResolver`].
+/// IP literals bypass `reqwest`'s resolver, so dangerous and strict-mode
+/// private literals are refused here. An Operator proxy never bypasses this
+/// check.
+#[must_use]
+pub fn web_fetch_host_allowed(security: &SecurityPolicy, host: &str) -> bool {
+    let host = normalize_web_fetch_host(host);
+    if host.is_empty() || local_name(&host) {
+        return false;
+    }
+    match host.parse::<IpAddr>() {
+        Ok(address) => web_fetch_address_allowed(security, address),
+        Err(_) => true,
+    }
+}
+
+/// DNS resolver dedicated to `web_fetch`.
+///
+/// The resolver drops dangerous answers before `reqwest` connects. In strict
+/// mode every retained answer is public or Operator-allowlisted; Local mode
+/// keeps private and Clash/Mihomo Fake-IP answers while still refusing the
+/// loopback and metadata ranges. [`Self::resolve_allowed`] is also the Fetch
+/// caller's per-redirect preflight, including when a proxy owns DNS.
+#[derive(Clone)]
+pub struct WebFetchResolver {
+    security: SecurityPolicy,
+    /// Operator or ambient proxy hosts, which must remain reachable even when
+    /// they sit on loopback/private infrastructure. Destination preflight uses
+    /// [`Self::new`] without these exceptions; reqwest resolves them only to
+    /// dial a proxy.
+    proxy_hosts: Vec<String>,
+}
+
+impl WebFetchResolver {
+    /// Builds a resolver under `security`.
+    #[must_use]
+    pub fn new(security: SecurityPolicy) -> Self {
+        Self {
+            security,
+            proxy_hosts: Vec::new(),
+        }
+    }
+
+    fn with_proxy_hosts(security: SecurityPolicy, proxy_hosts: Vec<String>) -> Self {
+        Self {
+            security,
+            proxy_hosts,
+        }
+    }
+
+    /// Resolves `host` and returns only destinations admitted by the Fetch
+    /// policy. Dangerous destination answers are never returned. A proxy's own
+    /// dial host configured internally by [`apply_web_fetch_policy`] may be
+    /// loopback/private, but cloud metadata remains forbidden.
+    pub async fn resolve_allowed(&self, host: &str) -> Result<Vec<IpAddr>, OutboundPolicyError> {
+        let host = normalize_web_fetch_host(host);
+        let is_proxy = self.proxy_hosts.iter().any(|proxy| proxy == &host);
+        if !is_proxy && (host.is_empty() || host.len() > 253 || local_name(&host)) {
+            return Err(OutboundPolicyError {
+                host,
+                blocked: Vec::new(),
+            });
+        }
+        if let Ok(address) = host.parse::<IpAddr>() {
+            // A proxy's own dial host may be loopback/private, but cloud
+            // metadata remains forbidden in every deployment shape.
+            if web_fetch_metadata_address(address) {
+                return Err(OutboundPolicyError {
+                    host,
+                    blocked: vec![address],
+                });
+            }
+            if is_proxy || web_fetch_address_allowed(&self.security, address) {
+                return Ok(vec![address]);
+            }
+            return Err(OutboundPolicyError {
+                host,
+                blocked: vec![address],
+            });
+        }
+        let addresses: Vec<IpAddr> = tokio::net::lookup_host((host.as_str(), 0))
+            .await
+            .map_err(|_| OutboundPolicyError {
+                host: host.clone(),
+                blocked: Vec::new(),
+            })?
+            .map(|address| address.ip())
+            .collect();
+        if is_proxy {
+            let allowed: Vec<IpAddr> = addresses
+                .iter()
+                .copied()
+                .filter(|address| !web_fetch_metadata_address(*address))
+                .collect();
+            return if allowed.is_empty() {
+                Err(OutboundPolicyError {
+                    host,
+                    blocked: addresses,
+                })
+            } else {
+                Ok(allowed)
+            };
+        }
+        let allowed: Vec<IpAddr> = addresses
+            .iter()
+            .copied()
+            .filter(|address| web_fetch_address_allowed_for_host(&self.security, &host, *address))
+            .collect();
+        if allowed.is_empty() {
+            return Err(OutboundPolicyError {
+                host,
+                blocked: addresses,
+            });
+        }
+        Ok(allowed)
+    }
+}
+
+impl reqwest::dns::Resolve for WebFetchResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let resolver = self.clone();
+        Box::pin(async move {
+            let addresses = resolver.resolve_allowed(name.as_str()).await?;
+            Ok(Box::new(
+                addresses
+                    .into_iter()
+                    .map(|address| SocketAddr::new(address, 0)),
+            ) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+fn push_proxy_host(hosts: &mut Vec<String>, proxy: &str) {
+    if let Some(host) = reqwest::Url::parse(proxy)
+        .ok()
+        .and_then(|url| url.host_str().map(normalize_web_fetch_host))
+        && !hosts.contains(&host)
+    {
+        hosts.push(host);
+    }
+}
+
+fn normalize_web_fetch_host(host: &str) -> String {
+    bare_host(host.trim())
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
+}
+
+fn web_fetch_address_allowed(security: &SecurityPolicy, address: IpAddr) -> bool {
+    web_fetch_address_allowed_for_host(security, "", address)
+}
+
+fn web_fetch_address_allowed_for_host(
+    security: &SecurityPolicy,
+    host: &str,
+    address: IpAddr,
+) -> bool {
+    if web_fetch_address_is_dangerous(address) {
+        return false;
+    }
+    security.allow_private_endpoints
+        || public_address(address)
+        || security.outbound_allowlist.iter().any(|entry| {
+            entry.matches_ip(address) || (!host.is_empty() && entry.matches_host(host))
+        })
+}
+
+/// The ranges no `web_fetch` deployment may reach, including IPv4-mapped IPv6.
+fn web_fetch_address_is_dangerous(address: IpAddr) -> bool {
+    if web_fetch_metadata_address(address) {
+        return true;
+    }
+    let address = match address {
+        IpAddr::V6(address) => address
+            .to_ipv4_mapped()
+            .map_or(IpAddr::V6(address), IpAddr::V4),
+        address => address,
+    };
+    match address {
+        IpAddr::V4(address) => {
+            address.is_loopback()
+                || address.is_unspecified()
+                || address.is_link_local()
+                || address.is_multicast()
+                || address.is_broadcast()
+        }
+        IpAddr::V6(address) => {
+            address.is_loopback()
+                || address.is_unspecified()
+                // Deprecated IPv4-compatible addresses must not provide a
+                // second spelling for a forbidden IPv4 destination.
+                || address.segments()[..6].iter().all(|segment| *segment == 0)
+                || address.is_unicast_link_local()
+                || address.is_multicast()
+        }
+    }
+}
+
+/// Cloud metadata and platform endpoints that stay forbidden even when Local
+/// mode admits private networks or an Operator allowlists every address.
+///
+/// Alibaba Cloud, Oracle Cloud, Azure's platform wire server, and the AWS
+/// IPv6 metadata endpoint do not all live in link-local space, so the generic
+/// dangerous-range checks cannot protect them on their own. IPv4-mapped IPv6
+/// spellings are normalized before comparison.
+fn web_fetch_metadata_address(address: IpAddr) -> bool {
+    let address = match address {
+        IpAddr::V6(address) => address
+            .to_ipv4_mapped()
+            .map_or(IpAddr::V6(address), IpAddr::V4),
+        address => address,
+    };
+    match address {
+        IpAddr::V4(address) => matches!(
+            address.octets(),
+            [100, 100, 100, 200]
+                | [192, 0, 0, 192]
+                | [168, 63, 129, 16]
+                | [169, 254, 169, 254]
+                | [169, 254, 170, 2]
+        ),
+        IpAddr::V6(address) => address == Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x254),
+    }
 }
 
 pub use neha::config::url_is_loopback;
@@ -404,13 +679,206 @@ fn public_ipv4(address: Ipv4Addr) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::net::IpAddr;
     use std::sync::Arc;
 
     use super::{
-        OutboundAllowEntry, OutboundPolicyError, SecurityPolicy, destination_is_allowed,
-        endpoint_is_allowed, find_policy_error, permitted_address,
-        permitted_address_with_allowlist, public_address, resolve_outbound_tcp, url_is_loopback,
+        OutboundAllowEntry, OutboundPolicyError, SecurityPolicy, WebFetchResolver,
+        apply_web_fetch_policy, destination_is_allowed, endpoint_is_allowed, find_policy_error,
+        permitted_address, permitted_address_with_allowlist, public_address, resolve_outbound_tcp,
+        url_is_loopback, web_fetch_address_allowed_for_host, web_fetch_host_allowed,
     };
+
+    #[test]
+    fn web_fetch_always_refuses_loopback_and_metadata_destinations() {
+        for security in [
+            SecurityPolicy::default(),
+            SecurityPolicy {
+                allow_private_endpoints: false,
+                ..SecurityPolicy::default()
+            },
+            SecurityPolicy {
+                allow_private_endpoints: false,
+                outbound_allowlist: Arc::from(vec![
+                    OutboundAllowEntry::parse("0.0.0.0/0").unwrap(),
+                    OutboundAllowEntry::parse("::/0").unwrap(),
+                ]),
+                ..SecurityPolicy::default()
+            },
+            SecurityPolicy {
+                outbound_proxy: Some(Arc::from("http://proxy.example:3128")),
+                ..SecurityPolicy::default()
+            },
+        ] {
+            for host in [
+                "127.0.0.1",
+                "127.10.20.30",
+                "[::1]",
+                "localhost",
+                "LOCALHOST.",
+                "service.localhost",
+                "0.0.0.0",
+                "[::]",
+                "100.100.100.200",
+                "192.0.0.192",
+                "168.63.129.16",
+                "169.254.169.254",
+                "169.254.170.2",
+                "[fd00:ec2::254]",
+                "[::ffff:100.100.100.200]",
+                "[::ffff:192.0.0.192]",
+                "[::ffff:168.63.129.16]",
+                "[::ffff:169.254.169.254]",
+                "[::ffff:169.254.170.2]",
+                "[fe80::1]",
+                "[::ffff:127.0.0.1]",
+                "[::ffff:0.0.0.0]",
+            ] {
+                assert!(
+                    !web_fetch_host_allowed(&security, host),
+                    "{host} must be refused under {security:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn web_fetch_keeps_local_private_and_fake_ip_access_but_strict_mode_does_not() {
+        let local = SecurityPolicy::default();
+        let strict = SecurityPolicy {
+            allow_private_endpoints: false,
+            ..SecurityPolicy::default()
+        };
+        for host in [
+            "198.18.0.5",
+            "10.0.0.5",
+            "172.16.0.5",
+            "192.168.1.10",
+            "[2001:2::1]",
+        ] {
+            assert!(web_fetch_host_allowed(&local, host), "{host}");
+            assert!(!web_fetch_host_allowed(&strict, host), "{host}");
+        }
+        assert!(web_fetch_host_allowed(&local, "service.example.com"));
+        assert!(web_fetch_host_allowed(&strict, "service.example.com"));
+
+        let allowlisted = SecurityPolicy {
+            outbound_allowlist: Arc::from(vec![
+                OutboundAllowEntry::parse("198.18.0.0/15").unwrap(),
+                OutboundAllowEntry::parse("service.internal").unwrap(),
+            ]),
+            ..strict
+        };
+        assert!(web_fetch_host_allowed(&allowlisted, "198.18.0.1"));
+        assert!(web_fetch_address_allowed_for_host(
+            &allowlisted,
+            "service.internal",
+            "192.168.1.10".parse().unwrap()
+        ));
+        assert!(!web_fetch_address_allowed_for_host(
+            &allowlisted,
+            "service.internal",
+            "169.254.169.254".parse().unwrap()
+        ));
+    }
+
+    #[tokio::test]
+    async fn web_fetch_resolver_never_returns_a_dangerous_literal() {
+        for security in [
+            SecurityPolicy::default(),
+            SecurityPolicy {
+                allow_private_endpoints: false,
+                ..SecurityPolicy::default()
+            },
+        ] {
+            let resolver = WebFetchResolver::new(security);
+            for host in [
+                "127.0.0.1",
+                "[::1]",
+                "169.254.169.254",
+                "[::ffff:127.0.0.1]",
+            ] {
+                assert!(resolver.resolve_allowed(host).await.is_err(), "{host}");
+            }
+        }
+        let local = WebFetchResolver::new(SecurityPolicy::default());
+        assert_eq!(
+            local.resolve_allowed("198.18.0.1").await.unwrap(),
+            vec!["198.18.0.1".parse::<IpAddr>().unwrap()]
+        );
+        let strict = WebFetchResolver::new(SecurityPolicy {
+            allow_private_endpoints: false,
+            ..SecurityPolicy::default()
+        });
+        assert!(strict.resolve_allowed("198.18.0.1").await.is_err());
+        let proxy = WebFetchResolver::with_proxy_hosts(
+            SecurityPolicy {
+                allow_private_endpoints: false,
+                ..SecurityPolicy::default()
+            },
+            vec!["127.0.0.1".to_owned()],
+        );
+        assert!(proxy.resolve_allowed("127.0.0.1").await.is_ok());
+        let metadata_proxy = WebFetchResolver::with_proxy_hosts(
+            SecurityPolicy::default(),
+            vec!["100.100.100.200".to_owned()],
+        );
+        assert!(
+            metadata_proxy
+                .resolve_allowed("100.100.100.200")
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn web_fetch_client_does_not_follow_redirects() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&requests);
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buffer = [0_u8; 4096];
+                let _ = socket.read(&mut buffer).await.unwrap();
+                let count = seen.fetch_add(1, Ordering::SeqCst);
+                let response = if count == 0 {
+                    "HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                };
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let client = apply_web_fetch_policy(
+            reqwest::Client::builder(),
+            &SecurityPolicy {
+                allow_private_endpoints: false,
+                ..SecurityPolicy::default()
+            },
+        )
+        .unwrap()
+        // The test maps a public-looking name to its fixture only after the
+        // production policy has been applied; no test hatch reaches the crate.
+        .resolve("fetch-policy.test", address)
+        .build()
+        .unwrap();
+
+        let response = client
+            .get(format!("http://fetch-policy.test:{}/start", address.port()))
+            .send()
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), reqwest::StatusCode::FOUND);
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        server.abort();
+    }
 
     #[test]
     fn a_loopback_url_accepts_localhost_and_loopback_literals() {

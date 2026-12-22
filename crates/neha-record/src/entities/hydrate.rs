@@ -1453,6 +1453,21 @@ fn hydrate_hot_projections(
                 )
             })
             .transpose()?;
+        state.space_web_search = row
+            .web_search_json
+            .as_deref()
+            .map(|text| {
+                serde_json::from_str::<neha::surface::StoredWebSearchConfig>(text).map_err(
+                    |error| {
+                        invalid(
+                            "space_settings",
+                            &row.singleton,
+                            format!("web_search_json: {error}"),
+                        )
+                    },
+                )
+            })
+            .transpose()?;
         state.desktop_quotas = row
             .desktop_quotas_json
             .as_deref()
@@ -2184,6 +2199,18 @@ fn hydrate_hot_projections(
             row.primary_bot_initialized,
         )? {
             state.primary_bot_initialized.insert(user);
+        }
+        if let Some(web_search_json) = row.web_search_json.as_deref() {
+            let config =
+                serde_json::from_str::<neha::surface::StoredWebSearchConfig>(web_search_json)
+                    .map_err(|error| {
+                        invalid(
+                            "user_preferences",
+                            &row.user_id,
+                            format!("web_search_json: {error}"),
+                        )
+                    })?;
+            state.user_web_search.insert(user, config);
         }
     }
 

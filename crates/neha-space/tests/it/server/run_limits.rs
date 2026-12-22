@@ -213,7 +213,8 @@ fn usage_json(uncached_input: u64, output: u64) -> Value {
         "cache_read": 0,
         "cache_write": 0,
         "output": output,
-        "reasoning": 0
+        "reasoning": 0,
+        "web_search_requests": 0
     })
 }
 
@@ -803,9 +804,9 @@ async fn bot_usage_groups_each_runs_steps_by_its_start_time() {
     assert_eq!(
         empty["usage"],
         json!({
-            "total": {"uncached_input": 0, "cache_read": 0, "cache_write": 0, "output": 0, "reasoning": 0},
-            "last_7_days": {"uncached_input": 0, "cache_read": 0, "cache_write": 0, "output": 0, "reasoning": 0},
-            "last_30_days": {"uncached_input": 0, "cache_read": 0, "cache_write": 0, "output": 0, "reasoning": 0},
+            "total": {"uncached_input": 0, "cache_read": 0, "cache_write": 0, "output": 0, "reasoning": 0, "web_search_requests": 0},
+            "last_7_days": {"uncached_input": 0, "cache_read": 0, "cache_write": 0, "output": 0, "reasoning": 0, "web_search_requests": 0},
+            "last_30_days": {"uncached_input": 0, "cache_read": 0, "cache_write": 0, "output": 0, "reasoning": 0, "web_search_requests": 0},
             "since": null,
             "total_cost_micro_usd": 0,
             "last_7_days_cost_micro_usd": 0,
@@ -838,15 +839,15 @@ async fn bot_usage_groups_each_runs_steps_by_its_start_time() {
         .expect("the test's Bot is listed")["usage"];
     assert_eq!(
         usage["total"],
-        json!({"uncached_input": 100, "cache_read": 0, "cache_write": 0, "output": 14, "reasoning": 0})
+        json!({"uncached_input": 100, "cache_read": 0, "cache_write": 0, "output": 14, "reasoning": 0, "web_search_requests": 0})
     );
     assert_eq!(
         usage["last_7_days"],
-        json!({"uncached_input": 70, "cache_read": 0, "cache_write": 0, "output": 9, "reasoning": 0})
+        json!({"uncached_input": 70, "cache_read": 0, "cache_write": 0, "output": 9, "reasoning": 0, "web_search_requests": 0})
     );
     assert_eq!(
         usage["last_30_days"],
-        json!({"uncached_input": 100, "cache_read": 0, "cache_write": 0, "output": 14, "reasoning": 0})
+        json!({"uncached_input": 100, "cache_read": 0, "cache_write": 0, "output": 14, "reasoning": 0, "web_search_requests": 0})
     );
     assert_eq!(usage["since"], json!(first_started.to_string()));
 

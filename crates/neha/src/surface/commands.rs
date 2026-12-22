@@ -21,7 +21,8 @@ use super::{
     ProcessSessionInspect, ProcessSessionList, ProcessSessionStop, ProviderAdd, ProviderConnect,
     ProviderEdit, ProviderPreview, ProviderProtocol, ProviderTest, RunItemDetail, RunList,
     RunTrace, Search, SkillAdd, SkillUpdate, SpaceQuotaDefaultSet, SpaceQuotaMemberSet,
-    StandingWorkCreate, UsageSummaryRequest, VaultSecret, VaultSet, VaultSubmission, VaultUpdate,
+    StandingWorkCreate, StoredWebSearchConfig, UsageSummaryRequest, VaultSecret, VaultSet,
+    VaultSubmission, VaultUpdate,
 };
 // The pagination limits `CommandCall`'s doc links name live in the
 // facade module; rustdoc resolves intra-doc links in this module's
@@ -1330,6 +1331,36 @@ pub enum CommandCall {
         user: Id,
         /// The role it takes: an Admin or a Member.
         role: crate::role::Role,
+    },
+    /// Reads the web search configuration the caller may read and edit.
+    WebSearchGet,
+    /// Changes the Space's web search configuration. Only the Space Owner or
+    /// an Admin may.
+    SpaceWebSearchSet {
+        /// The configuration to store; an absent mode keeps the current one.
+        config: StoredWebSearchConfig,
+        /// A replacement Search API key; absent keeps the stored key.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(type = "string | null")]
+        api_key: Option<VaultSecret>,
+        /// Whether to remove the stored Search API key.
+        #[serde(default)]
+        clear_api_key: bool,
+    },
+    /// Changes the caller's personal web search configuration.
+    ///
+    /// A personal Search configuration is usable only when the Space allows
+    /// Personal Providers and the caller's container is their own.
+    PersonalWebSearchSet {
+        /// The configuration to store; an absent mode keeps the current one.
+        config: StoredWebSearchConfig,
+        /// A replacement Search API key; absent keeps the stored key.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(type = "string | null")]
+        api_key: Option<VaultSecret>,
+        /// Whether to remove the stored Search API key.
+        #[serde(default)]
+        clear_api_key: bool,
     },
     /// Transfers the Space to another User.
     UserTransfer {

@@ -192,6 +192,7 @@ describe("live action evidence and Run state", () => {
       cache_write: 0,
       output: 2,
       reasoning: 0,
+      web_search_requests: 0,
     };
     const initial = emptyActivity({
       completed: true,

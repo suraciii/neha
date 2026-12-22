@@ -28,6 +28,201 @@ use neha_ssh::{SshRuntime, SshTarget};
 
 mod screen;
 
+#[tokio::test]
+async fn web_fetch_refuses_invalid_and_secret_bearing_urls_before_network_access() {
+    let directory = tempfile::tempdir().unwrap();
+    let (space, owner, computer, bot, chat, run) = protocol_space().await;
+    let groups = GroupLocks::default();
+    let inner = Arc::new(RunRuntime::Managed(
+        neha_computer::LocalRuntime::new(directory.path()).unwrap(),
+    ));
+    let mut runtime = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    runtime.plane = Some(space.plane.as_ref());
+
+    let invalid = runtime
+        .web_fetch_call("file:///etc/passwd", None, None)
+        .await;
+    assert_eq!(invalid.status, neha_computer::ActionStatus::Failed);
+    assert!(
+        invalid
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("http"))
+    );
+
+    let secret = "vault-secret-sentinel";
+    runtime.secret = Some(secret.to_owned());
+    let refused = runtime
+        .web_fetch_call(
+            "https://example.com/?key=vault%2Dsecret%2Dsentinel",
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(refused.status, neha_computer::ActionStatus::Failed);
+    assert!(
+        refused
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("Vault secret") && !error.contains(secret))
+    );
+}
+
+#[tokio::test]
+async fn web_fetch_lets_the_fetcher_judge_a_new_host_in_an_externally_tainted_run() {
+    let directory = tempfile::tempdir().unwrap();
+    let (space, owner, computer, bot, chat, run) = protocol_space().await;
+    space
+        .record(
+            Id::new(),
+            "web-fetch-taint",
+            vec![
+                EventDraft::new(
+                    EventKind::RunReply,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "step": 1,
+                        "content": null,
+                        "calls": [],
+                        "usage": null,
+                        "web_activities": [{
+                            "kind": "search",
+                            "queries": ["outside source"],
+                            "sources": [{
+                                "title": "Grounded",
+                                "url": "https://grounded.example/article",
+                                "snippet": null
+                            }]
+                        }]
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+    let groups = GroupLocks::default();
+    let inner = Arc::new(RunRuntime::Managed(
+        neha_computer::LocalRuntime::new(directory.path()).unwrap(),
+    ));
+    let mut runtime = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    runtime.plane = Some(space.plane.as_ref());
+
+    let taint =
+        neha_bot::run::auto_review::run_taint(&space.plane.store, &space.plane.state, run).await;
+    assert!(
+        taint.external,
+        "the recorded search source makes the Run externally tainted"
+    );
+
+    // The RunRecorder's gate already authorized this host, for example through
+    // a one-time approval, so the runtime must not refuse a host outside the
+    // grounded set again: it hands the fetch to the fetcher with the Run's
+    // taint gate. The out-of-range port fails the fetcher's URL validation
+    // without touching the network, proving the runtime let the call through.
+    let attempted = runtime
+        .web_fetch_call("https://ungrounded.example:99999/private", None, None)
+        .await;
+    assert_eq!(attempted.status, neha_computer::ActionStatus::Failed);
+    assert!(
+        attempted.error.as_deref().is_some_and(|error| {
+            error.contains("web_fetch failed") && !error.contains("one-time approval")
+        }),
+        "the runtime must not re-decide the approval: {:?}",
+        attempted.error
+    );
+}
+
+#[tokio::test]
+async fn web_search_without_a_supply_refuses_and_its_meter_records_one_billable_call() {
+    use neha::billing::{CallEstimate, UsageMeter as _};
+    use neha::usage::{Usage, UsageCallKind};
+
+    use crate::model::web_search::{ClientSearchSource, ResolvedClientSearch};
+
+    let directory = tempfile::tempdir().unwrap();
+    let (space, owner, computer, bot, chat, run) = protocol_space().await;
+    let groups = GroupLocks::default();
+    let inner = Arc::new(RunRuntime::Managed(
+        neha_computer::LocalRuntime::new(directory.path()).unwrap(),
+    ));
+    let mut runtime = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    runtime.plane = Some(space.plane.as_ref());
+
+    let refused = runtime.web_search_call("current events").await;
+    assert_eq!(refused.status, neha_computer::ActionStatus::Failed);
+    assert_eq!(
+        *refused.usage,
+        Usage::default(),
+        "a refused search spends no search request"
+    );
+    assert!(
+        refused
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("no web search source"))
+    );
+    assert!(
+        space
+            .plane
+            .store
+            .record()
+            .usage_records(Some(owner), None, false)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let resolved = ResolvedClientSearch {
+        base_url: "https://api.deepseek.com".to_owned(),
+        api_key: "sk-test".to_owned(),
+        provider_id: Id::from_deterministic(0, &[b"space-web-search"]),
+        provider_name: "DeepSeek Search".to_owned(),
+        scope: neha::usage::ProviderScope::Space,
+        price_per_1k_micro_usd: 750_000,
+    };
+    assert_eq!(
+        resolved.source(),
+        ClientSearchSource::DeepSeek {
+            scope: neha::usage::ProviderScope::Space,
+        }
+    );
+    let meter = runtime
+        .web_search_meter(space.plane.as_ref(), &resolved)
+        .await;
+    let guard = meter
+        .begin_attempt(CallEstimate {
+            web_search_requests: 1,
+            ..CallEstimate::default()
+        })
+        .await
+        .unwrap();
+    meter
+        .record_attempt(
+            1,
+            Usage {
+                web_search_requests: 1,
+                ..Usage::default()
+            },
+            None,
+        )
+        .await;
+    drop(guard);
+
+    let rows = space
+        .plane
+        .store
+        .record()
+        .usage_records(Some(owner), None, false)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].call_kind, UsageCallKind::WebSearch);
+    assert_eq!(rows[0].usage.web_search_requests, 1);
+    assert_eq!(rows[0].cost_micro_usd, 750);
+}
+
 /// One Computer as the live State holds it.
 fn computer_view(id: Id, kind: &str) -> neha_record::state::ComputerView {
     neha_record::state::ComputerView {

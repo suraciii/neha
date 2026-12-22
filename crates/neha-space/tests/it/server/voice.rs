@@ -584,6 +584,8 @@ async fn audio_reservation_blocks_a_second_member_while_a_low_hint_call_is_in_fl
             default_model_id: None,
             funded: true,
             ever_funded: true,
+
+            web_search: Default::default(),
         },
         runtime: DeploymentModelRuntime {
             provider: runtime_provider,
@@ -1615,6 +1617,8 @@ async fn deployment_model_transcribes_calls_its_runtime_and_enforces_credit() {
             default_model_id: None,
             funded: true,
             ever_funded: true,
+
+            web_search: Default::default(),
         },
         runtime: DeploymentModelRuntime {
             provider: runtime_provider,
@@ -3018,6 +3022,8 @@ async fn delegated_tts_space(
             default_model_id: None,
             funded: true,
             ever_funded: true,
+
+            web_search: Default::default(),
         },
         runtime: DeploymentModelRuntime {
             provider: deployment_provider(catalog_provider_id, tts_base_url),

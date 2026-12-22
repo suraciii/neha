@@ -160,6 +160,7 @@ pub(crate) mod subagents;
 pub(crate) mod suggestions;
 mod takeover;
 mod vault;
+mod web_search;
 use crate::commands::approvals::{
     RuleInput, approval_cards_in, approval_decide, rule_add, rule_remove,
 };
@@ -645,6 +646,39 @@ async fn execute_inner(
         CommandCall::SpaceReviewModelSet { model } => {
             preferences::space_review_model_set(context, account, command_id, fingerprint, model)
                 .await
+        }
+        CommandCall::WebSearchGet => web_search::web_search_get(context, account).await,
+        CommandCall::SpaceWebSearchSet {
+            config,
+            api_key,
+            clear_api_key,
+        } => {
+            web_search::space_web_search_set(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                config,
+                api_key,
+                clear_api_key,
+            )
+            .await
+        }
+        CommandCall::PersonalWebSearchSet {
+            config,
+            api_key,
+            clear_api_key,
+        } => {
+            web_search::personal_web_search_set(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                config,
+                api_key,
+                clear_api_key,
+            )
+            .await
         }
         CommandCall::PresenceReport {
             active,

@@ -127,6 +127,26 @@ pub fn cache_key_for_run(state: neha_record::state::StateRef<'_>, run: Id) -> Op
 /// after the cut. A conversation with no span to cut, or one whose summary
 /// failed, keeps its whole history: the run goes on either way.
 ///
+/// The offered tool table with the Run's routed web tools only.
+///
+/// The Space's web routing decides whether this Run may call `web_search` or
+/// `web_fetch`; every other offered tool stays. The catalog behind the table
+/// is untouched, so a loaded-tools replay still resolves a later seat.
+fn web_offered_tools(
+    pending: &PendingRun,
+    tools: &[neha_loop::ToolSpec],
+) -> Vec<neha_loop::ToolSpec> {
+    tools
+        .iter()
+        .filter(|tool| match tool.name.as_str() {
+            neha::tool::WEB_SEARCH => pending.web_search.offer_web_search,
+            neha::tool::WEB_FETCH => pending.web_search.offer_web_fetch,
+            _ => true,
+        })
+        .cloned()
+        .collect()
+}
+
 /// The compaction is Model work a stopped Run must neither start nor finish:
 /// a stop that lands while it runs ends the flush or the summary where it is,
 /// and nothing is recorded for the Run the User already ended.
@@ -181,7 +201,12 @@ pub async fn compact_history(
             },
         ),
     );
-    if neha_loop::estimate_tokens_with_system(Some(&system), &history, &offered.tools) < threshold {
+    // The pre-run flush, summary, and threshold reuse the Run's offered tool
+    // table with the same web tools the Run's own steps will offer: a search
+    // the Space did not route to this Run must not be advertised in the
+    // cached prefix or counted in its budget.
+    let tools = web_offered_tools(pending, &offered.tools);
+    if neha_loop::estimate_tokens_with_system(Some(&system), &history, &tools) < threshold {
         return (history, history_cursors);
     }
     // The Bot-reply gate keeps the event history: every Bot write in the
@@ -241,7 +266,7 @@ pub async fn compact_history(
         let notes = tokio::select! {
             biased;
             _ = cancel.cancelled() => return (history, history_cursors),
-            notes = compactor.flush(&conversation, &offered.tools) => notes,
+            notes = compactor.flush(&conversation, &tools) => notes,
         };
         if cancel.is_cancelled() {
             return (history, history_cursors);
@@ -254,7 +279,7 @@ pub async fn compact_history(
     let summary = tokio::select! {
         biased;
         _ = cancel.cancelled() => return (history, history_cursors),
-        summary = compactor.summarize(Some(&system), &plan.span, &offered.tools) => summary,
+        summary = compactor.summarize(Some(&system), &plan.span, &tools) => summary,
     };
     let Some(summary) = summary else {
         return (history, history_cursors);
@@ -1736,6 +1761,11 @@ pub async fn execute_run<R: RunActionRuntime>(
         api_key: &pending.api_key,
         model: &pending.model.name,
         provider: &provider_id,
+        vendor: pending
+            .provider
+            .vendor
+            .as_deref()
+            .or(pending.provider.metadata_vendor.as_deref()),
         provider_scope: pending.provider.scope,
         protocol,
         thinking: pending.model.thinking.clone(),
@@ -1786,7 +1816,10 @@ pub async fn execute_run<R: RunActionRuntime>(
         external_taint: taint.external,
         instruction: InstructionState::default(),
     };
-    let tools = offered.tools;
+    // The Space's web routing decided which built-in web tools this Run may
+    // call; only those stay in the Run's tool table. The catalog behind the
+    // table is untouched, so a loaded-tools replay still resolves them.
+    let tools = web_offered_tools(&pending, &offered.tools);
     // A run that resumes after a User held its screen observes the screen
     // before it acts: the coordinates of the reply it stood in changed while
     // the User held the keyboard and mouse.
@@ -1806,8 +1839,13 @@ pub async fn execute_run<R: RunActionRuntime>(
         restore_loaded_tools(state, pending.run, &recorder.mcp, &mut request_tools);
         // The instruction was frozen when the Run started; the steps of one
         // Run share it byte for byte until a compaction replaces it.
+        let instruction = recorder.start_instruction().await;
+        let instruction = match pending.web_search.note.as_deref() {
+            Some(note) => format!("{instruction}\n\n{note}"),
+            None => instruction,
+        };
         let mut request = RunRequest::new(
-            recorder.start_instruction().await,
+            instruction,
             std::mem::take(&mut history),
             pending.model.max_output,
         )
@@ -1820,6 +1858,7 @@ pub async fn execute_run<R: RunActionRuntime>(
         // A Thread may already have a visible answer from a tool.
         .with_allow_empty(pending.chat.is_threaded())
         .with_reads_images(pending.model.reads_images)
+        .with_native_web_search(pending.web_search.native_web_search)
         .with_continuation(continuation.take());
         if let Some(resume) = resume.take() {
             // A resumed step's calls come from the record; the loop continues
@@ -2370,6 +2409,8 @@ mod tests {
             usage: None,
             decision: None,
             consumed_deliveries: Vec::new(),
+
+            web_activities: Vec::new(),
         };
         state.replies.insert(
             parent,
@@ -2499,6 +2540,7 @@ mod tests {
             provider,
             api_key: String::new(),
             thinking: None,
+            web_search: Default::default(),
         }
     }
 

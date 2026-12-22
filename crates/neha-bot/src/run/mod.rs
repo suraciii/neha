@@ -17,6 +17,9 @@ pub use action::{
     chat_group_refusal_for_test, group_refusal_for_test,
 };
 pub use action::{MAX_ANSWER_BYTES, page_reference};
+pub use auto_review::{
+    grounded_web_hosts, grounded_web_hosts_for_log, grounded_web_hosts_with_owner_words,
+};
 pub mod admission;
 pub mod auto_review;
 pub mod canvas;

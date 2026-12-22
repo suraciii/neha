@@ -340,6 +340,44 @@ impl Secrets {
         String::from_utf8(plain).map_err(|_| SecretsError::Corrupt)
     }
 
+    /// Seals a scope's web search API key into an atomic [`SecretWrite`].
+    ///
+    /// `user` is `None` for the Space's key and `Some(user)` for that User's
+    /// personal key. The key never enters the record, an event, or a JSON
+    /// configuration: `has_api_key` is derived from this row's presence.
+    pub fn seal_web_search_key_write(
+        &self,
+        user: Option<Id>,
+        api_key: &str,
+    ) -> Result<SecretWrite, SecretsError> {
+        let name = web_search_name(user);
+        let ciphertext = self.seal_named(&name, api_key.as_bytes())?;
+        Ok(SecretWrite::Upsert { name, ciphertext })
+    }
+
+    /// Builds an atomic [`SecretWrite`] that deletes one scope's web search key.
+    pub fn delete_web_search_key_write(
+        &self,
+        user: Option<Id>,
+    ) -> Result<SecretWrite, SecretsError> {
+        Ok(SecretWrite::Delete {
+            name: web_search_name(user),
+        })
+    }
+
+    /// Opens a scope's web search API key.
+    pub async fn web_search_key(&self, user: Option<Id>) -> Result<Option<String>, SecretsError> {
+        self.get_named_secret(&web_search_name(user)).await
+    }
+
+    /// Returns whether a scope stores a web search API key, without opening it.
+    ///
+    /// A corrupt or undecryptable row still counts as stored: the view says a
+    /// key exists and the call that needs it reports the corruption.
+    pub async fn has_web_search_key(&self, user: Option<Id>) -> Result<bool, SecretsError> {
+        Ok(self.store.secret(&web_search_name(user)).await?.is_some())
+    }
+
     /// Seals one MCP server's credential for the Space or one User.
     ///
     /// A server's credential is never in the record and never reaches a
@@ -968,6 +1006,13 @@ fn vault_aad(entry: Id, owner: Id, sealed: Id) -> Vec<u8> {
 
 pub(crate) fn provider_name(provider: Id) -> String {
     format!("provider:{provider}")
+}
+
+pub(crate) fn web_search_name(user: Option<Id>) -> String {
+    match user {
+        Some(user) => format!("web-search:personal:{user}"),
+        None => "web-search:space".to_owned(),
+    }
 }
 
 pub(crate) fn mcp_name(server: Id, user: Option<Id>) -> String {

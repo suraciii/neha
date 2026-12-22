@@ -5484,6 +5484,7 @@ mod compaction {
             api_key: "sk-test".to_owned(),
             model: "test-model".to_owned(),
             provider: "test-provider".to_owned(),
+            vendor: None,
             provider_scope: neha::usage::ProviderScope::Space,
             protocol: ProviderProtocol::OpenAiResponses,
             thinking: None,

@@ -886,12 +886,13 @@ async fn sqlite_bot_scope_delete_leaves_unrelated_runs() {
          INSERT INTO runs (\
            run_id, chat_id, thread_id, bot_id, acting_id, command_id, message_id, \
            origin, quiet, status, seq, usage_seq, cwd_writable, usage_uncached_input, \
-           usage_cache_read, usage_cache_write, usage_output, usage_reasoning, \
+            usage_cache_read, usage_cache_write, usage_output, usage_reasoning, \
+            usage_web_search_requests, \
            steps_json, plan_json\
          ) \
          SELECT 'unrelated-' || x, 'unrelated-chat', NULL, 'unrelated-bot', \
            'unrelated-acting', 'unrelated-command', 'unrelated-message', 'user', 0, \
-           'succeeded', x, 0, 0, 0, 0, 0, 0, 0, '[]', '[]' \
+            'succeeded', x, 0, 0, 0, 0, 0, 0, 0, 0, '[]', '[]' \
          FROM n",
     )
     .execute(&pool)
@@ -4128,6 +4129,7 @@ fn run_row_with_origin(
         usage_cache_write: 0,
         usage_output: 0,
         usage_reasoning: 0,
+        usage_web_search_requests: 0,
         steps_json: "[]".to_owned(),
         plan_json: "[]".to_owned(),
         waiting_json: None,

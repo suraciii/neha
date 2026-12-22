@@ -331,6 +331,8 @@ async fn a_failed_responses_stream_keeps_its_usage_and_is_retried() {
             cache_write: 0,
             output: 3,
             reasoning: 0,
+
+            web_search_requests: 0,
         }
     );
     task.abort();
@@ -433,6 +435,8 @@ async fn openai_responses_streams_text_and_tool_calls_with_reasoning() {
             cache_write: 2,
             output: 2,
             reasoning: 1,
+
+            web_search_requests: 0,
         }
     );
 
@@ -1354,5 +1358,142 @@ async fn a_sink_hears_the_output_text_deltas_and_nothing_else() {
         ["Hel", "lo"],
         "empty, reasoning, and tool argument deltas are not text"
     );
+    task.abort();
+}
+
+#[test]
+fn responses_request_mixes_function_and_native_tools_but_disable_tools_suppresses_native() {
+    use neha::model::NativeWebSearchSpec;
+
+    let mut native = responses_request("https://api.openai.com/v1");
+    native.vendor = Some("openai");
+    native.model = "gpt-5";
+    native.native_web_search = Some(NativeWebSearchSpec {
+        enable_search: true,
+        enable_fetch: false,
+        max_uses: 6,
+    });
+    let body = serde_json::to_value(super::responses_body(
+        &native,
+        &crate::Reasoning::None,
+        true,
+        false,
+        false,
+        true,
+    ))
+    .unwrap();
+    let tools = body["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 2);
+    assert_eq!(tools[0]["type"], "function");
+    assert_eq!(tools[1]["type"], "web_search");
+    assert_eq!(body["max_tool_calls"], 6);
+    assert!(tools[1].get("max_tool_calls").is_none());
+
+    native.disable_tools = true;
+    let include_native = crate::web::native_fields_enabled(&native);
+    let body = serde_json::to_value(super::responses_body(
+        &native,
+        &crate::Reasoning::None,
+        true,
+        false,
+        true,
+        include_native,
+    ))
+    .unwrap();
+    assert_eq!(body["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(body["tools"][0]["type"], "function");
+    assert!(
+        body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|tool| tool["type"] != "web_search")
+    );
+}
+
+#[tokio::test]
+async fn responses_parses_web_search_calls_and_url_citations_into_activity() {
+    let stream = sse(&[
+        json!({
+            "type": "response.output_item.added",
+            "output_index": 0,
+            "item": {
+                "type": "web_search_call",
+                "id": "ws-1",
+                "status": "in_progress",
+                "action": {"type": "search", "query": "topic"},
+            },
+        }),
+        json!({"type": "response.output_text.delta", "delta": "Answer"}),
+        json!({
+            "type": "response.output_text.annotation.added",
+            "annotation": {
+                "type": "url_citation",
+                "url": "https://example.com/source",
+                "title": "Source",
+                "start_index": 0,
+                "end_index": 6,
+            },
+        }),
+        json!({
+            "type": "response.completed",
+            "response": {
+                "status": "completed",
+                "output": [
+                    {
+                        "type": "web_search_call",
+                        "id": "ws-1",
+                        "status": "completed",
+                        "action": {
+                            "type": "search",
+                            "query": "topic",
+                            "sources": [{
+                                "type": "url",
+                                "url": "https://example.com/source",
+                                "title": "Source",
+                            }],
+                        },
+                    },
+                    {
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [{
+                            "type": "output_text",
+                            "text": "Answer",
+                            "annotations": [{
+                                "type": "url_citation",
+                                "url": "https://example.com/source",
+                                "title": "Source",
+                            }],
+                        }],
+                    },
+                ],
+                "usage": {"input_tokens": 4, "output_tokens": 2},
+            },
+        }),
+    ]);
+    let app = Router::new().route(
+        "/v1/responses",
+        post(move || {
+            let stream = stream.clone();
+            async move { event_stream(stream) }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+
+    let reply = client.chat(responses_request(&base)).await.unwrap();
+
+    assert_eq!(reply.text, "Answer");
+    assert!(reply.tool_calls.is_empty());
+    assert_eq!(reply.usage.web_search_requests, 1);
+    assert_eq!(reply.web_activities.len(), 1);
+    assert_eq!(reply.web_activities[0].queries, ["topic"]);
+    assert_eq!(
+        reply.web_activities[0].sources[0].url,
+        "https://example.com/source"
+    );
+    let continuation = reply.continuation.expect("native items are preserved");
+    assert_eq!(continuation.state["items"][0]["type"], "web_search_call");
     task.abort();
 }

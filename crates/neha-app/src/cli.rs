@@ -52,6 +52,7 @@ mod subagents;
 mod supervisor;
 mod usage;
 mod vault;
+mod web_search;
 
 // Command modules keep using the CLI module's existing `super::` imports.
 pub(in crate::cli) use output::{
@@ -258,6 +259,11 @@ enum Top {
     Model {
         #[command(subcommand)]
         command: providers::ModelCommand,
+    },
+    /// Show or change the Space's and your personal web search configuration.
+    WebSearch {
+        #[command(subcommand)]
+        command: web_search::WebSearchCommand,
     },
     /// Inspect personal or Space Model usage and estimated costs.
     Usage {
@@ -511,6 +517,7 @@ async fn run_command_inner(cli: Cli) -> Result<()> {
         Top::Provider { command } => providers::provider(command).await,
         Top::Catalog { command } => providers::catalog(command).await,
         Top::Model { command } => providers::model(command).await,
+        Top::WebSearch { command } => web_search::run(command).await,
         Top::Usage { command } => usage::usage(command).await,
         Top::Quota { command } => usage::quota(command).await,
         Top::Bot { command } => bot::run(command).await,

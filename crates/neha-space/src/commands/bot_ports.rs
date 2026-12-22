@@ -28,7 +28,7 @@ use neha_bot::ports::{
     BotBlobPort, BotComputerAccess, BotComputerPort, BotDeliveryDecision, BotFlagsPort, BotHost,
     BotLinksPort, BotModelPort, BotProcessManager, BotProcessManagerFactory, BotQuotaPort,
     BotRunExecutor, BotSecrets, BotToolFailureStatus, PlaneHolder, PrivateModelCall,
-    ResolvedRunModel, RunOriginCheck, RunOriginMessage,
+    ResolvedRunModel, RunOriginCheck, RunOriginMessage, RunWebSearchPlan,
 };
 use neha_bot::run::RunDeps;
 use neha_bot::run::auto_review::{
@@ -37,7 +37,8 @@ use neha_bot::run::auto_review::{
 use neha_bot::run::ssh_plan::{SshCreatePlan, SshCreateTarget};
 use neha_model_client::{ChatMessage, ChatRequest, ChatRole, ModelClient, SpaceModel};
 use neha_record::state::{
-    BotView, ModelView, ProviderView, SharedState, StandingWorkView, State, StateRef,
+    BotView, ModelView, ProviderView, SharedState, StandingWorkView, State, StateAccess as _,
+    StateRef,
 };
 use neha_record_sql::store::{ProjectedStore, RecordBackend};
 
@@ -1308,6 +1309,7 @@ impl BotModelPort for BareModelClient {
             )
             .with_provider_scope(call.provider_scope)
             .with_reads_images(call.reads_images)
+            .with_vendor(call.vendor)
             .with_cache_key(call.cache_key.clone());
             if let Some(guard) = call.budget {
                 model = model.with_budget_guard(guard);
@@ -1483,6 +1485,98 @@ fn with_voice_style(mut request: neha_loop::ModelRequest) -> neha_loop::ModelReq
 }
 
 impl PlaneModel {
+    /// Plans the web tools and instruction note one Run receives.
+    ///
+    /// The decision is made once at Run start from the effective configuration,
+    /// the container's scope, the Model's vendor-native capability, and the
+    /// dedicated search key this container may use. Private calls (compaction,
+    /// review, assistance) never call this and pass `native_web_search: None`.
+    async fn plan_run_web_search(
+        &self,
+        state: StateRef<'_>,
+        provider: &ProviderView,
+        model: &ModelView,
+        chat: Id,
+        acting: Id,
+    ) -> RunWebSearchPlan {
+        use crate::model::web_search::{
+            ClientSearchScope, WebSearchScope, can_user_configure_search, effective_web_search,
+            plan_step_web_tools, resolve_client_search,
+        };
+        use neha_model_client::web::{native_search_capability, native_search_is_blocked};
+
+        let deployment = match self.plane.delegated_models() {
+            Some((space_id, delegated)) => delegated
+                .catalog(space_id)
+                .await
+                .ok()
+                .map(|catalog| catalog.web_search),
+            None => None,
+        };
+        let (solo, effective, scope, can_configure, capability, native_blocked, search_scope) = {
+            let Ok(guard) = state.read() else {
+                return RunWebSearchPlan::default();
+            };
+            let solo = guard.is_solo_owner_container(chat, acting);
+            let (effective, scope) =
+                effective_web_search(&guard, acting, solo, deployment.as_ref());
+            let can_configure = can_user_configure_search(&guard, acting, solo);
+            let capability = match neha_bot::run::provider_protocol(provider) {
+                Ok(protocol) => native_search_capability(
+                    protocol,
+                    provider.vendor.as_deref(),
+                    provider.metadata_vendor.as_deref(),
+                    &provider.base_url,
+                    &model.name,
+                ),
+                Err(_) => Default::default(),
+            };
+            let native_blocked =
+                native_search_is_blocked(&provider.id.to_string(), &provider.base_url, &model.name);
+            let search_scope = ClientSearchScope::from_state(
+                &guard,
+                acting,
+                solo && matches!(scope, WebSearchScope::Personal | WebSearchScope::Default),
+            );
+            (
+                solo,
+                effective,
+                scope,
+                can_configure,
+                capability,
+                native_blocked,
+                search_scope,
+            )
+        };
+        let client_search = if effective.mode == neha::surface::WebSearchMode::Off {
+            None
+        } else {
+            resolve_client_search(
+                &search_scope,
+                &self.plane.secrets,
+                self.plane.delegated_models(),
+                acting,
+                solo,
+                scope,
+                effective.provider,
+            )
+            .await
+        };
+        let plan = plan_step_web_tools(
+            &effective,
+            capability,
+            client_search.as_ref().map(|search| search.source()),
+            native_blocked,
+            can_configure,
+        );
+        RunWebSearchPlan {
+            native_web_search: plan.native_web_search,
+            offer_web_search: plan.offer_web_search,
+            offer_web_fetch: plan.offer_web_fetch,
+            note: plan.note,
+        }
+    }
+
     fn missing_bot_model_error(&self, bot: &BotView) -> BotError {
         let message = match bot.model_name.as_deref() {
             Some(name) => {
@@ -1674,11 +1768,15 @@ impl PlaneModel {
             }
             None => None,
         };
+        let web_search = self
+            .plan_run_web_search(state, &provider, &model, chat, acting)
+            .await;
         Ok(ResolvedRunModel {
             model,
             provider,
             api_key,
             thinking,
+            web_search,
         })
     }
 }
@@ -1701,6 +1799,7 @@ impl BotModelPort for PlaneModel {
             )
             .with_provider_scope(call.provider_scope)
             .with_reads_images(call.reads_images)
+            .with_vendor(call.vendor)
             .with_cache_key(call.cache_key.clone());
             if let Some(guard) = call.budget {
                 model = model.with_budget_guard(guard);
@@ -1777,6 +1876,12 @@ impl BotModelPort for PlaneModel {
                 allow_empty: false,
                 cache_key: None,
                 disable_tools: false,
+                vendor: target
+                    .provider
+                    .vendor
+                    .as_deref()
+                    .or(target.provider.metadata_vendor.as_deref()),
+                native_web_search: None,
                 on_text_delta: None,
                 on_text_restart: None,
             };

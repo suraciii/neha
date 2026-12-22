@@ -43,7 +43,7 @@ pub(crate) const HOST_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS host_authenticators (account_id TEXT PRIMARY KEY, sealed_seed BYTEA NOT NULL, confirmed BIGINT NOT NULL DEFAULT 0, last_step BIGINT, updated_at BIGINT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS host_device_logins (device_id TEXT PRIMARY KEY, code_hash BYTEA NOT NULL UNIQUE, poll_hash BYTEA NOT NULL, token_hash BYTEA NOT NULL, client_name TEXT NOT NULL, status TEXT NOT NULL, account_id TEXT, expires_at BIGINT NOT NULL, created_at BIGINT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS host_device_logins_code_hash ON host_device_logins(code_hash)",
-    "CREATE TABLE IF NOT EXISTS host_deployment_config (config_key TEXT PRIMARY KEY, managed_models_paused BIGINT NOT NULL DEFAULT 0, hosted_compute_rate_micro_usd_per_hour BIGINT NOT NULL DEFAULT 0, hosted_compute_rate_configured BIGINT NOT NULL DEFAULT 0, hosted_compute_paused BIGINT NOT NULL DEFAULT 0, default_initial_credit_micro_usd BIGINT NOT NULL DEFAULT 0, default_model_id TEXT, registration_mode TEXT, default_space_quota BIGINT, updated_at BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS host_deployment_config (config_key TEXT PRIMARY KEY, managed_models_paused BIGINT NOT NULL DEFAULT 0, hosted_compute_rate_micro_usd_per_hour BIGINT NOT NULL DEFAULT 0, hosted_compute_rate_configured BIGINT NOT NULL DEFAULT 0, hosted_compute_paused BIGINT NOT NULL DEFAULT 0, default_initial_credit_micro_usd BIGINT NOT NULL DEFAULT 0, default_model_id TEXT, registration_mode TEXT, default_space_quota BIGINT, web_search_json TEXT, sealed_web_search_api_key BYTEA, updated_at BIGINT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS host_providers (id TEXT PRIMARY KEY, name TEXT NOT NULL, protocol TEXT NOT NULL, base_url TEXT NOT NULL, vendor TEXT, sealed_api_key BYTEA NOT NULL, enabled BIGINT NOT NULL DEFAULT 1, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS host_models (id TEXT PRIMARY KEY, provider_id TEXT NOT NULL, name TEXT NOT NULL, display_name TEXT, context_limit BIGINT NOT NULL, max_output BIGINT NOT NULL, reads_images BIGINT NOT NULL, tools BIGINT NOT NULL, thinking_json TEXT, pricing_json TEXT, published BIGINT NOT NULL DEFAULT 0, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL)",
     "CREATE UNIQUE INDEX IF NOT EXISTS host_models_provider_name ON host_models(provider_id, name)",
@@ -51,7 +51,7 @@ pub(crate) const HOST_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS host_account_initial_credits (account_id TEXT PRIMARY KEY, first_space_id TEXT NOT NULL, granted_micro_usd BIGINT NOT NULL, granted_at BIGINT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS host_space_credit_grants (id TEXT PRIMARY KEY, space_id TEXT NOT NULL, kind TEXT NOT NULL, amount_micro_usd BIGINT NOT NULL, note TEXT, created_by TEXT, created_at BIGINT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS host_space_credit_grants_space ON host_space_credit_grants(space_id, created_at DESC)",
-    "CREATE TABLE IF NOT EXISTS host_deployment_usage (id TEXT PRIMARY KEY, idempotency_key TEXT NOT NULL UNIQUE, space_id TEXT NOT NULL, provider_id TEXT NOT NULL, model_id TEXT, model_name TEXT NOT NULL, uncached_input BIGINT NOT NULL, cache_read BIGINT NOT NULL, cache_write BIGINT NOT NULL, output BIGINT NOT NULL, reasoning BIGINT NOT NULL, cost_micro_usd BIGINT NOT NULL, cache_savings_micro_usd BIGINT NOT NULL, created_at BIGINT NOT NULL, month_key TEXT NOT NULL, day_key TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS host_deployment_usage (id TEXT PRIMARY KEY, idempotency_key TEXT NOT NULL UNIQUE, space_id TEXT NOT NULL, provider_id TEXT NOT NULL, model_id TEXT, model_name TEXT NOT NULL, uncached_input BIGINT NOT NULL, cache_read BIGINT NOT NULL, cache_write BIGINT NOT NULL, output BIGINT NOT NULL, reasoning BIGINT NOT NULL, web_search_requests BIGINT NOT NULL DEFAULT 0, cost_micro_usd BIGINT NOT NULL, cache_savings_micro_usd BIGINT NOT NULL, created_at BIGINT NOT NULL, month_key TEXT NOT NULL, day_key TEXT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS host_deployment_usage_space_created ON host_deployment_usage(space_id, created_at DESC)",
     "CREATE INDEX IF NOT EXISTS host_deployment_usage_created ON host_deployment_usage(created_at DESC)",
     "CREATE TABLE IF NOT EXISTS host_deployment_compute_usage (id TEXT PRIMARY KEY, idempotency_key TEXT NOT NULL UNIQUE, space_id TEXT NOT NULL, computer_id TEXT NOT NULL, session_id TEXT NOT NULL, slice_index BIGINT NOT NULL, duration_seconds BIGINT NOT NULL, rate_micro_usd_per_hour BIGINT NOT NULL, cost_micro_usd BIGINT NOT NULL, created_at BIGINT NOT NULL, month_key TEXT NOT NULL, day_key TEXT NOT NULL)",
@@ -100,12 +100,21 @@ pub(crate) const HOST_V17_SCHEMA: [&str; 2] = [
     "ALTER TABLE space_invitations ADD COLUMN IF NOT EXISTS landing_id TEXT",
 ];
 
+/// Additive Host schema 18 web-search configuration, sealed key, and request
+/// counter applied to an expanded v17 baseline.
+pub(crate) const HOST_V18_SCHEMA: [&str; 3] = [
+    "ALTER TABLE host_deployment_config ADD COLUMN IF NOT EXISTS web_search_json TEXT",
+    "ALTER TABLE host_deployment_config ADD COLUMN IF NOT EXISTS sealed_web_search_api_key BYTEA",
+    "ALTER TABLE host_deployment_usage ADD COLUMN IF NOT EXISTS web_search_requests BIGINT NOT NULL DEFAULT 0",
+];
+
 static HOST_SCHEMA_UPGRADE_SQL: LazyLock<String> = LazyLock::new(|| {
     let mut sql = String::new();
     for statement in HOST_V15_SCHEMA
         .iter()
         .chain(HOST_V16_SCHEMA.iter())
         .chain(HOST_V17_SCHEMA.iter())
+        .chain(HOST_V18_SCHEMA.iter())
     {
         sql.push_str(statement);
         sql.push_str(";\n");
@@ -131,7 +140,7 @@ pub(super) async fn ensure_host_cluster_schema(
     Ok(())
 }
 
-/// Adds the Host schema 15/16/17 columns, constraints, and tables in place.
+/// Adds the Host schema 15/16/17/18 columns, constraints, and tables in place.
 pub(crate) async fn ensure_host_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
     sqlx::raw_sql(sqlx::AssertSqlSafe(HOST_SCHEMA_UPGRADE_SQL.as_str()))
         .execute(&mut *connection)
@@ -262,7 +271,23 @@ pub(crate) async fn host_v17_schema_present(
     )
     .fetch_one(&mut *connection)
     .await
-    .map_err(|error| SchemaError::Database(error.to_string()))
+        .map_err(|error| SchemaError::Database(error.to_string()))
+}
+
+/// Returns whether a Host baseline already has every schema 18 column.
+pub(crate) async fn host_v18_schema_present(
+    connection: &mut PgConnection,
+) -> Result<bool, SchemaError> {
+    for (table, column) in [
+        ("host_deployment_config", "web_search_json"),
+        ("host_deployment_config", "sealed_web_search_api_key"),
+        ("host_deployment_usage", "web_search_requests"),
+    ] {
+        if !space_schema::column_exists(connection, table, column).await? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Creates or verifies both the Space and Host baseline schemas in one transaction.
@@ -315,12 +340,13 @@ pub async fn initialize_connection(connection: &mut PgConnection) -> Result<(), 
                 if host < HOST_SCHEMA_VERSION
                     && (!host_v15_schema_present(&mut transaction).await?
                         || !host_v16_schema_present(&mut transaction).await?
-                        || !host_v17_schema_present(&mut transaction).await?)
+                        || !host_v17_schema_present(&mut transaction).await?
+                        || !host_v18_schema_present(&mut transaction).await?)
                 {
                     return Err(SchemaError::Database(
                         sqlx::Error::Configuration(
                             format!(
-                                "the PostgreSQL Host schema {host} baseline has no schema 15/16/17 objects; run migrate-schema --expand before startup"
+                                "the PostgreSQL Host schema {host} baseline has no schema 15/16/17/18 objects; run migrate-schema --expand before startup"
                             )
                             .into(),
                         )
@@ -379,7 +405,8 @@ async fn initialize_convergence(connection: &mut PgConnection) -> Result<(), Sch
 mod tests {
     use super::{
         HOST_SCHEMA, HOST_SCHEMA_VERSION, ensure_host_schema, host_v15_schema_present,
-        host_v16_schema_present, host_v17_schema_present, initialize, initialize_convergence,
+        host_v16_schema_present, host_v17_schema_present, host_v18_schema_present, initialize,
+        initialize_convergence,
     };
     use crate::postgres::{test_admin_pool, test_database_url, test_pool, verify_schema_versions};
     use neha_record_sql::postgres::drop_test_schema;
@@ -401,6 +428,9 @@ mod tests {
         let (pool, schema) = test_pool(&url).await.unwrap();
         let admin = test_admin_pool(&url, &schema).await.unwrap();
         for statement in [
+            "ALTER TABLE host_deployment_config DROP COLUMN IF EXISTS web_search_json",
+            "ALTER TABLE host_deployment_config DROP COLUMN IF EXISTS sealed_web_search_api_key",
+            "ALTER TABLE host_deployment_usage DROP COLUMN IF EXISTS web_search_requests",
             "DROP TABLE IF EXISTS host_deployment_usage",
             "DROP TABLE IF EXISTS host_space_credit_grants",
             "DROP TABLE IF EXISTS host_account_initial_credits",
@@ -441,6 +471,45 @@ mod tests {
         );
         pool.close().await;
         admin.close().await;
+        drop_test_schema(&url, &schema).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn postgres_v18_probe_requires_all_web_search_columns() {
+        let Some(url) = test_database_url() else {
+            return;
+        };
+        let (pool, schema) = test_pool(&url).await.unwrap();
+        let admin = test_admin_pool(&url, &schema).await.unwrap();
+        let mut connection = admin.acquire().await.unwrap();
+        assert!(
+            host_v18_schema_present(&mut connection).await.unwrap(),
+            "a fresh Host baseline must have the schema 18 web-search columns"
+        );
+        for (table, column) in [
+            ("host_deployment_config", "web_search_json"),
+            ("host_deployment_config", "sealed_web_search_api_key"),
+            ("host_deployment_usage", "web_search_requests"),
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "ALTER TABLE {table} DROP COLUMN {column}"
+            )))
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+            assert!(
+                !host_v18_schema_present(&mut connection).await.unwrap(),
+                "a Host without {table}.{column} must fail the v18 probe"
+            );
+            ensure_host_schema(&mut connection).await.unwrap();
+            assert!(
+                host_v18_schema_present(&mut connection).await.unwrap(),
+                "the in-place upgrade restores {table}.{column}"
+            );
+        }
+        drop(connection);
+        admin.close().await;
+        pool.close().await;
         drop_test_schema(&url, &schema).await.unwrap();
     }
 

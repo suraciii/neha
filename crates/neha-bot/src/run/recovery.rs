@@ -1445,6 +1445,7 @@ pub fn prepare_resume_with(
         skipped,
         observation_recorded: state.observed_after_handoff(run.id),
         continuation: None,
+        web_activities: reply.web_activities.clone(),
     };
 
     Ok((messages, history_cursors, resume, base_usage))
@@ -1646,6 +1647,7 @@ pub fn prepare_recovery_with(
                 skipped: Vec::new(),
                 observation_recorded: state.observed_after_handoff(run.id),
                 continuation: None,
+                web_activities: reply.web_activities.clone(),
             };
             return Ok(RecoveryPlan::Continue(Box::new(ContinuePlan {
                 next_step,
@@ -1949,6 +1951,7 @@ pub fn prepare_recovery_with(
         skipped,
         observation_recorded: state.observed_after_handoff(run.id),
         continuation: None,
+        web_activities: reply.web_activities.clone(),
     };
     Ok(RecoveryPlan::Continue(Box::new(ContinuePlan {
         next_step,
@@ -2130,6 +2133,8 @@ mod tests {
             usage: None,
             decision: None,
             consumed_deliveries: Vec::new(),
+
+            web_activities: Vec::new(),
         }
     }
 
@@ -2156,6 +2161,8 @@ mod tests {
             usage: None,
             tool_calls: 2,
             skipped: Vec::new(),
+
+            web_activities: Vec::new(),
         }];
         let id = run.id;
         let state = state_with(
@@ -2202,6 +2209,8 @@ mod tests {
             usage: None,
             tool_calls: 1,
             skipped: Vec::new(),
+
+            web_activities: Vec::new(),
         }];
         let id = run.id;
         let state = state_with(
@@ -2894,6 +2903,8 @@ mod tests {
             usage: None,
             tool_calls: 0,
             skipped: Vec::new(),
+
+            web_activities: Vec::new(),
         }];
         let id = run.id;
         let steer_id = Id::new();

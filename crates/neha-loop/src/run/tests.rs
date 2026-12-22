@@ -17,8 +17,8 @@ use super::{
     context_threshold, failure_target, retain_tokens, run,
 };
 use crate::model::{
-    Continuation, Message, Model, ModelFailure, ModelReply, ModelRequest, ReasoningCapture, Role,
-    ToolCall, ToolSpec,
+    Continuation, Message, Model, ModelFailure, ModelReply, ModelRequest, NativeWebSearchSpec,
+    ReasoningCapture, Role, ToolCall, ToolSpec, WebActivityRecord, WebSource,
 };
 use crate::tools::{self, MemoryCall, SpaceCall};
 use neha::memory::{MemoryKind, MemoryScope};
@@ -516,6 +516,9 @@ struct FakeRuntime {
     /// The results scripted for shell actions, in order; once they run out, a
     /// shell action succeeds with `42`.
     shell_results: Mutex<VecDeque<ActionResult>>,
+    /// The results scripted for Space-served calls, in order; once they run
+    /// out, a served call succeeds with its default body.
+    served_results: Mutex<VecDeque<ActionResult>>,
     fail_writes: bool,
     lost: bool,
     slow_writes: bool,
@@ -559,6 +562,7 @@ impl ComputerRuntime for FakeRuntime {
                     status: ActionStatus::Unknown,
                     output: ToolOutput::full("the Computer went offline"),
                     error: Some("the Computer went offline".to_owned()),
+                    usage: Box::new(Usage::default()),
                 };
             }
             if let Some(result) = scripted {
@@ -641,7 +645,11 @@ impl Runtime for FakeRuntime {
             }
         }
         self.served.lock().unwrap().push(call);
-        async move { Ok(ActionResult::succeeded(ToolOutput::full("the skill body"))) }
+        let scripted = self.served_results.lock().unwrap().pop_front();
+        async move {
+            Ok(scripted
+                .unwrap_or_else(|| ActionResult::succeeded(ToolOutput::full("the skill body"))))
+        }
     }
 
     fn begin_decision(&self) {}
@@ -668,8 +676,12 @@ impl Runtime for FakeRuntime {
 #[derive(Default)]
 struct TestRecorder {
     steps: Vec<(u32, Usage, u32)>,
+    /// The web activities each recorded step carried, in order.
+    step_web_activities: Vec<(u32, Vec<WebActivityRecord>)>,
     skipped: Vec<(u32, Vec<neha::record::SkippedCall>)>,
     replies: Vec<(u32, Option<String>, Vec<RecordedCall>, Usage)>,
+    /// The web activities each recorded reply carried, in order.
+    reply_web_activities: Vec<(u32, Vec<WebActivityRecord>)>,
     /// The Steers each request consumed, in request order.
     consumed_steers: Vec<Vec<Id>>,
     /// The pending Steers each request reads, in request order.
@@ -807,9 +819,11 @@ impl Recorder for TestRecorder {
         usage: Usage,
         calls: u32,
         skipped: Vec<neha::record::SkippedCall>,
+        web_activities: Vec<WebActivityRecord>,
     ) -> Result<(), LoopError> {
         self.record("step")?;
         self.steps.push((step, usage, calls));
+        self.step_web_activities.push((step, web_activities));
         self.skipped.push((step, skipped));
         Ok(())
     }
@@ -825,9 +839,11 @@ impl Recorder for TestRecorder {
         steers: Vec<Id>,
         _deliveries: Vec<Id>,
         _continuation: Option<Continuation>,
+        web_activities: Vec<WebActivityRecord>,
     ) -> Result<(), LoopError> {
         self.record("reply")?;
         self.replies.push((step, content, calls, usage));
+        self.reply_web_activities.push((step, web_activities));
         self.consumed_steers.push(steers);
         self.reasoning.push((step, reasoning));
         Ok(())
@@ -1065,6 +1081,8 @@ fn reply(text: &str) -> Result<ModelReply, ModelFailure> {
             ..Usage::default()
         },
         continuation: None,
+
+        web_activities: Vec::new(),
     })
 }
 
@@ -1086,6 +1104,8 @@ fn calls_reply(tool_calls: Vec<ToolCall>) -> Result<ModelReply, ModelFailure> {
             ..Usage::default()
         },
         continuation: None,
+
+        web_activities: Vec::new(),
     })
 }
 
@@ -1120,6 +1140,7 @@ fn resume(calls: Vec<RecordedCall>, from: usize, approved_action: Id) -> Resume 
         skipped: Vec::new(),
         observation_recorded: false,
         continuation: None,
+        web_activities: Vec::new(),
     }
 }
 
@@ -1186,6 +1207,8 @@ async fn reasoning_is_recorded_for_tool_and_final_steps() {
             tool_calls: vec![call("call-1", "read_file", json!({"path": "a.txt"}))],
             usage: Usage::default(),
             continuation: None,
+
+            web_activities: Vec::new(),
         }),
         Ok(ModelReply {
             content: Some("done".to_owned()),
@@ -1196,6 +1219,8 @@ async fn reasoning_is_recorded_for_tool_and_final_steps() {
             tool_calls: Vec::new(),
             usage: Usage::default(),
             continuation: None,
+
+            web_activities: Vec::new(),
         }),
     ]);
     let runtime = FakeRuntime::default();
@@ -1545,6 +1570,8 @@ async fn a_reply_continuation_reaches_the_next_step() {
             tool_calls: vec![call("call-7", "read_file", json!({"path": "a.txt"}))],
             usage: Usage::default(),
             continuation: Some(continuation.clone()),
+
+            web_activities: Vec::new(),
         }),
         reply("done"),
     ]);
@@ -1583,6 +1610,8 @@ async fn a_normalized_call_id_drops_the_native_continuation() {
             tool_calls: vec![call("   ", "read_file", json!({"path": "a.txt"}))],
             usage: Usage::default(),
             continuation: Some(continuation),
+
+            web_activities: Vec::new(),
         }),
         reply("done"),
     ]);
@@ -1633,6 +1662,8 @@ async fn a_reply_is_recorded_before_its_actions_are_approved() {
                 ..Usage::default()
             },
             continuation: None,
+
+            web_activities: Vec::new(),
         }),
         reply("done"),
     ]);
@@ -2117,6 +2148,7 @@ async fn a_recovered_step_with_every_result_continues_without_running_again() {
                 skipped: Vec::new(),
                 observation_recorded: false,
                 continuation: None,
+                web_activities: Vec::new(),
             }),
         )
         .await,
@@ -2250,6 +2282,8 @@ async fn every_tool_call_in_a_step_runs_and_returns() {
             ..Usage::default()
         },
         continuation: None,
+
+        web_activities: Vec::new(),
     });
     let model = FakeModel::with(vec![calls, reply("done")]);
     let runtime = FakeRuntime::default();
@@ -2476,6 +2510,8 @@ async fn a_truncated_tool_call_retries_in_run_with_chunking_guidance_and_recover
                 ..Usage::default()
             },
             continuation: None,
+
+            web_activities: Vec::new(),
         }),
     ]);
     let runtime = FakeRuntime::default();
@@ -2531,6 +2567,8 @@ async fn two_consecutive_truncated_tool_calls_replace_the_hint_without_stacking_
             tool_calls: Vec::new(),
             usage: Usage::default(),
             continuation: None,
+
+            web_activities: Vec::new(),
         }),
     ]);
     let runtime = FakeRuntime::default();
@@ -2608,6 +2646,7 @@ fn shell_result(status: ActionStatus) -> ActionResult {
         status,
         output: ToolOutput::full(message),
         error: Some(message.to_owned()),
+        usage: Box::new(Usage::default()),
     }
 }
 
@@ -4573,6 +4612,8 @@ fn takeover_reply() -> ModelReply {
             ..Usage::default()
         },
         continuation: None,
+
+        web_activities: Vec::new(),
     }
 }
 
@@ -4596,6 +4637,8 @@ async fn a_yield_before_an_action_leaves_it_unrun_and_unrecorded() {
             ..Usage::default()
         },
         continuation: None,
+
+        web_activities: Vec::new(),
     })]);
     let runtime = FakeRuntime {
         yields: Mutex::new(VecDeque::from([None, Some(Yield::Control)])),
@@ -4708,6 +4751,7 @@ async fn a_resumed_run_executes_the_action_it_stood_before_exactly_once() {
         skipped: Vec::new(),
         observation_recorded: false,
         continuation: None,
+        web_activities: Vec::new(),
     };
 
     let (text, _, succeeded) = reply_outcome(
@@ -4800,6 +4844,7 @@ async fn a_served_takeover_request_stands_the_run_aside_and_is_not_served_again(
         skipped: Vec::new(),
         observation_recorded: false,
         continuation: None,
+        web_activities: Vec::new(),
     };
     let (text, _, succeeded) = reply_outcome(
         run(
@@ -4930,6 +4975,7 @@ async fn a_handoff_resume_refuses_a_read_only_batch_until_a_screenshot_runs() {
         skipped: Vec::new(),
         observation_recorded: false,
         continuation: None,
+        web_activities: Vec::new(),
     };
 
     let (text, _, succeeded) = reply_outcome(
@@ -4999,6 +5045,7 @@ async fn a_handoff_resume_records_the_actions_it_no_longer_runs_as_not_run() {
         skipped: Vec::new(),
         observation_recorded: false,
         continuation: None,
+        web_activities: Vec::new(),
     };
 
     let (text, _, succeeded) = reply_outcome(
@@ -5095,6 +5142,7 @@ async fn a_replayed_screenshot_after_the_handoff_counts_as_the_observation() {
         skipped: Vec::new(),
         observation_recorded: true,
         continuation: None,
+        web_activities: Vec::new(),
     };
 
     let (text, _, succeeded) = reply_outcome(
@@ -5184,6 +5232,7 @@ async fn a_screenshot_taken_before_the_handoff_is_no_observation() {
         // handoff resume: the picture shows the screen the User changed.
         observation_recorded: false,
         continuation: None,
+        web_activities: Vec::new(),
     };
 
     let (text, _, succeeded) = reply_outcome(
@@ -5284,6 +5333,7 @@ async fn a_control_wait_resume_does_not_count_an_older_screenshot() {
         skipped: Vec::new(),
         observation_recorded: false,
         continuation: None,
+        web_activities: Vec::new(),
     };
 
     let (text, _, succeeded) = reply_outcome(
@@ -5358,6 +5408,7 @@ async fn a_handoff_resume_reads_the_skips_a_wait_recorded() {
         }],
         observation_recorded: false,
         continuation: None,
+        web_activities: Vec::new(),
     };
 
     let (text, _, succeeded) = reply_outcome(
@@ -5427,6 +5478,7 @@ async fn a_handoff_resume_refuses_input_before_the_screen_was_observed() {
         skipped: Vec::new(),
         observation_recorded: false,
         continuation: None,
+        web_activities: Vec::new(),
     };
 
     let (text, _, succeeded) = reply_outcome(
@@ -5665,6 +5717,7 @@ async fn a_handoff_resume_skips_a_script_that_runs_on_the_computer() {
         skipped: Vec::new(),
         observation_recorded: false,
         continuation: None,
+        web_activities: Vec::new(),
     };
 
     let (text, _, succeeded) = reply_outcome(
@@ -5708,4 +5761,260 @@ fn an_empty_final_reply_is_valid_only_when_the_run_allows_silence() {
     ));
     let silent = super::final_reply(None, Usage::default(), true);
     assert!(matches!(silent, RunOutcome::Reply { succeeded: true, text, .. } if text.is_empty()));
+}
+
+#[tokio::test]
+async fn native_web_search_and_web_activities_reach_the_reply_and_the_step() {
+    let spec = NativeWebSearchSpec {
+        enable_search: true,
+        enable_fetch: false,
+        max_uses: 6,
+    };
+    let activity = WebActivityRecord::search(
+        vec!["rust news".to_owned()],
+        vec![WebSource::new(
+            "Rust",
+            "https://example.com/rust",
+            Some("A release".to_owned()),
+        )],
+    );
+    let model = FakeModel::with(vec![Ok(ModelReply {
+        content: Some("done".to_owned()),
+        reasoning: None,
+        tool_calls: Vec::new(),
+        usage: Usage {
+            output: 1,
+            ..Usage::default()
+        },
+        continuation: None,
+        web_activities: vec![activity.clone()],
+    })]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+    let request = RunRequest::new("system", vec![Message::user("go")], 100)
+        .with_native_web_search(Some(spec));
+
+    let (text, _, succeeded) = reply_outcome(run(&runtime, &model, &mut recorder, request).await);
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert_eq!(
+        model.requests.lock().unwrap()[0].native_web_search,
+        Some(spec),
+        "the run's native web tools ride the Model request"
+    );
+    assert_eq!(
+        recorder.reply_web_activities,
+        vec![(1, vec![activity.clone()])]
+    );
+    assert_eq!(
+        recorder.step_web_activities,
+        vec![(1, vec![activity])],
+        "the step keeps the web activity after the reply history is released"
+    );
+}
+
+#[tokio::test]
+async fn a_resumed_step_keeps_the_web_activities_its_reply_recorded() {
+    let activity = WebActivityRecord::fetch(
+        "https://example.com/page",
+        vec![WebSource::new("Page", "https://example.com/page", None)],
+    );
+    let model = FakeModel::with(vec![reply("done")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+    let resume = Resume {
+        step: 1,
+        content: None,
+        calls: Vec::new(),
+        from: 0,
+        approved_action: None,
+        usage: Usage::default(),
+        recovered: true,
+        handoff: false,
+        skipped: Vec::new(),
+        observation_recorded: false,
+        continuation: None,
+        web_activities: vec![activity.clone()],
+    };
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", vec![Message::user("go")], 100).with_resume(resume),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert_eq!(
+        recorder.step_web_activities[0],
+        (1, vec![activity]),
+        "a resumed step records the activity its reply carried"
+    );
+}
+
+#[tokio::test]
+async fn web_tools_are_served_by_the_space_without_a_computer_action() {
+    let model = FakeModel::with(vec![
+        calls_reply(vec![
+            call("call-1", "web_search", json!({"query": "news"})),
+            call(
+                "call-2",
+                "web_fetch",
+                json!({"url": "https://example.com/a"}),
+            ),
+        ]),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder::default();
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", vec![Message::user("go")], 100).with_tools(tools::specs()),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    let served = runtime.served.lock().unwrap().clone();
+    assert_eq!(
+        served,
+        vec![
+            SpaceCall::WebSearch {
+                query: "news".to_owned(),
+            },
+            SpaceCall::WebFetch {
+                url: "https://example.com/a".to_owned(),
+                offset: None,
+                max_chars: None,
+            },
+        ],
+        "the Space serves both web tools"
+    );
+    assert!(
+        runtime.actions.lock().unwrap().is_empty(),
+        "no web tool reaches the Computer"
+    );
+    assert!(
+        runtime.input_checks.lock().unwrap().is_empty(),
+        "a web tool standoff never asks the screen guard"
+    );
+}
+
+#[tokio::test]
+async fn a_served_call_usage_reaches_the_step_and_the_run_outcome() {
+    let first_reply = calls_reply(vec![call("call-1", "web_search", json!({"query": "news"}))])
+        .expect("the reply");
+    let final_reply = reply("done").expect("the reply");
+    let search_usage = Usage {
+        web_search_requests: 2,
+        ..Usage::default()
+    };
+    let model = FakeModel::with(vec![Ok(first_reply.clone()), Ok(final_reply.clone())]);
+    let runtime = FakeRuntime {
+        served_results: Mutex::new(VecDeque::from([ActionResult::succeeded(ToolOutput::full(
+            "{}",
+        ))
+        .with_usage(search_usage)])),
+        ..FakeRuntime::default()
+    };
+    let mut recorder = TestRecorder::default();
+
+    let (text, usage, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", Vec::new(), 100).with_tools(tools::specs()),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert_eq!(
+        recorder.steps,
+        [
+            (1, first_reply.usage + search_usage, 1),
+            (2, final_reply.usage, 0),
+        ],
+        "the step keeps its reply usage plus what the served search spent"
+    );
+    assert_eq!(
+        usage,
+        first_reply.usage + search_usage + final_reply.usage,
+        "the run outcome carries the search usage once"
+    );
+    assert_eq!(usage.web_search_requests, 2);
+}
+
+#[tokio::test]
+async fn a_resumed_step_counts_only_the_calls_it_serves() {
+    let approved_action = Id::new();
+    let calls = vec![
+        recorded("call-1", "web_search", json!({"query": "news"})),
+        recorded("call-2", "shell", json!({"command": "true"})),
+    ];
+    // The Space rebuilt the replayed search's result at the end of the
+    // history, so the resumed step never serves the search again.
+    let history = vec![Message::tool_result("call-1", "{\"results\":[]}")];
+    let resume_usage = Usage {
+        output: 3,
+        ..Usage::default()
+    };
+    let served_usage = Usage {
+        web_search_requests: 1,
+        ..Usage::default()
+    };
+    let final_reply = reply("done").expect("the reply");
+    let model = FakeModel::with(vec![Ok(final_reply.clone())]);
+    let runtime = FakeRuntime {
+        shell_results: Mutex::new(VecDeque::from([ActionResult::succeeded(ToolOutput::full(
+            "42",
+        ))
+        .with_usage(served_usage)])),
+        ..FakeRuntime::default()
+    };
+    let mut recorder = TestRecorder::default();
+    let mut resume = resume(calls, 1, approved_action);
+    resume.usage = resume_usage;
+
+    let (text, usage, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", history, 100).with_resume(resume),
+        )
+        .await,
+    );
+
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert!(
+        runtime.served.lock().unwrap().is_empty(),
+        "the replayed web_search is not served again"
+    );
+    assert_eq!(
+        recorder.steps,
+        [
+            (2, resume_usage + served_usage, 2),
+            (3, final_reply.usage, 0),
+        ],
+        "only the shell call the resume served adds usage to the step"
+    );
+    assert_eq!(usage, resume_usage + served_usage + final_reply.usage);
+    assert_eq!(
+        usage.web_search_requests, 1,
+        "the replayed search's usage is not counted twice"
+    );
 }

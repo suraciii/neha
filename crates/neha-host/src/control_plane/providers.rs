@@ -8,7 +8,7 @@ use neha::time::Timestamp;
 
 use neha_model_client::{discover_models, discover_models_with_timeout};
 
-use super::seam::{DeploymentCatalog, ResolvedDeploymentModel};
+use super::seam::{DeploymentCatalog, ResolvedDeploymentModel, ResolvedDeploymentWebSearch};
 use super::store::{
     HostDefaultModelUpdate, HostDeploymentConfig, HostModelRecord, HostProviderRecord,
 };
@@ -22,6 +22,25 @@ fn provider_key_aad(provider_id: Id) -> Vec<u8> {
     let mut aad = b"neha/host-provider-key/v1\0".to_vec();
     aad.extend_from_slice(provider_id.to_string().as_bytes());
     aad
+}
+
+/// Whether one Deployment Provider is an official DeepSeek endpoint whose key
+/// may serve the Deployment's standalone web search.
+fn deployment_provider_is_deepseek(provider: &HostProviderRecord) -> bool {
+    if provider
+        .vendor
+        .as_deref()
+        .is_none_or(|vendor| !vendor.trim().eq_ignore_ascii_case("deepseek"))
+    {
+        return false;
+    }
+    reqwest::Url::parse(&provider.base_url).is_ok_and(|url| {
+        url.scheme() == "https"
+            && url.host_str() == Some("api.deepseek.com")
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.port_or_known_default() == Some(443)
+    })
 }
 
 pub use neha_host_api::providers::{
@@ -98,6 +117,17 @@ impl ControlPlane {
         })?;
         String::from_utf8(bytes).map_err(|_| {
             HostingError::Message("the Deployment Provider API key is not UTF-8".to_owned())
+        })
+    }
+
+    /// Opens the sealed Deployment web-search API key bound to its fixed slot.
+    fn open_web_search_key(&self, sealed: &[u8]) -> Result<String, HostingError> {
+        let aad = b"neha/host-web-search-key/v1\0";
+        let bytes = neha_crypto::crypto::open(&self.key, sealed, aad).map_err(|_| {
+            HostingError::Message("cannot open the Deployment web-search API key".to_owned())
+        })?;
+        String::from_utf8(bytes).map_err(|_| {
+            HostingError::Message("the Deployment web-search API key is not UTF-8".to_owned())
         })
     }
 
@@ -919,8 +949,23 @@ impl ControlPlane {
             .filter(|provider| provider.enabled)
             .map(|provider| (provider.id, provider))
             .collect();
+        let web_search_config = config.web_search.clone().unwrap_or_default();
+        let sealed_search_key = self
+            .store
+            .sealed_web_search_api_key()
+            .await
+            .map_err(|error| error.to_string())?;
+        let reusable_deepseek = enabled_providers
+            .values()
+            .any(deployment_provider_is_deepseek);
+        let has_api_key = sealed_search_key.is_some_and(|key| !key.is_empty()) || reusable_deepseek;
+        let web_search =
+            neha::surface::WebSearchConfigView::from_stored(&web_search_config, has_api_key);
         if enabled_providers.is_empty() {
-            return Ok(DeploymentCatalog::default());
+            return Ok(DeploymentCatalog {
+                web_search,
+                ..DeploymentCatalog::default()
+            });
         }
         let models = self
             .store
@@ -936,7 +981,10 @@ impl ControlPlane {
             })
             .collect();
         if published.is_empty() {
-            return Ok(DeploymentCatalog::default());
+            return Ok(DeploymentCatalog {
+                web_search,
+                ..DeploymentCatalog::default()
+            });
         }
         let default_model_id = config
             .default_model_id
@@ -965,7 +1013,76 @@ impl ControlPlane {
             default_model_id,
             funded,
             ever_funded,
+            web_search,
         })
+    }
+
+    /// Resolves the Deployment's hosted standalone web search backend, if any.
+    ///
+    /// An explicit DeepSeek Search key is preferred; otherwise an enabled
+    /// official DeepSeek Deployment Provider's key is reused. The returned key
+    /// is transient and never stored in Space state.
+    pub async fn delegated_web_search_runtime(
+        &self,
+    ) -> Result<Option<ResolvedDeploymentWebSearch>, String> {
+        let config = self
+            .store
+            .deployment_config()
+            .await
+            .map_err(|error| error.to_string())?;
+        let configured = config.web_search.clone();
+        let provider = configured
+            .as_ref()
+            .map(|config| config.provider)
+            .unwrap_or(neha::surface::WebSearchProviderKind::Auto);
+        let price = configured
+            .as_ref()
+            .and_then(|config| config.price_per_1k_micro_usd);
+        if provider == neha::surface::WebSearchProviderKind::DeepSeek
+            && let Some(sealed) = self
+                .store
+                .sealed_web_search_api_key()
+                .await
+                .map_err(|error| error.to_string())?
+                .filter(|key| !key.is_empty())
+        {
+            let api_key = self
+                .open_web_search_key(&sealed)
+                .map_err(|error| error.to_string())?;
+            return Ok(Some(ResolvedDeploymentWebSearch {
+                base_url: "https://api.deepseek.com".to_owned(),
+                api_key,
+                provider_name: "DeepSeek Search".to_owned(),
+                price_per_1k_micro_usd: price,
+            }));
+        }
+        if !matches!(
+            provider,
+            neha::surface::WebSearchProviderKind::Auto
+                | neha::surface::WebSearchProviderKind::DeepSeek
+        ) {
+            return Ok(None);
+        }
+        let providers = self
+            .store
+            .list_host_providers()
+            .await
+            .map_err(|error| error.to_string())?;
+        let Some(provider) = providers
+            .into_iter()
+            .find(|provider| provider.enabled && deployment_provider_is_deepseek(provider))
+        else {
+            return Ok(None);
+        };
+        let api_key = self
+            .open_provider_key(provider.id, &provider.sealed_api_key)
+            .map_err(|error| error.to_string())?;
+        Ok(Some(ResolvedDeploymentWebSearch {
+            base_url: provider.base_url,
+            api_key,
+            provider_name: "DeepSeek Search".to_owned(),
+            price_per_1k_micro_usd: price,
+        }))
     }
 
     /// Resolves one published Deployment Model and transiently unseals its API

@@ -9,6 +9,7 @@ import {
   readOutgoingDraftValues,
   viewCardSummary,
 } from "@/shared/lib/chat";
+import { webActionSources, webActivitiesOf } from "@/shared/lib/tools";
 import { usageFrom } from "@/shared/lib/usage";
 import { liveActionResultHint, liveActionSummary } from "./actionIntent";
 import { readCard } from "./cards";
@@ -664,9 +665,17 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
   }
   if (event.kind === "neha.run.step" && run && host.run.keepsRun(run)) {
     host.activity.noteStep(run, stepOf(event.data));
+    const activities = webActivitiesOf(event.data.web_activities);
+    if (activities.length > 0) {
+      host.activity.noteWebActivities(run, stepOf(event.data), activities);
+    }
     if (event.data.usage != null) host.runUsage.queueRunUsage(run);
   }
   if (event.kind === "neha.run.reply" && run && host.run.keepsRun(run)) {
+    const activities = webActivitiesOf(event.data.web_activities);
+    if (activities.length > 0) {
+      host.activity.noteWebActivities(run, stepOf(event.data), activities);
+    }
     if (event.data.usage != null) host.runUsage.queueRunUsage(run);
   }
   if (event.kind === "neha.run.planned") {
@@ -712,19 +721,27 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
   }
   if (event.kind === "neha.action.finished" && run) {
     host.activity.forgetActionIntent(run, actionOf(event.data));
+    const tool = toolOf(event.data);
+    const server = serverOf(event.data);
+    const output = typeof event.data.output === "string" ? event.data.output : null;
     const error = typeof event.data.error === "string" ? event.data.error : null;
     const image = typeof event.data.image === "string" ? event.data.image : null;
     const status = actionStatusOf(event.data.status);
     const shell = event.data.shell;
     const resultHint = liveActionResultHint({
-      tool: toolOf(event.data),
-      server: serverOf(event.data),
+      tool,
+      server,
       status: typeof event.data.status === "string" ? event.data.status : null,
-      output: typeof event.data.output === "string" ? event.data.output : null,
+      output,
       truncated: event.data.truncated === true,
       omittedBytes: typeof event.data.omitted_bytes === "number" ? event.data.omitted_bytes : null,
       exitCode: shell?.exit_code ?? null,
     });
+    // A finished web tool's sources are the links the row shows: a search's
+    // results or the page a fetch read. Only the built-in tools carry them;
+    // the JSON parse keeps http(s) sources and drops everything else. Every
+    // other action keeps the runtime's shorter call shape.
+    const sources = server === null ? webActionSources(tool, null, output) : [];
     // A Run a stop settled is no longer active, so its interrupted action's
     // end belongs to the stopped row that already holds the tool.
     if (host.run.keepsRun(run)) {
@@ -736,6 +753,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
         error,
         image,
         resultHint,
+        ...(sources.length > 0 ? [sources] : []),
       );
     } else {
       host.activity.finishStoppedAction(
@@ -746,6 +764,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
         error,
         image,
         resultHint,
+        ...(sources.length > 0 ? [sources] : []),
       );
     }
     // An SSH Computer's connection state changes in the pool, not on the

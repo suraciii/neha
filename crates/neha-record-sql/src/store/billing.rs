@@ -29,7 +29,8 @@ use super::{
 const USAGE_RECORD_COLUMNS: &str = "id, idempotency_key, created_at, month_key, day_key, \
     acting_user_id, bot_id, bot_name, run_id, call_kind, provider_scope, provider_id, \
     provider_name, model_name, uncached_input, cache_read, cache_write, output, reasoning, \
-    cost_micro_usd, cache_savings_micro_usd, pricing_status, deployment_synced";
+    web_search_requests, cost_micro_usd, cache_savings_micro_usd, pricing_status, \
+    deployment_synced";
 
 /// The portable column list of `compute_usage_records`.
 const COMPUTE_USAGE_RECORD_COLUMNS: &str = "id, idempotency_key, created_at, month_key, day_key, \
@@ -87,6 +88,10 @@ pub async fn record_usage(exec: &mut DbExec<'_>, row: &UsageRecordRow) -> Result
         .col("cache_write", u64_to_db_i64(row.usage.cache_write))
         .col("output", u64_to_db_i64(row.usage.output))
         .col("reasoning", u64_to_db_i64(row.usage.reasoning))
+        .col(
+            "web_search_requests",
+            u64_to_db_i64(row.usage.web_search_requests),
+        )
         .col("cost_micro_usd", u64_to_db_i64(row.cost_micro_usd))
         .col(
             "cache_savings_micro_usd",
@@ -138,6 +143,7 @@ fn usage_sums(row: &DbRow) -> Result<Usage, StoreError> {
         cache_write: saturating_non_negative_u64(row.get_i64("cache_write")?),
         output: saturating_non_negative_u64(row.get_i64("output")?),
         reasoning: saturating_non_negative_u64(row.get_i64("reasoning")?),
+        web_search_requests: saturating_non_negative_u64(row.get_i64("web_search_requests")?),
     })
 }
 
@@ -179,6 +185,7 @@ async fn model_usage_aggregate(
                 CAST(COALESCE(SUM(cache_write), 0) AS BIGINT) AS cache_write, \
                 CAST(COALESCE(SUM(output), 0) AS BIGINT) AS output, \
                 CAST(COALESCE(SUM(reasoning), 0) AS BIGINT) AS reasoning, \
+                CAST(COALESCE(SUM(web_search_requests), 0) AS BIGINT) AS web_search_requests, \
                 CAST(COALESCE(SUM(cost_micro_usd), 0) AS BIGINT) AS cost_micro_usd, \
                 CAST(COALESCE(SUM(cache_savings_micro_usd), 0) AS BIGINT) \
                     AS cache_savings_micro_usd, \
@@ -263,6 +270,7 @@ async fn model_usage_aggregate(
                 CAST(COALESCE(SUM(cache_write), 0) AS BIGINT) AS cache_write, \
                 CAST(COALESCE(SUM(output), 0) AS BIGINT) AS output, \
                 CAST(COALESCE(SUM(reasoning), 0) AS BIGINT) AS reasoning, \
+                CAST(COALESCE(SUM(web_search_requests), 0) AS BIGINT) AS web_search_requests, \
                 CAST(COALESCE(SUM(cost_micro_usd), 0) AS BIGINT) AS cost_micro_usd, \
                 CAST(COUNT(CASE WHEN pricing_status = 'unpriced' THEN 1 END) AS BIGINT) \
                     AS unpriced_calls \
@@ -296,6 +304,7 @@ async fn model_usage_aggregate(
                 CAST(COALESCE(SUM(cache_write), 0) AS BIGINT) AS cache_write, \
                 CAST(COALESCE(SUM(output), 0) AS BIGINT) AS output, \
                 CAST(COALESCE(SUM(reasoning), 0) AS BIGINT) AS reasoning, \
+                CAST(COALESCE(SUM(web_search_requests), 0) AS BIGINT) AS web_search_requests, \
                 CAST(COALESCE(SUM(cost_micro_usd), 0) AS BIGINT) AS cost_micro_usd, \
                 CAST(COALESCE(SUM(cache_savings_micro_usd), 0) AS BIGINT) \
                     AS cache_savings_micro_usd, \
@@ -338,7 +347,8 @@ async fn model_usage_aggregate(
     q.push(
         "WITH ranked AS ( \
             SELECT bot_id, acting_user_id, bot_name, run_id, pricing_status, \
-                   uncached_input, cache_read, cache_write, output, reasoning, \
+                    uncached_input, cache_read, cache_write, output, reasoning, \
+                    web_search_requests, \
                    cost_micro_usd, cache_savings_micro_usd, created_at, id, \
                    ROW_NUMBER() OVER ( \
                        PARTITION BY bot_id, acting_user_id \
@@ -357,6 +367,7 @@ async fn model_usage_aggregate(
                 CAST(COALESCE(SUM(cache_write), 0) AS BIGINT) AS cache_write, \
                 CAST(COALESCE(SUM(output), 0) AS BIGINT) AS output, \
                 CAST(COALESCE(SUM(reasoning), 0) AS BIGINT) AS reasoning, \
+                    CAST(COALESCE(SUM(web_search_requests), 0) AS BIGINT) AS web_search_requests, \
                 CAST(COALESCE(SUM(cost_micro_usd), 0) AS BIGINT) AS cost_micro_usd, \
                 CAST(COUNT(CASE WHEN pricing_status = 'unpriced' THEN 1 END) AS BIGINT) \
                     AS unpriced_calls, \
@@ -407,6 +418,7 @@ async fn model_usage_aggregate(
                     CAST(COALESCE(SUM(cache_write), 0) AS BIGINT) AS cache_write, \
                     CAST(COALESCE(SUM(output), 0) AS BIGINT) AS output, \
                     CAST(COALESCE(SUM(reasoning), 0) AS BIGINT) AS reasoning, \
+                CAST(COALESCE(SUM(web_search_requests), 0) AS BIGINT) AS web_search_requests, \
                     CAST(COUNT(CASE WHEN pricing_status = 'unpriced' THEN 1 END) AS BIGINT) \
                         AS unpriced_calls \
              FROM usage_records WHERE ",

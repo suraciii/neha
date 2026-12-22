@@ -32,6 +32,8 @@ mod tests {
             context_over_200k: None,
             audio_input_per_minute: None,
             tts_per_million_chars: None,
+
+            web_search_per_1k: None,
         };
         let usage = Usage {
             uncached_input: 500_000,
@@ -124,6 +126,8 @@ mod tests {
             context_over_200k: None,
             audio_input_per_minute: None,
             tts_per_million_chars: None,
+
+            web_search_per_1k: None,
         };
         let call_usage = Usage {
             uncached_input: 1_000, // $0.01 = 10_000 micro-USD
@@ -225,6 +229,8 @@ mod tests {
             context_over_200k: None,
             audio_input_per_minute: None,
             tts_per_million_chars: None,
+
+            web_search_per_1k: None,
         };
         let meter = |call_kind| {
             RunUsageMeter::new(
@@ -404,6 +410,8 @@ mod tests {
             default_model_id: Some(model_id),
             funded: true,
             ever_funded: true,
+
+            web_search: Default::default(),
         };
         let stub = Arc::new(StubDelegatedModels {
             credit: Mutex::new(Ok(Some(build_credit_summary(1_000_000, 0, false, false)))),
@@ -1704,6 +1712,8 @@ mod proptests {
             context_over_200k: None,
             audio_input_per_minute: None,
             tts_per_million_chars: Some(15_000_000),
+
+            web_search_per_1k: None,
         };
         let metered = RunUsageMeter::speech(
             store.clone(),
@@ -1909,6 +1919,8 @@ mod proptests {
             context_over_200k: None,
             audio_input_per_minute: Some(6_000),
             tts_per_million_chars: None,
+
+            web_search_per_1k: None,
         };
         let metered = RunUsageMeter::transcribe(
             store.clone(),

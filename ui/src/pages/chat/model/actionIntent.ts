@@ -13,6 +13,7 @@ import {
   SCREEN_ACTION_KINDS,
   screenKindChain,
 } from "@/shared/lib/chat";
+import { WEB_FETCH_TOOL, WEB_SEARCH_TOOL, webSearchSourcesFromOutput } from "@/shared/lib/tools";
 
 export { clippedText, isFreeIntentSummary, normalizeFreeIntent } from "@/shared/lib/chat";
 
@@ -26,6 +27,8 @@ const FILE_PATH_CHARS = 120;
 const MCP_VALUE_CHARS = 60;
 // The longest fallback scalar an MCP summary may show.
 const MCP_FALLBACK_MAX_CHARS = 120;
+// The longest URL a `web_fetch` summary shows.
+const WEB_URL_SUMMARY_CHARS = 120;
 
 // The broad built-in tools whose model intent phrase is the `summary`
 // argument. `process_start` reuses its own `label` field instead.
@@ -144,6 +147,13 @@ export function localizeResultHint(hint: string | null | undefined): string | nu
   if (bots?.[1] !== undefined) {
     const count = Number(bots[1]);
     return t(count === 1 ? "chat.activity.hint.bots.one" : "chat.activity.hint.bots", { count });
+  }
+  const sources = /^(\d+) sources?$/.exec(value);
+  if (sources?.[1] !== undefined) {
+    const count = Number(sources[1]);
+    return t(count === 1 ? "chat.activity.hint.sources.one" : "chat.activity.hint.sources", {
+      count,
+    });
   }
   return value;
 }
@@ -312,6 +322,17 @@ export function liveActionSummary(
       return shellSummary(argumentString(argumentsValue, "command"));
     case "screen_act":
       return screenActSummary(argumentsValue);
+    // A web search row names the query; a page read row names the URL. Both
+    // are the Model's own arguments, bounded to one line.
+    case WEB_SEARCH_TOOL:
+      return singleLineSummary(argumentString(argumentsValue, "query"));
+    case WEB_FETCH_TOOL: {
+      const url = argumentString(argumentsValue, "url");
+      if (url === null) return null;
+      const trimmed = oneLine(url.trim());
+      if (trimmed === "") return null;
+      return clippedText(trimmed, WEB_URL_SUMMARY_CHARS);
+    }
     // A secret-typing tool never names its Vault entry or field, and a
     // process start without a label has no deterministic description.
     case "app_type_secret":
@@ -386,6 +407,12 @@ export function liveActionResultHint(fields: ActionResultFields): string | null 
       return jsonArrayCount(output, "computers", "computer", "computers");
     case "space_list_bots":
       return jsonArrayCount(output, "bots", "bot", "bots");
+    case WEB_SEARCH_TOOL: {
+      // A successful search names how many sources it returned, so the row
+      // says what the expanded source list holds.
+      const sources = webSearchSourcesFromOutput(output);
+      return countHint(sources.length, "source", "sources");
+    }
     default:
       return null;
   }

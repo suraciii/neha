@@ -25,12 +25,20 @@ import type {
   TraceAction,
   TraceDirection,
   TraceStep,
+  WebActivityRecord,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { computerNameOf } from "@/shared/lib/computers";
 import { failureLooksLikeModel } from "@/shared/lib/errors";
 import { dateTimeLabel, durationLabel, escapeControls, tokenCount } from "@/shared/lib/format";
-import { actionSummary, toolDisplayName } from "@/shared/lib/tools";
+import {
+  actionSummary,
+  toolDisplayName,
+  webActionSources,
+  webActivitiesOf,
+  webActivityTarget,
+  webSourcesOf,
+} from "@/shared/lib/tools";
 import { formatRunCost } from "@/shared/lib/usage";
 import Button from "@/shared/ui/Button";
 import CodeBlock from "@/shared/ui/CodeBlock";
@@ -39,6 +47,7 @@ import Disclosure from "@/shared/ui/Disclosure";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import { LoadingState } from "@/shared/ui/Spinner";
+import WebSources from "@/shared/ui/WebSources";
 import { localizeResultHint, localizeScreenActFallback } from "../model/actionIntent";
 import RunStatusMark, { type RunMarkStatus } from "./RunStatusMark";
 import "./RunDetailsView.css";
@@ -170,7 +179,10 @@ function findAction(trace: RunTraceResult, action: string): TraceAction | undefi
 // reasoning; a Space that still sends one keeps its row out of the reader.
 function stepHasContent(step: TraceStep): boolean {
   return (
-    step.actions.length > 0 || step.reasoning !== undefined || (step.usage?.reasoning ?? 0) > 0
+    step.actions.length > 0 ||
+    (step.web_activities?.length ?? 0) > 0 ||
+    step.reasoning !== undefined ||
+    (step.usage?.reasoning ?? 0) > 0
   );
 }
 
@@ -255,6 +267,9 @@ function mergeSteps(
       omitted_actions: Math.max(0, total - actions.length),
       usage: step.usage ?? existing.usage,
       reasoning: step.reasoning ?? existing.reasoning,
+      ...(step.web_activities !== undefined && step.web_activities.length > 0
+        ? { web_activities: step.web_activities }
+        : {}),
     });
   }
   return [...merged.values()].sort((left, right) => left.step - right.step);
@@ -434,6 +449,9 @@ function ActionRow(props: ActionRowProps) {
     const status = action().status;
     return status === "failed" || status === "timed_out" ? "run-details__status--danger" : "";
   };
+  // The links a finished built-in web tool left behind: a search's result list
+  // or the page a fetch read. An MCP tool that borrows the name carries none.
+  const webSources = () => webActionSources(action().tool, action().server, output());
 
   return (
     <li class="run-details__action" data-action={action().action}>
@@ -541,6 +559,12 @@ function ActionRow(props: ActionRowProps) {
                 </p>
               </Show>
             </section>
+            <Show when={webSources().length > 0}>
+              <section class="run-details__field" aria-label={t("chat.activity.sources")}>
+                <span class="run-details__field-label">{t("chat.activity.sources")}</span>
+                <WebSources sources={webSources()} detail />
+              </section>
+            </Show>
             <Show when={detail()?.error ?? action().error}>
               {(error) => <p class="run-details__action-error">{error()}</p>}
             </Show>
@@ -568,6 +592,59 @@ function ActionRow(props: ActionRowProps) {
             </Show>
           </Show>
         </div>
+      </Show>
+    </li>
+  );
+}
+
+// One native web search or page read a Step's Model ran inside its reply. The
+// record is not a tool call, so the row names the built-in tool it stood in
+// for and folds its sources without a status mark or a Computer group.
+function WebActivityRow(props: { activity: WebActivityRecord }) {
+  const activity = () => props.activity;
+  const sources = () => webSourcesOf(activity().sources);
+  const tool = () => (activity().kind === "search" ? t("tool.webSearch") : t("tool.webFetch"));
+  const target = () => webActivityTarget(activity());
+  const count = () =>
+    t(sources().length === 1 ? "chat.activity.hint.sources.one" : "chat.activity.hint.sources", {
+      count: sources().length,
+    });
+  const head = () => (
+    <span class="run-details__web-head">
+      <Icon
+        name={activity().kind === "search" ? "search" : "globe"}
+        size="sm"
+        class="run-details__web-icon"
+      />
+      <span class="run-details__web-text">
+        <span class="run-details__web-tool">{tool()}</span>
+        <Show when={target()}>
+          {(value) => (
+            <>
+              <span class="run-details__dot" aria-hidden="true">
+                ·
+              </span>
+              <span class="run-details__web-target">{value()}</span>
+            </>
+          )}
+        </Show>
+      </span>
+      <Show when={sources().length > 0}>
+        <span class="run-details__web-count">{count()}</span>
+      </Show>
+    </span>
+  );
+  return (
+    <li class="run-details__web" data-web-activity={activity().kind}>
+      <Show
+        when={sources().length > 0}
+        fallback={<div class="run-details__web-static">{head()}</div>}
+      >
+        <Disclosure class="run-details__web-fold" summary={head()}>
+          <div class="run-details__web-body">
+            <WebSources sources={sources()} detail />
+          </div>
+        </Disclosure>
       </Show>
     </li>
   );
@@ -1270,6 +1347,16 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                                 onToggle={() => toggleReasoning(step)}
                                 onRetry={() => void loadReasoning(step)}
                               />
+                            </Show>
+                            <Show when={(step.web_activities?.length ?? 0) > 0}>
+                              <ol
+                                class="run-details__web-list"
+                                aria-label={t("runDetails.webActivity")}
+                              >
+                                <For each={webActivitiesOf(step.web_activities)}>
+                                  {(activity) => <WebActivityRow activity={activity} />}
+                                </For>
+                              </ol>
                             </Show>
                             <Show when={step.actions.length > 0}>
                               <ol class="run-details__actions">

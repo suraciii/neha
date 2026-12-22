@@ -8,9 +8,10 @@ use std::sync::atomic::Ordering;
 
 use neha::computer::{ActionStatus, Picture, ToolOutput};
 use neha::id::Id;
+use neha::model::WebActivityRecord;
 use neha::record::{
-    ActionStatus as RecordedActionStatus, ApprovalReason, ApprovalScope, Author, CardData,
-    EventDraft, EventKind, QUESTION_CARD_KIND, QuestionRequested, RunPlanned,
+    ActionStatus as RecordedActionStatus, ApprovalMode, ApprovalReason, ApprovalScope, Author,
+    CardData, Caution, EventDraft, EventKind, QUESTION_CARD_KIND, QuestionRequested, RunPlanned,
 };
 use neha::surface::ThinkingLevel;
 use neha_loop::model::{Message as LoopMessage, Role as LoopRole};
@@ -254,6 +255,327 @@ impl RunRecorder<'_> {
     /// is exact; the record uses it to resume at the same call.
     pub fn call_index(&self, step: u32, call: &LoopCall) -> Result<u32, LoopError> {
         self.call_index.position(step, call)
+    }
+
+    /// Decides one `web_fetch` call before any Computer resolution or ordinary
+    /// approval planning.
+    ///
+    /// The page read is served by the Space, so the only boundary is the
+    /// anti-exfiltration gate: the URL must be a plain http(s) URL with no
+    /// embedded credentials, it must carry no Vault secret in raw or
+    /// percent-decoded form, and once the Run has read outside content an
+    /// ungrounded host asks its User once or goes to Auto review.
+    async fn approve_web_fetch(
+        &mut self,
+        step: u32,
+        call: &LoopCall,
+        action: Id,
+        skipped: &[neha::record::SkippedCall],
+        handoff: bool,
+    ) -> Result<neha_loop::Authorization, LoopError> {
+        // A denial in this Run already answered the same URL: the Model cannot
+        // turn it into a loop of one-time cards.
+        if self.log.state().read().is_ok_and(|state| {
+            state.was_denied_in_run(self.log.run, &call.tool, call.server, &call.arguments)
+        }) {
+            return Ok(neha_loop::Authorization::Refuse(
+                "You already tried this action and the user denied it. Do not retry it.".to_owned(),
+            ));
+        }
+        let Some(raw) = call.arguments.get("url").and_then(Value::as_str) else {
+            return Ok(neha_loop::Authorization::Refuse(
+                "web_fetch needs a URL".to_owned(),
+            ));
+        };
+        let target = match neha_loop::tools::validate_web_fetch_url(raw) {
+            Ok(target) => target,
+            Err(reason) => return Ok(neha_loop::Authorization::Refuse(reason)),
+        };
+        let refusal = match web_fetch_url_secret(self.reasoning_redactor, &target.url).await {
+            WebUrlSecret::Clean => None,
+            WebUrlSecret::Found => Some(
+                "the web_fetch URL carries a Vault secret, so it was not fetched".to_owned(),
+            ),
+            WebUrlSecret::Unverified => Some(
+                "the Space could not verify the web_fetch URL against its Vault, so it was not fetched"
+                    .to_owned(),
+            ),
+        };
+        if let Some(reason) = refusal {
+            return Ok(neha_loop::Authorization::Refuse(reason));
+        }
+        // A Run that never read outside content has nothing to exfiltrate and
+        // reads the page directly.
+        if !self.external_taint {
+            return Ok(neha_loop::Authorization::Allow(
+                neha_loop::Dispatched::default(),
+            ));
+        }
+        // A host the owner wrote, a finished web search returned, or a recorded
+        // web activity named is already grounded: reading it asks nothing.
+        let grounded = crate::run::auto_review::grounded_web_hosts_for_log(&self.log).await;
+        if grounded.contains(&target.host) {
+            return Ok(neha_loop::Authorization::Allow(
+                neha_loop::Dispatched::default(),
+            ));
+        }
+        let (mode, minimal_may_skip, computer, bot, chat) = {
+            let state = self
+                .log
+                .state()
+                .read()
+                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+            let run = state
+                .runs
+                .get(&self.log.run)
+                .ok_or_else(|| LoopError::Record("the run is gone".to_owned()))?;
+            let bot = state
+                .bots
+                .get(&run.bot)
+                .ok_or_else(|| LoopError::Record("the Bot is gone".to_owned()))?;
+            (
+                state.approval_mode(self.log.acting),
+                approval::minimal_prompts_may_skip_with_taint(&state, run, self.external_taint),
+                crate::computer_access::home_computer(run, bot),
+                bot.id,
+                run.chat,
+            )
+        };
+        let mut review_reason = None;
+        let mut review_unavailable = false;
+        match web_fetch_gate(mode, self.external_taint, minimal_may_skip) {
+            WebFetchGate::Allow => {
+                return Ok(neha_loop::Authorization::Allow(
+                    neha_loop::Dispatched::default(),
+                ));
+            }
+            WebFetchGate::Card => {}
+            WebFetchGate::Review => {
+                match run_auto_review(
+                    &self.log,
+                    self.reasoning_redactor,
+                    self.meter.as_deref(),
+                    &call.tool,
+                    None,
+                    &call.arguments,
+                    AutoReviewPolicy {
+                        allow_without_target: false,
+                        allow_on_error: false,
+                    },
+                )
+                .await?
+                {
+                    AutoReviewOutcome::Allow { reviewed: true } => {
+                        // The reviewer judged the state the gate read. A mode
+                        // change while it thought wins over that answer: only
+                        // an Auto mode still in force trusts the Allow.
+                        let still_allowed = self.log.state().read().is_ok_and(|state| {
+                            state.approval_mode(self.log.acting) == ApprovalMode::Auto
+                        });
+                        if still_allowed {
+                            return Ok(neha_loop::Authorization::Allow(
+                                neha_loop::Dispatched::default(),
+                            ));
+                        }
+                    }
+                    // The strict policy above never allows without a reviewer;
+                    // an answer with no review falls through to the card.
+                    AutoReviewOutcome::Allow { reviewed: false } => {}
+                    AutoReviewOutcome::Ask {
+                        reason,
+                        review_unavailable: unavailable,
+                    } => {
+                        review_reason = reason;
+                        review_unavailable = unavailable;
+                    }
+                }
+            }
+        }
+        // The review can wait. A Pod that began draining meanwhile records no
+        // card; the new owner makes the same one-time decision.
+        if self.log.pod_draining() {
+            return Err(LoopError::Draining);
+        }
+        let index = self.call_index(step, call)?;
+        let draft = web_fetch_card_draft(
+            bot,
+            computer,
+            chat,
+            &target.url,
+            review_reason,
+            review_unavailable,
+        );
+        record_approval_requested(
+            &self.log,
+            self.reasoning_redactor,
+            ApprovalCardCall {
+                call,
+                step,
+                action,
+                index,
+                skipped,
+                handoff,
+            },
+            draft,
+        )
+        .await?;
+        Ok(neha_loop::Authorization::Wait(
+            neha_loop::Dispatched::default(),
+        ))
+    }
+}
+
+/// What the anti-exfiltration gate decided for one `web_fetch` call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WebFetchGate {
+    /// Read the page without asking.
+    Allow,
+    /// Hand the call to the review Model under Auto review.
+    Review,
+    /// Write one one-time approval card.
+    Card,
+}
+
+/// Decides how one `web_fetch` call passes the anti-exfiltration gate.
+///
+/// A Run without external taint reads any validated URL. A tainted Run reads a
+/// grounded host directly and asks about every other host: Auto review judges
+/// it, a Minimal prompts Run skips only where
+/// [`approval::minimal_prompts_may_skip_with_taint`] allows it (the owner's
+/// watched solo work), and Standard shows a one-time card.
+fn web_fetch_gate(
+    mode: ApprovalMode,
+    external_taint: bool,
+    minimal_may_skip: bool,
+) -> WebFetchGate {
+    if !external_taint {
+        return WebFetchGate::Allow;
+    }
+    match mode {
+        ApprovalMode::Auto => WebFetchGate::Review,
+        ApprovalMode::NeverAsk if minimal_may_skip => WebFetchGate::Allow,
+        ApprovalMode::NeverAsk | ApprovalMode::Standard => WebFetchGate::Card,
+    }
+}
+
+/// Builds the one-time approval card draft for an ungrounded `web_fetch`.
+///
+/// The card shares the URL outside the Chat, so it carries
+/// [`Caution::SharesData`], and it never offers a lasting scope: an "Always
+/// allow" for `web_fetch` would turn the whole anti-exfiltration gate off.
+fn web_fetch_card_draft(
+    bot: Id,
+    computer: Id,
+    chat: Id,
+    url: &str,
+    review_reason: Option<String>,
+    review_unavailable: bool,
+) -> ApprovalCardDraft {
+    let summary = neha_record::approval_text::clip_summary(&format!(
+        "web_fetch: {}",
+        neha_record::approval_text::sanitize_text(url)
+    ));
+    ApprovalCardDraft {
+        lasting_scope: None,
+        lasting_scope_display: None,
+        review_reason,
+        review_unavailable,
+        ..ApprovalCardDraft::new(
+            bot,
+            computer,
+            chat,
+            neha::tool::WEB_FETCH.to_owned(),
+            summary,
+            ApprovalReason::Review,
+            vec![Caution::SharesData],
+        )
+    }
+}
+
+/// The outcome of checking one `web_fetch` URL against the Run's Vault values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WebUrlSecret {
+    /// No Vault value matched the URL.
+    Clean,
+    /// A Vault value matched the URL, raw or percent-decoded.
+    Found,
+    /// The Space could not name every Vault value the Run may reach.
+    Unverified,
+}
+
+/// Returns whether one `web_fetch` URL carries a Vault secret.
+///
+/// Both the raw URL and its percent-decoded form are scrubbed, so an encoded
+/// secret is caught as surely as a plain one. A Space that cannot name every
+/// Vault value fails closed: the URL is never sent out unverified.
+async fn web_fetch_url_secret(redactor: Option<&dyn ReasoningRedactor>, url: &str) -> WebUrlSecret {
+    let Some(redactor) = redactor else {
+        // A recorder without a redactor has no Vault to compare against; the
+        // Space's execution layer repeats the same check before any request.
+        return WebUrlSecret::Clean;
+    };
+    let texts = vec![url.to_owned(), percent_decode_url(url)];
+    let Some(scrubbed) = redactor.review_texts(texts.clone()).await else {
+        return WebUrlSecret::Unverified;
+    };
+    if scrubbed
+        .iter()
+        .zip(&texts)
+        .any(|(clean, original)| clean != original)
+    {
+        WebUrlSecret::Found
+    } else {
+        WebUrlSecret::Clean
+    }
+}
+
+/// Decodes one URL's `%xx` escapes once, leaving malformed escapes as written.
+fn percent_decode_url(url: &str) -> String {
+    let bytes = url.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && index + 2 < bytes.len()
+            && let (Some(high), Some(low)) = (
+                (bytes[index + 1] as char).to_digit(16),
+                (bytes[index + 2] as char).to_digit(16),
+            )
+            && let Ok(byte) = u8::try_from(high * 16 + low)
+        {
+            decoded.push(byte);
+            index += 3;
+            continue;
+        }
+        decoded.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
+/// Marks the Run tainted as soon as one reply records web activity.
+///
+/// The Run is marked at both levels before any of the reply's calls asks
+/// approval, so a write or a page read in the same step sees the outside
+/// content. An empty list leaves the flags as they are.
+fn apply_web_activity_taint(
+    tainted: &mut bool,
+    external_taint: &mut bool,
+    web_activities: &[WebActivityRecord],
+) {
+    if !web_activities.is_empty() {
+        *tainted = true;
+        *external_taint = true;
+    }
+}
+
+/// Adds the recorded web activities to a reply or step event payload.
+///
+/// The empty list is omitted so an ordinary step keeps its exact earlier
+/// shape.
+fn with_web_activities(data: &mut Value, web_activities: &[WebActivityRecord]) {
+    if !web_activities.is_empty() {
+        data["web_activities"] = json!(web_activities);
     }
 }
 
@@ -538,18 +860,18 @@ impl Recorder for RunRecorder<'_> {
         usage: neha::usage::Usage,
         tool_calls: u32,
         skipped: Vec<neha::record::SkippedCall>,
+        web_activities: Vec<WebActivityRecord>,
     ) -> Result<(), LoopError> {
+        let mut data = json!({
+            "run": self.log.run,
+            "step": step,
+            "usage": usage,
+            "tool_calls": tool_calls,
+            "skipped": skipped,
+        });
+        with_web_activities(&mut data, &web_activities);
         self.log
-            .append(vec![self.log.bot_draft(
-                EventKind::RunStep,
-                json!({
-                    "run": self.log.run,
-                    "step": step,
-                    "usage": usage,
-                    "tool_calls": tool_calls,
-                    "skipped": skipped,
-                }),
-            )])
+            .append(vec![self.log.bot_draft(EventKind::RunStep, data)])
             .await
     }
 
@@ -564,7 +886,13 @@ impl Recorder for RunRecorder<'_> {
         steers: Vec<Id>,
         deliveries: Vec<Id>,
         continuation: Option<neha_loop::Continuation>,
+        web_activities: Vec<WebActivityRecord>,
     ) -> Result<(), LoopError> {
+        // A vendor-native search or page read is content outside the Space's
+        // own machines. The Run is tainted before any of this reply's calls
+        // asks approval, so a write or a page read in the same step already
+        // sees the outside content.
+        apply_web_activity_taint(&mut self.tainted, &mut self.external_taint, &web_activities);
         self.call_index.remember(step, &calls);
         let reasoning = match reasoning {
             Some(capture) => {
@@ -630,6 +958,7 @@ impl Recorder for RunRecorder<'_> {
         if !deliveries.is_empty() {
             data["consumed_deliveries"] = json!(deliveries);
         }
+        with_web_activities(&mut data, &web_activities);
         self.log
             .append_reply(
                 vec![self.log.bot_draft(EventKind::RunReply, data)],
@@ -650,6 +979,23 @@ impl Recorder for RunRecorder<'_> {
         skipped: &[neha::record::SkippedCall],
         handoff: bool,
     ) -> Result<neha_loop::Authorization, LoopError> {
+        // A public web search is a read-only Space tool: it runs on no Computer
+        // and asks nobody. Its result still taints the Run when the action
+        // finishes.
+        if call.server.is_none() && call.tool == neha::tool::WEB_SEARCH {
+            return Ok(neha_loop::Authorization::Allow(
+                neha_loop::Dispatched::default(),
+            ));
+        }
+        // A web page read is served by the Space too. Its anti-exfiltration
+        // gate runs before any Computer resolution or ordinary approval
+        // planning, so a Computer being offline, first-used, or granted never
+        // decides it.
+        if call.server.is_none() && call.tool == neha::tool::WEB_FETCH {
+            return self
+                .approve_web_fetch(step, call, action, skipped, handoff)
+                .await;
+        }
         // Listing the Computers a Run may use reads the projection and wakes
         // nothing, so it asks nobody.
         if call.tool == neha_loop::tools::LIST_COMPUTERS {
@@ -1042,6 +1388,14 @@ impl Recorder for RunRecorder<'_> {
         // management tool: a Primary Bot has to be able to claim another
         // Computer or move itself off its Home.
         let space_management = approval.reason == ApprovalReason::SpaceManagement;
+        // A web page read runs in the Space, never on a Computer, so its
+        // one-time answer asks no Computer Grant and names no Computer to act
+        // on even when the Bot's Home Computer changed while the card waited.
+        if approval.server.is_none()
+            && (call.tool == neha::tool::WEB_FETCH || approval.tool == neha::tool::WEB_FETCH)
+        {
+            return allow_for_approval(&approval, call, neha_loop::Dispatched::default());
+        }
         // The answer was given for one Computer. A grant the owner revoked
         // while the card waited must not execute, so the target is checked
         // again under the decision that resumes the action.
@@ -2260,7 +2614,16 @@ pub fn deliveries_in_thread(
 
 #[cfg(test)]
 mod tests {
-    use super::{DELETE_CREDENTIAL_REFUSAL, retired_vault_refusal};
+    use neha::id::Id;
+    use neha::model::{WebActivityRecord, WebSource};
+    use neha::record::{ApprovalMode, ApprovalReason, Caution};
+    use serde_json::json;
+
+    use super::{
+        DELETE_CREDENTIAL_REFUSAL, ReasoningRedactor, WebFetchGate, WebUrlSecret,
+        apply_web_activity_taint, percent_decode_url, retired_vault_refusal, web_fetch_card_draft,
+        web_fetch_gate, web_fetch_url_secret, with_web_activities,
+    };
 
     #[test]
     fn a_retired_delete_credential_call_is_refused_politely() {
@@ -2277,5 +2640,208 @@ mod tests {
             None
         );
         assert_eq!(retired_vault_refusal("shell"), None);
+    }
+
+    #[test]
+    fn a_reply_with_web_activity_taints_both_levels_before_its_calls_ask() {
+        let activity = WebActivityRecord::search(
+            vec!["news".to_owned()],
+            vec![WebSource::new("Source", "https://example.com/a", None)],
+        );
+        let (mut tainted, mut external) = (false, false);
+        apply_web_activity_taint(&mut tainted, &mut external, std::slice::from_ref(&activity));
+        assert!(tainted, "the aggregate level sees outside content");
+        assert!(external, "the external level sees open-web content");
+
+        // An ordinary reply keeps a clean Run clean.
+        let (mut tainted, mut external) = (false, false);
+        apply_web_activity_taint(&mut tainted, &mut external, &[]);
+        assert!(!tainted);
+        assert!(!external);
+    }
+
+    #[test]
+    fn web_activities_are_written_only_when_the_reply_or_step_has_some() {
+        let activity = WebActivityRecord::fetch("https://example.com/page", Vec::new());
+        let mut ordinary = json!({"step": 1});
+        with_web_activities(&mut ordinary, &[]);
+        assert!(
+            ordinary.get("web_activities").is_none(),
+            "an ordinary step keeps its exact earlier shape"
+        );
+
+        let mut recorded = json!({"step": 1});
+        with_web_activities(&mut recorded, std::slice::from_ref(&activity));
+        assert_eq!(
+            serde_json::from_value::<Vec<WebActivityRecord>>(recorded["web_activities"].clone())
+                .unwrap(),
+            vec![activity]
+        );
+    }
+
+    #[test]
+    fn the_web_fetch_gate_allows_only_clean_or_grounded_reads_without_asking() {
+        use ApprovalMode::{Auto, NeverAsk, Standard};
+
+        assert_eq!(
+            web_fetch_gate(Standard, false, false),
+            WebFetchGate::Allow,
+            "a clean Run reads a validated URL directly"
+        );
+        assert_eq!(
+            web_fetch_gate(Standard, true, false),
+            WebFetchGate::Card,
+            "a tainted Run asks once for an ungrounded host"
+        );
+        assert_eq!(
+            web_fetch_gate(Auto, true, false),
+            WebFetchGate::Review,
+            "Auto review judges the ungrounded host"
+        );
+        assert_eq!(
+            web_fetch_gate(NeverAsk, true, true),
+            WebFetchGate::Allow,
+            "Minimal prompts skips only the owner's watched solo work"
+        );
+        assert_eq!(
+            web_fetch_gate(NeverAsk, true, false),
+            WebFetchGate::Card,
+            "a shared container or unattended Run still asks"
+        );
+    }
+
+    #[test]
+    fn a_web_fetch_card_shares_data_and_never_lasts() {
+        let bot = Id::new();
+        let computer = Id::new();
+        let chat = Id::new();
+        let draft = web_fetch_card_draft(
+            bot,
+            computer,
+            chat,
+            "https://news.example/story?q=rust",
+            Some("the reviewer asked".to_owned()),
+            false,
+        );
+
+        assert_eq!(draft.tool, neha::tool::WEB_FETCH);
+        assert_eq!(draft.reason, ApprovalReason::Review);
+        assert_eq!(draft.cautions, vec![Caution::SharesData]);
+        assert!(
+            draft
+                .cautions
+                .iter()
+                .all(|caution| *caution != Caution::NotUndoable),
+            "a read is not an irreversible write"
+        );
+        assert_eq!(
+            draft.lasting_scope, None,
+            "an Always allow for web_fetch would disable the gate"
+        );
+        assert_eq!(draft.lasting_scope_display, None);
+        assert!(
+            draft.summary.contains("https://news.example/story?q=rust"),
+            "{}",
+            draft.summary
+        );
+        assert_eq!(draft.review_reason.as_deref(), Some("the reviewer asked"));
+        assert!(!draft.review_unavailable);
+        assert_eq!(
+            (draft.bot, draft.computer, draft.chat),
+            (bot, computer, chat)
+        );
+    }
+
+    struct FakeSecretRedactor {
+        secret: &'static str,
+        unavailable: bool,
+    }
+
+    impl ReasoningRedactor for FakeSecretRedactor {
+        fn row(
+            &self,
+            _capture: neha_loop::model::ReasoningCapture,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = Result<neha_record::store::ReasoningRow, neha_loop::LoopError>,
+                    > + Send
+                    + '_,
+            >,
+        > {
+            Box::pin(async {
+                Err(neha_loop::LoopError::Record(
+                    "a web fetch test records no reasoning".to_owned(),
+                ))
+            })
+        }
+
+        fn review_texts<'a>(
+            &'a self,
+            texts: Vec<String>,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Vec<String>>> + Send + 'a>>
+        {
+            let secret = self.secret;
+            let unavailable = self.unavailable;
+            Box::pin(async move {
+                if unavailable {
+                    return None;
+                }
+                Some(
+                    texts
+                        .into_iter()
+                        .map(|text| text.replace(secret, "[redacted]"))
+                        .collect(),
+                )
+            })
+        }
+
+        fn scrub_summary<'a>(
+            &'a self,
+            _text: &'a str,
+            _limit: usize,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>>
+        {
+            Box::pin(async { None })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_web_fetch_url_with_a_plain_or_percent_encoded_secret_is_found() {
+        let redactor = FakeSecretRedactor {
+            secret: "s3cret-value",
+            unavailable: false,
+        };
+        assert_eq!(
+            web_fetch_url_secret(Some(&redactor), "https://example.com/page").await,
+            WebUrlSecret::Clean
+        );
+        assert_eq!(
+            web_fetch_url_secret(Some(&redactor), "https://example.com/?token=s3cret-value").await,
+            WebUrlSecret::Found,
+            "a plain secret in the URL is refused"
+        );
+        assert_eq!(
+            web_fetch_url_secret(Some(&redactor), "https://example.com/?token=s3cret%2Dvalue")
+                .await,
+            WebUrlSecret::Found,
+            "a percent-encoded secret is refused after decoding"
+        );
+        assert_eq!(percent_decode_url("s3cret%2Dvalue%20x"), "s3cret-value x");
+        assert_eq!(percent_decode_url("a%zz%"), "a%zz%");
+        // A Space that cannot name every Vault value fails closed.
+        let unavailable = FakeSecretRedactor {
+            secret: "s3cret-value",
+            unavailable: true,
+        };
+        assert_eq!(
+            web_fetch_url_secret(Some(&unavailable), "https://example.com/page").await,
+            WebUrlSecret::Unverified
+        );
+        // A recorder without a redactor has no Vault to compare against.
+        assert_eq!(
+            web_fetch_url_secret(None, "https://example.com/page").await,
+            WebUrlSecret::Clean
+        );
     }
 }

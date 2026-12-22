@@ -1201,6 +1201,7 @@ async fn host_provider_and_model_default_updates_are_atomic_and_preserve_config<
         default_model_id: None,
         registration_mode: Some(RegistrationMode::Open),
         default_space_quota: Some(2),
+        web_search: None,
         updated_at: 100,
     };
     fixture.host.set_deployment_config(&seeded).await.unwrap();
@@ -1833,6 +1834,8 @@ async fn compute_and_deployment_billing_contract<F: ContractFixture>() {
             cache_write: 25,
             output: 40,
             reasoning: 10,
+
+            web_search_requests: 0,
         },
         cost_micro_usd: cost,
         cache_savings_micro_usd: 15,
@@ -1928,6 +1931,8 @@ async fn compute_and_deployment_billing_contract<F: ContractFixture>() {
                 cache_write: 3,
                 output: 7,
                 reasoning: 11,
+
+                web_search_requests: 0,
             },
             100,
             4,
@@ -1959,6 +1964,8 @@ async fn compute_and_deployment_billing_contract<F: ContractFixture>() {
                 cache_write: 25,
                 output: 75,
                 reasoning: 200,
+
+                web_search_requests: 0,
             },
             300,
             7,
@@ -2059,6 +2066,8 @@ async fn compute_and_deployment_billing_contract<F: ContractFixture>() {
             cache_write: 28,
             output: 92,
             reasoning: 216,
+
+            web_search_requests: 0,
         }
     );
     assert_eq!(models.cost_micro_usd, 600);

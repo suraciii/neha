@@ -47,6 +47,8 @@ fn empty_run_reply() -> RunReply {
         usage: None,
         decision: None,
         consumed_deliveries: Vec::new(),
+
+        web_activities: Vec::new(),
     }
 }
 
@@ -127,6 +129,9 @@ pub struct SpaceSettingsDto {
     pub standing_work_paused: bool,
     #[serde(default)]
     pub allow_personal_providers_setting: Option<bool>,
+    /// The Space's web search configuration; absent reads as automatic mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_search: Option<neha::surface::StoredWebSearchConfig>,
     #[serde(default)]
     pub desktop_quotas: Option<(u32, u32)>,
     /// The lowercased folder names Bots have ever locked, so a deleted Bot's
@@ -391,6 +396,7 @@ copy_dto!(StepDto, StepView {
     index: u32 = "Default::default",
     usage: Option<Usage> = "Default::default",
     tool_calls: u32 = "Default::default",
+    web_activities: Vec<neha::model::WebActivityRecord> = "Default::default",
     skipped: Vec<neha::record::SkippedCall> = "Default::default",
 } + run: Id);
 

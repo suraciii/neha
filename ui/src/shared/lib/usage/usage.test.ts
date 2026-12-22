@@ -12,9 +12,11 @@ import {
   formatModelRate,
   formatRunCost,
   formatSignedMicroUsd,
+  hasUsage,
   modelProviderId,
   modelSourceLabels,
   usageEntityNames,
+  usageFrom,
 } from "./usage";
 
 afterEach(() => setLocale("en-US"));
@@ -33,6 +35,7 @@ function modelRow(overrides: Partial<ModelRow> & { provider_id?: string } = {}):
       cache_write: 0,
       output: 0,
       reasoning: 0,
+      web_search_requests: 0,
     },
     cost_micro_usd: 1_000_000,
     cache_savings_micro_usd: 0,
@@ -271,5 +274,32 @@ describe("provider identity", () => {
       modelRow({ provider_name: "intranet:4000/v1" }),
     ]);
     expect(labels).toEqual(["intranet:4000 (1)", "intranet:4000 · 9000", "intranet:4000 (2)"]);
+  });
+});
+
+describe("web search requests in Usage", () => {
+  it("reads a legacy Usage as zero web search requests", () => {
+    const parsed = usageFrom({
+      uncached_input: 0,
+      cache_read: 0,
+      cache_write: 0,
+      output: 0,
+      reasoning: 0,
+    });
+    expect(parsed?.web_search_requests).toBe(0);
+    expect(hasUsage(parsed)).toBe(false);
+  });
+
+  it("keeps a reported request count and counts it as usage on its own", () => {
+    const parsed = usageFrom({
+      uncached_input: 0,
+      cache_read: 0,
+      cache_write: 0,
+      output: 0,
+      reasoning: 0,
+      web_search_requests: 2,
+    });
+    expect(parsed?.web_search_requests).toBe(2);
+    expect(hasUsage(parsed)).toBe(true);
   });
 });

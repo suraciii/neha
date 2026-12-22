@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal, Show } from "solid-js";
 import type {
   CatalogModelMatch,
   CatalogVendor,
+  Commands,
   Model,
   ModelOverrideField,
   ModelOverrides,
@@ -27,7 +28,9 @@ import type { SettingsReadStatus } from "../../model/store";
 import ModelConfigDialog from "../ModelConfigDialog";
 import type { SettingsSectionHead } from "../SettingsDialog";
 import ConnectedProviderCards from "./ConnectedProviderCards";
+import type { SectionNote } from "./SectionProps";
 import VoiceModelsFold from "./VoiceModelsFold";
+import WebSearchSection from "./WebSearchSection";
 
 // The Personal Models section: the Providers this User connected for their own
 // private Bots. It uses the same Provider card as the Space list, so a reader
@@ -43,6 +46,11 @@ export default function PersonalModelsSection(props: {
   vendors: CatalogVendor[];
   providersStatus: SettingsReadStatus;
   allowPersonalProviders: boolean;
+  // The command channel the Web search fold reads and writes through; absent
+  // in standalone fixtures, where the fold stays hidden.
+  commands?: Commands;
+  // Reports a successful Web search write to the Settings dialog's one note.
+  onNote?: (note: SectionNote | null) => void;
   busy: boolean;
   failure?: string | null;
   onRefreshProviders: () => Promise<void>;
@@ -404,6 +412,13 @@ export default function PersonalModelsSection(props: {
       </Show>
 
       <VoiceModelsFold />
+
+      <WebSearchSection
+        scope="personal"
+        shown={props.shown}
+        commands={props.commands}
+        onNote={(note) => props.onNote?.(note)}
+      />
     </>
   );
 

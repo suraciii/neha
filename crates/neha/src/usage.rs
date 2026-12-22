@@ -112,6 +112,8 @@ pub enum UsageCallKind {
     Transcribe,
     /// A text-to-speech synthesis call that reads a reply aloud.
     Speech,
+    /// A standalone web search or page read the Space billed per request.
+    WebSearch,
 }
 
 /// Which usage families a summary or trend includes.
@@ -248,6 +250,7 @@ impl UsageCallKind {
             Self::Review => "review",
             Self::Transcribe => "transcribe",
             Self::Speech => "speech",
+            Self::WebSearch => "web_search",
         }
     }
 
@@ -264,6 +267,7 @@ impl UsageCallKind {
             "review" => Some(Self::Review),
             "transcribe" => Some(Self::Transcribe),
             "speech" => Some(Self::Speech),
+            "web_search" => Some(Self::WebSearch),
             _ => None,
         }
     }
@@ -327,6 +331,14 @@ pub struct ModelPricing {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub tts_per_million_chars: Option<u64>,
+    /// Vendor-native web search rate in micro-USD per 1,000 successful calls,
+    /// when the Model bills server-side search per request.
+    ///
+    /// `Some(0)` marks free native search (DeepSeek), distinct from a Model
+    /// whose native search rate is unknown (`None`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub web_search_per_1k: Option<u64>,
 }
 
 /// The calculated cost and cache savings of one Model call in micro-USD.
@@ -352,6 +364,7 @@ impl ModelPricing {
             context_over_200k: None,
             audio_input_per_minute: None,
             tts_per_million_chars: None,
+            web_search_per_1k: Some(0),
         }
     }
 
@@ -365,6 +378,7 @@ impl ModelPricing {
             && self.reasoning.unwrap_or(0) == 0
             && self.audio_input_per_minute.unwrap_or(0) == 0
             && self.tts_per_million_chars.unwrap_or(0) == 0
+            && self.web_search_per_1k.unwrap_or(0) == 0
             && self.context_over_200k.as_ref().is_none_or(|tier| {
                 tier.input == 0
                     && tier.output == 0
@@ -419,7 +433,8 @@ impl ModelPricing {
             )
             .saturating_add(output_numerator);
 
-        let cost_micro_usd = round_div_million(total_numerator);
+        let cost_micro_usd = round_div_million(total_numerator)
+            .saturating_add(self.calculate_web_search(usage.web_search_requests));
 
         let cache_savings_micro_usd = if usage.cache_read > 0 && cache_read_rate < eff_input {
             let saved_rate = eff_input - cache_read_rate;
@@ -468,6 +483,25 @@ impl ModelPricing {
             return 0;
         }
         round_div_million(u128::from(chars).saturating_mul(u128::from(rate)))
+    }
+
+    /// Calculates the per-request web search cost of one call in integer
+    /// micro-USD with half-up rounding.
+    ///
+    /// [`Self::web_search_per_1k`] is the rate per 1,000 successful requests;
+    /// an unset or zero rate costs nothing. The result saturates at `u64::MAX`.
+    #[must_use]
+    pub fn calculate_web_search(&self, requests: u64) -> u64 {
+        let Some(rate) = self.web_search_per_1k else {
+            return 0;
+        };
+        if rate == 0 || requests == 0 {
+            return 0;
+        }
+        let numerator = u128::from(requests)
+            .saturating_mul(u128::from(rate))
+            .saturating_add(500);
+        u64::try_from(numerator / 1_000).unwrap_or(u64::MAX)
     }
 }
 
@@ -594,6 +628,10 @@ pub struct Usage {
     pub output: u64,
     /// Output tokens that were reasoning.
     pub reasoning: u64,
+    /// Successful web search or page read requests the Provider billed per
+    /// request (vendor-native server-side search, or a hosted search backend).
+    #[serde(default)]
+    pub web_search_requests: u64,
 }
 
 impl std::ops::Add for Usage {
@@ -606,6 +644,9 @@ impl std::ops::Add for Usage {
             cache_write: self.cache_write.saturating_add(other.cache_write),
             output: self.output.saturating_add(other.output),
             reasoning: self.reasoning.saturating_add(other.reasoning),
+            web_search_requests: self
+                .web_search_requests
+                .saturating_add(other.web_search_requests),
         }
     }
 }
@@ -626,7 +667,7 @@ impl Usage {
             .saturating_add(self.output)
     }
 
-    /// Returns whether every token counter is zero.
+    /// Returns whether every counter is zero.
     #[must_use]
     pub const fn is_empty(self) -> bool {
         self.uncached_input == 0
@@ -634,6 +675,7 @@ impl Usage {
             && self.cache_write == 0
             && self.output == 0
             && self.reasoning == 0
+            && self.web_search_requests == 0
     }
 }
 
@@ -653,6 +695,8 @@ mod tests {
             context_over_200k: None,
             audio_input_per_minute: None,
             tts_per_million_chars: None,
+
+            web_search_per_1k: None,
         };
         let usage = Usage {
             uncached_input: 100_000, // $0.30
@@ -660,6 +704,8 @@ mod tests {
             cache_write: 200_000,    // $0.75
             output: 50_000,          // $0.75 (includes 20k reasoning)
             reasoning: 20_000,
+
+            web_search_requests: 0,
         };
         let calc = pricing.calculate(usage);
         assert_eq!(calc.cost_micro_usd, 1_950_000); // $1.95
@@ -677,6 +723,8 @@ mod tests {
             context_over_200k: None,
             audio_input_per_minute: None,
             tts_per_million_chars: None,
+
+            web_search_per_1k: None,
         };
         let usage = Usage {
             uncached_input: 1_000_000, // $1.00
@@ -684,6 +732,8 @@ mod tests {
             cache_write: 0,
             output: 1_000_000, // 400k regular ($0.80) + 600k reasoning ($3.60) = $4.40
             reasoning: 600_000,
+
+            web_search_requests: 0,
         };
         let calc = pricing.calculate(usage);
         assert_eq!(calc.cost_micro_usd, 5_400_000);
@@ -706,6 +756,8 @@ mod tests {
             })),
             audio_input_per_minute: None,
             tts_per_million_chars: None,
+
+            web_search_per_1k: None,
         };
         let usage = Usage {
             uncached_input: 250_000, // >200k -> $6/1M = $1.50
@@ -713,6 +765,8 @@ mod tests {
             cache_write: 0,
             output: 100_000, // $22.50/1M = $2.25
             reasoning: 0,
+
+            web_search_requests: 0,
         };
         let calc = pricing.calculate(usage);
         assert_eq!(calc.cost_micro_usd, 3_750_000);
@@ -924,6 +978,8 @@ mod tests {
                 cache_write: 30,
                 output: 40,
                 reasoning: 50,
+
+                web_search_requests: 0,
             }
         );
 
@@ -1052,6 +1108,8 @@ mod proptests {
                 context_over_200k: None,
                 audio_input_per_minute: None,
                 tts_per_million_chars: None,
+
+                web_search_per_1k: None,
             };
             let usage = Usage {
                 uncached_input,
@@ -1059,6 +1117,8 @@ mod proptests {
                 cache_write,
                 output,
                 reasoning,
+
+                web_search_requests: 0,
             };
             let calc = pricing.calculate(usage);
 
@@ -1134,6 +1194,8 @@ mod proptests {
                 })),
                 audio_input_per_minute: None,
                 tts_per_million_chars: None,
+
+                web_search_per_1k: None,
             };
             // Partition exactly 200k across uncached_input + cache_read + cache_write
             // so cached input tokens are proven to count toward the 200k threshold.

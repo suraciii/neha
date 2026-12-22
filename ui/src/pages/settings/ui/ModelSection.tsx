@@ -9,6 +9,7 @@ import type {
   CatalogModelMatch,
   CatalogStatus,
   CatalogVendor,
+  Commands,
   Model,
   ModelOverrideField,
   ModelOverrides,
@@ -19,7 +20,7 @@ import type {
   SpaceCreditSummary,
   ThinkingLevel,
 } from "@/shared/api";
-import { type MessageKey, t } from "@/shared/i18n";
+import { t } from "@/shared/i18n";
 import { openShortcutLayer } from "@/shared/lib/interaction";
 import {
   modelEnabled,
@@ -52,8 +53,10 @@ import type { SettingsSectionHead } from "./SettingsDialog";
 import CatalogSection from "./settings/CatalogSection";
 import ConnectedProviderCards from "./settings/ConnectedProviderCards";
 import ModelRow from "./settings/ModelRow";
+import type { SectionNote } from "./settings/SectionProps";
 import type { createModelSectionState } from "./settings/sectionState";
 import VoiceModelsFold from "./settings/VoiceModelsFold";
+import WebSearchSection from "./settings/WebSearchSection";
 
 const USAGE_GUIDE =
   "https://github.com/suraciii/neha/blob/main/docs/usage.md#provider-costs-and-limits";
@@ -92,10 +95,13 @@ export interface ModelSectionProps {
   failure?: string | null;
   // The unified Models workbench owns the section heading and scope switch.
   embedded?: boolean;
+  // The command channel the Web search fold reads and writes through; absent
+  // in standalone fixtures, where the fold stays hidden.
+  commands?: Commands;
   onCatalog: () => Promise<boolean>;
   onRefreshCatalog: () => Promise<void>;
   onRefreshProviders: () => Promise<void>;
-  onNote: (note: MessageKey | null) => void;
+  onNote: (note: SectionNote | null) => void;
   onConnect: (input: ProviderConnectInput) => Promise<boolean>;
   onProvider: (input: CustomProviderInput) => Promise<boolean>;
   onRefresh: (provider: string) => Promise<"endpoint" | "metadata" | false>;
@@ -718,6 +724,8 @@ export default function ModelSection(props: ModelSectionProps) {
         </Show>
 
         <VoiceModelsFold />
+
+        <WebSearchSection scope="space" shown commands={props.commands} onNote={props.onNote} />
 
         <Show when={!props.admin}>
           <p class="panel__note">{t("settings.providers.adminOnly")}</p>

@@ -2012,6 +2012,7 @@ fn affects_event_matches_every_event_kind_exhaustively_and_non_wakeup_plans_skip
             | EventKind::ScreenControl
             | EventKind::NotificationMuted
             | EventKind::UserInFlightMode
+            | EventKind::UserWebSearchSet
             | EventKind::UserPrimaryBotSet
             | EventKind::ApprovalExceptionAdded
             | EventKind::ApprovalExceptionRemoved

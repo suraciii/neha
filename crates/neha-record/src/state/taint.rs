@@ -118,7 +118,7 @@ pub fn skill_script_external_read(
 /// read is external wherever the Computer is.
 #[must_use]
 pub fn is_external_web_tool(tool: &str) -> bool {
-    neha::tool::is_browser(tool)
+    neha::tool::is_browser(tool) || neha::tool::is_web_tool(tool)
 }
 
 /// Returns whether one finished action's result is external to the Space's
@@ -814,6 +814,13 @@ fn scan_hot_taint_inner<C: ColdAccess>(
         }
     }
     for reply in state.run_replies(run.id) {
+        // A vendor-native web search or page read returns page content the
+        // Space never produced, whatever tool calls the same reply carries.
+        // The reply marks the Run before any of its actions asks approval, so
+        // the flag is read here even before the step completes.
+        if !reply.web_activities.is_empty() {
+            tainted = true;
+        }
         // A detail read answers with the child's output or error. A plain list
         // and a definite "no such Subagent" refusal carry no external text; a
         // detail answer whose durable flag is missing fails closed.
@@ -855,6 +862,11 @@ fn scan_hot_taint_inner<C: ColdAccess>(
                 None => cold.flags.push(*child),
             }
         }
+    }
+    // A finished step keeps its web activity after a finished Run releases
+    // its reply history, so the same evidence must taint the Run from there.
+    if run.steps.iter().any(|step| !step.web_activities.is_empty()) {
+        tainted = true;
     }
     if tainted {
         return TaintScan::Known(true);

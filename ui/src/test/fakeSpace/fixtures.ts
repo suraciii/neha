@@ -141,6 +141,7 @@ export function usageOf(overrides: Partial<Usage> = {}): Usage {
     cache_write: 0,
     output: 0,
     reasoning: 0,
+    web_search_requests: 0,
     ...overrides,
   };
 }

@@ -17,6 +17,9 @@ import type {
   RunActivity,
   SubagentActivity,
   ToolAction,
+  WebActivityRecord,
+  WebActivityStep,
+  WebSource,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { computerNameOf, hostedWorkerState } from "@/shared/lib/computers";
@@ -32,11 +35,13 @@ import {
   quotaSupportLabelKey,
 } from "@/shared/lib/errors";
 import { createNarrowViewport } from "@/shared/lib/interaction";
-import { toolDisplayName } from "@/shared/lib/tools";
+import { toolDisplayName, webActivityTarget, webSourcesOf } from "@/shared/lib/tools";
 import Button from "@/shared/ui/Button";
 import CreditSupportLink from "@/shared/ui/CreditSupportLink";
+import Disclosure from "@/shared/ui/Disclosure";
 import Icon from "@/shared/ui/Icon";
 import Spinner from "@/shared/ui/Spinner";
+import WebSources from "@/shared/ui/WebSources";
 import {
   isFreeIntentSummary,
   localizeResultHint,
@@ -113,7 +118,17 @@ type LocatedAction = ToolAction & { computer?: string | null };
 
 type FlowActionItem = { kind: "action"; items: ToolAction[]; time: number | null };
 type FlowSubagentItem = { kind: "subagent"; node: SubagentActivity; time: number | null };
-type FlowItem = FlowActionItem | FlowSubagentItem;
+type FlowWebItem = {
+  kind: "web";
+  step: number;
+  activity: WebActivityRecord;
+  time: number | null;
+};
+type FlowItem = FlowActionItem | FlowSubagentItem | FlowWebItem;
+
+// How many sources a folded row names before the rest are counted. The run
+// details show the whole list.
+const CARD_SOURCE_LIMIT = 3;
 
 // How many of the newest flow entries stay visible before the reader opens the
 // earlier ones: the desktop column holds a few more than a phone.
@@ -153,6 +168,7 @@ function timeOf(at: string | null | undefined): number | null {
 function buildFlow(
   actions: readonly ToolAction[],
   subagents: readonly SubagentActivity[],
+  webSteps: readonly WebActivityStep[],
 ): FlowItem[] {
   const ordered: FlowItem[] = actions.map((action) => ({
     kind: "action",
@@ -180,6 +196,22 @@ function buildFlow(
       }
     }
     ordered.push(item);
+  }
+  // A step's native web activity happened inside the Model reply, before the
+  // step's actions. Each step is placed ahead of the first action at or after
+  // it; a step with no actions keeps its place at the end.
+  for (const entry of [...webSteps].sort((left, right) => left.step - right.step)) {
+    for (const activity of entry.activities) {
+      const item: FlowWebItem = { kind: "web", step: entry.step, activity, time: null };
+      const index = ordered.findIndex(
+        (known) =>
+          known.kind === "action" &&
+          known.items[0] !== undefined &&
+          known.items[0].step >= entry.step,
+      );
+      if (index >= 0) ordered.splice(index, 0, item);
+      else ordered.push(item);
+    }
   }
   return mergeAdjacent(ordered);
 }
@@ -256,6 +288,14 @@ function actionLabel(action: ToolAction): string {
     return summary;
   }
   return `${name} · ${summary}`;
+}
+
+// The label of one native web activity: the built-in tool's name and the
+// query or URL it reached, the same shape a client web action row reads.
+function webActivityLabel(activity: WebActivityRecord): string {
+  const name = activity.kind === "search" ? t("tool.webSearch") : t("tool.webFetch");
+  const target = webActivityTarget(activity);
+  return target === null ? name : `${name} · ${target}`;
 }
 
 // The target a tool-verb phrase carries for a structural summary (a path, a
@@ -461,6 +501,7 @@ export default function ActivityCard(props: ActivityCardProps) {
   const inlineExtras = () =>
     props.activity.actions.length > 0 ||
     (props.activity.subagents?.length ?? 0) > 0 ||
+    (props.activity.webActivities?.length ?? 0) > 0 ||
     props.activity.files.length > 0 ||
     !!reason();
   const hasDetails = () => !observer() && (total() > 0 || inlineExtras());
@@ -542,7 +583,8 @@ export default function ActivityCard(props: ActivityCardProps) {
   );
 
   const subagentList = () => props.activity.subagents ?? [];
-  const flow = createMemo(() => buildFlow(props.activity.actions, subagentList()));
+  const webSteps = () => props.activity.webActivities ?? [];
+  const flow = createMemo(() => buildFlow(props.activity.actions, subagentList(), webSteps()));
   const limit = () => visibleActionCount(narrow());
   const [earlierOpen, setEarlierOpen] = createSignal(false);
   const [continuing, setContinuing] = createSignal(false);
@@ -581,7 +623,9 @@ export default function ActivityCard(props: ActivityCardProps) {
       .map((entry) =>
         entry.kind === "action"
           ? `a:${entry.items.map((action) => `${action.action}:${action.status}:${action.resultHint ?? ""}`).join(",")}`
-          : `s:${entry.node.run}:${entry.node.status}`,
+          : entry.kind === "web"
+            ? `w:${entry.step}:${entry.activity.kind}:${webActivityTarget(entry.activity) ?? ""}`
+            : `s:${entry.node.run}:${entry.node.status}`,
       )
       .join("|");
   let panelElement: HTMLDivElement | undefined;
@@ -600,7 +644,7 @@ export default function ActivityCard(props: ActivityCardProps) {
   const showLive = () =>
     working() && !props.activity.actions.some((action) => action.status === "running");
   const liveText = () =>
-    props.activity.actions.length === 0 && subagentList().length === 0
+    props.activity.actions.length === 0 && subagentList().length === 0 && webSteps().length === 0
       ? t("chat.activity.thinking")
       : t("chat.activity.thinkingNext");
 
@@ -661,9 +705,20 @@ export default function ActivityCard(props: ActivityCardProps) {
     </>
   );
 
+  // The sources a web tool's row left behind, folded behind one quiet control
+  // so a long result list never makes the row unreadable.
+  const SourcesFold = (fold: { sources: readonly WebSource[] }) => (
+    <Show when={fold.sources.length > 0}>
+      <Disclosure class="activity__sources" summary={t("chat.activity.sources")}>
+        <WebSources sources={fold.sources} limit={CARD_SOURCE_LIMIT} />
+      </Disclosure>
+    </Show>
+  );
+
   const ActionRow = (row: { item: FlowActionItem }) => {
     const first = () => row.item.items[0];
     const status = () => first()?.status ?? "unknown";
+    const sources = () => (row.item.items.length === 1 ? webSourcesOf(first()?.sources) : []);
     const label = () => {
       const action = first();
       if (!action) return "";
@@ -726,33 +781,68 @@ export default function ActivityCard(props: ActivityCardProps) {
       </>
     );
     return (
-      <Show
-        when={props.onOpenRun}
-        fallback={
-          <div
-            class={rowClass()}
-            data-action={first()?.action}
-            data-status={status()}
-            data-count={row.item.items.length > 1 ? row.item.items.length : undefined}
-          >
-            {body()}
-          </div>
-        }
-      >
-        {(open) => (
-          <Button
-            variant="ghost"
-            class={rowClass()}
-            data-action={first()?.action}
-            data-status={status()}
-            data-count={row.item.items.length > 1 ? String(row.item.items.length) : undefined}
-            onClick={(event) => open()(props.activity.run, event.currentTarget, first()?.action)}
-          >
-            {body()}
-            <Icon name="chevron-down" size="sm" class="activity__row-chev" />
-          </Button>
-        )}
-      </Show>
+      <>
+        <Show
+          when={props.onOpenRun}
+          fallback={
+            <div
+              class={rowClass()}
+              data-action={first()?.action}
+              data-status={status()}
+              data-count={row.item.items.length > 1 ? row.item.items.length : undefined}
+            >
+              {body()}
+            </div>
+          }
+        >
+          {(open) => (
+            <Button
+              variant="ghost"
+              class={rowClass()}
+              data-action={first()?.action}
+              data-status={status()}
+              data-count={row.item.items.length > 1 ? String(row.item.items.length) : undefined}
+              onClick={(event) => open()(props.activity.run, event.currentTarget, first()?.action)}
+            >
+              {body()}
+              <Icon name="chevron-down" size="sm" class="activity__row-chev" />
+            </Button>
+          )}
+        </Show>
+        <SourcesFold sources={sources()} />
+      </>
+    );
+  };
+
+  // One native web search or page read the Model ran inside its reply. It is
+  // never a tool action, so the row says what it reached and folds its sources
+  // without pretending the Bot called a Computer.
+  const WebRow = (row: { item: FlowWebItem }) => {
+    const activity = () => row.item.activity;
+    const sources = () => webSourcesOf(activity().sources);
+    const label = () => webActivityLabel(activity());
+    const hint = () =>
+      sources().length === 0
+        ? null
+        : t(
+            sources().length === 1
+              ? "chat.activity.hint.sources.one"
+              : "chat.activity.hint.sources",
+            { count: sources().length },
+          );
+    return (
+      <>
+        <div class="activity__row activity__row--web" data-web-activity={activity().kind}>
+          <span class="activity__web-mark" aria-hidden="true">
+            <Icon name={activity().kind === "search" ? "search" : "globe"} size="sm" />
+          </span>
+          <span class="activity__row-text">
+            <span class="activity__row-label">{label()}</span>
+            <Show when={hint()}>{(value) => <span class="activity__hint"> · {value()}</span>}</Show>
+          </span>
+        </div>
+        <SourcesFold sources={sources()} />
+      </>
     );
   };
 
@@ -921,6 +1011,8 @@ export default function ActivityCard(props: ActivityCardProps) {
                     <li class="activity__flow-item">
                       {item.kind === "action" ? (
                         <ActionRow item={item} />
+                      ) : item.kind === "web" ? (
+                        <WebRow item={item} />
                       ) : (
                         <SubagentRow node={item.node} />
                       )}

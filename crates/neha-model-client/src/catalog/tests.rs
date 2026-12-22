@@ -45,6 +45,47 @@ fn catalog_from(document: &str) -> Catalog {
     Catalog::from_json(document.as_bytes()).unwrap()
 }
 
+#[test]
+fn native_search_pricing_defaults_follow_the_vendor_cost_class() {
+    let catalog = catalog_from(
+        r#"{
+            "openai": {"id":"openai","npm":"@ai-sdk/openai","models":{
+                "gpt-5":{"id":"gpt-5","cost":{"input":1,"output":2}}
+            }},
+            "anthropic": {"id":"anthropic","npm":"@ai-sdk/anthropic","models":{
+                "claude":{"id":"claude","cost":{"input":1,"output":2}}
+            }},
+            "deepseek": {"id":"deepseek","npm":"@ai-sdk/openai-compatible","models":{
+                "deepseek-flash":{"id":"deepseek-flash","cost":{"input":1,"output":2}}
+            }}
+        }"#,
+    );
+    assert_eq!(
+        catalog.provider("openai").unwrap().models["gpt-5"]
+            .pricing
+            .as_ref()
+            .unwrap()
+            .web_search_per_1k,
+        Some(10_000_000)
+    );
+    assert_eq!(
+        catalog.provider("anthropic").unwrap().models["claude"]
+            .pricing
+            .as_ref()
+            .unwrap()
+            .web_search_per_1k,
+        Some(10_000_000)
+    );
+    assert_eq!(
+        catalog.provider("deepseek").unwrap().models["deepseek-flash"]
+            .pricing
+            .as_ref()
+            .unwrap()
+            .web_search_per_1k,
+        Some(0)
+    );
+}
+
 /// What the fake models.dev server answers once.
 #[derive(Clone)]
 struct Reply {

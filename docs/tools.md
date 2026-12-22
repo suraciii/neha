@@ -151,6 +151,12 @@ A Subagent has the same two tools, under the parent Run's boundary.
 
 The rows live in the Run's current Conversation or Board: its own Pages and delivered Files, plus a Board's reference Files. A Page must also stay readable by the Acting User, and a deleted Group or Board, another Bot's Chat, and another User's Chat never appear. The tool needs no approval, runs nothing on the Computer, and a Subagent has it too.
 
+## Search the web and read pages
+
+Two read-only built-in tools reach the open web without a Computer: `web_search` searches for a query and returns titles, URLs, and excerpts; `web_fetch` reads one public `http://` or `https://` page as clean Markdown, with offsets for long pages. Both run in the Space, return their result to the Model as untrusted content, and need no approval on their own. Search results and page text mark the Run as having read outside content; after that, a page read on a host that is not already grounded by your message, this Run's search results, or pages it read asks for a one-time Allow, and the approval says it shares data outside the chat. `web_fetch` refuses Vault secrets in its URL, loopback and cloud metadata addresses, embedded credentials, and binary files or PDFs.
+
+`web_search` appears when the Model has built-in server-side search or a search source is configured; `web_fetch` stays available without a search key. [Web search and page reading](web-search.md) covers how **Web search** in **Settings → Models** chooses between Automatic, the Model's own search, and Off, how a DeepSeek Search key or a connected DeepSeek Provider is reused, what each source costs, and how to read the folded search and page rows in a Run.
+
 ## Limits
 
 The runtime enforces these limits, and an action that breaks one returns an error to the Model instead of failing the whole run:

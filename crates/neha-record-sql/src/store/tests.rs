@@ -38,6 +38,11 @@ fn draft(kind: EventKind) -> EventDraft {
             Author::User(user),
             serde_json::json!({"user": user, "role": "admin"}),
         ),
+        EventKind::UserWebSearchSet => EventDraft::new(
+            kind,
+            Author::User(user),
+            serde_json::json!({"user": user, "web_search": {}}),
+        ),
         EventKind::UserTransferred => EventDraft::new(
             kind,
             Author::User(user),
@@ -1835,12 +1840,12 @@ async fn routing_reads_requested_projection_rows_and_chunks_sqlite_ids() {
          )\
          INSERT INTO runs (\
              run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, quiet,\
-             status, seq, usage_seq, cwd_writable, usage_uncached_input, usage_cache_read,\
-             usage_cache_write, usage_output, usage_reasoning, steps_json,\
-             plan_json, delivered\
+              status, seq, usage_seq, cwd_writable, usage_uncached_input, usage_cache_read,\
+              usage_cache_write, usage_output, usage_reasoning, usage_web_search_requests, steps_json,\
+              plan_json, delivered\
          )\
          SELECT printf('00000000-0000-7000-8000-%012x', number), ?, ?, ?, ?, ?, 'user', 0,\
-                 'running', number, 0, 0, 0, 0, 0, 0, 0, '[]', '[]', 0 \
+                  'running', number, 0, 0, 0, 0, 0, 0, 0, 0, '[]', '[]', 0 \
          FROM numbers",
     )
     .bind(chat.to_string())

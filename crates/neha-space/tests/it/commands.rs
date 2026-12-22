@@ -72,6 +72,7 @@ async fn a_resumed_step_loads_only_its_own_continuation() {
         skipped: Vec::new(),
         observation_recorded: false,
         continuation: None,
+        web_activities: Vec::new(),
     });
 
     load_resume_continuation(&store, run, &mut resume)
@@ -97,6 +98,7 @@ async fn a_resumed_step_loads_only_its_own_continuation() {
             model: "model".to_owned(),
             state: json!({"items": []}),
         }),
+        web_activities: Vec::new(),
     });
     load_resume_continuation(&store, run, &mut missing)
         .await

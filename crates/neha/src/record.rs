@@ -13,6 +13,7 @@ use crate::file::{MAX_FILE_BYTES, is_sha256};
 use crate::id::Id;
 use crate::memory::{MemoryKind, MemoryScope, MemorySourceKind};
 use crate::seq::Seq;
+use crate::surface::StoredWebSearchConfig;
 use crate::time::Timestamp;
 use crate::vault;
 
@@ -335,6 +336,9 @@ impl EventKind {
             // either: a reader that does not know the preference keeps the
             // default and asks as it always did.
             Self::UserApprovalMode => EventClass::Presentation,
+            // A personal web search configuration decides no right either: a
+            // reader that does not know it keeps the default and reads on.
+            Self::UserWebSearchSet => EventClass::Presentation,
             // Which Bot a User opens first decides no right either: it is a
             // pointer into Bots the User already owns, and a reader that does
             // not know it keeps the order it already had.
@@ -1012,6 +1016,7 @@ impl EventKind {
             Self::NotificationMuted => EventData::NotificationMuted(decode(data)?),
             Self::UserInFlightMode => EventData::UserInFlightMode(decode(data)?),
             Self::UserApprovalMode => EventData::UserApprovalMode(decode(data)?),
+            Self::UserWebSearchSet => EventData::UserWebSearchSet(decode(data)?),
             Self::UserPrimaryBotSet => EventData::UserPrimaryBotSet(decode(data)?),
             Self::ApprovalExceptionAdded => {
                 let data: ApprovalExceptionAdded = decode(data)?;
@@ -1138,6 +1143,11 @@ impl EventKind {
                 }
             }
             Self::UserApprovalMode => {
+                if !matches!(author, Author::User(_)) || acting.is_some() {
+                    return Err(EventDataError::Author);
+                }
+            }
+            Self::UserWebSearchSet => {
                 if !matches!(author, Author::User(_)) || acting.is_some() {
                     return Err(EventDataError::Author);
                 }
@@ -1356,6 +1366,12 @@ impl EventDraft {
                     return Err(EventDataError::Author);
                 }
             }
+            EventKind::UserWebSearchSet => {
+                let data: UserWebSearchSet = decode(&self.data)?;
+                if self.author != Author::User(data.user) {
+                    return Err(EventDataError::Author);
+                }
+            }
             EventKind::UserRemoved => {
                 let data: UserRemoved = decode(&self.data)?;
                 if self.author != Author::User(data.user) {
@@ -1553,6 +1569,12 @@ pub struct SpaceUpdated {
     /// defaults to enabled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_personal_providers: Option<bool>,
+    /// The Space's web search configuration, when this update changed it.
+    ///
+    /// Absent keeps the stored configuration. The API key is never part of
+    /// the event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_search: Option<StoredWebSearchConfig>,
 }
 
 /// The default for a retired flag that always read as on.
@@ -2599,6 +2621,20 @@ pub struct UserApprovalMode {
     pub user: Id,
     /// How often this User's Bots ask before acting.
     pub approval_mode: ApprovalMode,
+}
+
+/// The data of `neha.user.web_search_set`.
+///
+/// The API key is never part of the event: it lives sealed in the Space's
+/// secret store, and the record carries only the non-secret configuration.
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct UserWebSearchSet {
+    /// The User whose preference changed.
+    pub user: Id,
+    /// The web search configuration the User chose.
+    pub web_search: StoredWebSearchConfig,
 }
 
 /// The data of `neha.user.primary_bot_set`.

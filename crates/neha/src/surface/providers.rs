@@ -228,6 +228,194 @@ pub struct ModelSetEnabled {
     pub enabled: bool,
 }
 
+/// How a Space, User, or Deployment chooses its web search supply.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum WebSearchMode {
+    /// Smart zero-configuration: free native search first, then the cheapest
+    /// usable backend, otherwise the current Model's native search.
+    #[default]
+    Auto,
+    /// Prefer the current Model's built-in search whenever it supports one.
+    PreferNative,
+    /// Turn off the built-in `web_search` and `web_fetch` tools.
+    Off,
+}
+
+/// Which dedicated search backend a configuration names.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum WebSearchProviderKind {
+    /// No dedicated backend: reuse a same-scope DeepSeek Provider or the
+    /// Deployment's hosted search.
+    #[default]
+    Auto,
+    /// The DeepSeek standalone search API.
+    #[serde(rename = "deepseek")]
+    DeepSeek,
+    /// Tavily search and extract.
+    #[serde(rename = "tavily")]
+    Tavily,
+    /// Brave Search.
+    #[serde(rename = "brave")]
+    Brave,
+    /// A self-hosted SearXNG instance.
+    #[serde(rename = "searxng")]
+    Searxng,
+}
+
+/// The web search configuration a Space, User, or Deployment stores.
+///
+/// The API key is never part of this value: it lives sealed in
+/// `space_secrets` (Space/Personal) or the Deployment's internal config, and
+/// [`WebSearchConfigView::has_api_key`] is derived when read.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields)]
+pub struct StoredWebSearchConfig {
+    /// How this scope chooses its web search supply.
+    #[serde(default)]
+    pub mode: WebSearchMode,
+    /// The dedicated backend this scope names, or `Auto`.
+    #[serde(default)]
+    pub provider: WebSearchProviderKind,
+    /// The SearXNG base URL; only SearXNG uses one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub base_url: Option<String>,
+    /// The Deployment's per-call price for hosted standalone search, in
+    /// micro-USD per 1,000 successful calls; `Some(0)` means free. Only a
+    /// Deployment sets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub price_per_1k_micro_usd: Option<u64>,
+}
+
+impl StoredWebSearchConfig {
+    /// Checks the fields that are valid only for one backend or scope.
+    ///
+    /// `deployment` is `true` for a Deployment-level configuration, which is
+    /// the only scope allowed to publish a per-call price.
+    ///
+    /// # Errors
+    ///
+    /// Returns the user-facing reason the configuration is refused.
+    pub fn validate(&self, deployment: bool) -> Result<(), String> {
+        if !deployment && self.price_per_1k_micro_usd.is_some() {
+            return Err(
+                "only a Deployment Operator sets the price of a hosted web search backend"
+                    .to_owned(),
+            );
+        }
+        match self.provider {
+            WebSearchProviderKind::Searxng => {
+                let Some(base_url) = self.base_url.as_deref() else {
+                    return Err("a SearXNG backend needs its base URL".to_owned());
+                };
+                if !is_plain_http_url(base_url) {
+                    return Err(
+                        "the SearXNG base URL must be an http or https URL without credentials"
+                            .to_owned(),
+                    );
+                }
+            }
+            _ if self.base_url.is_some() => {
+                return Err("only a SearXNG backend uses a base URL".to_owned());
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Returns whether this configuration names a dedicated search backend.
+    #[must_use]
+    pub const fn names_provider(&self) -> bool {
+        !matches!(self.provider, WebSearchProviderKind::Auto)
+    }
+}
+
+/// Checks that a URL is a plain http(s) base address with no embedded
+/// credentials and no fragment or query.
+fn is_plain_http_url(value: &str) -> bool {
+    let Ok(url) = url::Url::parse(value.trim()) else {
+        return false;
+    };
+    matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+}
+
+/// The web search configuration a client reads.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct WebSearchConfigView {
+    /// How this scope chooses its web search supply.
+    pub mode: WebSearchMode,
+    /// The dedicated backend this scope names, or `Auto`.
+    pub provider: WebSearchProviderKind,
+    /// The SearXNG base URL, when one is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub base_url: Option<String>,
+    /// Whether a Search API key is stored for this scope. Derived on every
+    /// read, so an export or copy can never carry a stale flag.
+    #[serde(default)]
+    pub has_api_key: bool,
+    /// The Deployment's per-call hosted search price, when one is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub price_per_1k_micro_usd: Option<u64>,
+}
+
+impl WebSearchConfigView {
+    /// Builds a view from a stored configuration and its key presence.
+    #[must_use]
+    pub fn from_stored(config: &StoredWebSearchConfig, has_api_key: bool) -> Self {
+        Self {
+            mode: config.mode,
+            provider: config.provider,
+            base_url: config.base_url.clone(),
+            has_api_key,
+            price_per_1k_micro_usd: config.price_per_1k_micro_usd,
+        }
+    }
+
+    /// Returns the default view: automatic mode with no dedicated backend or key.
+    #[must_use]
+    pub fn automatic() -> Self {
+        Self::from_stored(&StoredWebSearchConfig::default(), false)
+    }
+}
+
+/// The web search configuration a client reads and edits from Settings.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct WebSearchSettingsView {
+    /// The Space's stored configuration.
+    pub space: WebSearchConfigView,
+    /// The caller's personal configuration, when the Space allows Personal Providers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub personal: Option<WebSearchConfigView>,
+    /// The Deployment's hosted search configuration, when published.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub deployment: Option<WebSearchConfigView>,
+    /// The configuration a Run in the caller's own container uses.
+    pub effective: WebSearchConfigView,
+    /// Whether the caller may change the Space configuration.
+    pub can_edit_space: bool,
+    /// Whether the caller may change a personal configuration.
+    pub can_edit_personal: bool,
+    /// Whether the caller can configure any search source here: an Admin, or
+    /// a caller whose own container allows Personal Providers.
+    pub can_configure: bool,
+}
+
 /// A provider protocol the Space can speak.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]

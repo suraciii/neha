@@ -201,6 +201,79 @@ fn parse(args: &[&str]) -> Top {
         .command
 }
 
+#[test]
+fn web_search_commands_parse_modes_providers_and_safe_key_sources() {
+    assert!(matches!(
+        parse(&["web-search", "show", "--json"]),
+        Top::WebSearch {
+            command: super::web_search::WebSearchCommand::Show { json: true }
+        }
+    ));
+
+    let Top::WebSearch {
+        command:
+            super::web_search::WebSearchCommand::SetSpace {
+                options:
+                    super::web_search::WebSearchSetOptions {
+                        mode,
+                        provider,
+                        api_key_stdin,
+                        api_key_file,
+                        clear_api_key,
+                    },
+            },
+    } = parse(&[
+        "web-search",
+        "set-space",
+        "--mode",
+        "prefer-native",
+        "--provider",
+        "deepseek",
+        "--api-key-stdin",
+    ])
+    else {
+        panic!("expected web-search set-space");
+    };
+    assert_eq!(mode.as_deref(), Some("prefer-native"));
+    assert_eq!(provider.as_deref(), Some("deepseek"));
+    assert!(api_key_stdin);
+    assert_eq!(api_key_file, None);
+    assert!(!clear_api_key);
+
+    let Top::WebSearch {
+        command: super::web_search::WebSearchCommand::SetPersonal { options },
+    } = parse(&[
+        "web-search",
+        "set-personal",
+        "--mode",
+        "off",
+        "--clear-api-key",
+    ])
+    else {
+        panic!("expected web-search set-personal");
+    };
+    assert_eq!(options.mode.as_deref(), Some("off"));
+    assert_eq!(options.provider, None);
+    assert!(options.clear_api_key);
+
+    for arguments in [
+        vec!["web-search", "set-space", "--api-key", "raw"],
+        vec!["web-search", "set-personal", "--mode", "unknown"],
+        vec!["web-search", "set-personal", "--provider", "tavily"],
+        vec![
+            "web-search",
+            "set-space",
+            "--api-key-stdin",
+            "--clear-api-key",
+        ],
+    ] {
+        assert!(
+            Cli::try_parse_from(std::iter::once("neha").chain(arguments.iter().copied())).is_err(),
+            "{arguments:?} must not parse"
+        );
+    }
+}
+
 #[cfg(feature = "postgres")]
 #[test]
 fn migrate_schema_requires_exactly_one_rollout_phase() {
@@ -4131,6 +4204,9 @@ fn cli_exposes_every_user_facing_command_call() {
             ApprovalExceptionRemove { .. },
             ApprovalExceptionToggle { .. },
             SpaceReviewModelSet { .. },
+            WebSearchGet,
+            SpaceWebSearchSet { .. },
+            PersonalWebSearchSet { .. },
             StandingWorkList { .. },
             StandingWorkCreate(_),
             StandingWorkUpdate(_),

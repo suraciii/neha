@@ -50,6 +50,8 @@ async fn streams_a_reply_and_normalizes_usage() {
             cache_write: 0,
             output: 2,
             reasoning: 0,
+
+            web_search_requests: 0,
         }
     );
     assert_eq!(reply.usage.budgeted(), 12);
@@ -758,6 +760,7 @@ fn only_the_public_openai_endpoint_receives_the_prompt_cache_key() {
         Vec::new(),
         true,
         true,
+        false,
     ))
     .unwrap();
     assert_eq!(body["prompt_cache_key"], "neha:cache");
@@ -769,6 +772,7 @@ fn only_the_public_openai_endpoint_receives_the_prompt_cache_key() {
         &crate::Reasoning::None,
         Vec::new(),
         true,
+        false,
         false,
     ))
     .unwrap();
@@ -789,6 +793,7 @@ fn only_the_public_openai_endpoint_receives_the_prompt_cache_key() {
         Vec::new(),
         false,
         true,
+        false,
     ))
     .unwrap();
     assert!(body.get("prompt_cache_key").is_none(), "{body}");
@@ -1146,4 +1151,234 @@ async fn a_sink_hears_the_text_deltas_and_nothing_else() {
         "empty, reasoning, and tool deltas are not text"
     );
     task.abort();
+}
+
+#[test]
+fn chat_request_mixes_function_and_native_tools_but_disable_tools_suppresses_native() {
+    use neha::model::NativeWebSearchSpec;
+
+    let mut native = request("https://api.deepseek.com/v1", "sk-test");
+    native.vendor = Some("deepseek");
+    native.model = "deepseek-flash";
+    native.tools = vec![tool("read_file")];
+    native.native_web_search = Some(NativeWebSearchSpec {
+        enable_search: true,
+        enable_fetch: true,
+        max_uses: 6,
+    });
+    let body = serde_json::to_value(super::request_body(
+        &native,
+        &crate::Reasoning::None,
+        Vec::new(),
+        false,
+        false,
+        true,
+    ))
+    .unwrap();
+    let tools = body["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 3);
+    assert_eq!(tools[0]["type"], "function");
+    assert_eq!(tools[1]["type"], "deepseek_web_search");
+    assert_eq!(tools[2]["type"], "deepseek_read_url");
+
+    native.disable_tools = true;
+    let include_native = crate::web::native_fields_enabled(&native);
+    let body = serde_json::to_value(super::request_body(
+        &native,
+        &crate::Reasoning::None,
+        Vec::new(),
+        false,
+        true,
+        include_native,
+    ))
+    .unwrap();
+    assert_eq!(body["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(body["tools"][0]["type"], "function");
+    assert!(body.get("enable_search").is_none());
+
+    let mut qwen = request(
+        "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "sk-test",
+    );
+    qwen.vendor = Some("alibaba-cn");
+    qwen.model = "qwen3-max";
+    qwen.native_web_search = Some(NativeWebSearchSpec {
+        enable_search: true,
+        enable_fetch: false,
+        max_uses: 6,
+    });
+    let body = serde_json::to_value(super::request_body(
+        &qwen,
+        &crate::Reasoning::None,
+        Vec::new(),
+        false,
+        false,
+        true,
+    ))
+    .unwrap();
+    assert_eq!(body["enable_search"], true);
+    assert!(body.get("tools").is_none());
+
+    let mut glm = request("https://open.bigmodel.cn/api/paas/v4", "sk-test");
+    glm.vendor = Some("zhipuai");
+    glm.model = "glm-4.7";
+    glm.native_web_search = Some(NativeWebSearchSpec {
+        enable_search: true,
+        enable_fetch: false,
+        max_uses: 6,
+    });
+    let body = serde_json::to_value(super::request_body(
+        &glm,
+        &crate::Reasoning::None,
+        Vec::new(),
+        false,
+        false,
+        true,
+    ))
+    .unwrap();
+    assert_eq!(body["tools"][0]["type"], "web_search");
+    assert_eq!(body["tools"][0]["web_search"]["enable"], true);
+    assert_eq!(body["tools"][0]["web_search"]["search_result"], true);
+}
+
+#[tokio::test]
+async fn deepseek_server_tool_calls_become_web_activity_not_client_tool_calls() {
+    let stream = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"Answer\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"server_tool_calls\":[{\"index\":0,\"calls\":[{\"id\":\"srv-1\",\"type\":\"deepseek_web_search\",\"kind\":\"search\",\"action\":{\"type\":\"search\",\"queries\":[\"topic\"]},\"status\":\"completed\",\"sources\":[{\"type\":\"url\",\"title\":\"Source\",\"url\":\"https://example.com/source\",\"snippet\":\"Snippet\"}]}]}],\"annotations\":[{\"type\":\"url_citation\",\"url_citation\":{\"url\":\"https://example.com/source\",\"title\":\"Source\"}}]},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2,\"server_tool_use\":{\"tool_search\":1}}}\n\n",
+        "data: [DONE]\n\n",
+    );
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move || {
+            let stream = stream.to_owned();
+            async move { event_stream(stream) }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+    let mut request = request(&base, "sk-test");
+    request.vendor = Some("deepseek");
+    request.model = "deepseek-flash";
+
+    let reply = client.chat(request).await.unwrap();
+
+    assert_eq!(reply.text, "Answer");
+    assert!(reply.tool_calls.is_empty());
+    assert_eq!(reply.usage.web_search_requests, 1);
+    assert_eq!(reply.web_activities.len(), 1);
+    assert_eq!(reply.web_activities[0].queries, ["topic"]);
+    assert_eq!(
+        reply.web_activities[0].sources[0].url,
+        "https://example.com/source"
+    );
+    let continuation = reply.continuation.expect("native calls keep their state");
+    assert_eq!(
+        continuation.state["server_tool_calls"][0]["calls"][0]["id"],
+        "srv-1"
+    );
+    assert_eq!(continuation.state["annotations"][0]["type"], "url_citation");
+    task.abort();
+}
+
+#[tokio::test]
+async fn qwen_search_info_sources_and_x_tools_usage_are_recorded() {
+    use neha::model::NativeWebSearchSpec;
+
+    let stream = sse(&[
+        serde_json::json!({"choices": [{"delta": {
+            "content": "Answer",
+            "search_info": {
+                "search_queries": ["topic"],
+                "search_results": [
+                    {"type": "web_search_result", "title": "First", "url": "https://example.com/first", "snippet": "First snippet"},
+                    {"type": "web_search_result", "title": "Second", "url": "https://example.com/second"},
+                ],
+            },
+        }}]}),
+        serde_json::json!({"choices": [], "usage": {
+            "prompt_tokens": 3,
+            "completion_tokens": 2,
+            "x_tools": {"search": {"count": 1}},
+        }}),
+    ]);
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move || {
+            let stream = stream.clone();
+            async move { event_stream(format!("{stream}data: [DONE]\n\n")) }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+    let mut request = request(&base, "sk-test");
+    request.vendor = Some("alibaba-cn");
+    request.model = "qwen3-max";
+    request.native_web_search = Some(NativeWebSearchSpec {
+        enable_search: true,
+        enable_fetch: false,
+        max_uses: 6,
+    });
+
+    let reply = client.chat(request).await.unwrap();
+
+    assert_eq!(reply.text, "Answer");
+    assert_eq!(reply.usage.web_search_requests, 1);
+    assert_eq!(reply.web_activities.len(), 1);
+    assert_eq!(
+        reply.web_activities[0].kind,
+        neha::model::WebActivityKind::Search
+    );
+    assert_eq!(reply.web_activities[0].queries, ["topic"]);
+    assert_eq!(reply.web_activities[0].sources.len(), 2);
+    assert_eq!(reply.web_activities[0].sources[0].title, "First");
+    assert_eq!(
+        reply.web_activities[0].sources[0].snippet.as_deref(),
+        Some("First snippet")
+    );
+    assert_eq!(
+        reply.web_activities[0].sources[1].url,
+        "https://example.com/second"
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn qwen_usage_without_search_info_still_creates_taint_and_bills() {
+    for (usage, expected) in [
+        (serde_json::json!({"x_tools": {"search": {"count": 2}}}), 2),
+        (
+            serde_json::json!({"x_tools": {"web_search": {"count": 3}}}),
+            3,
+        ),
+        (serde_json::json!({"x_tools": {"search": 4}}), 4),
+        (serde_json::json!({"plugins": {"search": {"count": 5}}}), 5),
+        (serde_json::json!({"plugins": {"search": 6}}), 6),
+    ] {
+        let stream = sse(&[
+            serde_json::json!({"choices": [{"delta": {"content": "Answer"}}]}),
+            serde_json::json!({"choices": [], "usage": usage}),
+        ]);
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move || {
+                let stream = stream.clone();
+                async move { event_stream(format!("{stream}data: [DONE]\n\n")) }
+            }),
+        );
+        let (base, task) = provider(app).await;
+        let client = ModelClient::fast_retry().unwrap();
+
+        let reply = client.chat(request(&base, "sk-test")).await.unwrap();
+
+        assert_eq!(reply.usage.web_search_requests, expected, "{usage}");
+        assert_eq!(reply.web_activities.len(), 1, "{usage}");
+        assert_eq!(
+            reply.web_activities[0].kind,
+            neha::model::WebActivityKind::Search
+        );
+        assert!(reply.web_activities[0].queries.is_empty(), "{usage}");
+        assert!(reply.web_activities[0].sources.is_empty(), "{usage}");
+        task.abort();
+    }
 }

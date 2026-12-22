@@ -500,6 +500,7 @@ fn run_row(run: &RunView) -> Result<RunRow, ProjectionMaterializeError> {
         usage_cache_write: bigint(usage.cache_write)?,
         usage_output: bigint(usage.output)?,
         usage_reasoning: bigint(usage.reasoning)?,
+        usage_web_search_requests: bigint(usage.web_search_requests)?,
         steps_json: text(
             &run.steps
                 .iter()

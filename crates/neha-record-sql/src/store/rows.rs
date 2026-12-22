@@ -109,6 +109,8 @@ pub fn usage_record_from_row(row: &DbRow) -> Result<UsageRecordRow, StoreError> 
             cache_write: u64::try_from(row.get_i64("cache_write")?.max(0)).unwrap_or(0),
             output: u64::try_from(row.get_i64("output")?.max(0)).unwrap_or(0),
             reasoning: u64::try_from(row.get_i64("reasoning")?.max(0)).unwrap_or(0),
+            web_search_requests: u64::try_from(row.get_i64("web_search_requests")?.max(0))
+                .unwrap_or(0),
         },
         cost_micro_usd: u64::try_from(row.get_i64("cost_micro_usd")?.max(0)).unwrap_or(0),
         cache_savings_micro_usd: u64::try_from(row.get_i64("cache_savings_micro_usd")?.max(0))

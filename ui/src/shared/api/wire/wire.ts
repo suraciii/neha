@@ -94,6 +94,9 @@ import type {
   ViewCardNode,
   ViewCardTab,
   ViewCardTone,
+  WebActivityKind,
+  WebActivityRecord,
+  WebSource,
   ApprovalReason as WireApprovalReason,
 } from "@/generated/record";
 import type {
@@ -197,6 +200,7 @@ import type {
   SkillUpdate,
   SshAuthInput,
   StepReasoningDetail,
+  StoredWebSearchConfig,
   Thinking,
   ThinkingLevel,
   ThinkingOverride,
@@ -214,6 +218,10 @@ import type {
   VaultSet,
   VaultSubmission,
   VaultUpdate,
+  WebSearchConfigView,
+  WebSearchMode,
+  WebSearchProviderKind,
+  WebSearchSettingsView,
   MessageSendResult as WireMessageSendResult,
 } from "@/generated/surface";
 import type {
@@ -425,6 +433,7 @@ export type {
   StandingWorkView,
   StepReasoningDetail,
   StepView as RunStepView,
+  StoredWebSearchConfig,
   TakeoverAnswer,
   TaskState,
   TemplateSecretHit,
@@ -475,6 +484,13 @@ export type {
   ViewCardNode,
   ViewCardTab,
   ViewCardTone,
+  WebActivityKind,
+  WebActivityRecord,
+  WebSearchConfigView,
+  WebSearchMode,
+  WebSearchProviderKind,
+  WebSearchSettingsView,
+  WebSource,
 };
 
 export type Provider = Omit<ProviderView, "scope" | "enabled"> & {
@@ -899,6 +915,10 @@ export interface ToolAction {
   // A short deterministic result cue, such as a non-zero shell exit code or a
   // listing's entry count. Older answers and running actions may omit it.
   resultHint?: string | null;
+  // The web sources a finished `web_search` call returned, derived on the
+  // client from its output. Only the sources whose URL is http(s) enter the
+  // list; an older Space, a running action, or another tool carries none.
+  sources?: WebSource[];
   // The event time the action started, when known, for ordering the live
   // stream beside Subagent key nodes.
   at?: string | null;
@@ -918,6 +938,14 @@ export interface SubagentActivity {
   bot?: string | null;
 }
 
+// The web searches and page reads one step ran natively inside its Model
+// reply, grouped by step. The Space records them on both the reply and the
+// step, so the client keeps one list per step and shows each record once.
+export interface WebActivityStep {
+  step: number;
+  activities: WebActivityRecord[];
+}
+
 // The Run the page follows: its steps, its tool actions, its plan, and the
 // Files it produced, while it has any.
 export interface RunActivity {
@@ -929,6 +957,10 @@ export interface RunActivity {
   step: number;
   // The actions the Run took, oldest first.
   actions: ToolAction[];
+  // The web searches and page reads the Run's Models ran natively, one entry
+  // per step, oldest first. Client-only: read from the reply and step events
+  // and from `run_show` steps.
+  webActivities?: WebActivityStep[];
   // The plan the Run holds now, oldest entry first; empty when it wrote none or
   // cleared it.
   plan: PlanEntry[];

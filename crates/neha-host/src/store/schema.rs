@@ -131,10 +131,12 @@ const SQLITE_HOST_SCHEMA: [&str; 42] = [
         hosted_compute_rate_configured INTEGER NOT NULL DEFAULT 0, \
         hosted_compute_paused INTEGER NOT NULL DEFAULT 0, \
         default_initial_credit_micro_usd INTEGER NOT NULL DEFAULT 0, \
-        default_model_id TEXT, \
-        registration_mode TEXT, \
-        default_space_quota INTEGER, \
-        updated_at INTEGER NOT NULL)",
+         default_model_id TEXT, \
+         registration_mode TEXT, \
+         default_space_quota INTEGER, \
+         web_search_json TEXT, \
+         sealed_web_search_api_key BLOB, \
+         updated_at INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS host_providers (\
         id TEXT PRIMARY KEY, name TEXT NOT NULL, protocol TEXT NOT NULL, \
         base_url TEXT NOT NULL, vendor TEXT, sealed_api_key BLOB NOT NULL, \
@@ -167,9 +169,10 @@ const SQLITE_HOST_SCHEMA: [&str; 42] = [
         id TEXT PRIMARY KEY, idempotency_key TEXT NOT NULL UNIQUE, \
         space_id TEXT NOT NULL, provider_id TEXT NOT NULL, model_id TEXT, \
         model_name TEXT NOT NULL, uncached_input INTEGER NOT NULL, \
-        cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, \
-        output INTEGER NOT NULL, reasoning INTEGER NOT NULL, \
-        cost_micro_usd INTEGER NOT NULL, cache_savings_micro_usd INTEGER NOT NULL, \
+         cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, \
+         output INTEGER NOT NULL, reasoning INTEGER NOT NULL, \
+         web_search_requests INTEGER NOT NULL DEFAULT 0, \
+         cost_micro_usd INTEGER NOT NULL, cache_savings_micro_usd INTEGER NOT NULL, \
         created_at INTEGER NOT NULL, month_key TEXT NOT NULL, day_key TEXT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS host_deployment_usage_space_created \
      ON host_deployment_usage(space_id, created_at DESC)",
@@ -302,10 +305,10 @@ async fn initialize_sqlite(pool: &SqlitePool) -> Result<(), HostError> {
             "unsupported Host SQLite schema version {version}; expected {SCHEMA_VERSION} in the unified layout"
         )));
     }
-    // A v15 or v16 database already has `space_invitations`, so `CREATE TABLE
-    // IF NOT EXISTS` leaves it without the additive v17 landing columns and
-    // the partial index below needs its key column to exist first.
+    // Existing databases keep their tables under `CREATE TABLE IF NOT EXISTS`,
+    // so additive columns from Host schemas 17 and 18 must be installed first.
     ensure_space_invitation_columns(&mut tx).await?;
+    ensure_web_search_columns(&mut tx).await?;
     for statement in SQLITE_HOST_SCHEMA {
         sqlx::query(statement).execute(&mut *tx).await?;
     }
@@ -349,6 +352,51 @@ async fn ensure_space_invitation_columns(tx: &mut sqlx::SqliteConnection) -> Res
         }
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "ALTER TABLE space_invitations ADD COLUMN {column} {data_type}"
+        )))
+        .execute(&mut *tx)
+        .await?;
+    }
+    Ok(())
+}
+
+/// The nullable web-search configuration/key columns and the additive request
+/// counter introduced by Host schema 18.
+const ADDITIVE_WEB_SEARCH_COLUMNS: [(&str, &str, &str); 3] = [
+    ("host_deployment_config", "web_search_json", "TEXT"),
+    (
+        "host_deployment_config",
+        "sealed_web_search_api_key",
+        "BLOB",
+    ),
+    (
+        "host_deployment_usage",
+        "web_search_requests",
+        "INTEGER NOT NULL DEFAULT 0",
+    ),
+];
+
+/// Adds missing schema 18 columns to an existing unified Host layout. A fresh
+/// database has no tables yet and receives the full baseline instead.
+async fn ensure_web_search_columns(tx: &mut sqlx::SqliteConnection) -> Result<(), HostError> {
+    for (table, column, definition) in ADDITIVE_WEB_SEARCH_COLUMNS {
+        let exists: Option<String> =
+            sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?")
+                .bind(table)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if exists.is_none() {
+            continue;
+        }
+        let present: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT name FROM pragma_table_info('{table}')"
+        )))
+        .fetch_all(&mut *tx)
+        .await?;
+        if present.iter().any(|name| name == column) {
+            continue;
+        }
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE {table} ADD COLUMN {column} {definition}"
         )))
         .execute(&mut *tx)
         .await?;
@@ -547,7 +595,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_unified_v16_host_database_adds_landing_columns_in_place() {
+    async fn a_unified_v17_host_database_adds_web_search_columns_in_place() {
         let directory = tempfile::tempdir().expect("a temporary directory");
         let host = directory.path().join("host");
         std::fs::create_dir_all(&host).expect("a host directory");
@@ -560,20 +608,39 @@ mod tests {
             .connect_with(options)
             .await
             .expect("the previous baseline");
-        // The v16 build wrote every current table except the two landing
-        // columns on `space_invitations`.
+        // The v17 build wrote every current table except the schema 18
+        // web-search columns.
         for statement in super::SQLITE_HOST_SCHEMA {
-            if statement.starts_with("CREATE TABLE IF NOT EXISTS space_invitations") {
+            if statement.starts_with("CREATE TABLE IF NOT EXISTS host_deployment_config") {
                 sqlx::query(
-                    "CREATE TABLE IF NOT EXISTS space_invitations (\
-                     id TEXT PRIMARY KEY, token_hash BLOB UNIQUE, space_id TEXT, created_by TEXT, \
-                     created_at INTEGER, expires_at INTEGER, used_at INTEGER, used_by TEXT, \
-                     revoked_at INTEGER, label TEXT, max_uses INTEGER NOT NULL DEFAULT 1, \
-                     use_count INTEGER NOT NULL DEFAULT 0, recipient_identifier TEXT, declined_at INTEGER)",
+                    "CREATE TABLE IF NOT EXISTS host_deployment_config (\
+                     config_key TEXT PRIMARY KEY, managed_models_paused INTEGER NOT NULL DEFAULT 0, \
+                     hosted_compute_rate_micro_usd_per_hour INTEGER NOT NULL DEFAULT 0, \
+                     hosted_compute_rate_configured INTEGER NOT NULL DEFAULT 0, \
+                     hosted_compute_paused INTEGER NOT NULL DEFAULT 0, \
+                     default_initial_credit_micro_usd INTEGER NOT NULL DEFAULT 0, \
+                     default_model_id TEXT, registration_mode TEXT, default_space_quota INTEGER, \
+                     updated_at INTEGER NOT NULL)",
                 )
                 .execute(&pool)
                 .await
-                .expect("the previous space_invitations shape");
+                .expect("the previous host_deployment_config shape");
+                continue;
+            }
+            if statement.starts_with("CREATE TABLE IF NOT EXISTS host_deployment_usage") {
+                sqlx::query(
+                    "CREATE TABLE IF NOT EXISTS host_deployment_usage (\
+                     id TEXT PRIMARY KEY, idempotency_key TEXT NOT NULL UNIQUE, \
+                     space_id TEXT NOT NULL, provider_id TEXT NOT NULL, model_id TEXT, \
+                     model_name TEXT NOT NULL, uncached_input INTEGER NOT NULL, \
+                     cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, \
+                     output INTEGER NOT NULL, reasoning INTEGER NOT NULL, \
+                     cost_micro_usd INTEGER NOT NULL, cache_savings_micro_usd INTEGER NOT NULL, \
+                     created_at INTEGER NOT NULL, month_key TEXT NOT NULL, day_key TEXT NOT NULL)",
+                )
+                .execute(&pool)
+                .await
+                .expect("the previous host_deployment_usage shape");
                 continue;
             }
             sqlx::query(statement)
@@ -589,6 +656,24 @@ mod tests {
         .execute(&pool)
         .await
         .expect("a kept invitation");
+        sqlx::query(
+            "INSERT INTO host_deployment_config \
+             (config_key, managed_models_paused, updated_at) VALUES ('default', 1, 10)",
+        )
+        .execute(&pool)
+        .await
+        .expect("a kept deployment config");
+        sqlx::query(
+            "INSERT INTO host_deployment_usage \
+             (id, idempotency_key, space_id, provider_id, model_name, uncached_input, \
+              cache_read, cache_write, output, reasoning, cost_micro_usd, \
+              cache_savings_micro_usd, created_at, month_key, day_key) \
+             VALUES ('usage-1', 'usage-key', 'space-1', 'provider-1', 'model-1', 0, 0, 0, 0, \
+                     0, 0, 0, 10, '2026-12', '2026-12-23')",
+        )
+        .execute(&pool)
+        .await
+        .expect("a kept usage row");
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "PRAGMA user_version = {}",
             SCHEMA_VERSION - 1
@@ -609,6 +694,42 @@ mod tests {
                     .expect("the space_invitations columns");
             assert!(columns.iter().any(|name| name == "landing_kind"));
             assert!(columns.iter().any(|name| name == "landing_id"));
+            let config_columns: Vec<String> =
+                sqlx::query_scalar("SELECT name FROM pragma_table_info('host_deployment_config')")
+                    .fetch_all(&upgraded)
+                    .await
+                    .expect("the deployment config columns");
+            assert!(config_columns.iter().any(|name| name == "web_search_json"));
+            assert!(
+                config_columns
+                    .iter()
+                    .any(|name| name == "sealed_web_search_api_key")
+            );
+            let usage_columns: Vec<String> =
+                sqlx::query_scalar("SELECT name FROM pragma_table_info('host_deployment_usage')")
+                    .fetch_all(&upgraded)
+                    .await
+                    .expect("the deployment usage columns");
+            assert!(
+                usage_columns
+                    .iter()
+                    .any(|name| name == "web_search_requests")
+            );
+            let kept_config: (Option<String>, Option<Vec<u8>>) = sqlx::query_as(
+                "SELECT web_search_json, sealed_web_search_api_key \
+                 FROM host_deployment_config WHERE config_key = 'default'",
+            )
+            .fetch_one(&upgraded)
+            .await
+            .expect("the kept deployment config");
+            assert_eq!(kept_config, (None, None));
+            let kept_usage: i64 = sqlx::query_scalar(
+                "SELECT web_search_requests FROM host_deployment_usage WHERE id = 'usage-1'",
+            )
+            .fetch_one(&upgraded)
+            .await
+            .expect("the kept usage row");
+            assert_eq!(kept_usage, 0);
             let kept: (String, Option<String>, Option<String>) = sqlx::query_as(
                 "SELECT label, landing_kind, landing_id FROM space_invitations \
                  WHERE id = 'invitation-1'",
@@ -631,7 +752,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_unified_v15_host_database_adds_plugin_tables_in_place() {
+    async fn a_unified_v16_host_database_adds_landing_and_web_search_columns_in_place() {
         let directory = tempfile::tempdir().expect("a temporary directory");
         let host = directory.path().join("host");
         std::fs::create_dir_all(&host).expect("a host directory");
@@ -644,14 +765,9 @@ mod tests {
             .connect_with(options)
             .await
             .expect("the previous baseline");
-        // The v15 build wrote every current table except the two Host schema
-        // 16 plugin tables and the two schema 17 landing columns.
+        // The v16 build wrote every current table except the schema 17
+        // landing columns and schema 18 web-search columns.
         for statement in super::SQLITE_HOST_SCHEMA {
-            if statement.starts_with("CREATE TABLE IF NOT EXISTS host_plugin_settings")
-                || statement.starts_with("CREATE TABLE IF NOT EXISTS host_mcp_oauth_clients")
-            {
-                continue;
-            }
             if statement.starts_with("CREATE TABLE IF NOT EXISTS space_invitations") {
                 sqlx::query(
                     "CREATE TABLE IF NOT EXISTS space_invitations (\
@@ -663,6 +779,38 @@ mod tests {
                 .execute(&pool)
                 .await
                 .expect("the v15 space_invitations shape");
+                continue;
+            }
+            if statement.starts_with("CREATE TABLE IF NOT EXISTS host_deployment_config") {
+                sqlx::query(
+                    "CREATE TABLE IF NOT EXISTS host_deployment_config (\
+                     config_key TEXT PRIMARY KEY, managed_models_paused INTEGER NOT NULL DEFAULT 0, \
+                     hosted_compute_rate_micro_usd_per_hour INTEGER NOT NULL DEFAULT 0, \
+                     hosted_compute_rate_configured INTEGER NOT NULL DEFAULT 0, \
+                     hosted_compute_paused INTEGER NOT NULL DEFAULT 0, \
+                     default_initial_credit_micro_usd INTEGER NOT NULL DEFAULT 0, \
+                     default_model_id TEXT, registration_mode TEXT, default_space_quota INTEGER, \
+                     updated_at INTEGER NOT NULL)",
+                )
+                .execute(&pool)
+                .await
+                .expect("the v16 host_deployment_config shape");
+                continue;
+            }
+            if statement.starts_with("CREATE TABLE IF NOT EXISTS host_deployment_usage") {
+                sqlx::query(
+                    "CREATE TABLE IF NOT EXISTS host_deployment_usage (\
+                     id TEXT PRIMARY KEY, idempotency_key TEXT NOT NULL UNIQUE, \
+                     space_id TEXT NOT NULL, provider_id TEXT NOT NULL, model_id TEXT, \
+                     model_name TEXT NOT NULL, uncached_input INTEGER NOT NULL, \
+                     cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, \
+                     output INTEGER NOT NULL, reasoning INTEGER NOT NULL, \
+                     cost_micro_usd INTEGER NOT NULL, cache_savings_micro_usd INTEGER NOT NULL, \
+                     created_at INTEGER NOT NULL, month_key TEXT NOT NULL, day_key TEXT NOT NULL)",
+                )
+                .execute(&pool)
+                .await
+                .expect("the v16 host_deployment_usage shape");
                 continue;
             }
             sqlx::query(statement)
@@ -700,6 +848,27 @@ mod tests {
                     .expect("the space_invitations columns");
             assert!(columns.iter().any(|name| name == "landing_kind"));
             assert!(columns.iter().any(|name| name == "landing_id"));
+            let config_columns: Vec<String> =
+                sqlx::query_scalar("SELECT name FROM pragma_table_info('host_deployment_config')")
+                    .fetch_all(&upgraded)
+                    .await
+                    .expect("the deployment config columns");
+            assert!(config_columns.iter().any(|name| name == "web_search_json"));
+            assert!(
+                config_columns
+                    .iter()
+                    .any(|name| name == "sealed_web_search_api_key")
+            );
+            let usage_columns: Vec<String> =
+                sqlx::query_scalar("SELECT name FROM pragma_table_info('host_deployment_usage')")
+                    .fetch_all(&upgraded)
+                    .await
+                    .expect("the deployment usage columns");
+            assert!(
+                usage_columns
+                    .iter()
+                    .any(|name| name == "web_search_requests")
+            );
             let version: i64 = sqlx::query_scalar("PRAGMA user_version")
                 .fetch_one(&upgraded)
                 .await
@@ -730,6 +899,27 @@ mod tests {
                 .await
                 .expect("the host_spaces columns");
         assert!(space_columns.iter().any(|name| name == "compute_pool"));
+        let config_columns: Vec<String> =
+            sqlx::query_scalar("SELECT name FROM pragma_table_info('host_deployment_config')")
+                .fetch_all(&pool)
+                .await
+                .expect("the deployment config columns");
+        assert!(config_columns.iter().any(|name| name == "web_search_json"));
+        assert!(
+            config_columns
+                .iter()
+                .any(|name| name == "sealed_web_search_api_key")
+        );
+        let usage_columns: Vec<String> =
+            sqlx::query_scalar("SELECT name FROM pragma_table_info('host_deployment_usage')")
+                .fetch_all(&pool)
+                .await
+                .expect("the deployment usage columns");
+        assert!(
+            usage_columns
+                .iter()
+                .any(|name| name == "web_search_requests")
+        );
         let compute_pool_default: (String, i64, Option<String>) = sqlx::query_as(
             "SELECT type, \"notnull\", dflt_value FROM pragma_table_info('host_spaces') \
              WHERE name = 'compute_pool'",

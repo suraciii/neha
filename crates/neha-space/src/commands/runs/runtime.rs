@@ -46,6 +46,7 @@ mod redaction;
 mod screen;
 #[cfg(test)]
 mod tests;
+mod web;
 
 #[cfg(test)]
 pub(crate) use self::mcp::{computer_mcp_action_result, computer_mcp_denial};

@@ -1102,6 +1102,7 @@ impl RemoteRuntime {
                         status: ActionStatus::Unknown,
                         output: ToolOutput::full(message.clone()),
                         error: Some(message),
+                        usage: Box::new(neha::usage::Usage::default()),
                     },
                     None,
                 ),
@@ -1112,6 +1113,7 @@ impl RemoteRuntime {
                         status: ActionStatus::Unknown,
                         output: ToolOutput::full(OFFLINE.to_owned()),
                         error: Some(OFFLINE.to_owned()),
+                        usage: Box::new(neha::usage::Usage::default()),
                     },
                     None,
                 ),
@@ -1120,6 +1122,7 @@ impl RemoteRuntime {
                         status: ActionStatus::TimedOut,
                         output: ToolOutput::full("timed out"),
                         error: Some("timed out".to_owned()),
+                        usage: Box::new(neha::usage::Usage::default()),
                     },
                     None,
                 ),
@@ -1373,6 +1376,7 @@ impl RemoteRuntime {
                 status: ActionStatus::Unknown,
                 output: ToolOutput::full(message.clone()),
                 error: Some(message),
+                usage: Box::new(neha::usage::Usage::default()),
             },
             // The frame never left, and a process call is not replayed: the
             // call's outcome is the same unknown as a channel that went away.
@@ -1380,11 +1384,13 @@ impl RemoteRuntime {
                 status: ActionStatus::Unknown,
                 output: ToolOutput::full(OFFLINE.to_owned()),
                 error: Some(OFFLINE.to_owned()),
+                usage: Box::new(neha::usage::Usage::default()),
             },
             Err(_) => ActionResult {
                 status: ActionStatus::TimedOut,
                 output: ToolOutput::full("timed out"),
                 error: Some("timed out".to_owned()),
+                usage: Box::new(neha::usage::Usage::default()),
             },
         }
     }

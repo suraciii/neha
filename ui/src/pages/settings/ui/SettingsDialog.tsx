@@ -11,6 +11,7 @@ import type {
   CatalogModelMatch,
   CatalogStatus,
   CatalogVendor,
+  Commands,
   Computer,
   ComputerMcpConfigResult,
   ComputerMcpServerConfig,
@@ -480,6 +481,8 @@ export interface SettingsDialogProps {
   hostIdentity?: HostMe | null;
   /** From SettingsPage's shell-owned Host identity writer. */
   onHostIdentityChange?: (identity: HostMe | null) => void;
+  /** The command channel the Web search fold reads and writes through. */
+  commands?: Commands;
   /** From SettingsPage's shell-owned sign-out self-lockout guard. */
   lockedOutIfSignedOut?: boolean;
   /** Reads and changes individual notification mutes through the same store as the menus. */
@@ -1184,6 +1187,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 defaultThinking={props.state.defaultThinking}
                 vendors={props.state.vendors}
                 catalog={props.state.catalog}
+                commands={props.commands}
                 admin={props.state.account.is_admin}
                 busy={props.state.busy}
                 policiesStatus={props.state.policiesStatus}

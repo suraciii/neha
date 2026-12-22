@@ -26,7 +26,7 @@ pub const MODEL_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(120);
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use neha::error::ErrorCode;
-use neha::model::ReasoningCapture;
+use neha::model::{NativeWebSearchSpec, ReasoningCapture, WebActivityRecord};
 use neha::surface::{ProviderProtocol, Thinking, ThinkingApi, ThinkingLevel};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -41,6 +41,7 @@ mod loop_model;
 mod openai_chat;
 mod openai_responses;
 pub mod speech;
+pub mod web;
 
 pub use catalog::{
     Catalog, CatalogCache, CatalogError, CatalogLookup, CatalogModel, CatalogModelSearchHit,
@@ -56,6 +57,10 @@ pub use speech::{
     CosyVoiceRequest, CosyVoiceSession, RealtimeSttRequest, RealtimeSttSession, SpeechAudioFormat,
     SttDialect, SttEvent, SynthesizeRequest, SynthesizeStream, TranscribeReply, TranscribeRequest,
     TtsEvent,
+};
+pub use web::{
+    NativeSearchCapability, NativeSearchCost, NativeSearchStrategy, block_native_search,
+    clear_native_search_block, native_search_capability, native_search_is_blocked,
 };
 
 #[cfg(test)]
@@ -209,6 +214,8 @@ pub struct ChatReply {
     pub reported_cost_micro_usd: Option<u64>,
     /// Provider-native state the next step may need.
     pub continuation: Option<neha::Continuation>,
+    /// Native searches and page reads the Provider performed inside this reply.
+    pub web_activities: Vec<WebActivityRecord>,
 }
 
 /// A request to a Provider.
@@ -221,6 +228,8 @@ pub struct ChatRequest<'a> {
     pub model: &'a str,
     /// The Provider's identifier, so native state can be matched to it.
     pub provider: &'a str,
+    /// The Provider's vendor id, when the connection names one.
+    pub vendor: Option<&'a str>,
     /// Whether this call targets an Operator-configured Deployment Provider or
     /// a tenant-configured Space/Personal Provider.
     pub provider_scope: ProviderScope,
@@ -255,6 +264,11 @@ pub struct ChatRequest<'a> {
     /// The tools stay in the request so the cached prefix keeps them; only
     /// the Model's choice is disabled.
     pub disable_tools: bool,
+    /// The vendor-native web tools this conversational step enables.
+    ///
+    /// Private calls pass `None`; adapters also refuse these fields whenever
+    /// `disable_tools` is true, whatever the caller supplied.
+    pub native_web_search: Option<NativeWebSearchSpec>,
     /// Receives each non-empty text increment as the Provider streams it,
     /// before the complete reply exists.
     ///
@@ -309,6 +323,7 @@ impl ChatRequest<'_> {
             api_key: self.api_key,
             model: self.model,
             provider: self.provider,
+            vendor: self.vendor,
             provider_scope: self.provider_scope,
             messages: self.messages.clone(),
             tools: self.tools.clone(),
@@ -320,6 +335,7 @@ impl ChatRequest<'_> {
             allow_empty: self.allow_empty,
             cache_key: self.cache_key.clone(),
             disable_tools: self.disable_tools,
+            native_web_search: self.native_web_search,
             on_text_delta: Some(sink),
             on_text_restart: self.on_text_restart.clone(),
         }
@@ -359,6 +375,8 @@ pub struct ModelClient {
     unrestricted: bool,
     policy: RetryPolicy,
     security: neha_net::net::SecurityPolicy,
+    /// The dedicated no-redirect pool used by built-in and Provider web APIs.
+    web: OnceLock<Result<Arc<reqwest::Client>, String>>,
 }
 
 /// One family of Provider HTTP pools.
@@ -495,7 +513,52 @@ impl ModelClient {
             unrestricted,
             policy: RetryPolicy::default(),
             security,
+            web: OnceLock::new(),
         })
+    }
+
+    /// Returns the dedicated `web_fetch`/Tools API pool.
+    fn web_client(&self) -> Result<&Arc<reqwest::Client>, ModelError> {
+        let cell = self.web.get_or_init(|| {
+            let builder = reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(5))
+                .timeout(web::fetch::FETCH_TIMEOUT);
+            let builder = neha_net::net::apply_web_fetch_policy(builder, &self.security)
+                .map_err(|error| error.to_string())?;
+            builder
+                .build()
+                .map(Arc::new)
+                .map_err(|error| error.to_string())
+        });
+        cell.as_ref().map_err(|detail| ModelError::Transport {
+            kind: TransportKind::Other,
+            detail: detail.clone(),
+        })
+    }
+
+    /// Returns a fresh resolver for per-redirect DNS preflight.
+    pub(crate) fn web_fetch_resolver(&self) -> neha_net::net::WebFetchResolver {
+        neha_net::net::WebFetchResolver::new(self.security.clone())
+    }
+
+    /// Opens an HTTPS-only Provider web API request on the dedicated pool.
+    pub(crate) fn post_web_api(&self, url: &str) -> Result<reqwest::RequestBuilder, ModelError> {
+        let parsed = reqwest::Url::parse(url).map_err(|_| ModelError::Transport {
+            kind: TransportKind::Policy,
+            detail: "the web API address is not a valid URL".to_owned(),
+        })?;
+        if parsed.scheme() != "https"
+            || parsed.host_str().is_none()
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+        {
+            return Err(ModelError::Transport {
+                kind: TransportKind::Policy,
+                detail: "credentialed web APIs require HTTPS without embedded credentials"
+                    .to_owned(),
+            });
+        }
+        Ok(self.web_client()?.post(url))
     }
 
     /// Returns the shared pool for hosting structure tests.
@@ -1010,6 +1073,16 @@ fn estimate_request(request: &ChatRequest<'_>) -> neha::billing::CallEstimate {
         max_output_tokens: request.max_output.unwrap_or(0),
         audio_milliseconds: 0,
         tts_characters: 0,
+        web_search_requests: request
+            .native_web_search
+            .filter(|_| web::native_fields_enabled(request))
+            .map_or(0, |spec| {
+                u64::from(if spec.enable_search {
+                    if spec.max_uses == 0 { 6 } else { spec.max_uses }
+                } else {
+                    0
+                })
+            }),
     }
 }
 
@@ -2101,6 +2174,23 @@ mod tests {
     }
 
     #[test]
+    fn native_search_reservation_uses_the_requested_cap_and_disappears_when_tools_are_disabled() {
+        use neha::model::NativeWebSearchSpec;
+
+        let mut native = request("https://api.deepseek.com/v1", "sk-test");
+        native.vendor = Some("deepseek");
+        native.model = "deepseek-flash";
+        native.native_web_search = Some(NativeWebSearchSpec {
+            enable_search: true,
+            enable_fetch: true,
+            max_uses: 3,
+        });
+        assert_eq!(super::estimate_request(&native).web_search_requests, 3);
+        native.disable_tools = true;
+        assert_eq!(super::estimate_request(&native).web_search_requests, 0);
+    }
+
+    #[test]
     fn two_policies_in_one_process_keep_their_own_egress_rules() {
         let local = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
         let strict = ModelClient::new(neha_net::net::SecurityPolicy {
@@ -2311,6 +2401,7 @@ mod tests {
             api_key,
             model: "test-model",
             provider: "test-provider",
+            vendor: None,
             provider_scope: ProviderScope::Space,
             tools: Vec::new(),
             messages: vec![
@@ -2325,6 +2416,7 @@ mod tests {
             allow_empty: false,
             cache_key: None,
             disable_tools: false,
+            native_web_search: None,
             on_text_delta: None,
             on_text_restart: None,
         }

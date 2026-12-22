@@ -990,6 +990,7 @@ fn outside_taint_reads_subagent_deliveries_detail_reads_and_watcher_triggers() {
             usage: None,
             decision: None,
             consumed_deliveries: vec![clean],
+            web_activities: Vec::new(),
         }],
     );
     assert!(

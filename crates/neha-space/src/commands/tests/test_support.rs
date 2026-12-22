@@ -261,6 +261,8 @@ pub(super) fn pending(state: &State, bot: Id, chat: Id, acting: Id) -> PendingRu
         },
         api_key: "key".to_owned(),
         thinking: None,
+
+        web_search: Default::default(),
     }
 }
 

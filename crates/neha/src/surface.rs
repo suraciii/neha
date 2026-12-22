@@ -52,8 +52,9 @@ pub use messaging::{
 pub use providers::{
     CatalogSearch, ModelDeclaration, ModelFieldSources, ModelOverrideField, ModelOverrides,
     ModelSet, ModelSetEnabled, ModelSource, ProviderAdd, ProviderConnect, ProviderDiscoveryMode,
-    ProviderEdit, ProviderPreview, ProviderProtocol, ProviderTest, Thinking, ThinkingApi,
-    ThinkingLevel, ThinkingLevelInput, ThinkingOption, ThinkingOverride,
+    ProviderEdit, ProviderPreview, ProviderProtocol, ProviderTest, StoredWebSearchConfig, Thinking,
+    ThinkingApi, ThinkingLevel, ThinkingLevelInput, ThinkingOption, ThinkingOverride,
+    WebSearchConfigView, WebSearchMode, WebSearchProviderKind, WebSearchSettingsView,
 };
 pub use runs::{
     ActionDetail, RunCreatedBot, RunItemDetail, RunItemDetailResult, RunItemTarget, RunList,
@@ -69,7 +70,7 @@ pub use usage::{
 };
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 44;
+pub const PROTOCOL_VERSION: u16 = 45;
 
 /// The oldest protocol version this build still accepts.
 ///

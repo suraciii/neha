@@ -44,3 +44,4 @@ mod suggestions;
 mod test_support;
 mod trust_core;
 mod vault;
+mod web_search;

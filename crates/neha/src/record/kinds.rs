@@ -336,6 +336,8 @@ event_kinds! {
         UserInFlightMode(super::UserInFlightMode) => "neha.user.in_flight_mode",
         /// A User changed how often a Bot asks before acting.
         UserApprovalMode(super::UserApprovalMode) => "neha.user.approval_mode",
+        /// A User changed their personal web search configuration.
+        UserWebSearchSet(super::UserWebSearchSet) => "neha.user.web_search_set",
         /// A User chose the Bot that is their default entry point.
         UserPrimaryBotSet(super::UserPrimaryBotSet) => "neha.user.primary_bot_set",
         /// A User added a plain-language approval exception.

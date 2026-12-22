@@ -8,6 +8,8 @@ import type {
   SubagentActivity,
   ToolAction,
   Usage,
+  WebActivityRecord,
+  WebSource,
 } from "@/shared/api";
 
 interface RunActivityDeps {
@@ -295,6 +297,29 @@ export function createRunActivity(deps: RunActivityDeps) {
     updateGroupActivity(run, update);
   }
 
+  // The Run's Model ran web searches or page reads natively inside one step.
+  // The reply and the step record the same list, so the newest word for a step
+  // replaces it and each record shows once. An empty list changes nothing: a
+  // step from an older Space omits the field it never recorded.
+  function noteWebActivities(run: string, step: number, activities: WebActivityRecord[]) {
+    if (activities.length === 0) return;
+    const update = (current: RunActivity | null): RunActivity | null => {
+      if (!current || current.run !== run) return current;
+      const others = (current.webActivities ?? []).filter((entry) => entry.step !== step);
+      const next = [...others, { step, activities }].sort((left, right) => left.step - right.step);
+      return { ...current, webActivities: next };
+    };
+    setActivity((current) => {
+      const next = update(current);
+      return next === current ? current : withRunState(run, next);
+    });
+    setStoppedActivity((current) => {
+      const next = update(current);
+      return next === current ? current : withRunState(run, next);
+    });
+    updateGroupActivity(run, update);
+  }
+
   // The plan the page knows for one Run, when it knows one.
   function planOf(run: string): PlanEntry[] {
     return plans()[run] ?? [];
@@ -428,6 +453,7 @@ export function createRunActivity(deps: RunActivityDeps) {
     error: string | null,
     image: string | null,
     resultHint: string | null = null,
+    sources: WebSource[] | null = null,
   ) {
     setActivity((current) => {
       if (!current || current.run !== run) return current;
@@ -447,6 +473,7 @@ export function createRunActivity(deps: RunActivityDeps) {
         error: status === "failed" ? error : null,
         image: image ?? known?.image ?? null,
         ...(resultHint ? { resultHint } : {}),
+        ...(sources && sources.length > 0 ? { sources } : {}),
       };
       const actions = known
         ? current.actions.map((entry) => (entry.action === action ? done : entry))
@@ -471,6 +498,7 @@ export function createRunActivity(deps: RunActivityDeps) {
         error: status === "failed" ? error : null,
         image: image ?? known?.image ?? null,
         ...(resultHint ? { resultHint } : {}),
+        ...(sources && sources.length > 0 ? { sources } : {}),
       };
       const actions = known
         ? current.actions.map((entry) => (entry.action === action ? done : entry))
@@ -490,6 +518,7 @@ export function createRunActivity(deps: RunActivityDeps) {
     error: string | null,
     image: string | null,
     resultHint: string | null = null,
+    sources: WebSource[] | null = null,
   ) {
     setStoppedActivity((current) => {
       if (!current || current.run !== run) return current;
@@ -506,6 +535,7 @@ export function createRunActivity(deps: RunActivityDeps) {
                 error: status === "failed" ? error : null,
                 image: image ?? entry.image,
                 ...(resultHint ? { resultHint } : {}),
+                ...(sources && sources.length > 0 ? { sources } : {}),
               }
             : entry,
         ),
@@ -571,6 +601,7 @@ export function createRunActivity(deps: RunActivityDeps) {
     setStoppedActivity,
     updateGroupActivity,
     noteStep,
+    noteWebActivities,
     planOf,
     notePlan,
     beginPlanRead,
