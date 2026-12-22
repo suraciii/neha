@@ -2118,6 +2118,7 @@ async fn prepare_postgres_export_in(
     }
 }
 
+#[cfg(feature = "postgres")]
 async fn spool_postgres_export(
     pool: &sqlx::PgPool,
     space_id: Id,
