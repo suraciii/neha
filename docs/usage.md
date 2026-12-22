@@ -68,8 +68,8 @@ the defaults for self-hosted installations:
   existing Computer.
 - `NEHA_MAX_SPACE_FILE_BYTES` caps the File bytes a running Space writes for
   one Space, counting deduplicated content at the `files` level. Unset or `0`
-  means unlimited; a nonzero value must be at least 32 MiB. A P1 deployment
-  can use `10737418240` (10 GiB). At the limit, new File writes return a quota
+  means unlimited; a nonzero value must be at least 32 MiB (for example
+  `10737418240` for 10 GiB). At the limit, new File writes return a quota
   error; existing Files and workspaces stay intact. Operator Space import is
   governed by the archive limits (1 GiB per blob, 16 GiB compressed, 64 GiB
   expanded) and does not consult this cap, so imported content can exceed it

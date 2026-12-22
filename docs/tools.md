@@ -27,7 +27,7 @@ A Hosted Computer keeps its working directory in the Space's home, and the Bot s
 $NEHA_HOME/spaces/<space_id>/workspaces/<computer-id>/<bot-folder>
 ```
 
-New Bots get a folder named from their name at creation; a Bot created before readable folder names keeps `<bot-id>`. A shared Hosted Computer keeps a `shared/` folder beside the Bot folders.
+Each Bot gets its own readable folder named from its name at creation. A shared Hosted Computer keeps a `shared/` folder beside the Bot folders.
 
 On a Hosted Computer, the sandbox mounts the Computer's working directory root at `/workspace` and starts the shell in the Bot's directory inside it; [Computers](computer.md#the-hosted-computer) covers the sandbox and the working directory root it lives in.
 
@@ -60,14 +60,14 @@ In the app, the Chat header's process pill lists the Conversation's running back
 Ask in the Chat. The Bot chooses the tools:
 
 ```bash
-target/debug/neha chat send "Create notes.txt with the text 'remember the milk', then read it back." | tee run.txt
+neha chat send "Create notes.txt with the text 'remember the milk', then read it back." | tee run.txt
 RUN_ID=$(awk '/^  run / {print $2; exit}' run.txt)
 ```
 
 The reply names what the Bot found. The run shows every step and action:
 
 ```bash
-target/debug/neha run show "$RUN_ID"
+neha run show "$RUN_ID"
 ```
 
 ```text
@@ -86,13 +86,13 @@ Run 0193...: succeeded
 A shell command works the same way:
 
 ```bash
-target/debug/neha chat send "Run printf 42 and tell me what it printed."
+neha chat send "Run printf 42 and tell me what it printed."
 ```
 
 Add `--follow` to print steps and actions while the run works:
 
 ```bash
-target/debug/neha chat send --follow "List the workspace, then write a summary."
+neha chat send --follow "List the workspace, then write a summary."
 ```
 
 The final reply still prints on standard output; progress prints on standard error.

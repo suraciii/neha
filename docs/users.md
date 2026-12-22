@@ -37,17 +37,17 @@ On a Hosted Deployment that sends email or offers external sign-in, the Console'
 You can also create the Space invitation from the CLI, with an optional note and, for a link, an optional `--max-uses` (`0` means unlimited):
 
 ```bash
-target/debug/neha invitation create --for "Alice"
-target/debug/neha invitation create --for "Engineering" --max-uses 20
-target/debug/neha invitation create --to alice@example.com --for "Alice"
+neha invitation create --for "Alice"
+neha invitation create --for "Engineering" --max-uses 20
+neha invitation create --to alice@example.com --for "Alice"
 ```
 
 `--to` takes an email address and is available only on a Hosted Deployment that sends email or offers external sign-in; a Local Deployment, or a Hosted Deployment without either, refuses it. A direct invitation admits one Account, so `--to` cannot be combined with `--max-uses`. A link command prints the link once, and in link mode its `--json` form includes the one-time link with the invitation metadata. List the invitations, including used, declined, expired, and revoked ones, with each invitation's kind and recipient, or revoke a pending one:
 
 ```bash
-target/debug/neha invitation list
-target/debug/neha invitation link <invitation-id>
-target/debug/neha invitation revoke <invitation-id>
+neha invitation list
+neha invitation link <invitation-id>
+neha invitation revoke <invitation-id>
 ```
 
 A link invitation's link prints again with `invitation link` while it stays
@@ -56,11 +56,11 @@ pending; only its creator, a Space Owner, or an Admin may print it.
 The invited Account on a Hosted Deployment lists and answers its received direct invitations from its own sign-in:
 
 ```bash
-target/debug/neha invitation received
-target/debug/neha invitation received --json
-target/debug/neha invitation accept <invitation-id>
-target/debug/neha invitation accept <invitation-id> --display-name "Another name"
-target/debug/neha invitation decline <invitation-id>
+neha invitation received
+neha invitation received --json
+neha invitation accept <invitation-id>
+neha invitation accept <invitation-id> --display-name "Another name"
+neha invitation decline <invitation-id>
 ```
 
 `received` lists the invitations addressed to the signed-in Account, and `--json` prints the same answer for scripts. `accept` joins the Space and selects it; `--display-name` supplies another name for that Space when its display name is already taken; `decline` removes the invitation. When the email is unverified, `received` asks for `neha email verify` and prints no invitation. `accept` prints the Space and its public address rather than the one-time handoff URL; its `--json` answer carries only that public address.
@@ -76,8 +76,8 @@ A Local Space's link works only from a device that can reach the machine that ru
 Only the Space Owner changes a role, on Local, Standalone, and Hosted Spaces. In **Members & invitations**, open that User's actions, choose the new role and confirm the change. Or run:
 
 ```bash
-target/debug/neha user list
-target/debug/neha user role <name> admin
+neha user list
+neha user role <name> admin
 ```
 
 The same command with `member` makes that User a Member again. The command takes a display name or an identifier. The Space Owner cannot be demoted or removed.
@@ -87,9 +87,9 @@ The same command with `member` makes that User a Member again. The command takes
 Only the Space Owner transfers the Space, including on a Hosted Space. The Space has one Space Owner at a time; the previous Owner becomes an Admin. In **Members & invitations**, expand **Transfer ownership** and choose the new Space Owner, or run:
 
 ```bash
-target/debug/neha user transfer <name>
+neha user transfer <name>
 # or, when the name is ambiguous:
-target/debug/neha user transfer --id <user-id>
+neha user transfer --id <user-id>
 ```
 
 The receiving User becomes the Space Owner, and the sending User becomes an Admin.
@@ -107,8 +107,8 @@ Only the owner can change access. Other Users see **Who can use it** without edi
 From the CLI, put the Bot's id from `neha bot list` in `BOT_ID` first:
 
 ```bash
-target/debug/neha bot share "$BOT_ID" --everyone
-target/debug/neha bot share "$BOT_ID" --user Grace --user Linus
+neha bot share "$BOT_ID" --everyone
+neha bot share "$BOT_ID" --user Grace --user Linus
 ```
 
 Each User you allow gets a Chat of their own with the Bot. That Chat is private to them: you cannot read it, answer its approvals, or stop its runs. `neha bot list` prints each Bot's sharing and the Chat you have with it.
@@ -142,7 +142,7 @@ Share each Bot with every User you add to the Group. The Group Owner manages Use
 In the browser, choose **New Group** below the Chats in the roster. From the CLI, after you put the Bot's id from `neha bot list` in `BOT_ID`:
 
 ```bash
-target/debug/neha group create "Project room" --user Grace --bot "$BOT_ID"
+neha group create "Project room" --user Grace --bot "$BOT_ID"
 ```
 
 Every member sees an ordinary Group Approval, but only the Acting User can answer it. A Space management Approval is visible to the Group's readers, and only the Acting User or the Bot's owner can answer it. Removing a member stops that member's queued and working Runs in the Group and ends their waiting requests; other members' Runs continue.

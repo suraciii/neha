@@ -21,35 +21,35 @@ All channel system replies, waiting cards, buttons, and summaries follow your Ne
 
 An inbound attachment larger than 32 MiB on WeChat (or 20 MiB download / 50 MiB upload on Telegram) is refused and records no File. Multi-file messages (including Telegram photo albums via `media_group_id`) are combined into a single Message carrying up to 10 Files, and a Bot's reply delivers all generated Files, App Cards, and View Cards cleanly. A WeChat reply carries at most 3500 Unicode characters (4000 on Telegram); a longer reply is split into parts that end with `[i/N]`.
 
-A card from a Board starts with `[看板名 · 任务标题]` (Board name · task title); one from a Group starts with `[群名 · 主题]` (Group name · topic). Only an Approval or Question the User may answer comes from a Board or Group. Ordinary Board and Group results stay in Neha, and a Control or Credential request comes only from the target Bot's Chat.
+A card from a Board starts with `[Board name · Task title]`; one from a Group starts with `[Group name · Topic]` (localized to your Neha UI language). Only an Approval or Question the User may answer comes from a Board or Group. Ordinary Board and Group results stay in Neha, and a Control or Credential request comes only from the target Bot's Chat.
 
 ## Before you connect
 
 | Requirement | Detail |
 | --- | --- |
-| WeChat | 8.0.70 or later, with WeChat ClawBot turned on under **我 → 设置 → 插件** |
+| WeChat | 8.0.70 or later, with WeChat ClawBot turned on under **Me → Settings → Plugins** (`我 → 设置 → 插件`) |
 | Space | A Local, Standalone, or Cluster Space |
 | Account | A signed-in User with a Bot the User can use |
 | Network | Outbound HTTPS only; no public address, open port, or Webhook |
 
-A User connects only their own WeChat account. The connection belongs to that User and talks to the User's Primary Bot. Every Member has one built-in Primary Bot that cannot be deleted or switched to another Bot, so the default target is stable. The User may name another Bot as the target from the CLI; until then, and after the User restores following, the connection follows the Primary Bot.
+A User connects only their own WeChat account. The connection belongs to that User and talks to the User's Primary Bot. Every Member has one built-in Primary Bot that cannot be deleted or switched to another Bot, so the default target is stable. The User may name another Bot as the target from Settings or the CLI; until then, and after the User restores following, the connection follows the Primary Bot.
 
 ## Connect your WeChat account
 
 ### In the browser
 
-1. On the phone, open WeChat 8.0.70 or later, go to **我 → 设置 → 插件 → 微信ClawBot**, and enable it.
-2. Open **Settings → Personal → 消息通道** (the Channels section).
-3. Choose **连接微信** (Connect WeChat), then scan the QR code with the account you want to bind.
+1. On the phone, open WeChat 8.0.70 or later, go to **Me → Settings → Plugins → WeChat ClawBot** (`我 → 设置 → 插件 → 微信ClawBot`), and enable it.
+2. Open **Settings → Channels** (or **Settings → Personal → Channels** on a multi-member or Hosted Space).
+3. Choose **Connect WeChat**, then scan the QR code with the account you want to bind.
 4. Confirm the sign-in on the phone.
 
-The dialog repeats the ClawBot path before the code. When the phone is the only device, choose **保存二维码图片** (Save QR code image) to download the code as a PNG and open it from WeChat's **扫一扫 → 相册**.
+The dialog repeats the ClawBot path before the code. When the phone is the only device, choose **Save QR code image** to download the code as a PNG and open it from WeChat's **Scan → Album**.
 
-The section shows the connection when the phone confirms it. The QR code is valid for five minutes; when it expires, choose **刷新二维码** (Refresh QR code), and the dialog keeps its place while the new code replaces the old one.
+The section shows the connection when the phone confirms it. The QR code is valid for five minutes; when it expires, choose **Refresh QR code**, and the dialog keeps its place while the new code replaces the old one.
 
 A Space holds one WeChat connection per User. A new scan replaces the connection's token and keeps its target choice and sync mode. On a first connection, the channel follows the User's Primary Bot.
 
-The section then shows green **已连接**. Until the first WeChat message, it asks you to send `你好` in WeChat ClawBot, which starts the Chat and opens the 24-hour push window.
+The section then shows green **Connected**. Until the first WeChat message, it asks you to send a message such as `hello` or `你好` in WeChat ClawBot, which starts the Chat and opens the 24-hour push window.
 
 ### From the CLI
 
@@ -80,13 +80,13 @@ Neha ignores any `/start` or message sent in a group, supergroup, or channel cha
 | In Telegram | In Neha |
 | --- | --- |
 | A typed message or reply quote | A User Message in the target Bot's Chat (with quoted context preserved) |
-| A photo album (`media_group_id`) | Batched (~500 ms, up to 10 items) into a single User Message carrying all Files |
-| A voice note (`audio/ogg`) or audio file | Saved as a File attachment for the Bot, with a short localized duration echo |
+| A photo album | Batched briefly (up to 10 items) into a single User Message carrying all Files |
+| A voice note or audio file | Saved as a File attachment for the Bot, with a short localized duration echo |
 | A document or video (up to 20 MiB inbound / 50 MiB outbound) | A File in the Chat |
-| A waiting Approval, Question, Control, or Credential card | Native **Inline Keyboard** buttons (`Allow once`, `Always allow`, `Deny`, option buttons, `Skip`, or `Decline` + secure client link for Vault/Takeover) |
-| Tapping an Inline Keyboard button | Immediately dismisses the button spinner (`answerCallbackQuery`), executes the decision idempotently, and updates the card in place (`editMessageText`) removing old buttons |
-| Settling a card in Web/Desktop/CLI | Automatically clears the stale Telegram Inline Keyboard in place via `editMessageText` |
-| Proactive results & Automations | Delivered immediately without a 24-hour window restriction, with `typing` indicators while the Bot runs |
+| A waiting Approval, Question, Control, or Credential card | Native inline buttons (`Allow once`, `Always allow`, `Deny`, option buttons, `Skip`, or `Decline` plus a secure client link for Vault or takeover) |
+| Tapping an inline button | Executes the decision once and updates the card in place, removing settled buttons |
+| Settling a card in Web, Desktop, or CLI | Automatically clears the stale Telegram inline buttons in place |
+| Proactive results and Automations | Delivered immediately without a 24-hour window restriction, with typing indicators while the Bot runs |
 
 ## Answer a waiting request
 
@@ -130,7 +130,7 @@ A Credential request sends only a reminder to WeChat. Enter the value in a Neha 
 
 The connection has two sync modes:
 
-| Work | 智能同步 (default) | 仅微信对话 |
+| Work | Smart sync (default) | Channel only / WeChat only |
 | --- | --- | --- |
 | A WeChat Run completes or fails | Sent | Sent |
 | A WeChat Run waits on a card | Sent | Sent |
@@ -154,23 +154,23 @@ After the Task owner's background Board Task completes or fails, its result wait
 
 One Task sends a deterministic short report that names the Board, the Task, and whether it completed or failed. Two or more Tasks are merged into one plain-language report; when the merge model is unavailable, times out, or returns unusable text, a deterministic grouped list takes its place. One connection receives one message for a flush, never one message per Task.
 
-A Board Task result follows the proactive rules: 智能同步, an active connection, an open 24-hour window, and no mute covering the Bot, Board, or Space. While a desktop client is actively viewing that Board, that Board's entries are left out of the report. 仅微信对话 sends no Board Task result.
+A Board Task result follows the proactive rules: Smart sync, an active connection, an open 24-hour window, and no mute covering the Bot, Board, or Space. While a desktop client is actively viewing that Board, that Board's entries are left out of the report. Channel-only mode sends no Board Task result.
 
 ### Pages in Run replies
 
 When a Chat Run reply that reaches WeChat carries a Page Card, Neha sends the Page after the reply. The same rules as the Run result decide whether the reply reaches WeChat. Only a Page Card in a Run reply is sent; a later version of the Page is not sent again.
 
-With a public HTTPS address—a Hosted Space, or a Local Space with Remote Access and a public origin—Neha sends `页面：<标题>` and a direct link to `/api/pages/<page>/content?v=<version>`. The Page is not public; the link may ask you to sign in to Neha.
+With a public HTTPS address—a Hosted Space, or a Local Space with Remote Access and a public origin—Neha sends the Page title and a direct link to the Page. The Page is not public; the link may ask you to sign in to Neha.
 
-On a Local Space with no public address and the desktop app running, the desktop app renders a sandboxed preview image and WeChat receives that image. The preview cannot reach the network or Node, times out after five seconds, has a width of 1080 pixels, and is a PNG of at most 2 MiB. If the desktop app is offline or the render times out, Neha sends `已生成页面：<标题>（<要点摘要>），请打开 Neha 客户端查看。`
+On a Local Space with no public address and the desktop app running, the desktop app renders a sandboxed preview image (1080 px wide, up to 2 MiB PNG) and WeChat receives that image. If the desktop app is offline or rendering times out, Neha sends a short text summary prompting you to open the Neha client.
 
 ### The 24-hour window (WeChat)
 
 A proactive WeChat message is one WeChat did not just ask for, and it needs a WeChat message in the last 24 hours. Outside that window, individual proactive messages are skipped rather than flooded, and a bounded, desensitized summary (up to 20 items) is recorded; the next time you send a WeChat message to reopen the 24-hour window, Neha sends one concise digest of what happened while you were away and clears it atomically. Web Push, Telegram, and the desktop app remain available without a 24-hour window.
 
-When the window is closed, Settings keeps the green **已连接** pill and adds a quiet line: `主动推送已暂时休眠：在微信发任意消息，即可恢复未来 24 小时的推送。` Any WeChat message opens a new 24-hour window. A connection that needs a new scan or is paused hides that line, because its real recovery is elsewhere.
+When the window is closed, Settings keeps the green **Connected** pill and adds a quiet note explaining that proactive push is paused until you send any message in WeChat. Any WeChat message opens a new 24-hour window. A connection that needs a new scan or is paused hides that line, because its real recovery is elsewhere.
 
-When about two hours of the window remain—between 1.5 and 2.5 hours—and your own Run is still queued, working, or waiting after more than 120 seconds, or an unpaused Schedule or Watcher Automation you created is active/due within the next 24 hours, an active smart-sync connection sends one reminder: `微信主动推送窗口约 2 小时后到期；回复任意消息即可再延长 24 小时。` 仅微信对话 sends no reminder, and a mute covering the Bot or Space suppresses it. The reminder is sent once in each 24-hour window and any incoming WeChat message renews the window and resets it; a failed attempt is tried again on a later check. The once-per-window mark lives in memory, so a Space restart can send the same window's reminder once more.
+When about two hours of the window remain—between 1.5 and 2.5 hours—and your own Run is still queued, working, or waiting after more than 120 seconds, or an unpaused Schedule or Watcher Automation you created is active or due within the next 24 hours, an active Smart sync connection sends one reminder that the 24-hour push window is about to expire and that replying with any message extends it. Channel-only mode sends no reminder, and a mute covering the Bot or Space suppresses it. The reminder is sent once per 24-hour window and resets whenever an incoming WeChat message renews the window.
 
 A browser client on a desktop can report an Active lease for the Chat, Group, or Board it is being used for. A fresh lease suppresses notifications for another client. [Notifications](notifications.md#desktop-activity) covers the lease and the mutes.
 
@@ -186,13 +186,13 @@ A browser client on a desktop can report an Active lease for the Chat, Group, or
 
 When the connection follows your Primary Bot, the Target Bot dropdown selects **Follow Primary Bot · <name>**. Choosing another Bot updates the target immediately without re-scanning or re-pairing.
 
-The CLI shows a following target as `主 Bot（<名称>）`, or `主 Bot（当前无可用 Bot）` while you have no usable Bot, and an explicit target as that Bot's name.
+The CLI displays a following target as your Primary Bot and an explicit target by that Bot's name.
 
-Each sync mode states what it sends under the control: smart sync answers what you ask in WeChat and pushes scheduled work, long Runs, and waiting requests after you leave the desk, while WeChat only answers what you ask in WeChat. A paused connection shows **暂时中断**, which is a delivery interruption rather than a closed 24-hour window.
+Each sync mode states what it sends under the control: Smart sync answers what you ask in the channel and pushes scheduled work, long Runs, and waiting requests after you leave the desk, while Channel-only mode answers only what you ask in that channel. A paused connection shows **Temporarily interrupted**, which indicates a transient delivery issue rather than a closed 24-hour window.
 
-Naming the current Primary Bot as the target stores following, not an override. A connection created by an earlier version may have the Primary Bot of that time stored as its target; on the next Space start a target that still names the current Primary Bot is cleared to following. A target that names another Bot stays an explicit choice; choose **恢复跟随主 Bot** or run `neha channel target wechat --follow` to follow your Primary Bot again.
+Naming the current Primary Bot as the target stores following rather than a fixed override. To restore following from an explicit target, choose **Follow Primary Bot** in Settings or run `neha channel target <wechat|telegram> --follow`.
 
-Choosing or clearing an explicit target needs no new scan. Your Primary Bot cannot be deleted or changed, so the connection keeps following it. Deleting a Bot never disconnects WeChat: if the deleted Bot was your explicit target, the target clears and the connection follows your Primary Bot. If you can no longer use an explicit target, the connection falls back to your Primary Bot. A disconnect removes the connection and its credentials.
+Choosing or clearing an explicit target needs no new scan. Your Primary Bot cannot be deleted or changed, so the connection keeps following it. Deleting a Bot never disconnects WeChat or Telegram: if the deleted Bot was your explicit target, the target clears and the connection falls back to your Primary Bot. A disconnect removes the connection and its credentials.
 
 ## Security and privacy
 
@@ -214,16 +214,16 @@ A disconnect removes the connection, its sealed token, its persisted delivered c
 
 | What you see | What to do |
 | --- | --- |
-| The QR code expired | Choose **刷新二维码** to replace it in place, or **连接微信** again. A code lasts five minutes. |
-| A single phone cannot scan its own screen | Choose **保存二维码图片**, then open WeChat's **扫一扫 → 相册**. |
-| The connection says 需重新扫码, or WeChat rejects the token with `-14` | Choose **重新扫码**. The Space does not retry a token WeChat rejected. |
-| The connection says 暂时中断 | Delivery paused temporarily; the Space retries and a new WeChat message resumes it. Scan again if it persists. |
-| The section shows the 主动推送已暂时休眠 line, and results stop arriving | The 24-hour window is closed. Send any message in WeChat to open a new one; the connection stays **已连接**. |
-| The section says the channel is unavailable | An Operator turned off `channel_weixin` or `channel_telegram` under `[features]` (or `NEHA_FEATURE_CHANNEL_WEIXIN=false` / `NEHA_FEATURE_CHANNEL_TELEGRAM=false`) for the Deployment. Settings keeps the 消息通道 entry and states that the channel is unavailable; ask the Operator to enable it. |
+| The QR code expired | Choose **Refresh QR code** to replace it in place, or **Connect WeChat** again. A code lasts five minutes. |
+| A single phone cannot scan its own screen | Choose **Save QR code image**, then open WeChat's **Scan → Album**. |
+| The connection asks to scan again, or WeChat rejects the token with `-14` | Choose **Scan again**. The Space does not retry a token WeChat rejected. |
+| The connection says **Temporarily interrupted** | Delivery paused temporarily; the Space retries and a new WeChat message resumes it. Scan again if it persists. |
+| Proactive push is shown as paused, and results stop arriving | The 24-hour window is closed. Send any message in WeChat to open a new one; the connection stays **Connected**. |
+| The section says the channel is unavailable | An Operator turned off `channel_weixin` or `channel_telegram` under `[features]` (or `NEHA_FEATURE_CHANNEL_WEIXIN=false` / `NEHA_FEATURE_CHANNEL_TELEGRAM=false`) for the Deployment. Ask the Operator to enable it. |
 | A message in WeChat starts no Run | The connection has no usable Bot. Every Member has a built-in Primary Bot; only a Member of a Local Space without a Hosted sandbox has none before pairing a computer, so pair one and Neha is created. An explicit target that is deleted or unusable falls back to your Primary Bot. |
 | The target Bot is not the one I expected | The connection follows your Primary Bot, which cannot be changed. Set a target with `neha channel target wechat <bot>`, or restore following with `--follow`. |
-| A Board or Group card did not reach WeChat | Only a waiting Approval or Question from a Board or Group is sent. The window, a mute, a fresh desktop view of that Board or Group, or 仅微信对话 also suppresses it. |
-| A Board Task result did not reach WeChat | The window is closed, 智能同步 is off, a mute covers the Bot or Board, or a desktop client is viewing that Board. A canceled Task sends nothing. |
+| A Board or Group card did not reach WeChat | Only a waiting Approval or Question from a Board or Group is sent. The window, a mute, a fresh desktop view of that Board or Group, or Channel-only mode also suppresses it. |
+| A Board Task result did not reach WeChat | The window is closed, Smart sync is off, a mute covers the Bot or Board, or a desktop client is viewing that Board. A canceled Task sends nothing. |
 | A reply is read as a normal message instead of an answer | No single item can take it. Include the card's `#A<n>` or `#Q<tag>`; with one item in your Chat, a bare reply settles only that item. |
 | A long result did not reach WeChat | A fresh desktop Active lease, a mute, or a closed window suppressed it. Open the Chat in Neha. |
 | A Page link asks you to sign in | The Page is not public. Sign in to Neha to read it. |

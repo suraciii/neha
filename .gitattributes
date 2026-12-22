@@ -3,6 +3,7 @@
 
 # Binary assets keep their bytes.
 *.png binary
+*.webp binary
 *.jpg binary
 *.jpeg binary
 *.tif binary

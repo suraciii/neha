@@ -327,8 +327,8 @@ browsers cannot reach individual Spaces.
 The deployment's `NEHA_MAX_SPACES` caps how many active Spaces the whole
 deployment holds, separately from each Account's Space quota. `neha-host`
 enforces it for Space creation and Space import alike, while the shared config
-parses it for every role; `0` or unset means no deployment-wide cap, so a P1
-production deployment should set a concrete value such as `100`. The Supervisor
+parses it for every role; `0` or unset means no deployment-wide cap, so a
+hosted production deployment should set a concrete value such as `100`. The Supervisor
 must mount `data/spaces` at `/spaces` read-only and set
 `NEHA_CONTAINER_SPACES_DIR=/spaces`; `deploy/compose.yml` does both. The
 Supervisor is trusted deployment infrastructure: its read-only mount can see
@@ -869,9 +869,9 @@ Active and queued Runs stop before that cleanup starts, including Runs another
 Member started on a Bot the departing Member owns.
 
 Cleanup is idempotent and retried when the Space opens and in the background.
-If it cannot finish, the leave endpoint answers `503` with code
-`cleanup_pending` and “你已离开，清理将在后台完成”; a client treats that as a
-successful leave. Until cleanup finishes, accepting a new invitation answers
+If it cannot finish immediately, the leave endpoint answers `503` with code
+`cleanup_pending` while cleanup continues in the background; a client treats
+that as a successful leave. Until cleanup finishes, accepting a new invitation answers
 `409` with code `membership_cleanup_pending`. A disabled Space is not opened
 just to clean up a departing Member; its cleanup waits for restore or deletion.
 

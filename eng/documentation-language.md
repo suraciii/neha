@@ -1,6 +1,6 @@
 # Documentation language
 
-These rules govern durable prose in `specs/`, `docs/`, `eng/`, and the entry files `AGENTS.md`, `README.md`, `CONTRIBUTING.md`, `CODING_STANDARDS.md`, `CONTEXT.md`, and `SECURITY.md`. Specification structure, value gates, and anti-code-cache rules live in [specs/AGENTS.md](../specs/AGENTS.md).
+These rules govern durable prose in `specs/`, `docs/`, `eng/`, and the entry files `AGENTS.md`, `README.md`, `CONTRIBUTING.md`, `CODING_STANDARDS.md`, `CONTEXT.md`, and `SECURITY.md`. Specification structure, value gates, and anti-code-cache rules live in [specs/AGENTS.md](../specs/AGENTS.md); product documentation rules for `README.md` and `docs/` live in [docs/AGENTS.md](../docs/AGENTS.md).
 
 ## Language
 
