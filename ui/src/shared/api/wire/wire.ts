@@ -222,6 +222,7 @@ import type {
   WebSearchMode,
   WebSearchProviderKind,
   WebSearchSettingsView,
+  WebSearchTestResult,
   MessageSendResult as WireMessageSendResult,
 } from "@/generated/surface";
 import type {
@@ -490,6 +491,7 @@ export type {
   WebSearchMode,
   WebSearchProviderKind,
   WebSearchSettingsView,
+  WebSearchTestResult,
   WebSource,
 };
 

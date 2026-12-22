@@ -223,27 +223,31 @@ pub struct QuotaCheckContext<'a> {
 /// Checks whether a Model call is permitted right now without acquiring a
 /// reservation guard (used by pre-flight gates before entering the Model loop).
 pub async fn check_quota_allowed(ctx: QuotaCheckContext<'_>) -> Result<(), QuotaRefusal> {
-    evaluate_quota(ctx, None).await.map(|_| ())
+    evaluate_quota(ctx, None, false).await.map(|_| ())
 }
 
 /// Checks whether a Model call is permitted right now and atomically acquires
 /// an RAII [`ReservationGuard`] when a reservation tracker is attached.
+/// An explicitly free call reserves zero and needs no Deployment credit, but
+/// still obeys the Operator's global pause and Space suspension.
 pub async fn check_and_reserve_quota(
     ctx: QuotaCheckContext<'_>,
     reserve_micro_usd: u64,
 ) -> Result<Option<ReservationGuard>, QuotaRefusal> {
-    evaluate_quota(ctx, Some(reserve_micro_usd)).await
+    evaluate_quota(ctx, Some(reserve_micro_usd), true).await
 }
 
 async fn evaluate_quota(
     ctx: QuotaCheckContext<'_>,
     reserve_micro_usd: Option<u64>,
+    allow_free: bool,
 ) -> Result<Option<ReservationGuard>, QuotaRefusal> {
     if ctx.scope == ProviderScope::Personal {
         return Ok(None);
     }
     let mut deployment_budget = None;
     if ctx.scope == ProviderScope::Deployment {
+        let free_call = allow_free && reserve_micro_usd == Some(0) && ctx.model_priced;
         let Some((delegated, space_id)) = ctx.delegated_models.zip(ctx.space_id) else {
             return Err(QuotaRefusal::DeploymentPaused);
         };
@@ -286,6 +290,7 @@ async fn evaluate_quota(
             })?;
         let credit = match delegated.space_credit(space_id).await {
             Ok(Some(credit)) => credit,
+            Ok(None) if free_call => return Ok(None),
             Ok(None) => {
                 return Err(QuotaRefusal::SpaceCreditExhausted {
                     granted_micro_usd: 0,
@@ -308,6 +313,9 @@ async fn evaluate_quota(
         }
         if credit.suspended {
             return Err(QuotaRefusal::SpaceCreditSuspended);
+        }
+        if free_call {
+            return Ok(None);
         }
         let effective_spent = credit.spent_micro_usd.saturating_add(unsynced);
         let effective_remaining = credit.remaining_micro_usd.saturating_sub(unsynced);

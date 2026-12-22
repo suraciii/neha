@@ -3437,21 +3437,49 @@ const app = {
   "settings.webSearch.provider": "Search provider",
   "settings.webSearch.provider.auto": "Automatic",
   "settings.webSearch.provider.auto.hint":
-    "Reuses a DeepSeek provider key when one is available, or the Model's built-in search.",
+    "Reuses a DeepSeek provider key when one is available, uses Deployment hosted search, or uses the Model's built-in search.",
   "settings.webSearch.provider.deepseek": "DeepSeek Search",
   "settings.webSearch.provider.deepseek.hint":
     "Standalone DeepSeek search at $0.75 per 1,000 searches. It needs a DeepSeek Search API key.",
-  "settings.webSearch.provider.later": "More search providers are coming later.",
-  "settings.webSearch.key": "DeepSeek Search API key",
-  "settings.webSearch.key.placeholder": "Paste a DeepSeek Search API key",
+  "settings.webSearch.provider.tavily": "Tavily",
+  "settings.webSearch.provider.tavily.hint":
+    "Uses the Tavily Search API with a saved Tavily API key. Tavily bills your own account.",
+  "settings.webSearch.provider.brave": "Brave",
+  "settings.webSearch.provider.brave.hint":
+    "Uses the Brave Search API with a saved Brave Search API key. Brave bills your own account.",
+  "settings.webSearch.provider.searxng": "SearXNG",
+  "settings.webSearch.provider.searxng.hint":
+    "Uses your SearXNG instance. Enter its Base URL; SearXNG needs no API key.",
+  "settings.webSearch.baseUrl": "SearXNG base URL",
+  "settings.webSearch.baseUrl.placeholder": "https://search.example.com",
+  "settings.webSearch.baseUrl.hint":
+    "The http:// or https:// URL of your SearXNG instance. No API key is needed.",
+  "settings.webSearch.baseUrl.required": "Enter the SearXNG base URL.",
+  "settings.webSearch.baseUrl.invalid":
+    "Enter an http:// or https:// URL without credentials, a query, or a fragment.",
+  "settings.webSearch.baseUrl.missingShort": "no URL",
+  "settings.webSearch.key.deepseek": "DeepSeek Search API key",
+  "settings.webSearch.key.tavily": "Tavily API key",
+  "settings.webSearch.key.brave": "Brave Search API key",
+  "settings.webSearch.key.placeholder.deepseek": "Paste a DeepSeek Search API key",
+  "settings.webSearch.key.placeholder.tavily": "Paste a Tavily API key",
+  "settings.webSearch.key.placeholder.brave": "Paste a Brave Search API key",
   "settings.webSearch.key.hint.none":
-    "Required for DeepSeek Search. The key is stored sealed and never shown again.",
+    "Required for the selected provider. The key is stored sealed and never shown again.",
   "settings.webSearch.key.hint.saved": "A key is saved. Leave this empty to keep it.",
   "settings.webSearch.key.hint.clear": "The saved key will be removed when you save.",
+  "settings.webSearch.key.hint.rebound":
+    "The saved key will be removed when you save because the provider changes. Enter a new key for the new provider.",
   "settings.webSearch.key.clear": "Remove the saved key",
   "settings.webSearch.key.savedShort": "key saved",
   "settings.webSearch.key.missingShort": "no key",
   "settings.webSearch.save": "Save",
+  "settings.webSearch.test": "Test",
+  "settings.webSearch.test.hint":
+    "Checks the saved settings for this scope with one search. Save first to test changes.",
+  "settings.webSearch.test.ok.one": "{provider} returned 1 result.",
+  "settings.webSearch.test.ok.many": "{provider} returned {count} results.",
+  "settings.webSearch.test.error": "The search test failed.",
   "settings.webSearch.saved": "Web search settings saved.",
   "settings.webSearch.loadFailed": "Web search settings could not be read.",
   "settings.webSearch.unavailable": "Unavailable",

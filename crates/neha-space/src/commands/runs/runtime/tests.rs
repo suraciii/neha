@@ -175,6 +175,7 @@ async fn web_search_without_a_supply_refuses_and_its_meter_records_one_billable_
     );
 
     let resolved = ResolvedClientSearch {
+        provider: neha::surface::WebSearchProviderKind::DeepSeek,
         base_url: "https://api.deepseek.com".to_owned(),
         api_key: "sk-test".to_owned(),
         provider_id: Id::from_deterministic(0, &[b"space-web-search"]),
@@ -184,7 +185,8 @@ async fn web_search_without_a_supply_refuses_and_its_meter_records_one_billable_
     };
     assert_eq!(
         resolved.source(),
-        ClientSearchSource::DeepSeek {
+        ClientSearchSource::Dedicated {
+            provider: neha::surface::WebSearchProviderKind::DeepSeek,
             scope: neha::usage::ProviderScope::Space,
         }
     );
@@ -221,6 +223,70 @@ async fn web_search_without_a_supply_refuses_and_its_meter_records_one_billable_
     assert_eq!(rows[0].call_kind, UsageCallKind::WebSearch);
     assert_eq!(rows[0].usage.web_search_requests, 1);
     assert_eq!(rows[0].cost_micro_usd, 750);
+}
+
+#[tokio::test]
+async fn web_search_refuses_a_cooling_explicit_provider_before_any_network_call() {
+    let directory = tempfile::tempdir().unwrap();
+    let (space, owner, computer, bot, chat, run) = protocol_space().await;
+    let base_url = "https://searxng-cooling.example";
+    space
+        .record(
+            Id::new(),
+            "web-search-cooling",
+            vec![EventDraft::new(
+                EventKind::SpaceUpdated,
+                Author::User(owner),
+                json!({"web_search": {
+                    "mode": "auto",
+                    "provider": "searxng",
+                    "base_url": base_url,
+                }}),
+            )],
+            json!({}),
+        )
+        .await;
+    neha_model_client::web::cooldown::record_failure(
+        neha_model_client::web::SearchBackend::Searxng,
+        base_url,
+        &neha_model_client::web::WebError::Timeout,
+    );
+    let groups = GroupLocks::default();
+    let inner = Arc::new(RunRuntime::Managed(
+        neha_computer::LocalRuntime::new(directory.path()).unwrap(),
+    ));
+    let mut runtime = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    runtime.plane = Some(space.plane.as_ref());
+
+    let refused = runtime.web_search_call("current events").await;
+    neha_model_client::web::cooldown::clear(
+        neha_model_client::web::SearchBackend::Searxng,
+        base_url,
+    );
+    assert_eq!(refused.status, neha_computer::ActionStatus::Failed);
+    assert!(
+        refused
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("cooling down")),
+        "the runtime reports the cooldown instead of calling the provider: {:?}",
+        refused.error
+    );
+    assert_eq!(
+        *refused.usage,
+        neha::usage::Usage::default(),
+        "a cooldown refusal spends no search request"
+    );
+    assert!(
+        space
+            .plane
+            .store
+            .record()
+            .usage_records(Some(owner), None, false)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 /// One Computer as the live State holds it.

@@ -6,6 +6,7 @@ import type {
   StoredWebSearchConfig,
   WebSearchConfigView,
   WebSearchSettingsView,
+  WebSearchTestResult,
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import WebSearchSection from "./WebSearchSection";
@@ -26,9 +27,21 @@ function settings(overrides: Partial<WebSearchSettingsView> = {}): WebSearchSett
   };
 }
 
+const defaultTestResult: WebSearchTestResult = {
+  ok: true,
+  provider: "deepseek",
+  provider_name: "DeepSeek Search",
+  result_count: 3,
+};
+
 // A command surface that answers the read and records each write, applying
-// the write to the next read so the summary reflects what was saved.
-function fakeCommands(initial: WebSearchSettingsView, options: { failRead?: boolean } = {}) {
+// the write to the next read so the summary reflects what was saved. The
+// server drops a saved key when the provider or base URL changes, so the fake
+// does the same.
+function fakeCommands(
+  initial: WebSearchSettingsView,
+  options: { failRead?: boolean; testResult?: WebSearchTestResult } = {},
+) {
   let current = initial;
   let failRead = options.failRead ?? false;
   const calls: { name: string; args: unknown }[] = [];
@@ -41,6 +54,9 @@ function fakeCommands(initial: WebSearchSettingsView, options: { failRead?: bool
       }
       return current;
     }
+    if (name === "web_search_test") {
+      return options.testResult ?? defaultTestResult;
+    }
     if (name !== "space_web_search_set" && name !== "personal_web_search_set") {
       throw new Error(`unexpected command ${name}`);
     }
@@ -49,15 +65,23 @@ function fakeCommands(initial: WebSearchSettingsView, options: { failRead?: bool
       api_key?: string;
       clear_api_key: boolean;
     };
+    const previous = name === "space_web_search_set" ? current.space : current.personal;
+    const slotChanged =
+      previous === undefined ||
+      previous.provider !== request.config.provider ||
+      (previous.base_url ?? "") !== (request.config.base_url ?? "");
     const stored: WebSearchConfigView = {
       mode: request.config.mode,
       provider: request.config.provider,
+      ...(request.config.base_url === undefined ? {} : { base_url: request.config.base_url }),
       has_api_key:
-        request.api_key !== undefined
-          ? true
-          : request.clear_api_key
-            ? false
-            : current.space.has_api_key,
+        request.config.provider === "searxng"
+          ? false
+          : request.api_key !== undefined
+            ? true
+            : request.clear_api_key || slotChanged
+              ? false
+              : previous.has_api_key,
     };
     current =
       name === "space_web_search_set"
@@ -84,6 +108,13 @@ function expand(view: ReturnType<typeof render>) {
   flush(() => fireEvent.click(trigger));
 }
 
+function summaryOf(view: ReturnType<typeof render>, scope: "space" | "personal" = "space") {
+  return (
+    view.container.querySelector<HTMLElement>(`[data-web-search-summary="${scope}"]`)
+      ?.textContent ?? ""
+  );
+}
+
 beforeEach(() => {
   setLocale("en-US");
 });
@@ -98,11 +129,8 @@ describe("WebSearchSection", () => {
     const { commands, command, calls } = fakeCommands(settings());
     const onNote = vi.fn();
     const view = renderSection(commands, "space", onNote);
-    const summary = () =>
-      view.container.querySelector<HTMLElement>('[data-web-search-summary="space"]')?.textContent ??
-      "";
 
-    await waitFor(() => expect(summary()).toBe("Automatic · DeepSeek Search · key saved"));
+    await waitFor(() => expect(summaryOf(view)).toBe("Automatic · DeepSeek Search · key saved"));
     await waitFor(() => expect(command).toHaveBeenCalledWith("web_search_get"));
     // The key itself is never in the view: only whether one is saved.
     expect(view.container.textContent).not.toContain("sk-");
@@ -115,7 +143,7 @@ describe("WebSearchSection", () => {
     flush(() => fireEvent.click(off));
     flush(() => fireEvent.click(view.getByRole("button", { name: "Save" })));
 
-    await waitFor(() => expect(summary()).toBe("Off"));
+    await waitFor(() => expect(summaryOf(view)).toBe("Off"));
     expect(calls.at(-1)).toEqual({
       name: "space_web_search_set",
       args: {
@@ -129,11 +157,7 @@ describe("WebSearchSection", () => {
   it("sends a new key as a write and clears a saved key when asked", async () => {
     const { commands, calls } = fakeCommands(settings());
     const view = renderSection(commands);
-    await waitFor(() =>
-      expect(view.container.querySelector('[data-web-search-summary="space"]')?.textContent).toBe(
-        "Automatic · DeepSeek Search · key saved",
-      ),
-    );
+    await waitFor(() => expect(summaryOf(view)).toBe("Automatic · DeepSeek Search · key saved"));
 
     expand(view);
     const input = view.container.querySelector<HTMLInputElement>(
@@ -177,9 +201,163 @@ describe("WebSearchSection", () => {
         clear_api_key: true,
       }),
     );
+    await waitFor(() => expect(summaryOf(view)).toBe("Automatic · DeepSeek Search · no key"));
+  });
+
+  it("offers all five providers and saves a SearXNG base URL without a key field", async () => {
+    const { commands, calls } = fakeCommands(
+      settings({ space: config({ provider: "auto", has_api_key: false }) }),
+    );
+    const view = renderSection(commands);
+    await waitFor(() => expect(summaryOf(view)).toBe("Automatic"));
+
+    expand(view);
+    const select = view.container.querySelector<HTMLSelectElement>(
+      'select[name="web_search_provider"]',
+    );
+    if (!select) throw new Error("missing provider select");
+    expect(Array.from(select.options).map((option) => option.value)).toEqual([
+      "auto",
+      "deepseek",
+      "tavily",
+      "brave",
+      "searxng",
+    ]);
+
+    flush(() => fireEvent.change(select, { target: { value: "searxng" } }));
+    expect(view.container.querySelector('input[name="web_search_api_key"]')).toBeNull();
+    const baseUrl = view.container.querySelector<HTMLInputElement>(
+      'input[name="web_search_base_url"]',
+    );
+    if (!baseUrl) throw new Error("missing SearXNG base URL field");
+    flush(() => fireEvent.input(baseUrl, { target: { value: "https://search.example.com/" } }));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Save" })));
+
     await waitFor(() =>
-      expect(view.container.querySelector('[data-web-search-summary="space"]')?.textContent).toBe(
-        "Automatic · DeepSeek Search · no key",
+      expect(summaryOf(view)).toBe("Automatic · SearXNG · https://search.example.com/"),
+    );
+    expect(calls.at(-1)).toEqual({
+      name: "space_web_search_set",
+      args: {
+        config: { mode: "auto", provider: "searxng", base_url: "https://search.example.com/" },
+        clear_api_key: false,
+      },
+    });
+  });
+
+  it("refuses a missing or non-http SearXNG base URL before writing", async () => {
+    const { commands, command } = fakeCommands(
+      settings({ space: config({ provider: "auto", has_api_key: false }) }),
+    );
+    const view = renderSection(commands);
+    await waitFor(() => expect(summaryOf(view)).toBe("Automatic"));
+
+    expand(view);
+    const select = view.container.querySelector<HTMLSelectElement>(
+      'select[name="web_search_provider"]',
+    );
+    if (!select) throw new Error("missing provider select");
+    flush(() => fireEvent.change(select, { target: { value: "searxng" } }));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Save" })));
+    expect(view.getByText("Enter the SearXNG base URL.")).toBeTruthy();
+
+    const baseUrl = view.container.querySelector<HTMLInputElement>(
+      'input[name="web_search_base_url"]',
+    );
+    if (!baseUrl) throw new Error("missing SearXNG base URL field");
+    flush(() => fireEvent.input(baseUrl, { target: { value: "ftp://search.example.com/" } }));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Save" })));
+    expect(
+      view.getByText(
+        "Enter an http:// or https:// URL without credentials, a query, or a fragment.",
+      ),
+    ).toBeTruthy();
+    expect(command.mock.calls.filter(([name]) => name === "space_web_search_set")).toHaveLength(0);
+  });
+
+  it("says a saved key is dropped when the provider changes, and saves the new provider", async () => {
+    const { commands, calls } = fakeCommands(settings());
+    const view = renderSection(commands);
+    await waitFor(() => expect(summaryOf(view)).toBe("Automatic · DeepSeek Search · key saved"));
+
+    expand(view);
+    const select = view.container.querySelector<HTMLSelectElement>(
+      'select[name="web_search_provider"]',
+    );
+    if (!select) throw new Error("missing provider select");
+    flush(() => fireEvent.change(select, { target: { value: "tavily" } }));
+    expect(view.getByText("Tavily API key")).toBeTruthy();
+    expect(
+      view.getByText(
+        "The saved key will be removed when you save because the provider changes. Enter a new key for the new provider.",
+      ),
+    ).toBeTruthy();
+    expect(view.queryByLabelText("Remove the saved key")).toBeNull();
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Save" })));
+    await waitFor(() => expect(summaryOf(view)).toBe("Automatic · Tavily · no key"));
+    expect(calls.at(-1)).toEqual({
+      name: "space_web_search_set",
+      args: {
+        config: { mode: "auto", provider: "tavily" },
+        clear_api_key: false,
+      },
+    });
+  });
+
+  it("tests the saved Space configuration and shows the result count", async () => {
+    const { commands, command } = fakeCommands(settings(), {
+      testResult: {
+        ok: true,
+        provider: "brave",
+        provider_name: "Brave Search",
+        result_count: 4,
+      },
+    });
+    const view = renderSection(commands);
+    await waitFor(() => expect(summaryOf(view)).toBe("Automatic · DeepSeek Search · key saved"));
+
+    expand(view);
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Test" })));
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("web_search_test", { personal: false }),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-web-search-test="ok"]')?.textContent).toContain(
+        "Brave Search returned 4 results.",
+      ),
+    );
+    // The test never turns a key back into the page.
+    expect(view.container.textContent).not.toContain("sk-");
+  });
+
+  it("tests the Personal configuration for the Personal scope and shows a safe failure", async () => {
+    const { commands, command } = fakeCommands(
+      settings({
+        personal: config({ provider: "tavily", has_api_key: true }),
+      }),
+      {
+        testResult: {
+          ok: false,
+          provider: "tavily",
+          provider_name: "Tavily",
+          result_count: 0,
+          error: "the Tavily backend has no usable API key",
+        },
+      },
+    );
+    const view = renderSection(commands, "personal");
+    await waitFor(() => expect(summaryOf(view, "personal")).toBe("Automatic · Tavily · key saved"));
+
+    expand(view);
+    expect(view.container.querySelector('select[name="web_search_provider"]')).not.toBeNull();
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Test" })));
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("web_search_test", { personal: true }),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-web-search-test="error"]')?.textContent).toContain(
+        "the Tavily backend has no usable API key",
       ),
     );
   });
@@ -189,33 +367,22 @@ describe("WebSearchSection", () => {
       settings({ can_edit_space: false, effective: config({ mode: "prefer_native" }) }),
     );
     const view = renderSection(commands);
-    await waitFor(() =>
-      expect(view.container.querySelector('[data-web-search-summary="space"]')?.textContent).toBe(
-        "Automatic · DeepSeek Search · key saved",
-      ),
-    );
+    await waitFor(() => expect(summaryOf(view)).toBe("Automatic · DeepSeek Search · key saved"));
     expand(view);
     expect(view.getByText("Only a Space Admin can change web search settings.")).toBeTruthy();
     expect(view.queryByRole("button", { name: "Save" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Test" })).toBeNull();
     expect(view.container.querySelector('input[name="web_search_api_key"]')).toBeNull();
   });
 
   it("offers a retry when the read fails", async () => {
     const { commands, command } = fakeCommands(settings(), { failRead: true });
     const view = renderSection(commands);
-    await waitFor(() =>
-      expect(view.container.querySelector('[data-web-search-summary="space"]')?.textContent).toBe(
-        "Unavailable",
-      ),
-    );
+    await waitFor(() => expect(summaryOf(view)).toBe("Unavailable"));
     expand(view);
     expect(view.getByText("Web search settings could not be read.")).toBeTruthy();
     flush(() => fireEvent.click(view.getByRole("button", { name: "Try again" })));
-    await waitFor(() =>
-      expect(view.container.querySelector('[data-web-search-summary="space"]')?.textContent).toBe(
-        "Automatic · DeepSeek Search · key saved",
-      ),
-    );
+    await waitFor(() => expect(summaryOf(view)).toBe("Automatic · DeepSeek Search · key saved"));
     expect(command.mock.calls.filter(([name]) => name === "web_search_get")).toHaveLength(2);
   });
 });

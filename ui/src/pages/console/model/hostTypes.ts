@@ -19,6 +19,8 @@ import type {
   AdminSystemView,
   AdminUpdateModelRequest,
   AdminUsageSummary,
+  AdminWebSearchKeyRequest,
+  AdminWebSearchUpdate,
   HostDeploymentConfig,
   HostInvitation,
   HostSpaceCreditGrant,
@@ -110,6 +112,10 @@ export type AdminPreviewProviderInput = AdminPreviewProviderRequest;
 export type AdminPreviewModel = AdminPreviewModelView;
 
 export type AdminUpdateModelInput = AdminUpdateModelRequest;
+
+export type AdminWebSearchUpdateInput = AdminWebSearchUpdate;
+
+export type AdminWebSearchKeyInput = AdminWebSearchKeyRequest;
 
 export type Invitation = HostInvitation;
 

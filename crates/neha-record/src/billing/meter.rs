@@ -541,31 +541,29 @@ impl UsageMeter for RunUsageMeter {
         Box::pin(async move {
             let reserve = estimate_call_reservation_micro_usd(self.pricing.as_ref(), estimate);
             let worker = self.worker_runtime();
-            check_and_reserve_quota(
-                QuotaCheckContext {
-                    store: self.store.as_ref(),
-                    delegated_models: self.delegated_models.as_ref(),
-                    space_id: self.space_id,
-                    reservations: self.reservations.as_ref(),
-                    worker_runtime: worker.as_deref(),
-                    scope: self.scope,
-                    model_name: &self.model_name,
-                    model_priced: self.pricing.is_some(),
-                    acting_user: self.acting_user_id,
-                    now: self.clock.now(),
-                },
-                reserve,
-            )
-            .await
-            .map_err(|refusal| {
-                // A Group conversation is read by every Member, so the acting
-                // Member's exact monthly amounts must stay out of its refusal.
-                if self.call_kind == UsageCallKind::Group {
-                    refusal.privacy_safe().message()
-                } else {
-                    refusal.message()
-                }
-            })
+            let context = QuotaCheckContext {
+                store: self.store.as_ref(),
+                delegated_models: self.delegated_models.as_ref(),
+                space_id: self.space_id,
+                reservations: self.reservations.as_ref(),
+                worker_runtime: worker.as_deref(),
+                scope: self.scope,
+                model_name: &self.model_name,
+                model_priced: self.pricing.is_some(),
+                acting_user: self.acting_user_id,
+                now: self.clock.now(),
+            };
+            check_and_reserve_quota(context, reserve)
+                .await
+                .map_err(|refusal| {
+                    // A Group conversation is read by every Member, so the acting
+                    // Member's exact monthly amounts must stay out of its refusal.
+                    if self.call_kind == UsageCallKind::Group {
+                        refusal.privacy_safe().message()
+                    } else {
+                        refusal.message()
+                    }
+                })
         })
     }
 

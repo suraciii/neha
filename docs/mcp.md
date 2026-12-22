@@ -316,6 +316,10 @@ view its tools. The list is read-only.
 Only an Admin installs, updates, removes, enables, or disables a Plugin. A Bot
 uses a server only when its owner enables it.
 
+## Specialized research servers
+
+Built-in web search covers DeepSeek Search, Tavily, Brave, and SearXNG, and `web_fetch` reads pages. A specialized research API such as Exa or Firecrawl reaches a Bot through that provider's official MCP server, connected like any other MCP server or Plugin. Neha does not bundle or preconfigure third-party search credentials, so the connection uses the same credential, approval, and record paths as any other MCP server. [Web search and page reading](web-search.md#research-with-search-and-page-reading) covers how a Bot searches, reads, and cites pages.
+
 ## Approvals
 
 A tool that writes asks the acting User before every call until they Always

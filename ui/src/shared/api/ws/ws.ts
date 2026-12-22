@@ -308,6 +308,7 @@ const ARGUMENT_COMMAND_NAMES = [
   "space_quota_member_set",
   "space_web_search_set",
   "personal_web_search_set",
+  "web_search_test",
 ] as const satisfies readonly ArgumentVariantName[];
 
 /** A command whose frame carries no `args` object. */

@@ -4,7 +4,7 @@ use neha::model::WebActivityRecord;
 use serde_json::{Value, json};
 
 use super::activity::source_from_value;
-use super::{WebError, WebSearchResult, WebSearchResultItem};
+use super::{WebError, WebSearchResult, WebSearchResultItem, successful_json, transport_error};
 use crate::ModelClient;
 
 /// One DeepSeek Tools API operation.
@@ -208,43 +208,4 @@ fn validate_https_base(base_url: &str) -> Result<reqwest::Url, WebError> {
         ));
     }
     Ok(parsed)
-}
-
-async fn successful_json(response: reqwest::Response, api_key: &str) -> Result<Value, WebError> {
-    let status = response.status();
-    if !status.is_success() {
-        let bytes = super::fetch::read_body_limit(response).await?;
-        let body = String::from_utf8_lossy(&bytes).into_owned();
-        let detail = serde_json::from_str::<Value>(&body)
-            .ok()
-            .map(|value| crate::provider_error(&value, "").trim().to_owned())
-            .filter(|detail: &String| !detail.is_empty())
-            .unwrap_or_else(|| crate::truncate_detail(&body));
-        let secrets = neha::redact::SecretSet::single(api_key);
-        let detail = secrets.scrub_text(&detail);
-        return Err(WebError::Http {
-            status: status.as_u16(),
-            detail: crate::truncate_detail(&if secrets.contains_unredacted_in_text(&detail) {
-                "[redacted]".to_owned()
-            } else {
-                detail
-            }),
-        });
-    }
-    let bytes = super::fetch::read_body_limit(response).await?;
-    serde_json::from_slice(&bytes).map_err(|_| WebError::Protocol)
-}
-
-fn transport_error(error: reqwest::Error) -> WebError {
-    if error.is_timeout() {
-        WebError::Timeout
-    } else if neha_net::net::find_policy_error(&error).is_some() {
-        WebError::Policy
-    } else {
-        let detail = error.url().map_or_else(
-            || error.to_string(),
-            |url| error.to_string().replace(url.as_str(), "<url>"),
-        );
-        WebError::Transport(crate::truncate_detail(&detail))
-    }
 }

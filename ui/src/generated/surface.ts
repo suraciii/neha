@@ -1515,7 +1515,12 @@ user: string,
 /**
  * The role it takes: an Admin or a Member.
  */
-role: Role, } } | { "name": "web_search_get" } | { "name": "space_web_search_set", "args": {
+role: Role, } } | { "name": "web_search_get" } | { "name": "web_search_test", "args": {
+/**
+ * Whether to test the caller's Personal configuration instead of the
+ * Space's.
+ */
+personal: boolean, } } | { "name": "space_web_search_set", "args": {
 /**
  * The configuration to store; an absent mode keeps the current one.
  */
@@ -4621,5 +4626,35 @@ can_edit_personal: boolean,
  */
 can_configure: boolean, };
 
+/**
+ * The result of testing one scope's saved web search configuration.
+ *
+ * A test is diagnostic: it runs one live search with the saved backend and
+ * key, records no Usage row, and never debits a hosted Deployment.
+ */
+export type WebSearchTestResult = {
+/**
+ * Whether the test search succeeded.
+ */
+ok: boolean,
+/**
+ * The backend the test exercised; for a resolved Automatic supply, the
+ * backend Automatic selected.
+ */
+provider: WebSearchProviderKind,
+/**
+ * The human-readable backend name, such as `"SearXNG"`.
+ */
+provider_name: string,
+/**
+ * How many results the test search returned; an empty successful search
+ * reports `0`.
+ */
+result_count: number,
+/**
+ * A safe, user-facing reason the test failed, when it did.
+ */
+error?: string, };
+
 /** The protocol version this client states in its hello frame. */
-export const PROTOCOL_VERSION = 45;
+export const PROTOCOL_VERSION = 46;

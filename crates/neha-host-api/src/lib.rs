@@ -27,6 +27,7 @@ pub use providers::{
     AdminAddProviderRequest, AdminCatalogVendor, AdminModelDeclaration, AdminModelView,
     AdminPreviewModelView, AdminPreviewProviderRequest, AdminProviderTestResponse,
     AdminProviderView, AdminUpdateModelRequest, AdminUpdateProviderRequest,
+    AdminWebSearchKeyRequest, AdminWebSearchTestResponse, AdminWebSearchUpdate,
 };
 pub use routes::{
     AcceptInvitationResponse, AcceptReceivedSpaceInvitationRequest, AdminAccountView,

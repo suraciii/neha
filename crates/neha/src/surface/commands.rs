@@ -1334,6 +1334,13 @@ pub enum CommandCall {
     },
     /// Reads the web search configuration the caller may read and edit.
     WebSearchGet,
+    /// Runs one live test search with a scope's saved web search configuration
+    /// and key. The test records no Usage row and debits no Deployment.
+    WebSearchTest {
+        /// Whether to test the caller's Personal configuration instead of the
+        /// Space's.
+        personal: bool,
+    },
     /// Changes the Space's web search configuration. Only the Space Owner or
     /// an Admin may.
     SpaceWebSearchSet {

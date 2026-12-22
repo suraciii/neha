@@ -1,7 +1,12 @@
 //! Operator Deployment hosted Models and Space Credits state & HTTP actions.
 
 import { createSignal } from "solid-js";
-import type { UsagePeriod } from "@/shared/api";
+import type {
+  StoredWebSearchConfig,
+  UsagePeriod,
+  WebSearchConfigView,
+  WebSearchTestResult,
+} from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import type { UsageKind } from "@/shared/lib/usage";
@@ -24,6 +29,8 @@ import type {
   AdminSpaceCreditRow,
   AdminUpdateModelInput,
   AdminUsageSummary,
+  AdminWebSearchKeyInput,
+  AdminWebSearchUpdateInput,
   BillingConfigResponse,
   HostDeploymentConfig,
 } from "./hostTypes";
@@ -59,6 +66,8 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
   const [loadingCredits, setLoadingCredits] = createSignal(false);
   const [adminUsage, setAdminUsage] = createSignal<AdminUsageSummary | null>(null);
   const [loadingUsage, setLoadingUsage] = createSignal(false);
+  const [webSearch, setWebSearch] = createSignal<WebSearchConfigView | null>(null);
+  const [loadingWebSearch, setLoadingWebSearch] = createSignal(false);
   const [usagePeriod, setUsagePeriod] = createSignal<UsagePeriod>("month");
   const [usageKind, setUsageKind] = createSignal<UsageKind>("all");
   // A sign-out may land while a usage read is still in flight. Only the latest
@@ -68,6 +77,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
   let billingConfigGeneration = 0;
   let creditsGeneration = 0;
   let creditDetailGeneration = 0;
+  let webSearchGeneration = 0;
   const [armedGlobalPause, setArmedGlobalPause] = createSignal(false);
   const [armedComputePause, setArmedComputePause] = createSignal(false);
   const [armedRemoveProvider, setArmedRemoveProvider] = createSignal<string | null>(null);
@@ -133,6 +143,66 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     } catch (reason) {
       if (generation === creditDetailGeneration) deps.setError(messageFor(reason));
     }
+  }
+
+  // Reads the Deployment's hosted search configuration. A Space without its
+  // own setting uses this backend, so the Models tab shows it beside Models.
+  async function loadAdminWebSearch() {
+    const generation = ++webSearchGeneration;
+    setLoadingWebSearch(true);
+    try {
+      const answer = await call<WebSearchConfigView>("GET", "/api/host/admin/web-search");
+      if (generation === webSearchGeneration) setWebSearch(answer);
+    } catch (reason) {
+      if (generation === webSearchGeneration) deps.setError(messageFor(reason));
+    } finally {
+      if (generation === webSearchGeneration) setLoadingWebSearch(false);
+    }
+  }
+
+  async function updateWebSearch(config: StoredWebSearchConfig): Promise<boolean> {
+    if (deps.busy()) return false;
+    let saved = false;
+    await deps.withBusy(async () => {
+      const input: AdminWebSearchUpdateInput = { config };
+      const answer = await call<WebSearchConfigView>("PUT", "/api/host/admin/web-search", input);
+      setWebSearch(answer);
+      deps.setNotice(t("console.admin.webSearch.saved"));
+      saved = true;
+    });
+    return saved;
+  }
+
+  async function setWebSearchKey(apiKey: string): Promise<boolean> {
+    if (deps.busy()) return false;
+    let saved = false;
+    await deps.withBusy(async () => {
+      const input: AdminWebSearchKeyInput = { api_key: apiKey };
+      const answer = await call<WebSearchConfigView>(
+        "PUT",
+        "/api/host/admin/web-search/key",
+        input,
+      );
+      setWebSearch(answer);
+      deps.setNotice(t("console.admin.webSearch.key.saved"));
+      saved = true;
+    });
+    return saved;
+  }
+
+  async function clearWebSearchKey(): Promise<void> {
+    if (deps.busy()) return;
+    await deps.withBusy(async () => {
+      const answer = await call<WebSearchConfigView>("DELETE", "/api/host/admin/web-search/key");
+      setWebSearch(answer);
+      deps.setNotice(t("console.admin.webSearch.key.cleared"));
+    });
+  }
+
+  // A diagnostic test is not a write, so it keeps its state in the section
+  // instead of taking the Console's global busy flag or notice.
+  function testWebSearch(): Promise<WebSearchTestResult> {
+    return call<WebSearchTestResult>("POST", "/api/host/admin/web-search/test");
   }
 
   // Reads the Deployment's hosted usage. The selected period and family stay in
@@ -368,7 +438,10 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     billingConfigGeneration += 1;
     creditsGeneration += 1;
     creditDetailGeneration += 1;
+    webSearchGeneration += 1;
     setAdminUsage(null);
+    setWebSearch(null);
+    setLoadingWebSearch(false);
     setUsagePeriod("month");
     setUsageKind("all");
     setLoadingModels(false);
@@ -403,6 +476,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     loadBillingConfig,
     loadAdminModels,
     loadAdminCredits,
+    loadAdminWebSearch,
     loadAdminUsage,
     toggleLedger,
     toggleGlobalPause,
@@ -413,10 +487,16 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     previewProviderModels,
     removeProvider,
     updateModel,
+    updateWebSearch,
+    setWebSearchKey,
+    clearWebSearchKey,
+    testWebSearch,
     adjustCredit,
     toggleSuspendCredit,
     disarmBilling,
     resetAdminBilling,
+    webSearch,
+    loadingWebSearch,
   };
 }
 

@@ -33,6 +33,7 @@ pub use control_plane::providers::{
     AdminAddProviderRequest, AdminCatalogVendor, AdminModelDeclaration, AdminModelView,
     AdminPreviewModelView, AdminPreviewProviderRequest, AdminProviderTestResponse,
     AdminProviderView, AdminUpdateModelRequest, AdminUpdateProviderRequest,
+    AdminWebSearchKeyRequest, AdminWebSearchTestResponse, AdminWebSearchUpdate,
 };
 pub use control_plane::recovery::{
     RecoveredAccount, RecoveryError, recover_authenticator, recover_password,

@@ -63,6 +63,10 @@ fn every_command_variant_has_a_declared_result() {
                 result_type("web_search_get").expect("the map answers web_search_get");
                 "web_search_get"
             }
+            CommandCall::WebSearchTest { .. } => {
+                result_type("web_search_test").expect("the map answers web_search_test");
+                "web_search_test"
+            }
             CommandCall::SpaceWebSearchSet { .. } => {
                 result_type("space_web_search_set").expect("the map answers space_web_search_set");
                 "space_web_search_set"

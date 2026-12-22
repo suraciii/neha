@@ -28,7 +28,7 @@ For product vision and architectural contracts, see [specs/](../specs/) and [CON
 
 - [Computers](computer.md) — Manage Hosted Computers, pair Local Computers, add SSH Computers, and configure working directories and execution policies.
 - [Let a Bot work on its Computer](tools.md) — Understand shell and file tools, per-Bot folders, and execution limits.
-- [Web search and page reading](web-search.md) — Let Bots search the web and read pages, choose Automatic, built-in search, or Off for a Space or your own Bots, and understand the costs, approvals, and limits.
+- [Web search and page reading](web-search.md) — Let Bots search the web and read pages, choose Automatic, a dedicated backend (DeepSeek Search, Tavily, Brave, or SearXNG), built-in search, or Off, configure Deployment hosted search, and understand the costs, approvals, and limits.
 - [Watch and control a Bot's Screen](screen.md) — Watch a Computer's screen live, take control with mouse, keyboard, or touch, and inspect running processes.
 - [Approvals](approvals.md) — Review actions before a Bot runs them, set up Auto review, and manage Ask and Allow rules.
 - [Vault](vault.md) — Store credentials safely outside model context, answer Credential requests, and manage MCP server secrets.

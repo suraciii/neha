@@ -22,6 +22,7 @@ import VendorPicker from "@/shared/ui/VendorPicker";
 import type { AdminBillingController } from "../model/adminBillingActions";
 import type { AdminModelView, AdminPreviewModel, AdminUpdateModelInput } from "../model/hostTypes";
 import AdminModelConfigDialog from "./AdminModelConfigDialog";
+import AdminWebSearchSection from "./AdminWebSearchSection";
 
 interface AdminModelsTabProps {
   billing: AdminBillingController;
@@ -633,6 +634,8 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
             </table>
           </div>
         </Show>
+
+        <AdminWebSearchSection billing={props.billing} busy={props.busy} />
       </section>
 
       <Show when={configuringModel()} keyed>

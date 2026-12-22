@@ -75,6 +75,23 @@ impl HostStore {
         &self,
         config: &HostDeploymentConfig,
     ) -> Result<(), HostError> {
+        self.set_deployment_config_inner(config, false).await
+    }
+
+    /// Replaces the Deployment configuration and clears its sealed web-search
+    /// key in one transaction when the selected backend or endpoint changed.
+    pub async fn set_deployment_config_and_clear_web_search_key(
+        &self,
+        config: &HostDeploymentConfig,
+    ) -> Result<(), HostError> {
+        self.set_deployment_config_inner(config, true).await
+    }
+
+    async fn set_deployment_config_inner(
+        &self,
+        config: &HostDeploymentConfig,
+        clear_web_search_key: bool,
+    ) -> Result<(), HostError> {
         // An unconfigured rate is an environment default merged in on read;
         // persisting it here would freeze that default as an Operator choice.
         let config = config.clone().normalized_for_persistence();
@@ -129,9 +146,12 @@ impl HostStore {
                     hosted_compute_rate_micro_usd_per_hour = \
                         EXCLUDED.hosted_compute_rate_micro_usd_per_hour, \
                      hosted_compute_rate_configured = EXCLUDED.hosted_compute_rate_configured, \
-                     hosted_compute_paused = EXCLUDED.hosted_compute_paused, \
-                     web_search_json = EXCLUDED.web_search_json",
+                      hosted_compute_paused = EXCLUDED.hosted_compute_paused, \
+                      web_search_json = EXCLUDED.web_search_json",
             );
+        if clear_web_search_key {
+            q.push(", sealed_web_search_api_key = NULL");
+        }
         exec.execute(q).await?;
         tx.commit().await?;
         Ok(())
@@ -1353,6 +1373,44 @@ mod tests {
             store.sealed_web_search_api_key().await.unwrap(),
             Some(sealed),
             "an unrelated config write must preserve the sealed key"
+        );
+        let mut switched = config.clone();
+        switched.web_search = Some(StoredWebSearchConfig {
+            provider: WebSearchProviderKind::Searxng,
+            base_url: Some("http://127.0.0.1:8080".to_owned()),
+            price_per_1k_micro_usd: Some(0),
+            ..StoredWebSearchConfig::default()
+        });
+        store
+            .set_deployment_config_and_clear_web_search_key(&switched)
+            .await
+            .unwrap();
+        assert_eq!(store.sealed_web_search_api_key().await.unwrap(), None);
+        assert_eq!(
+            store.deployment_config().await.unwrap().web_search,
+            switched.web_search
+        );
+        store
+            .set_sealed_web_search_api_key(Some(b"sealed-web-search-key"))
+            .await
+            .unwrap();
+        let mut invalid = switched.clone();
+        invalid.web_search = Some(StoredWebSearchConfig {
+            provider: WebSearchProviderKind::Searxng,
+            base_url: None,
+            price_per_1k_micro_usd: Some(0),
+            ..StoredWebSearchConfig::default()
+        });
+        assert!(
+            store
+                .set_deployment_config_and_clear_web_search_key(&invalid)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            store.sealed_web_search_api_key().await.unwrap(),
+            Some(b"sealed-web-search-key".to_vec()),
+            "a rejected configuration must not clear the previous key"
         );
         store.set_sealed_web_search_api_key(None).await.unwrap();
         assert_eq!(store.sealed_web_search_api_key().await.unwrap(), None);
