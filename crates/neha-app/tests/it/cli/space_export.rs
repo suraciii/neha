@@ -289,7 +289,8 @@ async fn a_local_space_exports_a_verified_redacted_archive_and_selects_its_space
     assert_eq!(order.last().map(String::as_str), Some("manifest.json"));
     assert_eq!(manifest.format, EXPORT_FORMAT);
     assert_eq!(manifest.source.space_id.to_string(), space_id);
-    assert_eq!(manifest.source.name, "Ada");
+    let expected_name = expected_local_space_name().unwrap_or_else(|| "Ada".to_owned());
+    assert_eq!(manifest.source.name, expected_name);
     assert_eq!(manifest.source.address, "default");
     assert_eq!(manifest.source.schema_version, neha_space::SCHEMA_VERSION);
     assert_eq!(

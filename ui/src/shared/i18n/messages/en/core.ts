@@ -323,7 +323,10 @@ const core = {
   "connect.hint":
     "A code appears here. Approve it on a computer that is already signed in to this Space.",
   "connect.homeScreen.dismiss": "Dismiss",
-  "connect.homeScreen.ios": "On iPhone or iPad, tap Share, then Add to Home Screen.",
+  "connect.homeScreen.ios":
+    "On iPhone or iPad, tap Share, then Add to Home Screen. If you use more than one Space, add each Space to the Home Screen separately. You can put them in the same folder.",
+  "connect.homeScreen.other":
+    "Use your browser menu to add this page to your home screen or install the app. If you use more than one Space, add each Space to the Home Screen separately. You can put them in the same folder.",
   "connect.homeScreen.text": "Add Neha to your home screen for full-screen use and notifications.",
   "connect.open": "Open Neha",
   "connect.password": "Sign in with a password instead",

@@ -28,6 +28,7 @@ import Radio from "@/shared/ui/Radio";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import Fold from "./Fold";
 import LabsGroup, { type LabsFlagsStatus } from "./LabsGroup";
+import SpaceNameEditor from "./SpaceNameEditor";
 import TimeZonePicker from "./TimeZonePicker";
 import "./SettingsGroup.css";
 
@@ -77,6 +78,12 @@ export default function PreferencesSection(props: {
   labCopy?: Readonly<Record<string, LabCopyEntry>>;
   onSetLab?: (key: string, enabled: boolean | null) => Promise<boolean>;
   onRetryFlags?: () => Promise<void>;
+  /** The Space's name, shown beside the Owner's rename in a solo Local Space. */
+  spaceName?: string | null;
+  spaceNameDraft?: () => string | null;
+  onSpaceNameDraft?: (value: string | null) => void;
+  canRenameSpace?: boolean;
+  onRenameSpace?: (name: string) => Promise<boolean>;
 }) {
   const [error, setError] = createSignal<MessageKey | null>(null);
   const [sendingOpen, setSendingOpen] = createSignal(false);
@@ -167,6 +174,20 @@ export default function PreferencesSection(props: {
     return (
       <div class="settings-group">
         <h3 class="settings-group__title">{t("settings.preferences.synced")}</h3>
+
+        <Show when={props.soloLocal && props.canRenameSpace && props.spaceName !== null}>
+          <div class="settings-space-name">
+            <SpaceNameEditor
+              spaceName={props.spaceName ?? ""}
+              draft={props.spaceNameDraft?.() ?? null}
+              onDraft={(value) => props.onSpaceNameDraft?.(value)}
+              canRename={props.canRenameSpace === true}
+              busy={props.busy}
+              onRename={props.onRenameSpace}
+              onNote={props.onNote}
+            />
+          </div>
+        </Show>
 
         <Fold
           label={t("settings.sending.choices")}

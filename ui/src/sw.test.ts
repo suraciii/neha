@@ -4,7 +4,7 @@ import { runInNewContext } from "node:vm";
 
 import { describe, expect, it, vi } from "vitest";
 
-const SHELL = "neha-shell-v9";
+const SHELL = "neha-shell-v10";
 const SHELL_HTML =
   '<!doctype html><meta name="neha-client" content="space"><div id="root"></div><script src="/assets/app.js"></script>';
 const LAST_GOOD = "<!doctype html><p>last good shell</p>";
@@ -261,6 +261,19 @@ describe("the installed shell worker", () => {
     const response = await navigate(worker.handlers, "/chats");
     expect(await response.text()).toBe(LAST_GOOD);
     // The navigation must not wait for an entry asset to complete the refresh.
+    expect(worker.fetchMock).toHaveBeenCalled();
+  });
+
+  it("reads the network first when sign-in lands on the shell", async () => {
+    const worker = fakeWorker(goodFetch);
+    await seed(worker);
+
+    const response = await navigate(worker.handlers, "/?auth=ok");
+
+    // The cached shell predates the session; the sign-in landing republishes
+    // the fresh one before answering.
+    expect(await response.text()).toContain('id="root"');
+    expect(await (await worker.cacheFor(SHELL).match("/"))!.text()).toContain('id="root"');
     expect(worker.fetchMock).toHaveBeenCalled();
   });
 

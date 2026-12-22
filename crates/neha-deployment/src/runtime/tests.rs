@@ -1843,6 +1843,7 @@ async fn start_with_plan_threads_resolved_plan_through_space_open_and_offline_ch
         containerized: true,
         passivation_idle: Duration::from_secs(45),
         gateway_url: Some("http://127.0.0.1:7337".to_owned()),
+        default_local_space_name: None,
     };
     let running = Hosting::start_with_plan(
         Config {

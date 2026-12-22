@@ -1266,22 +1266,33 @@ const DEFAULT_MACHINE_NAME: &str = "Computer";
 /// Settings, and every platform falls back to the OS hostname. The value is
 /// bounded and control-free because it reaches a terminal and the record.
 pub(crate) fn machine_name() -> String {
+    detected_machine_name().unwrap_or_else(|| DEFAULT_MACHINE_NAME.to_owned())
+}
+
+/// Returns this machine's usable name, or `None` when the platform has none.
+///
+/// A Local Space takes this as its default name: it is the name the User gave
+/// the computer, not a placeholder, so a broken or generic name leaves the
+/// caller free to fall back instead of naming the Space `"Computer"`.
+pub(crate) fn detected_machine_name() -> Option<String> {
     let computer_name = macos_computer_name();
     let host_name = sysinfo::System::host_name();
 
-    machine_name_from(computer_name.as_deref(), host_name.as_deref())
+    detected_machine_name_from(computer_name.as_deref(), host_name.as_deref())
 }
 
 /// Picks the first usable of the platform's names and cleans it.
 ///
 /// A blank or control-only Computer Name is not a name; the hostname still
 /// tells the User which machine paired.
-fn machine_name_from(computer_name: Option<&str>, host_name: Option<&str>) -> String {
+fn detected_machine_name_from(
+    computer_name: Option<&str>,
+    host_name: Option<&str>,
+) -> Option<String> {
     [computer_name, host_name]
         .into_iter()
         .flatten()
         .find_map(clean_machine_name)
-        .unwrap_or_else(|| DEFAULT_MACHINE_NAME.to_owned())
 }
 
 /// Cleans one raw machine name; `None` when nothing usable is left.
@@ -1466,26 +1477,29 @@ pub(crate) fn display_pairing_code(code: &str) -> String {
 
 #[cfg(test)]
 mod machine_name_tests {
-    use super::{clean_machine_name, machine_name_from, next_step};
+    use super::{clean_machine_name, detected_machine_name_from, next_step};
 
     #[test]
-    fn a_machine_name_prefers_the_computer_name_and_falls_back_to_the_hostname() {
+    fn a_detected_machine_name_prefers_the_computer_name_and_falls_back_to_the_hostname() {
         assert_eq!(
-            machine_name_from(Some("Ada's MacBook Pro"), Some("ada-mbp.local")),
-            "Ada's MacBook Pro"
+            detected_machine_name_from(Some("Ada's MacBook Pro"), Some("ada-mbp.local")),
+            Some("Ada's MacBook Pro".to_owned())
         );
-        assert_eq!(machine_name_from(None, Some("ada-mbp.local")), "ada-mbp");
         assert_eq!(
-            machine_name_from(Some(" \t\n "), Some("ada-mbp.local")),
-            "ada-mbp",
+            detected_machine_name_from(None, Some("ada-mbp.local")),
+            Some("ada-mbp".to_owned())
+        );
+        assert_eq!(
+            detected_machine_name_from(Some(" \t\n "), Some("ada-mbp.local")),
+            Some("ada-mbp".to_owned()),
             "a blank Computer Name is not a name"
         );
         assert_eq!(
-            machine_name_from(Some("\u{0}\u{1b}\u{7f}"), None),
-            "Computer",
+            detected_machine_name_from(Some("\u{0}\u{1b}\u{7f}"), None),
+            None,
             "a control-only Computer Name is not a name"
         );
-        assert_eq!(machine_name_from(None, None), "Computer");
+        assert_eq!(detected_machine_name_from(None, None), None);
     }
 
     #[test]

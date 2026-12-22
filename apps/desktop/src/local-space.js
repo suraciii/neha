@@ -986,13 +986,31 @@ function createLocalSpace({ ctx, electron, lib }) {
       userInfo = null;
     }
     const identity = desktopOwnerIdentity(userInfo);
+    /** @type {string | null} */
+    let spaceName = null;
+    if (typeof ctx.detectedMachineName === "function") {
+      try {
+        const detected = ctx.detectedMachineName();
+        if (typeof detected === "string" && detected.trim() !== "") {
+          spaceName = detected.trim();
+        }
+      } catch (error) {
+        ctx.log(
+          "the computer name could not be detected for the Local Space name:",
+          /** @type {{ name?: string }} */ (error)?.name || "detection failed",
+        );
+      }
+    }
+    /** @type {{ token: string, username: string, display_name: string, space_name?: string }} */
+    const payload = {
+      token,
+      username: identity.username,
+      display_name: identity.displayName,
+    };
+    if (spaceName !== null) payload.space_name = spaceName;
     let response;
     try {
-      response = await desktopAuthRequest(origin, "/api/host/setup/desktop", {
-        token,
-        username: identity.username,
-        display_name: identity.displayName,
-      });
+      response = await desktopAuthRequest(origin, "/api/host/setup/desktop", payload);
     } catch (error) {
       ctx.log(
         "the Local Space desktop account could not be set up:",

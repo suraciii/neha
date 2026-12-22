@@ -4,7 +4,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use axum::extract::{FromRequestParts, State};
-use axum::http::header::{CACHE_CONTROL, COOKIE, HOST, ORIGIN};
+use axum::http::header::{CACHE_CONTROL, COOKIE, HOST, ORIGIN, VARY};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::response::{Html, IntoResponse, Response};
@@ -82,16 +82,156 @@ pub(super) async fn client_file(
         },
     };
 
-    let Ok(bytes) = tokio::fs::read(&target).await else {
+    let Ok(mut bytes) = tokio::fs::read(&target).await else {
         return ApiError::not_found("no such file").into_response();
     };
     let content_type = content_type(&target);
-    let cache = cache_control(&root, &target);
+    let entry_point = target.file_name().is_some_and(|name| name == "index.html");
+    let manifest = target
+        .file_name()
+        .is_some_and(|name| name == "manifest.webmanifest");
+    // The home-screen title and manifest name are the signed-in Space's name,
+    // so no shared cache may hand one reader's answer to another. The static
+    // files keep the `"Neha"` fallback for every other caller.
+    let cache = if entry_point || manifest {
+        "private, no-cache"
+    } else {
+        cache_control(&root, &target)
+    };
+    if (entry_point || manifest)
+        && let Some(name) = authenticated_pwa_space_name(&server, &headers).await
+    {
+        if entry_point {
+            if let Ok(html) = std::str::from_utf8(&bytes) {
+                bytes = pwa_titled_html(html, &name).into_bytes();
+            }
+        } else {
+            bytes = pwa_named_manifest(&bytes, &name);
+        }
+    }
     let mut response = ([(axum::http::header::CONTENT_TYPE, content_type)], bytes).into_response();
     response
         .headers_mut()
-        .insert("cache-control", HeaderValue::from_static(cache));
+        .insert(CACHE_CONTROL, HeaderValue::from_static(cache));
+    if entry_point || manifest {
+        response
+            .headers_mut()
+            .insert(VARY, HeaderValue::from_static("Cookie"));
+    }
     response
+}
+
+/// Returns the name a signed-in member reads as this Space's own name.
+///
+/// The check runs before any name is read: no session cookie, an invalid
+/// cookie, or a session from another Space yields `None`, and the caller keeps
+/// the static `"Neha"` fallback instead of leaking a Space name to a visitor.
+async fn authenticated_pwa_space_name(server: &SpaceServer, headers: &HeaderMap) -> Option<String> {
+    browser_session(server, headers).await?;
+    let name = server
+        .authority
+        .space_name(&server.space_id)
+        .await
+        .ok()
+        .flatten()?;
+    let cleaned: String = name
+        .chars()
+        .filter(|character| !character.is_control())
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let bounded: String = trimmed.chars().take(64).collect();
+    let bounded = bounded.trim_end();
+    (!bounded.is_empty()).then(|| bounded.to_owned())
+}
+
+/// Escapes a value for both HTML text and a double-quoted attribute.
+fn escape_html(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#39;"),
+            _ => escaped.push(character),
+        }
+    }
+    escaped
+}
+
+/// Rewrites the home-screen title meta tag and the document title in the
+/// Space shell with one HTML-escaped Space name.
+fn pwa_titled_html(html: &str, name: &str) -> String {
+    let escaped = escape_html(name);
+    let mut output = String::with_capacity(html.len() + escaped.len());
+    // `cursor` is the first byte not copied yet; `scan` walks the tags so an
+    // untouched tag never drops the markup between two replaced ones.
+    let mut cursor = 0;
+    let mut scan = 0;
+    let mut titled = false;
+    while let Some(relative) = html[scan..].find('<') {
+        let start = scan + relative;
+        let Some(end) = tag_end(&html[start + 1..]) else {
+            break;
+        };
+        let end = start + 1 + end;
+        let tag = &html[start + 1..end];
+        let name_end = tag
+            .find(|character: char| character.is_ascii_whitespace() || character == '/')
+            .unwrap_or(tag.len());
+        let tag_name = &tag[..name_end];
+        if tag_name.eq_ignore_ascii_case("meta") {
+            let attributes = &tag[name_end..];
+            if attribute_value(attributes, "name") == Some("apple-mobile-web-app-title") {
+                output.push_str(&html[cursor..start]);
+                output.push_str("<meta name=\"apple-mobile-web-app-title\" content=\"");
+                output.push_str(&escaped);
+                output.push_str("\" />");
+                cursor = end + 1;
+                scan = cursor;
+                continue;
+            }
+        } else if tag_name.eq_ignore_ascii_case("title") && !titled {
+            let content_start = end + 1;
+            if let Some(close) = html[content_start..].find("</title>") {
+                output.push_str(&html[cursor..start]);
+                output.push_str("<title>");
+                output.push_str(&escaped);
+                output.push_str("</title>");
+                cursor = content_start + close + "</title>".len();
+                scan = cursor;
+                titled = true;
+                continue;
+            }
+        }
+        scan = end + 1;
+    }
+    output.push_str(&html[cursor..]);
+    output
+}
+
+/// Rewrites the manifest's `name` and `short_name` through `serde_json`, so
+/// any character in a Space name stays valid JSON.
+fn pwa_named_manifest(body: &[u8], name: &str) -> Vec<u8> {
+    let Ok(mut manifest) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return body.to_vec();
+    };
+    let Some(object) = manifest.as_object_mut() else {
+        return body.to_vec();
+    };
+    object.insert(
+        "name".to_owned(),
+        serde_json::Value::String(name.to_owned()),
+    );
+    object.insert(
+        "short_name".to_owned(),
+        serde_json::Value::String(name.to_owned()),
+    );
+    serde_json::to_vec(&manifest).unwrap_or_else(|_| body.to_vec())
 }
 
 /// Returns the client build identity named by the served entry point.
@@ -216,22 +356,33 @@ impl SpaceServer {
 /// the cached navigation may still open the old build. This route reads the
 /// entry point currently served and lets the page verify it before leaving the
 /// one it runs. The app replaces the recovery path with the reader's route.
-pub(super) async fn shell_recovery(State(server): State<Arc<SpaceServer>>) -> Response {
+pub(super) async fn shell_recovery(
+    State(server): State<Arc<SpaceServer>>,
+    headers: HeaderMap,
+) -> Response {
     let Some(ui) = server.ui.as_deref() else {
         return ApiError::not_found("no browser client is configured").into_response();
     };
     let Some(index) = served_index(ui).await else {
         return ApiError::not_found("the browser client is missing").into_response();
     };
-    let Ok(bytes) = tokio::fs::read(&index).await else {
+    let Ok(mut bytes) = tokio::fs::read(&index).await else {
         return ApiError::not_found("the browser client is missing").into_response();
     };
+    if let Some(name) = authenticated_pwa_space_name(&server, &headers).await
+        && let Ok(html) = std::str::from_utf8(&bytes)
+    {
+        bytes = pwa_titled_html(html, &name).into_bytes();
+    }
     // The route names the build served right now, so a stored answer would
     // send the next recovery back to the build it was meant to leave.
     let mut response = Html(bytes).into_response();
     response
         .headers_mut()
         .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+        .headers_mut()
+        .insert(VARY, HeaderValue::from_static("Cookie"));
     response
 }
 
@@ -393,7 +544,33 @@ pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
-    use super::release_from_html;
+    use super::{pwa_titled_html, release_from_html};
+
+    #[test]
+    fn pwa_titled_html_replaces_only_the_title_meta_and_title() {
+        let html = r#"<!doctype html><html><head><meta name="apple-mobile-web-app-title" content="Neha" /><title>Neha</title><meta name="neha-build" content="build-42"></head><body><div id="root"></div></body></html>"#;
+        let name = r#"A & B <"Test">'s Mac"#;
+        let output = pwa_titled_html(html, name);
+        assert!(
+            output.contains(
+                r#"<meta name="apple-mobile-web-app-title" content="A &amp; B &lt;&quot;Test&quot;&gt;&#39;s Mac" />"#
+            ),
+            "{output}"
+        );
+        assert!(
+            output.contains("<title>A &amp; B &lt;&quot;Test&quot;&gt;&#39;s Mac</title>"),
+            "{output}"
+        );
+        assert!(
+            output.contains(r#"<meta name="neha-build" content="build-42">"#),
+            "the rest of the document must stay intact: {output}"
+        );
+        assert!(
+            output.contains(r#"<body><div id="root"></div></body></html>"#),
+            "the body must stay intact: {output}"
+        );
+        assert!(!output.contains("Neha"), "{output}");
+    }
 
     #[test]
     fn release_from_html_reads_either_attribute_order_and_quote_style() {

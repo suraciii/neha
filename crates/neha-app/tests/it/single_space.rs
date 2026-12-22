@@ -340,6 +340,20 @@ async fn empty_home_prints_setup_and_serves_the_default_space_after_one_step_boo
     assert_eq!(me.status(), reqwest::StatusCode::OK);
     let me = me.json::<Value>().await.expect("the Account");
     assert_eq!(me["display_name"], json!("Owner"));
+    let config = client
+        .get(format!("{origin}/api/host/config"))
+        .header(reqwest::header::COOKIE, &cookie)
+        .send()
+        .await
+        .expect("the Local deployment config");
+    assert_eq!(config.status(), reqwest::StatusCode::OK);
+    let config = config.json::<Value>().await.expect("the deployment config");
+    let expected = crate::cli::expected_local_space_name().unwrap_or_else(|| "Owner".to_owned());
+    assert_eq!(
+        config["space_name"],
+        json!(expected),
+        "a bare neha serve names the first Local Space after this computer"
+    );
     let ticket = client
         .post(format!("{origin}/api/computer/ticket"))
         .header(reqwest::header::COOKIE, &cookie)

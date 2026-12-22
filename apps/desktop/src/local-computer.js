@@ -520,12 +520,16 @@ const SCUTIL_TIMEOUT_MS = 2_000;
 
 /** A hostname-shaped name: control-free, trimmed, and at most 64 characters.
  * @param {unknown} raw
+ * @param {{ stripLocal?: boolean }} [options]
  */
-function cleanMachineName(raw) {
-  const text = String(raw ?? "")
+function cleanMachineName(raw, { stripLocal = false } = {}) {
+  let text = String(raw ?? "")
     // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what this machine-name cleaner strips.
     .replace(/[\u0000-\u001f\u007f-\u009f]/g, "")
     .trim();
+  // The mDNS suffix belongs to the lookup, not the machine's name, and is
+  // removed before the bound so a long hostname keeps its readable part.
+  if (stripLocal) text = text.replace(/\.local\.?$/i, "").trim();
   // Truncate by code point so a surrogate pair is never split, then trim the
   // cut: trailing whitespace at the boundary would otherwise survive.
   return [...text].slice(0, MACHINE_NAME_MAX).join("").trim();
@@ -549,32 +553,51 @@ function scutilComputerName(run) {
 }
 
 /**
- * The name this machine reports to a Space, bounded and control-free.
+ * The name this machine reports to a Space, or null when it has no usable name.
  *
  * macOS prefers the human-readable ComputerName scutil knows; everywhere the
  * operating system host name is the fallback, without the `.local` suffix
- * Bonjour appends. Both stay silent on failure so pairing never blocks on a
- * missing tool. The `runner` and `hostname` hooks exist so the policy can be
- * unit-tested without reading the host's own identity.
+ * Bonjour appends. This is the User's name for the computer, never a
+ * placeholder, so a caller that needs a label falls back itself. Both probes
+ * stay silent on failure so pairing and Setup never block on a missing tool.
+ * The `runner` and `hostname` hooks exist so the policy can be unit-tested
+ * without reading the host's own identity.
+ * @param {{ platform?: string, runner?: typeof spawnSync, hostname?: () => string }} [options]
+ * @returns {string | null}
+ */
+function detectedMachineName(options = {}) {
+  try {
+    const {
+      platform = process.platform,
+      runner = spawnSync,
+      hostname = os.hostname,
+    } = options ?? {};
+    if (platform === "darwin") {
+      const named = cleanMachineName(scutilComputerName(runner));
+      if (named !== "") return named;
+    }
+    let host = "";
+    try {
+      host = hostname() ?? "";
+    } catch {
+      host = "";
+    }
+    const name = cleanMachineName(host, { stripLocal: true });
+    return name === "" ? null : name;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The name this machine reports to a Space, bounded and control-free.
+ *
+ * It is the detected name, or the `"Computer"` placeholder when the platform
+ * has no usable name, so a Computer record always has a label.
  * @param {{ platform?: string, runner?: typeof spawnSync, hostname?: () => string }} [options]
  */
-function machineName({
-  platform = process.platform,
-  runner = spawnSync,
-  hostname = os.hostname,
-} = {}) {
-  if (platform === "darwin") {
-    const named = cleanMachineName(scutilComputerName(runner));
-    if (named !== "") return named;
-  }
-  let host = "";
-  try {
-    host = hostname() ?? "";
-  } catch {
-    host = "";
-  }
-  const name = cleanMachineName(String(host).replace(/\.local\.?$/i, ""));
-  return name === "" ? MACHINE_NAME_FALLBACK : name;
+function machineName(options) {
+  return detectedMachineName(options) ?? MACHINE_NAME_FALLBACK;
 }
 
 /**
@@ -948,6 +971,7 @@ module.exports = {
   CREDENTIAL_REJECTED,
   STATUS_TARGET,
   applyPairing,
+  detectedMachineName,
   findPairing,
   isLocalComputerAction,
   localComputerActionPhase,

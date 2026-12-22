@@ -37,7 +37,7 @@ impl SingleFixture {
         hosted: bool,
         mailer: Option<Mailer>,
     ) -> Self {
-        Self::start_detailed(deployment, hosted, mailer, false, None).await
+        Self::start_detailed(deployment, hosted, mailer, false, None, None).await
     }
 
     /// Starts a Local fixture with the Desktop-managed auth routes enabled.
@@ -45,7 +45,7 @@ impl SingleFixture {
         deployment: neha_space::config::DeploymentMode,
         hosted: bool,
     ) -> Self {
-        Self::start_detailed(deployment, hosted, None, true, None).await
+        Self::start_detailed(deployment, hosted, None, true, None, None).await
     }
 
     /// Starts a Local fixture with Desktop auth and a remote-access external origin.
@@ -60,6 +60,26 @@ impl SingleFixture {
             None,
             true,
             Some(external_origin.to_owned()),
+            None,
+        )
+        .await
+    }
+
+    /// Starts a fixture whose deployment was handed a Local default Space
+    /// name, as `neha serve` is from the computer it runs on.
+    pub(super) async fn start_with_local_space_name(
+        deployment: neha_space::config::DeploymentMode,
+        hosted: bool,
+        desktop_local_auth: bool,
+        default_local_space_name: &str,
+    ) -> Self {
+        Self::start_detailed(
+            deployment,
+            hosted,
+            None,
+            desktop_local_auth,
+            None,
+            Some(default_local_space_name.to_owned()),
         )
         .await
     }
@@ -70,6 +90,7 @@ impl SingleFixture {
         mailer: Option<Mailer>,
         desktop_local_auth: bool,
         external_origin: Option<String>,
+        default_local_space_name: Option<String>,
     ) -> Self {
         let directory = tempfile::tempdir().expect("a temporary directory");
         let ui = directory.path().join("ui");
@@ -77,10 +98,15 @@ impl SingleFixture {
         std::fs::write(
             ui.join("index.html"),
             format!(
-                "<!doctype html><title>Neha</title><meta name=\"neha-build\" content=\"{CLIENT_RELEASE}\">"
+                "<!doctype html><meta name=\"apple-mobile-web-app-title\" content=\"Neha\" /><title>Neha</title><meta name=\"neha-build\" content=\"{CLIENT_RELEASE}\">"
             ),
         )
         .expect("the client entry point");
+        std::fs::write(
+            ui.join("manifest.webmanifest"),
+            r#"{"id":"/","name":"Neha","short_name":"Neha","start_url":"/","scope":"/","display":"standalone"}"#,
+        )
+        .expect("the client manifest");
         std::fs::write(
             ui.join("console.html"),
             "<!doctype html><html class=\"console-page\"><title>Neha Console</title>\
@@ -101,22 +127,24 @@ impl SingleFixture {
             let origin = format!("http://{authority}");
             (domain, authority, origin)
         };
-        let running = Hosting::start_for_test(
-            Config {
-                root: directory.path().to_path_buf(),
-                storage: Storage::Local,
-                domain: domain.clone(),
-                origin: origin.clone(),
-                external_origin,
-                ui: Some(ui),
-                multi_space: false,
-                worker_config: None,
-                mailer,
-            },
-            listener,
-            deployment,
-        )
-        .await
+        let config = Config {
+            root: directory.path().to_path_buf(),
+            storage: Storage::Local,
+            domain: domain.clone(),
+            origin: origin.clone(),
+            external_origin,
+            ui: Some(ui),
+            multi_space: false,
+            worker_config: None,
+            mailer,
+        };
+        let running = match default_local_space_name {
+            Some(name) => {
+                Hosting::start_for_test_with_local_space_name(config, listener, deployment, &name)
+                    .await
+            }
+            None => Hosting::start_for_test(config, listener, deployment).await,
+        }
         .expect("the SingleOrigin deployment starts");
         running
             .hosting
@@ -4132,8 +4160,240 @@ async fn a_hosted_single_origin_serves_the_console_shell_on_every_console_path()
         assert_eq!(page.status(), StatusCode::OK, "{path}");
         let body = page.text().await.expect("the space html");
         assert!(
-            body.contains("<title>Neha</title>") && !body.contains("console-page"),
-            "{path} must stay a Space path: {body}"
+            body.contains("<title>Owner</title>")
+                && body.contains(r#"<meta name="apple-mobile-web-app-title" content="Owner" />"#)
+                && !body.contains("console-page"),
+            "{path} must stay a signed-in Space path: {body}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_hosted_single_origin_space_ignores_the_local_machine_name() {
+    let hosted = SingleFixture::start_with_local_space_name(
+        neha_space::config::DeploymentMode::Standalone,
+        true,
+        false,
+        "Studio Mac",
+    )
+    .await;
+    let cookie = hosted.set_up(true).await;
+    let config: Value = hosted
+        .get("/api/host/config", Some(&cookie))
+        .await
+        .json()
+        .await
+        .expect("the hosted deployment config");
+    assert_eq!(
+        config["space_name"],
+        json!("Owner"),
+        "a Hosted Space keeps the Owner's display name, never the machine name"
+    );
+}
+
+#[tokio::test]
+async fn a_signed_in_space_names_the_pwa_shell_and_manifest() {
+    let fixture = SingleFixture::start(neha_space::config::DeploymentMode::Local, false).await;
+
+    // Before the first Space exists, the Local root still serves the guarded
+    // fallback shell and manifest, so a shared cache can never mix readers.
+    for path in ["/", "/manifest.webmanifest"] {
+        let response = fixture.get(path, None).await;
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert_eq!(
+            response
+                .headers()
+                .get("cache-control")
+                .and_then(|value| value.to_str().ok()),
+            Some("private, no-cache"),
+            "{path}"
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get("vary")
+                .and_then(|value| value.to_str().ok()),
+            Some("Cookie"),
+            "{path}"
+        );
+        let body = response.text().await.expect("the pre-setup answer");
+        if path == "/manifest.webmanifest" {
+            let manifest: Value = serde_json::from_str(&body).expect("the anonymous manifest");
+            assert_eq!(manifest["name"], json!("Neha"), "{path}");
+        } else {
+            assert!(body.contains("<title>Neha</title>"), "{path}: {body}");
+        }
+    }
+
+    // Sign in, then use a name whose characters must be escaped in HTML and
+    // stay valid JSON.
+    let cookie = fixture.set_up(false).await;
+    let name = r#"A & B <"Test">'s Mac"#;
+    let renamed = fixture
+        .patch("/api/space/name", &cookie, json!({ "name": name }))
+        .await;
+    assert_eq!(renamed.status(), StatusCode::OK);
+
+    // Without a session the shell, every SPA fallback, and the manifest keep
+    // the static "Neha" answer and the shared-cache guards.
+    for path in ["/", "/chats", "/manifest.webmanifest"] {
+        let response = fixture.get(path, None).await;
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert_eq!(
+            response
+                .headers()
+                .get("cache-control")
+                .and_then(|value| value.to_str().ok()),
+            Some("private, no-cache"),
+            "{path}"
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get("vary")
+                .and_then(|value| value.to_str().ok()),
+            Some("Cookie"),
+            "{path}"
+        );
+        let body = response.text().await.expect("the anonymous answer");
+        if path == "/manifest.webmanifest" {
+            let manifest: Value = serde_json::from_str(&body).expect("the anonymous manifest");
+            assert_eq!(manifest["name"], json!("Neha"), "{path}");
+            assert_eq!(manifest["short_name"], json!("Neha"), "{path}");
+        } else {
+            assert!(body.contains("<title>Neha</title>"), "{path}: {body}");
+            assert!(
+                body.contains(r#"<meta name="apple-mobile-web-app-title" content="Neha" />"#),
+                "{path}: {body}"
+            );
+            assert!(
+                !body.contains(name),
+                "{path} must not leak the Space name: {body}"
+            );
+        }
+    }
+
+    // A stale or foreign cookie is not a session either.
+    let rejected = fixture.get("/", Some("neha_host=not-a-live-session")).await;
+    let rejected_body = rejected.text().await.expect("the rejected answer");
+    assert!(rejected_body.contains("<title>Neha</title>"));
+    assert!(!rejected_body.contains(name));
+    let rejected_manifest = fixture
+        .get(
+            "/manifest.webmanifest",
+            Some("neha_host=not-a-live-session"),
+        )
+        .await;
+    let rejected_manifest: Value = rejected_manifest
+        .json()
+        .await
+        .expect("the rejected manifest");
+    assert_eq!(rejected_manifest["name"], json!("Neha"));
+
+    let escaped = "A &amp; B &lt;&quot;Test&quot;&gt;&#39;s Mac";
+    for path in ["/", "/chats"] {
+        let page = fixture.get(path, Some(&cookie)).await;
+        assert_eq!(page.status(), StatusCode::OK, "{path}");
+        assert_eq!(
+            page.headers()
+                .get("cache-control")
+                .and_then(|value| value.to_str().ok()),
+            Some("private, no-cache"),
+            "{path}"
+        );
+        assert_eq!(
+            page.headers()
+                .get("vary")
+                .and_then(|value| value.to_str().ok()),
+            Some("Cookie"),
+            "{path}"
+        );
+        let body = page.text().await.expect("the signed-in page");
+        assert!(
+            body.contains(&format!(
+                r#"<meta name="apple-mobile-web-app-title" content="{escaped}" />"#
+            )),
+            "{path}: {body}"
+        );
+        assert!(
+            body.contains(&format!("<title>{escaped}</title>")),
+            "{path}: {body}"
+        );
+        assert!(
+            body.contains(&format!(
+                "<meta name=\"neha-build\" content=\"{CLIENT_RELEASE}\">"
+            )),
+            "{path} must keep the rest of the shell intact: {body}"
+        );
+        assert!(
+            !body.contains("<title>Neha</title>"),
+            "{path} must replace the static title: {body}"
+        );
+        assert!(
+            !body.contains(name),
+            "{path} must not carry the raw name: {body}"
+        );
+    }
+
+    let manifest = fixture.get("/manifest.webmanifest", Some(&cookie)).await;
+    assert_eq!(
+        manifest
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok()),
+        Some("application/manifest+json")
+    );
+    assert_eq!(
+        manifest
+            .headers()
+            .get("cache-control")
+            .and_then(|value| value.to_str().ok()),
+        Some("private, no-cache")
+    );
+    assert_eq!(
+        manifest
+            .headers()
+            .get("vary")
+            .and_then(|value| value.to_str().ok()),
+        Some("Cookie")
+    );
+    let manifest: Value = manifest.json().await.expect("the signed-in manifest");
+    assert_eq!(manifest["name"], json!(name));
+    assert_eq!(manifest["short_name"], json!(name));
+    assert_eq!(manifest["display"], json!("standalone"));
+    assert_eq!(manifest["start_url"], json!("/"));
+
+    // The recovery route shares the same signed-in title while staying
+    // unstored, and an anonymous caller still gets the fallback.
+    let shell = fixture.get("/api/shell", Some(&cookie)).await;
+    assert_eq!(shell.status(), StatusCode::OK);
+    assert_eq!(
+        shell
+            .headers()
+            .get("cache-control")
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
+    assert_eq!(
+        shell
+            .headers()
+            .get("vary")
+            .and_then(|value| value.to_str().ok()),
+        Some("Cookie")
+    );
+    let shell_body = shell.text().await.expect("the recovery shell");
+    assert!(
+        shell_body.contains(&format!("<title>{escaped}</title>")),
+        "{shell_body}"
+    );
+
+    let anonymous_shell = fixture.get("/api/shell", None).await;
+    let anonymous_shell = anonymous_shell
+        .text()
+        .await
+        .expect("the anonymous recovery shell");
+    assert!(
+        anonymous_shell.contains("<title>Neha</title>"),
+        "{anonymous_shell}"
+    );
 }

@@ -8,6 +8,7 @@ import {
   installPreloadReload,
   redeemBrowserHandoff,
   registerServiceWorker,
+  reloadAfterBrowserHandoff,
   restoreShellRoute,
 } from "@/shared/lib/browser";
 import App from "./App";
@@ -79,8 +80,11 @@ void hydrateDesktopPreferences()
   // A Desktop "Open in browser" handoff sets the Host Session cookie before
   // the app reads its signed-in state, so the first boot lands signed in.
   .then(() => redeemBrowserHandoff())
-  .then(() =>
-    useCatalogs(
+  .then(async (redeemed) => {
+    // The cookie cannot change the signed-out HTML this page already parsed;
+    // reload so the Space renders its name into the Home Screen title.
+    if (await reloadAfterBrowserHandoff(redeemed)) return false;
+    await useCatalogs(
       "core",
       "app",
       "botGrants",
@@ -88,6 +92,12 @@ void hydrateDesktopPreferences()
       "chatGrants",
       "chatTarget",
       "settingsGrants",
-    ),
-  )
-  .then(startWhenReady, startWhenReady);
+    );
+    return true;
+  })
+  .then(
+    (start) => {
+      if (start) startWhenReady();
+    },
+    () => startWhenReady(),
+  );

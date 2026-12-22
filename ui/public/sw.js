@@ -6,7 +6,7 @@
  * served from the cache first, and a stable name revalidates.
  */
 
-const SHELL = "neha-shell-v9";
+const SHELL = "neha-shell-v10";
 let retiredForHostRoot = false;
 
 // Web Push payloads carry what happened, not a sentence: the device picks the
@@ -73,6 +73,13 @@ async function clearShellCaches() {
   await Promise.all(
     names.filter((name) => name.startsWith("neha-shell-")).map((name) => caches.delete(name)),
   );
+}
+
+function unreachableSpace() {
+  return new Response("This Space cannot be reached.", {
+    status: 503,
+    headers: { "content-type": "text/plain; charset=utf-8" },
+  });
 }
 
 // A shell is a successful HTML page that carries the app's entry point. A
@@ -290,6 +297,31 @@ self.addEventListener("fetch", (event) => {
     // consults or fills the `/` shell cache for it, so neither an online cache
     // hit nor an offline fallback can open the wrong client.
     if (serverOwned(url.pathname)) return;
+    // Signing in lands here from the other origin's handoff. A cached shell
+    // may predate the session and carry the signed-out title, so this one
+    // navigation reads the network first and republishes the fresh shell.
+    if (url.searchParams.get("auth") === "ok") {
+      event.respondWith(
+        (async () => {
+          const cached = await caches.match("/");
+          try {
+            const response = await fetch(request);
+            if (await isShell(response)) {
+              try {
+                await publishShell(response);
+              } catch {
+                // The previous shell stays usable if its replacement is incomplete.
+              }
+              return response;
+            }
+            return cached ?? response;
+          } catch {
+            return cached ?? unreachableSpace();
+          }
+        })(),
+      );
+      return;
+    }
     // Keep the worker alive for a background refresh without making the
     // navigation wait for it. waitUntil is called while the event is still
     // being dispatched.
@@ -320,13 +352,7 @@ self.addEventListener("fetch", (event) => {
           }
           return cached ?? response;
         } catch {
-          return (
-            cached ??
-            new Response("This Space cannot be reached.", {
-              status: 503,
-              headers: { "content-type": "text/plain; charset=utf-8" },
-            })
-          );
+          return cached ?? unreachableSpace();
         }
       })(),
     );

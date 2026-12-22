@@ -13,6 +13,7 @@ const {
   CREDENTIAL_REJECTED,
   UNREADABLE_PAIRINGS,
   applyPairing,
+  detectedMachineName,
   isLocalComputerAction,
   localComputerConnectFailure,
   localComputerId,
@@ -907,5 +908,135 @@ test("machineName cleans control characters, strips .local, and bounds 64 charac
       hostname: () => "studio.local",
     }),
     "N".repeat(64),
+  );
+});
+
+test("detectedMachineName prefers scutil's ComputerName on macOS and falls back to the host", () => {
+  const calls = [];
+  assert.equal(
+    detectedMachineName({
+      platform: "darwin",
+      runner(command, args, options) {
+        calls.push({ command, args, options });
+        return { status: 0, stdout: "Alice's MacBook Pro\n" };
+      },
+      hostname: () => "alice-mac.local",
+    }),
+    "Alice's MacBook Pro",
+  );
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].command, "/usr/sbin/scutil");
+  assert.deepEqual(calls[0].args, ["--get", "ComputerName"]);
+
+  for (const result of [
+    { status: 1, stdout: "" },
+    { status: 0, stdout: "  \n" },
+    { error: new Error("ETIMEDOUT"), status: null, stdout: "" },
+  ]) {
+    assert.equal(
+      detectedMachineName({
+        platform: "darwin",
+        runner: () => result,
+        hostname: () => "alice-mac.local",
+      }),
+      "alice-mac",
+      JSON.stringify(result),
+    );
+  }
+  assert.equal(
+    detectedMachineName({
+      platform: "darwin",
+      runner: () => {
+        throw new Error("spawn failed");
+      },
+      hostname: () => "alice-mac.local",
+    }),
+    "alice-mac",
+    "a throwing scutil falls back to the host name",
+  );
+  assert.equal(
+    detectedMachineName({
+      platform: "darwin",
+      runner: () => ({ status: 0, stdout: "\u0000\t \n" }),
+      hostname: () => "fallback.local",
+    }),
+    "fallback",
+    "a control-only ComputerName falls back to the host name",
+  );
+});
+
+test("detectedMachineName cleans names and returns null when there is none", () => {
+  const linux = { platform: "linux", runner: () => assert.fail("scutil is macOS only") };
+  assert.equal(detectedMachineName({ ...linux, hostname: () => "pluto.local" }), "pluto");
+  assert.equal(detectedMachineName({ ...linux, hostname: () => "pluto" }), "pluto");
+  assert.equal(detectedMachineName({ ...linux, hostname: () => "work.pluto.local" }), "work.pluto");
+  assert.equal(detectedMachineName({ ...linux, hostname: () => "\u0000 pluto\u001f \n" }), "pluto");
+  assert.equal(
+    detectedMachineName({ ...linux, hostname: () => " pluto.local \n" }),
+    "pluto",
+    "the suffix and surrounding whitespace are cleaned before the bound",
+  );
+  assert.equal(detectedMachineName({ ...linux, hostname: () => "a".repeat(65) }), "a".repeat(64));
+  assert.equal(
+    detectedMachineName({ ...linux, hostname: () => "😀".repeat(65) }),
+    "😀".repeat(64),
+    "bounded by character, never by a split surrogate pair",
+  );
+  assert.equal(
+    detectedMachineName({ ...linux, hostname: () => `${"b".repeat(64)}.local` }),
+    "b".repeat(64),
+    "a .local suffix beyond the limit is stripped before truncation",
+  );
+  for (const hostname of ["", "  ", "\u0000\u001f", "\u0000 \t.local \n"]) {
+    assert.equal(
+      detectedMachineName({ ...linux, hostname: () => hostname }),
+      null,
+      JSON.stringify(hostname),
+    );
+  }
+  assert.equal(
+    detectedMachineName({
+      ...linux,
+      hostname: () => {
+        throw new Error("no hostname");
+      },
+    }),
+    null,
+    "a throwing hostname lookup is silent",
+  );
+  assert.equal(
+    detectedMachineName({
+      platform: "darwin",
+      runner: () => ({ status: 1, stdout: "" }),
+      hostname: () => "  ",
+    }),
+    null,
+    "no usable scutil name or hostname is null, never the Computer fallback",
+  );
+});
+
+test("machineName falls back to Computer only when no real name is detected", () => {
+  assert.equal(machineName({ platform: "linux", hostname: () => "  " }), "Computer");
+  assert.equal(
+    machineName({
+      platform: "linux",
+      hostname: () => {
+        throw new Error("no hostname");
+      },
+    }),
+    "Computer",
+  );
+  assert.equal(
+    machineName({
+      platform: "darwin",
+      runner: () => ({ status: 1, stdout: "" }),
+      hostname: () => "",
+    }),
+    "Computer",
+  );
+  assert.equal(
+    machineName({ platform: "linux", hostname: () => "pluto.local" }),
+    "pluto",
+    "a real detected name is returned as-is",
   );
 });

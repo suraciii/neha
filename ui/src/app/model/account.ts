@@ -23,6 +23,7 @@ import {
   type ProviderTestResult,
   type ThinkingLevel,
 } from "@/shared/api";
+import { clearPwaShellCache } from "@/shared/lib/browser";
 import { browserLocation } from "@/shared/lib/navigation";
 import type { Screen } from "./route";
 import type { ShellState } from "./store";
@@ -235,6 +236,9 @@ export function createAccountActions(inputs: AccountActionsInputs) {
     // A Space subdomain shares the account with the deployment root, so every
     // session is ended from the root's Account page.
     if (deployment()?.address_mode === "subdomain") {
+      // Signing out everywhere leaves this Space too; its cached shell must
+      // not keep the Space name on the device.
+      void clearPwaShellCache();
       browserLocation.assign(`${deployment()?.root_origin.replace(/\/$/, "")}/console/account`);
       return false;
     }

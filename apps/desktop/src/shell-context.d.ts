@@ -272,6 +272,7 @@ export interface ShellContext {
   watchTitle: (entry: SpaceEntry) => void;
 
   // --- Local Space child (local-space.js) ---------------------------------
+  detectedMachineName: typeof import("./local-computer").detectedMachineName;
   closeSpace: (child: SpaceChild | null | undefined) => Promise<void>;
   computerEnv: () => NodeJS.ProcessEnv;
   discoverOrigin: (loopback: string) => Promise<string>;
@@ -604,6 +605,7 @@ export interface ShellLib {
   localComputerConnectFailure: typeof import("./local-computer").localComputerConnectFailure;
   CREDENTIAL_REJECTED: typeof import("./local-computer").CREDENTIAL_REJECTED;
   machineName: typeof import("./local-computer").machineName;
+  detectedMachineName: typeof import("./local-computer").detectedMachineName;
   prefetchPairings: typeof import("./local-computer").prefetchPairings;
   pairingWorkspace: typeof import("./local-computer").pairingWorkspace;
   pathsOverlap: typeof import("./local-computer").pathsOverlap;

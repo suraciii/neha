@@ -140,7 +140,7 @@ describe("device push settings", () => {
 
     await waitFor(() =>
       expect(view.container.textContent).toContain(
-        "Add Neha to your Home Screen to get notifications.",
+        "Add the current Space to your Home Screen and open it from there before turning on notifications. If you use more than one Space, add each Space separately and turn on notifications for each.",
       ),
     );
     expect(status).not.toHaveBeenCalled();

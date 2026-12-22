@@ -126,7 +126,58 @@ beforeEach(() => {
 });
 
 describe("App startup", () => {
-  it("keeps a signed-out device sign-in on the approval page without workspace reads", async () => {
+  it("keeps a signed-out Local page from naming itself from the deployment config", async () => {
+    vi.mocked(api.deploymentConfig).mockResolvedValue({
+      ...config,
+      deployment_mode: "local",
+      space_name: "Studio & Mac",
+    });
+    vi.spyOn(api, "me").mockRejectedValue(new ApiError(401, "unauthorized", "signed out"));
+    const previous = document.title;
+    try {
+      const view = render(() => <App />);
+      await waitFor(() => expect(view.baseElement.querySelector(".auth")).toBeTruthy());
+      await waitFor(() => expect(document.title).toBe("localhost — Neha"));
+      expect(document.title).not.toContain("Studio & Mac");
+    } finally {
+      document.title = previous;
+    }
+  });
+
+  it("reloads the signed-in entry after login so the Space name reaches the HTML", async () => {
+    vi.mocked(api.deploymentConfig).mockResolvedValue({
+      ...config,
+      deployment_mode: "local",
+      space_name: "Studio & Mac",
+    });
+    vi.spyOn(api, "me").mockRejectedValue(new ApiError(401, "unauthorized", "signed out"));
+    vi.spyOn(api, "login").mockResolvedValue(hostAccount);
+    const replace = vi.spyOn(browserLocation, "replace").mockImplementation(() => {});
+    const previous = document.title;
+    try {
+      const view = render(() => <App />);
+      await waitFor(() => expect(view.baseElement.querySelector(".auth")).toBeTruthy());
+      await waitFor(() => expect(document.title).toBe("localhost — Neha"));
+      flush(() => {
+        fireEvent.input(element(view, 'input[name="identifier"]'), {
+          target: { value: "Ada" },
+        });
+        fireEvent.input(element(view, 'input[name="password"]'), {
+          target: { value: "password1" },
+        });
+      });
+      flush(() => fireEvent.click(button(view, "Sign in")));
+
+      await waitFor(() => expect(replace).toHaveBeenCalledWith("/"));
+      // The page must not boot the workspace in place: its HTML still names
+      // Neha until the navigation loads the signed-in shell.
+      expect(space.asked).not.toContain("bot_list");
+    } finally {
+      document.title = previous;
+    }
+  });
+
+  it("sends a signed-out device sign-in to its approval entry without workspace reads", async () => {
     history.replaceState({}, "", "/device?code=ABCD-2345");
     vi.spyOn(api, "me")
       .mockRejectedValueOnce(new ApiError(401, "unauthorized", "signed out"))
@@ -135,6 +186,7 @@ describe("App startup", () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       answer({ client: "pluto · pts-2", expires_in: 900 }),
     );
+    const replace = vi.spyOn(browserLocation, "replace").mockImplementation(() => {});
     const view = render(() => <App />);
     await waitFor(() => expect(view.baseElement.querySelector(".auth")).toBeTruthy());
     expect(location.pathname).toBe("/login");
@@ -149,12 +201,7 @@ describe("App startup", () => {
     });
     flush(() => fireEvent.click(button(view, "Sign in")));
 
-    await waitFor(() =>
-      expect(element(view, ".terminal-approval__code").textContent).toBe("ABCD-2345"),
-    );
-    await waitFor(() => {
-      expect(element(view, ".terminal-approval__title").textContent).toContain("pluto · pts-2");
-    });
+    await waitFor(() => expect(replace).toHaveBeenCalledWith("/device?code=ABCD-2345"));
     expect(space.asked).not.toContain("bot_list");
     expect(space.asked).not.toContain("chat_list");
     expect(space.asked).not.toContain("computer_list");
@@ -233,12 +280,13 @@ describe("App startup", () => {
     );
   });
 
-  it("keeps a signed-out device entry on /device without a code", async () => {
+  it("sends a signed-out device entry on /device to its approval entry", async () => {
     history.replaceState({}, "", "/device");
     vi.spyOn(api, "me")
       .mockRejectedValueOnce(new ApiError(401, "unauthorized", "signed out"))
       .mockResolvedValueOnce(space.account);
     vi.spyOn(api, "login").mockResolvedValue(hostAccount);
+    const replace = vi.spyOn(browserLocation, "replace").mockImplementation(() => {});
     const view = render(() => <App />);
     await waitFor(() => expect(view.baseElement.querySelector(".auth")).toBeTruthy());
     flush(() => {
@@ -251,9 +299,7 @@ describe("App startup", () => {
     });
     flush(() => fireEvent.click(button(view, "Sign in")));
 
-    await waitFor(() =>
-      expect(element<HTMLInputElement>(view, 'input[name="device_code"]')).toBeTruthy(),
-    );
+    await waitFor(() => expect(replace).toHaveBeenCalledWith("/device"));
     expect(location.pathname).toBe("/device");
     expect(location.search).toBe("");
     expect(space.asked).not.toContain("bot_list");
@@ -262,24 +308,11 @@ describe("App startup", () => {
     expect(space.asked).not.toContain("preference_list");
   });
 
-  it("returns to Boot while a signed-in workspace is loading", async () => {
-    vi.spyOn(api, "me")
-      .mockRejectedValueOnce(new ApiError(401, "unauthorized", "signed out"))
-      .mockResolvedValueOnce(space.account);
-    vi.spyOn(api, "login").mockResolvedValue(hostAccount);
-    const view = render(() => <App />);
-    await waitFor(() => expect(view.baseElement.querySelector(".auth")).toBeTruthy());
+  it("shows Boot while a signed-in workspace loads", async () => {
+    vi.spyOn(api, "me").mockResolvedValue(space.account as Account);
     const release = space.holdCommand("bot_list");
+    const view = render(() => <App />);
     try {
-      flush(() => {
-        fireEvent.input(element(view, 'input[name="identifier"]'), {
-          target: { value: "Ada" },
-        });
-        fireEvent.input(element(view, 'input[name="password"]'), {
-          target: { value: "password1" },
-        });
-      });
-      flush(() => fireEvent.click(button(view, "Sign in")));
       await waitFor(() => expect(space.holds.bot_list).toHaveLength(0));
       expect(view.baseElement.querySelector(".boot")).toBeTruthy();
       expect(view.baseElement.querySelector(".app")).toBeNull();

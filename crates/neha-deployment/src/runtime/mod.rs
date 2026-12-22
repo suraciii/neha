@@ -99,6 +99,10 @@ pub struct DeploymentRuntime {
     /// passwordless Owner setup, session restore, and browser handoff routes
     /// (`NEHA_DESKTOP_LOCAL_AUTH=1`).
     pub(crate) desktop_local_auth: std::sync::atomic::AtomicBool,
+    /// The name a new Local Space defaults to when setup names none. Filled
+    /// from the computer the deployment runs on; Hosted deployments keep it
+    /// `None` and never use it.
+    pub(crate) default_local_space_name: Option<String>,
     /// Where Spaces execute and which request planes this process serves.
     pub(crate) placement: SpacePlacement,
     /// Set when a critical background task exits unexpectedly or a fenced
@@ -1842,6 +1846,7 @@ impl DeploymentRuntime {
             placement: SpacePlacement::in_process(),
             internal_fatal: std::sync::atomic::AtomicBool::new(false),
             desktop_local_auth: std::sync::atomic::AtomicBool::new(false),
+            default_local_space_name: None,
             spaces: tokio::sync::Mutex::new(HashMap::new()),
             background_wakes: tokio::sync::Mutex::new(HashMap::new()),
             #[cfg(feature = "postgres")]
@@ -1933,7 +1938,26 @@ impl DeploymentRuntime {
         listener: TcpListener,
         deployment: neha_space::config::DeploymentMode,
     ) -> Result<RunningHosting, HostingError> {
-        Self::start_for_test_inner(config, listener, deployment, None).await
+        Self::start_for_test_inner(config, listener, deployment, None, None).await
+    }
+
+    /// Starts a real Hosting listener with an injected Local default Space
+    /// name, as `neha serve` does from the computer's own name.
+    #[cfg(test)]
+    pub(crate) async fn start_for_test_with_local_space_name(
+        config: Config,
+        listener: TcpListener,
+        deployment: neha_space::config::DeploymentMode,
+        default_local_space_name: &str,
+    ) -> Result<RunningHosting, HostingError> {
+        Self::start_for_test_inner(
+            config,
+            listener,
+            deployment,
+            None,
+            Some(default_local_space_name.to_owned()),
+        )
+        .await
     }
 
     /// Starts a real Hosting listener that offers the given external sign-in
@@ -1945,7 +1969,7 @@ impl DeploymentRuntime {
         deployment: neha_space::config::DeploymentMode,
         auth: neha_space::config::AuthConfig,
     ) -> Result<RunningHosting, HostingError> {
-        Self::start_for_test_inner(config, listener, deployment, Some(auth)).await
+        Self::start_for_test_inner(config, listener, deployment, Some(auth), None).await
     }
 
     #[cfg(test)]
@@ -1954,6 +1978,7 @@ impl DeploymentRuntime {
         listener: TcpListener,
         deployment: neha_space::config::DeploymentMode,
         auth: Option<neha_space::config::AuthConfig>,
+        default_local_space_name: Option<String>,
     ) -> Result<RunningHosting, HostingError> {
         let normalized_domain = config.domain.trim_end_matches('.').to_ascii_lowercase();
         let workers =
@@ -1979,6 +2004,7 @@ impl DeploymentRuntime {
             containerized: false,
             passivation_idle: neha_space::config::DEFAULT_PASSIVATION_IDLE,
             gateway_url: None,
+            default_local_space_name,
         };
         Self::start_with_plan_and_auth(
             config,
@@ -2139,6 +2165,7 @@ impl DeploymentRuntime {
             containerized,
             passivation_idle,
             gateway_url: plan_gateway_url,
+            default_local_space_name,
         } = plan;
         // Internal control routes start at `/internal`, so a prefix would
         // disagree with the Gateway's route and HMAC raw target. Refuse it
@@ -2314,6 +2341,7 @@ impl DeploymentRuntime {
             placement,
             internal_fatal: std::sync::atomic::AtomicBool::new(false),
             desktop_local_auth: std::sync::atomic::AtomicBool::new(desktop_local_auth_from_env()),
+            default_local_space_name,
             spaces: tokio::sync::Mutex::new(HashMap::new()),
             background_wakes: tokio::sync::Mutex::new(HashMap::new()),
             #[cfg(feature = "postgres")]
@@ -2757,6 +2785,7 @@ impl DeploymentRuntime {
             placement: SpacePlacement::cluster(role, node),
             internal_fatal: std::sync::atomic::AtomicBool::new(false),
             desktop_local_auth: std::sync::atomic::AtomicBool::new(false),
+            default_local_space_name: None,
             spaces: tokio::sync::Mutex::new(HashMap::new()),
             background_wakes: tokio::sync::Mutex::new(HashMap::new()),
             #[cfg(feature = "postgres")]

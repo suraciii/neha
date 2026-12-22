@@ -41,6 +41,7 @@ const {
   ACTION_TARGET,
   CREDENTIAL_REJECTED,
   applyPairing,
+  detectedMachineName: detectMachineName,
   findPairing,
   isLocalComputerAction,
   localComputerActionPhase,
@@ -251,6 +252,7 @@ const lib = {
   localComputerConnectFailure,
   CREDENTIAL_REJECTED,
   machineName,
+  detectedMachineName: detectMachineName,
   prefetchPairings,
   pairingWorkspace,
   pathsOverlap,
@@ -292,6 +294,9 @@ const lib = {
   TextDecoder: globalThis.TextDecoder,
   console,
 };
+
+// A Local Space is named after this computer when it is first set up.
+ctx.detectedMachineName = lib.detectedMachineName;
 
 const windows = createWindows({ ctx, electron, lib });
 const localSpace = createLocalSpace({ ctx, electron, lib });

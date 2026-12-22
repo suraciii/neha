@@ -12,9 +12,10 @@ async fn space_info_prints_the_selected_space_as_text_and_json() {
     run(&home, &credential, &["join", &invite, "--name", "Ada"]);
     let origin = canonical_local_origin(&home, &url);
 
+    let name = expected_local_space_name().unwrap_or_else(|| "Ada".to_owned());
     let text = run(&home, &credential, &["space", "info"]);
     let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines[0], "Space: Ada");
+    assert_eq!(lines[0], format!("Space: {name}"));
     assert_eq!(lines[1], format!("Origin: {origin}"));
     assert_eq!(lines[2], "Computers:");
     assert!(
@@ -32,7 +33,7 @@ async fn space_info_prints_the_selected_space_as_text_and_json() {
     let answer: serde_json::Value =
         serde_json::from_str(&run(&home, &credential, &["space", "info", "--json"]))
             .expect("--json prints one JSON object");
-    assert_eq!(answer["name"], json!("Ada"));
+    assert_eq!(answer["name"], json!(name));
     assert_eq!(answer["origin"], json!(origin));
     assert!(answer["computers"]["hosted"].is_boolean());
     assert_eq!(answer["computers"]["local"], json!(true));

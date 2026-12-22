@@ -415,7 +415,11 @@ async fn a_public_tls_proxy_uses_its_https_origin_and_secure_cookie() {
         page.headers().get("content-type").unwrap(),
         "text/html; charset=utf-8"
     );
-    assert_eq!(page.headers().get("cache-control").unwrap(), "no-cache");
+    assert_eq!(
+        page.headers().get("cache-control").unwrap(),
+        "private, no-cache"
+    );
+    assert_eq!(page.headers().get("vary").unwrap(), "Cookie");
     assert_eq!(
         page.headers().get("x-content-type-options").unwrap(),
         "nosniff"
@@ -454,7 +458,11 @@ async fn a_public_tls_proxy_uses_its_https_origin_and_secure_cookie() {
         manifest.headers().get("content-type").unwrap(),
         "application/manifest+json"
     );
-    assert_eq!(manifest.headers().get("cache-control").unwrap(), "no-cache");
+    assert_eq!(
+        manifest.headers().get("cache-control").unwrap(),
+        "private, no-cache"
+    );
+    assert_eq!(manifest.headers().get("vary").unwrap(), "Cookie");
 
     let worker = client
         .get(format!("{}/sw.js", running.url()))

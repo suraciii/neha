@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { dictationPolishEnabled, voiceSessionMode } from "@/shared/audio";
 import { applyDesktopLocale, locale, localePreference, setLocalePreference } from "@/shared/i18n";
@@ -246,6 +246,38 @@ describe("PreferencesSection", () => {
     flush(() => fireEvent.click(again));
     expect(again.checked).toBe(true);
     expect(dictationPolishEnabled()).toBe(true);
+  });
+
+  it("lets a solo Local Owner rename the Space in Preferences", async () => {
+    const [draft, setDraft] = createSignal<string | null>(null);
+    const onRenameSpace = vi.fn(async () => true);
+    const onNote = vi.fn();
+    const view = renderSection({
+      soloLocal: true,
+      canRenameSpace: true,
+      spaceName: "DESKTOP-7K2M9Q",
+      spaceNameDraft: draft,
+      onSpaceNameDraft: setDraft,
+      onRenameSpace,
+      onNote,
+    });
+
+    expect(view.getByText("DESKTOP-7K2M9Q")).toBeTruthy();
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Edit" })));
+    const input = view.getByRole("textbox", { name: "Space name" }) as HTMLInputElement;
+    expect(input.value).toBe("DESKTOP-7K2M9Q");
+    flush(() => fireEvent.input(input, { target: { value: "  Studio Mac  " } }));
+    flush(() => fireEvent.submit(input.closest("form") as HTMLFormElement));
+
+    await waitFor(() => expect(onRenameSpace).toHaveBeenCalledWith("Studio Mac"));
+    await waitFor(() => expect(view.queryByRole("textbox", { name: "Space name" })).toBeNull());
+    expect(onNote).toHaveBeenLastCalledWith("settings.general.spaceName.saved");
+  });
+
+  it("keeps the Space name editor out of a Hosted Preferences pane", () => {
+    const view = renderSection({ spaceName: "Work" });
+    expect(view.queryByText("Work")).toBeNull();
+    expect(view.queryByRole("button", { name: "Edit" })).toBeNull();
   });
 
   it("remembers the default voice conversation mode on this device", () => {

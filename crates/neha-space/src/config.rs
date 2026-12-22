@@ -541,6 +541,10 @@ pub struct DeploymentPlan {
     pub passivation_idle: Duration,
     /// Optional Gateway base URL for internal wakes (`NEHA_GATEWAY_URL`).
     pub gateway_url: Option<String>,
+    /// The name a new Local Space defaults to when its setup request names
+    /// none. The Local deployment's host fills it with the computer's own
+    /// name before start; Hosted deployments keep it `None` and ignore it.
+    pub default_local_space_name: Option<String>,
 }
 
 impl fmt::Debug for DeploymentPlan {
@@ -557,6 +561,7 @@ impl fmt::Debug for DeploymentPlan {
             .field("containerized", &self.containerized)
             .field("passivation_idle", &self.passivation_idle)
             .field("gateway_url", &self.gateway_url)
+            .field("default_local_space_name", &self.default_local_space_name)
             .finish()
     }
 }
@@ -647,6 +652,7 @@ impl DeploymentPlan {
             containerized,
             passivation_idle,
             gateway_url,
+            default_local_space_name: None,
         })
     }
 }
