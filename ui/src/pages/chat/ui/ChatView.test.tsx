@@ -23,6 +23,8 @@ import type {
   User,
   VaultRequest,
 } from "@/shared/api";
+import type { VoiceSessionCallbacks } from "@/shared/audio";
+import { t } from "@/shared/i18n";
 import { timeOfDay } from "@/shared/lib/format";
 import { closeShortcutLayer } from "@/shared/lib/interaction";
 import { botUsageOf, fileOf, pageOf } from "@/test/fakeSpace";
@@ -31,6 +33,13 @@ import { requestGroupView } from "../model/groupView";
 import type { ChatLocateRequest } from "../model/libraryOrigin";
 import { clearPageOpenRequest, pageOpenRequest, requestPageOpen } from "../model/pageOpen";
 import ChatView from "./ChatView";
+
+const voiceMocks = vi.hoisted(() => ({ openVoiceSession: vi.fn() }));
+
+vi.mock("@/shared/audio", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/shared/audio")>();
+  return { ...actual, openVoiceSession: voiceMocks.openVoiceSession };
+});
 
 const desktopBridge = {
   retryLocalComputer: vi.fn(async () => ({ ok: true })),
@@ -304,7 +313,7 @@ interface Overrides {
   onSend?: ChatViewProps["onSend"];
   onDecide?: ChatViewProps["onDecide"];
   credentials?: VaultRequest[];
-  questions?: Record<string, QuestionView>;
+  questions?: Record<string, QuestionView> | Accessor<Record<string, QuestionView>>;
   onDecideQuestion?: ChatViewProps["onDecideQuestion"];
   onSaveCredential?: ChatViewProps["onSaveCredential"];
   onGrantCredential?: ChatViewProps["onGrantCredential"];
@@ -316,6 +325,7 @@ interface Overrides {
   onRecheckWorkspace?: ChatViewProps["onRecheckWorkspace"];
   onRefreshComputers?: () => Promise<void> | void;
   commands?: Commands;
+  featureFlags?: ChatViewProps["featureFlags"];
   files?: Record<string, FileSummary>;
   focusMessage?: string | null | Accessor<string | null>;
   locate?: ChatLocateRequest | null | Accessor<ChatLocateRequest | null>;
@@ -357,6 +367,7 @@ function view(overrides: Overrides = {}) {
     onBotModel: overrides.onBotModel,
     onOpenModelsSettings: overrides.onOpenModelsSettings,
     commands: overrides.commands ?? commands,
+    featureFlags: overrides.featureFlags,
     pageEvents: 0,
     chat: overrides.chat ?? null,
     bots: overrides.bots,
@@ -373,7 +384,6 @@ function view(overrides: Overrides = {}) {
     approvalSeqs: overrides.approvalSeqs ?? {},
     credentialSeqs: overrides.credentialSeqs ?? {},
     credentials: overrides.credentials ?? [],
-    questions: overrides.questions ?? {},
     decidingQuestion: null,
     answering: null,
     onSaveCredential: overrides.onSaveCredential ?? (() => undefined),
@@ -454,6 +464,11 @@ function view(overrides: Overrides = {}) {
           : (overrides.focusMessage ?? null)
       }
       files={overrides.files ?? {}}
+      questions={
+        typeof overrides.questions === "function"
+          ? overrides.questions()
+          : (overrides.questions ?? {})
+      }
       locate={
         typeof overrides.locate === "function" ? overrides.locate() : (overrides.locate ?? null)
       }
@@ -481,6 +496,42 @@ function element<T extends Element>(container: HTMLElement, selector: string): T
 
 function texts(container: HTMLElement, selector: string): string[] {
   return [...container.querySelectorAll(selector)].map((node) => node.textContent ?? "");
+}
+
+// Opens a live Voice Dock in the single Chat. Each case supplies the reactive
+// Chat state it varies and drives the fake session's callbacks.
+async function openVoiceChat(overrides: Overrides = {}) {
+  voiceMocks.openVoiceSession.mockReset();
+  voiceMocks.openVoiceSession.mockImplementation(
+    (options: { callbacks?: VoiceSessionCallbacks }) => ({
+      chatId: "h1",
+      start: vi.fn(async () => {}),
+      hangUp: vi.fn(),
+      pressStart: vi.fn(),
+      pressEnd: vi.fn(),
+      setMode: vi.fn(),
+      setMuted: vi.fn(),
+      callbacks: options.callbacks,
+    }),
+  );
+  const screen = view({
+    chat: { id: "h1", bot: "b1" } as Chat,
+    featureFlags: { voice_realtime: true },
+    commands: {
+      command: vi.fn(async () => ({})),
+      supportsVoiceInput: () => true,
+      supportsVoiceSession: () => true,
+    } as unknown as Commands,
+    ...overrides,
+  });
+  flush(() => fireEvent.click(element<HTMLButtonElement>(screen.container, ".composer__voice")));
+  await waitFor(() => expect(screen.container.querySelector(".voice-dock")).not.toBeNull());
+  const callbacks = (
+    voiceMocks.openVoiceSession.mock.calls.at(-1)?.[0] as
+      | { callbacks?: VoiceSessionCallbacks }
+      | undefined
+  )?.callbacks;
+  return { screen, callbacks };
 }
 
 beforeEach(() => {
@@ -1825,6 +1876,191 @@ describe("ChatView", () => {
     const waitingHead = element<HTMLElement>(waiting.container, ".chat__job-head");
     expect(waitingHead.textContent).toContain("Waiting for your answer");
     expect(waitingHead.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-key");
+  });
+
+  it("keeps Stop and a short Run-details entry on the jobline during a voice conversation", async () => {
+    const [status, setStatus] = createSignal<ChatStatus>("idle");
+    const [approvals, setApprovals] = createSignal<Approval[]>([]);
+    const [messages, setMessages] = createSignal<Message[]>([]);
+    const openedRuns: string[] = [];
+    const { screen } = await openVoiceChat({
+      status,
+      approvals,
+      messages,
+      canStop: true,
+      onOpenRun: (run) => {
+        openedRuns.push(run);
+      },
+    });
+
+    flush(() => setStatus("working"));
+    await waitFor(() =>
+      expect(element<HTMLButtonElement>(screen.container, ".chat__job-stop")).toBeTruthy(),
+    );
+    const workRow = element<HTMLElement>(screen.container, ".chat__jobline");
+    expect(workRow.textContent).not.toContain("Working");
+    expect(workRow.textContent).not.toContain("Thinking");
+    expect(element<HTMLButtonElement>(screen.container, ".chat__job-stop")).toBeTruthy();
+
+    const request: Message = {
+      ...message("write it", "user", "2026-01-01T09:00:00.000Z", "m1"),
+      run: "r1",
+    };
+    flush(() => {
+      setMessages([request]);
+      setApprovals([firstUse]);
+      setStatus("waiting");
+    });
+    await waitFor(() =>
+      expect(element<HTMLElement>(screen.container, ".chat__job-head").textContent).toContain(
+        "View process",
+      ),
+    );
+    const head = element<HTMLElement>(screen.container, ".chat__job-head");
+    expect(head.textContent).not.toContain("Waiting");
+    expect(screen.container.querySelector(".composer__pending")).toBeNull();
+    flush(() => fireEvent.click(head));
+    expect(openedRuns).toEqual(["r1"]);
+    expect(
+      element<HTMLButtonElement>(screen.container, ".chat__job-stop").closest(".chat__live"),
+    ).toBeTruthy();
+  });
+
+  it("allows a spoken Question answer only while it is the sole waiting item", async () => {
+    const [questions, setQuestions] = createSignal<Record<string, QuestionView>>({});
+    const [approvals, setApprovals] = createSignal<Approval[]>([]);
+    const { screen, callbacks } = await openVoiceChat({
+      questions,
+      approvals,
+    });
+    const question: QuestionView = {
+      question: "q1",
+      answer: null,
+      message: "m1",
+      run: "r1",
+      chat: "h1",
+      bot: "b1",
+      acting: "u1",
+      step: 1,
+      index: 0,
+      call: "ask",
+      input: { text: "Pick one", options: ["One", "Two"] },
+      decision: null,
+      expired: false,
+      expires_at: null,
+      closed: false,
+      seq: "1",
+    };
+    flush(() => {
+      setQuestions({ q1: question });
+      callbacks?.onWaiting?.({ kind: "question", summary: "Pick one" });
+      callbacks?.onPhase?.("waiting");
+      callbacks?.onMode?.("push_to_talk");
+    });
+    const talk = () => screen.getByRole<HTMLButtonElement>("button", { name: "Hold to talk" });
+    expect(talk().disabled).toBe(false);
+    expect(screen.container.querySelector(".voice-dock__hint")?.textContent).toBe(
+      t("chatActions.voiceDock.answerAloudHint"),
+    );
+
+    // A second wait (an Approval) makes the Question ineligible for a spoken
+    // answer; the Dock points at the card instead.
+    flush(() => setApprovals([firstUse]));
+    await waitFor(() =>
+      expect(screen.container.querySelector(".voice-dock__hint")?.textContent).toBe(
+        t("chatActions.voiceDock.answerSoleHint"),
+      ),
+    );
+    expect(talk().disabled).toBe(true);
+  });
+
+  it("never guesses which of two concurrent Approvals the voice wait means", async () => {
+    const [approvals, setApprovals] = createSignal<Approval[]>([]);
+    const { screen, callbacks } = await openVoiceChat({ approvals });
+    const second = { ...firstUse, approval: "a2", run: "r2" };
+    flush(() => {
+      setApprovals([firstUse]);
+      callbacks?.onWaiting?.({ kind: "approval", summary: "Approve the write" });
+      callbacks?.onPhase?.("waiting");
+    });
+    const jump = await screen.findByRole("button", { name: "View card" });
+    jump.focus();
+    flush(() => setApprovals([firstUse, second]));
+    expect(screen.queryByRole("button", { name: "View card" })).toBeNull();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(element(screen.container, ".voice-dock")),
+    );
+    flush(() => setApprovals([second]));
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "View card" })));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(element(screen.container, '[data-approval="a2"]')),
+    );
+  });
+
+  it("shows the Dock's jump only when a waiting Card's actions are out of view", async () => {
+    const [status, setStatus] = createSignal<ChatStatus>("idle");
+    const [approvals, setApprovals] = createSignal<Approval[]>([]);
+    const { screen, callbacks } = await openVoiceChat({
+      status,
+      approvals,
+      messages: [
+        {
+          ...message("write it", "user", "2026-01-01T09:00:00.000Z", "m1"),
+          run: "r1",
+        },
+      ],
+    });
+
+    flush(() => {
+      setStatus("waiting");
+      setApprovals([firstUse]);
+    });
+    await waitFor(() =>
+      expect(screen.container.querySelector('[data-approval="a1"]')).not.toBeNull(),
+    );
+    const stream = element<HTMLElement>(screen.container, ".chat__stream");
+    installStreamLayout(stream, {
+      scrollTop: 0,
+      scrollHeight: 1000,
+      clientHeight: 400,
+      tops: {},
+    });
+    const card = element<HTMLElement>(screen.container, '[data-approval="a1"]');
+    const actions = element<HTMLElement>(card, ".approval__actions");
+    let actionTop = 700;
+    actions.getBoundingClientRect = () =>
+      ({
+        top: actionTop,
+        bottom: actionTop + 40,
+        left: 0,
+        right: 500,
+        width: 500,
+        height: 40,
+        x: 0,
+        y: actionTop,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    flush(() => {
+      callbacks?.onWaiting?.({ kind: "approval", summary: "Approve the write" });
+      callbacks?.onPhase?.("waiting");
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: "View card" })).toBeTruthy());
+
+    const scrolled: Element[] = [];
+    const restore = mockScrollIntoView((target) => scrolled.push(target));
+    try {
+      flush(() => fireEvent.click(screen.getByRole("button", { name: "View card" })));
+      await waitFor(() => expect(document.activeElement).toBe(card));
+      expect(scrolled).toContain(actions);
+      expect(document.activeElement?.classList.contains("btn")).toBe(false);
+
+      actionTop = 100;
+      fireEvent.scroll(stream);
+      await waitFor(() => expect(screen.queryByRole("button", { name: "View card" })).toBeNull());
+    } finally {
+      restore();
+    }
   });
 
   it("keeps the read-failed retry Banner while the composer owns an upload error", async () => {

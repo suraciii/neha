@@ -18,6 +18,7 @@ import type {
   ThreadSummary,
 } from "@/shared/api";
 import { computerComputeSupported } from "@/shared/api";
+import type { VoiceSessionWaitKind } from "@/shared/audio";
 import { localSpacePage, spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { createFoldController, viewCardSummary } from "@/shared/lib/chat";
@@ -40,6 +41,7 @@ import CreditSupportLink from "@/shared/ui/CreditSupportLink";
 import Icon from "@/shared/ui/Icon";
 import PageViewer from "@/widgets/page-viewer";
 import TaskFormSheet, { type TaskFormResult } from "@/widgets/task-form-sheet";
+import { isRequestClosed } from "../model/credentials";
 import {
   clearGroupViewRequest,
   type GroupMainView,
@@ -164,6 +166,10 @@ function linkPhase(value: unknown): string | null {
 export default function ChatView(props: ChatViewProps) {
   const [membersOpen, setMembersOpen] = createSignal(false);
   const [groupAction, setGroupAction] = createSignal<GroupAction | null>(null);
+  // The live voice conversation replaces the composer; the jobline and status
+  // rows use this to stay quiet instead of repeating what the Dock says.
+  const [voiceActive, setVoiceActive] = createSignal(false);
+  const [voiceWaitKind, setVoiceWaitKind] = createSignal<VoiceSessionWaitKind | null>(null);
   const [groupView, setGroupView] = createSignal<GroupMainView>("stream");
   const [canvasOpen, setCanvasOpen] = createSignal(false);
   const [threadId, setThreadId] = createSignal<string | null>(null);
@@ -426,6 +432,20 @@ export default function ChatView(props: ChatViewProps) {
 
   const identity = createChatIdentity(props);
   const status = createChatStatus(props, identity);
+  // A spoken answer is accepted only when the Question is the Chat's sole
+  // pending wait; any other known wait leaves the Card as the only answer.
+  const canAnswerQuestionAloud = () => {
+    if (props.group) return false;
+    const questions = Object.values(props.questions).filter(
+      (question) => !question.decision && !question.expired && !question.closed,
+    );
+    if (questions.length !== 1 || questions[0]?.acting !== props.account.id) return false;
+    if (status.waiting().length > 0) return false;
+    if (props.credentials.some((request) => !isRequestClosed(request))) return false;
+    if (status.takeover() !== null) return false;
+    if (status.waitingReason() === "takeover" || status.waitingReason() === "control") return false;
+    return true;
+  };
   const unavailable = () => props.chat?.bot_usable === false;
 
   async function loadThreads(group: string) {
@@ -963,6 +983,7 @@ export default function ChatView(props: ChatViewProps) {
       return props.focusMessage;
     },
     () => foldController,
+    () => voiceWaitKind(),
   );
   createEffect(
     () => {
@@ -1294,6 +1315,7 @@ export default function ChatView(props: ChatViewProps) {
         billingSupportUrl={quotaStatus()?.deployment_credit?.billing_support_url ?? null}
         modelReadiness={modelReadiness()}
         modelsLoaded={modelsLoaded()}
+        voiceActive={voiceActive()}
         justConnected={justConnected()}
         activeThread={threadId()}
         privateOwnBot={privateOwnBot()}
@@ -1678,8 +1700,8 @@ export default function ChatView(props: ChatViewProps) {
           onGroupView={chooseGroupView}
           canvasOpen={canvasOpen()}
           onCanvasToggle={openCanvas}
-          onJumpToWait={timeline.jumpToWait}
-          canJumpToWait={timeline.hasWaitTarget}
+          onJumpToWait={() => timeline.jumpToWait()}
+          canJumpToWait={() => timeline.hasWaitTarget()}
           audioPlayback={audioPlayback}
           onOpenMembers={openMembers}
           onGroupAction={openGroupAction}
@@ -1822,6 +1844,12 @@ export default function ChatView(props: ChatViewProps) {
                     defaultThinking={spaceDefault().thinking}
                     defaultThinkingPreference={spaceDefault().preference}
                     allowPersonalProviders={personalModelsAllowed()}
+                    canAnswerAloud={canAnswerQuestionAloud()}
+                    onJumpToWait={(kind) => timeline.jumpToWait(kind)}
+                    canJumpToWait={(kind) => timeline.hasWaitTarget(kind)}
+                    waitInView={(kind) => timeline.waitInView(kind)}
+                    onVoiceActiveChange={(active) => setVoiceActive(active)}
+                    onVoiceWaitChange={(kind) => setVoiceWaitKind(kind)}
                   />
                 </div>
                 <Show when={threadId() !== null && props.group}>

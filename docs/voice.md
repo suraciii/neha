@@ -12,10 +12,16 @@ still appear as ordinary Messages.
 
 ## Dictate a message
 
-1. Open the composer and select the microphone button, or press `Cmd+D` on
+1. Open the composer and select the microphone. When real-time voice is enabled
+   in an idle, empty one-to-one Chat, it is labelled **Dictate** beside the
+   dark **Talk** button. Otherwise, use the microphone icon. Its accessible
+   name is **Dictate · Voice input**. You can also press `Cmd+D` on
    macOS or `Ctrl+D` on Windows and Linux while the composer is empty.
-2. Speak. The pill becomes an in-place recording strip with a monochrome level
-   meter, a timer, **Cancel dictation**, and **Finish dictation**.
+2. Speak. The pill becomes an in-place recording strip with **Dictating**, a
+   monochrome level meter, a timer, **Cancel dictation**, and **Finish
+   dictation**. A calm line above says **Dictation writes to your draft only.
+   It does not send.**, so dictation stays distinct from the live conversation
+   that sends what you say.
 3. Select **Finish dictation** to stop recording. The strip reads
    **Transcribing…** while the Space sends the recording to the
    speech-to-text Model.
@@ -109,8 +115,8 @@ a reply that does not pass validation leaves the raw transcript in place. The
 assist call uses the same Model resolution, quota admission, and usage ledger
 as Auto review and is billed under the `review` call kind.
 
-When tidying changes the transcript, the composer shows **Polished** and
-**Restore original** above the pill. Select **Restore original**, or press
+When tidying changes the transcript, the composer shows **Polished · Not sent**
+and **Restore original** above the pill. Select **Restore original**, or press
 `Cmd+Z` on macOS or `Ctrl+Z` on Windows and Linux immediately after
 insertion, to replace the tidied text with the raw transcript. The offer lasts
 until the draft changes in another way, a new dictation starts, or the message
@@ -188,27 +194,44 @@ Preferences → Experimental features** (or run `neha feature enable
 voice_realtime`) first. Once enabled, it is available in one-to-one Chats when
 the Space advertises it. It is not offered in Groups or Board Task threads.
 
-1. Open a Chat, leave the composer empty, and select the voice button at the
-   right of the composer. The composer is replaced by the Voice Dock while the
-   conversation is open.
-2. Wait for **Listening**. Speak in **Hands-free** mode, or change the mode to
-   **Hold to talk** and press and hold the talk control while you speak.
+1. Open a Chat, leave the composer empty, and select the dark **Talk** button at
+   the right of the composer (accessible name **Talk · Start a voice
+   conversation, sends when you finish speaking**). The composer is replaced by
+   the Voice Dock while the conversation is open. The Model picker, **Dictate**,
+   attachments, and the send control return when you switch back to typing.
+2. Wait for the Dock to name the Bot as listening, for example
+   **Scout is listening**. Speak in **Hands-free** mode, or switch the mode
+   control to **Hold to talk** and press and hold its own **Hold to talk**
+   control while you speak. In **Hold to talk** mode the mode control keeps the
+   **Hands-free** label to switch back, so the hold control is the only
+   **Hold to talk** button.
 3. The transcript is sent as your Message. The Bot's reply is synthesized while
    it arrives and appears in the Chat as an ordinary Message; it is spoken
    sentence by sentence. Its messages, approvals, Questions, and Runs are the
    same records you see when typing.
-4. Select **Hang up** to end the conversation. Switching Chat or Bot, hiding the
-   page, or leaving the view also ends it, releases the microphone, and stops
-   playback.
+4. Select **Hang up** or **Switch to keyboard** to end voice and return to
+   typing. Neither stops work or answers a pending card. To stop the task,
+   use **Stop** above the composer. Switching Chat or Bot, hiding the page,
+   or leaving the view also releases the microphone and stops playback.
 
-The Dock shows **Connecting…**, **Listening**, **Thinking**, **Speaking**,
-**Working in background**, or **Waiting for you**. A long tool that runs for
-more than a moment is announced as **Working in background**. During speech,
-starting to talk (or pressing the hold-to-talk control) interrupts the current
-reply. The Bot stops speaking, its active Run is cancelled, and no extra
-Message is written. Say nothing and the Dock keeps listening.
+The Dock shows **Connecting…**, **Scout is listening**, **Scout is thinking**,
+**Scout is speaking**, **Scout is working in the background**, **Ready to talk**
+while **Hold to talk** waits, **Muted**, or **Voice conversation ended**. In
+**Hands-free** listening it adds **Sent when you finish speaking**. While the
+Bot thinks, speaks, or works, it adds **Interrupting stops this task**.
+**Muted** adds **You can still hear replies**. A long tool that runs for more
+than a moment is announced as **Scout is working in the background**. During
+speech, starting to talk (or pressing the hold-to-talk control) interrupts the
+current reply. The Bot stops speaking, its active Run is cancelled, and no
+extra Message is written. Say nothing and the Dock keeps listening.
 
-The Dock stays on **Speaking** until the browser has finished playing the
+While the live conversation owns the composer, the single Chat's jobline keeps
+**Stop** and turns active work into a short **View process** entry for the Run
+details instead of repeating the Dock's thinking or waiting words. Composer
+notices about queued or waiting messages stay hidden until you hang up or
+switch back to the keyboard.
+
+The Dock stays on **Scout is speaking** until the browser has finished playing the
 reply, even when the Space has already sent every sentence. After you finish an
 utterance, the next one can begin once its transcript has arrived (or the
 attempt failed or timed out), so speaking again quickly does not lose the
@@ -219,12 +242,22 @@ When more than one main-lane reply runs at once, they are read one after
 another; a reply that finishes while another Run waits on screen is still
 read.
 
-When a Run waits for an Approval, a credential, or a takeover, the Dock only
-tells you that the card is waiting on screen; it never reviews or resolves that
-card for you. Answer it with the button or form on the card. Approval and
-credential decisions are never accepted by voice. A Question is different: its
-options can be answered aloud when the Question card says you can answer, or
-you can use the card on screen. While an approval, credential, or takeover is
+When a Run waits for an Approval, a credential, or a takeover, the Dock shows
+**Voice input paused** with a short hint naming the card (**Approve or decline
+on the card**, **Fill in the credential on the card**, or **Take over on the
+card**) and keeps only **Switch to keyboard** and **Hang up**. It never
+reviews or resolves that card for you; answer it with the button or form on the
+card. **View card** brings off-screen actions into view and focuses the card
+itself. If several cards of that kind are waiting, use the Chat's waiting
+control to review them instead. Approval and credential decisions are never
+accepted by voice.
+
+A Question is different. When it is the Chat's only pending wait, its options
+can be answered aloud, and the Dock shows **Your turn** with **Answer aloud, or
+choose on the card** (or **Unmute to answer aloud, or choose on the card**
+while muted). When another wait is also waiting, the Dock says **Only a sole
+question can be answered aloud. Use the card.** and disables hold-to-talk;
+answer on the card instead. While an approval, credential, or takeover is
 waiting, interrupting only stops the Bot's speech, not the waiting Run.
 Opening or reconnecting the conversation while a card is already waiting shows
 that wait immediately and still sends no new spoken Message until the screen
@@ -238,8 +271,12 @@ while the reply is still playing in the browser. Headphones are the reliable
 choice on those browsers, and **Hold to talk** always works. A very quiet room
 or a low microphone level is treated as silence and not sent. The microphone
 permission prompt appears when you open the conversation, not at startup. The
-Dock offers **Mute microphone**, a keyboard switch that closes the conversation
-without hanging up the Chat, and **Hang up**.
+Dock offers **Mute microphone** (shown with the microphone-off glyph; it mutes
+capture, not playback), **Switch to keyboard**, a control that switches between
+**Hands-free** and **Hold to talk**, and **Hang up**. When the conversation
+ends in failure, the Dock keeps **Switch to keyboard** and **Hang up**, offers
+**Try again** for connection or microphone failures, and **Open model
+settings** when a speech Model is missing.
 
 Your choice of **Default voice conversation mode** is stored on this device
 under **Settings → Voice**. It does not change the Bot or the Space.

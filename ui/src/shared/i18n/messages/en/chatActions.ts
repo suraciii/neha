@@ -24,9 +24,12 @@ const chatActions = {
 
   // Voice dictation in the Chat and Board composers. The microphone, the
   // in-place recording strip, and its calm failure rows speak this one set.
-  "chatActions.dictation.start": "Voice input",
+  "chatActions.dictation.start": "Dictate · Voice input",
+  "chatActions.dictation.label": "Dictate",
+  "chatActions.dictation.startTitle": "Dictate and edit before sending",
   "chatActions.dictation.cancel": "Cancel dictation",
   "chatActions.dictation.done": "Finish dictation",
+  "chatActions.dictation.recording": "Dictating",
   "chatActions.dictation.transcribing": "Transcribing…",
   "chatActions.dictation.preparing": "Preparing…",
   "chatActions.dictation.locked": "Locked",
@@ -46,7 +49,8 @@ const chatActions = {
   "chatActions.dictation.recordingFailed": "Recording did not start. Try again.",
   "chatActions.dictation.checkFailed":
     "Could not read the voice settings right now. Try again in a moment.",
-  "chatActions.dictation.polished": "Polished",
+  "chatActions.dictation.draftOnly": "Dictation writes to your draft only. It does not send.",
+  "chatActions.dictation.polished": "Polished · Not sent",
   "chatActions.dictation.restore": "Restore original",
   "chatActions.dictation.failed.network":
     "The connection dropped. Your recording is kept, so Retry sends it again.",
@@ -75,9 +79,11 @@ const chatActions = {
   "chatActions.speech.openModels": "Open model settings",
 
   // A live voice conversation in a single Chat. The dock names its state, its
-  // controls, the waits it only briefs aloud, and each calm failure it can
+  // controls, the waits the screen answers, and each calm failure it can
   // recover from. High-risk approvals and credentials stay on screen.
-  "chatActions.voiceDock.open": "Start a voice conversation",
+  "chatActions.voiceDock.open": "Talk · Start a voice conversation, sends when you finish speaking",
+  "chatActions.voiceDock.openTitle": "Start a voice conversation. Speech sends automatically.",
+  "chatActions.voiceDock.label": "Talk",
   "chatActions.voiceDock.close": "Close voice conversation",
   "chatActions.voiceDock.hangup": "Hang up",
   "chatActions.voiceDock.mute": "Mute microphone",
@@ -89,21 +95,29 @@ const chatActions = {
   "chatActions.voiceDock.holdToTalk": "Hold to talk",
   "chatActions.voiceDock.releaseToSend": "Release to send",
   "chatActions.voiceDock.switchToKeyboard": "Switch to keyboard",
-  "chatActions.voiceDock.listening": "Listening",
-  "chatActions.voiceDock.thinking": "Thinking",
-  "chatActions.voiceDock.speaking": "Speaking",
-  "chatActions.voiceDock.working": "Working in background",
+  "chatActions.voiceDock.listening": "{name} is listening",
+  "chatActions.voiceDock.thinking": "{name} is thinking",
+  "chatActions.voiceDock.speaking": "{name} is speaking",
+  "chatActions.voiceDock.working": "{name} is working in the background",
+  "chatActions.voiceDock.holdReady": "Ready to talk",
+  "chatActions.voiceDock.muted": "Muted",
   "chatActions.voiceDock.waiting": "Waiting for you",
+  "chatActions.voiceDock.inputPaused": "Voice input paused",
+  "chatActions.voiceDock.yourTurn": "Your turn",
   "chatActions.voiceDock.connecting": "Connecting…",
   "chatActions.voiceDock.ended": "Voice conversation ended",
-  "chatActions.voiceDock.answerQuestion": "You can answer aloud.",
-  "chatActions.voiceDock.tapToAnswer": "You can also use the question card on screen.",
-  "chatActions.voiceDock.waitingApproval":
-    "An approval is waiting on screen. Open it there to review and allow or decline it.",
-  "chatActions.voiceDock.waitingCredential":
-    "A credential is waiting on the card on screen. Fill it in there.",
-  "chatActions.voiceDock.waitingTakeover":
-    "Control is waiting on screen. Take over there to continue.",
+  "chatActions.voiceDock.listeningHint": "Sent when you finish speaking",
+  "chatActions.voiceDock.holdHint": "Hold to talk, release to send",
+  "chatActions.voiceDock.interruptHint": "Interrupting stops this task",
+  "chatActions.voiceDock.mutedHint": "You can still hear replies",
+  "chatActions.voiceDock.answerAloudHint": "Answer aloud, or choose on the card",
+  "chatActions.voiceDock.mutedAnswerHint": "Unmute to answer aloud, or choose on the card",
+  "chatActions.voiceDock.answerSoleHint":
+    "Only a sole question can be answered aloud. Use the card.",
+  "chatActions.voiceDock.waitingApproval": "Approve or decline on the card",
+  "chatActions.voiceDock.waitingCredential": "Fill in the credential on the card",
+  "chatActions.voiceDock.waitingTakeover": "Take over on the card",
+  "chatActions.voiceDock.goToCard": "View card",
   "chatActions.voiceDock.noSpeech":
     "No speech was picked up. Try again a little closer to the microphone.",
   "chatActions.voiceDock.noModel":

@@ -70,6 +70,9 @@ export interface ActivityCardProps {
   // The single Chat's live jobline: the leading mark is the work's state, and
   // the Stop control sits beside the summary instead of inside the text.
   jobline?: boolean;
+  // A live voice conversation already names the work in its Dock, so the
+  // jobline's active summary becomes a short Run-details entry instead.
+  voiceJobline?: boolean;
   onOpenRun?: (run: string, trigger: HTMLElement, focusAction?: string) => void;
   // A failed Run that looks like a Model or Provider problem offers the
   // Settings → Models shortcut beside its reason.
@@ -600,6 +603,8 @@ export default function ActivityCard(props: ActivityCardProps) {
 
   const botState = () =>
     props.failed ? "blocked" : props.stopped ? "idle" : working() ? "working" : "idle";
+  const summaryTitle = () =>
+    props.voiceJobline && props.jobline && working() ? t("runDetails.viewProcess") : title();
 
   const Summary = () => (
     <>
@@ -636,7 +641,7 @@ export default function ActivityCard(props: ActivityCardProps) {
         <Icon name="alert" size="sm" />
       </Show>
       <span class="activity__title" title={title()}>
-        {title()}
+        {summaryTitle()}
       </span>
       {/* The quiet pace is visual only: aria-hidden keeps the step count and
           each second out of the polite live region while the phrase still

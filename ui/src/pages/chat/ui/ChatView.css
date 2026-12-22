@@ -2094,6 +2094,16 @@
     padding-top: var(--sp-1);
   }
 
+  /* If the Dock already names this work and there is no details entry,
+     keep Stop on the right without an orphaned separator. */
+  .chat__jobline--voice > .chat__job-pipe:first-child {
+    display: none;
+  }
+
+  .chat__jobline--voice > .chat__job-pipe:first-child + .chat__job-stop {
+    margin-inline-start: auto;
+  }
+
   /* An ActivityCard in the single Chat's live strip joins the same row as the
      Stop control. Its article becomes the grid's contents, so the expandable
      panel keeps the full width under the summary while the card itself still
@@ -2359,6 +2369,10 @@
     min-height: calc(var(--h-composer) + var(--sp-1));
   }
 
+  .composer__pill:has(> .voice-dock) {
+    border-radius: var(--r-sheet);
+  }
+
   /* Model selection shares the send line; the draft keeps most of the room. */
   .chat-model {
     display: inline-flex;
@@ -2619,6 +2633,10 @@
     padding: 0;
     border-radius: 50%;
     color: var(--ink);
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
     transition:
       background-color var(--dur-fast) var(--ease-soft),
       color var(--dur-fast) var(--ease-soft);
@@ -2642,6 +2660,33 @@
   .chat--single .composer__mic {
     width: var(--h-ctl-lg);
     height: var(--h-ctl-lg);
+  }
+
+  /* An eligible empty 1:1 Chat names the microphone Dictate beside the dark
+     Talk pill so the two spoken actions stay distinguishable. Every other
+     composer, and a draft that is no longer empty, keeps the icon alone. */
+  .composer__mic.composer__mic--label {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-1);
+    width: auto;
+    padding: 0 var(--sp-2);
+    border-radius: var(--r-pill);
+    white-space: nowrap;
+  }
+
+  .chat--single .composer__mic.composer__mic--label {
+    width: auto;
+    height: var(--h-ctl-lg);
+    padding: 0 var(--sp-2);
+  }
+
+  .composer__mic-label {
+    flex: none;
+    font-size: var(--text-sm);
+    font-weight: 500;
+    line-height: 1;
   }
 
   .composer__dictation {
@@ -2741,6 +2786,26 @@
     line-height: 1.4;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .composer__dictation-label {
+    flex: none;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+    white-space: nowrap;
+  }
+
+  @media (max-width: 360px) {
+    .composer__dictation-body {
+      gap: var(--gap-detail);
+    }
+
+    /* A locked 320px English strip keeps the label, timer, and lock legible;
+       the decorative level meter yields its room instead of squeezing them. */
+    .composer__dictation:has(.composer__dictation-lock) .composer__dictation-level {
+      display: none;
+    }
   }
 
   .composer__dictation-lock {
@@ -3577,6 +3642,12 @@
       white-space: nowrap;
     }
 
+    /* Both voice labels stay readable. Reserve the remaining width for the
+       empty field instead of letting its 5em minimum push Talk off the pill. */
+    .chat--single .composer__pill:has(.composer__voice) .composer__input {
+      min-width: 0;
+    }
+
     .chat--single .chat-model {
       grid-column: 2;
       justify-self: start;
@@ -3593,6 +3664,11 @@
       grid-column: 3;
     }
 
+    .chat--single .composer__voice {
+      grid-column: 4;
+      justify-self: end;
+    }
+
     .chat--single .composer__send {
       grid-column: 4;
     }
@@ -3601,6 +3677,7 @@
   /* At 320px a named Model and the microphone would leave only one or
      two letters of the Model name. The default glyph still fits inline. */
   @media (max-width: 360px) {
+    .chat--single .composer__pill:has(.composer__voice),
     .chat--single
       .composer__pill:has(.chat-model):not(
         :has(.bot-model__trigger--compact, .chat-model__value--compact)

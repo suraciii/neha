@@ -72,6 +72,8 @@ interface RenderOptions {
   stopped?: boolean;
   hasReply?: boolean;
   showBot?: boolean;
+  jobline?: boolean;
+  voiceJobline?: boolean;
   onOpenRun?: (run: string, trigger: HTMLElement, focusAction?: string) => void;
   onOpenSettingsModels?: () => void;
   onContinue?: () => unknown;
@@ -102,6 +104,8 @@ function renderCard(activityValue: RunActivity, options: RenderOptions = {}) {
       stopped={options.stopped ?? false}
       hasReply={options.hasReply}
       showBot={options.showBot}
+      jobline={options.jobline}
+      voiceJobline={options.voiceJobline}
       onOpenRun={options.onOpenRun}
       onOpenSettingsModels={options.onOpenSettingsModels}
       onContinue={options.onContinue}
@@ -1644,6 +1648,24 @@ describe("ActivityCard offline reason", () => {
 });
 
 describe("ActivityCard failure codes", () => {
+  it("shortens the live jobline to a Run-details entry only during voice", () => {
+    const running = activity({
+      plan: [{ title: "Summarize", state: "doing" }],
+    });
+    const idle = renderCard(running, { jobline: true });
+    expect(titleOf(idle.view)).not.toBe(t("runDetails.viewProcess"));
+    const voice = renderCard(running, { jobline: true, voiceJobline: true });
+    expect(titleOf(voice.view)).toBe(t("runDetails.viewProcess"));
+    expect(voice.view.container.querySelector(".activity__title")?.getAttribute("title")).toBe(
+      titleOf(idle.view),
+    );
+
+    // A finished or stopped row keeps its own outcome rather than becoming a
+    // generic details entry.
+    const stopped = renderCard(running, { jobline: true, voiceJobline: true, stopped: true });
+    expect(titleOf(stopped.view)).toBe(t("chat.stopped"));
+  });
+
   it("explains a coded failure in the reader's language", () => {
     useLocale("zh-CN");
     const raw = "the Provider rejected the credential (HTTP 401): invalid API key";
