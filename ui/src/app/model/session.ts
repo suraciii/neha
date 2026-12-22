@@ -12,7 +12,12 @@ import type { SettingsState } from "@/pages/settings";
 import { emptySettingsState } from "@/pages/settings";
 import type { Account, Commands } from "@/shared/api";
 import { ApiError, api } from "@/shared/api";
-import { clearPwaShellCache, refusedSession } from "@/shared/lib/browser";
+import {
+  clearPwaShellCache,
+  refusedSession,
+  resetPwaShellAfterSignedOut,
+  syncPwaSpaceName,
+} from "@/shared/lib/browser";
 import { forgetShortcutLayers } from "@/shared/lib/interaction";
 
 // How the signed-in frame reads before it knows which face to show.
@@ -75,6 +80,10 @@ export function createSession(deps: SessionDeps) {
     } catch (reason) {
       if (reason instanceof ApiError && reason.status === 401) {
         // The Space is there and this browser is signed out.
+        // A worker cached shell may still name a Space whose session ended
+        // elsewhere; drop it, and load the signed-out page again when this
+        // document itself came from that stale shell.
+        void resetPwaShellAfterSignedOut();
         setReady(true);
         return;
       }
@@ -130,6 +139,9 @@ export function createSession(deps: SessionDeps) {
   // Chats view back and closes what was over it.
   function leave(): void {
     if (untrack(() => shellState.account) === null) return;
+    // The open document may have been rendered with the Space's name; keep
+    // its Home Screen entry from offering that name after the session ends.
+    syncPwaSpaceName("Neha");
     // The cached shell and manifest may carry the Space name of the session
     // that just ended; the next visit reads the signed-out fallback instead.
     void clearPwaShellCache();

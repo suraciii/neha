@@ -127,11 +127,11 @@ browser web app from the Space's public origin:
 | Android browser | Sign in and open the Space in Chrome, open the menu, then tap Install app or Add to Home screen. |
 | Desktop | Sign in and open the Space, then use the install icon in the browser's address bar. |
 
-On a multi-Space Deployment, sign in and open the Space at its own address before you add it. Do not add the Console at the root domain or a sign-in page to the Home Screen; add each Space separately. Each added Space opens as its own app, and on iPhone and iPad the apps can share one Home Screen folder. Each Space keeps its own sign-in, cookies, and notifications. [Host many Spaces on one deployment](multi-space.md) covers the root domain and Space addresses.
+On a multi-Space Deployment, sign in and open the Space at its own address before you add it. Do not add the Console at the root domain or a sign-in page to the Home Screen; add each Space separately. Each added Space opens as its own app, and on iPhone and iPad the apps can share one Home Screen folder. Each Space keeps its own session, cookies, and notifications. [Host many Spaces on one deployment](multi-space.md) covers the root domain and Space addresses.
 
 An installed client opens in its own window. It keeps its shell when the Space cannot be reached and offers to retry; it holds no Messages offline. A new build is used the next time the client opens.
 
-On iPhone and iPad, iOS fixes the Home Screen name when you add an app. After you rename a Space, delete the old Home Screen icon and add the Space again to update the name.
+On iPhone and iPad, iOS fixes the Home Screen name when you add an app. After you rename a Space, reload or reopen it, delete the old Home Screen icon, and add the Space again to update the name.
 
 The CLI signs in to the same origin, and its commands use `wss://`:
 

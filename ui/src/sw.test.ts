@@ -277,6 +277,45 @@ describe("the installed shell worker", () => {
     expect(worker.fetchMock).toHaveBeenCalled();
   });
 
+  it("keeps the last shell when the sign-in landing cannot be reached", async () => {
+    const worker = fakeWorker(async () => {
+      throw new TypeError("offline");
+    });
+    await seed(worker);
+
+    const response = await navigate(worker.handlers, "/?auth=ok");
+
+    expect(await response.text()).toBe(LAST_GOOD);
+    expect(await (await worker.cacheFor(SHELL).match("/"))!.text()).toBe(LAST_GOOD);
+  });
+
+  it("does not republish a failed sign-in landing", async () => {
+    const worker = fakeWorker(
+      async () =>
+        new Response("login", {
+          status: 302,
+          headers: { location: "/login", "content-type": "text/html" },
+        }),
+    );
+    await seed(worker);
+
+    const response = await navigate(worker.handlers, "/?auth=ok");
+
+    expect(await response.text()).toBe(LAST_GOOD);
+    expect(await (await worker.cacheFor(SHELL).match("/"))!.text()).toBe(LAST_GOOD);
+  });
+
+  it("answers unreachable when a failed sign-in has no cached shell", async () => {
+    const worker = fakeWorker(async () => {
+      throw new TypeError("offline");
+    });
+
+    const response = await navigate(worker.handlers, "/?auth=ok");
+
+    expect(response.status).toBe(503);
+    expect(await response.text()).toContain("This Space cannot be reached.");
+  });
+
   it("leaves the API to the Space", () => {
     const worker = fakeWorker(async () => new Response("not used"));
     let answered = false;

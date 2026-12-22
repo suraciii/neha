@@ -23,7 +23,7 @@ import {
   type ProviderTestResult,
   type ThinkingLevel,
 } from "@/shared/api";
-import { clearPwaShellCache } from "@/shared/lib/browser";
+import { clearPwaShellCache, syncPwaSpaceName } from "@/shared/lib/browser";
 import { browserLocation } from "@/shared/lib/navigation";
 import type { Screen } from "./route";
 import type { ShellState } from "./store";
@@ -238,7 +238,10 @@ export function createAccountActions(inputs: AccountActionsInputs) {
     if (deployment()?.address_mode === "subdomain") {
       // Signing out everywhere leaves this Space too; its cached shell must
       // not keep the Space name on the device.
-      void clearPwaShellCache();
+      syncPwaSpaceName("Neha");
+      // A navigation would cancel the asynchronous cache delete; let it finish
+      // before leaving the page.
+      await clearPwaShellCache();
       browserLocation.assign(`${deployment()?.root_origin.replace(/\/$/, "")}/console/account`);
       return false;
     }
@@ -264,16 +267,22 @@ export function createAccountActions(inputs: AccountActionsInputs) {
     setSignOutError(null);
     const request = subdomain ? api.logoutSpace() : api.logout(false);
     void request
-      .then(() => {
+      .then(async () => {
         leaveSession();
-        if (subdomain) browserLocation.assign(`${root}/console/spaces`);
+        if (subdomain) {
+          await clearPwaShellCache();
+          browserLocation.assign(`${root}/console/spaces`);
+        }
       })
-      .catch((reason: unknown) => {
+      .catch(async (reason: unknown) => {
         // A Session that is already gone is signed out: finish the local
         // sign-out instead of reporting a refusal the reader cannot act on.
         if (reason instanceof ApiError && reason.status === 401) {
           leaveSession();
-          if (subdomain) browserLocation.assign(`${root}/console/spaces`);
+          if (subdomain) {
+            await clearPwaShellCache();
+            browserLocation.assign(`${root}/console/spaces`);
+          }
           return;
         }
         updateSettings({
@@ -292,7 +301,10 @@ export function createAccountActions(inputs: AccountActionsInputs) {
     if (root && deployment()?.address_mode === "subdomain") {
       const destination = new URL("/console/spaces", root);
       if (outcome === "cleanup_pending") destination.searchParams.set("notice", "leave_pending");
-      browserLocation.assign(destination.href);
+      // Ending this Space's membership also ends the shell name cached on its
+      // origin; wait for the delete so the navigation cannot cancel it.
+      syncPwaSpaceName("Neha");
+      void clearPwaShellCache().finally(() => browserLocation.assign(destination.href));
       return;
     }
     leaveSession();

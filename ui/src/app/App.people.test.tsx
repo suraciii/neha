@@ -796,16 +796,44 @@ describe("Settings Members and Invitations", () => {
       .spyOn(api, "leaveSpace")
       .mockRejectedValue(new ApiError(503, "cleanup_pending", "cleanup continues"));
     const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
-    const view = await openSettings("Members");
+    let releaseCache = () => {};
+    const cacheDelete = new Promise<void>((resolve) => {
+      releaseCache = resolve;
+    });
+    const deleted: string[] = [];
+    vi.stubGlobal("caches", {
+      keys: async () => ["neha-shell-v10"],
+      open: async () => ({
+        delete: async (key: string) => {
+          deleted.push(key);
+          await cacheDelete;
+          return true;
+        },
+      }),
+    });
+    try {
+      const view = await openSettings("Members");
 
-    flush(() => fireEvent.click(button(view, "Leave Space")));
-    await waitFor(() => expect(button(view, "Confirm leave")).toBeTruthy());
-    expect(element(view, ".settings-members__leave").textContent).toContain("Leave “Work”?");
-    press(view, "Confirm leave");
-    await waitFor(() => expect(leave).toHaveBeenCalledOnce());
-    await waitFor(() =>
-      expect(assign).toHaveBeenCalledWith("https://neha.test/console/spaces?notice=leave_pending"),
-    );
+      flush(() => fireEvent.click(button(view, "Leave Space")));
+      await waitFor(() => expect(button(view, "Confirm leave")).toBeTruthy());
+      expect(element(view, ".settings-members__leave").textContent).toContain("Leave “Work”?");
+      press(view, "Confirm leave");
+      await waitFor(() => expect(leave).toHaveBeenCalledOnce());
+      // The navigation must not cancel the in-flight cache delete that keeps
+      // the departed Space's name out of the next visit.
+      expect(assign).not.toHaveBeenCalled();
+      releaseCache();
+      await waitFor(() =>
+        expect(assign).toHaveBeenCalledWith(
+          "https://neha.test/console/spaces?notice=leave_pending",
+        ),
+      );
+      expect(deleted).toContain("/");
+      expect(deleted).toContain("/manifest.webmanifest");
+    } finally {
+      releaseCache();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("does not re-show a one-time invitation link after leaving the Members section", async () => {

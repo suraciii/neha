@@ -177,15 +177,41 @@ describe("App startup", () => {
     }
   });
 
+  it("reloads a cached signed-in shell when the Space is already signed out", async () => {
+    vi.spyOn(api, "me").mockRejectedValue(new ApiError(401, "unauthorized", "signed out"));
+    const replace = vi.spyOn(browserLocation, "replace").mockImplementation(() => {});
+    const meta = document.createElement("meta");
+    meta.name = "apple-mobile-web-app-title";
+    meta.content = "Studio & Mac";
+    document.head.append(meta);
+    const deleted: string[] = [];
+    vi.stubGlobal("caches", {
+      keys: async () => ["neha-shell-v10"],
+      open: async () => ({
+        delete: async (key: string) => {
+          deleted.push(key);
+          return true;
+        },
+      }),
+    });
+    sessionStorage.clear();
+    try {
+      const view = render(() => <App />);
+      await waitFor(() => expect(view.baseElement.querySelector(".auth")).toBeTruthy());
+      await waitFor(() => expect(replace).toHaveBeenCalledWith("/"));
+      expect(deleted).toContain("/");
+      expect(deleted).toContain("/manifest.webmanifest");
+    } finally {
+      meta.remove();
+      sessionStorage.clear();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("sends a signed-out device sign-in to its approval entry without workspace reads", async () => {
     history.replaceState({}, "", "/device?code=ABCD-2345");
-    vi.spyOn(api, "me")
-      .mockRejectedValueOnce(new ApiError(401, "unauthorized", "signed out"))
-      .mockResolvedValueOnce(space.account);
+    vi.spyOn(api, "me").mockRejectedValue(new ApiError(401, "unauthorized", "signed out"));
     vi.spyOn(api, "login").mockResolvedValue(hostAccount);
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      answer({ client: "pluto · pts-2", expires_in: 900 }),
-    );
     const replace = vi.spyOn(browserLocation, "replace").mockImplementation(() => {});
     const view = render(() => <App />);
     await waitFor(() => expect(view.baseElement.querySelector(".auth")).toBeTruthy());
@@ -282,9 +308,7 @@ describe("App startup", () => {
 
   it("sends a signed-out device entry on /device to its approval entry", async () => {
     history.replaceState({}, "", "/device");
-    vi.spyOn(api, "me")
-      .mockRejectedValueOnce(new ApiError(401, "unauthorized", "signed out"))
-      .mockResolvedValueOnce(space.account);
+    vi.spyOn(api, "me").mockRejectedValue(new ApiError(401, "unauthorized", "signed out"));
     vi.spyOn(api, "login").mockResolvedValue(hostAccount);
     const replace = vi.spyOn(browserLocation, "replace").mockImplementation(() => {});
     const view = render(() => <App />);
