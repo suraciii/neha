@@ -810,13 +810,15 @@ async fn run_board_step(
         (SpaceManagementCall::CreateBoard(arguments), BoardStep::Create) => {
             crate::commands::board_create(
                 envelope(context, account, command, fingerprint),
-                arguments.name.clone(),
-                arguments.description.clone(),
-                arguments.users.clone(),
-                board_members(arguments),
-                arguments.claimants.clone(),
-                arguments.tags.clone(),
-                arguments.public,
+                crate::commands::BoardCreateInput {
+                    name: arguments.name.clone(),
+                    description: arguments.description.clone(),
+                    users: arguments.users.clone(),
+                    bots: board_members(arguments),
+                    claimants: arguments.claimants.clone(),
+                    tags: arguments.tags.clone(),
+                    public: arguments.public,
+                },
             )
             .await
         }
