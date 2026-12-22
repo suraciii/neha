@@ -71,7 +71,7 @@ pub(super) async fn run(command: Bridge) -> Result<()> {
         .await
         .context("the local bridge could not start")?;
     let state_path = command.state_file_path()?;
-    renew_saved_relay_grant(&handle, &mut target, &state_path).await;
+    renew_saved_relay_grant(&handle, &mut target, &state_path, token.as_deref()).await;
     let bridge = direct::hold_bridge(handle).await;
     let descriptor = serde_json::json!({
         "version": 1,
@@ -120,27 +120,57 @@ impl Bridge {
     }
 }
 
+/// Picks the best available credential for renewing one bridge's grant.
+///
+/// A fresh pair knows the session it just received; a restarted Desktop
+/// bridge reads the shell's private copy; a terminal falls back to its saved
+/// sign-in. The first non-empty source wins.
+fn choose_renewal_token(
+    known: Option<&str>,
+    session_file: Option<&str>,
+    cli_token: Option<String>,
+) -> Option<String> {
+    known
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            session_file
+                .map(str::trim)
+                .filter(|token| !token.is_empty())
+                .map(str::to_owned)
+        })
+        .or_else(|| cli_token.filter(|token| !token.is_empty()))
+}
+
 /// The Host session token this bridge may renew the Space's relay grant with.
 ///
-/// The desktop shell owns that session and copies it into a private file; it
-/// passes only the file path (`NEHA_DIRECT_SESSION_FILE`), never the token on
-/// argv. A terminal's own sign-in remains the fallback when the file is
-/// absent, so `neha bridge` keeps working without the shell.
-fn renewal_session_token(target: &DirectTarget) -> Option<String> {
-    if let Some(path) = std::env::var_os("NEHA_DIRECT_SESSION_FILE") {
+/// On the first `--connect-code-file` start the pair response already handed
+/// this process its session. A restarted Desktop bridge reads the shell's
+/// private copy (`NEHA_DIRECT_SESSION_FILE`, never the token on argv), and a
+/// terminal falls back to its own sign-in.
+fn renewal_session_token(target: &DirectTarget, known: Option<&str>) -> Option<String> {
+    let session_file = std::env::var_os("NEHA_DIRECT_SESSION_FILE").and_then(|path| {
         match read_private_text(Path::new(&path), 8192) {
-            Ok(token) if !token.is_empty() => return Some(token),
+            Ok(token) if !token.is_empty() => Some(token),
             Ok(_) => {
                 tracing::debug!("the direct session file is empty; trying the CLI sign-in");
+                None
             }
             Err(error) => {
                 tracing::debug!(%error, "the direct session file is unreadable; trying the CLI sign-in");
+                None
             }
         }
-    }
-    let credential = crate::host::HostCredential::load().ok()?;
-    (credential.direct.as_ref().map(DirectTarget::peer_origin) == Some(target.peer_origin()))
-        .then_some(credential.token)
+    });
+    let cli_token = crate::host::HostCredential::load()
+        .ok()
+        .and_then(|credential| {
+            (credential.direct.as_ref().map(DirectTarget::peer_origin)
+                == Some(target.peer_origin()))
+            .then_some(credential.token)
+        });
+    choose_renewal_token(known, session_file.as_deref(), cli_token)
 }
 
 /// Renews the saved relay grant when it is due, as far as this bridge can.
@@ -152,8 +182,9 @@ async fn renew_saved_relay_grant(
     handle: &direct::DirectBridgeHandle,
     target: &mut DirectTarget,
     state_path: &Path,
+    known_token: Option<&str>,
 ) {
-    let Some(session_token) = renewal_session_token(target) else {
+    let Some(session_token) = renewal_session_token(target, known_token) else {
         tracing::debug!("no sign-in for this direct Space; keeping the relay grant as it is");
         return;
     };
@@ -190,4 +221,36 @@ fn read_private_text(path: &Path, limit: usize) -> Result<String> {
 fn write_private_json(path: &Path, value: &impl serde::Serialize) -> Result<()> {
     write_private(path, &serde_json::to_vec(value)?)
         .with_context(|| format!("cannot write {}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::choose_renewal_token;
+
+    #[test]
+    fn a_fresh_pair_hands_its_new_session_to_the_renewal_scheduler() {
+        assert_eq!(
+            choose_renewal_token(Some(" fresh-session "), None, None).as_deref(),
+            Some("fresh-session"),
+            "the token from the pair response wins even without a session file or CLI sign-in"
+        );
+    }
+
+    #[test]
+    fn a_restarted_bridge_falls_back_from_the_shell_file_to_the_cli_session() {
+        assert_eq!(
+            choose_renewal_token(
+                None,
+                Some(" shell-session "),
+                Some("cli-session".to_owned())
+            )
+            .as_deref(),
+            Some("shell-session")
+        );
+        assert_eq!(
+            choose_renewal_token(None, Some("  "), Some("cli-session".to_owned())).as_deref(),
+            Some("cli-session")
+        );
+        assert_eq!(choose_renewal_token(None, None, None), None);
+    }
 }
