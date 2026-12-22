@@ -827,6 +827,44 @@ describe("SettingsDialog section boundaries", () => {
     expect(view.baseElement.querySelector('[name="computer_name"]')).toBeNull();
   });
 
+  it("shows the Space's platform-limit refusal after an over-ceiling save", async () => {
+    const [error, setError] = createSignal<string | null>(null);
+    const refusal = "the per-User Desktop quota cannot exceed the platform limit of 2";
+    const onSetDesktopQuotas = vi.fn(async () => {
+      setError(refusal);
+      return false;
+    });
+    const view = renderDialog("space-computers", {
+      state: {
+        computersCapability: {
+          desktops: true,
+          limit: 3,
+          used: 0,
+          space_limit: 10,
+          space_used: 0,
+          always_on: false,
+          max_desktops_per_user: 2,
+          max_desktops_per_space: 5,
+        },
+        get error() {
+          return error();
+        },
+      },
+      actions: { onSetDesktopQuotas },
+    });
+
+    fireEvent.click(button(view.baseElement, "Change limits"));
+    flush();
+    type(field(view.baseElement, "desktop_quotas_per_user"), "3");
+    type(field(view.baseElement, "desktop_quotas_per_space"), "6");
+    fireEvent.click(button(view.baseElement, "Save"));
+
+    await waitFor(() => expect(within(view.baseElement).getByText(refusal)).toBeTruthy());
+    expect(onSetDesktopQuotas).toHaveBeenCalledWith(3, 6);
+    expect(field(view.baseElement, "desktop_quotas_per_user").value).toBe("3");
+    expect(field(view.baseElement, "desktop_quotas_per_space").value).toBe("6");
+  });
+
   it("disarms a Space confirmation after a demotion and keeps its draft on promotion", () => {
     const [currentAccount, setCurrentAccount] = createSignal(account);
     const [section, setSection] = createSignal<SettingsSection | null>("space-computers");

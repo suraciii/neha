@@ -4630,6 +4630,12 @@ pub struct SpaceCreditSummary {
     pub low_credit: bool,
     /// True when remaining is zero, suspended, or globally paused.
     pub exhausted: bool,
+    /// The optional HTTPS or `mailto:` destination where a Space Owner or an
+    /// Admin asks the Operator for more Deployment credit. Absent keeps every
+    /// client's existing wording without an action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub billing_support_url: Option<String>,
 }
 
 /// The answer to `quota_status`.

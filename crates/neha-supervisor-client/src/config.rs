@@ -51,6 +51,8 @@ pub struct WorkerConfig {
     pub watcher_idle: Duration,
     desktops_per_user: u32,
     desktops_per_space: u32,
+    max_desktops_per_user: Option<u32>,
+    max_desktops_per_space: Option<u32>,
     /// How often a billed Worker session settles and re-reads the policy.
     pub compute_settle: Duration,
     /// How long a draining Worker may keep serving in-flight requests.
@@ -78,6 +80,8 @@ impl std::fmt::Debug for WorkerConfig {
             .field("watcher_idle", &self.watcher_idle)
             .field("desktops_per_user", &self.desktops_per_user)
             .field("desktops_per_space", &self.desktops_per_space)
+            .field("max_desktops_per_user", &self.max_desktops_per_user)
+            .field("max_desktops_per_space", &self.max_desktops_per_space)
             .field("compute_settle", &self.compute_settle)
             .field("compute_drain_grace", &self.compute_drain_grace)
             .field("reconcile_interval", &self.reconcile_interval)
@@ -231,22 +235,30 @@ impl WorkerConfig {
     /// An explicit `NEHA_WORKERS_DISABLED=true` wins over a URL that is also
     /// present: the two settings are mutually exclusive, and the disabled
     /// value must never let a stray URL widen the deployment's policy.
-    pub fn from_env() -> Option<Self> {
+    ///
+    /// # Errors
+    /// Returns an error when a configured Desktop ceiling is invalid or
+    /// conflicts with another ceiling or a default quota.
+    pub fn from_env() -> Result<Option<Self>, String> {
         if workers_disabled_from_env() {
-            return None;
+            return Ok(None);
         }
-        let supervisor_url = supervisor_url_from_env()?;
-        Some(Self::from_supervisor_url_lookup(supervisor_url, |name| {
-            std::env::var_os(name)
-        }))
+        let Some(supervisor_url) = supervisor_url_from_env() else {
+            return Ok(None);
+        };
+        Self::from_supervisor_url_lookup(supervisor_url, |name| std::env::var_os(name)).map(Some)
     }
 
     /// Builds a [`WorkerConfig`] for an already-validated Supervisor base URL
     /// using a caller-supplied environment lookup.
+    ///
+    /// # Errors
+    /// Returns an error when a configured Desktop ceiling is invalid or
+    /// conflicts with another ceiling or a default quota.
     pub fn from_supervisor_url_lookup(
         supervisor_url: String,
         mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
-    ) -> Self {
+    ) -> Result<Self, String> {
         let env_str = |lookup: &mut dyn FnMut(&str) -> Option<std::ffi::OsString>, name: &str| {
             lookup(name).and_then(|value| value.into_string().ok())
         };
@@ -272,11 +284,15 @@ impl WorkerConfig {
         let desktops_per_space = env_str(&mut lookup, "NEHA_DESKTOPS_PER_SPACE")
             .and_then(|value| value.parse::<u32>().ok())
             .unwrap_or(10);
+        let max_desktops_per_user =
+            desktop_limit_from_lookup(&mut lookup, "NEHA_MAX_DESKTOPS_PER_USER")?;
+        let max_desktops_per_space =
+            desktop_limit_from_lookup(&mut lookup, "NEHA_MAX_DESKTOPS_PER_SPACE")?;
         let image = env_str(&mut lookup, "NEHA_WORKER_IMAGE")
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty());
 
-        Self {
+        let config = Self {
             supervisor_url,
             supervisor_token,
             space_id: None,
@@ -289,12 +305,16 @@ impl WorkerConfig {
             watcher_idle,
             desktops_per_user,
             desktops_per_space,
+            max_desktops_per_user,
+            max_desktops_per_space,
             compute_settle: DEFAULT_COMPUTE_SETTLE_INTERVAL,
             compute_drain_grace: COMPUTE_DRAIN_GRACE,
             reconcile_interval: RECONCILE_INTERVAL,
             connect_retry: ConnectRetryPolicy::production(),
             workspace_archive: WorkspaceArchiveTimings::production(),
-        }
+        };
+        config.validate_desktop_limits()?;
+        Ok(config)
     }
 
     /// Builds settings for a test Space with an explicit Supervisor.
@@ -319,6 +339,8 @@ impl WorkerConfig {
             watcher_idle: Duration::from_secs(60).min(idle),
             desktops_per_user: 3,
             desktops_per_space: 10,
+            max_desktops_per_user: None,
+            max_desktops_per_space: None,
             compute_settle: DEFAULT_COMPUTE_SETTLE_INTERVAL,
             compute_drain_grace: COMPUTE_DRAIN_GRACE,
             reconcile_interval: TEST_RECONCILE_INTERVAL,
@@ -420,6 +442,19 @@ impl WorkerConfig {
         self
     }
 
+    /// Sets the deployment's optional Desktop ceilings for a test Space.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn with_desktop_limit_ceilings(
+        mut self,
+        per_user: Option<u32>,
+        per_space: Option<u32>,
+    ) -> Self {
+        self.max_desktops_per_user = per_user;
+        self.max_desktops_per_space = per_space;
+        self
+    }
+
     /// Sets how often a billed Worker session settles Hosted Compute usage.
     #[must_use]
     pub fn with_compute_settle(mut self, settle: Duration) -> Self {
@@ -440,6 +475,57 @@ impl WorkerConfig {
         (self.desktops_per_user, self.desktops_per_space)
     }
 
+    /// Returns the deployment's optional per-User and per-Space ceilings.
+    ///
+    /// A per-Space ceiling is also the implicit per-User ceiling when no
+    /// explicit per-User ceiling was configured.
+    #[must_use]
+    pub fn desktop_limit_ceilings(&self) -> (Option<u32>, Option<u32>) {
+        (
+            self.max_desktops_per_user.or(self.max_desktops_per_space),
+            self.max_desktops_per_space,
+        )
+    }
+
+    pub(crate) fn validate_desktop_limits(&self) -> Result<(), String> {
+        if self.max_desktops_per_user == Some(0) {
+            return Err("NEHA_MAX_DESKTOPS_PER_USER must be a positive whole number".to_owned());
+        }
+        if self.max_desktops_per_space == Some(0) {
+            return Err("NEHA_MAX_DESKTOPS_PER_SPACE must be a positive whole number".to_owned());
+        }
+        let (max_user, max_space) = self.desktop_limit_ceilings();
+        if let (Some(max_user), Some(max_space)) = (max_user, max_space)
+            && max_user > max_space
+        {
+            return Err(format!(
+                "NEHA_MAX_DESKTOPS_PER_USER ({max_user}) cannot exceed NEHA_MAX_DESKTOPS_PER_SPACE ({max_space})"
+            ));
+        }
+        if let Some(max_user) = max_user
+            && self.desktops_per_user > max_user
+        {
+            let ceiling_variable = if self.max_desktops_per_user.is_some() {
+                "NEHA_MAX_DESKTOPS_PER_USER"
+            } else {
+                "NEHA_MAX_DESKTOPS_PER_SPACE"
+            };
+            return Err(format!(
+                "NEHA_DESKTOPS_PER_USER ({}) cannot exceed {ceiling_variable} ({max_user})",
+                self.desktops_per_user
+            ));
+        }
+        if let Some(max_space) = max_space
+            && self.desktops_per_space > max_space
+        {
+            return Err(format!(
+                "NEHA_DESKTOPS_PER_SPACE ({}) cannot exceed NEHA_MAX_DESKTOPS_PER_SPACE ({max_space})",
+                self.desktops_per_space
+            ));
+        }
+        Ok(())
+    }
+
     /// Whether this deployment keeps Desktops awake.
     #[must_use]
     pub fn always_on(&self) -> bool {
@@ -451,6 +537,24 @@ impl WorkerConfig {
     pub fn compute_settle(&self) -> Duration {
         self.compute_settle
     }
+}
+
+/// Parses an explicitly configured Desktop ceiling; validation owns its bounds.
+fn desktop_limit_from_lookup(
+    lookup: &mut dyn FnMut(&str) -> Option<std::ffi::OsString>,
+    name: &str,
+) -> Result<Option<u32>, String> {
+    let Some(raw) = lookup(name) else {
+        return Ok(None);
+    };
+    let value = raw
+        .into_string()
+        .map_err(|_| format!("{name} must be a positive whole number"))?;
+    value
+        .trim()
+        .parse::<u32>()
+        .map(Some)
+        .map_err(|_| format!("{name} must be a positive whole number"))
 }
 
 /// What one Worker create did with the image.

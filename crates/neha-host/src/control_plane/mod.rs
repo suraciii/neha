@@ -145,6 +145,9 @@ pub struct ControlPlane {
     pub env_registration_mode: crate::RegistrationMode,
     /// The default Space quota per Account.
     pub env_default_space_quota: u32,
+    /// The optional Operator contact link for asking for more Deployment
+    /// credit, validated once at startup from `NEHA_BILLING_SUPPORT_URL`.
+    pub billing_support_url: Option<String>,
     #[cfg(feature = "postgres")]
     /// The Cluster business database pool for owner lookups and control queries.
     pub cluster_pool: Option<sqlx::PgPool>,

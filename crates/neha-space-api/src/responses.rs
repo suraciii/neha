@@ -2437,6 +2437,14 @@ pub struct ComputerCapability {
     pub space_limit: u32,
     /// How many the Space has.
     pub space_used: u32,
+    /// The deployment's maximum per-User Desktop quota, when configured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub max_desktops_per_user: Option<u32>,
+    /// The deployment's maximum per-Space Desktop quota, when configured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub max_desktops_per_space: Option<u32>,
     /// Whether Desktops stay awake.
     pub always_on: bool,
     /// Whether Compute applies to this Space.
@@ -3714,6 +3722,14 @@ pub struct SpaceQuotasUpdateResult {
     pub desktops_per_user: u32,
     /// How many the Space may create.
     pub desktops_per_space: u32,
+    /// The deployment's maximum per-User Desktop quota, when configured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub max_desktops_per_user: Option<u32>,
+    /// The deployment's maximum per-Space Desktop quota, when configured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub max_desktops_per_space: Option<u32>,
     /// The User who asked.
     pub user: Id,
 }

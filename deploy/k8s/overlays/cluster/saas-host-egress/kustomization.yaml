@@ -1,0 +1,16 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+# Optional Host egress for the Cluster overlay. Compose it in a
+# deployment-owned kustomization; neither cluster nor cluster-single includes
+# it by default:
+#
+#   resources:
+#     - deploy/k8s/overlays/cluster
+#   components:
+#     - deploy/k8s/overlays/cluster/saas-host-egress
+#
+# This component adds public HTTPS only. SMTP is a separate, opt-in example in
+# README.md and is never rendered by this kustomization.
+resources:
+  - host-egress-policy.yaml

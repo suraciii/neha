@@ -110,6 +110,10 @@ addresses, so an IPv6 Pod CIDR needs `[$(POD_IP)]:8787` and
 - For multi-Space, a wildcard TLS certificate and an Ingress or load balancer
   that preserves the `Host` header. The single-Space overlay needs only its one
   domain. WebSocket idle timeouts must be at least 300 seconds.
+- The bundled Ingress caps ordinary request bodies at 36 MiB, while its exact
+  `/api/host/admin/spaces/import` rule accepts an Operator Space archive without
+  that cap. Keep that split if you replace the bundled Ingress; every File
+  upload is still capped at 32 MiB by the Space itself.
 - A CNI that enforces NetworkPolicy.
 - A `neha-rwo` StorageClass with `volumeBindingMode: WaitForFirstConsumer` for
   Worker PVCs, or another StorageClass name set in `NEHA_WORKER_STORAGE_CLASS`.
@@ -167,34 +171,29 @@ Host Pods receive no S3 credentials and no Supervisor token. Set
 the `neha-host` Deployment, the Pod that owns registration and email delivery; a
 Space Pod serves neither registration nor email delivery. [Email](multi-space.md#email) shows
 a Resend configuration, the SMTP URL shape, and the `neha operator mail test`
-step. If the Host sends mail through `NEHA_MAIL_URL`, add an HTTPS egress
-allowance for `neha-host` in addition to the mail environment variables; with
-`NEHA_SMTP_URL`, allow the relay's submission port instead (TCP 465 for
-implicit TLS, TCP 587 for STARTTLS). A plaintext `smtp://` URL is accepted only
-for a loopback test relay, so a Hosted deployment never needs a plaintext SMTP
-egress allowance. Narrow the destination to the mail provider
-when it has a stable address range; the example below allows public TCP 443 and
-is not part of the default overlay:
+step. The default Cluster policies give the Host no internet egress. For public
+OAuth discovery, model previews, or an HTTPS mail gateway, compose the optional
+[`saas-host-egress`](../deploy/k8s/overlays/cluster/saas-host-egress/) component
+in the deployment-owned kustomization. It is not part of the default `cluster`
+or `cluster-single` render:
 
 ```yaml
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: allow-host-mail
-  namespace: neha-system
-spec:
-  podSelector:
-    matchLabels:
-      app.kubernetes.io/name: neha-host
-  policyTypes: ["Egress"]
-  egress:
-    - to:
-        - ipBlock:
-            cidr: 0.0.0.0/0
-      ports:
-        - protocol: TCP
-          port: 443
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - deploy/k8s/overlays/cluster
+components:
+  - deploy/k8s/overlays/cluster/saas-host-egress
 ```
+
+The component selects only `app.kubernetes.io/name: neha-host` and permits
+public TCP 443 over IPv4 and IPv6. Its catch-all `ipBlock` peers exclude
+private, loopback, link-local, CGNAT, metadata, and other non-public ranges.
+For `NEHA_SMTP_URL`, the component README has a separate opt-in TCP 465/587
+example; SMTP and TCP 25 stay closed by default. Narrow either policy to the
+provider's stable address ranges when available. A plaintext `smtp://` URL is
+accepted only for a loopback test relay, so a Hosted deployment never needs a
+plaintext SMTP egress allowance.
 
 ## Worker resource boundaries
 
@@ -311,6 +310,31 @@ pick up the new limits.
 Regular Gateway, Host, and Space Pods must not set
 `NEHA_PG_INIT_DATABASE_URL`. A Cluster Pod performs no implicit destructive
 migration.
+
+## P1 production settings
+
+The Cluster templates keep the existing self-hosted defaults. A small
+invite-only production deployment should explicitly set the following values;
+they are recommendations, not changes to the default render.
+
+| Pod | Variable | P1 value | Effect |
+| --- | --- | --- | --- |
+| Host | `NEHA_REGISTRATION_MODE` | `invite_only` | New Accounts need an invitation |
+| Host | `NEHA_MAX_SPACES` | `100` | Deployment-wide active Space cap, separate from each Account's quota; `0` or unset means no cap |
+| Host | `NEHA_BILLING_SUPPORT_URL` | `https://support.example.com/credits` or `mailto:ops@example.com` | Optional support link for hosted quota errors; only `https://` without userinfo or `mailto:` is accepted |
+| Space | `NEHA_DESKTOPS_PER_USER` | `2` | Default Hosted Computers per User |
+| Space | `NEHA_DESKTOPS_PER_SPACE` | `5` | Default Hosted Computers per Space |
+| Space | `NEHA_MAX_DESKTOPS_PER_USER` | `2` | Platform ceiling for per-User Hosted Computer quotas |
+| Space | `NEHA_MAX_DESKTOPS_PER_SPACE` | `5` | Platform ceiling for per-Space Hosted Computer quotas |
+| Space | `NEHA_MAX_SPACE_FILE_BYTES` | `10737418240` | Per-Space File safety limit in bytes (10 GiB); `0` or unset means unlimited |
+| Space | `NEHA_WORKER_IDLE_SECONDS` | `300` | Stop a Worker after five minutes without demand |
+| Space | `NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` | `7` | Archive a silent Hosted Computer workspace to S3 and release its volume |
+
+Set the Hosted Computer defaults no higher than their platform ceilings; a
+larger default refuses startup. The optional file limit can also be set as
+`max_space_file_bytes` in the shared `[limits]` table described below. Keep the
+Worker image-prepull and overprovision add-ons in a P1 cluster when cold-start
+latency matters; see [Cold-start add-ons](#cold-start-add-ons-optional).
 
 ## SaaS egress hardening (optional)
 
@@ -762,7 +786,20 @@ data:
     issuer = "https://acme.okta.com/oauth2/default"
     client_id = "..."
     client_secret_env = "NEHA_AUTH_OKTA_SECRET"
+
+    [limits]
+    run_max_actions = 2000
+    standing_work_concurrent = 3
 ```
+
+Both roles mount this same ConfigMap at `/data/config.toml`. `neha-host` reads
+the deployment-wide `[storage]`, `[auth]`, plugin, and OAuth-client sections and
+ignores Space-level sections such as `[limits]`. When a Cluster Space opens,
+the deployment copies the root `config.toml` into that Space's home before the
+Space loads it, so the copied `[limits]` and other Space settings take effect
+there. One file can therefore contain `[storage]`, `[auth]`, and `[limits]`
+without breaking either role. The ConfigMap uses a `subPath` mount, so restart
+the Pods after changing it; the next Space open copies the mounted content.
 
 Add each client secret to the `neha-host` Deployment from a Secret:
 
@@ -787,31 +824,12 @@ provider.
 `neha-host` must reach every configured provider over HTTPS to read its
 discovery document, signing keys, token endpoint, and user information. The
 default Cluster policies give the Host no internet egress: it reaches only
-PostgreSQL, the Gateway, and Space Pods, so add an allowance:
-
-```yaml
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: allow-host-identity-provider
-  namespace: neha-system
-spec:
-  podSelector:
-    matchLabels:
-      app.kubernetes.io/name: neha-host
-  policyTypes: ["Egress"]
-  egress:
-    - to:
-        - ipBlock:
-            cidr: 0.0.0.0/0
-      ports:
-        - protocol: TCP
-          port: 443
-```
-
-Narrow the destination to the provider's address ranges when they are stable; a
-NetworkPolicy names addresses, never host names. To run an internal provider on
-a private address, allow that address here and set
+DNS, PostgreSQL, the Gateway, and Space Pods. Compose the optional
+[`saas-host-egress` component](../deploy/k8s/overlays/cluster/saas-host-egress/)
+for public HTTPS, or add a narrower policy for the provider's stable public
+address ranges; a NetworkPolicy names addresses, never host names. To run an
+internal provider on a private address, add a separate narrow `ipBlock` rule
+for that trusted endpoint and set
 `NEHA_ALLOW_PRIVATE_ENDPOINTS=1` on the `neha-host` Deployment. Set that
 variable only for a trusted internal network, because it lets a configured
 address reach private ranges.

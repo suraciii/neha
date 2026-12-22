@@ -1185,13 +1185,30 @@ pub async fn set_account_disabled(
     id: &str,
     disabled: bool,
 ) -> Result<AdminAccountView> {
+    patch_admin_account(credential, id, serde_json::json!({"disabled": disabled})).await
+}
+
+/// Sets how many Spaces one deployment Account may own.
+pub async fn set_account_quota(
+    credential: &HostCredential,
+    id: &str,
+    quota: u32,
+) -> Result<AdminAccountView> {
+    patch_admin_account(credential, id, serde_json::json!({"space_quota": quota})).await
+}
+
+async fn patch_admin_account(
+    credential: &HostCredential,
+    id: &str,
+    body: serde_json::Value,
+) -> Result<AdminAccountView> {
     let id = path_segment(id)?;
     let origin = origin(&credential.url)?;
     let response = client()
         .patch(format!("{}/api/host/admin/accounts/{id}", credential.url))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
-        .json(&serde_json::json!({"disabled": disabled}))
+        .json(&body)
         .send()
         .await
         .map_err(reqwest::Error::without_url)

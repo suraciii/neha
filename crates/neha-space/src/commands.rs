@@ -92,6 +92,7 @@ mod chats;
 pub(crate) mod computers;
 pub(crate) mod expiry_loop;
 pub(crate) mod feature_flags;
+mod file_quota;
 pub(crate) mod landing;
 pub(crate) mod management;
 mod mcp;
@@ -242,6 +243,7 @@ use computers::{
     computer_ssh_create, computer_ssh_probe, computer_ssh_update, computer_stop, computer_update,
     computer_wake, desktop_usage, list_computers,
 };
+pub(crate) use file_quota::{FileQuota, FileReservation};
 #[cfg(test)]
 use mcp::mcp_view;
 use mcp::{bot_mcp, mcp_add, mcp_connect, mcp_list, mcp_reader_reachable, mcp_remove};
@@ -2029,6 +2031,7 @@ pub(crate) async fn bot_page_save(
     state: neha_record::state::StateRef<'_>,
     runtime: &BotRuntime,
     blobs: &Blobs,
+    file_quota: &Arc<FileQuota>,
     token: &neha_record::state::BotToken,
     save: PageSave,
 ) -> Result<Outcome, ApiError> {
@@ -2051,6 +2054,10 @@ pub(crate) async fn bot_page_save(
     if let Some(title) = &title {
         check_page_title(title).map_err(|error| ApiError::invalid_argument(error.to_string()))?;
     }
+    // Page versions live outside the `files.size` authority. This shared gate
+    // conservatively refuses a Page save when the remaining File capacity cannot
+    // hold it, but a successful Page's bytes do not enter the File quota total.
+    let _reservation = file_quota.reserve(store, save.bytes.len() as u64).await?;
     let sha256 = blobs.put_slice(&save.bytes).await?;
     let target = save
         .page
@@ -2426,21 +2433,31 @@ async fn computer_capabilities(
             user_used: 0,
             space_used: 0,
         },
-        |worker| desktop_usage(&state, worker.limits(), account.id),
+        |worker| desktop_usage(&state, worker.limits(), worker.limit_ceilings(), account.id),
     );
+    let (max_desktops_per_user, max_desktops_per_space) = context
+        .worker
+        .map_or((None, None), |worker| worker.limit_ceilings());
+    let mut result = json!({
+        "desktops": context.hosted.is_worker(),
+        "limit": limit,
+        "used": used,
+        "space_limit": space_limit,
+        "space_used": space_used,
+        "always_on": context.worker.is_some_and(|worker| worker.always_on()),
+        "compute_rate_micro_usd_per_hour": compute_rate_micro_usd_per_hour,
+        "compute_paused": compute_paused,
+        "compute_supported": compute_supported,
+    });
+    if let Some(max) = max_desktops_per_user {
+        result["max_desktops_per_user"] = json!(max);
+    }
+    if let Some(max) = max_desktops_per_space {
+        result["max_desktops_per_space"] = json!(max);
+    }
     Ok(Outcome {
         committed: None,
-        result: json!({
-            "desktops": context.hosted.is_worker(),
-            "limit": limit,
-            "used": used,
-            "space_limit": space_limit,
-            "space_used": space_used,
-            "always_on": context.worker.is_some_and(|worker| worker.always_on()),
-            "compute_rate_micro_usd_per_hour": compute_rate_micro_usd_per_hour,
-            "compute_paused": compute_paused,
-            "compute_supported": compute_supported,
-        }),
+        result,
         queued: Vec::new(),
         events: Vec::new(),
     })

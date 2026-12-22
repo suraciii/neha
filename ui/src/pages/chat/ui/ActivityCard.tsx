@@ -26,10 +26,14 @@ import {
   failureLooksLikeModel,
   failureLooksLikeOfflineComputer,
   offlineFailureBelongsToComputer,
+  quotaFailureKey,
+  quotaFailureOf,
+  quotaFailureOffersSupport,
 } from "@/shared/lib/errors";
 import { createNarrowViewport } from "@/shared/lib/interaction";
 import { toolDisplayName } from "@/shared/lib/tools";
 import Button from "@/shared/ui/Button";
+import CreditSupportLink from "@/shared/ui/CreditSupportLink";
 import Icon from "@/shared/ui/Icon";
 import Spinner from "@/shared/ui/Spinner";
 import {
@@ -86,6 +90,11 @@ export interface ActivityCardProps {
   thisComputerOffline?: boolean;
   // The id of that machine, to keep another Computer's action out.
   thisComputerId?: string | null;
+  // Whether the reader administers this Space, so Deployment credit wording
+  // never sends them back to a Space Admin.
+  viewerIsAdmin?: boolean;
+  // The optional Operator contact link for more Deployment credit.
+  billingSupportUrl?: string | null;
 }
 
 // The live projection carries the Computer an action ran on, as the record
@@ -320,10 +329,23 @@ export default function ActivityCard(props: ActivityCardProps) {
     if (isOfflineComputerFailure()) {
       return t("chat.computerOfflineReason");
     }
+    const quota = quotaFailureOf(props.activity.errorCode, why);
+    if (quota !== null) {
+      return t(quotaFailureKey(quota, props.viewerIsAdmin === true));
+    }
     const code = failureCodeOf(props.activity.errorCode, why);
     if (code === null) return why;
     if (code === "truncated" && props.hasReply) return t("chat.failure.truncated.partial");
     return t(failureKey(code));
+  };
+  const quotaSupportUrl = () => {
+    const why = failure();
+    if (!why) return null;
+    const quota = quotaFailureOf(props.activity.errorCode, why);
+    if (quota === null || !quotaFailureOffersSupport(quota, props.viewerIsAdmin === true)) {
+      return null;
+    }
+    return props.billingSupportUrl ?? null;
   };
   // Only a failure that names the Model or Provider layer sends the reader to
   // Settings → Models; a failed tool has its own explanation here.
@@ -895,6 +917,7 @@ export default function ActivityCard(props: ActivityCardProps) {
               </p>
             )}
           </Show>
+          <Show when={quotaSupportUrl()}>{(url) => <CreditSupportLink href={url()} />}</Show>
           <Show when={props.failed && props.onContinue && !isOfflineComputerFailure()}>
             <Button
               variant="ghost"

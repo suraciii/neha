@@ -5,6 +5,9 @@ import {
   failureLooksLikeModel,
   failureLooksLikeOfflineComputer,
   offlineFailureBelongsToComputer,
+  quotaFailureKey,
+  quotaFailureOf,
+  quotaFailureOffersSupport,
 } from "./runFailure";
 
 function run(error: string | null, actions: RunActivity["actions"] = []): RunActivity {
@@ -164,6 +167,76 @@ describe("failureLooksLikeOfflineComputer", () => {
     ]) {
       expect(failureLooksLikeOfflineComputer(failure), String(failure)).toBe(false);
     }
+  });
+});
+
+describe("quotaFailureOf", () => {
+  const ownerLimit =
+    "I could not answer: your monthly Space Model spending limit is reached ($1.00 / $2.00, resets 2026-12-01); ask a Space Admin to adjust your limit or switch a private Bot to a Personal Model";
+  const memberLimit =
+    "I could not answer: the monthly Space Model spending limit was reached (resets 2026-12-01); ask a Space Admin to adjust the limit or switch a private Bot to a Personal Model";
+  const deploymentCredit =
+    "I could not answer: this Space's Deployment hosted Model credit is exhausted ($1.00 / $2.00); ask your Deployment Operator for more credit or switch to a Space or Personal Model";
+  const deploymentPaused =
+    "I could not answer: Deployment hosted Models are paused by the Operator; switch to a Space or Personal Model or try again later";
+  const computeCredit =
+    "this Space's Deployment Hosted Compute credit is exhausted ($1.00 / $2.00); ask your Deployment Operator for more credit or run the Bot on a Local Computer";
+  const computePaused =
+    "Hosted Computers are paused by the Deployment Operator; try again later or ask your Operator to resume them";
+
+  it("distinguishes monthly limits from Deployment credit and Hosted Compute", () => {
+    expect(quotaFailureOf("quota_exceeded", ownerLimit)).toBe("member_limit");
+    expect(quotaFailureOf("quota_exceeded", memberLimit)).toBe("member_limit");
+    expect(quotaFailureOf("quota_exceeded", deploymentCredit)).toBe("deployment_credit");
+    expect(quotaFailureOf("quota_exceeded", deploymentPaused)).toBe("deployment_paused");
+    expect(quotaFailureOf(undefined, computeCredit)).toBe("compute_credit");
+    expect(quotaFailureOf(undefined, computePaused)).toBe("compute_paused");
+    expect(
+      quotaFailureOf(
+        undefined,
+        "this Hosted Computer reached your monthly Space spending limit ($1.00 / $2.00, resets 2026-12-01); ask a Space Admin to raise your limit or stop the Computer",
+      ),
+    ).toBe("compute_member_limit");
+  });
+
+  it("keeps unrelated failures and other stable codes out of quota wording", () => {
+    expect(quotaFailureOf(null, "the shell exited with code 1")).toBeNull();
+    expect(quotaFailureOf("auth_failed", deploymentCredit)).toBeNull();
+    expect(
+      quotaFailureOf(
+        null,
+        'I could not answer: this Space enforces monthly spending limits, and Model "m1" has no configured price; ask a Space Admin to set its price or mark it Free ($0) in Settings -> Models',
+      ),
+    ).toBeNull();
+  });
+
+  it("never sends a Space Owner or Admin to a Space Admin for Deployment credit", () => {
+    expect(quotaFailureKey("deployment_credit", true)).toBe(
+      "chat.failure.quota.deployment_credit_admin",
+    );
+    expect(quotaFailureKey("deployment_credit", false)).toBe(
+      "chat.failure.quota.deployment_credit_member",
+    );
+    expect(quotaFailureKey("compute_credit", true)).toBe("chat.failure.quota.compute_credit_admin");
+    expect(quotaFailureKey("compute_credit", false)).toBe(
+      "chat.failure.quota.compute_credit_member",
+    );
+    expect(quotaFailureKey("deployment_paused", true)).toBe(
+      "chat.failure.quota.deployment_paused_admin",
+    );
+    expect(quotaFailureKey("deployment_paused", false)).toBe(
+      "chat.failure.quota.deployment_paused_member",
+    );
+    expect(quotaFailureKey("member_limit", true)).toBe("chat.failure.quota.member_limit");
+  });
+
+  it("offers the support link only to an Admin for credit failures", () => {
+    expect(quotaFailureOffersSupport("deployment_credit", true)).toBe(true);
+    expect(quotaFailureOffersSupport("deployment_credit", false)).toBe(false);
+    expect(quotaFailureOffersSupport("compute_credit", true)).toBe(true);
+    expect(quotaFailureOffersSupport("compute_paused", true)).toBe(true);
+    expect(quotaFailureOffersSupport("member_limit", true)).toBe(false);
+    expect(quotaFailureOffersSupport("compute_member_limit", true)).toBe(false);
   });
 });
 

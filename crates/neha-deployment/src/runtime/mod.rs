@@ -1870,6 +1870,7 @@ impl DeploymentRuntime {
                 ),
                 env_registration_mode: neha_host::RegistrationMode::InviteOnly,
                 env_default_space_quota,
+                billing_support_url: None,
                 #[cfg(feature = "postgres")]
                 cluster_pool: None,
                 space_control: std::sync::Mutex::new(None),
@@ -2182,6 +2183,8 @@ impl DeploymentRuntime {
         let env_default_space_quota = neha_space::config::default_space_quota_from_env()
             .map_err(|error| HostingError::Message(error.to_string()))?
             .unwrap_or(if config.multi_space { 1 } else { 0 });
+        let billing_support_url = neha_host::billing_support_url_from_env()
+            .map_err(|error| HostingError::Message(error.to_string()))?;
         let pool_config = ComputePoolConfig::from_env()?;
         let single_origin = matches!(
             plan.policy.address_mode,
@@ -2366,6 +2369,7 @@ impl DeploymentRuntime {
                 ),
                 env_registration_mode,
                 env_default_space_quota,
+                billing_support_url,
                 #[cfg(feature = "postgres")]
                 cluster_pool,
                 space_control: std::sync::Mutex::new(None),
@@ -2813,6 +2817,7 @@ impl DeploymentRuntime {
                 ),
                 env_registration_mode: neha_host::RegistrationMode::InviteOnly,
                 env_default_space_quota,
+                billing_support_url: None,
                 cluster_pool: Some(pool.clone()),
                 space_control: std::sync::Mutex::new(None),
                 direct_access: std::sync::RwLock::new(None),

@@ -788,6 +788,24 @@ describe("Computer Grants", () => {
   });
 });
 
+describe("Desktop quotas", () => {
+  it("keeps the Space's platform-limit sentence for the dialog", async () => {
+    const refusal = new ApiError(
+      400,
+      "invalid_argument",
+      "the per-User Desktop quota cannot exceed the platform limit of 2",
+    );
+    const { settings, state } = harness(account, config, (name) => {
+      if (name === "space_quotas_update") throw refusal;
+      return undefined;
+    });
+
+    expect(await settings.setDesktopQuotas(3, 5)).toBe(false);
+    expect(state.managing).toBe(false);
+    expect(state.manageError).toBe(refusal.message);
+  });
+});
+
 describe("Adding and renaming a Computer", () => {
   it("pairs through computer_add, rereads the list, and answers the new id", async () => {
     const added = { id: "paired" } as Computer;

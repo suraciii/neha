@@ -183,6 +183,10 @@ impl ReadBackend for SqliteReader {
         Box::pin(read_events(&self.pool, cursor, limit))
     }
 
+    fn total_file_bytes(&self) -> BoxFuture<'_, Result<u64, StoreError>> {
+        Box::pin(read_total_file_bytes(&self.pool))
+    }
+
     fn routing_for<'a>(
         &'a self,
         ids: &'a RoutingIds,
@@ -232,6 +236,10 @@ impl ReadBackend for SqliteStore {
         limit: usize,
     ) -> BoxFuture<'_, Result<EventPage, StoreError>> {
         Box::pin(read_events(&self.reader, cursor, limit))
+    }
+
+    fn total_file_bytes(&self) -> BoxFuture<'_, Result<u64, StoreError>> {
+        Box::pin(read_total_file_bytes(&self.reader))
     }
 
     fn routing_for<'a>(
@@ -1589,6 +1597,13 @@ async fn read_events(
 ) -> Result<EventPage, StoreError> {
     let mut read = DbRead::acquire_sqlite(pool).await.map_err(sql_error)?;
     reads::read_events_from(&mut read.exec(), cursor, limit)
+        .await
+        .map_err(StoreError::from)
+}
+
+async fn read_total_file_bytes(pool: &SqlitePool) -> Result<u64, StoreError> {
+    let mut read = DbRead::acquire_sqlite(pool).await.map_err(sql_error)?;
+    reads::total_file_bytes(&mut read.exec())
         .await
         .map_err(StoreError::from)
 }

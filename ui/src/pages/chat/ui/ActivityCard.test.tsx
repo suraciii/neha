@@ -84,6 +84,8 @@ interface RenderOptions {
   thisComputerOffline?: boolean;
   thisComputerId?: string | null;
   botName?: string;
+  viewerIsAdmin?: boolean;
+  billingSupportUrl?: string | null;
 }
 
 function renderCard(activityValue: RunActivity, options: RenderOptions = {}) {
@@ -110,6 +112,8 @@ function renderCard(activityValue: RunActivity, options: RenderOptions = {}) {
       homeComputerView={options.homeComputerView}
       thisComputerOffline={options.thisComputerOffline}
       thisComputerId={options.thisComputerId}
+      viewerIsAdmin={options.viewerIsAdmin}
+      billingSupportUrl={options.billingSupportUrl}
     />
   ));
   flush();
@@ -1678,6 +1682,60 @@ describe("ActivityCard failure codes", () => {
     expect(view.container.querySelector(".activity__reason")?.textContent).toBe(
       t("chat.activity.reason", { reason: t("chat.failure.truncated") }),
     );
+  });
+
+  it("explains exhausted Deployment credit to an Owner without sending them to a Space Admin", () => {
+    const raw =
+      "I could not answer: this Space's Deployment hosted Model credit is exhausted ($1.00 / $2.00); ask your Deployment Operator for more credit or switch to a Space or Personal Model";
+    const { view } = renderCard(activity({ error: raw, errorCode: "quota_exceeded" }), {
+      failed: true,
+      expanded: true,
+      viewerIsAdmin: true,
+      billingSupportUrl: "https://example.com/credits",
+    });
+    const reason = view.container.querySelector(".activity__reason")?.textContent ?? "";
+    expect(reason).toBe(
+      t("chat.activity.reason", { reason: t("chat.failure.quota.deployment_credit_admin") }),
+    );
+    expect(reason).not.toContain("Space Admin");
+    const link = view.container.querySelector<HTMLAnchorElement>(".activity a");
+    expect(link?.textContent).toBe("Request more credit");
+    expect(link?.getAttribute("href")).toBe("https://example.com/credits");
+    expect(link?.getAttribute("target")).toBe("_blank");
+  });
+
+  it("tells a Member to contact the Space Owner and hides the Operator support link", () => {
+    const raw =
+      "I could not answer: this Space's Deployment hosted Model credit is exhausted ($1.00 / $2.00); ask your Deployment Operator for more credit or switch to a Space or Personal Model";
+    const { view } = renderCard(activity({ error: raw, errorCode: "quota_exceeded" }), {
+      failed: true,
+      expanded: true,
+      viewerIsAdmin: false,
+      billingSupportUrl: "https://example.com/credits",
+    });
+    const reason = view.container.querySelector(".activity__reason")?.textContent ?? "";
+    expect(reason).toBe(
+      t("chat.activity.reason", { reason: t("chat.failure.quota.deployment_credit_member") }),
+    );
+    expect(reason).toContain("Space Owner");
+    expect(view.container.querySelector(".activity a")).toBeNull();
+  });
+
+  it("reassures a Hosted Computer owner that its working-directory files are kept", () => {
+    const raw =
+      "this Space's Deployment Hosted Compute credit is exhausted ($1.00 / $2.00); ask your Deployment Operator for more credit or run the Bot on a Local Computer";
+    const { view } = renderCard(activity({ error: raw }), {
+      failed: true,
+      expanded: true,
+      viewerIsAdmin: true,
+      billingSupportUrl: "https://example.com/credits",
+    });
+    const reason = view.container.querySelector(".activity__reason")?.textContent ?? "";
+    expect(reason).toBe(
+      t("chat.activity.reason", { reason: t("chat.failure.quota.compute_credit_admin") }),
+    );
+    expect(reason).toContain("working directory");
+    expect(view.container.querySelector(".activity a")).toBeTruthy();
   });
 
   it("offers a Continue shortcut on failed Runs except when this local Computer is offline", async () => {

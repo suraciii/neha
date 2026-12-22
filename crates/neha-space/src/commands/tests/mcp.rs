@@ -1753,6 +1753,7 @@ async fn discovery_and_calls_send_the_configured_headers_without_a_credential() 
         granted: Mutex::new(std::collections::HashMap::new()),
         last: Mutex::new(None),
         mcp_picture: Mutex::new(None),
+        mcp_file_reservations: Mutex::new(Vec::new()),
         plane: None,
     };
     let answer = runtime
@@ -1961,6 +1962,7 @@ async fn an_mcp_server_error_never_carries_a_vault_value() {
         granted: Mutex::new(std::collections::HashMap::new()),
         last: Mutex::new(None),
         mcp_picture: Mutex::new(None),
+        mcp_file_reservations: Mutex::new(Vec::new()),
         plane: None,
     };
     let answer = runtime
@@ -2451,6 +2453,137 @@ async fn an_mcp_image_with_invalid_media_type_is_skipped_without_storing_a_file(
         space.plane.blobs.get(&digest).await.is_err(),
         "an invalid MCP image media type must not store a blob"
     );
+}
+
+#[tokio::test]
+async fn an_mcp_image_over_the_space_quota_fails_without_a_file() {
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let workspace = tempfile::tempdir().unwrap();
+    let mut runtime = vault_runtime(&space, (owner, bot, chat, run), workspace.path());
+    runtime.plane = Some(&space.plane);
+    space.plane.file_quota.set_limit_for_test(Some(10));
+    let payload = b"image-over-quota".to_vec();
+    let digest = neha::blob::digest(&payload);
+    let answer = crate::mcp::McpAnswer {
+        content: vec![crate::mcp::McpContent::Image {
+            media_type: "image/png".to_owned(),
+            data: payload,
+        }],
+        is_error: false,
+        raw: json!({"content": [{"type": "image", "mimeType": "image/png", "data": "aWd1b3Jl"}]}),
+    };
+    let mut client = crate::mcp::McpClient::new(
+        "http://127.0.0.1:1",
+        None,
+        crate::config::SecurityPolicy::default(),
+    )
+    .unwrap();
+    let result = runtime
+        .record_mcp_answer(
+            Id::new(),
+            "mcp__docs__render",
+            &json!({}),
+            &answer,
+            chat,
+            None,
+            None,
+            &[],
+            &[],
+            &mut client,
+        )
+        .await;
+
+    assert_eq!(result.status, neha_computer::ActionStatus::Failed);
+    assert!(
+        result
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("File storage limit")),
+        "{:?}",
+        result.error
+    );
+    assert_eq!(space.plane.file_quota.reserved_bytes(), 0);
+    assert!(
+        space
+            .plane
+            .store
+            .events_from(neha::seq::Seq::ZERO, 1_000)
+            .await
+            .unwrap()
+            .events
+            .iter()
+            .all(|event| event.kind != EventKind::FileAdded)
+    );
+    assert!(space.plane.blobs.get(&digest).await.is_err());
+}
+
+#[tokio::test]
+async fn an_mcp_app_html_over_the_space_quota_fails_without_a_file() {
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let workspace = tempfile::tempdir().unwrap();
+    let mut runtime = vault_runtime(&space, (owner, bot, chat, run), workspace.path());
+    runtime.plane = Some(&space.plane);
+    space.plane.file_quota.set_limit_for_test(Some(10));
+    let server = Id::new();
+    runtime.mcp = super::super::McpCatalog::build(vec![super::super::ExposedMcpTool {
+        model_name: "mcp__docs__search".to_owned(),
+        server,
+        server_name: "docs".to_owned(),
+        tool: "search".to_owned(),
+        description: "Search.".to_owned(),
+        input_schema: json!({"type": "object"}),
+        ui_resource: Some("ui://docs/app".to_owned()),
+        read_only_hint: None,
+        destructive_hint: false,
+        computer: None,
+    }]);
+    let (url, _log, server_task) = app_relay_server().await;
+    let mut client =
+        crate::mcp::McpClient::new(&url, None, crate::config::SecurityPolicy::default()).unwrap();
+    client.open().await.unwrap();
+    let answer = crate::mcp::McpAnswer {
+        content: Vec::new(),
+        is_error: false,
+        raw: json!({"content": []}),
+    };
+    let secrets = crate::vault::SecretSet::default();
+    let error = runtime
+        .stage_app_card(
+            Id::new(),
+            "mcp__docs__search",
+            &json!({}),
+            &answer,
+            chat,
+            &secrets,
+            &secrets,
+            &mut client,
+        )
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.code(), ErrorCode::Quota);
+    assert!(error.to_string().contains("File storage limit"));
+    assert_eq!(space.plane.file_quota.reserved_bytes(), 0);
+    assert!(
+        space
+            .plane
+            .store
+            .events_from(neha::seq::Seq::ZERO, 1_000)
+            .await
+            .unwrap()
+            .events
+            .iter()
+            .all(|event| event.kind != EventKind::FileAdded)
+    );
+    assert!(
+        space
+            .plane
+            .blobs
+            .get(&neha::blob::digest(b"<html>the app</html>"))
+            .await
+            .is_err()
+    );
+    server_task.abort();
 }
 
 /// A server whose declarations exercise the same visibility and secrecy rules
@@ -2984,6 +3117,7 @@ async fn a_historical_stdio_server_is_refused_in_a_run_without_panicking() {
         granted: Mutex::new(std::collections::HashMap::new()),
         last: Mutex::new(None),
         mcp_picture: Mutex::new(None),
+        mcp_file_reservations: Mutex::new(Vec::new()),
         plane: None,
     };
     let answer = runtime

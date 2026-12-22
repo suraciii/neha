@@ -1319,6 +1319,115 @@ async fn a_bot_run_token_only_reaches_its_own_chat() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn user_and_bot_uploads_share_the_space_file_quota() {
+    let (_dir, running, invite) =
+        running_with_config("[limits]\nmax_space_file_bytes = 33554432\n").await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    let (bot, chat, _computer) = create_bot(&mut socket).await;
+    let acting = {
+        let state = running.test_fields().state.read().unwrap();
+        state.bots[&bot].owner
+    };
+    let seed = Id::new();
+    running
+        .append_for_test(AppendRequest::new(
+            Id::new(),
+            "file-quota:seed",
+            vec![EventDraft::new(
+                EventKind::FileAdded,
+                Author::User(acting),
+                json!({
+                    "file": seed,
+                    "chat": chat,
+                    "name": "seed.txt",
+                    "media_type": "text/plain",
+                    "size": MAX_FILE_BYTES as i64 - 4,
+                    "sha256": "a".repeat(64),
+                }),
+            )],
+        ))
+        .await
+        .unwrap();
+
+    let client = crate::server::http_client().clone();
+    let user_refused = client
+        .post(format!("{}/api/chats/{chat}/files", running.url()))
+        .query(&[("name", "too-much.txt"), ("media_type", "text/plain")])
+        .bearer_auth(&token)
+        .body("12345")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        user_refused.status(),
+        reqwest::StatusCode::TOO_MANY_REQUESTS
+    );
+    let error: Value = user_refused.json().await.unwrap();
+    assert_eq!(error["code"], "quota");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("File storage limit")
+    );
+    assert!(!error["message"].as_str().unwrap().contains("32 MiB"));
+
+    let run = running.queue_run_for_test(bot, chat, acting);
+    let bot_token = running.issue_bot_token_for_test(neha_record::state::BotToken {
+        subagent: None,
+        bot,
+        chat,
+        run,
+        acting,
+        expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+    });
+    let bot_refused = client
+        .post(format!("{}/api/bot/files", running.url()))
+        .query(&[("name", "bot-too-much.txt"), ("media_type", "text/plain")])
+        .bearer_auth(&bot_token)
+        .body("12345")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bot_refused.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+    let error: Value = bot_refused.json().await.unwrap();
+    assert_eq!(error["code"], "quota");
+
+    let exact: Value = client
+        .post(format!("{}/api/chats/{chat}/files", running.url()))
+        .query(&[("name", "exact.txt"), ("media_type", "text/plain")])
+        .bearer_auth(&token)
+        .body("1234")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(exact["size"], 4);
+    assert_eq!(file_list(&mut socket, chat).await.len(), 2);
+
+    let full = client
+        .post(format!("{}/api/chats/{chat}/files", running.url()))
+        .query(&[("name", "full.txt"), ("media_type", "text/plain")])
+        .bearer_auth(&token)
+        .body("x")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(full.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(file_list(&mut socket, chat).await.len(), 2);
+    let scratch = running.server_home().join("blobs").join("tmp");
+    assert!(
+        std::fs::read_dir(scratch).map_or(true, |mut entries| entries.next().is_none()),
+        "a quota-refused upload left no scratch file"
+    );
+
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_bot_page_save_posts_a_card_and_serves_current_html() {
     let (_dir, running, invite) = running().await;
     let (mut socket, session) = admin(&running, &invite).await;

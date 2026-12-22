@@ -385,7 +385,7 @@ function mockHostApi(options: {
         role: "owner",
       };
       spaces = [...spaces, created];
-      return answer(created);
+      return answer({ space: created });
     }
     if (path === "/api/host/spaces") return answer({ spaces });
     if (path.startsWith("/api/host/spaces/") && path.endsWith("/enter") && method === "POST") {
@@ -690,8 +690,15 @@ function mockHostApi(options: {
       const id = decodeURIComponent(path.slice("/api/host/admin/accounts/".length));
       const current = accounts.find((entry) => entry.id === id);
       if (!current) throw new Error(`Unknown Account: ${id}`);
-      const body = JSON.parse(String(init?.body)) as { disabled: boolean };
-      const updated = { ...current, status: body.disabled ? "disabled" : "active" };
+      const body = JSON.parse(String(init?.body)) as {
+        disabled?: boolean;
+        space_quota?: number;
+      };
+      const updated = {
+        ...current,
+        ...(body.disabled === undefined ? {} : { status: body.disabled ? "disabled" : "active" }),
+        ...(body.space_quota === undefined ? {} : { space_quota: body.space_quota }),
+      };
       accounts = accounts.map((entry) => (entry.id === id ? updated : entry));
       return answer(updated);
     }
@@ -2336,14 +2343,17 @@ describe("ConsoleApp administration", () => {
     await waitFor(() => expect(view.baseElement.textContent).toContain(member.email));
 
     const protectedRow = rowByText(view.baseElement, operator.email);
-    expect(protectedRow.querySelector("button")).toBeNull();
+    expect(protectedRow.querySelector(".host__account-actions button")).toBeNull();
     expect(protectedRow.textContent).toContain("This is your Account");
     const otherOperatorRow = rowByText(view.baseElement, "other-operator@example.test");
-    expect(otherOperatorRow.querySelector("button")).toBeNull();
+    expect(otherOperatorRow.querySelector(".host__account-actions button")).toBeNull();
     expect(otherOperatorRow.textContent).toContain("Operator Accounts cannot be disabled");
 
     const row = rowByText(view.baseElement, member.email);
-    const disable = required(row.querySelector("button"), "the Disable action is missing");
+    const disable = required(
+      row.querySelector(".host__account-actions button"),
+      "the Disable action is missing",
+    );
     flush(() => fireEvent.click(disable));
     const confirmDisable = required(
       buttonByText(row, "Confirm disable"),
@@ -2364,7 +2374,7 @@ describe("ConsoleApp administration", () => {
     );
 
     const resume = required(
-      rowByText(view.baseElement, member.email).querySelector("button"),
+      rowByText(view.baseElement, member.email).querySelector(".host__account-actions button"),
       "the Resume action is missing",
     );
     flush(() => fireEvent.click(resume));
@@ -2382,6 +2392,56 @@ describe("ConsoleApp administration", () => {
     );
   });
 
+  it("edits an Account's Space quota inline with Cancel on the left", async () => {
+    window.history.replaceState(null, "", "/admin");
+    const fetchSpy = mockHostApi({ account: operator, quota: 1, accounts: [member] });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() => expect(view.getByRole("tab", { name: "Accounts" })).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("tab", { name: "Accounts" })));
+    await waitFor(() => expect(view.baseElement.textContent).toContain(member.email));
+
+    let row = rowByText(view.baseElement, member.email);
+    flush(() =>
+      fireEvent.click(required(buttonByText(row, "Edit"), "the quota Edit action is missing")),
+    );
+    row = rowByText(view.baseElement, member.email);
+    const input = inputBySelector(row, 'input[type="number"]');
+    expect(input.getAttribute("aria-label")).toBe(`Space quota for ${member.email}`);
+    flush(() => fireEvent.input(input, { target: { value: "101" } }));
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(row.querySelector('[role="alert"]')?.textContent).toContain("0 to 100");
+    const actions = [...row.querySelectorAll<HTMLButtonElement>(".host__quota-actions button")];
+    expect(actions.map((button) => button.textContent?.trim())).toEqual(["Cancel", "Save"]);
+    expect(required(actions[1], "the quota Save action is missing").disabled).toBe(true);
+    flush(() => fireEvent.click(required(actions[0], "the quota Cancel action is missing")));
+    expect(
+      rowByText(view.baseElement, member.email).querySelector('input[type="number"]'),
+    ).toBeNull();
+    expect(fetchSpy.mock.calls.some(([, init]) => init?.method === "PATCH")).toBe(false);
+
+    row = rowByText(view.baseElement, member.email);
+    flush(() =>
+      fireEvent.click(required(buttonByText(row, "Edit"), "the quota Edit action is missing")),
+    );
+    row = rowByText(view.baseElement, member.email);
+    const again = inputBySelector(row, 'input[type="number"]');
+    flush(() => fireEvent.input(again, { target: { value: "5" } }));
+    const save = required(buttonByText(row, "Save"), "the quota Save action is missing");
+    expect(save.disabled).toBe(false);
+    flush(() => fireEvent.click(save));
+    await waitFor(() => expect(view.baseElement.textContent).toContain("is now 5"));
+    expect(fetchSpy).toHaveBeenCalledWith(
+      `/api/host/admin/accounts/${member.id}`,
+      expect.objectContaining({ method: "PATCH", body: JSON.stringify({ space_quota: 5 }) }),
+    );
+    await waitFor(() => {
+      const current = rowByText(view.baseElement, member.email);
+      expect(current.querySelector('input[type="number"]')).toBeNull();
+      expect(current.textContent).toContain("5");
+    });
+  });
+
   it("clears an armed Account action after visiting another Admin tab", async () => {
     window.history.replaceState(null, "", "/admin");
     mockHostApi({ account: operator, quota: 1, accounts: [member] });
@@ -2391,7 +2451,7 @@ describe("ConsoleApp administration", () => {
     flush(() => fireEvent.click(view.getByRole("tab", { name: "Accounts" })));
     await waitFor(() => expect(view.baseElement.textContent).toContain(member.email));
     const disable = required(
-      rowByText(view.baseElement, member.email).querySelector("button"),
+      rowByText(view.baseElement, member.email).querySelector(".host__account-actions button"),
       "the Disable action is missing",
     );
     flush(() => fireEvent.click(disable));
@@ -2403,7 +2463,7 @@ describe("ConsoleApp administration", () => {
     flush(() => fireEvent.click(view.getByRole("tab", { name: "Accounts" })));
     await waitFor(() => expect(view.baseElement.textContent).toContain(member.email));
     const again = required(
-      rowByText(view.baseElement, member.email).querySelector("button"),
+      rowByText(view.baseElement, member.email).querySelector(".host__account-actions button"),
       "the Disable action is missing",
     );
     expect(again.textContent?.trim()).toBe("Disable");
@@ -2438,7 +2498,7 @@ describe("ConsoleApp administration", () => {
 
     const selfRow = rowByText(view.baseElement, operator.email);
     expect(selfRow.textContent).toContain("Authenticator on");
-    expect(selfRow.querySelector("button")).toBeNull();
+    expect(selfRow.querySelector(".host__account-actions button")).toBeNull();
 
     const otherOperatorRow = rowByText(view.baseElement, otherOperator.email);
     expect(otherOperatorRow.textContent).toContain("Operator Accounts cannot be disabled");
@@ -3065,19 +3125,15 @@ describe("ConsoleApp Invitations and creation", () => {
     );
   });
 
-  it("creates the first Space and offers Create again after deleting it", async () => {
-    mockHostApi({ account, quota: 2, spaces: [] });
+  it("creates the first Space, falls back after enter fails, and recreates directly after deletion", async () => {
+    mockHostApi({ account, quota: 2, spaces: [], spaceEnterStatus: 503 });
     const view = render(() => <ConsoleApp />);
 
     await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    const trigger = required(
-      buttonByText(view.baseElement, "Create Space"),
-      "the Create Space trigger is missing",
-    );
-    flush(() => fireEvent.click(trigger));
     const nameInput = await waitFor(() =>
       inputBySelector(view.baseElement, '.host__create input[placeholder="Work"]'),
     );
+    expect(nameInput.value).toBe("Owner's Space");
     flush(() => fireEvent.input(nameInput, { target: { value: "Work" } }));
     const createForm = required(nameInput.closest("form"), "the Create Space form is missing");
     flush(() => fireEvent.submit(createForm));
@@ -3090,6 +3146,9 @@ describe("ConsoleApp Invitations and creation", () => {
       expect(menu?.disabled).toBe(false);
     });
     await waitFor(() => expect(view.baseElement.querySelector(".host__create form")).toBeNull());
+    expect(view.baseElement.textContent).toContain(
+      "Your Space was created, but it could not open. Open it from Your Spaces to try again.",
+    );
 
     const deleteAction = required(
       rowAction(spaceRowByText(view.baseElement, "Work"), "Delete Space"),
@@ -3104,14 +3163,12 @@ describe("ConsoleApp Invitations and creation", () => {
     flush(() => fireEvent.input(confirmInput, { target: { value: "Work" } }));
     flush(() => fireEvent.submit(formWithInput(dialog, "#host-space-delete-name")));
 
-    // Back to zero Spaces: Create is offered for the next one.
-    await waitFor(() => expect(view.baseElement.querySelector(".host__create form")).toBeNull());
-    const again = required(
-      buttonByText(view.baseElement, "Create Space"),
-      "the Create Space trigger is missing after deletion",
+    // Back to zero Spaces: the next creation starts on the same direct card.
+    await waitFor(() =>
+      expect(view.baseElement.querySelector(".host__create form")).not.toBeNull(),
     );
-    flush(() => fireEvent.click(again));
-    expect(view.baseElement.querySelector(".host__create form")).not.toBeNull();
+    expect(buttonByText(view.baseElement, "Create and start")).toBeDefined();
+    expect(buttonByText(view.baseElement, "Cancel")).toBeUndefined();
   });
 
   it("keeps Create collapsed until toggled and restores focus on Cancel and Escape", async () => {
@@ -3661,7 +3718,7 @@ describe("Console navigation", () => {
   });
 });
 
-describe("ConsoleApp Your Spaces empty state", () => {
+describe("ConsoleApp Your Spaces first creation", () => {
   const account: TestAccount = {
     id: "owner-empty",
     email: "owner@example.test",
@@ -3671,46 +3728,20 @@ describe("ConsoleApp Your Spaces empty state", () => {
     space_quota: 2,
   };
 
-  it("leads an empty Your Spaces with one primary Create Space action and restores its focus", async () => {
+  it("leads an empty Your Spaces with the prefilled creation card once the list is ready", async () => {
     mockHostApi({ account, quota: 2, spaces: [] });
     const view = render(() => <ConsoleApp />);
 
     await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
-    const createButtons = () =>
-      Array.from(view.baseElement.querySelectorAll<HTMLButtonElement>("button")).filter(
-        (button) => button.textContent?.trim() === "Create Space",
-      );
-    const primary = () => {
-      const buttons = createButtons();
-      expect(buttons).toHaveLength(1);
-      const button = buttons[0] as HTMLButtonElement;
-      expect(button.classList.contains("btn--primary")).toBe(true);
-      expect(button.closest(".empty-state")).toBeTruthy();
-      return button;
-    };
+    const name = await waitFor(() => view.getByLabelText<HTMLInputElement>("Name"));
+    expect(name.value).toBe("Owner's Space");
+    expect(view.baseElement.querySelector(".empty-state")).toBeNull();
     expect(view.baseElement.querySelector(".host__spaces-actions button")).toBeNull();
-
-    flush(() => fireEvent.click(primary()));
-    await waitFor(() =>
-      expect(view.baseElement.querySelector(".host__create form")).not.toBeNull(),
+    expect(view.baseElement.querySelector(".host__address-domain")?.textContent).toBe(
+      ".example.test",
     );
-    await waitFor(() =>
-      expect(document.activeElement).toBe(
-        view.baseElement.querySelector('.host__create input[placeholder="Work"]'),
-      ),
-    );
-
-    flush(() => fireEvent.click(buttonByText(view.baseElement, "Cancel") as HTMLButtonElement));
-    await waitFor(() => expect(view.baseElement.querySelector(".host__create form")).toBeNull());
-    await waitFor(() => expect(document.activeElement).toBe(primary()));
-
-    flush(() => fireEvent.click(primary()));
-    await waitFor(() =>
-      expect(view.baseElement.querySelector(".host__create form")).not.toBeNull(),
-    );
-    fireEvent.keyDown(document, { key: "Escape" });
-    await waitFor(() => expect(view.baseElement.querySelector(".host__create form")).toBeNull());
-    await waitFor(() => expect(document.activeElement).toBe(primary()));
+    expect(view.getByRole("button", { name: "Create and start" })).toBeTruthy();
+    expect(buttonByText(view.baseElement, "Cancel")).toBeUndefined();
   });
 });
 

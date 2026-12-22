@@ -153,6 +153,8 @@ function mockLifecycle(options: {
   spaces?: (account: HostAccount) => Space[];
   /** Delays the nth Spaces read, or resolves at once when it returns undefined. */
   spacesGate?: (read: number) => Promise<void> | undefined;
+  /** Fails the nth Spaces read when it returns an error. */
+  spacesFailure?: (read: number) => Error | undefined;
   /** The received invitations the Account's inbox answers with. */
   inbox?: (account: HostAccount) => ReceivedSpaceInvitation[];
   /** Delays the nth inbox read, or resolves at once when it returns undefined. */
@@ -236,6 +238,8 @@ function mockLifecycle(options: {
       const read = spacesReads;
       const snapshot = current;
       await options.spacesGate?.(read);
+      const failure = options.spacesFailure?.(read);
+      if (failure) throw failure;
       return jsonAnswer({ spaces: snapshot ? (options.spaces?.(snapshot) ?? []) : [] });
     }
     if (path === "/api/host/me" && method === "GET") {
@@ -1548,6 +1552,43 @@ describe("ConsoleApp account lifecycle", () => {
     ).toBe(true);
   });
 
+  it("keeps the first-space card hidden until the new Account's list read succeeds", async () => {
+    window.history.replaceState(null, "", "/console/spaces");
+    const gate = deferred();
+    mockLifecycle({
+      current: null,
+      spaces: () => [],
+      spacesGate: (read) => (read === 1 ? gate.promise : undefined),
+    });
+    const view = render(() => <ConsoleApp />);
+
+    await signIn(view, member.email ?? "");
+    await waitFor(() => expect(view.getByRole("heading", { name: "Your Spaces" })).toBeTruthy());
+    expect(view.queryByText("No Space yet. Create one to get started.")).toBeNull();
+    expect(view.queryByRole("button", { name: "Create and start" })).toBeNull();
+    expect(view.baseElement.querySelector(".host__create")).toBeNull();
+
+    gate.resolve();
+    await waitFor(() =>
+      expect(view.getByRole("button", { name: "Create and start" })).toBeTruthy(),
+    );
+    expect(view.getByLabelText<HTMLInputElement>("Name").value).toBe("Member's Space");
+  });
+
+  it("never turns a failed Spaces read into a creatable empty state", async () => {
+    window.history.replaceState(null, "", "/console/spaces");
+    mockLifecycle({
+      current: member,
+      spacesFailure: () => new Error("Spaces are unavailable"),
+    });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() => expect(view.getByText("Spaces are unavailable")).toBeTruthy());
+    expect(view.queryByText("No Space yet. Create one to get started.")).toBeNull();
+    expect(view.queryByRole("button", { name: "Create and start" })).toBeNull();
+    expect(view.baseElement.querySelector(".host__create")).toBeNull();
+  });
+
   it("discards a Spaces listing that answers after an Account switch", async () => {
     window.history.replaceState(null, "", "/console/spaces");
     const gate = deferred();
@@ -1565,12 +1606,15 @@ describe("ConsoleApp account lifecycle", () => {
       expect(fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/spaces")).toBe(true),
     );
     await waitFor(() => expect(view.getByRole("button", { name: "Sign out" })).toBeTruthy());
+    expect(view.queryByRole("button", { name: "Create and start" })).toBeNull();
+    expect(view.queryByText("No Space yet. Create one to get started.")).toBeNull();
 
     flush(() => fireEvent.click(view.getByRole("button", { name: "Sign out" })));
     await waitFor(() => expect(view.getByLabelText("Email")).toBeTruthy());
     await signIn(view, member.email ?? "");
     await waitFor(() => expect(view.getByText("Member Home")).toBeTruthy());
     expect(view.queryByText("Operator Lab")).toBeNull();
+    expect(view.queryByRole("button", { name: "Create and start" })).toBeNull();
 
     gate.resolve();
     await new Promise((done) => setTimeout(done, 0));
@@ -1578,6 +1622,7 @@ describe("ConsoleApp account lifecycle", () => {
 
     expect(view.getByText("Member Home")).toBeTruthy();
     expect(view.queryByText("Operator Lab")).toBeNull();
+    expect(view.queryByRole("button", { name: "Create and start" })).toBeNull();
   });
 
   it("stops the joined Account flow when the post-join config read is superseded", async () => {

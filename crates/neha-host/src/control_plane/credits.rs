@@ -603,14 +603,17 @@ impl ControlPlane {
 fn credit_summary(
     record: &HostSpaceCreditRecord,
     config: &HostDeploymentConfig,
+    billing_support_url: Option<&str>,
 ) -> SpaceCreditSummary {
-    build_credit_summary_with_compute(
+    let mut summary = build_credit_summary_with_compute(
         record.granted_micro_usd,
         record.spent_micro_usd,
         record.compute_spent_micro_usd,
         record.suspended,
         config.managed_models_paused,
-    )
+    );
+    summary.billing_support_url = billing_support_url.map(str::to_owned);
+    summary
 }
 
 /// Returns whether an explicitly patched rate changes the effective rate.
@@ -658,7 +661,11 @@ impl ControlPlane {
             space_id,
             ..HostSpaceCreditRecord::default()
         });
-        Ok(Some(credit_summary(&record, &config)))
+        Ok(Some(credit_summary(
+            &record,
+            &config,
+            self.billing_support_url.as_deref(),
+        )))
     }
 
     /// Reads this Space's effective Hosted Compute rate and global pause state.
@@ -700,7 +707,11 @@ impl ControlPlane {
             .record_host_compute_usage(debit)
             .await
             .map_err(|error| error.to_string())?;
-        Ok(credit_summary(&record, &config))
+        Ok(credit_summary(
+            &record,
+            &config,
+            self.billing_support_url.as_deref(),
+        ))
     }
 }
 
@@ -930,5 +941,29 @@ mod tests {
         assert_eq!(decoded_usage.by_space.len(), 1);
         assert_eq!(decoded_usage.by_space[0].compute_cost_micro_usd, 0);
         assert_eq!(decoded_usage.by_space[0].compute_seconds, 0);
+    }
+
+    #[test]
+    fn credit_summary_carries_the_configured_billing_support_url() {
+        let record = HostSpaceCreditRecord {
+            space_id: Id::new(),
+            granted_micro_usd: 10_000_000,
+            spent_micro_usd: 3_000_000,
+            compute_spent_micro_usd: 1_000_000,
+            suspended: false,
+            updated_at: 42,
+        };
+        let config = HostDeploymentConfig::default();
+        let configured =
+            super::credit_summary(&record, &config, Some("https://example.com/credits"));
+        assert_eq!(
+            configured.billing_support_url.as_deref(),
+            Some("https://example.com/credits")
+        );
+        assert!(
+            super::credit_summary(&record, &config, None)
+                .billing_support_url
+                .is_none()
+        );
     }
 }

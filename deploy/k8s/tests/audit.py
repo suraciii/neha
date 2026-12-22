@@ -43,6 +43,11 @@ WORKER_PROXY_ENV_NAMES = (
 )
 SAAS_ADDONS = ROOT / "overlays" / "cluster" / "saas-addons"
 CLUSTER_OVERLAY = ROOT / "overlays" / "cluster"
+HOST_EGRESS_COMPONENT = CLUSTER_OVERLAY / "saas-host-egress"
+HOST_PUBLIC_HTTPS_POLICY = "allow-host-public-https"
+HOST_SMTP_POLICY = "allow-host-smtp"
+HOST_PUBLIC_HTTPS_PORTS = frozenset({("TCP", 443)})
+HOST_SMTP_PORTS = frozenset({("TCP", 465), ("TCP", 587)})
 COMPUTE_POOLS_ADDON = ROOT / "overlays" / "cluster" / "saas-compute-pools"
 COMPUTE_POOLS_EDGE = COMPUTE_POOLS_ADDON / "edge-gateway"
 COMPUTE_POOLS_POOL = COMPUTE_POOLS_ADDON / "pool-gateway"
@@ -134,6 +139,57 @@ TRANSFER_IPV6_EXCEPT = REGULAR_PUBLIC_IPV6_EXCEPT | frozenset(
 )
 TRANSFER_HTTPS_PORT = 443
 TRANSFER_EXPECTED_PORTS = frozenset({("TCP", TRANSFER_HTTPS_PORT)})
+# Host public egress starts from the transfer Job's fail-closed exclusions and
+# also denies documentation, benchmarking, transition, multicast, reserved, and
+# cloud-platform control ranges. A catch-all public peer must never become a
+# route to a cluster service, pod-local listener, or metadata endpoint.
+HOST_PUBLIC_IPV4_EXCEPT = TRANSFER_IPV4_EXCEPT | frozenset(
+    {
+        "168.63.129.16/32",
+        "192.0.0.0/24",
+        "192.0.2.0/24",
+        "192.88.99.0/24",
+        "198.18.0.0/15",
+        "198.51.100.0/24",
+        "203.0.113.0/24",
+        "224.0.0.0/4",
+        "240.0.0.0/4",
+    }
+)
+HOST_PUBLIC_IPV6_EXCEPT = TRANSFER_IPV6_EXCEPT | frozenset(
+    {
+        "::/96",
+        "100::/64",
+        "2001::/23",
+        "2001:db8::/32",
+        "2002::/16",
+        "3fff::/20",
+        "5f00::/16",
+        "fec0::/10",
+        "ff00::/8",
+    }
+)
+# Minimal coverage requirements. The rendered policy may also name narrower
+# metadata or loopback ranges for readability, but those do not replace the
+# encompassing private, loopback, or link-local exclusions.
+HOST_PUBLIC_IPV6_REQUIRED_EXCEPT = frozenset(
+    {
+        "::/96",
+        "::ffff:0:0/96",
+        "64:ff9b::/96",
+        "64:ff9b:1::/48",
+        "100::/64",
+        "2001::/23",
+        "2001:db8::/32",
+        "2002::/16",
+        "3fff::/20",
+        "5f00::/16",
+        "fc00::/7",
+        "fe80::/10",
+        "fec0::/10",
+        "ff00::/8",
+    }
+)
 # Mirrors TransferKind::active_deadline_seconds() in neha-supervisor-k8s. The
 # Rust unit test owns the real values; this audit models them so the docs,
 # policy, and Space timeout contract stay aligned. The restore Job ends at
@@ -5080,6 +5136,390 @@ def render_cluster_with_addons() -> list[dict[str, Any]]:
         return render(wrapper, load_restrictor=True)
 
 
+def host_smtp_example() -> dict[str, Any]:
+    """Reads the optional SMTP policy from the component's operator example."""
+    text = (HOST_EGRESS_COMPONENT / "README.md").read_text(encoding="utf-8")
+    documents = []
+    for block in re.findall(r"```yaml\s*\n(.*?)```", text, flags=re.DOTALL):
+        documents.extend(document for document in yaml.safe_load_all(block) if document)
+    matches = [
+        document
+        for document in documents
+        if document.get("kind") == "NetworkPolicy"
+        and document.get("metadata", {}).get("name") == HOST_SMTP_POLICY
+    ]
+    assert len(matches) == 1, (
+        f"{HOST_EGRESS_COMPONENT / 'README.md'} must contain one optional "
+        f"{HOST_SMTP_POLICY} NetworkPolicy example"
+    )
+    return matches[0]
+
+
+def render_cluster_with_host_egress(
+    *, include_smtp: bool = False
+) -> list[dict[str, Any]]:
+    """Renders Cluster with the opt-in Host egress component and example SMTP."""
+    with tempfile.TemporaryDirectory(prefix="neha-k8s-host-egress-") as temporary:
+        wrapper = Path(temporary)
+        resources = [os.path.relpath(CLUSTER_OVERLAY, wrapper)]
+        if include_smtp:
+            (wrapper / "host-smtp-policy.yaml").write_text(
+                yaml.safe_dump(host_smtp_example()), encoding="utf-8"
+            )
+            resources.append("host-smtp-policy.yaml")
+        (wrapper / "kustomization.yaml").write_text(
+            yaml.safe_dump(
+                {
+                    "apiVersion": "kustomize.config.k8s.io/v1beta1",
+                    "kind": "Kustomization",
+                    "resources": resources,
+                    "components": [os.path.relpath(HOST_EGRESS_COMPONENT, wrapper)],
+                }
+            ),
+            encoding="utf-8",
+        )
+        return render(wrapper, load_restrictor=True)
+
+
+def validate_host_public_ipblock(block: Any, family: int, label: str) -> None:
+    """A public catch-all must exclude every non-public range the Host could hit."""
+    assert isinstance(block, dict) and set(block) == {"cidr", "except"}, (
+        f"{label} must be an ipBlock with cidr and except"
+    )
+    expected = ipaddress.ip_network("0.0.0.0/0" if family == 4 else "::/0")
+    try:
+        network = ipaddress.ip_network(block["cidr"], strict=True)
+    except ValueError as error:
+        raise AssertionError(f"{label} cidr {block['cidr']!r} is not a network") from error
+    assert network == expected, f"{label} must use the public catch-all {expected}"
+    excluded = block.get("except")
+    assert isinstance(excluded, list) and excluded, (
+        f"{label} must exclude private and special ranges"
+    )
+    normalized = set()
+    for entry in excluded:
+        try:
+            entry_network = ipaddress.ip_network(entry, strict=True)
+        except ValueError as error:
+            raise AssertionError(f"{label} exclusion {entry!r} is not a network") from error
+        assert entry_network.version == family, (
+            f"{label} exclusion {entry!r} must match IPv{family}"
+        )
+        assert entry_network.subnet_of(network), (
+            f"{label} exclusion {entry!r} must be inside {network}"
+        )
+        normalized.add(entry_network)
+    assert len(normalized) == len(excluded), f"{label} must not duplicate exclusions"
+    required = (
+        HOST_PUBLIC_IPV4_EXCEPT
+        if family == 4
+        else HOST_PUBLIC_IPV6_REQUIRED_EXCEPT
+    )
+    missing = {ipaddress.ip_network(entry) for entry in required} - normalized
+    assert not missing, (
+        f"{label} is missing fail-closed exclusions: {sorted(map(str, missing))}"
+    )
+
+
+def validate_host_egress_policy(
+    policy: dict[str, Any], *, name: str, ports: frozenset, label: str
+) -> None:
+    """Checks one Host public policy without permitting wildcard peers or ports."""
+    assert policy["apiVersion"] == "networking.k8s.io/v1", f"{label} apiVersion"
+    assert policy["kind"] == "NetworkPolicy", f"{label} kind"
+    assert policy["metadata"]["name"] == name, f"{label} must be named {name}"
+    assert policy["metadata"].get("namespace") == SYSTEM, f"{label} namespace"
+    spec = policy["spec"]
+    assert set(spec) == {"podSelector", "policyTypes", "egress"}, (
+        f"{label} has unsupported spec fields: {sorted(spec)}"
+    )
+    assert spec["podSelector"] == {
+        "matchLabels": {"app.kubernetes.io/name": "neha-host"}
+    }, f"{label} must select only neha-host Pods"
+    assert spec["policyTypes"] == ["Egress"], f"{label} must govern egress only"
+    rules = spec["egress"]
+    assert isinstance(rules, list) and len(rules) == 2, (
+        f"{label} must contain one IPv4 and one IPv6 rule"
+    )
+    families = set()
+    for rule in rules:
+        assert isinstance(rule, dict) and set(rule) == {"to", "ports"}, (
+            f"{label} has an unsupported egress rule: {rule!r}"
+        )
+        assert port_keys(rule["ports"], f"{label} ports") == ports, (
+            f"{label} may use only ports {sorted(ports)}"
+        )
+        destinations = rule["to"]
+        assert isinstance(destinations, list) and len(destinations) == 1, (
+            f"{label} must name exactly one destination peer per rule"
+        )
+        peer = destinations[0]
+        assert isinstance(peer, dict) and set(peer) == {"ipBlock"}, (
+            f"{label} public egress must name one standalone ipBlock"
+        )
+        block = peer["ipBlock"]
+        assert isinstance(block, dict) and "cidr" in block, (
+            f"{label} ipBlock must name a cidr"
+        )
+        try:
+            family = ipaddress.ip_network(block["cidr"], strict=True).version
+        except ValueError as error:
+            raise AssertionError(f"{label} has an invalid ipBlock cidr") from error
+        assert family not in families, f"{label} duplicates IPv{family}"
+        families.add(family)
+        validate_host_public_ipblock(block, family, f"{label} IPv{family}")
+    assert families == {4, 6}, f"{label} must cover IPv4 and IPv6"
+
+
+def validate_saas_host_egress(
+    documents: list[dict[str, Any]],
+    host: dict[str, Any],
+    *,
+    include_smtp: bool,
+    label: str,
+) -> None:
+    """Proves the composed component grants Host HTTPS and nothing broader."""
+    https = one(documents, "NetworkPolicy", HOST_PUBLIC_HTTPS_POLICY, SYSTEM)
+    validate_host_egress_policy(
+        https,
+        name=HOST_PUBLIC_HTTPS_POLICY,
+        ports=HOST_PUBLIC_HTTPS_PORTS,
+        label=f"{label} {HOST_PUBLIC_HTTPS_POLICY}",
+    )
+    for cidr in ("8.8.8.8/32", "1.1.1.1/32", "2001:4860:4860::8888/128"):
+        assert egress_allows(https, host, cidr=cidr, port=443), (
+            f"{label} must permit public HTTPS to {cidr}"
+        )
+    for cidr in sorted(HOST_PUBLIC_IPV4_EXCEPT | HOST_PUBLIC_IPV6_EXCEPT):
+        assert not egress_allows(https, host, cidr=cidr, port=443), (
+            f"{label} must deny non-public destination {cidr}"
+        )
+    for port in (25, 80, 465, 587, 8443):
+        assert not egress_allows(https, host, cidr="8.8.8.8/32", port=port), (
+            f"{label} must not open TCP {port}"
+        )
+    space = one(documents, "Deployment", "neha-space", SYSTEM)
+    assert not egress_allows(https, space, cidr="8.8.8.8/32", port=443), (
+        f"{label} must not select neha-space"
+    )
+    gateway = one(documents, "Deployment", "neha-gateway", SYSTEM)
+    assert egress_allows(
+        one(documents, "NetworkPolicy", "allow-cluster-postgres", SYSTEM),
+        host,
+        cidr="192.0.2.20/32",
+        port=5432,
+    ), f"{label} must keep the Host PostgreSQL allowance"
+    assert egress_allows(
+        one(documents, "NetworkPolicy", "allow-system-to-gateway", SYSTEM),
+        host,
+        destination=gateway,
+        port=7337,
+    ), f"{label} must keep the Host Gateway allowance"
+
+    smtp_matches = [
+        document
+        for document in documents
+        if document["kind"] == "NetworkPolicy"
+        and document["metadata"]["name"] == HOST_SMTP_POLICY
+    ]
+    if not include_smtp:
+        assert not smtp_matches, f"{label} must not enable SMTP by default"
+        return
+    assert len(smtp_matches) == 1, f"{label} must render one optional SMTP policy"
+    smtp = smtp_matches[0]
+    validate_host_egress_policy(
+        smtp,
+        name=HOST_SMTP_POLICY,
+        ports=HOST_SMTP_PORTS,
+        label=f"{label} {HOST_SMTP_POLICY}",
+    )
+    for cidr in ("8.8.8.8/32", "2001:4860:4860::8888/128"):
+        for port in (465, 587):
+            assert egress_allows(smtp, host, cidr=cidr, port=port), (
+                f"{label} optional SMTP must permit {cidr} on TCP {port}"
+            )
+        assert not egress_allows(smtp, host, cidr=cidr, port=25), (
+            f"{label} optional SMTP must not open TCP 25"
+        )
+    for cidr in sorted(HOST_PUBLIC_IPV4_EXCEPT | HOST_PUBLIC_IPV6_EXCEPT):
+        assert not egress_allows(smtp, host, cidr=cidr, port=587), (
+            f"{label} optional SMTP must deny non-public destination {cidr}"
+        )
+
+
+def assert_saas_host_egress_absent(
+    documents: list[dict[str, Any]], label: str
+) -> None:
+    """The stock Cluster renders must never include the opt-in Host policies."""
+    assert not any(
+        document["kind"] == "NetworkPolicy"
+        and document["metadata"]["name"] in {HOST_PUBLIC_HTTPS_POLICY, HOST_SMTP_POLICY}
+        for document in documents
+    ), f"{label} must not include the optional saas-host-egress component"
+
+
+def validate_host_egress_not_composed(
+    kustomization: dict[str, Any], directory: Path, label: str
+) -> None:
+    """Rejects either a resource or component reference to saas-host-egress."""
+    component = HOST_EGRESS_COMPONENT.resolve()
+    for section in ("resources", "components"):
+        entries = kustomization.get(section, [])
+        assert isinstance(entries, list), f"{label} {section} must be a list"
+        for entry in entries:
+            assert isinstance(entry, str), f"{label} {section} entries must be paths"
+            assert (directory / entry).resolve() != component, (
+                f"{label} must not compose {HOST_EGRESS_COMPONENT} by default"
+            )
+
+
+def validate_host_egress_component_kustomization(
+    kustomization: dict[str, Any],
+) -> None:
+    """The component itself contains HTTPS only; SMTP stays an external example."""
+    assert kustomization["apiVersion"] == "kustomize.config.k8s.io/v1alpha1"
+    assert kustomization["kind"] == "Component"
+    assert kustomization.get("resources") == ["host-egress-policy.yaml"], (
+        "saas-host-egress must contain only host-egress-policy.yaml"
+    )
+    assert not kustomization.get("components"), (
+        "saas-host-egress must not compose another component"
+    )
+    assert not kustomization.get("patches"), (
+        "saas-host-egress must not patch in optional SMTP egress"
+    )
+
+
+def audit_saas_host_egress_negative_controls(
+    cluster: list[dict[str, Any]],
+    composed: list[dict[str, Any]],
+    with_smtp: list[dict[str, Any]],
+    cluster_kustomization: dict[str, Any],
+    component_kustomization: dict[str, Any],
+) -> None:
+    """Proves realistic Host egress regressions fail the audit."""
+    https = one(composed, "NetworkPolicy", HOST_PUBLIC_HTTPS_POLICY, SYSTEM)
+    smtp = one(with_smtp, "NetworkPolicy", HOST_SMTP_POLICY, SYSTEM)
+
+    def reject_policy(label: str, source: dict[str, Any], mutate: Any) -> None:
+        def action() -> None:
+            policy = copy.deepcopy(source)
+            mutate(policy)
+            validate_host_egress_policy(
+                policy,
+                name=policy["metadata"]["name"],
+                ports=(
+                    HOST_SMTP_PORTS
+                    if policy["metadata"]["name"] == HOST_SMTP_POLICY
+                    else HOST_PUBLIC_HTTPS_PORTS
+                ),
+                label=label,
+            )
+
+        assert_rejected(label, action)
+
+    def wildcard_selector(policy: dict[str, Any]) -> None:
+        policy["spec"]["podSelector"] = {}
+
+    def wrong_selector(policy: dict[str, Any]) -> None:
+        policy["spec"]["podSelector"]["matchLabels"]["app.kubernetes.io/name"] = (
+            "neha-space"
+        )
+
+    def private_ipv4(policy: dict[str, Any]) -> None:
+        policy["spec"]["egress"][0]["to"][0]["ipBlock"] = {
+            "cidr": "10.0.0.0/8",
+            "except": [],
+        }
+
+    def missing_private_exclusion(policy: dict[str, Any]) -> None:
+        policy["spec"]["egress"][0]["to"][0]["ipBlock"]["except"].remove("10.0.0.0/8")
+
+    def missing_metadata_exclusion(policy: dict[str, Any]) -> None:
+        policy["spec"]["egress"][0]["to"][0]["ipBlock"]["except"].remove(
+            "169.254.0.0/16"
+        )
+        policy["spec"]["egress"][1]["to"][0]["ipBlock"]["except"].remove("fc00::/7")
+
+    def wrong_https_port(policy: dict[str, Any]) -> None:
+        policy["spec"]["egress"][0]["ports"][0]["port"] = 8443
+
+    def wildcard_destination(policy: dict[str, Any]) -> None:
+        policy["spec"]["egress"][0]["to"] = [{}]
+
+    def smtp_port_25(policy: dict[str, Any]) -> None:
+        policy["spec"]["egress"][0]["ports"][0]["port"] = 25
+
+    reject_policy("Host egress wildcard selector", https, wildcard_selector)
+    reject_policy("Host egress wrong selector", https, wrong_selector)
+    reject_policy("Host egress private IPv4 destination", https, private_ipv4)
+    reject_policy("Host egress missing private exclusion", https, missing_private_exclusion)
+    reject_policy("Host egress missing metadata exclusion", https, missing_metadata_exclusion)
+    reject_policy("Host egress wrong HTTPS port", https, wrong_https_port)
+    reject_policy("Host egress wildcard destination", https, wildcard_destination)
+    reject_policy("Host SMTP port 25", smtp, smtp_port_25)
+
+    assert_rejected(
+        "default Cluster render includes saas-host-egress",
+        lambda: assert_saas_host_egress_absent(
+            [*cluster, https], "negative-control Cluster render"
+        ),
+    )
+
+    def default_composes_component() -> None:
+        modified = copy.deepcopy(cluster_kustomization)
+        modified.setdefault("components", []).append(
+            os.path.relpath(HOST_EGRESS_COMPONENT, CLUSTER_OVERLAY)
+        )
+        validate_host_egress_not_composed(modified, CLUSTER_OVERLAY, "negative control")
+
+    assert_rejected(
+        "default Cluster kustomization composes Host egress", default_composes_component
+    )
+
+    def component_enables_smtp() -> None:
+        modified = copy.deepcopy(component_kustomization)
+        modified["resources"].append("host-smtp-policy.yaml")
+        validate_host_egress_component_kustomization(modified)
+
+    assert_rejected("Host egress component enables SMTP by default", component_enables_smtp)
+
+
+def audit_saas_host_egress(
+    cluster: list[dict[str, Any]], cluster_single: list[dict[str, Any]]
+) -> None:
+    """Audits the optional Host public egress component and its opt-in boundary."""
+    for label, documents in (("cluster", cluster), ("cluster-single", cluster_single)):
+        assert_saas_host_egress_absent(documents, label)
+    for label, overlay in (
+        ("cluster", CLUSTER_OVERLAY),
+        ("cluster-single", ROOT / "overlays" / "cluster-single"),
+    ):
+        kustomization = load(overlay / "kustomization.yaml")[0]
+        validate_host_egress_not_composed(kustomization, overlay, label)
+    component_kustomization = load(HOST_EGRESS_COMPONENT / "kustomization.yaml")[0]
+    validate_host_egress_component_kustomization(component_kustomization)
+
+    host = one(cluster, "Deployment", "neha-host", SYSTEM)
+    composed = render_cluster_with_host_egress()
+    validate_saas_host_egress(composed, host, include_smtp=False, label="Host egress component")
+    with_smtp = render_cluster_with_host_egress(include_smtp=True)
+    validate_saas_host_egress(
+        with_smtp, host, include_smtp=True, label="Host egress with optional SMTP"
+    )
+    audit_saas_host_egress_negative_controls(
+        cluster,
+        composed,
+        with_smtp,
+        load(CLUSTER_OVERLAY / "kustomization.yaml")[0],
+        component_kustomization,
+    )
+    print(
+        "Host egress audit passed: opt-in public TCP 443 for neha-host, "
+        "fail-closed IPv4/IPv6 exclusions, and optional SMTP 465/587."
+    )
+
+
 def audit_saas_addon_composition() -> None:
     composed = render_cluster_with_addons()
     one(composed, "Deployment", "neha-supervisor", SYSTEM)
@@ -5335,6 +5775,7 @@ def main() -> None:
     audit(cluster, [*expand, *contract], "1")
     audit(cluster_single, [*expand, *contract], "0")
     audit_single_origin(cluster_single)
+    audit_saas_host_egress(cluster, cluster_single)
     audit_worker_egress_proxy(egress)
     audit_worker_egress_proxy_configuration(cluster, [*expand, *contract], egress)
 

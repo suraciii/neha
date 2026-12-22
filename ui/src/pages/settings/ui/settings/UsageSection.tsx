@@ -15,6 +15,7 @@ import {
 } from "@/shared/lib/usage";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
+import CreditSupportLink from "@/shared/ui/CreditSupportLink";
 import Disclosure from "@/shared/ui/Disclosure";
 import EmptyState from "@/shared/ui/EmptyState";
 import Icon from "@/shared/ui/Icon";
@@ -85,6 +86,8 @@ export default function UsageSection(props: {
   status: SettingsReadStatus;
   /** Whether this Space runs worker-backed Hosted Computers. */
   computeSupported: boolean;
+  /** Whether the reader administers the Space and may request Operator credit. */
+  admin: boolean;
   /** A Local Deployment bills no Hosted Compute, so no rate or cost is shown. */
   isLocalDeployment?: boolean;
   /** Opens the existing Personal Models section when the Member may use it. */
@@ -818,6 +821,15 @@ export default function UsageSection(props: {
                       <p class="usage-note usage-note--danger">
                         {t("settings.usage.credit.exhausted")}
                       </p>
+                    </Show>
+                    <Show
+                      when={
+                        props.admin &&
+                        (credit().exhausted || credit().low_credit) &&
+                        credit().billing_support_url
+                      }
+                    >
+                      <CreditSupportLink href={credit().billing_support_url ?? null} />
                     </Show>
                   </div>
                 )}

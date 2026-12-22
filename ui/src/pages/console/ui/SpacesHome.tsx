@@ -18,6 +18,8 @@ export interface SpacesHomeState {
   account: Account | null;
   /** From ConsoleApp's spaces signal. */
   spaces: Space[];
+  /** Whether the current Account's Space list has completed a successful read. */
+  spacesLoaded: boolean;
   /** From ConsoleApp's ownedSpaceCount accessor. */
   ownedSpaceCount: number;
   /** From ConsoleApp's busy signal. */
@@ -30,6 +32,8 @@ export interface SpacesHomeState {
   spaceName: string;
   /** From ConsoleApp's spaceAddress signal. */
   spaceAddress: string;
+  /** The current inline address error, including a Control Plane refusal. */
+  spaceAddressError: string | null;
   /** From ConsoleApp's configured email-verification flag. */
   emailVerification: boolean;
   /** Whether a verified email unlocks the Deployment's one-time credit. */
@@ -94,6 +98,7 @@ export interface SpacesHomeProps {
 export default function SpacesHome(props: SpacesHomeProps) {
   const menuTriggers = new Map<string, HTMLButtonElement>();
   const [creating, setCreating] = createSignal(false);
+  const [nameEdited, setNameEdited] = createSignal(false);
   const cooldown = createResendCooldown(60);
   let headingElement: HTMLHeadingElement | undefined;
   let createTrigger: HTMLButtonElement | undefined;
@@ -106,6 +111,11 @@ export default function SpacesHome(props: SpacesHomeProps) {
   const quota = () => props.state.account?.space_quota ?? 0;
   const canCreate = () =>
     props.state.canCreate && quota() > 0 && props.state.ownedSpaceCount < quota();
+  const firstSpace = () =>
+    props.state.spacesLoaded &&
+    props.state.spaces.length === 0 &&
+    canCreate() &&
+    !props.state.singleOrigin;
   const createNote = () =>
     props.state.canCreate
       ? quota() === 0
@@ -115,6 +125,23 @@ export default function SpacesHome(props: SpacesHomeProps) {
             total: quota(),
           })
       : null;
+
+  // The list can finish after the Account's name is known. Prefill only an
+  // untouched draft; a user's edit always wins over later reactive updates.
+  createEffect(
+    () => {
+      if (!firstSpace() || nameEdited()) return null;
+      const displayName = props.state.account?.display_name?.trim();
+      if (!displayName || props.state.spaceName !== "") return null;
+      return {
+        prefilled: t("console.create.prefilled_name", { name: displayName }),
+        setSpaceName: props.actions.setSpaceName,
+      };
+    },
+    (prefilled) => {
+      if (prefilled !== null) prefilled.setSpaceName(prefilled.prefilled);
+    },
+  );
 
   function closeCreate(restoreTo?: HTMLButtonElement) {
     setCreating(false);
@@ -136,7 +163,7 @@ export default function SpacesHome(props: SpacesHomeProps) {
   }
 
   createEffect(
-    () => (creating() ? "create" : null),
+    () => (creating() && !firstSpace() ? "create" : null),
     (panel) => {
       if (panel === null) return;
       return openShortcutLayer({
@@ -167,9 +194,15 @@ export default function SpacesHome(props: SpacesHomeProps) {
   async function submitCreate(event: SubmitEvent) {
     if (await props.actions.create(event)) {
       setCreating(false);
+      setNameEdited(false);
       queueMicrotask(() => headingElement?.focus());
     }
   }
+
+  const addressPreview = () => {
+    const address = props.state.spaceAddress;
+    return address === "" ? "" : `https://${address}.${props.domain}`;
+  };
 
   // Your Spaces lists opening, deleting, and leaving a Space: a Space's name,
   // Members, and Invitations belong to its own Settings. A Member therefore
@@ -325,73 +358,87 @@ export default function SpacesHome(props: SpacesHomeProps) {
             </Show>
           </section>
         </Show>
-        <Show when={creating()}>
+        <Show when={firstSpace() || creating()}>
           <section
             id="host-create-space-panel"
-            class="host__card host__create"
+            class={
+              firstSpace()
+                ? "host__card host__create host__create--first"
+                : "host__card host__create"
+            }
             aria-labelledby="host-create-space-title"
           >
             <div class="host__section-head">
               <h2 id="host-create-space-title">{t("console.create.title")}</h2>
-              <Button variant="quiet" onClick={() => closeCreate(createTrigger)}>
-                {t("common.cancel")}
-              </Button>
+              <Show when={!firstSpace()}>
+                <Button variant="quiet" onClick={() => closeCreate(createTrigger)}>
+                  {t("common.cancel")}
+                </Button>
+              </Show>
             </div>
             <p class="host__muted">{t("console.create.hint")}</p>
-            <form onSubmit={(event) => void submitCreate(event)}>
+            <form
+              onSubmit={(event) => void submitCreate(event)}
+              aria-busy={props.state.busy ? "true" : "false"}
+            >
               <Field label={t("console.create.name")}>
                 <Input
                   ref={(element) => {
                     createNameInput = element;
                   }}
                   value={props.state.spaceName}
-                  onInput={(event) => props.actions.setSpaceName(event.currentTarget.value)}
+                  onInput={(event) => {
+                    setNameEdited(true);
+                    props.actions.setSpaceName(event.currentTarget.value);
+                  }}
                   placeholder={t("console.create.name_hint")}
                   required
                 />
               </Field>
-              <Field label={t("console.create.address")}>
-                <Input
-                  value={props.state.spaceAddress}
-                  onInput={(event) => props.actions.setSpaceAddress(event.currentTarget.value)}
-                  placeholder={t("console.create.address_hint")}
-                  pattern="[a-z0-9][a-z0-9-]*[a-z0-9]"
-                />
+              <Field
+                label={t("console.create.address")}
+                hint={props.state.spaceAddressError ?? t("console.create.address_hint")}
+                hintWarn={props.state.spaceAddressError !== null}
+              >
+                <div
+                  class={
+                    props.state.spaceAddressError === null
+                      ? "host__address-field"
+                      : "host__address-field host__address-field--invalid"
+                  }
+                >
+                  <Input
+                    class="host__address-input mono"
+                    value={props.state.spaceAddress}
+                    onInput={(event) => props.actions.setSpaceAddress(event.currentTarget.value)}
+                    placeholder={t("console.create.address_placeholder")}
+                    autocomplete="off"
+                    autocapitalize="off"
+                    spellcheck={false}
+                    ariaInvalid={props.state.spaceAddressError !== null}
+                  />
+                  <span class="host__address-domain mono">.{props.domain}</span>
+                </div>
+                <Show when={addressPreview()}>
+                  {(preview) => (
+                    <p class="host__address-preview mono" aria-hidden="true">
+                      {preview()}
+                    </p>
+                  )}
+                </Show>
               </Field>
               <Button variant="primary" type="submit" disabled={props.state.busy}>
-                {props.state.busy ? t("console.working") : t("console.create.action")}
+                {props.state.busy
+                  ? t("console.working")
+                  : firstSpace()
+                    ? t("console.create.start")
+                    : t("console.create.action")}
               </Button>
             </form>
           </section>
         </Show>
 
-        <Show
-          when={props.state.spaces.length > 0}
-          fallback={
-            <EmptyState
-              align="start"
-              size="sm"
-              title={
-                props.state.canCreate && quota() === 0
-                  ? t("console.spaces.emptyJoin")
-                  : t("console.spaces.empty")
-              }
-              action={
-                <Show when={props.state.spaces.length === 0 && canCreate() && !creating()}>
-                  <Button
-                    variant="primary"
-                    ref={(element) => {
-                      emptyCreateTrigger = element;
-                    }}
-                    onClick={toggleCreate}
-                  >
-                    {t("console.create.title")}
-                  </Button>
-                </Show>
-              }
-            />
-          }
-        >
+        <Show when={props.state.spaces.length > 0}>
           <ul class="host__spaces">
             <For each={props.state.spaces}>
               {(space) => (
@@ -461,7 +508,31 @@ export default function SpacesHome(props: SpacesHomeProps) {
             </For>
           </ul>
         </Show>
-        <Show when={!canCreate() && createNote() !== null}>
+        <Show when={props.state.spacesLoaded && props.state.spaces.length === 0 && !firstSpace()}>
+          <EmptyState
+            align="start"
+            size="sm"
+            title={
+              props.state.canCreate && quota() === 0
+                ? t("console.spaces.emptyJoin")
+                : t("console.spaces.empty")
+            }
+            action={
+              <Show when={!firstSpace() && canCreate() && !creating()}>
+                <Button
+                  variant="primary"
+                  ref={(element) => {
+                    emptyCreateTrigger = element;
+                  }}
+                  onClick={toggleCreate}
+                >
+                  {t("console.create.title")}
+                </Button>
+              </Show>
+            }
+          />
+        </Show>
+        <Show when={props.state.spacesLoaded && !canCreate() && createNote() !== null}>
           <p class="host__muted">{createNote()}</p>
         </Show>
       </section>

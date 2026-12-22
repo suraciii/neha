@@ -511,9 +511,12 @@ impl WorkerPlan {
         match parse_workers_values(deployment, supervisor.as_deref(), disabled.as_deref())? {
             ParsedWorkerMode::LocalOnly => Ok(Self::LocalOnly),
             ParsedWorkerMode::Disabled => Ok(Self::Disabled),
-            ParsedWorkerMode::Supervisor(url) => Ok(Self::Supervisor(Box::new(
-                neha_supervisor_client::WorkerConfig::from_supervisor_url_lookup(url, lookup),
-            ))),
+            ParsedWorkerMode::Supervisor(url) => {
+                neha_supervisor_client::WorkerConfig::from_supervisor_url_lookup(url, lookup)
+                    .map(Box::new)
+                    .map(Self::Supervisor)
+                    .map_err(ConfigError::Invalid)
+            }
         }
     }
 }
@@ -964,7 +967,9 @@ impl Config {
             },
             plugins: document.plugins.into_plugins()?,
             approvals: document.approvals.into_approvals()?,
-            limits: document.limits.into_limits()?,
+            limits: document
+                .limits
+                .into_limits(max_space_file_bytes_from_lookup(&mut env)?)?,
             mcp: document.mcp.into_mcp()?,
             public_pages: document.public_pages.resolve(public_pages_env)?,
             features,
@@ -2067,6 +2072,8 @@ fn parse_review_timeout(text: &str) -> Option<Duration> {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LimitsSettings {
+    #[serde(default, deserialize_with = "deserialize_max_space_file_bytes")]
+    max_space_file_bytes: Option<u64>,
     unattended_expiry: Option<String>,
     run_wall_clock: Option<String>,
     run_max_actions: Option<u32>,
@@ -2085,8 +2092,31 @@ struct LimitsSettings {
     subagent_max_actions: Option<u32>,
 }
 
+fn deserialize_max_space_file_bytes<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<u64>::deserialize(deserializer).map_err(|error| {
+        serde::de::Error::custom(format!(
+            "limits.max_space_file_bytes must be 0 or an integer of at least {} bytes: {error}",
+            neha::file::MAX_FILE_BYTES
+        ))
+    })?;
+    Ok(value)
+}
+
 impl LimitsSettings {
-    fn into_limits(self) -> Result<LimitsConfig, ConfigError> {
+    fn into_limits(
+        self,
+        max_space_file_bytes_env: Option<u64>,
+    ) -> Result<LimitsConfig, ConfigError> {
+        let max_space_file_bytes = match max_space_file_bytes_env {
+            Some(value) => validate_max_space_file_bytes(Some(value), "NEHA_MAX_SPACE_FILE_BYTES")?,
+            None => validate_max_space_file_bytes(
+                self.max_space_file_bytes,
+                "limits.max_space_file_bytes",
+            )?,
+        };
         let unattended_expiry = match self.unattended_expiry {
             Some(text) => parse_unattended_expiry(&text).ok_or_else(|| {
                 ConfigError::Invalid(
@@ -2196,6 +2226,7 @@ impl LimitsSettings {
         }
 
         Ok(LimitsConfig {
+            max_space_file_bytes,
             unattended_expiry,
             run_wall_clock,
             run_max_actions,
@@ -2213,6 +2244,44 @@ impl LimitsSettings {
             subagent_wall_clock,
             subagent_max_actions,
         })
+    }
+}
+
+/// Reads the optional File-storage limit from the environment.
+///
+/// This is the only environment reader for the setting. The selected value is
+/// validated with its TOML counterpart below, so both sources share one rule
+/// and every refusal names the source the operator supplied. `Some(0)` is kept
+/// distinct from an unset variable so it can override a TOML limit.
+pub(crate) fn max_space_file_bytes_from_lookup(
+    mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> Result<Option<u64>, ConfigError> {
+    let Some(value) = lookup("NEHA_MAX_SPACE_FILE_BYTES") else {
+        return Ok(None);
+    };
+    let value = value
+        .into_string()
+        .map_err(|_| ConfigError::Invalid("NEHA_MAX_SPACE_FILE_BYTES is not UTF-8".to_owned()))?;
+    let parsed = value.trim().parse::<u64>().map_err(|_| {
+        ConfigError::Invalid(format!(
+            "NEHA_MAX_SPACE_FILE_BYTES must be 0 or an integer of at least {} bytes",
+            neha::file::MAX_FILE_BYTES
+        ))
+    })?;
+    Ok(Some(parsed))
+}
+
+fn validate_max_space_file_bytes(
+    value: Option<u64>,
+    source: &str,
+) -> Result<Option<u64>, ConfigError> {
+    match value {
+        None | Some(0) => Ok(None),
+        Some(value) if value < neha::file::MAX_FILE_BYTES => Err(ConfigError::Invalid(format!(
+            "{source} must be 0 or at least {} bytes",
+            neha::file::MAX_FILE_BYTES
+        ))),
+        Some(value) => Ok(Some(value)),
     }
 }
 

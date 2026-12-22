@@ -227,6 +227,153 @@ async fn command_idempotency_and_fingerprint_conflicts<F: ContractFixture>() {
     assert_eq!(fixture.store.last_seq().await.unwrap(), before);
 }
 
+async fn total_file_bytes_deduplicates_and_isolates_spaces<F: ContractFixture>() {
+    let (first, second) = F::open_pair().await;
+    assert_eq!(first.store.total_file_bytes().await.unwrap(), 0);
+    assert_eq!(second.store.total_file_bytes().await.unwrap(), 0);
+
+    let first_owner = Id::new();
+    let first_chat = Id::new();
+    append_keyset_scope(
+        &first,
+        first_owner,
+        Id::new(),
+        Id::new(),
+        first_chat,
+        Id::new(),
+    )
+    .await;
+    let second_owner = Id::new();
+    let second_chat = Id::new();
+    append_keyset_scope(
+        &second,
+        second_owner,
+        Id::new(),
+        Id::new(),
+        second_chat,
+        Id::new(),
+    )
+    .await;
+
+    let shared = "a".repeat(64);
+    let first_only = "b".repeat(64);
+    let second_only = "c".repeat(64);
+    for (fixture, owner, chat, sha, size) in [
+        (&first, first_owner, first_chat, &shared, 10),
+        (&first, first_owner, first_chat, &shared, 12),
+        (&first, first_owner, first_chat, &first_only, 7),
+        (&second, second_owner, second_chat, &shared, 100),
+        (&second, second_owner, second_chat, &second_only, 5),
+    ] {
+        fixture
+            .store
+            .append(AppendRequest::new(
+                Id::new(),
+                "total-file-bytes",
+                vec![EventDraft::new(
+                    EventKind::FileAdded,
+                    Author::User(owner),
+                    json!({
+                        "file": Id::new(),
+                        "chat": chat,
+                        "name": "notes.txt",
+                        "media_type": "text/plain",
+                        "size": size,
+                        "sha256": sha,
+                    }),
+                )],
+            ))
+            .await
+            .unwrap();
+    }
+
+    first.rebuild_projections().await;
+    second.rebuild_projections().await;
+    assert_eq!(
+        first.store.total_file_bytes().await.unwrap(),
+        19,
+        "one SHA-256 counts once at MAX(size), plus the other digest"
+    );
+    assert_eq!(
+        second.store.total_file_bytes().await.unwrap(),
+        105,
+        "the other Space's digest never enters this Space's total"
+    );
+
+    first
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "total-file-bytes:duplicate",
+            vec![EventDraft::new(
+                EventKind::FileAdded,
+                Author::User(first_owner),
+                json!({
+                    "file": Id::new(),
+                    "chat": first_chat,
+                    "name": "duplicate.txt",
+                    "media_type": "text/plain",
+                    "size": 7,
+                    "sha256": first_only,
+                }),
+            )],
+        ))
+        .await
+        .unwrap();
+    first.rebuild_projections().await;
+    assert_eq!(first.store.total_file_bytes().await.unwrap(), 19);
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_total_file_bytes_rls_hides_rows_without_a_space_scope() {
+    use sqlx::Row as _;
+
+    if let Some(reason) = postgres_fixture::PostgresFixture::skip_reason() {
+        eprintln!("skipping PostgreSQL RLS contract: {reason}");
+        return;
+    }
+    let fixture = postgres_fixture::PostgresFixture::open().await;
+    let owner = Id::new();
+    let chat = Id::new();
+    append_keyset_scope(&fixture, owner, Id::new(), Id::new(), chat, Id::new()).await;
+    fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "total-file-bytes:rls",
+            vec![EventDraft::new(
+                EventKind::FileAdded,
+                Author::User(owner),
+                json!({
+                    "file": Id::new(),
+                    "chat": chat,
+                    "name": "rls.txt",
+                    "media_type": "text/plain",
+                    "size": 7,
+                    "sha256": "d".repeat(64),
+                }),
+            )],
+        ))
+        .await
+        .unwrap();
+    fixture.rebuild_projections().await;
+    assert_eq!(fixture.store.total_file_bytes().await.unwrap(), 7);
+
+    let RebuildMode::PostgresOffline { pool, .. } = &fixture.rebuild else {
+        unreachable!("the PostgreSQL fixture owns its pool");
+    };
+    let row = sqlx::query("SELECT COUNT(*) AS count FROM files")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        row.get::<i64, _>("count"),
+        0,
+        "forced RLS hides every File row until the transaction sets a Space scope"
+    );
+}
+
 async fn claimed_commands_settle_once<F: ContractFixture>() {
     let fixture = F::open().await;
     let command = Id::new();
@@ -12398,6 +12545,8 @@ macro_rules! contract_tests {
             }
 
             contract_case!(command_idempotency_and_fingerprint_conflicts);
+
+            contract_case!(total_file_bytes_deduplicates_and_isolates_spaces);
 
             contract_case!(claimed_commands_settle_once);
 

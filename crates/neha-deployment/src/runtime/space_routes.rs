@@ -278,7 +278,7 @@ async fn set_space_disabled(
     headers: HeaderMap,
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
-    Json(request): Json<SetDisabledRequest>,
+    Json(request): Json<SetSpaceDisabledRequest>,
 ) -> Result<Json<AdminSpaceView>, HostApiError> {
     require_admin_origin(&headers, &hosting.cp)?;
     hosting.cp.reject_single_origin_mutation()?;

@@ -26,6 +26,7 @@ use neha_loop::{LoopError, ScreenBatch, ScreenStep, SpaceCall, Yield};
 use serde_json::{Value, json};
 
 use super::{RunRuntime, ssh_runtime};
+use crate::commands::FileReservation;
 use crate::commands::GroupLocks;
 use crate::commands::plane::CommandPlane;
 use crate::remote::RemoteConnector;
@@ -169,4 +170,9 @@ pub(crate) struct RedactingRuntime<'a> {
     /// The picture a Computer-local MCP result returned inline, waiting for
     /// the loop to attach it beside the tool result.
     pub(crate) mcp_picture: Mutex<Option<neha_computer::Picture>>,
+    /// MCP App HTML is staged until the action's result append. Keep its quota
+    /// reservation until the next action (whose start proves the prior append
+    /// completed) or until this Run drops, so no other write can consume the
+    /// bytes between staging and that append.
+    pub(crate) mcp_file_reservations: Mutex<Vec<FileReservation>>,
 }

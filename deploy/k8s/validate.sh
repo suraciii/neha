@@ -50,6 +50,73 @@ else
   echo "==> kubeconform not found; strict schema validation skipped"
 fi
 
+for variant in https https-smtp; do
+  wrapper="$tmp/saas-host-egress-$variant"
+  mkdir -p "$wrapper"
+  "$python_bin" - "$root/overlays/cluster" \
+    "$root/overlays/cluster/saas-host-egress" \
+    "$root/overlays/cluster/saas-host-egress/README.md" "$wrapper" "$variant" <<'PY'
+import os
+import re
+import sys
+from pathlib import Path
+
+import yaml
+
+cluster, component, readme, wrapper, variant = sys.argv[1:]
+assert variant in {"https", "https-smtp"}
+resources = [os.path.relpath(cluster, wrapper)]
+if variant == "https-smtp":
+    text = Path(readme).read_text(encoding="utf-8")
+    policies = []
+    for block in re.findall(r"```yaml\s*\n(.*?)```", text, flags=re.DOTALL):
+        policies.extend(
+            document
+            for document in yaml.safe_load_all(block)
+            if document
+            and document.get("kind") == "NetworkPolicy"
+            and document.get("metadata", {}).get("name") == "allow-host-smtp"
+        )
+    assert len(policies) == 1, "expected one optional allow-host-smtp README example"
+    Path(wrapper, "host-smtp-policy.yaml").write_text(
+        yaml.safe_dump(policies[0]), encoding="utf-8"
+    )
+    resources.append("host-smtp-policy.yaml")
+Path(wrapper, "kustomization.yaml").write_text(
+    yaml.safe_dump(
+        {
+            "apiVersion": "kustomize.config.k8s.io/v1beta1",
+            "kind": "Kustomization",
+            "resources": resources,
+            "components": [os.path.relpath(component, wrapper)],
+        }
+    ),
+    encoding="utf-8",
+)
+PY
+  echo "==> render saas-host-egress/$variant"
+  "$kubectl_bin" kustomize --load-restrictor LoadRestrictionsNone "$wrapper" \
+    > "$tmp/saas-host-egress-$variant.yaml"
+
+  if "$kubectl_bin" get --raw=/readyz --request-timeout=5s >/dev/null 2>&1; then
+    echo "==> kubectl apply --dry-run=client saas-host-egress/$variant"
+    "$kubectl_bin" apply --dry-run=client --validate=false \
+      -f "$tmp/saas-host-egress-$variant.yaml"
+  else
+    echo "==> no reachable cluster; kubectl client dry-run skipped for saas-host-egress/$variant"
+  fi
+
+  if command -v "$kubeconform_bin" >/dev/null; then
+    echo "==> kubeconform -strict saas-host-egress/$variant"
+    "$kubeconform_bin" -strict -summary -kubernetes-version 1.33.0 \
+      -schema-location default \
+      -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/a156431e79b70bc42c4a280a90abc1d5f1045e69/cert-manager.io/{{.ResourceKind}}_v1.json' \
+      "$tmp/saas-host-egress-$variant.yaml"
+  else
+    echo "==> kubeconform not found; strict schema validation skipped"
+  fi
+done
+
 for component in edge-gateway pool-gateway; do
   wrapper="$tmp/compute-pools-$component"
   mkdir -p "$wrapper"
@@ -116,7 +183,7 @@ done
 "$kubectl_bin" kustomize "$root/overlays/cluster/jobs/expand" > "$tmp/cluster-expand.yaml"
 "$kubectl_bin" kustomize "$root/overlays/cluster/jobs/contract" > "$tmp/cluster-contract.yaml"
 
-"$python_bin" - "$tmp/kind.yaml" "$tmp/production.yaml" "$tmp/cluster.yaml" "$tmp/cluster-single.yaml" "$tmp/cluster-expand.yaml" "$tmp/cluster-contract.yaml" "$tmp/saas-addons.yaml" "$tmp/compute-pools-edge-gateway.yaml" "$tmp/compute-pools-pool-gateway.yaml" <<'PY'
+"$python_bin" - "$tmp/kind.yaml" "$tmp/production.yaml" "$tmp/cluster.yaml" "$tmp/cluster-single.yaml" "$tmp/cluster-expand.yaml" "$tmp/cluster-contract.yaml" "$tmp/saas-addons.yaml" "$tmp/compute-pools-edge-gateway.yaml" "$tmp/compute-pools-pool-gateway.yaml" "$tmp/saas-host-egress-https.yaml" "$tmp/saas-host-egress-https-smtp.yaml" <<'PY'
 import sys
 
 import yaml
@@ -211,6 +278,8 @@ cluster_contract = load(sys.argv[6])
 addons = load(sys.argv[7])
 compute_pools_edge = load(sys.argv[8])
 compute_pools_pool = load(sys.argv[9])
+host_egress_https = load(sys.argv[10])
+host_egress_smtp = load(sys.argv[11])
 
 assert not any(document["kind"] == "Job" for document in cluster)
 for name in ("neha-host", "neha-space"):
@@ -523,6 +592,7 @@ assert host["spec"]["template"]["spec"]["containers"][0]["args"] == ["--role", "
 host_container = host["spec"]["template"]["spec"]["containers"][0]
 host_env = {entry["name"]: entry for entry in host_container["env"]}
 assert "NEHA_KEK" not in host_env
+assert host_env["NEHA_MAX_SPACES"]["value"] == "0"
 assert host_env["NEHA_OPERATOR_TOKEN"]["valueFrom"]["secretKeyRef"] == {
     "name": "neha-operator-token",
     "key": "token",
@@ -654,12 +724,42 @@ for name, selector, minimum in (
     }
 
 ingress = one(cluster, "Ingress", "neha-gateway", "neha-system")
+assert ingress["metadata"]["annotations"]["nginx.ingress.kubernetes.io/proxy-body-size"] == "36m"
+assert ingress["metadata"]["annotations"]["nginx.ingress.kubernetes.io/proxy-read-timeout"] == "3600"
+assert ingress["metadata"]["annotations"]["nginx.ingress.kubernetes.io/proxy-send-timeout"] == "3600"
 assert {rule["host"] for rule in ingress["spec"]["rules"]} == {
     "neha.example.com",
     "*.neha.example.com",
 }
 for rule in ingress["spec"]["rules"]:
     assert rule["http"]["paths"][0]["backend"]["service"]["name"] == "neha-gateway"
+import_ingress = one(cluster, "Ingress", "neha-gateway-import", "neha-system")
+import_annotations = import_ingress["metadata"]["annotations"]
+assert import_annotations["nginx.ingress.kubernetes.io/proxy-body-size"] == "0"
+assert import_annotations["nginx.ingress.kubernetes.io/proxy-request-buffering"] == "off"
+assert import_annotations["nginx.ingress.kubernetes.io/proxy-read-timeout"] == "3600"
+assert import_annotations["nginx.ingress.kubernetes.io/proxy-send-timeout"] == "3600"
+assert import_annotations["nginx.ingress.kubernetes.io/ssl-redirect"] == "true"
+assert import_ingress["spec"]["ingressClassName"] == "nginx"
+assert import_ingress["spec"]["tls"] == [
+    {"hosts": ["neha.example.com"], "secretName": "neha-gateway-tls"}
+]
+assert import_ingress["spec"]["rules"] == [
+    {
+        "host": "neha.example.com",
+        "http": {
+            "paths": [
+                {
+                    "path": "/api/host/admin/spaces/import",
+                    "pathType": "Exact",
+                    "backend": {
+                        "service": {"name": "neha-gateway", "port": {"number": 7337}}
+                    },
+                }
+            ]
+        },
+    }
+]
 for name in ("allow-ingress-controller", "allow-workers"):
     policy = one(cluster, "NetworkPolicy", name, "neha-system")
     assert policy["spec"]["podSelector"]["matchLabels"] == {
@@ -861,6 +961,12 @@ assert single_space["spec"]["strategy"]["rollingUpdate"] == {
 single_ingress = one(cluster_single, "Ingress", "neha-gateway", "neha-system")
 assert {rule["host"] for rule in single_ingress["spec"]["rules"]} == {"neha.example.com"}
 assert single_ingress["spec"]["tls"][0]["hosts"] == ["neha.example.com"]
+single_import = one(cluster_single, "Ingress", "neha-gateway-import", "neha-system")
+assert [rule["host"] for rule in single_import["spec"]["rules"]] == ["neha.example.com"]
+assert (
+    single_import["metadata"]["annotations"]["nginx.ingress.kubernetes.io/proxy-body-size"]
+    == "0"
+)
 single_certificate = one(cluster_single, "Certificate", "neha-gateway", "neha-system")
 assert single_certificate["spec"]["dnsNames"] == ["neha.example.com"]
 assert {
@@ -882,6 +988,39 @@ for label, documents in (("cluster", cluster), ("cluster-single", cluster_single
         }
         for document in documents
     ), f"{label} must not include the optional compute-pool NetworkPolicies"
+
+for label, documents in (("cluster", cluster), ("cluster-single", cluster_single)):
+    assert not any(
+        document["kind"] == "NetworkPolicy"
+        and document["metadata"]["name"] in {"allow-host-public-https", "allow-host-smtp"}
+        for document in documents
+    ), f"{label} must not include the optional Host egress policies"
+host_https = one(
+    host_egress_https, "NetworkPolicy", "allow-host-public-https", "neha-system"
+)
+assert host_https["spec"]["podSelector"] == {
+    "matchLabels": {"app.kubernetes.io/name": "neha-host"}
+}
+assert len(host_https["spec"]["egress"]) == 2
+assert {
+    (port["protocol"], port["port"])
+    for rule in host_https["spec"]["egress"]
+    for port in rule["ports"]
+} == {("TCP", 443)}
+assert not any(
+    document["kind"] == "NetworkPolicy"
+    and document["metadata"]["name"] == "allow-host-smtp"
+    for document in host_egress_https
+), "the Host egress component must not enable SMTP by default"
+host_smtp = one(
+    host_egress_smtp, "NetworkPolicy", "allow-host-smtp", "neha-system"
+)
+assert host_smtp["spec"]["podSelector"] == host_https["spec"]["podSelector"]
+assert {
+    (port["protocol"], port["port"])
+    for rule in host_smtp["spec"]["egress"]
+    for port in rule["ports"]
+} == {("TCP", 465), ("TCP", 587)}
 
 edge_gateway = one(
     compute_pools_edge, "Deployment", "neha-gateway", "neha-system"

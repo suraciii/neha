@@ -63,6 +63,12 @@ pub struct DeploymentConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub direct_access: Option<bool>,
+    /// The optional HTTPS or `mailto:` destination where a Space Owner or an
+    /// Admin asks the Operator for more Deployment credit. Absent keeps every
+    /// client's existing wording without an action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub billing_support_url: Option<String>,
     /// Whether the deployment admits password sign-in. A server that predates
     /// the field sends none, which reads as `true` so every earlier client
     /// keeps offering the form it always offered.

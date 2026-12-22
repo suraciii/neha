@@ -45,7 +45,12 @@ import {
   ProtocolError,
   resolveDeployment,
 } from "@/shared/api";
-import { isInvalidArgument, providerWriteError, type WriteOutcome } from "@/shared/lib/errors";
+import {
+  invalidArgumentReason,
+  isInvalidArgument,
+  providerWriteError,
+  type WriteOutcome,
+} from "@/shared/lib/errors";
 import { uuidv7 } from "@/shared/lib/primitives";
 import type { UsageKind } from "@/shared/lib/usage";
 import {
@@ -1424,7 +1429,9 @@ export function createSettings(deps: SettingsDeps) {
       patch({ managing: false });
       return true;
     } catch (reason) {
-      fail(reason);
+      // The shared banner flattens invalid_argument; this form needs the
+      // Space's actionable platform-limit sentence instead.
+      fail(invalidArgumentReason(reason) ?? reason);
       return false;
     }
   }

@@ -72,8 +72,8 @@ function deferred<T>() {
 
 function quotaInputs(view: ReturnType<typeof renderSection>) {
   return {
-    perUser: view.getByRole("spinbutton", { name: "Per member" }) as HTMLInputElement,
-    perSpace: view.getByRole("spinbutton", { name: "Entire Space" }) as HTMLInputElement,
+    perUser: view.getByRole("spinbutton", { name: /^Per member/ }) as HTMLInputElement,
+    perSpace: view.getByRole("spinbutton", { name: /^Entire Space/ }) as HTMLInputElement,
   };
 }
 
@@ -124,6 +124,30 @@ describe("SpaceComputersSection quotas", () => {
     expect(view.getByText("Paused")).toBeTruthy();
   });
 
+  it("shows configured ceilings even when the saved quotas are already higher", () => {
+    const view = renderSection({
+      capability: {
+        ...capability,
+        limit: 4,
+        space_limit: 8,
+        max_desktops_per_user: 2,
+        max_desktops_per_space: 5,
+      },
+    });
+
+    expect(view.getByText("4 computers")).toBeTruthy();
+    expect(view.getByText("8 computers")).toBeTruthy();
+    expect(view.getByText("At most 2")).toBeTruthy();
+    expect(view.getByText("At most 5")).toBeTruthy();
+
+    press(view.getByRole("button", { name: "Change limits" }));
+    const { perUser, perSpace } = quotaInputs(view);
+    expect(perUser.max).toBe("2");
+    expect(perSpace.max).toBe("5");
+    expect(perUser.value).toBe("4");
+    expect(perSpace.value).toBe("8");
+  });
+
   it("initializes drafts from the capability and saves valid quotas", async () => {
     const onSetDesktopQuotas = vi.fn(async () => true);
     const onNote = vi.fn();
@@ -135,6 +159,9 @@ describe("SpaceComputersSection quotas", () => {
     const { perUser, perSpace } = quotaInputs(view);
     expect(perUser.value).toBe("3");
     expect(perSpace.value).toBe("5");
+    expect(perUser.max).toBe("4294967295");
+    expect(perSpace.max).toBe("4294967295");
+    expect(view.queryByText(/At most/)).toBeNull();
     expect(perUser.getAttribute("aria-invalid")).toBeNull();
     expect(perUser.hasAttribute("aria-describedby")).toBe(false);
 
@@ -359,6 +386,31 @@ describe("SpaceComputersSection quotas", () => {
       expect(view.getByRole("button", { name: "Save" }).hasAttribute("disabled")).toBe(false),
     );
     await waitFor(() => expect(document.activeElement).toBe(perUser));
+  });
+
+  it("lets the Space refuse an over-ceiling save and keeps both drafts", async () => {
+    const onSetDesktopQuotas = vi.fn(async () => false);
+    const view = renderSection({
+      capability: {
+        ...capability,
+        max_desktops_per_user: 2,
+        max_desktops_per_space: 5,
+      },
+      onSetDesktopQuotas,
+    });
+    press(view.getByRole("button", { name: "Change limits" }));
+    const { perUser, perSpace } = quotaInputs(view);
+
+    flush(() => fireEvent.input(perUser, { target: { value: "3" } }));
+    flush(() => fireEvent.input(perSpace, { target: { value: "6" } }));
+    expect(view.getByRole("button", { name: "Save" }).hasAttribute("disabled")).toBe(false);
+    press(view.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(onSetDesktopQuotas).toHaveBeenCalledWith(3, 6));
+    expect(perUser.value).toBe("3");
+    expect(perSpace.value).toBe("6");
+    expect(view.getByText("At most 2")).toBeTruthy();
+    expect(view.getByText("At most 5")).toBeTruthy();
   });
 
   it("does not save while another write is busy", () => {

@@ -126,6 +126,14 @@ impl ReadBackend for PostgresReader {
         })
     }
 
+    fn total_file_bytes(&self) -> BoxFuture<'_, Result<u64, StoreError>> {
+        Box::pin(async move {
+            read_total_file_bytes(&self.pool, self.space_id)
+                .await
+                .map_err(StoreError::from)
+        })
+    }
+
     fn routing_for<'a>(
         &'a self,
         ids: &'a RoutingIds,
@@ -196,6 +204,14 @@ impl ReadBackend for PostgresStore {
     ) -> BoxFuture<'_, Result<EventPage, StoreError>> {
         Box::pin(async move {
             read_events(&self.pool, self.space_id, cursor, limit)
+                .await
+                .map_err(StoreError::from)
+        })
+    }
+
+    fn total_file_bytes(&self) -> BoxFuture<'_, Result<u64, StoreError>> {
+        Box::pin(async move {
+            read_total_file_bytes(&self.pool, self.space_id)
                 .await
                 .map_err(StoreError::from)
         })
@@ -2374,6 +2390,13 @@ async fn read_events(
     let page = reads::read_events_from(&mut tx.exec(), cursor, limit).await?;
     tx.commit().await?;
     Ok(page)
+}
+
+async fn read_total_file_bytes(pool: &PgPool, space_id: Id) -> Result<u64, SqlError> {
+    let mut tx = ScopedPgTx::begin_read(pool, space_id).await?;
+    let total = reads::total_file_bytes(&mut tx.exec()).await?;
+    tx.commit().await?;
+    Ok(total)
 }
 
 async fn read_routing(pool: &PgPool, space_id: Id, ids: &RoutingIds) -> Result<Routing, SqlError> {

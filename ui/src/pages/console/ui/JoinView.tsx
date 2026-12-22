@@ -96,7 +96,7 @@ export default function JoinView(props: JoinViewProps) {
       }
     >
       <section class="host__card host__join">
-        <h1>{props.account ? t("console.join.title") : t("console.join.redeem_title")}</h1>
+        <h1>{t("console.join.title")}</h1>
         <p class="host__muted">
           {props.account ? t("console.join.hint") : t("console.join.redeem_hint")}
         </p>
@@ -111,10 +111,18 @@ export default function JoinView(props: JoinViewProps) {
           when={props.account}
           fallback={
             <>
+              <ExternalProviders
+                providers={props.config?.external_providers ?? []}
+                invite={props.inviteToken}
+                disabled={props.busy}
+              />
               <Show
                 when={passwordLogin()}
                 fallback={<p class="host__muted">{t("console.join.external_hint")}</p>}
               >
+                <Show when={(props.config?.external_providers?.length ?? 0) > 0}>
+                  <div class="host__join-divider">{t("console.join.email_divider")}</div>
+                </Show>
                 <form
                   onSubmit={(event) => props.redeemInvitation(event)}
                   aria-busy={props.busy ? "true" : "false"}
@@ -212,11 +220,6 @@ export default function JoinView(props: JoinViewProps) {
                   </Button>
                 </div>
               </Show>
-              <ExternalProviders
-                providers={props.config?.external_providers ?? []}
-                invite={props.inviteToken}
-                disabled={props.busy}
-              />
             </>
           }
         >

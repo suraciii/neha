@@ -97,6 +97,106 @@ pub fn registration_mode_from_env() -> Result<RegistrationMode, neha::config::Co
         .map_err(|message| neha::config::ConfigError::Invalid(message.to_owned()))
 }
 
+/// Reads the optional `NEHA_BILLING_SUPPORT_URL` Operator contact link.
+///
+/// Only an `https://` URL without userinfo or a `mailto:` address is accepted;
+/// any control character, other scheme, or malformed value refuses startup.
+/// An unset variable keeps every client's existing wording.
+pub fn billing_support_url_from_env() -> Result<Option<String>, neha::config::ConfigError> {
+    let Some(value) = std::env::var_os("NEHA_BILLING_SUPPORT_URL") else {
+        return Ok(None);
+    };
+    let value = value.into_string().map_err(|_| {
+        neha::config::ConfigError::Invalid("NEHA_BILLING_SUPPORT_URL is not UTF-8".to_owned())
+    })?;
+    validate_billing_support_url(&value)
+        .map(Some)
+        .map_err(neha::config::ConfigError::Invalid)
+}
+
+/// Validates and trims one `NEHA_BILLING_SUPPORT_URL` value.
+fn validate_billing_support_url(raw: &str) -> Result<String, String> {
+    let value = raw.trim();
+    if value.is_empty() {
+        return Err("NEHA_BILLING_SUPPORT_URL must not be empty".to_owned());
+    }
+    if value.chars().any(char::is_control) {
+        return Err("NEHA_BILLING_SUPPORT_URL must not contain control characters".to_owned());
+    }
+    let parsed = reqwest::Url::parse(value)
+        .map_err(|_| "NEHA_BILLING_SUPPORT_URL must be an https:// or mailto: URL".to_owned())?;
+    match parsed.scheme() {
+        "https" => {
+            if parsed.host_str().is_none() {
+                return Err("NEHA_BILLING_SUPPORT_URL must name an https host".to_owned());
+            }
+            let authority = value
+                .strip_prefix("https://")
+                .and_then(|rest| rest.split(['/', '?', '#']).next())
+                .unwrap_or("");
+            if authority.contains('@')
+                || !parsed.username().is_empty()
+                || parsed.password().is_some()
+            {
+                return Err("NEHA_BILLING_SUPPORT_URL must not contain userinfo".to_owned());
+            }
+            Ok(value.to_owned())
+        }
+        "mailto" => {
+            let recipient = parsed.path();
+            if recipient.is_empty() || !recipient.contains('@') {
+                return Err("NEHA_BILLING_SUPPORT_URL must name a mailto recipient".to_owned());
+            }
+            Ok(value.to_owned())
+        }
+        _ => Err("NEHA_BILLING_SUPPORT_URL must be an https:// or mailto: URL".to_owned()),
+    }
+}
+
+#[cfg(test)]
+mod billing_support_url_tests {
+    use super::validate_billing_support_url;
+
+    #[test]
+    fn accepts_https_without_userinfo_and_mailto_recipients() {
+        assert_eq!(
+            validate_billing_support_url(" https://example.com/credits/ "),
+            Ok("https://example.com/credits/".to_owned())
+        );
+        assert_eq!(
+            validate_billing_support_url("https://example.com/credits?from=chat#amount"),
+            Ok("https://example.com/credits?from=chat#amount".to_owned())
+        );
+        assert_eq!(
+            validate_billing_support_url("mailto:support@example.com?subject=Credit"),
+            Ok("mailto:support@example.com?subject=Credit".to_owned())
+        );
+    }
+
+    #[test]
+    fn rejects_non_https_schemes_userinfo_and_control_characters() {
+        for raw in [
+            "",
+            "http://example.com/credits",
+            "javascript:alert(1)",
+            "data:text/html,no",
+            "ftp://example.com/credits",
+            "https://user:pass@example.com/credits",
+            "https://user@example.com/credits",
+            "https://@example.com/credits",
+            "https://example.com/\ncredits",
+            "https://example.com/\tcredits",
+            "mailto:",
+            "mailto:not-an-address",
+        ] {
+            assert!(
+                validate_billing_support_url(raw).is_err(),
+                "{raw:?} must be refused"
+            );
+        }
+    }
+}
+
 /// What integration tests need from inside `neha-host`.
 #[cfg(feature = "test-support")]
 #[doc(hidden)]

@@ -690,6 +690,22 @@ impl HostStore {
         Ok(updated > 0)
     }
 
+    /// Replaces one Account's Space quota without touching its sign-in state.
+    pub async fn update_account_space_quota(&self, id: Id, quota: u32) -> Result<bool, HostError> {
+        let mut tx = self.begin_write().await?;
+        let updated = {
+            let mut exec = tx.exec();
+            let mut q = exec.sql();
+            q.push("UPDATE host_accounts SET space_quota = ")
+                .bind(i64::from(quota))
+                .push(" WHERE id = ")
+                .bind(id);
+            exec.execute(q).await?
+        };
+        tx.commit().await?;
+        Ok(updated > 0)
+    }
+
     /// Freezes one Account and removes every root Session atomically.
     pub async fn disable_account(&self, id: Id) -> Result<Vec<Id>, HostError> {
         let mut tx = self.begin_write().await?;

@@ -21,6 +21,20 @@ export type RunFailureCode =
   | "budget_exceeded"
   | "quota_exceeded";
 
+/**
+ * What kind of quota stopped a Run. The stable record code only says
+ * `quota_exceeded`; the fixed refusal sentence the Space wrote is what tells
+ * the reader whether their monthly Space limit or the Space's Deployment
+ * credit ran out, and whether a Hosted Computer stopped with it.
+ */
+export type QuotaFailureKind =
+  | "member_limit"
+  | "deployment_credit"
+  | "deployment_paused"
+  | "compute_member_limit"
+  | "compute_credit"
+  | "compute_paused";
+
 const KNOWN_FAILURE_CODES: readonly RunFailureCode[] = [
   "truncated",
   "filtered",
@@ -183,29 +197,79 @@ function budgetExceeded(text: string): boolean {
   return limit === ").";
 }
 
-function quotaExceeded(text: string): boolean {
+function quotaFailureKindInText(text: string): QuotaFailureKind | null {
+  // A Hosted Computer refusal names the quota that stopped its Worker. These
+  // sentences are written by the Space's Compute admission, not by a Model
+  // call, so they carry no error code of their own.
+  if (text.startsWith("this Hosted Computer reached your monthly Space spending limit (")) {
+    return "compute_member_limit";
+  }
+  if (
+    text.startsWith(
+      "this Bot's Hosted Computer has reached its owner's monthly Space spending limit",
+    )
+  ) {
+    return "compute_member_limit";
+  }
+  if (
+    text.startsWith("this Space's Deployment Hosted Compute credit is exhausted (") ||
+    text.startsWith("this Space's Deployment Hosted Compute access is suspended by the Operator")
+  ) {
+    return "compute_credit";
+  }
+  if (text.startsWith("Hosted Computers are paused by the Deployment Operator")) {
+    return "compute_paused";
+  }
+  if (
+    text ===
+    "Deployment hosted Models are paused by the Operator; switch to a Space or Personal Model or try again later"
+  ) {
+    return "deployment_paused";
+  }
+  if (
+    text ===
+    "this Space's Deployment hosted Model access is suspended by the Operator; switch to a Space or Personal Model or contact your Operator"
+  ) {
+    return "deployment_credit";
+  }
   const ownerAdmin =
     "; ask a Space Admin to adjust your limit or switch a private Bot to a Personal Model";
   const memberAdmin =
     "; ask a Space Admin to adjust the limit or switch a private Bot to a Personal Model";
   const operator =
     "); ask your Deployment Operator for more credit or switch to a Space or Personal Model";
-  const unpriced =
-    '" has no configured price; ask a Space Admin to set its price or mark it Free ($0) in Settings -> Models';
   const ownerLimit = "your monthly Space Model spending limit is reached (";
   if (text.startsWith(ownerLimit)) {
     const spent = takeMoney(text.slice(ownerLimit.length));
-    if (spent === null || !spent.startsWith(" / ")) return false;
+    if (spent === null || !spent.startsWith(" / ")) return null;
     const limit = takeMoney(spent.slice(3));
-    if (limit === null || !limit.startsWith(", resets ")) return false;
+    if (limit === null || !limit.startsWith(", resets ")) return null;
     const date = takeDate(limit.slice(", resets ".length));
-    return date !== null && date.startsWith(")") && date.slice(1) === ownerAdmin;
+    return date !== null && date.startsWith(")") && date.slice(1) === ownerAdmin
+      ? "member_limit"
+      : null;
   }
   const otherLimit = "the monthly Space Model spending limit was reached (resets ";
   if (text.startsWith(otherLimit)) {
     const date = takeDate(text.slice(otherLimit.length));
-    return date !== null && date.startsWith(")") && date.slice(1) === memberAdmin;
+    return date !== null && date.startsWith(")") && date.slice(1) === memberAdmin
+      ? "member_limit"
+      : null;
   }
+  const creditLead = "this Space's Deployment hosted Model credit is exhausted (";
+  if (text.startsWith(creditLead)) {
+    const spent = takeMoney(text.slice(creditLead.length));
+    if (spent === null || !spent.startsWith(" / ")) return null;
+    const total = takeMoney(spent.slice(3));
+    return total === operator ? "deployment_credit" : null;
+  }
+  return null;
+}
+
+function quotaExceeded(text: string): boolean {
+  if (quotaFailureKindInText(text) !== null) return true;
+  const unpriced =
+    '" has no configured price; ask a Space Admin to set its price or mark it Free ($0) in Settings -> Models';
   const unpricedLead = 'this Space enforces monthly spending limits, and Model "';
   if (text.startsWith(unpricedLead)) {
     const rest = text.slice(unpricedLead.length);
@@ -215,14 +279,73 @@ function quotaExceeded(text: string): boolean {
     const tail = rest.slice(index + unpriced.length);
     return name.length > 0 && !name.includes('"') && tail.length === 0;
   }
-  const creditLead = "this Space's Deployment hosted Model credit is exhausted (";
-  if (text.startsWith(creditLead)) {
-    const spent = takeMoney(text.slice(creditLead.length));
-    if (spent === null || !spent.startsWith(" / ")) return false;
-    const total = takeMoney(spent.slice(3));
-    return total === operator;
-  }
   return false;
+}
+
+function failureSentence(failure: string): string {
+  return failure.startsWith("I could not answer: ")
+    ? failure.slice("I could not answer: ".length)
+    : failure;
+}
+
+/**
+ * The quota reason of a failed Run, when its stable code and fixed refusal
+ * sentence identify one. Unknown failure text stays on the generic fallback.
+ */
+export function quotaFailureOf(
+  errorCode: string | null | undefined,
+  failure: string | null | undefined,
+): QuotaFailureKind | null {
+  if (
+    errorCode &&
+    (KNOWN_FAILURE_CODES as readonly string[]).includes(errorCode) &&
+    errorCode !== "quota_exceeded"
+  ) {
+    return null;
+  }
+  if (!failure) return null;
+  return quotaFailureKindInText(failureSentence(failure));
+}
+
+/**
+ * The explanation for a quota failure. A Space Owner or Admin is never told
+ * to ask a Space Admin for Deployment credit; a Member is told to ask the
+ * Space Owner. The same distinction reaches every Chat surface.
+ */
+export function quotaFailureKey(kind: QuotaFailureKind, viewerIsAdmin: boolean): MessageKey {
+  switch (kind) {
+    case "member_limit":
+      return "chat.failure.quota.member_limit";
+    case "deployment_credit":
+      return viewerIsAdmin
+        ? "chat.failure.quota.deployment_credit_admin"
+        : "chat.failure.quota.deployment_credit_member";
+    case "deployment_paused":
+      return viewerIsAdmin
+        ? "chat.failure.quota.deployment_paused_admin"
+        : "chat.failure.quota.deployment_paused_member";
+    case "compute_member_limit":
+      return "chat.failure.quota.compute_member_limit";
+    case "compute_credit":
+      return viewerIsAdmin
+        ? "chat.failure.quota.compute_credit_admin"
+        : "chat.failure.quota.compute_credit_member";
+    case "compute_paused":
+      return viewerIsAdmin
+        ? "chat.failure.quota.compute_paused_admin"
+        : "chat.failure.quota.compute_paused_member";
+  }
+}
+
+/** Whether this failure offers the optional Operator support link. */
+export function quotaFailureOffersSupport(kind: QuotaFailureKind, viewerIsAdmin: boolean): boolean {
+  return (
+    viewerIsAdmin &&
+    (kind === "deployment_credit" ||
+      kind === "deployment_paused" ||
+      kind === "compute_credit" ||
+      kind === "compute_paused")
+  );
 }
 
 function legacyFailureCode(failure: string): RunFailureCode | null {

@@ -51,6 +51,31 @@ In a multi-Space Deployment, the Operator configures Deployment Providers, publi
 
 Each Space has a single dollar credit balance (`granted`, `spent`, `remaining`) for Deployment Models and Hosted Compute. The Operator can grant or revoke credits with an audit note, suspend a Space's hosted access, set a one-time default initial credit per Account, pause all Deployment hosted Models globally, or pause Hosted Compute.
 
+## Deployment safety limits
+
+An Operator can set optional deployment-wide safety limits without changing
+the defaults for self-hosted installations:
+
+- `NEHA_MAX_DESKTOPS_PER_USER` and `NEHA_MAX_DESKTOPS_PER_SPACE` cap the Hosted
+  Computer quotas an Admin may assign. Unset ceilings preserve the existing
+  behavior; the default quotas (`NEHA_DESKTOPS_PER_USER`, default `3`, and
+  `NEHA_DESKTOPS_PER_SPACE`, default `10`) must not exceed their ceilings.
+  Lowering a ceiling blocks new allocations above it without deleting an
+  existing Computer.
+- `NEHA_MAX_SPACE_FILE_BYTES` caps the File bytes stored for one Space. Unset
+  or `0` means unlimited; a nonzero value must be at least 32 MiB. A P1
+  deployment can use `10737418240` (10 GiB). At the limit, new File writes
+  return a quota error; existing Files and workspaces stay intact.
+- `NEHA_BILLING_SUPPORT_URL` publishes an optional support or credit top-up
+  link to clients for hosted quota errors. The Host accepts only an `https://`
+  URL without userinfo or a `mailto:` URL. Leave it unset to keep the existing
+  wording and omit the link.
+
+For Kubernetes, set the Computer and File limits on `neha-space`, and set the
+support URL on `neha-host`. The File limit can instead be configured as
+`max_space_file_bytes` in the shared Cluster `[limits]` table; see
+[Cluster operations](cluster.md#external-sign-in).
+
 ## Hosted Compute
 
 A worker-backed Hosted Computer runs on the deployment's infrastructure and is billed for the time it is awake. A Local Computer and a process-local Hosted Computer are never billed.

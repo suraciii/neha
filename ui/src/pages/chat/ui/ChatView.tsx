@@ -36,6 +36,7 @@ import {
 import { formatMicroUsd } from "@/shared/lib/usage";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
+import CreditSupportLink from "@/shared/ui/CreditSupportLink";
 import Icon from "@/shared/ui/Icon";
 import PageViewer from "@/widgets/page-viewer";
 import TaskFormSheet, { type TaskFormResult } from "@/widgets/task-form-sheet";
@@ -692,6 +693,8 @@ export default function ChatView(props: ChatViewProps) {
   // the viewer's own monthly amount never stands in for the owner's limit.
   const ownsBilledComputer = (): boolean =>
     billedComputer() && props.computer?.owner === props.account.id;
+  const viewerIsAdmin = (): boolean =>
+    props.account.role === "owner" || props.account.role === "admin";
   // Compute has its own Deployment switch, independent of the Model pause. The
   // quota read refreshes every round while the capability read can still hold
   // the state from when the Computer was opened, so either may name the pause.
@@ -775,7 +778,11 @@ export default function ChatView(props: ChatViewProps) {
     return resolved ? (resolved.scope ?? "space") : null;
   });
 
-  const quotaBanner = createMemo<{ key: string; text: string } | null>(() => {
+  const quotaBanner = createMemo<{
+    key: string;
+    text: string;
+    supportUrl?: string;
+  } | null>(() => {
     const current = quotaStatus();
     if (!current) return null;
     const scope = activeModelScope();
@@ -800,7 +807,16 @@ export default function ChatView(props: ChatViewProps) {
     // and the banner above names it. So only a Deployment Model reads this
     // flag as a pause.
     if (scope === "deployment" && credit?.global_paused) {
-      return { key: "credit-paused", text: t("chat.quotaBanner.creditPaused") };
+      const admin = viewerIsAdmin();
+      const personal =
+        admin && personalModelsAllowed() ? ` ${t("chat.quotaBanner.personalModelHint")}` : "";
+      return {
+        key: "credit-paused",
+        text:
+          t(admin ? "chat.quotaBanner.creditPausedAdmin" : "chat.quotaBanner.creditPausedMember") +
+          personal,
+        supportUrl: admin ? (credit.billing_support_url ?? undefined) : undefined,
+      };
     }
     // `exhausted` also folds in a Model-only global pause. A paused balance is
     // not a spent one, so name spent credit only when it is really gone or the
@@ -810,7 +826,23 @@ export default function ChatView(props: ChatViewProps) {
       credit.exhausted &&
       (!credit.global_paused || credit.suspended || credit.remaining_micro_usd === 0);
     if (creditRelevant && spentCredit) {
-      return { key: "credit-exhausted", text: t("chat.quotaBanner.creditExhausted") };
+      const admin = viewerIsAdmin();
+      const parts = [
+        t(
+          admin
+            ? "chat.quotaBanner.creditExhaustedAdmin"
+            : "chat.quotaBanner.creditExhaustedMember",
+        ),
+      ];
+      if (admin && personalModelsAllowed()) {
+        parts.push(t("chat.quotaBanner.personalModelHint"));
+      }
+      if (billed) parts.push(t("chat.quotaBanner.computeFilesKept"));
+      return {
+        key: "credit-exhausted",
+        text: parts.join(" "),
+        supportUrl: admin ? (credit.billing_support_url ?? undefined) : undefined,
+      };
     }
     // The viewer's own Space quota governs their Space and Deployment Model
     // spend, and a Hosted Computer's running time only its owner's quota. A
@@ -818,12 +850,14 @@ export default function ChatView(props: ChatViewProps) {
     // the viewer's own limit out.
     const member = scope === "personal" && (!billed || !owned) ? null : current.member;
     if (member?.exhausted) {
+      const files = billed && owned ? ` ${t("chat.quotaBanner.computeFilesKept")}` : "";
       return {
         key: `member-exhausted:${member.month_key}`,
-        text: t("chat.quotaBanner.memberExhausted", {
-          spent: formatMicroUsd(member.spent_micro_usd),
-          limit: formatMicroUsd(member.limit_micro_usd ?? 0),
-        }),
+        text:
+          t("chat.quotaBanner.memberExhausted", {
+            spent: formatMicroUsd(member.spent_micro_usd),
+            limit: formatMicroUsd(member.limit_micro_usd ?? 0),
+          }) + files,
       };
     }
     // A Computer this viewer does not own still stops on its owner's limit. The
@@ -839,6 +873,7 @@ export default function ChatView(props: ChatViewProps) {
           remaining: formatMicroUsd(credit.remaining_micro_usd),
           granted: formatMicroUsd(credit.granted_micro_usd),
         }),
+        supportUrl: viewerIsAdmin() ? (credit.billing_support_url ?? undefined) : undefined,
       };
     }
     if (member?.low_quota) {
@@ -1256,6 +1291,7 @@ export default function ChatView(props: ChatViewProps) {
         timeline={timeline}
         fold={foldController}
         playback={audioPlayback}
+        billingSupportUrl={quotaStatus()?.deployment_credit?.billing_support_url ?? null}
         modelReadiness={modelReadiness()}
         modelsLoaded={modelsLoaded()}
         justConnected={justConnected()}
@@ -1704,14 +1740,19 @@ export default function ChatView(props: ChatViewProps) {
               role="status"
               class="banner--inchat chat__quota-banner"
               action={
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  class="chat__quota-dismiss"
-                  onClick={() => setDismissedQuotaKey(banner().key)}
-                >
-                  {t("chat.quotaBanner.dismiss")}
-                </Button>
+                <>
+                  <Show when={banner().supportUrl}>
+                    {(url) => <CreditSupportLink href={url()} />}
+                  </Show>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    class="chat__quota-dismiss"
+                    onClick={() => setDismissedQuotaKey(banner().key)}
+                  >
+                    {t("chat.quotaBanner.dismiss")}
+                  </Button>
+                </>
               }
             >
               <span class="chat__quota-text">{banner().text}</span>

@@ -1304,6 +1304,9 @@ impl ReadBackend for ProjectedStore {
     ) -> BoxFuture<'_, Result<EventPage, StoreError>> {
         self.inner.record.events_from(cursor, limit)
     }
+    fn total_file_bytes(&self) -> BoxFuture<'_, Result<u64, StoreError>> {
+        self.inner.record.total_file_bytes()
+    }
     fn routing_for<'a>(
         &'a self,
         ids: &'a RoutingIds,

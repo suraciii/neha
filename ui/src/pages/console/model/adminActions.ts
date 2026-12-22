@@ -160,6 +160,29 @@ export function createAdminActions(deps: AdminActionsDeps) {
     });
   }
 
+  async function setAccountQuota(value: AdminAccount, quota: number): Promise<boolean> {
+    if (deps.busy() || !Number.isInteger(quota) || quota < 0 || quota > 100) return false;
+    let saved = false;
+    await deps.withBusy(async () => {
+      const updated = await call<AdminAccount>(
+        "PATCH",
+        `/api/host/admin/accounts/${encodeURIComponent(value.id)}`,
+        { space_quota: quota },
+      );
+      setAdminAccounts((current) =>
+        current.map((entry) => (entry.id === updated.id ? updated : entry)),
+      );
+      deps.setNotice(
+        t("console.admin.accounts.quota_saved", {
+          email: updated.email ?? updated.username ?? updated.display_name,
+          quota: updated.space_quota,
+        }),
+      );
+      saved = true;
+    });
+    return saved;
+  }
+
   async function toggleSpace(value: AdminSpace): Promise<void> {
     if (deps.busy() || (value.status !== "active" && value.status !== "disabled")) return;
     if (armedSpace() !== value.id) {
@@ -283,6 +306,7 @@ export function createAdminActions(deps: AdminActionsDeps) {
     selectAdminTab,
     protectedAccount,
     toggleAccount,
+    setAccountQuota,
     resetAccountAuthenticator,
     toggleSpace,
     restoreSpace,

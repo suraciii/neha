@@ -5,9 +5,9 @@ metadata:
   namespace: neha-system
   annotations:
     nginx.ingress.kubernetes.io/proxy-http-version: "1.1"
-    nginx.ingress.kubernetes.io/proxy-read-timeout: "300"
-    nginx.ingress.kubernetes.io/proxy-send-timeout: "300"
-    nginx.ingress.kubernetes.io/proxy-body-size: "0"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-body-size: "36m"
     nginx.ingress.kubernetes.io/ssl-redirect: "true"
 spec:
   ingressClassName: nginx
@@ -32,6 +32,40 @@ spec:
         paths:
           - path: /
             pathType: Prefix
+            backend:
+              service:
+                name: neha-gateway
+                port:
+                  number: 7337
+---
+# Ordinary requests are bounded by the public Ingress above. A Space export is
+# streamed as one raw request body, so the Operator-only import path keeps its
+# own exact rule and streams without a body cap; the Space still bounds every
+# File and the Host authenticates a fresh Operator before reading the archive.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: neha-gateway-import
+  namespace: neha-system
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-http-version: "1.1"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-body-size: "0"
+    nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - neha.example.com
+      secretName: neha-gateway-tls
+  rules:
+    - host: neha.example.com
+      http:
+        paths:
+          - path: /api/host/admin/spaces/import
+            pathType: Exact
             backend:
               service:
                 name: neha-gateway

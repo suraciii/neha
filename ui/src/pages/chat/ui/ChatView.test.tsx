@@ -3873,10 +3873,11 @@ describe("ChatView", () => {
     });
     await waitFor(() =>
       expect(screen.container.querySelector(".chat__quota-banner")?.textContent).toContain(
-        "draining and will stop soon",
+        "This Hosted Computer stopped because the Space's quota is used up",
       ),
     );
     const banner = screen.container.querySelector(".chat__quota-banner")?.textContent ?? "";
+    expect(banner).toContain("Files in its working directory are kept");
     expect(banner).not.toContain("$9.00");
     expect(banner).not.toContain("Monthly Space quota is low");
   });
@@ -4042,9 +4043,193 @@ describe("ChatView", () => {
     });
     await waitFor(() =>
       expect(screen.container.querySelector(".chat__quota-banner")?.textContent).toContain(
-        "Space Deployment credit is exhausted",
+        "Space Deployment credit is used up",
       ),
     );
+    const banner = screen.container.querySelector(".chat__quota-banner")?.textContent ?? "";
+    expect(banner).toContain(
+      "The Hosted Computer stopped; files in its working directory are kept",
+    );
+    expect(banner).not.toContain("Space Admin");
+    expect(screen.container.querySelector(".chat__quota-banner a")).toBeNull();
+  });
+
+  it("offers the Operator support link to a Space Owner or Admin", async () => {
+    const commands = {
+      command: vi.fn(async (name: string) => {
+        if (name === "quota_status") {
+          return {
+            member: {
+              month_key: "2026-12",
+              spent_micro_usd: 0,
+              limit_micro_usd: 10_000_000,
+              mode: "default",
+              resets_at: "2027-01-01T00:00:00Z",
+              low_quota: false,
+              exhausted: false,
+            },
+            allow_personal_providers: true,
+            hosted_compute_paused: false,
+            deployment_credit: {
+              granted_micro_usd: 10_000_000,
+              spent_micro_usd: 10_000_000,
+              compute_spent_micro_usd: 0,
+              model_spent_micro_usd: 10_000_000,
+              remaining_micro_usd: 0,
+              suspended: false,
+              global_paused: false,
+              low_credit: false,
+              exhausted: true,
+              billing_support_url: "https://example.com/credits",
+            },
+          };
+        }
+        return {};
+      }),
+    } as unknown as Commands;
+    const screen = view({
+      commands,
+      models: [{ ...chatModel("m1", "GPT-5", true), scope: "deployment" }],
+      allowPersonalProviders: true,
+    });
+    await waitFor(() =>
+      expect(screen.container.querySelector(".chat__quota-banner")?.textContent).toContain(
+        "Space Deployment credit is used up",
+      ),
+    );
+    const banner = screen.container.querySelector(".chat__quota-banner");
+    expect(banner?.textContent).not.toContain("Space Admin");
+    expect(banner?.textContent).toContain("You can also switch to your own model.");
+    const link = banner?.querySelector<HTMLAnchorElement>(".banner__action a");
+    expect(link?.textContent).toBe("Request more credit");
+    expect(link?.getAttribute("href")).toBe("https://example.com/credits");
+    expect(link?.getAttribute("target")).toBe("_blank");
+    expect(link?.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(banner?.querySelector(".chat__quota-dismiss")).toBeTruthy();
+  });
+
+  it("does not offer a personal Model when the Space does not allow one", async () => {
+    const commands = {
+      command: vi.fn(async (name: string) => {
+        if (name === "quota_status") {
+          return {
+            member: {
+              month_key: "2026-12",
+              spent_micro_usd: 0,
+              limit_micro_usd: 10_000_000,
+              mode: "default",
+              resets_at: "2027-01-01T00:00:00Z",
+              low_quota: false,
+              exhausted: false,
+            },
+            allow_personal_providers: false,
+            hosted_compute_paused: false,
+            deployment_credit: {
+              granted_micro_usd: 10_000_000,
+              spent_micro_usd: 10_000_000,
+              compute_spent_micro_usd: 0,
+              model_spent_micro_usd: 10_000_000,
+              remaining_micro_usd: 0,
+              suspended: false,
+              global_paused: false,
+              low_credit: false,
+              exhausted: true,
+              billing_support_url: "https://example.com/credits",
+            },
+          };
+        }
+        return {};
+      }),
+    } as unknown as Commands;
+    const screen = view({
+      commands,
+      models: [{ ...chatModel("m1", "GPT-5", true), scope: "deployment" }],
+      allowPersonalProviders: false,
+    });
+    await waitFor(() =>
+      expect(screen.container.querySelector(".chat__quota-banner")?.textContent).toContain(
+        "Space Deployment credit is used up",
+      ),
+    );
+    expect(screen.container.querySelector(".chat__quota-banner")?.textContent).not.toContain(
+      "switch to your own model",
+    );
+  });
+
+  it("tells a Member to contact the Space Owner and hides the Operator link", async () => {
+    const commands = {
+      command: vi.fn(async (name: string) => {
+        if (name === "quota_status") {
+          return {
+            member: {
+              month_key: "2026-12",
+              spent_micro_usd: 0,
+              limit_micro_usd: 10_000_000,
+              mode: "default",
+              resets_at: "2027-01-01T00:00:00Z",
+              low_quota: false,
+              exhausted: false,
+            },
+            allow_personal_providers: true,
+            hosted_compute_paused: false,
+            deployment_credit: {
+              granted_micro_usd: 10_000_000,
+              spent_micro_usd: 10_000_000,
+              compute_spent_micro_usd: 0,
+              model_spent_micro_usd: 10_000_000,
+              remaining_micro_usd: 0,
+              suspended: false,
+              global_paused: false,
+              low_credit: false,
+              exhausted: true,
+              billing_support_url: "https://example.com/credits",
+            },
+          };
+        }
+        return {};
+      }),
+    } as unknown as Commands;
+    const screen = view({
+      commands,
+      account: { ...account, is_admin: false, role: "member" },
+      models: [{ ...chatModel("m1", "GPT-5", true), scope: "deployment" }],
+      computer: { ...computer, kind: "hosted" },
+    });
+    await waitFor(() =>
+      expect(screen.container.querySelector(".chat__quota-banner")?.textContent).toContain(
+        "Deployment credit for this Space is used up",
+      ),
+    );
+    const banner = screen.container.querySelector(".chat__quota-banner");
+    expect(banner?.textContent).toContain("Contact the Space Owner");
+    expect(banner?.textContent).not.toContain("Space Admin");
+    expect(banner?.querySelector(".banner__action a")).toBeNull();
+  });
+
+  it("explains a quota failure in a Bot Message with the reader's role", async () => {
+    const raw =
+      "I could not answer: this Space's Deployment hosted Model credit is exhausted ($1.00 / $2.00); ask your Deployment Operator for more credit or switch to a Space or Personal Model";
+    const memberView = view({
+      account: { ...account, is_admin: false, role: "member" },
+      messages: [docMessage("m1", "1", [], { text: raw })],
+    });
+    await waitFor(() =>
+      expect(memberView.container.textContent).toContain(
+        "Deployment credit for this Space is used up. Contact the Space Owner.",
+      ),
+    );
+    expect(memberView.container.textContent).not.toContain("ask your Deployment Operator");
+    cleanup();
+
+    const ownerView = view({
+      messages: [docMessage("m1", "1", [], { text: raw })],
+    });
+    await waitFor(() =>
+      expect(ownerView.container.textContent).toContain(
+        "Space Deployment credit is used up. Request more credit, or switch models.",
+      ),
+    );
+    expect(ownerView.container.textContent).not.toContain("Space Admin");
   });
 
   it("still names suspended credit alongside a Model pause", async () => {
@@ -4099,7 +4284,7 @@ describe("ChatView", () => {
     });
     await waitFor(() =>
       expect(screen.container.querySelector(".chat__quota-banner")?.textContent).toContain(
-        "Space Deployment credit is exhausted",
+        "Space Deployment credit is used up",
       ),
     );
   });

@@ -1172,6 +1172,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               kind={props.state.myUsageKind ?? "all"}
               summary={props.state.myUsage ?? null}
               status={props.state.myUsageStatus ?? "idle"}
+              admin={props.state.account.is_admin}
               onOpenPersonalModels={
                 personalModelsAvailable(props.state.providers, allowPersonal(), memberCount())
                   ? () => openSection("personal-models")

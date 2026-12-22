@@ -330,6 +330,7 @@ pub(super) fn vault_runtime<'a>(
         granted: Mutex::new(std::collections::HashMap::new()),
         last: Mutex::new(None),
         mcp_picture: Mutex::new(None),
+        mcp_file_reservations: Mutex::new(Vec::new()),
         plane: None,
     }
 }

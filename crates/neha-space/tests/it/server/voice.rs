@@ -1511,6 +1511,7 @@ fn credit_summary(
         global_paused,
         low_credit: granted_micro_usd > 0 && remaining.saturating_mul(5) < granted_micro_usd,
         exhausted: remaining == 0 || suspended || global_paused,
+        billing_support_url: None,
     }
 }
 

@@ -62,6 +62,11 @@ impl Default for ApprovalsConfig {
 /// Limits for unattended work and for each Run.
 #[derive(Clone, Copy, Debug)]
 pub struct LimitsConfig {
+    /// The maximum number of distinct File bytes this Space may retain.
+    ///
+    /// `None` (or a configured zero) leaves File storage unlimited. A finite
+    /// limit must be at least [`crate::file::MAX_FILE_BYTES`].
+    pub max_space_file_bytes: Option<u64>,
     /// How long an unattended Approval, credential request, or Question waits.
     pub unattended_expiry: Duration,
     /// The global wall-clock budget of one Run; Standing Work uses the stricter
@@ -103,6 +108,7 @@ pub struct LimitsConfig {
 impl Default for LimitsConfig {
     fn default() -> Self {
         Self {
+            max_space_file_bytes: None,
             unattended_expiry: Duration::from_secs(30 * 60),
             run_wall_clock: Duration::from_secs(24 * 60 * 60),
             run_max_actions: 2_000,

@@ -80,8 +80,29 @@ spec:
                   key: secret
             - name: NEHA_WORKER_IMAGE
               value: registry.example.com/neha/neha-worker:dev
+            # Optional P1 Hosted Computer defaults and platform ceilings. The
+            # defaults must not exceed the ceilings; unset ceilings preserve
+            # the existing self-hosted behavior. The Space parses all four.
+            # - name: NEHA_DESKTOPS_PER_USER
+            #   value: "2"
+            # - name: NEHA_DESKTOPS_PER_SPACE
+            #   value: "5"
+            # - name: NEHA_MAX_DESKTOPS_PER_USER
+            #   value: "2"
+            # - name: NEHA_MAX_DESKTOPS_PER_SPACE
+            #   value: "5"
+            # Optional per-Space File safety limit in bytes. Zero or unset
+            # means unlimited; 10737418240 is 10 GiB. The same setting can be
+            # supplied as [limits] in the shared config.toml.
+            # - name: NEHA_MAX_SPACE_FILE_BYTES
+            #   value: "10737418240"
+            # Stop an idle Worker after five minutes to reduce idle billing.
+            # - name: NEHA_WORKER_IDLE_SECONDS
+            #   value: "300"
             # Base sets NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS to 0 (off). A SaaS
             # production deployment with an S3 store sets 7 or 14 days here.
+            # - name: NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS
+            #   value: "7"
             - name: NEHA_HOST_KEY
               valueFrom:
                 secretKeyRef:

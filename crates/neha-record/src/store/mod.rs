@@ -848,6 +848,12 @@ pub trait ReadBackend: Send + Sync {
         limit: usize,
     ) -> BoxFuture<'_, Result<EventPage, StoreError>>;
 
+    /// Sums the distinct File bytes retained by this Space.
+    ///
+    /// Repeated records of one SHA-256 count once, at that digest's greatest
+    /// recorded size. An empty File table returns zero.
+    fn total_file_bytes(&self) -> BoxFuture<'_, Result<u64, StoreError>>;
+
     /// Reads only the projection rows needed to route one record page.
     fn routing_for<'a>(&'a self, ids: &'a RoutingIds)
     -> BoxFuture<'a, Result<Routing, StoreError>>;
@@ -1775,6 +1781,11 @@ impl StoreReader {
         self.backend.events_from(cursor, limit).await
     }
 
+    /// Sums the distinct File bytes retained by this Space.
+    pub async fn total_file_bytes(&self) -> Result<u64, StoreError> {
+        self.backend.total_file_bytes().await
+    }
+
     /// Returns the current prompt and its author for one Standing Work.
     ///
     /// The Hot projection keeps both, so Auto review reads them there. This is
@@ -2443,6 +2454,9 @@ impl ReadBackend for Arc<dyn RecordBackend> {
         limit: usize,
     ) -> BoxFuture<'_, Result<EventPage, StoreError>> {
         (**self).events_from(cursor, limit)
+    }
+    fn total_file_bytes(&self) -> BoxFuture<'_, Result<u64, StoreError>> {
+        (**self).total_file_bytes()
     }
     fn routing_for<'a>(
         &'a self,

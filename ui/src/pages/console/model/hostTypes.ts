@@ -83,6 +83,7 @@ export type {
   AdminProvidersResponse,
   AdminSpacesResponse,
   BillingConfigResponse,
+  CreatedSpaceResponse,
   InvitationsResponse,
   SpacesResponse,
   UrlResponse,

@@ -3012,6 +3012,25 @@ async fn single_origin_deposed_owner_cannot_escalate_admin_routes_after_failed_t
     );
 
     crate::runtime::test_support::fail_next_directory_sync_for_test(space_id);
+    let quota_unavailable = fixture
+        .patch(&disable_b_path, &owner_a_cookie, json!({"space_quota": 3}))
+        .await;
+    assert_eq!(quota_unavailable.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .cp
+            .store()
+            .account(member_b.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .space_quota,
+        member_b.space_quota
+    );
+
+    crate::runtime::test_support::fail_next_directory_sync_for_test(space_id);
     let admission_unavailable = fixture
         .patch(
             "/api/host/admin/admission",
@@ -3113,6 +3132,37 @@ async fn single_origin_deposed_owner_cannot_escalate_admin_routes_after_failed_t
             .unwrap()
             .status,
         "disabled"
+    );
+    let before = fixture
+        ._running
+        .hosting
+        .cp
+        .store()
+        .account(owner_a.id)
+        .await
+        .unwrap()
+        .unwrap()
+        .space_quota;
+    let quota_forbidden = fixture
+        .patch(
+            &format!("/api/host/admin/accounts/{}", owner_a.id),
+            &member_b_cookie,
+            json!({"space_quota": 2}),
+        )
+        .await;
+    assert_eq!(quota_forbidden.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .cp
+            .store()
+            .account(owner_a.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .space_quota,
+        before
     );
 }
 

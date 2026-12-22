@@ -15,6 +15,7 @@ mod computer_grants;
 mod computer_pairing;
 mod computer_policy;
 mod computer_working_dir;
+mod file_quota;
 mod landing;
 mod library_search;
 mod mcp;

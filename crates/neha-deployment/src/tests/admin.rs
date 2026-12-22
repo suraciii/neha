@@ -224,6 +224,85 @@ async fn admin_endpoints_are_operator_only_and_list_accounts_and_spaces() {
 }
 
 #[tokio::test]
+async fn operator_updates_account_space_quota_with_validation() {
+    let fixture = Fixture::start().await;
+    let root_cookie = fixture.set_up().await;
+    let (member, member_cookie) = fixture.account_cookie("quota@example.com", 2).await;
+    let member_id = member.id.to_string();
+    let path = format!("/api/host/admin/accounts/{member_id}");
+
+    let refused = fixture
+        .patch(
+            &path,
+            DOMAIN,
+            Some(&member_cookie),
+            json!({"space_quota": 4}),
+        )
+        .await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        fixture
+            ._running
+            .hosting
+            .cp
+            .store()
+            .account(member.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .space_quota,
+        2
+    );
+
+    for body in [json!({}), json!({"space_quota": 101})] {
+        let bad = fixture.patch(&path, DOMAIN, Some(&root_cookie), body).await;
+        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+    }
+
+    for quota in [0, 100] {
+        let updated = fixture
+            .patch(
+                &path,
+                DOMAIN,
+                Some(&root_cookie),
+                json!({"space_quota": quota}),
+            )
+            .await;
+        assert_eq!(updated.status(), StatusCode::OK);
+        let answer: Value = updated.json().await.expect("the updated Account");
+        assert_eq!(answer["space_quota"], json!(quota));
+    }
+
+    let listed = fixture
+        .get("/api/host/admin/accounts", DOMAIN, Some(&root_cookie))
+        .await
+        .json::<Value>()
+        .await
+        .expect("admin Accounts");
+    let row = listed["accounts"]
+        .as_array()
+        .expect("Accounts")
+        .iter()
+        .find(|account| account["id"] == member_id)
+        .expect("the updated Member");
+    assert_eq!(row["space_quota"], json!(100));
+    assert_eq!(row["status"], json!("active"));
+
+    let combined = fixture
+        .patch(
+            &path,
+            DOMAIN,
+            Some(&root_cookie),
+            json!({"disabled": true, "space_quota": 3}),
+        )
+        .await;
+    assert_eq!(combined.status(), StatusCode::OK);
+    let answer: Value = combined.json().await.expect("the updated Account");
+    assert_eq!(answer["status"], json!("disabled"));
+    assert_eq!(answer["space_quota"], json!(3));
+}
+
+#[tokio::test]
 async fn disabling_an_account_stops_its_queued_run_before_sessions_return() {
     let fixture = Fixture::start().await;
     let root_cookie = fixture.set_up().await;

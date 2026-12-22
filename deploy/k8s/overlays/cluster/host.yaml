@@ -111,8 +111,18 @@ spec:
               value: 10.42.0.0/16
             - name: NEHA_REGISTRATION_MODE
               value: "invite_only"
+            # This cap is read by neha-host, not by neha-space. Zero means no
+            # deployment-wide cap; a P1 production deployment must set a
+            # concrete limit, for example "100".
+            - name: NEHA_MAX_SPACES
+              value: "0"
             - name: NEHA_DEFAULT_SPACE_QUOTA
               value: "1"
+            # Optional support or credit top-up link shown by the configured
+            # client when hosted quota runs out. Use an absolute https:// URL
+            # without userinfo, or a mailto: URL; unset by default.
+            # - name: NEHA_BILLING_SUPPORT_URL
+            #   value: https://support.example.com/credits
             # Email delivery for Email OTP, Account invitations, password reset,
             # and the Operator delivery test. Point NEHA_MAIL_URL at an HTTPS
             # JSON gateway such as Resend, or NEHA_SMTP_URL at an SMTP relay;

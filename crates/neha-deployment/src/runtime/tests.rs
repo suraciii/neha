@@ -162,6 +162,14 @@ fn a_hosted_drain_waits_one_model_attempt_and_only_a_handoff_has_a_successor() {
 
 /// Builds a Local test Deployment with one active Space row.
 async fn deployment_with_space(address: &str) -> (tempfile::TempDir, Arc<Hosting>, HostSpace) {
+    deployment_with_space_and_multi(address, false).await
+}
+
+/// Builds a Local test Deployment with one active Space row and one UX mode.
+async fn deployment_with_space_and_multi(
+    address: &str,
+    multi_space: bool,
+) -> (tempfile::TempDir, Arc<Hosting>, HostSpace) {
     let directory = tempfile::tempdir().unwrap();
     let store = HostStore::open(directory.path()).await.unwrap();
     let hosting = Hosting::for_test(
@@ -172,7 +180,7 @@ async fn deployment_with_space(address: &str) -> (tempfile::TempDir, Arc<Hosting
             origin: "http://localhost".to_owned(),
             external_origin: None,
             ui: None,
-            multi_space: false,
+            multi_space,
             worker_config: None,
             mailer: None,
         },
@@ -192,6 +200,67 @@ async fn deployment_with_space(address: &str) -> (tempfile::TempDir, Arc<Hosting
         .unwrap();
     hosting.cp.store.activate_space(space.id).await.unwrap();
     (directory, hosting, space)
+}
+
+#[tokio::test]
+async fn cluster_open_copies_shared_config_for_host_and_space() {
+    let (directory, mut hosting, space) =
+        deployment_with_space_and_multi("shared-config", true).await;
+    let root = directory.path();
+    let shared = r#"[storage]
+backend = "local"
+
+[auth]
+password_login = false
+
+[[auth.providers]]
+id = "corp"
+kind = "oidc"
+display_name = "Corp"
+issuer = "https://issuer.example.com"
+client_id = "client"
+client_secret_env = "PATH"
+
+[limits]
+run_max_actions = 321
+unattended_expiry = "45m"
+"#;
+    // PATH is only a nonempty test stand-in for the Host's Secret. The Space
+    // must load the copied file without resolving this Host-only credential.
+    std::fs::write(root.join("config.toml"), shared).unwrap();
+
+    // Host startup reads the root through RootConfigDocument, which ignores
+    // Space-level sections such as [limits] while applying storage and auth.
+    let host_storage = neha_space::config::deployment_storage(root).unwrap();
+    assert!(matches!(host_storage, Storage::Local));
+    let host_auth = neha_space::config::deployment_auth(root).unwrap();
+    assert!(!host_auth.password_login);
+    assert_eq!(host_auth.providers.len(), 1);
+    assert_eq!(host_auth.providers[0].id, "corp");
+
+    crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
+        runtime.placement = SpacePlacement::cluster_for_test(Role::Space);
+    });
+    let runtime = hosting.open_space(&space).await.expect("the Space opens");
+    let space_root = hosting.space_path(space.id);
+    assert_eq!(
+        std::fs::read_to_string(space_root.join("config.toml")).unwrap(),
+        shared
+    );
+
+    // The running Space loads the copied document in full, including the
+    // limits that the Host's root-document reader deliberately ignored.
+    {
+        let space_context = neha_space::server::test_support::command_context(&runtime.server);
+        assert_eq!(space_context.config.limits.run_max_actions, 321);
+        assert_eq!(
+            space_context.config.limits.unattended_expiry,
+            Duration::from_secs(45 * 60)
+        );
+    }
+    drop(runtime);
+    drop(hosting);
+    drop(directory);
 }
 
 #[cfg(any(test, feature = "test-support"))]

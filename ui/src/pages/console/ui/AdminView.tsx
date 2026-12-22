@@ -1,7 +1,7 @@
 //! The administrator view: invitations, accounts, and Spaces.
 
 import type { JSX } from "@solidjs/web";
-import { createEffect, createSignal, For, Show, untrack } from "solid-js";
+import { createEffect, createSignal, createUniqueId, For, Show, untrack } from "solid-js";
 import type { RegistrationMode } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Banner from "@/shared/ui/Banner";
@@ -65,6 +65,7 @@ export interface AdminViewProps {
   onCancelReleaseAddress: () => void;
   protectedAccount: (value: AdminAccount) => boolean;
   toggleAccount: (value: AdminAccount) => Promise<void>;
+  setAccountQuota: (value: AdminAccount, quota: number) => Promise<boolean>;
   resetAccountAuthenticator: (value: AdminAccount) => Promise<void>;
   toggleSpace: (value: AdminSpace) => Promise<void>;
   restoreSpace: (value: AdminSpace) => Promise<void>;
@@ -84,6 +85,40 @@ export default function AdminView(props: AdminViewProps) {
     untrack(() => props.registrationMode),
   );
   const [draftQuota, setDraftQuota] = createSignal(String(untrack(() => props.defaultSpaceQuota)));
+  const [editingQuota, setEditingQuota] = createSignal<string | null>(null);
+  const [quotaDraft, setQuotaDraft] = createSignal("");
+  let quotaInput: HTMLInputElement | undefined;
+
+  function parseQuotaDraft(value: string): number | null {
+    const trimmed = value.trim();
+    if (!/^\d+$/.test(trimmed)) return null;
+    const parsed = Number(trimmed);
+    return parsed >= 0 && parsed <= 100 ? parsed : null;
+  }
+
+  const quotaDraftValue = () => parseQuotaDraft(quotaDraft());
+
+  function beginQuotaEdit(entry: AdminAccount) {
+    setEditingQuota(entry.id);
+    setQuotaDraft(String(entry.space_quota));
+    queueMicrotask(() => quotaInput?.focus());
+  }
+
+  function cancelQuotaEdit() {
+    setEditingQuota(null);
+    setQuotaDraft("");
+  }
+
+  async function saveQuota(entry: AdminAccount) {
+    const quota = quotaDraftValue();
+    if (quota === null || props.busy) return;
+    if (await props.setAccountQuota(entry, quota)) cancelQuotaEdit();
+  }
+
+  createEffect(
+    () => props.adminTab,
+    () => cancelQuotaEdit(),
+  );
 
   createEffect(
     () => [props.registrationMode, props.defaultSpaceQuota] as const,
@@ -259,6 +294,7 @@ export default function AdminView(props: AdminViewProps) {
                       {(entry) => {
                         const resuming = entry.status === "disabled";
                         const identifier = entry.email ?? entry.username ?? "";
+                        const quotaErrorId = createUniqueId();
                         return (
                           <tr>
                             <td data-label={t("console.admin.accounts.id")}>
@@ -299,7 +335,83 @@ export default function AdminView(props: AdminViewProps) {
                             </td>
                             <Show when={!props.singleSpace}>
                               <td data-label={t("console.admin.accounts.quota")}>
-                                {entry.space_quota}
+                                <Show
+                                  when={editingQuota() === entry.id}
+                                  fallback={
+                                    <div class="host__quota-value">
+                                      <span>{entry.space_quota}</span>
+                                      <Button
+                                        variant="quiet"
+                                        size="sm"
+                                        disabled={props.busy}
+                                        ariaLabel={t("console.admin.accounts.quota_edit_aria", {
+                                          email: identifier,
+                                        })}
+                                        onClick={() => beginQuotaEdit(entry)}
+                                      >
+                                        {t("console.admin.accounts.quota_edit")}
+                                      </Button>
+                                    </div>
+                                  }
+                                >
+                                  <div class="host__quota-editor">
+                                    <Input
+                                      type="number"
+                                      min={0}
+                                      max={100}
+                                      step="1"
+                                      value={quotaDraft()}
+                                      ref={(element) => {
+                                        quotaInput = element;
+                                      }}
+                                      ariaLabel={t("console.admin.accounts.quota_input_aria", {
+                                        email: identifier,
+                                      })}
+                                      ariaInvalid={quotaDraftValue() === null}
+                                      ariaDescribedBy={
+                                        quotaDraftValue() === null ? quotaErrorId : undefined
+                                      }
+                                      disabled={props.busy}
+                                      onInput={(event) => setQuotaDraft(event.currentTarget.value)}
+                                      onKeyDown={(event) => {
+                                        if (event.key === "Enter") {
+                                          event.preventDefault();
+                                          void saveQuota(entry);
+                                        } else if (event.key === "Escape") {
+                                          event.preventDefault();
+                                          cancelQuotaEdit();
+                                        }
+                                      }}
+                                    />
+                                    <Show when={quotaDraftValue() === null}>
+                                      <span
+                                        class="field__hint field__hint--warn"
+                                        id={quotaErrorId}
+                                        role="alert"
+                                      >
+                                        {t("console.admin.accounts.quota_range")}
+                                      </span>
+                                    </Show>
+                                    <div class="host__quota-actions">
+                                      <Button
+                                        variant="quiet"
+                                        size="sm"
+                                        disabled={props.busy}
+                                        onClick={cancelQuotaEdit}
+                                      >
+                                        {t("common.cancel")}
+                                      </Button>
+                                      <Button
+                                        variant="primary"
+                                        size="sm"
+                                        disabled={props.busy || quotaDraftValue() === null}
+                                        onClick={() => void saveQuota(entry)}
+                                      >
+                                        {t("common.save")}
+                                      </Button>
+                                    </div>
+                                  </div>
+                                </Show>
                               </td>
                             </Show>
                             <td data-label={t("console.admin.accounts.action")}>
