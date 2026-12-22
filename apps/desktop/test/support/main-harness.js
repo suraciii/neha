@@ -282,7 +282,7 @@ function loadMain(t, options = {}) {
       exit: () => {},
     },
     BrowserWindow: class {},
-    WebContentsView: class {},
+    WebContentsView: options.WebContentsView ?? class {},
     Tray: options.Tray,
     dialog: {
       showErrorBox: (title, message) => errors.push({ title, message }),

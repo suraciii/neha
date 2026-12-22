@@ -741,6 +741,13 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
     // address the User typed: a loopback address redirects to the Space's own
     // host, and that host holds the cookie.
     const origin = entry?.origin ?? key;
+    // Direct Spaces authenticate through their bridge's own capability cookies,
+    // which removeDirectSpace clears together with the bridge child.
+    const directSpace =
+      ctx.model.remotes.find(
+        (/** @type {{ url: string, direct?: unknown }} */ remote) =>
+          selection.originKey(remote.url) === key,
+      )?.direct !== undefined;
     // Cookies are scoped by hostname, not port or scheme. When another saved
     // view on the same hostname exists, a cookie seen for this origin may belong
     // to it; forget this row without touching any credential.
@@ -751,59 +758,61 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
     );
     let cookieName = null;
     let hostCookieName = null;
-    try {
-      const cookies = ambiguous ? [] : await session.defaultSession.cookies.get({ url: origin });
-      const candidates = cookies.filter(
-        (/** @type {{ name: string, value?: string }} */ item) =>
-          selection.isSpaceCookie(item.name) && item.value,
-      );
-      // Without one unambiguous Space credential, leave the server session and
-      // every cookie alone.
-      if (candidates.length === 1) {
-        cookieName = candidates[0].name;
-        const response = await send(origin, {
-          method: "POST",
-          path: "/api/logout/space",
-          headers: {
-            cookie: `${cookieName}=${candidates[0].value}`,
-            accept: "application/json",
-            "content-type": "application/json",
-          },
-          body: "{}",
-          timeout: 5_000,
-        });
-        if (!(response.status >= 200 && response.status < 300)) {
-          throw new Error(`the Space refused the sign-out (${response.status})`);
-        }
-      } else if (!ambiguous) {
-        // A SingleOrigin deployment has no separate Space credential: the Host
-        // Session is the only cookie, and the Host logs it out at the root.
-        const hosts = cookies.filter(
+    if (!directSpace) {
+      try {
+        const cookies = ambiguous ? [] : await session.defaultSession.cookies.get({ url: origin });
+        const candidates = cookies.filter(
           (/** @type {{ name: string, value?: string }} */ item) =>
-            selection.isHostCookie(item.name) && item.value,
+            selection.isSpaceCookie(item.name) && item.value,
         );
-        if (hosts.length === 1) {
-          const cookie = `${hosts[0].name}=${hosts[0].value}`;
-          const config = await ctx.fetchHostConfig(origin);
-          if (config?.address_mode === "single_origin") {
-            // Remember the verified cookie before the request: a failed or
-            // timed-out logout must still clear it from the browser.
-            hostCookieName = hosts[0].name;
-            const response = await sendSpaceRequest(origin, {
-              method: "POST",
-              path: "/api/host/logout",
-              headers: { accept: "application/json", cookie, "content-type": "application/json" },
-              body: "{}",
-              timeout: 5_000,
-            });
-            if (!(response.status >= 200 && response.status < 300)) {
-              throw new Error(`the deployment refused the sign-out (${response.status})`);
+        // Without one unambiguous Space credential, leave the server session and
+        // every cookie alone.
+        if (candidates.length === 1) {
+          cookieName = candidates[0].name;
+          const response = await send(origin, {
+            method: "POST",
+            path: "/api/logout/space",
+            headers: {
+              cookie: `${cookieName}=${candidates[0].value}`,
+              accept: "application/json",
+              "content-type": "application/json",
+            },
+            body: "{}",
+            timeout: 5_000,
+          });
+          if (!(response.status >= 200 && response.status < 300)) {
+            throw new Error(`the Space refused the sign-out (${response.status})`);
+          }
+        } else if (!ambiguous) {
+          // A SingleOrigin deployment has no separate Space credential: the Host
+          // Session is the only cookie, and the Host logs it out at the root.
+          const hosts = cookies.filter(
+            (/** @type {{ name: string, value?: string }} */ item) =>
+              selection.isHostCookie(item.name) && item.value,
+          );
+          if (hosts.length === 1) {
+            const cookie = `${hosts[0].name}=${hosts[0].value}`;
+            const config = await ctx.fetchHostConfig(origin);
+            if (config?.address_mode === "single_origin") {
+              // Remember the verified cookie before the request: a failed or
+              // timed-out logout must still clear it from the browser.
+              hostCookieName = hosts[0].name;
+              const response = await sendSpaceRequest(origin, {
+                method: "POST",
+                path: "/api/host/logout",
+                headers: { accept: "application/json", cookie, "content-type": "application/json" },
+                body: "{}",
+                timeout: 5_000,
+              });
+              if (!(response.status >= 200 && response.status < 300)) {
+                throw new Error(`the deployment refused the sign-out (${response.status})`);
+              }
             }
           }
         }
+      } catch (error) {
+        ctx.log("the Space did not confirm the sign-out:", errorMessage(error));
       }
-    } catch (error) {
-      ctx.log("the Space did not confirm the sign-out:", errorMessage(error));
     }
     if (cookieName !== null) await ctx.clearSpaceCookies(origin, cookieName);
     if (hostCookieName !== null) await ctx.clearSpaceCookies(origin, hostCookieName);
@@ -812,6 +821,13 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
       ctx.spaces.delete(entry.key);
       entry.view?.webContents.close();
       if (wasActive) ctx.activeKey = null;
+    }
+    // A direct Space owns its bridge child and private pairing state; removing
+    // the row stops both before the saved list forgets the key it used.
+    try {
+      await ctx.removeDirectSpace?.(key);
+    } catch (error) {
+      ctx.log("the direct Space bridge could not be stopped:", errorMessage(error));
     }
     ctx.spaceMonitor?.forget(key);
     ctx.writeModel(selection.withoutRemote(ctx.model, key));

@@ -2033,6 +2033,16 @@ async fn serve_screen(
             .parse()
             .map_err(|_| "the saved token is not usable".to_owned())?,
     );
+    // The bridge gate is a capability for the local bridge origin only; a
+    // request to any other origin never carries it.
+    if let Some(cookie) = config.bridge_cookie_for_url(&request.uri().to_string()) {
+        request.headers_mut().insert(
+            tokio_tungstenite::tungstenite::http::header::COOKIE,
+            cookie
+                .parse()
+                .map_err(|_| "the saved bridge cookie is not usable".to_owned())?,
+        );
+    }
     let config_socket = WebSocketConfig::default()
         .max_message_size(Some(MAX_SCREEN_FRAME_BYTES))
         .max_frame_size(Some(MAX_SCREEN_FRAME_BYTES));
@@ -2167,6 +2177,8 @@ mod tests {
             computer: "01890a5d-ac96-774b-bcce-b302099a8057".to_owned(),
             token: "machine-token".to_owned(),
             workspace: std::env::temp_dir(),
+            direct: None,
+            bridge: None,
         }
     }
 
@@ -3052,6 +3064,8 @@ mod tests {
                     computer: "01890a5d-ac96-774b-bcce-b302099a8057".to_owned(),
                     token: "machine-token".to_owned(),
                     workspace: std::env::temp_dir(),
+                    direct: None,
+                    bridge: None,
                 })
                 .with_machine(Some(machine.clone())),
         ))
@@ -3414,6 +3428,8 @@ mod tests {
             computer: "01890a5d-ac96-774b-bcce-b302099a8057".to_owned(),
             token: "machine-token".to_owned(),
             workspace: directory.path().to_path_buf(),
+            direct: None,
+            bridge: None,
         };
         let desktops = Arc::new(Desktops::new(directory.path(), DesktopSettings::default()));
         let runtimes: crate::resident::Runtimes = Arc::new(Mutex::new(HashMap::new()));

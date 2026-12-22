@@ -62,6 +62,9 @@ pub struct HostCredential {
     /// The selected Space, when one has been opened.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space_id: Option<String>,
+    /// The stable self-hosted direct target, when this sign-in pairs over P2P.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct: Option<crate::direct::DirectTarget>,
     /// Reachable Spaces and their origins. Tokens are never duplicated here:
     /// every entry is admitted by this credential's Host Session.
     #[serde(default)]
@@ -141,6 +144,7 @@ impl HostCredential {
                         credential.version
                     );
                 }
+                crate::direct::rewrite_credential_for_bridge(&mut credential);
                 Ok(credential)
             }
             Err(error) => Err(error).context("the saved deployment credential is corrupt"),
@@ -184,7 +188,20 @@ impl HostCredential {
     }
 
     /// Writes this sign-in to one explicit credential path.
+    ///
+    /// A direct credential is stored under its stable peer origin; the
+    /// ephemeral bridge URL is a per-process runtime detail and must never be
+    /// mistaken for the saved Space address.
     fn save_to(&self, path: &std::path::Path) -> Result<()> {
+        if let Some(direct) = &self.direct {
+            let peer = direct.peer_origin();
+            let mut stored = self.clone();
+            stored.url = peer.clone();
+            for space in &mut stored.spaces {
+                space.url = peer.clone();
+            }
+            return client::write_private(path, &serde_json::to_vec(&stored)?);
+        }
         client::write_private(path, &serde_json::to_vec(self)?)
     }
 
@@ -642,6 +659,7 @@ fn credential_from_parts(url: String, token: String, account: HostAccount) -> Ho
         token,
         account,
         space_id: None,
+        direct: None,
         spaces: Vec::new(),
     }
 }
@@ -1073,6 +1091,29 @@ pub async fn create_connect_pair(credential: &HostCredential) -> Result<ConnectP
         .post(format!("{}/api/host/connect/pair", credential.url))
         .bearer_auth(&credential.token)
         .json(&serde_json::json!({}))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+/// Mints one self-hosted direct pairing code for this Space.
+///
+/// A Space that did not start with `--direct` answers unavailable; callers
+/// that only add the direct option to a mixed QR ignore that answer.
+pub async fn direct_pair(
+    credential: &HostCredential,
+    computer_pair: bool,
+) -> Result<neha_host_api::routes::DirectPairResponse> {
+    let response = client()
+        .post(format!("{}/api/host/direct/pair", credential.url))
+        .bearer_auth(&credential.token)
+        .json(&neha_host_api::routes::DirectPairRequest { computer_pair })
         .send()
         .await
         .map_err(reqwest::Error::without_url)
@@ -2321,6 +2362,7 @@ mod tests {
             }))
             .expect("an Account"),
             space_id: None,
+            direct: None,
             spaces: Vec::new(),
         };
         let error = logout(&credential, true).await.unwrap_err().to_string();
@@ -2366,6 +2408,7 @@ mod tests {
             }))
             .expect("an Account"),
             space_id: None,
+            direct: None,
             spaces: Vec::new(),
         };
         assert!(
@@ -2643,6 +2686,7 @@ mod tests {
             }))
             .expect("an Account"),
             space_id: None,
+            direct: None,
             spaces: Vec::new(),
         };
         let answer = admin_grant_credit(
@@ -2775,6 +2819,7 @@ mod tests {
             }))
             .expect("an Account"),
             space_id: None,
+            direct: None,
             spaces: Vec::new(),
         };
 
@@ -2947,6 +2992,7 @@ mod tests {
             }))
             .expect("an Account"),
             space_id: None,
+            direct: None,
             spaces: Vec::new(),
         };
         let input = AdminMcpOAuthClientInput {
@@ -3073,6 +3119,7 @@ mod tests {
             }))
             .expect("an Account"),
             space_id: None,
+            direct: None,
             spaces: Vec::new(),
         };
         let directory = tempfile::tempdir().unwrap();
@@ -3173,6 +3220,7 @@ mod tests {
             }))
             .expect("an Account"),
             space_id: None,
+            direct: None,
             spaces: Vec::new(),
         };
         let directory = tempfile::tempdir().unwrap();
@@ -3716,8 +3764,16 @@ pub async fn space_credential(
     let handoff_url = reqwest::Url::parse(&body.url).context("the handoff is not a URL")?;
     // Validate the origin before using it. Native clients keep the Host Session
     // token; the browser's one-use /__auth exchange is not a CLI auth path.
-    let space_url =
+    let mut space_url =
         crate::computer::normalized_any_space_url(&handoff_url.origin().ascii_serialization())?;
+    // The handoff returns the deployment's own browser origin, which on a
+    // direct peer names the Space's loopback address, not the client's. Keep
+    // every Space request on the local bridge that actually reaches it.
+    if credential.direct.is_some()
+        && let Some(info) = crate::direct::installed_bridge()
+    {
+        space_url = info.url;
+    }
     space_from_handoff(credential, space_id, address, &space_url).await
 }
 
@@ -3755,7 +3811,7 @@ struct HostClient;
 
 impl HostClient {
     fn build(url: &str) -> reqwest::Client {
-        crate::client::no_redirect_http_builder(url)
+        crate::direct::with_gate_cookie(crate::client::no_redirect_http_builder(url), url)
             .build()
             .expect("a deployment HTTP client")
     }

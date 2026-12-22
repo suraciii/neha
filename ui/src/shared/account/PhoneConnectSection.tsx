@@ -60,6 +60,9 @@ export default function PhoneConnectSection(props: {
   // an external origin, or a Hosted single-Space deployment. The client only
   // shows the entry it can complete.
   const available = () => props.deployment?.connect_enabled === true;
+  // A self-hosted direct Space without a web origin still lets the Neha app
+  // pair over the encrypted tunnel. Older servers omit the field.
+  const directAvailable = () => props.deployment?.direct_access === true;
   // Only the Local Space on this computer can open the shell's Remote Access
   // settings. A Space hosted on another computer has no desktop page to open,
   // so the button would click with no effect.
@@ -92,6 +95,9 @@ export default function PhoneConnectSection(props: {
             }
           >
             <div class="settings-account__device-body">
+              <Show when={directAvailable()}>
+                <DirectConnectPanel />
+              </Show>
               <Show
                 when={canOpenRemoteAccess()}
                 fallback={
@@ -130,19 +136,67 @@ export default function PhoneConnectSection(props: {
                 </div>
               </div>
               <Show when={props.inline !== true && open()}>
-                <PhoneConnectView onClose={() => setOpen(false)} />
+                <PhoneConnectView direct={directAvailable()} onClose={() => setOpen(false)} />
               </Show>
             </div>
           }
         >
-          <PhoneConnectView inline onClose={() => setOpen(false)} />
+          <PhoneConnectView inline direct={directAvailable()} onClose={() => setOpen(false)} />
         </Show>
       </Show>
     </Show>
   );
 }
 
-function PhoneConnectView(props: { inline?: boolean; onClose: () => void }) {
+function DirectConnectPanel() {
+  const [code, setCode] = createSignal<string | null>(null);
+  const [failed, setFailed] = createSignal(false);
+  const [busy, setBusy] = createSignal(false);
+  async function create(): Promise<void> {
+    if (busy()) return;
+    setBusy(true);
+    setFailed(false);
+    try {
+      const answer = await api.directPair(false);
+      if (answer.code) setCode(answer.code);
+    } catch {
+      setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div class="phone-connect__qr">
+      <p class="panel__note">{t("settings.account.phone.directHint")}</p>
+      <Show
+        when={code()}
+        fallback={
+          <>
+            <div class="invite__actions">
+              <Button variant="quiet" disabled={busy()} onClick={() => void create()}>
+                {busy() ? t("common.working") : t("settings.account.phone.directAction")}
+              </Button>
+            </div>
+            <Show when={failed()}>
+              <p class="panel__note" role="alert">
+                {t("settings.account.phone.directFailed")}
+              </p>
+            </Show>
+          </>
+        }
+      >
+        {(value) => (
+          <>
+            <QrCode value={value()} label={t("settings.account.phone.directQr")} />
+            <code class="invite__link mono">{value()}</code>
+          </>
+        )}
+      </Show>
+    </div>
+  );
+}
+
+function PhoneConnectView(props: { inline?: boolean; direct?: boolean; onClose: () => void }) {
   const [state, setState] = createSignal<PairState>("opening");
   const [pair, setPair] = createSignal<ConnectPairResponse | null>(null);
   const [waiting, setWaiting] = createSignal<{ code: string; client: string } | null>(null);
@@ -240,7 +294,16 @@ function PhoneConnectView(props: { inline?: boolean; onClose: () => void }) {
     try {
       const answer = await api.connectPair();
       if (disposed || run !== generation) return;
-      setPair(answer);
+      let connectUrl = answer.connect_url;
+      if (props.direct === true) {
+        try {
+          const direct = await api.directPair(false);
+          if (direct.code) connectUrl = `${connectUrl}#p2p=${direct.code}`;
+        } catch {
+          // A server without direct access still answers the web pairing.
+        }
+      }
+      setPair({ ...answer, connect_url: connectUrl });
       setState("idle");
       schedulePoll(run);
     } catch (reason) {

@@ -1,0 +1,77 @@
+[package]
+name = "neha-p2p"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.arch]
+layer = "infra"
+
+[features]
+default = []
+# The embedded `iroh-relay` server policy, the relay configuration loader and
+# the `neha-p2p-relay` binary. Desktop and CLI clients do not compile the
+# relay server's certificate/ACME dependencies.
+relay-server = [
+  "dep:clap",
+  "dep:serde",
+  "dep:toml",
+  "dep:tracing-subscriber",
+  "iroh-relay/server",
+  "tokio/rt-multi-thread",
+  "tokio/signal",
+]
+
+[[bin]]
+name = "neha-p2p-relay"
+path = "src/bin/neha-p2p-relay.rs"
+required-features = ["relay-server"]
+test = false
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+required-features = ["relay-server"]
+
+[dependencies]
+axum = { workspace = true, features = ["ws"] }
+base64.workspace = true
+clap = { workspace = true, optional = true }
+hmac.workspace = true
+hyper = { workspace = true, features = ["server", "http1"] }
+hyper-util = { workspace = true, features = ["tokio"] }
+iroh.workspace = true
+iroh-relay.workspace = true
+neha-net = { path = "../neha-net" }
+netwatch.workspace = true
+rand.workspace = true
+rustls = { workspace = true, features = ["aws_lc_rs"] }
+serde = { workspace = true, features = ["derive"], optional = true }
+sha2.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+toml = { workspace = true, optional = true }
+tower = { workspace = true, features = ["util"] }
+tracing.workspace = true
+tracing-subscriber = { workspace = true, optional = true }
+url.workspace = true
+
+[dev-dependencies]
+anyhow.workspace = true
+bytes.workspace = true
+ed25519-dalek.workspace = true
+futures-util.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["client", "server", "http1"] }
+hyper-util = { workspace = true, features = ["tokio"] }
+rcgen = "0.14"
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio-tungstenite.workspace = true
+tower = { workspace = true, features = ["util"] }
+
+[lints]
+workspace = true

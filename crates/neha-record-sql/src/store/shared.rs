@@ -825,6 +825,66 @@ macro_rules! common_record_backend_methods {
         })
     }
 
+    fn upsert_p2p_peer( &self, peer: crate::store::P2pPeer, ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            self.fenced_aux_write_op(move |mut exec| Box::pin(async move { auxiliary::upsert_p2p_peer(
+                                &mut exec, &peer,
+                            )
+                            .await }))
+                .await
+                .map_err(StoreError::from)
+        })
+    }
+
+    fn p2p_peers( &self, ) -> BoxFuture<'_, Result<Vec<crate::store::P2pPeer>, StoreError>> {
+        Box::pin(async move {
+            self.read_op(move |mut exec| Box::pin(async move { auxiliary::p2p_peers(&mut exec).await }))
+                .await
+                .map_err(StoreError::from)
+        })
+    }
+
+    fn active_p2p_peers( &self, ) -> BoxFuture<'_, Result<Vec<crate::store::P2pPeer>, StoreError>> {
+        Box::pin(async move {
+            self.read_op(move |mut exec| Box::pin(async move { auxiliary::active_p2p_peers(&mut exec).await }))
+                .await
+                .map_err(StoreError::from)
+        })
+    }
+
+    fn revoke_p2p_peers_for_session( &self, session: Id, now: neha::time::Timestamp, ) -> BoxFuture<'_, Result<Vec<String>, StoreError>> {
+        Box::pin(async move {
+            self.fenced_aux_write_op(move |mut exec| Box::pin(async move { auxiliary::revoke_p2p_peers_for_session(
+                                &mut exec, session, now,
+                            )
+                            .await }))
+                .await
+                .map_err(StoreError::from)
+        })
+    }
+
+    fn revoke_p2p_peers_for_computer( &self, computer: Id, now: neha::time::Timestamp, ) -> BoxFuture<'_, Result<Vec<String>, StoreError>> {
+        Box::pin(async move {
+            self.fenced_aux_write_op(move |mut exec| Box::pin(async move { auxiliary::revoke_p2p_peers_for_computer(
+                                &mut exec, computer, now,
+                            )
+                            .await }))
+                .await
+                .map_err(StoreError::from)
+        })
+    }
+
+    fn revoke_p2p_peers_for_owner( &self, owner: Id, now: neha::time::Timestamp, ) -> BoxFuture<'_, Result<Vec<String>, StoreError>> {
+        Box::pin(async move {
+            self.fenced_aux_write_op(move |mut exec| Box::pin(async move { auxiliary::revoke_p2p_peers_for_owner(
+                                &mut exec, owner, now,
+                            )
+                            .await }))
+                .await
+                .map_err(StoreError::from)
+        })
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     fn set_member_quota(&self, quota: StoredMemberQuota) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {

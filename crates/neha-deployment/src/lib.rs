@@ -19,7 +19,7 @@ pub(crate) mod runtime;
 mod tests;
 
 pub use runtime::{
-    DeploymentRuntime, DrainPolicy, Hosting, RunningHosting, local_domain,
+    DeploymentRuntime, DirectOptions, DrainPolicy, Hosting, RunningHosting, local_domain,
     validate_cluster_single_origin_origin,
 };
 

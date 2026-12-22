@@ -107,6 +107,10 @@ pub(super) enum ComputerCommand {
         /// Print the token and its lifetime as JSON.
         #[arg(long)]
         json: bool,
+        /// Mint a self-hosted direct connect code that pairs a Local Computer
+        /// over P2P, for a Space started with `--direct`.
+        #[arg(long)]
+        direct: bool,
     },
     /// Run this container as a Hosted Computer worker.
     Worker,
@@ -403,6 +407,53 @@ pub(super) enum ProcessCommand {
     },
 }
 
+/// Mints one self-hosted direct Computer connect code for another machine.
+async fn direct_pair_token(name: Option<&str>, json: bool) -> Result<()> {
+    if name.is_some() {
+        bail!(
+            "--name applies to a one-time pairing token; the machine names the Computer it \
+             creates when it redeems a direct code"
+        );
+    }
+    // A CLI signed in through direct access reaches its Host Session through
+    // the local bridge. `neha computer` skips the startup bridge, so install it
+    // here before asking the Space for a code.
+    if crate::host::HostCredential::load().is_ok_and(|credential| credential.direct.is_some()) {
+        crate::direct::bootstrap_saved_credential()
+            .await
+            .context("the local bridge could not start")?;
+    }
+    let credential = crate::host::HostCredential::load()?;
+    let issued = crate::host::direct_pair(&credential, true)
+        .await
+        .context("cannot create a direct pairing code")?;
+    if issued.code.trim().is_empty() {
+        bail!("the Space answered with an empty direct pairing code");
+    }
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "code": issued.code,
+                "expires_in": issued.expires_in,
+            }))?
+        );
+    } else {
+        println!(
+            "Direct pairing code (expires in {} minutes; works once):",
+            issued.expires_in.div_ceil(60)
+        );
+        println!("  {}", issued.code);
+        println!();
+        println!("On the machine you want to add, run:");
+        println!("  neha computer pair --connect");
+        println!(
+            "and paste the code when asked, or pipe it to `neha computer pair --connect-stdin`."
+        );
+    }
+    Ok(())
+}
+
 pub(super) async fn run(command: ComputerCommand) -> Result<()> {
     match command {
         ComputerCommand::Pair {
@@ -442,32 +493,36 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
                 )?;
             }
         }
-        ComputerCommand::PairToken { name, json } => {
-            let credential = Credential::load()?;
-            let issued = client::create_pair_token(&credential, name.as_deref())
-                .await
-                .context("cannot create a pairing token")?;
-            if json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&serde_json::json!({
-                        "token": issued.token,
-                        "expires_in": issued.expires_in,
-                    }))?
-                );
+        ComputerCommand::PairToken { name, json, direct } => {
+            if direct {
+                direct_pair_token(name.as_deref(), json).await?;
             } else {
-                println!(
-                    "Pairing token (expires in {} minutes; works once):",
-                    issued.expires_in.div_ceil(60)
-                );
-                println!("  {}", issued.token);
-                println!();
-                println!("On the machine you want to add, run:");
-                println!(
-                    "  neha computer pair --connect --space {}",
-                    credential.url.trim_end_matches('/')
-                );
-                println!("and paste the token when asked.");
+                let credential = Credential::load()?;
+                let issued = client::create_pair_token(&credential, name.as_deref())
+                    .await
+                    .context("cannot create a pairing token")?;
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "token": issued.token,
+                            "expires_in": issued.expires_in,
+                        }))?
+                    );
+                } else {
+                    println!(
+                        "Pairing token (expires in {} minutes; works once):",
+                        issued.expires_in.div_ceil(60)
+                    );
+                    println!("  {}", issued.token);
+                    println!();
+                    println!("On the machine you want to add, run:");
+                    println!(
+                        "  neha computer pair --connect --space {}",
+                        credential.url.trim_end_matches('/')
+                    );
+                    println!("and paste the token when asked.");
+                }
             }
         }
         ComputerCommand::Run { space, workspace } => {

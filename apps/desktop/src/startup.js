@@ -9,7 +9,7 @@
  * line protocol testable without spawning a Space.
  *
  * @param {string} line
- * @returns {{ listening?: string, setup?: string, browser?: string, relay?: "connected" | "disconnected" | "auth_failed", relayOrigin?: string } | null}
+ * @returns {{ listening?: string, setup?: string, browser?: string, relay?: "connected" | "disconnected" | "auth_failed", relayOrigin?: string, direct?: "ready", directSlug?: string, directRelay?: "connected" | "disconnected" | "auth_failed" } | null}
  */
 function parseStartupLine(line) {
   // The whole line must be one relay status: a log line that merely mentions
@@ -25,6 +25,21 @@ function parseStartupLine(line) {
     // status is not a status line the CLI prints.
     if (relay[2]) return null;
     return { relay: /** @type {"disconnected" | "auth_failed"} */ (relay[1]) };
+  }
+
+  // `neha serve --direct` reports when its P2P endpoint is reachable. The
+  // slug is public (it names the peer origin), never a secret.
+  const direct = line.match(/^Direct access: ready ([a-z0-9]+)[ \t]*$/);
+  if (direct) return { direct: "ready", directSlug: direct[1] };
+
+  // Optional state line a direct relay may print; only a whole line counts.
+  const directRelay = line.match(
+    /^Direct relay status: (connected|disconnected|auth_failed)[ \t]*$/,
+  );
+  if (directRelay) {
+    return {
+      directRelay: /** @type {"connected" | "disconnected" | "auth_failed"} */ (directRelay[1]),
+    };
   }
 
   const listening = line.match(/Neha is listening on (http:\/\/\S+)/);

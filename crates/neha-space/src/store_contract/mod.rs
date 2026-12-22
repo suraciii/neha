@@ -11,6 +11,7 @@ use std::time::Duration;
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind};
 use neha::role::Role;
+use neha::time::Timestamp;
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -20,7 +21,7 @@ use crate::identity::{
     PairingState,
 };
 use crate::secrets::{Secrets, SecretsError};
-use neha_record_sql::store::{AppendRequest, ReasoningWrite, Store};
+use neha_record_sql::store::{AppendRequest, P2pPeer, P2pPeerKind, ReasoningWrite, Store};
 
 #[cfg(feature = "postgres")]
 mod postgres_fixture;
@@ -660,6 +661,21 @@ async fn invalidate_restored_credentials_clears_identity_rows<F: ContractFixture
         .put_secret("provider:keep".to_owned(), b"stay".to_vec())
         .await
         .unwrap();
+    fixture
+        .store
+        .upsert_p2p_peer(P2pPeer {
+            peer_endpoint_id: "restore-peer".to_owned(),
+            kind: P2pPeerKind::Client,
+            owner_user_id: owner,
+            session_id: Some(Id::new()),
+            computer_id: Some(computer),
+            device_name: "Restored Laptop".to_owned(),
+            created_at: Timestamp::UNIX_EPOCH,
+            revoked_at: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(fixture.store.p2p_peers().await.unwrap().len(), 1);
 
     fixture
         .store
@@ -703,6 +719,10 @@ async fn invalidate_restored_credentials_clears_identity_rows<F: ContractFixture
             .unwrap()
             .as_deref(),
         Some(&b"stay"[..])
+    );
+    assert!(
+        fixture.store.p2p_peers().await.unwrap().is_empty(),
+        "a restored Space invalidates every pre-restore P2P peer"
     );
 }
 

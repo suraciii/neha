@@ -9,6 +9,7 @@ use std::io::{IsTerminal as _, Write};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
+use neha_host_api::routes::{ConnectPairResponse, DirectPairResponse};
 use qrcodegen::{QrCode, QrCodeEcc};
 use reqwest::StatusCode;
 
@@ -42,28 +43,98 @@ pub(super) async fn run(command: ConnectQr) -> Result<()> {
             (config.connect_enabled == Some(true) && config.root_origin.starts_with("https://"))
                 .then(|| config.root_origin.trim_end_matches('/').to_owned())
         });
+    // A direct Space can pair a signed-in phone with a self-hosted code. An
+    // older Space, or one not started with `--direct`, answers unavailable
+    // and keeps the older QR flow.
+    let direct = direct_pair_code(&credential).await?;
     let Some(base) = base else {
+        if let Some(code) = direct {
+            print_direct_code(&code);
+            return Ok(());
+        }
         bail!(
             "this Space has no address a phone can reach; start a Local Space with \
              `neha serve --domain <host>` or enable Remote Access in the desktop app"
         );
     };
+    let direct_code = direct.as_ref().map(|pair| pair.code.as_str());
     if !command.watch {
-        let url = format!("{}/connect", base.trim_end_matches('/'));
+        let url = match direct_code {
+            Some(code) => direct_connect_url(&base, code),
+            None => format!("{}/connect", base.trim_end_matches('/')),
+        };
         print_qr(&url)?;
         println!();
-        println!("Scan this code with your phone, or open it in the phone's browser:");
-        println!("  {url}");
-        println!("Then approve the code it shows with `neha device approve <CODE>`.");
+        if direct_code.is_some() {
+            println!("Scan this code with your phone, or open it in the phone's browser:");
+            println!("  {url}");
+        } else {
+            println!("Scan this code with your phone, or open it in the phone's browser:");
+            println!("  {url}");
+            println!("Then approve the code it shows with `neha device approve <CODE>`.");
+        }
         return Ok(());
     }
-    let _ = base;
-    watch(credential).await
+    let mut pair = host::create_connect_pair(&credential).await?;
+    if let Some(code) = direct_code {
+        pair.connect_url = append_direct_code(&pair.connect_url, code);
+    }
+    watch(credential, pair).await
+}
+
+/// Mints a direct connect code for a phone when this Space offers direct
+/// pairing.
+///
+/// An unavailable endpoint keeps the older QR flow; a session the deployment
+/// no longer accepts stays an error.
+async fn direct_pair_code(credential: &HostCredential) -> Result<Option<DirectPairResponse>> {
+    match host::direct_pair(credential, false).await {
+        Ok(pair) if !pair.code.trim().is_empty() => Ok(Some(pair)),
+        Ok(_) => Ok(None),
+        Err(error) => {
+            if error
+                .downcast_ref::<host::HostRefusal>()
+                .is_some_and(|refusal| refusal.status() == StatusCode::UNAUTHORIZED)
+            {
+                return Err(error.context(
+                    "the saved deployment session is no longer valid; run `neha login` again",
+                ));
+            }
+            Ok(None)
+        }
+    }
+}
+
+/// Returns the `/connect` link a phone scans for one direct connect code.
+fn direct_connect_url(base: &str, code: &str) -> String {
+    format!("{}/connect#p2p={}", base.trim_end_matches('/'), code)
+}
+
+/// Appends one direct connect code to an existing `/connect` link.
+fn append_direct_code(connect_url: &str, code: &str) -> String {
+    let separator = if !connect_url.contains('#') {
+        "#"
+    } else if connect_url.ends_with('#') || connect_url.ends_with('&') {
+        ""
+    } else {
+        "&"
+    };
+    format!("{connect_url}{separator}p2p={code}")
+}
+
+/// Prints one direct connect code when the Space has no web address for a QR.
+fn print_direct_code(pair: &DirectPairResponse) {
+    println!(
+        "Direct connect code (expires in {} minutes; works once):",
+        pair.expires_in.div_ceil(60).max(1)
+    );
+    println!("  {}", pair.code);
+    println!();
+    println!("On the phone, run `neha login --connect` and paste this code.");
 }
 
 /// Shows each scanned phone and asks the terminal to approve it.
-async fn watch(credential: HostCredential) -> Result<()> {
-    let pair = host::create_connect_pair(&credential).await?;
+async fn watch(credential: HostCredential, pair: ConnectPairResponse) -> Result<()> {
     print_qr(&pair.connect_url)?;
     println!();
     println!("Scan this code with your phone, or open it there:");
@@ -207,12 +278,100 @@ fn print_qr(text: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{PollFailure, classify_poll_failure};
-    use crate::host::HostRefusal;
+    use super::{
+        PollFailure, append_direct_code, classify_poll_failure, direct_connect_url,
+        direct_pair_code,
+    };
+    use crate::host::{HostCredential, HostCredentialKind, HostRefusal};
     use reqwest::StatusCode;
 
     fn refusal(status: StatusCode) -> anyhow::Error {
         anyhow::Error::new(HostRefusal::for_test(status))
+    }
+
+    fn credential(url: &str) -> HostCredential {
+        HostCredential {
+            version: 1,
+            kind: HostCredentialKind::Host,
+            url: url.to_owned(),
+            token: "session-token".to_owned(),
+            account: neha_host_api::HostAccount {
+                id: neha::id::Id::new(),
+                email: None,
+                username: None,
+                email_verified: false,
+                display_name: "Ada".to_owned(),
+                is_operator: false,
+                space_quota: 0,
+                status: "active".to_owned(),
+                created_at: 0,
+            },
+            space_id: None,
+            direct: None,
+            spaces: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_direct_code_rides_the_connect_link_fragment() {
+        let code = "neha-connect/1:abc-def_ghi";
+        let link = direct_connect_url("https://space.example.com/", code);
+        assert_eq!(
+            link,
+            format!("https://space.example.com/connect#p2p={code}")
+        );
+        assert_eq!(
+            crate::direct::extract_connect_code(&link).as_deref(),
+            Some(code)
+        );
+
+        let watched = append_direct_code("https://space.example.com/connect?pair=nonce", code);
+        assert_eq!(
+            watched,
+            format!("https://space.example.com/connect?pair=nonce#p2p={code}")
+        );
+        assert_eq!(
+            crate::direct::extract_connect_code(&watched).as_deref(),
+            Some(code)
+        );
+        assert_eq!(
+            append_direct_code("https://space.example.com/connect#p2p=old", code),
+            format!("https://space.example.com/connect#p2p=old&p2p={code}")
+        );
+        assert_eq!(
+            append_direct_code("https://space.example.com/connect#", code),
+            format!("https://space.example.com/connect#p2p={code}")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_space_without_direct_access_keeps_the_older_connect_flow() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a listener");
+        let base = format!("http://{}", listener.local_addr().expect("an address"));
+        let app = axum::Router::new().route(
+            "/api/host/direct/pair",
+            axum::routing::post(|| async {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    axum::Json(serde_json::json!({
+                        "code": "internal",
+                        "message": "the Space could not be opened",
+                    })),
+                )
+            }),
+        );
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        assert!(
+            direct_pair_code(&credential(&base))
+                .await
+                .expect("an unavailable endpoint is not a failure")
+                .is_none()
+        );
+        server.abort();
     }
 
     #[test]

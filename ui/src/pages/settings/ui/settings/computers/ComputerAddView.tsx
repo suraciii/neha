@@ -2,7 +2,7 @@
 // needs. The section owns which stage is open and its head and Escape layers;
 // this view owns the draft forms and the pairing and create submissions.
 import { createEffect, createSignal, onCleanup, Show } from "solid-js";
-import type { Computer } from "@/shared/api";
+import { api, type Computer } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { formatHourlyRate } from "@/shared/lib/usage";
 import Button from "@/shared/ui/Button";
@@ -37,6 +37,11 @@ export default function ComputerAddView(props: { ctx: ComputersViewContext }) {
   const { computeSupported, computeRate, desktopQuotaFull } = model;
   const [generatingToken, setGeneratingToken] = createSignal(false);
   const [tokenError, setTokenError] = createSignal(false);
+  const [directCode, setDirectCode] = createSignal<{ code: string; expires_in: number } | null>(
+    null,
+  );
+  const [generatingDirect, setGeneratingDirect] = createSignal(false);
+  const [directError, setDirectError] = createSignal(false);
   // Generation answers belong to the pair stage that asked for them. Leaving
   // the stage or the page bumps this number, so a slow answer is dropped
   // instead of writing a token the User already left back into section state.
@@ -106,6 +111,22 @@ export default function ComputerAddView(props: { ctx: ComputersViewContext }) {
       setComputerSharing("exclusive");
       sectionProps.onNote("settings.computers.create.done");
       ctx.leaveAdd();
+    }
+  }
+
+  // A Local Space with direct access can pair a computer with a compact
+  // encrypted code instead of a web-reachable origin and one-time token.
+  async function generateDirectCode(): Promise<void> {
+    if (sectionProps.busy || generatingDirect()) return;
+    setDirectError(false);
+    setGeneratingDirect(true);
+    try {
+      const created = await api.directPair(true);
+      if (created.code) setDirectCode(created);
+    } catch {
+      setDirectError(true);
+    } finally {
+      setGeneratingDirect(false);
     }
   }
 
@@ -285,6 +306,48 @@ export default function ComputerAddView(props: { ctx: ComputersViewContext }) {
                 <p class="field__hint">{t("settings.computers.pair.token.after")}</p>
               </>
             )}
+          </Show>
+          <Show when={sectionProps.isLocalDeployment}>
+            <div class="computers-add__token-actions">
+              <Button
+                variant="quiet"
+                loading={generatingDirect()}
+                disabled={sectionProps.busy}
+                onClick={() => void generateDirectCode()}
+              >
+                {t("settings.computers.pair.direct.generate")}
+              </Button>
+            </div>
+            <Show when={directError()}>
+              <span class="field__error" role="alert">
+                {t("settings.computers.pair.direct.error")}
+              </span>
+            </Show>
+            <Show when={directCode()}>
+              {(current) => (
+                <>
+                  <div class="computers-add__address">
+                    <span class="field__label">{t("settings.computers.pair.direct.label")}</span>
+                    <code class="mono computers-add__address-value">{current().code}</code>
+                    <CopyButton
+                      value={current().code}
+                      label={t("settings.computers.pair.direct.copy")}
+                      copiedLabel={t("settings.computers.pair.direct.copied")}
+                      failedLabel={t("settings.computers.pair.direct.copyFailed")}
+                    />
+                  </div>
+                  <p class="field__hint">
+                    {t("settings.computers.pair.direct.expiry", {
+                      minutes: Math.max(1, Math.round(current().expires_in / 60)),
+                    })}
+                  </p>
+                  <CommandSnippet
+                    command="neha computer pair --connect"
+                    description="settings.computers.pair.direct.commandHint"
+                  />
+                </>
+              )}
+            </Show>
           </Show>
           <p class="field__hint">
             {t("settings.computers.pair.linuxOneStep.before")}{" "}

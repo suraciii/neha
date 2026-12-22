@@ -55,6 +55,18 @@ pub(crate) async fn computer_revoke(
             "the Computer's channel did not stop; try revoking it again",
         ));
     }
+    if let Err(error) = context
+        .store
+        .revoke_p2p_peers_for_computer(computer, neha::time::Timestamp::now())
+        .await
+    {
+        tracing::warn!(
+            target: "neha::p2p",
+            event = "p2p.peers.revoke_computer.failed",
+            error_message = neha::diagnostics::scrub_error(&error.to_string()).as_str(),
+            "a revoked Computer could not stamp its direct peers"
+        );
+    }
     // The revoke withdrew every credential for this Computer while the
     // revocation gate was held, so this answer describes the unpaired state
     // the command just produced. The record stays: the Computer is offline,
@@ -1095,6 +1107,18 @@ async fn computer_delete_with_space(
         return recorded_outcome(context.store, command_id).await;
     }
     context.links.clear_metadata(computer);
+    if let Err(error) = context
+        .store
+        .revoke_p2p_peers_for_computer(computer, neha::time::Timestamp::now())
+        .await
+    {
+        tracing::warn!(
+            target: "neha::p2p",
+            event = "p2p.peers.revoke_computer.failed",
+            error_message = neha::diagnostics::scrub_error(&error.to_string()).as_str(),
+            "a deleted Computer could not stamp its direct peers"
+        );
+    }
     if kind == "hosted" {
         finish_hosted_delete(context, computer, deleted_archive).await;
     }

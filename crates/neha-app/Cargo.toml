@@ -63,6 +63,7 @@ neha-gateway = { path = "../neha-gateway", optional = true }
 neha-host = { path = "../neha-host" }
 neha-host-api = { path = "../neha-host-api" }
 neha-net = { path = "../neha-net" }
+neha-p2p = { path = "../neha-p2p" }
 neha-record = { path = "../neha-record" }
 neha-record-sql = { path = "../neha-record-sql" }
 neha-relay = { path = "../neha-relay" }

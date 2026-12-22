@@ -16,6 +16,7 @@ members = [
     "crates/neha-mcp",
     "crates/neha-model-client",
     "crates/neha-net",
+    "crates/neha-p2p",
     "crates/neha-record",
     "crates/neha-record-sql",
     "crates/neha-relay",
@@ -60,6 +61,8 @@ http-body = "1"
 http-body-util = "0.1"
 hyper = { version = "1", default-features = false }
 hyper-util = { version = "0.1", default-features = false }
+iroh = { version = "=1.7.0", default-features = false, features = ["tls-aws-lc-rs"] }
+iroh-relay = { version = "=1.7.0", default-features = false, features = ["tls-aws-lc-rs"] }
 jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
 jiff = { version = "1.0", default-features = false, features = ["std", "serde"] }
 json-subscriber = { version = "0.3.1", features = ["tracing-log"] }
@@ -73,6 +76,7 @@ lettre = { version = "0.11.26", default-features = false, features = [
   "tokio1-rustls-tls",
 ] }
 libc = "0.2"
+netwatch = "0.20"
 proptest = "1"
 rand = "0.10"
 rustls = { version = "0.23", default-features = false }

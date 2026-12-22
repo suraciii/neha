@@ -2209,28 +2209,31 @@ async fn postgres_startup_opens_after_expand_and_refuses_without_the_additive_ob
         .await
         .unwrap();
 
-    // Without the additive schema 63 table the runtime admission refuses and
+    // Without an additive schema 63/64 table the runtime admission refuses and
     // names the owner-side expansion, exactly as a Pod without the owner URL
-    // sees it.
-    sqlx::query("DROP TABLE digest_watermarks")
-        .execute(&admin)
-        .await
-        .unwrap();
-    let error = match Store::open_postgres((*pool).clone(), space).await {
-        Ok(_) => panic!("startup accepted a schema without digest_watermarks"),
-        Err(error) => error,
-    };
-    assert!(
-        error.to_string().contains("migrate-schema --expand"),
-        "{error}"
-    );
+    // sees it. Each table is checked on its own.
+    for table in ["p2p_peers", "digest_watermarks"] {
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
+            .execute(&admin)
+            .await
+            .unwrap();
+        let error = match Store::open_postgres((*pool).clone(), space).await {
+            Ok(_) => panic!("startup accepted a schema without {table}"),
+            Err(error) => error,
+        };
+        assert!(
+            error.to_string().contains("migrate-schema --expand"),
+            "{table}: {error}"
+        );
 
-    // Expand repairs the schema; a normal rolling restart then opens the Space.
-    let mut connection = admin.acquire().await.unwrap();
-    crate::postgres::schema::expand_space_in_tx(&mut connection)
-        .await
-        .unwrap();
-    drop(connection);
+        // Expand repairs the schema; a normal rolling restart then opens the
+        // Space.
+        let mut connection = admin.acquire().await.unwrap();
+        crate::postgres::schema::expand_space_in_tx(&mut connection)
+            .await
+            .unwrap();
+        drop(connection);
+    }
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {schema} TO neha_runtime;\n\
          REVOKE UPDATE, DELETE ON {schema}.events FROM neha_runtime"

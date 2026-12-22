@@ -352,10 +352,13 @@ const core = {
   "desktop.local.title": "This computer",
   "desktop.remote.clear": "Clear address",
   "desktop.remote.title": "Connect to Neha remotely",
-  "desktop.remote.url": "Invitation link or Space address",
+  "desktop.remote.url": "Invitation link, connect code, or Space address",
   "desktop.remoteAccess.clearToken": "Clear saved invite token",
   "desktop.remoteAccess.clearTokenHint":
     "Removes the saved invite token from this computer. Relay Remote Access turns off if it was on.",
+  "desktop.remoteAccess.direct": "Direct access",
+  "desktop.remoteAccess.directHint":
+    "Let other devices reach this Local Space with a connect code. Works on your local network, or through your own direct relay.",
   "desktop.remoteAccess.enable": "Enable Remote Access",
   "desktop.remoteAccess.enableHint":
     "Adds an external HTTPS origin beside the loopback origin, so phones and other computers can reach this Local Space.",
@@ -426,6 +429,7 @@ const core = {
   "desktop.remoteAccess.showPairing": "Show phone pairing QR",
   "desktop.remoteAccess.statusOff": "Off",
   "desktop.remoteAccess.statusOn": "On",
+  "desktop.remoteAccess.statusDirect": "Direct",
   "desktop.remoteAccess.tailscale": "Tailscale",
   "desktop.remoteAccess.tailscaleNote":
     "Tailnet-only; do not use Funnel. Enable HTTPS certificates once.",
@@ -445,6 +449,7 @@ const core = {
     "The saved invite token was cleared and Remote Access was turned off.",
   "desktop.remoteAccess.trustNote":
     "A relay or TLS proxy can see decrypted traffic and cookies. Use a relay or proxy you run or trust.",
+  "desktop.remoteAccess.web.title": "Web and relay access (optional)",
   "desktop.spaces.title": "Your Spaces",
   "desktop.starting": "Starting…",
   "desktop.thisComputer.text": "Start a private Space here.",
@@ -757,6 +762,11 @@ const core = {
   "settings.account.phone.approved": "Phone connected",
   "settings.account.phone.approved.hint": "The phone is signed in and listed under Sessions.",
   "settings.account.phone.cantScan": "Can't scan?",
+  "settings.account.phone.directHint":
+    "Scan with Neha on Android, iOS, or another computer. To open in a phone browser, add a web address in Remote Access.",
+  "settings.account.phone.directAction": "Show direct code",
+  "settings.account.phone.directQr": "Direct connection code",
+  "settings.account.phone.directFailed": "Direct access is not available right now.",
   "settings.account.phone.close": "Close",
   "settings.account.phone.deny": "Deny",
   "settings.account.phone.denied": "Request declined",
@@ -921,15 +931,15 @@ const core = {
   "spaces.add.connecting": "Connecting…",
   "spaces.add.failed": "That Space could not be added. Check the address and try again.",
   "spaces.add.hint":
-    "Paste a Space address, or an invitation link that Space served. To join another Space on a multi-Space deployment, use Your Spaces below.",
-  "spaces.add.invalid": "Enter a Space address such as https://space.example.com.",
+    "Paste a Space address, a direct connect code, or a link that Space served. To join another Space on a multi-Space deployment, use Your Spaces below.",
+  "spaces.add.invalid": "Enter a Space address, a direct connect code, or a link the Space served.",
   "spaces.add.denied": "That sign-in was declined. Connect again to retry.",
   "spaces.add.expired": "That sign-in expired. Connect again.",
   "spaces.add.waiting": "Continue in your browser",
   "spaces.add.waitingHint":
     "Neha opens when you confirm. If you closed the browser, cancel and connect again.",
   "spaces.add.placeholder": "https://space.example.com",
-  "spaces.add.url": "Space address",
+  "spaces.add.url": "Space address or connect code",
   "spaces.add.yourSpaces": "Your Spaces",
   "spaces.add.yourSpacesFailed": "Your Spaces could not be opened.",
   "spaces.close": "Close Spaces",

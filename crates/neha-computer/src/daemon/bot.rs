@@ -24,6 +24,7 @@ use neha::surface::FileSummary;
 use serde_json::Value;
 
 use super::SPACE_UNREACHABLE;
+use super::config::BotBridge;
 
 /// The token a run's shell uses to reach its Space.
 const BOT_TOKEN_ENV: &str = "NEHA_BOT_TOKEN";
@@ -45,6 +46,8 @@ pub struct BotSession {
     chat: Option<Id>,
     /// The public Host an internal Space origin needs.
     host: Option<String>,
+    /// The local bridge capability handed to this shell by its daemon.
+    bridge: Option<BotBridge>,
     /// Bot credentials never travel through an environment proxy.
     client: reqwest::Client,
 }
@@ -85,6 +88,13 @@ impl BotSession {
             .ok()
             .map(|host| host.trim().to_owned())
             .filter(|host| !host.is_empty());
+        // The daemon injects the bridge origin and gate cookie only when this
+        // Space is served through its local direct bridge. Both bind to the
+        // exact bridge origin: a shell pointed at another Space URL receives
+        // no cookie, and the bridge expects its own Host rather than the
+        // deployment's public one.
+        let bridge = BotBridge::from_env(&url);
+        let host = if bridge.is_some() { None } else { host };
         let client = super::config::resolve_localhost_subdomain(reqwest::Client::builder(), &url)
             .no_proxy()
             .build()
@@ -95,6 +105,7 @@ impl BotSession {
             token,
             chat,
             host,
+            bridge,
             client,
         })
     }
@@ -114,7 +125,14 @@ impl BotSession {
     /// Builds one Bot request, naming the public Host when the deployment
     /// gives an internal origin.
     fn request(&self, method: reqwest::Method, url: String) -> reqwest::RequestBuilder {
+        let bridge_cookie = self
+            .bridge
+            .as_ref()
+            .and_then(|bridge| bridge.cookie_for_url(&url));
         let mut request = self.client.request(method, url);
+        if let Some(cookie) = bridge_cookie {
+            request = request.header(reqwest::header::COOKIE, cookie);
+        }
         if let Some(host) = &self.host {
             request = request.header(reqwest::header::HOST, host);
         }

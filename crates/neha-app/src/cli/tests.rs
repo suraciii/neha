@@ -4705,22 +4705,32 @@ fn computer_pair_parses_the_token_inputs_and_refuses_their_combination() {
 #[test]
 fn computer_pair_token_parses_name_and_json() {
     let Top::Computer {
-        command: super::computer::ComputerCommand::PairToken { name, json },
+        command: super::computer::ComputerCommand::PairToken { name, json, direct },
     } = parse(&["computer", "pair-token", "--name", "Ada's laptop", "--json"])
     else {
         panic!("expected computer pair-token");
     };
     assert_eq!(name.as_deref(), Some("Ada's laptop"));
     assert!(json);
+    assert!(!direct);
 
     let Top::Computer {
-        command: super::computer::ComputerCommand::PairToken { name, json },
+        command: super::computer::ComputerCommand::PairToken { name, json, direct },
     } = parse(&["computer", "pair-token"])
     else {
         panic!("expected computer pair-token");
     };
     assert!(name.is_none());
     assert!(!json);
+    assert!(!direct);
+
+    let Top::Computer {
+        command: super::computer::ComputerCommand::PairToken { direct, .. },
+    } = parse(&["computer", "pair-token", "--direct"])
+    else {
+        panic!("expected computer pair-token --direct");
+    };
+    assert!(direct);
 }
 
 #[test]

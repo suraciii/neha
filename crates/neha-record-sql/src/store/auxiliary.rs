@@ -17,8 +17,8 @@ use crate::db::{DbExec, DbRow, DbVal, Sql, batch_chunks};
 use super::sql_error::SqlError as StoreError;
 use super::{
     CommandRecord, ContinuationWrite, DigestWatermark, MAX_REASONING_BYTES,
-    MAX_REASONING_PREVIEW_CHARS, ReasoningRow, ReasoningSummary, RunMetadataWrite,
-    StoredPushSubscription, StoredReasoning, StoredRunMetadata, StoredVaultValue,
+    MAX_REASONING_PREVIEW_CHARS, P2pPeer, P2pPeerKind, ReasoningRow, ReasoningSummary,
+    RunMetadataWrite, StoredPushSubscription, StoredReasoning, StoredRunMetadata, StoredVaultValue,
     thinking_level_from_text, thinking_level_to_text,
 };
 
@@ -45,6 +45,10 @@ const RETIRED_CREDENTIAL_TABLES: [(&str, &str); 5] = [
     ("invitation_notices", "DELETE FROM invitation_notices"),
     ("tokens", "DELETE FROM tokens"),
 ];
+
+/// Paired P2P peer rows cleared whenever a Space is restored offline: every
+/// pre-restore direct-access grant must stop authorizing after the restore.
+const RESTORED_PAIRING_TABLES: [(&str, &str); 1] = [("p2p_peers", "DELETE FROM p2p_peers")];
 
 fn corrupt(reason: impl Into<String>) -> StoreError {
     StoreError::Corrupt(reason.into())
@@ -902,6 +906,150 @@ pub async fn set_digest_watermark(
         .push(" DO UPDATE SET seen_seq = excluded.seen_seq, seen_at = excluded.seen_at");
     exec.execute(q).await?;
     Ok(next)
+}
+
+// ---------------------------------------------------------------------------
+// Paired P2P peers
+// ---------------------------------------------------------------------------
+
+const P2P_PEER_COLUMNS: &str = "peer_endpoint_id, kind, owner_user_id, session_id, \
+    computer_id, device_name, created_at, revoked_at";
+
+fn p2p_peer_from_row(row: &DbRow) -> Result<P2pPeer, StoreError> {
+    let kind = P2pPeerKind::parse(&row.get_str("kind")?)
+        .ok_or_else(|| corrupt("a paired P2P peer holds an unknown kind"))?;
+    let created_at = Timestamp::from_microseconds(row.get_i64("created_at")?)
+        .ok_or_else(|| corrupt("a paired P2P peer holds an invalid creation time"))?;
+    let revoked_at = row
+        .get_opt_i64("revoked_at")?
+        .map(|micros| {
+            Timestamp::from_microseconds(micros)
+                .ok_or_else(|| corrupt("a paired P2P peer holds an invalid revocation time"))
+        })
+        .transpose()?;
+    Ok(P2pPeer {
+        peer_endpoint_id: row.get_str("peer_endpoint_id")?,
+        kind,
+        owner_user_id: row.get_id("owner_user_id")?,
+        session_id: row.get_opt_id("session_id")?,
+        computer_id: row.get_opt_id("computer_id")?,
+        device_name: row.get_str("device_name")?,
+        created_at,
+        revoked_at,
+    })
+}
+
+/// Reads every paired P2P peer, including revoked rows, ordered by creation
+/// time then endpoint identifier.
+pub async fn p2p_peers(exec: &mut DbExec<'_>) -> Result<Vec<P2pPeer>, StoreError> {
+    p2p_peers_matching(exec, false).await
+}
+
+/// Reads every active (unrevoked) paired P2P peer, ordered by creation time
+/// then endpoint identifier.
+pub async fn active_p2p_peers(exec: &mut DbExec<'_>) -> Result<Vec<P2pPeer>, StoreError> {
+    p2p_peers_matching(exec, true).await
+}
+
+async fn p2p_peers_matching(
+    exec: &mut DbExec<'_>,
+    active_only: bool,
+) -> Result<Vec<P2pPeer>, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT ")
+        .push(P2P_PEER_COLUMNS)
+        .push(" FROM p2p_peers WHERE ")
+        .where_space()
+        .push("1 = 1");
+    if active_only {
+        q.push(" AND revoked_at IS NULL");
+    }
+    q.push(" ORDER BY created_at ASC, peer_endpoint_id ASC");
+    let rows = exec.fetch_all(q).await?;
+    rows.iter().map(p2p_peer_from_row).collect()
+}
+
+/// Inserts or replaces one paired P2P peer endpoint; every column is written
+/// from `peer`, so a caller may clear or keep `revoked_at` by its own choice.
+pub async fn upsert_p2p_peer(exec: &mut DbExec<'_>, peer: &P2pPeer) -> Result<(), StoreError> {
+    let mut q = exec.sql();
+    q.insert("p2p_peers")
+        .col("peer_endpoint_id", peer.peer_endpoint_id.as_str())
+        .col("kind", peer.kind.as_str())
+        .col("owner_user_id", peer.owner_user_id)
+        .col("session_id", peer.session_id)
+        .col("computer_id", peer.computer_id)
+        .col("device_name", peer.device_name.as_str())
+        .col("created_at", peer.created_at)
+        .col("revoked_at", peer.revoked_at)
+        .finish()
+        .on_conflict(&["peer_endpoint_id"])
+        .push(
+            " DO UPDATE SET kind = excluded.kind, owner_user_id = excluded.owner_user_id, \
+             session_id = excluded.session_id, computer_id = excluded.computer_id, \
+             device_name = excluded.device_name, created_at = excluded.created_at, \
+             revoked_at = excluded.revoked_at",
+        );
+    exec.execute(q).await?;
+    Ok(())
+}
+
+/// Revokes every active peer bound to `session`, returning the revoked
+/// endpoint identifiers sorted by identifier.
+///
+/// Already-revoked rows keep their original `revoked_at` and are not returned,
+/// so repeated calls are idempotent and never bump the revocation time.
+pub async fn revoke_p2p_peers_for_session(
+    exec: &mut DbExec<'_>,
+    session: Id,
+    now: Timestamp,
+) -> Result<Vec<String>, StoreError> {
+    revoke_p2p_peers_by(exec, "session_id", session, now).await
+}
+
+/// Revokes every active peer bound to `computer`, returning the revoked
+/// endpoint identifiers sorted by identifier.
+pub async fn revoke_p2p_peers_for_computer(
+    exec: &mut DbExec<'_>,
+    computer: Id,
+    now: Timestamp,
+) -> Result<Vec<String>, StoreError> {
+    revoke_p2p_peers_by(exec, "computer_id", computer, now).await
+}
+
+/// Revokes every active peer owned by `owner`, returning the revoked endpoint
+/// identifiers sorted by identifier.
+pub async fn revoke_p2p_peers_for_owner(
+    exec: &mut DbExec<'_>,
+    owner: Id,
+    now: Timestamp,
+) -> Result<Vec<String>, StoreError> {
+    revoke_p2p_peers_by(exec, "owner_user_id", owner, now).await
+}
+
+async fn revoke_p2p_peers_by(
+    exec: &mut DbExec<'_>,
+    column: &'static str,
+    value: Id,
+    now: Timestamp,
+) -> Result<Vec<String>, StoreError> {
+    let mut q = exec.sql();
+    q.push("UPDATE p2p_peers SET revoked_at = ")
+        .bind(now)
+        .push(" WHERE ")
+        .where_space()
+        .push(column)
+        .push(" = ")
+        .bind(value)
+        .push(" AND revoked_at IS NULL RETURNING peer_endpoint_id");
+    let mut revoked: Vec<String> = exec
+        .fetch_all(q)
+        .await?
+        .iter()
+        .map(|row| row.get_str("peer_endpoint_id").map_err(StoreError::from))
+        .collect::<Result<_, _>>()?;
+    revoked.sort();
+    Ok(revoked)
 }
 
 /// One stored `library_pins` row a cleanup pass evaluates.
@@ -2015,8 +2163,8 @@ pub async fn set_min_reader_version(exec: &mut DbExec<'_>, version: i64) -> Resu
 ///
 /// Clears the 3 live Computer credential tables (`computer_tokens`,
 /// `computer_codes`, `computer_tickets`), any of the 5 retired pre-v39
-/// identity tables still present in the database, and every `worker:` secret
-/// in `space_secrets`.
+/// identity tables still present in the database, every `p2p_peers` pairing
+/// row, and every `worker:` secret in `space_secrets`.
 pub async fn invalidate_restored_credentials_in(exec: &mut DbExec<'_>) -> Result<(), StoreError> {
     if exec.dialect().is_postgres() {
         for (_, delete_sql) in LIVE_CREDENTIAL_TABLES {
@@ -2049,6 +2197,15 @@ pub async fn invalidate_restored_credentials_in(exec: &mut DbExec<'_>) -> Result
                 q.push(delete_sql);
                 exec.execute(q).await?;
             }
+        }
+    }
+    let pairing_names = RESTORED_PAIRING_TABLES.map(|(name, _)| name);
+    let existing_pairing = existing_tables(exec, &pairing_names).await?;
+    for (table, delete_sql) in RESTORED_PAIRING_TABLES {
+        if existing_pairing.contains(table) {
+            let mut q = exec.sql();
+            q.push(delete_sql).where_space_only();
+            exec.execute(q).await?;
         }
     }
     delete_secrets(exec, "worker:").await?;

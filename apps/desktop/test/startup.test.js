@@ -49,6 +49,26 @@ test("parses the Space's startup lines", () => {
   assert.equal(parseStartupLine("Press Ctrl-C to stop."), null);
 });
 
+test("parses Direct access status lines as whole lines", () => {
+  assert.deepEqual(parseStartupLine("Direct access: ready abcdefgh12345678"), {
+    direct: "ready",
+    directSlug: "abcdefgh12345678",
+  });
+  assert.deepEqual(parseStartupLine("Direct relay status: connected"), {
+    directRelay: "connected",
+  });
+  assert.deepEqual(parseStartupLine("Direct relay status: disconnected"), {
+    directRelay: "disconnected",
+  });
+  assert.deepEqual(parseStartupLine("Direct relay status: auth_failed"), {
+    directRelay: "auth_failed",
+  });
+  assert.equal(parseStartupLine("Direct access: ready"), null);
+  assert.equal(parseStartupLine("warning: Direct access: ready abcdefgh12345678"), null);
+  assert.equal(parseStartupLine("Direct relay status: connected extra"), null);
+  assert.equal(parseStartupLine("Direct access: ready abcdefgh12345678 extra"), null);
+});
+
 test("first launch keeps the Setup fragment ahead of the plain browser origin", () => {
   const origin = "http://neha-abc.localhost:4100";
   assert.equal(

@@ -409,6 +409,7 @@ impl SpaceServer {
             .await
             .map_err(delegated_error)?;
         self.session_liveness.evict_session(session);
+        self.revoke_p2p_peers_for_session(session).await;
         Ok(())
     }
 
@@ -420,6 +421,7 @@ impl SpaceServer {
             .await
             .map_err(delegated_error)?;
         self.session_liveness.evict_session(session);
+        self.revoke_p2p_peers_for_session(session).await;
 
         Ok(())
     }
@@ -452,6 +454,7 @@ impl SpaceServer {
     #[doc(hidden)]
     pub async fn end_delegated_session(&self, session: Id) {
         self.session_liveness.evict_session(session);
+        self.revoke_p2p_peers_for_session(session).await;
         let _ = self.revocations.send(session);
     }
 
@@ -466,6 +469,7 @@ impl SpaceServer {
         self.session_liveness.evict_account(account);
         let sessions = self.fanout.sessions_for_account(account);
         for session in sessions {
+            self.revoke_p2p_peers_for_session(session).await;
             let _ = self.revocations.send(session);
         }
         // Screen readers do not register in the command fanout. Cancel their

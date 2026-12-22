@@ -2443,6 +2443,7 @@ async fn shutdown_after_a_fatal_cluster_task_does_not_repoll_the_consumed_handle
     let mut running = RunningHosting {
         addr: SocketAddr::from(([127, 0, 0, 1], 0)),
         hosting: Arc::clone(&hosting),
+        direct: None,
         task: Some(task),
         maintenance: Some(maintenance),
         channel_stop,
@@ -2519,6 +2520,7 @@ async fn shutdown_waits_for_a_rejoin_drain_and_marks_the_published_identity_drai
     let running = RunningHosting {
         addr: SocketAddr::from(([127, 0, 0, 1], 0)),
         hosting: Arc::clone(&hosting),
+        direct: None,
         task: Some(task),
         maintenance: Some(maintenance),
         channel_stop,

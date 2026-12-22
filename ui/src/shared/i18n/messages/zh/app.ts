@@ -2320,6 +2320,15 @@ const app: Record<AppKey, string> = {
   "settings.computers.pair.code.hint":
     "在要添加的机器上运行下面的命令取得配对码，再把配对码填在这里。",
   "settings.computers.pair.code.title": "使用 8 位配对码",
+  "settings.computers.pair.direct.generate": "生成直连码",
+  "settings.computers.pair.direct.label": "直连码",
+  "settings.computers.pair.direct.copy": "复制直连码",
+  "settings.computers.pair.direct.copied": "已复制",
+  "settings.computers.pair.direct.copyFailed": "复制失败",
+  "settings.computers.pair.direct.expiry":
+    "此码 {minutes} 分钟内一次有效，请在另一台电脑运行命令后粘贴。",
+  "settings.computers.pair.direct.commandHint": "在另一台电脑运行此命令，并按提示粘贴直连码。",
+  "settings.computers.pair.direct.error": "当前 Space 未开启直连。",
   "settings.computers.pair.token.after": "配对完成后，新电脑会出现在列表中。",
   "settings.computers.pair.token.commandHint":
     "在要添加的电脑或服务器上运行此命令，按提示粘贴口令。",

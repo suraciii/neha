@@ -512,11 +512,26 @@ pub(super) async fn computer_pair_token_redeem(
         &request.credential,
         preset_name.or_else(|| requested_name.map(str::to_owned)),
         workspace,
-        &mut claim,
+        Some(&mut claim),
     )
     .await?;
 
     Ok(Json(PairTokenRedeemedBody { computer }))
+}
+
+/// Records one Computer paired by a self-hosted direct code.
+///
+/// The direct code has already been verified by the P2P listener, so there is
+/// no one-time-token claim to commit; the machine credential still makes a
+/// retry idempotent through the normal pairing path.
+pub(crate) async fn record_direct_computer(
+    server: &Arc<SpaceServer>,
+    owner: Id,
+    credential: &str,
+    name: Option<String>,
+    workspace: Option<String>,
+) -> Result<Id, ApiError> {
+    record_paired_computer(server, owner, credential, name, workspace, None).await
 }
 
 fn invalid_token_message() -> &'static str {
@@ -553,7 +568,7 @@ async fn record_paired_computer(
     credential: &str,
     name: Option<String>,
     workspace: Option<String>,
-    claim: &mut ClaimGuard<'_>,
+    claim: Option<&mut ClaimGuard<'_>>,
 ) -> Result<Id, ApiError> {
     let context = server.command_context();
     // Pairing writes a Computer and its credential, so it crosses the same
@@ -619,7 +634,9 @@ async fn record_paired_computer(
     }
     // The record now names this Computer, so a retry must find it here even
     // if a later step fails; the token is spent from this point on.
-    claim.commit(computer);
+    if let Some(claim) = claim {
+        claim.commit(computer);
+    }
     drop(assignment);
     if !context.links.forget(computer).await {
         return Err(ApiError::internal(

@@ -4,6 +4,74 @@ A Local Space runs on your computer. You can keep using it on that computer and 
 
 This guide compares the paths, covers the `NEHA_TRUSTED_PROXIES` setting, the QR connection ceremony, and the failures you are likely to meet.
 
+## Direct access
+
+A Local Space enables Direct access by default, independently of Remote
+Access. Another computer or the desktop app can pair with a one-time connect
+code (`neha-connect/1:…`) or a link carrying that code as `#p2p=…`. The
+desktop app accepts either in **Add a Space**; it starts a local `neha bridge`
+child and loads the bridge's loopback origin, so the device reaches the Space
+directly over your local network or Tailscale without opening a public web
+origin or enabling Remote Access. The bridge's code, pairing state, and
+session stay in private files and cookies for its exact loopback origin, with
+each direct Space's cookies isolated in its own persistent Electron session
+partition, and never appear on a command line or log. The desktop keeps one bridge per saved
+direct Space, restarts it with the saved pairing when the Space opens after a
+quit or bridge exit, and stops it when the Space is removed or the app quits.
+
+To use a self-hosted relay for direct access from another network, start the
+Space with `neha serve --direct --direct-relay https://relay.example.com`
+(with the relay's CA pin or token file as the relay requires). The desktop
+remembers an optional `directRelayUrl` in its Remote Access settings and passes
+it the same way; its launcher currently exposes the Direct access switch only.
+The Space prints `Direct access: ready <slug>` once its peer endpoint is
+reachable.
+
+### Pair from the command line
+
+On the Space's computer, generate a code for another machine:
+
+```bash
+neha connect-qr                 # QR and link; with --watch, approve a browser
+```
+
+When the Space has both a web origin and direct access, the code is
+`https://<web-host>/connect?pair=<nonce>#p2p=<direct-code>`; a browser ignores
+the fragment and opens the web flow, while the Neha app reads `#p2p=`. With no
+web origin, `neha connect-qr` prints the bare `neha-connect/1:…` code.
+
+On the other computer:
+
+```bash
+neha login --connect            # or: neha login --connect-stdin < code.txt
+```
+
+This pairs this machine, saves the stable peer origin and its direct target,
+and every later CLI command starts a private local bridge automatically. To
+add a Remote Local Computer instead, generate a direct code with
+`neha computer pair-token --direct` (or **Generate direct code** in the Space's
+Add another computer page), then run `neha computer pair --connect` there; see
+[Run a Local Computer](computer.md#pair-over-encrypted-direct-access).
+
+### Self-hosted relay for direct access
+
+A direct endpoint can use a relay when the two computers are not on one local
+network:
+
+```bash
+neha serve --direct \
+  --direct-relay https://relay.example.com \
+  --direct-relay-token-file /run/secrets/neha-relay-token \
+  --direct-ca-sha256 <64-hex-CA-SHA-256>
+```
+
+The token file and CA pin are optional; without a token the Space uses a
+short-lived signed bootstrap ticket and the relay must trust the Space's
+endpoint key. `NEHA_DIRECT_RELAY` and `NEHA_DIRECT_RELAY_TOKEN` are the environment equivalents for the relay URL and static token. The Space's LAN and Tailscale hints remain in the
+connect code, so a relay outage does not interrupt a direct LAN session. The
+relay binary, configuration, TLS certificate, and deployment steps are in
+[Run a Neha Relay](relay.md#self-hosted-p2p-relay).
+
 ## Before you start
 
 You need:

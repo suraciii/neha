@@ -20,8 +20,9 @@ const LOCAL_KEY = "local";
  * use, so switching back does not lose the last usable address.
  *
  * @typedef {"relay" | "proxy"} RemoteAccessMode
- * @typedef {{ enabled: boolean, mode: RemoteAccessMode, relayUrl: string, externalOrigin: string, port: number, preventSleep: boolean, trustedProxies: string }} RemoteAccessConfig
- * @typedef {{ url: string, label?: string, name?: string, addressMode?: "single_origin" | "subdomain", rootOrigin?: string, catalog?: boolean, localComputer?: boolean }} RemoteEntry
+ * @typedef {{ enabled: boolean, mode: RemoteAccessMode, relayUrl: string, externalOrigin: string, port: number, preventSleep: boolean, trustedProxies: string, direct: boolean, directRelayUrl: string }} RemoteAccessConfig
+ * @typedef {{ version: 1, peerOrigin: string, stateFile: string, cookieName?: string | null, spaceId?: string, spaceAddress?: string, spaceName?: string }} DirectEntry
+ * @typedef {{ url: string, label?: string, name?: string, addressMode?: "single_origin" | "subdomain", rootOrigin?: string, catalog?: boolean, localComputer?: boolean, direct?: DirectEntry }} RemoteEntry
  * @typedef {{ localComputer?: boolean }} LocalEntry
  * @typedef {{ local: LocalEntry | null, remotes: RemoteEntry[], dismissed: string[], roots: string[], last: string | null, quitOnClose: boolean, keepRunningNoticeSeen: boolean, locale: "en-US" | "zh-CN" | null, timeZone: string | null, remoteAccess: RemoteAccessConfig }} Model
  * @typedef {{ activeKey?: string | null, waiting?: Record<string, any>, online?: Record<string, any>, thisComputer?: Record<string, any>, computerOnline?: Record<string, any>, localLabel?: string, localHost?: string }} SpaceListState
@@ -44,6 +45,8 @@ const REMOTE_ACCESS_DEFAULTS = Object.freeze({
   port: 7337,
   preventSleep: true,
   trustedProxies: "127.0.0.1,::1",
+  direct: true,
+  directRelayUrl: "",
 });
 /** The smallest and largest fixed port Remote Access may listen on. */
 const REMOTE_ACCESS_PORT_MIN = 1024;
@@ -231,6 +234,39 @@ function normalizeRelayUrl(value) {
 }
 
 /**
+ * Canonicalizes the self-hosted relay a Local Space uses for direct access.
+ *
+ * Direct access is on by default, so an unset address simply lets devices
+ * reach the Space over their local network. A set address is an https origin:
+ * unlike the public web relay, a self-hosted direct relay may name an IP
+ * address or a private host, because the User runs it themselves.
+ *
+ * @param {unknown} value
+ * @returns {string}
+ */
+function normalizeDirectRelayUrl(value) {
+  const text = String(value).trim();
+  if (text === "")
+    throw new Error("enter a direct relay address such as https://relay.example.com");
+  let url;
+  try {
+    url = new URL(text);
+  } catch {
+    throw new Error("enter a direct relay address such as https://relay.example.com");
+  }
+  if (url.protocol !== "https:") {
+    throw new Error("the direct relay address must use https");
+  }
+  if (url.username || url.password) {
+    throw new Error("the direct relay address must not carry credentials");
+  }
+  if (url.pathname !== "/" || url.search || url.hash) {
+    throw new Error("use only the direct relay origin: no path, query, or fragment");
+  }
+  return url.origin;
+}
+
+/**
  * A saved Remote Access record with every field present and usable.
  *
  * @returns {RemoteAccessConfig}
@@ -284,6 +320,15 @@ function readRemoteAccess(value) {
       // asks for a usable address instead of dialing a broken one.
     }
   }
+  let directRelayUrl = "";
+  if (typeof saved.directRelayUrl === "string" && saved.directRelayUrl.trim() !== "") {
+    try {
+      directRelayUrl = normalizeDirectRelayUrl(saved.directRelayUrl);
+    } catch {
+      // A hand-edited direct relay address stays empty; direct access then
+      // uses LAN and Tailscale hints only, which still work.
+    }
+  }
   return {
     enabled,
     mode,
@@ -292,6 +337,8 @@ function readRemoteAccess(value) {
     port,
     preventSleep: saved.preventSleep !== false,
     trustedProxies,
+    direct: saved.direct !== false,
+    directRelayUrl,
   };
 }
 
@@ -320,7 +367,9 @@ function sameRemoteAccess(left, right) {
     a.externalOrigin === b.externalOrigin &&
     a.port === b.port &&
     a.preventSleep === b.preventSleep &&
-    a.trustedProxies === b.trustedProxies
+    a.trustedProxies === b.trustedProxies &&
+    a.direct === b.direct &&
+    a.directRelayUrl === b.directRelayUrl
   );
 }
 
@@ -338,6 +387,8 @@ function sameRemoteAccess(left, right) {
 function needsSpaceRestart(previous, next) {
   const a = readRemoteAccess(previous);
   const b = readRemoteAccess(next);
+  if (a.direct !== b.direct) return true;
+  if (b.direct && a.directRelayUrl !== b.directRelayUrl) return true;
   if (a.enabled !== b.enabled) return true;
   if (!b.enabled) return false;
   if (a.mode !== b.mode) return true;
@@ -404,6 +455,25 @@ function validateRemoteAccess(input, previous = REMOTE_ACCESS_DEFAULTS) {
   }
   const preventSleep =
     source.preventSleep === undefined ? prior.preventSleep : source.preventSleep === true;
+  const direct = source.direct === undefined ? prior.direct : source.direct === true;
+  let directRelayUrl = prior.directRelayUrl;
+  if (source.directRelayUrl !== undefined) {
+    if (typeof source.directRelayUrl !== "string") {
+      return { ok: false, message: "The direct relay address must be text." };
+    }
+    if (source.directRelayUrl.trim() === "") {
+      directRelayUrl = "";
+    } else {
+      try {
+        directRelayUrl = normalizeDirectRelayUrl(source.directRelayUrl);
+      } catch (error) {
+        return {
+          ok: false,
+          message: /** @type {{ message?: string }} */ (error).message ?? String(error),
+        };
+      }
+    }
+  }
   /** @type {string} */
   let relayUrl;
   /** @type {string} */
@@ -474,7 +544,17 @@ function validateRemoteAccess(input, previous = REMOTE_ACCESS_DEFAULTS) {
   }
   return {
     ok: true,
-    config: { enabled, mode, relayUrl, externalOrigin, port, preventSleep, trustedProxies },
+    config: {
+      enabled,
+      mode,
+      relayUrl,
+      externalOrigin,
+      port,
+      preventSleep,
+      trustedProxies,
+      direct,
+      directRelayUrl,
+    },
   };
 }
 
@@ -508,6 +588,131 @@ function normalizeRemoteUrl(value) {
   // not just the origin. The shell loads this exact page so the Space's own
   // join screen receives the secret.
   return url.href;
+}
+
+/** One `neha-connect/1:` direct connect code, or null. */
+const CONNECT_CODE_PATTERN = /^neha-connect\/1:[A-Za-z0-9_-]+$/;
+
+/**
+ * Extracts the one direct connect code a pasted code or mixed link carries.
+ *
+ * Mirrors the CLI's rule: either the whole line is a code, or a link's
+ * fragment carries it as `p2p=<percent-encoded code>`. The link part of a
+ * mixed invitation must still be an http(s) Space address, so arbitrary text
+ * before `#p2p=` is not accepted.
+ *
+ * @param {unknown} value
+ * @returns {string | null}
+ */
+function extractConnectCode(value) {
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  if (text === "" || text.length > 16 * 1024) return null;
+  if (CONNECT_CODE_PATTERN.test(text)) return text;
+  let url;
+  try {
+    url = new URL(text);
+  } catch {
+    return null;
+  }
+  if (url.username || url.password || url.hostname === "") return null;
+  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+  const hash = url.hash.startsWith("#") ? url.hash.slice(1) : url.hash;
+  if (hash === "") return null;
+  for (const part of hash.split("&")) {
+    if (!part.startsWith("p2p=")) continue;
+    let decoded;
+    try {
+      decoded = decodeURIComponent(part.slice(4));
+    } catch {
+      continue;
+    }
+    const code = decoded.trim();
+    if (CONNECT_CODE_PATTERN.test(code)) return code;
+  }
+  return null;
+}
+
+/**
+ * Classifies what a User pasted into Add a Space.
+ *
+ * A direct connect code, or a link whose fragment carries `#p2p=`, pairs
+ * through `neha bridge`; every other accepted line is an ordinary Space
+ * address. The UI's `validSpaceUrl` applies the same rules before calling the
+ * shell. Returns null for anything neither rule accepts, including a link
+ * whose `#p2p=` fragment does not hold a valid code.
+ *
+ * @param {unknown} value
+ * @returns {{ kind: "direct", code: string } | { kind: "url", url: string } | null}
+ */
+function classifySpaceInput(value) {
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  if (text === "") return null;
+  const code = extractConnectCode(text);
+  if (code !== null) return { kind: "direct", code };
+  let url;
+  try {
+    url = new URL(text);
+  } catch {
+    return null;
+  }
+  if (url.username || url.password || url.hostname === "") return null;
+  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+  const hash = url.hash.startsWith("#") ? url.hash.slice(1) : url.hash;
+  if (hash.split("&").some((part) => part.startsWith("p2p="))) return null;
+  return { kind: "url", url: url.href };
+}
+
+/**
+ * Reads the saved direct-access metadata on one remote entry.
+ *
+ * The state file names the pairing this computer keeps for the Space; the
+ * canonical peer origin is the stable identity of the Space across bridge
+ * ports. Anything malformed is dropped rather than trusted at launch.
+ *
+ * @param {unknown} value
+ * @returns {DirectEntry | null}
+ */
+function readDirectEntry(value) {
+  if (typeof value !== "object" || value === null) return null;
+  const saved = /** @type {Record<string, any>} */ (value);
+  if (saved.version !== 1) return null;
+  if (typeof saved.peerOrigin !== "string" || typeof saved.stateFile !== "string") return null;
+  const stateFile = saved.stateFile.trim();
+  if (stateFile === "" || stateFile.length > 4096) return null;
+  let peer;
+  try {
+    peer = new URL(saved.peerOrigin);
+  } catch {
+    return null;
+  }
+  if (
+    peer.protocol !== "https:" ||
+    peer.username ||
+    peer.password ||
+    peer.pathname !== "/" ||
+    peer.search ||
+    peer.hash ||
+    !/^[a-z0-9]+\.p2p\.neha\.invalid$/.test(peer.hostname)
+  ) {
+    return null;
+  }
+  /** @type {DirectEntry} */
+  const entry = { version: 1, peerOrigin: `https://${peer.hostname}`, stateFile };
+  if (
+    saved.cookieName === null ||
+    (typeof saved.cookieName === "string" && /^[A-Za-z0-9_-]+$/.test(saved.cookieName))
+  ) {
+    entry.cookieName = saved.cookieName;
+  }
+  for (const field of ["spaceId", "spaceAddress", "spaceName"]) {
+    const raw = saved[field];
+    if (typeof raw === "string" && raw.trim() !== "" && raw.length <= 512) {
+      entry[/** @type {"spaceId" | "spaceAddress" | "spaceName"} */ (field)] = raw.trim();
+    }
+  }
+  return entry;
 }
 
 /** A saved list with nothing in it.
@@ -1198,6 +1403,7 @@ function readV2(body) {
       if (key === null) return null;
       const label = typeof entry.label === "string" ? entry.label.trim() : "";
       const name = typeof entry.name === "string" ? entry.name.trim() : "";
+      const direct = readDirectEntry(entry.direct);
       const topology = readBootstrapTopology(url, entry);
       const bootstrap = hostedBootstrapFields(topology);
       // A Console address saved by an earlier build is not a Space page. A
@@ -1212,6 +1418,7 @@ function readV2(body) {
         if (name) known.name = name;
         if (entry.catalog === true) known.catalog = true;
         if (entry.localComputer === true) known.localComputer = true;
+        if (direct) known.direct = direct;
         if (topology?.clear === true) {
           delete known.addressMode;
           delete known.rootOrigin;
@@ -1227,6 +1434,7 @@ function readV2(body) {
           ...(name ? { name } : {}),
           ...(entry.catalog === true ? { catalog: true } : {}),
           ...(entry.localComputer === true ? { localComputer: true } : {}),
+          ...(direct ? { direct } : {}),
           ...bootstrap,
         });
       }
@@ -1288,14 +1496,18 @@ function serialize(model) {
       localComputer: model.local.localComputer === true,
     };
   }
-  body.remotes = model.remotes.map((entry) => ({
-    url: entry.url,
-    ...(entry.label ? { label: entry.label } : {}),
-    ...(entry.name ? { name: entry.name } : {}),
-    ...(entry.catalog === true ? { catalog: true } : {}),
-    ...(entry.localComputer === true ? { localComputer: true } : {}),
-    ...readBootstrapFields(entry.url, entry),
-  }));
+  body.remotes = model.remotes.map((entry) => {
+    const direct = readDirectEntry(entry.direct);
+    return {
+      url: entry.url,
+      ...(entry.label ? { label: entry.label } : {}),
+      ...(entry.name ? { name: entry.name } : {}),
+      ...(entry.catalog === true ? { catalog: true } : {}),
+      ...(entry.localComputer === true ? { localComputer: true } : {}),
+      ...(direct ? { direct } : {}),
+      ...readBootstrapFields(entry.url, entry),
+    };
+  });
   if (model.dismissed?.length) body.dismissed = model.dismissed;
   if (model.roots?.length) body.roots = model.roots;
   if (model.last) body.last = model.last;
@@ -1361,8 +1573,8 @@ function setTimeZone(model, value) {
  *
  * @param {Model} model
  * @param {string} url
- * @param {string | { label?: string, addressMode?: string, rootOrigin?: string | null } | null} [labelOrOptions]
- * @param {{ addressMode?: string, rootOrigin?: string | null } | null} [bootstrap]
+ * @param {string | { label?: string, name?: string, addressMode?: string, rootOrigin?: string | null, direct?: unknown } | null} [labelOrOptions]
+ * @param {{ addressMode?: string, rootOrigin?: string | null, name?: string, direct?: unknown } | null} [bootstrap]
  */
 function withRemote(model, url, labelOrOptions, bootstrap) {
   const remembered = rememberedRemoteUrl(url);
@@ -1388,6 +1600,14 @@ function withRemote(model, url, labelOrOptions, bootstrap) {
   const metadata = bootstrap ?? (isObjectArg ? labelOrOptions : null);
   let appliedBootstrap = false;
   if (metadata && typeof metadata === "object") {
+    if (typeof metadata.name === "string") {
+      const named = metadata.name.trim();
+      if (named) entry.name = named;
+    }
+    if (metadata.direct !== undefined) {
+      const direct = readDirectEntry(metadata.direct);
+      if (direct) entry.direct = direct;
+    }
     const topology = readBootstrapTopology(remembered, metadata);
     if (topology?.clear === true) {
       delete entry.addressMode;
@@ -1826,15 +2046,18 @@ module.exports = {
   canonicalRootLogin,
   canonicalLocalRedirect,
   catalogRoots,
+  classifySpaceInput,
   emptyModel,
   emptyRemoteAccess,
   evictionVictim,
+  extractConnectCode,
   healModel,
   isDirectSubdomainOf,
   isLoopbackHost,
   isSingleOriginRoot,
   isSpaceToRootTarget,
   normalizeExternalOrigin,
+  normalizeDirectRelayUrl,
   normalizeRelayUrl,
   nextAfterRemoval,
   normalizeRemoteUrl,

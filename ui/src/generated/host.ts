@@ -847,6 +847,11 @@ deployment_mode?: DeploymentMode,
  */
 connect_enabled?: boolean,
 /**
+ * Whether this deployment runs self-hosted direct access (`--direct`). A
+ * server that predates the field sends none, which reads as false.
+ */
+direct_access?: boolean,
+/**
  * Whether the deployment admits password sign-in. A server that predates
  * the field sends none, which reads as `true` so every earlier client
  * keeps offering the form it always offered.
@@ -869,6 +874,28 @@ console?: ConsoleCapabilities, account: HostAccount | null, };
  * The Account a terminal device code was approved for.
  */
 export type DeviceApprovalResponse = { account: HostAccount, already_bound: boolean, };
+
+/**
+ * The request for one self-hosted direct pairing code.
+ */
+export type DirectPairRequest = {
+/**
+ * Whether the code pairs a Remote Local Computer instead of a device.
+ */
+computer_pair: boolean, };
+
+/**
+ * One self-hosted direct pairing code.
+ */
+export type DirectPairResponse = {
+/**
+ * The `neha-connect/1:` code a device pastes or scans.
+ */
+code: string,
+/**
+ * How long the code stays usable, in seconds.
+ */
+expires_in: number, };
 
 /**
  * The answer to a request to change the Account's email address.

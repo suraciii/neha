@@ -6,8 +6,10 @@ pub(crate) mod control;
 mod delegated_models;
 mod deployment_flags;
 mod deployment_plugins;
+mod direct;
 mod directory;
 mod directory_sync;
+pub use direct::DirectOptions;
 mod dispatch;
 mod lifecycle;
 #[cfg(feature = "postgres")]
@@ -38,7 +40,6 @@ use neha_space::config::{AddressMode, Storage};
 #[allow(unused_imports)]
 pub(in crate::runtime) use neha_space::identity::SessionClient;
 use neha_space::server::ServerError;
-#[cfg(any(test, feature = "test-support"))]
 use neha_space::server::SpaceServer;
 use neha_space::space_backend::{SpaceBackend, SqliteSpaceBackend};
 use neha_space::transport::SharedTransport;
@@ -73,6 +74,7 @@ pub struct RunningHosting {
     /// The address the listener bound.
     pub addr: SocketAddr,
     pub(crate) hosting: Arc<DeploymentRuntime>,
+    direct: Option<Arc<direct::DirectRuntime>>,
     task: Option<JoinHandle<()>>,
     maintenance: Option<JoinHandle<()>>,
     channel_stop: tokio::sync::watch::Sender<bool>,
@@ -1223,6 +1225,21 @@ fn relay_visitor(peer: Option<SocketAddr>) -> SocketAddr {
         .unwrap_or_else(|| SocketAddr::from(([0, 0, 0, 0], 0)))
 }
 
+impl DeploymentRuntime {
+    /// Returns the single Local Space's server, when this process is serving
+    /// exactly one Space. Direct pairing is only available to such a Space.
+    pub(crate) async fn local_space_server(&self) -> Option<Arc<SpaceServer>> {
+        let spaces = self.spaces.lock().await;
+        if spaces.len() != 1 {
+            return None;
+        }
+        spaces
+            .values()
+            .next()
+            .map(|runtime| Arc::clone(&runtime.server))
+    }
+}
+
 impl RunningHosting {
     /// Returns the one-time setup URL for an uninitialized SingleOrigin deployment.
     #[must_use]
@@ -1289,6 +1306,21 @@ impl RunningHosting {
                 }
             },
         )))
+    }
+
+    /// Starts the self-hosted direct endpoint for a Local single-Space server.
+    ///
+    /// Returns an unavailable error when the deployment is not Local or serves
+    /// several Spaces. The runtime registers its connect-code issuer with the
+    /// Control Plane and is stopped by [`Self::shutdown`].
+    pub async fn start_direct(
+        &mut self,
+        options: direct::DirectOptions,
+    ) -> Result<String, HostingError> {
+        let direct = direct::DirectRuntime::start(&self.hosting, options).await?;
+        let slug = direct.slug16();
+        self.direct = Some(direct);
+        Ok(slug)
     }
 
     /// Resolves when a critical internal task exits unexpectedly, naming it.
@@ -1458,6 +1490,9 @@ impl RunningHosting {
         // the first database await can delay the marker. The listener keeps
         // serving the Spaces still held below until they are released.
         self.hosting.cp.begin_shutdown();
+        if let Some(direct) = self.direct.take() {
+            direct.shutdown().await;
+        }
         if let Some(maintenance) = self.maintenance.take() {
             maintenance.abort();
         }
@@ -1838,6 +1873,7 @@ impl DeploymentRuntime {
                 #[cfg(feature = "postgres")]
                 cluster_pool: None,
                 space_control: std::sync::Mutex::new(None),
+                direct_access: std::sync::RwLock::new(None),
                 desktop_ticket_path: std::sync::Mutex::new(None),
                 draining: std::sync::atomic::AtomicBool::new(false),
                 shutdown: std::sync::Mutex::new(None),
@@ -2333,6 +2369,7 @@ impl DeploymentRuntime {
                 #[cfg(feature = "postgres")]
                 cluster_pool,
                 space_control: std::sync::Mutex::new(None),
+                direct_access: std::sync::RwLock::new(None),
                 desktop_ticket_path: std::sync::Mutex::new(None),
                 draining: std::sync::atomic::AtomicBool::new(false),
                 shutdown: std::sync::Mutex::new(None),
@@ -2542,6 +2579,7 @@ impl DeploymentRuntime {
         Ok(RunningHosting {
             addr,
             hosting: Arc::clone(&self),
+            direct: None,
             task: Some(task),
             maintenance: Some(maintenance),
             channel_stop,
@@ -2777,6 +2815,7 @@ impl DeploymentRuntime {
                 env_default_space_quota,
                 cluster_pool: Some(pool.clone()),
                 space_control: std::sync::Mutex::new(None),
+                direct_access: std::sync::RwLock::new(None),
                 desktop_ticket_path: std::sync::Mutex::new(None),
                 draining: std::sync::atomic::AtomicBool::new(false),
                 shutdown: std::sync::Mutex::new(None),

@@ -7,14 +7,16 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::{ConnectInfo, State};
-use axum::http::header::HOST;
-use axum::http::{Request, StatusCode};
+use axum::http::header::{HOST, LOCATION, ORIGIN, REFERER};
+use axum::http::{HeaderValue, Request, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use neha::id::Id;
 use neha::routing::{
     RequestTarget, RoutingTopology, classify_request, classify_single_origin_path,
     is_internal_path, is_ip_authority, is_probe_path, normalize_domain,
 };
+use neha_net::authority::same_authority;
 use neha_space::channel::ChannelInbound;
 use tower::ServiceExt as _;
 
@@ -44,6 +46,94 @@ impl DeploymentRuntime {
         Router::new()
             .fallback(Self::dispatch)
             .with_state(Arc::clone(self))
+    }
+
+    /// Returns the router a paired peer's HTTP/1.1 streams serve.
+    ///
+    /// The boundary accepts only the canonical peer origin (`https://<slug16>.p2p.neha.invalid`)
+    /// and its own `Origin`, then rewrites those headers to the local Space
+    /// authority before the normal dispatcher sees them. `neha-p2p` separately
+    /// injects a non-loopback `ConnectInfo` and the `PeerTransport` marker, so
+    /// local-only routes still refuse the request. Absolute `Location` headers
+    /// are rewritten back to the peer origin for the client's local bridge.
+    pub(in crate::runtime) fn peer_router(
+        self: &Arc<Self>,
+        internal_origin: &str,
+        peer_origin: &str,
+    ) -> Router {
+        let router = self.deployment_router();
+        let internal_origin = internal_origin.trim_end_matches('/').to_owned();
+        let peer_origin = peer_origin.trim_end_matches('/').to_owned();
+        let internal_authority = internal_origin.split_once("://").map_or_else(
+            || internal_origin.clone(),
+            |(_, authority)| authority.to_owned(),
+        );
+        router.layer(middleware::from_fn(
+            move |mut request: Request<Body>, next: Next| {
+                let internal_origin = internal_origin.clone();
+                let peer_origin = peer_origin.clone();
+                let internal_authority = internal_authority.clone();
+                async move {
+                    let host = request
+                        .headers()
+                        .get(HOST)
+                        .and_then(|value| value.to_str().ok());
+                    if !host.is_some_and(|host| same_authority(&peer_origin, host, "https")) {
+                        return StatusCode::FORBIDDEN.into_response();
+                    }
+                    let origin = request
+                        .headers()
+                        .get(ORIGIN)
+                        .and_then(|value| value.to_str().ok())
+                        .map(str::to_owned);
+                    if let Some(origin) = &origin
+                        && !origin
+                            .trim_end_matches('/')
+                            .eq_ignore_ascii_case(&peer_origin)
+                    {
+                        return StatusCode::FORBIDDEN.into_response();
+                    }
+                    let referer = request
+                        .headers()
+                        .get(REFERER)
+                        .and_then(|value| value.to_str().ok())
+                        .map(str::to_owned);
+                    if let Some(referer) = &referer
+                        && !(referer == &peer_origin
+                            || referer.starts_with(&format!("{peer_origin}/")))
+                    {
+                        return StatusCode::FORBIDDEN.into_response();
+                    }
+                    if let Ok(value) = HeaderValue::from_str(&internal_authority) {
+                        request.headers_mut().insert(HOST, value);
+                    }
+                    if origin.is_some()
+                        && let Ok(value) = HeaderValue::from_str(&internal_origin)
+                    {
+                        request.headers_mut().insert(ORIGIN, value);
+                    }
+                    if let Some(referer) = referer
+                        && let Some(rest) = referer.strip_prefix(&peer_origin)
+                        && let Ok(value) =
+                            HeaderValue::from_str(&format!("{internal_origin}{rest}"))
+                    {
+                        request.headers_mut().insert(REFERER, value);
+                    }
+                    let mut response = next.run(request).await;
+                    if let Some(location) = response
+                        .headers()
+                        .get(LOCATION)
+                        .and_then(|value| value.to_str().ok())
+                        .and_then(|location| location.strip_prefix(&internal_origin))
+                        .map(|rest| format!("{peer_origin}{rest}"))
+                        && let Ok(value) = HeaderValue::from_str(&location)
+                    {
+                        response.headers_mut().insert(LOCATION, value);
+                    }
+                    response
+                }
+            },
+        ))
     }
 
     /// The explicit readiness answer before the default Space exists.

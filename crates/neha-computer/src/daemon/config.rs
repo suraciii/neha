@@ -11,6 +11,150 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
 
+/// The environment variable a Bot's shell reads for the bridge origin.
+pub const BRIDGE_ORIGIN_ENV: &str = "NEHA_BRIDGE_ORIGIN";
+/// The environment variable a Bot's shell reads for the bridge gate cookie.
+pub const BRIDGE_GATE_ENV: &str = "NEHA_BRIDGE_GATE";
+
+/// The stable self-hosted direct target saved for one Space.
+///
+/// This mirrors the wire shape of the CLI's direct target. It lives here
+/// rather than in the CLI because the pairing table belongs to this crate, and
+/// `neha-computer` must not link the P2P client; the CLI converts at the
+/// boundary.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectTarget {
+    /// The Space's endpoint id, base64url encoded.
+    pub endpoint_id: String,
+    /// Filtered LAN and Tailscale hints, `ip:port`.
+    #[serde(default)]
+    pub hints: Vec<String>,
+    /// The self-hosted relay origin, when one is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_url: Option<String>,
+    /// The pinned relay CA SHA-256, lowercase hex.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_sha256: Option<String>,
+    /// The relay's QUIC address discovery port.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qad_port: Option<u16>,
+    /// A bearer token for the relay; empty for a pure-LAN Space.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_token: Option<String>,
+    /// The Host session cookie name, when the peer also signs in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cookie_name: Option<String>,
+    /// The Space identity, when the peer is a Client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_id: Option<String>,
+    /// The Space address, when the peer is a Client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_address: Option<String>,
+    /// The Space display name, when the peer is a Client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_name: Option<String>,
+}
+
+impl std::fmt::Debug for DirectTarget {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("DirectTarget")
+            .field("endpoint_id", &self.endpoint_id)
+            .field("hints", &self.hints.len())
+            .field("relay_url", &self.relay_url)
+            .field("ca_sha256", &self.ca_sha256.as_ref().map(|_| "<redacted>"))
+            .field("qad_port", &self.qad_port)
+            .field(
+                "relay_token",
+                &self.relay_token.as_ref().map(|_| "<redacted>"),
+            )
+            .field("cookie_name", &self.cookie_name)
+            .field("space_id", &self.space_id)
+            .field("space_address", &self.space_address)
+            .field("space_name", &self.space_name)
+            .finish()
+    }
+}
+
+/// The local loopback bridge that fronts one direct Space at runtime.
+///
+/// Never persisted: each `neha computer run` starts an ephemeral bridge and
+/// fills this in for the daemon it launches. The gate cookie is a capability
+/// for exactly [`Self::origin`], so it is never sent to another origin.
+#[derive(Clone, PartialEq, Eq)]
+pub struct BridgeAccess {
+    /// The loopback bridge origin the daemon dials.
+    pub origin: String,
+    /// The full `_neha_bridge_gate=<secret>` cookie header value.
+    pub gate_cookie: String,
+    /// The canonical peer origin the bridge fronts.
+    pub peer_origin: String,
+}
+
+impl std::fmt::Debug for BridgeAccess {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("BridgeAccess")
+            .field("origin", &self.origin)
+            .field("gate_cookie", &"<redacted>")
+            .field("peer_origin", &self.peer_origin)
+            .finish()
+    }
+}
+
+/// The bridge capability a daemon hands to a Bot's shell environment.
+///
+/// The daemon's own Bot client and the CLI's Bot mode share this reading: both
+/// environment variables must be present, the origin must match the Space URL
+/// the shell was handed, and the cookie is offered only to that exact origin.
+#[derive(Clone)]
+pub struct BotBridge {
+    origin: String,
+    gate_cookie: String,
+}
+
+impl std::fmt::Debug for BotBridge {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("BotBridge")
+            .field("origin", &self.origin)
+            .field("gate_cookie", &"<redacted>")
+            .finish()
+    }
+}
+
+impl BotBridge {
+    /// Binds the gate cookie to one exact bridge origin.
+    pub fn new(origin: impl Into<String>, gate_cookie: impl Into<String>) -> Self {
+        Self {
+            origin: origin.into(),
+            gate_cookie: gate_cookie.into(),
+        }
+    }
+
+    /// Reads the bridge origin and gate cookie from the environment, when they
+    /// name the Space URL the Bot's shell was handed.
+    pub fn from_env(space_url: &str) -> Option<Self> {
+        let origin = std::env::var(BRIDGE_ORIGIN_ENV).ok()?;
+        let origin = origin.trim();
+        if origin.is_empty() || !same_origin(space_url, origin) {
+            return None;
+        }
+        let gate_cookie = std::env::var(BRIDGE_GATE_ENV).ok()?;
+        if gate_cookie.trim().is_empty() {
+            return None;
+        }
+
+        Some(Self::new(origin, gate_cookie))
+    }
+
+    /// Returns the gate cookie header value only for a request to the bridge
+    /// origin.
+    pub fn cookie_for_url(&self, url: &str) -> Option<&str> {
+        same_origin(url, &self.origin).then_some(self.gate_cookie.as_str())
+    }
+}
+
 /// What a paired machine remembers about one Space, or what a worker container
 /// is started with.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,9 +173,50 @@ pub struct Config {
     pub token: String,
     /// The directory that holds one folder per Bot.
     pub workspace: PathBuf,
+    /// The saved self-hosted direct target, when this Space is paired over P2P.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct: Option<DirectTarget>,
+    /// The local bridge this process started for a direct target.
+    ///
+    /// Never serialized: the pairing table keeps the canonical peer origin and
+    /// each `neha computer run` starts a fresh ephemeral bridge.
+    #[serde(skip)]
+    pub bridge: Option<BridgeAccess>,
 }
 
 impl Config {
+    /// Returns the bridge gate cookie header to send to `url`, only for the
+    /// exact bridge origin this process started.
+    pub fn bridge_cookie_for_url(&self, url: &str) -> Option<&str> {
+        let bridge = self.bridge.as_ref()?;
+        same_origin(url, &bridge.origin).then_some(bridge.gate_cookie.as_str())
+    }
+
+    /// Returns the Space origin to show a person, preferring the canonical
+    /// peer origin over the ephemeral local bridge.
+    pub fn display_space_url(&self) -> &str {
+        self.bridge
+            .as_ref()
+            .map_or(self.space_url.as_str(), |bridge| {
+                bridge.peer_origin.as_str()
+            })
+    }
+
+    /// Adds the bridge origin and gate cookie to a Bot shell's environment.
+    ///
+    /// The Space hands the Bot's shell the origin this daemon reported, which
+    /// is the bridge for a direct pairing; the shell needs the gate cookie to
+    /// reach it. The cookie stays in the shell's environment rather than its
+    /// command line.
+    pub fn apply_bridge_env(&self, env: &mut Vec<(String, String)>) {
+        let Some(bridge) = &self.bridge else {
+            return;
+        };
+        env.retain(|(key, _)| key != BRIDGE_ORIGIN_ENV && key != BRIDGE_GATE_ENV);
+        env.push((BRIDGE_ORIGIN_ENV.to_owned(), bridge.origin.clone()));
+        env.push((BRIDGE_GATE_ENV.to_owned(), bridge.gate_cookie.clone()));
+    }
+
     /// Reads the identity, token, origin, and mount a worker container gets.
     pub fn from_worker_env() -> Result<Self> {
         let space_url = normalized_worker_url(
@@ -71,6 +256,8 @@ impl Config {
             computer,
             token,
             workspace,
+            direct: None,
+            bridge: None,
         })
     }
 
@@ -222,6 +409,28 @@ pub fn is_loopback_host(host: &str) -> bool {
     host == "127.0.0.1" || host == "::1" || host == "localhost" || host.ends_with(".localhost")
 }
 
+/// Returns whether two URLs name the same web origin.
+///
+/// WebSocket schemes map to their HTTP equivalents so a `ws://` channel URL
+/// matches the `http://` bridge origin it dials. A missing or malformed URL
+/// never matches.
+pub fn same_origin(left: &str, right: &str) -> bool {
+    fn parts(url: &str) -> Option<(String, String, Option<u16>)> {
+        let parsed = reqwest::Url::parse(url).ok()?;
+        let scheme = match parsed.scheme() {
+            "ws" => "http",
+            "wss" => "https",
+            other => other,
+        };
+        Some((
+            scheme.to_owned(),
+            parsed.host_str()?.to_owned(),
+            parsed.port_or_known_default(),
+        ))
+    }
+    parts(left).is_some_and(|left| parts(right) == Some(left))
+}
+
 /// Returns the stable identity of one Space in a machine's pairing table.
 ///
 /// A Local Space's browser hostname, `http://neha-<hash>.localhost:<port>`,
@@ -362,9 +571,222 @@ pub fn standard_config_directory(
 #[cfg(test)]
 mod tests {
     use super::{
+        BRIDGE_GATE_ENV, BRIDGE_ORIGIN_ENV, BotBridge, BridgeAccess, Config, DirectTarget,
         localhost_subdomain_target, normalized_any_space_url, normalized_space_url,
-        normalized_worker_url, resolve_localhost_subdomain, space_key_of,
+        normalized_worker_url, resolve_localhost_subdomain, same_origin, space_key_of,
     };
+
+    fn direct_target() -> DirectTarget {
+        DirectTarget {
+            endpoint_id: "endpoint".to_owned(),
+            hints: vec!["192.0.2.7:4433".to_owned()],
+            relay_url: Some("https://relay.example.com".to_owned()),
+            ca_sha256: Some("aa".repeat(32)),
+            qad_port: Some(7842),
+            relay_token: Some("relay-secret".to_owned()),
+            cookie_name: Some("neha_session".to_owned()),
+            space_id: Some("space-id".to_owned()),
+            space_address: Some("alpha".to_owned()),
+            space_name: Some("Alpha".to_owned()),
+        }
+    }
+
+    fn direct_config() -> Config {
+        Config {
+            space_key: "https://peer.p2p.neha.invalid".to_owned(),
+            space_url: "https://peer.p2p.neha.invalid".to_owned(),
+            computer: "01890a5d-ac96-774b-bcce-b302099a8057".to_owned(),
+            token: "machine-token".to_owned(),
+            workspace: std::path::PathBuf::from("/workspaces/direct"),
+            direct: Some(direct_target()),
+            bridge: Some(BridgeAccess {
+                origin: "http://neha-peer-0123456789abcdef.localhost:54321".to_owned(),
+                gate_cookie: "_neha_bridge_gate=gate-secret".to_owned(),
+                peer_origin: "https://peer.p2p.neha.invalid".to_owned(),
+            }),
+        }
+    }
+
+    #[test]
+    fn a_direct_config_round_trips_its_target_but_never_its_bridge() {
+        let config = direct_config();
+        let saved = serde_json::to_value(&config).unwrap();
+        assert_eq!(saved["direct"]["endpoint_id"], "endpoint");
+        assert_eq!(saved["direct"]["relay_token"], "relay-secret");
+        assert!(saved.get("bridge").is_none(), "{saved}");
+
+        let loaded: Config = serde_json::from_value(saved).unwrap();
+        assert_eq!(loaded.direct, config.direct);
+        assert_eq!(loaded.bridge, None);
+        assert_eq!(loaded.direct, Some(direct_target()));
+
+        // A pairing saved before direct access has no target and still reads.
+        let legacy: Config = serde_json::from_value(serde_json::json!({
+            "space_url": "https://space.example.com",
+            "computer": "01890a5d-ac96-774b-bcce-b302099a8057",
+            "token": "machine-token",
+            "workspace": "/workspaces/legacy",
+        }))
+        .unwrap();
+        assert_eq!(legacy.direct, None);
+        assert_eq!(legacy.bridge, None);
+    }
+
+    #[test]
+    fn a_bridge_cookie_is_only_offered_to_the_exact_bridge_origin() {
+        let config = direct_config();
+        let bridge = "http://neha-peer-0123456789abcdef.localhost:54321";
+        assert_eq!(
+            config.bridge_cookie_for_url(bridge),
+            Some("_neha_bridge_gate=gate-secret")
+        );
+        assert_eq!(
+            config.bridge_cookie_for_url(&format!("{bridge}/api/computer/socket")),
+            Some("_neha_bridge_gate=gate-secret")
+        );
+        // A channel URL presents the WebSocket spelling of the same origin.
+        assert_eq!(
+            config.bridge_cookie_for_url(
+                "ws://neha-peer-0123456789abcdef.localhost:54321/api/computer/socket"
+            ),
+            Some("_neha_bridge_gate=gate-secret")
+        );
+        assert_eq!(
+            config.bridge_cookie_for_url(
+                "ws://neha-peer-0123456789abcdef.localhost:54322/api/computer/socket"
+            ),
+            None
+        );
+        for other in [
+            "https://peer.p2p.neha.invalid",
+            "https://space.example.com",
+            "http://127.0.0.1:54321",
+            "http://another.localhost:54321",
+            "https://neha-peer-0123456789abcdef.localhost:54321",
+        ] {
+            assert_eq!(config.bridge_cookie_for_url(other), None, "{other}");
+        }
+        // Without a bridge in this process no origin receives a cookie.
+        let plain = Config {
+            bridge: None,
+            ..direct_config()
+        };
+        assert_eq!(plain.bridge_cookie_for_url(bridge), None);
+        // The canonical peer origin is shown instead of the ephemeral bridge.
+        assert_eq!(config.display_space_url(), "https://peer.p2p.neha.invalid");
+        assert_eq!(plain.display_space_url(), "https://peer.p2p.neha.invalid");
+        assert_eq!(config.bridge.as_ref().unwrap().origin, bridge);
+    }
+
+    #[test]
+    fn a_bot_shell_environment_carries_the_bridge_only_when_one_runs() {
+        let config = direct_config();
+        let mut env = vec![
+            ("NEHA_SPACE_URL".to_owned(), "http://space".to_owned()),
+            (BRIDGE_ORIGIN_ENV.to_owned(), "http://stale".to_owned()),
+            (BRIDGE_GATE_ENV.to_owned(), "stale".to_owned()),
+        ];
+        config.apply_bridge_env(&mut env);
+        let origin: Vec<_> = env
+            .iter()
+            .filter(|(key, _)| key == BRIDGE_ORIGIN_ENV)
+            .collect();
+        let gate: Vec<_> = env
+            .iter()
+            .filter(|(key, _)| key == BRIDGE_GATE_ENV)
+            .collect();
+        assert_eq!(
+            origin,
+            [&(
+                BRIDGE_ORIGIN_ENV.to_owned(),
+                "http://neha-peer-0123456789abcdef.localhost:54321".to_owned()
+            )]
+        );
+        assert_eq!(
+            gate,
+            [&(
+                BRIDGE_GATE_ENV.to_owned(),
+                "_neha_bridge_gate=gate-secret".to_owned()
+            )]
+        );
+        assert!(
+            env.iter()
+                .any(|(key, value)| key == "NEHA_SPACE_URL" && value == "http://space")
+        );
+
+        let plain = Config {
+            bridge: None,
+            ..direct_config()
+        };
+        let mut env = vec![("NEHA_SPACE_URL".to_owned(), "http://space".to_owned())];
+        plain.apply_bridge_env(&mut env);
+        assert_eq!(
+            env,
+            [("NEHA_SPACE_URL".to_owned(), "http://space".to_owned())]
+        );
+    }
+
+    #[test]
+    fn same_origin_maps_websocket_schemes_and_rejects_other_hosts() {
+        assert!(same_origin(
+            "ws://neha-peer-0123456789abcdef.localhost:54321/socket",
+            "http://neha-peer-0123456789abcdef.localhost:54321"
+        ));
+        assert!(same_origin(
+            "wss://space.example.com/socket",
+            "https://space.example.com"
+        ));
+        assert!(!same_origin(
+            "ws://space.example.com/socket",
+            "https://space.example.com"
+        ));
+        assert!(!same_origin(
+            "https://space.example.com",
+            "https://space.example.com:8443"
+        ));
+        assert!(!same_origin("not a url", "https://space.example.com"));
+        assert!(!same_origin("https://space.example.com", "not a url"));
+    }
+
+    #[test]
+    fn a_bot_bridge_cookie_is_only_offered_to_its_bridge_origin() {
+        let bridge = BotBridge::new(
+            "http://neha-peer-0123456789abcdef.localhost:54321",
+            "_neha_bridge_gate=gate-secret",
+        );
+        assert_eq!(
+            bridge
+                .cookie_for_url("http://neha-peer-0123456789abcdef.localhost:54321/api/bot/files"),
+            Some("_neha_bridge_gate=gate-secret")
+        );
+        assert_eq!(
+            bridge.cookie_for_url(
+                "ws://neha-peer-0123456789abcdef.localhost:54321/api/computer/socket"
+            ),
+            Some("_neha_bridge_gate=gate-secret")
+        );
+        for other in [
+            "https://peer.p2p.neha.invalid/api/bot/files",
+            "http://127.0.0.1:54321/api/bot/files",
+            "http://neha-peer-0123456789abcdef.localhost:54322/api/bot/files",
+            "https://neha-peer-0123456789abcdef.localhost:54321/api/bot/files",
+        ] {
+            assert_eq!(bridge.cookie_for_url(other), None, "{other}");
+        }
+        let debug = format!("{bridge:?}");
+        assert!(!debug.contains("gate-secret"), "{debug}");
+        assert!(debug.contains("<redacted>"), "{debug}");
+    }
+
+    #[test]
+    fn direct_secrets_are_redacted_from_debug_output() {
+        let config = direct_config();
+        let debug = format!("{config:?}");
+        assert!(!debug.contains("gate-secret"), "{debug}");
+        assert!(!debug.contains("relay-secret"), "{debug}");
+        assert!(!debug.contains(&"aa".repeat(32)), "{debug}");
+        assert!(debug.contains("<redacted>"), "{debug}");
+    }
 
     #[test]
     fn a_worker_url_keeps_its_deployment_origin() {

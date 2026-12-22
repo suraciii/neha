@@ -20,6 +20,7 @@ mod approvals;
 mod attention;
 mod board;
 mod bot;
+mod bridge;
 mod channel;
 mod chats;
 mod computer;
@@ -116,6 +117,12 @@ enum Top {
         /// Sign in with a one-time code emailed to your Account address.
         #[arg(long, conflicts_with_all = ["password", "device_code"])]
         email_code: bool,
+        /// Sign in by pasting a self-hosted direct connect code.
+        #[arg(long, conflicts_with_all = ["name", "url", "password", "code", "device_code", "email_code"])]
+        connect: bool,
+        /// Read one direct connect code from standard input.
+        #[arg(long, conflicts_with_all = ["connect", "name", "url", "password", "code", "device_code", "email_code"])]
+        connect_stdin: bool,
     },
     /// Create a new Account on a Deployment with open registration.
     Signup {
@@ -150,6 +157,9 @@ enum Top {
     },
     /// Show a QR code that connects a phone to this Space's `/connect` page.
     ConnectQr(#[command(flatten)] connect::ConnectQr),
+    /// Run the local bridge for a self-hosted direct Space (used by Desktop).
+    #[command(hide = true)]
+    Bridge(bridge::Bridge),
     /// Approve a CLI's device code from this signed-in client.
     Device {
         #[command(subcommand)]
@@ -438,11 +448,26 @@ async fn run_command_inner(cli: Cli) -> Result<()> {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     client::set_target(cli.target);
     diag::init(mode_of(&cli.command))?;
+    if !matches!(
+        &cli.command,
+        Top::Serve(_)
+            | Top::Computer {
+                command: computer::ComputerCommand::Run { .. } | computer::ComputerCommand::Worker,
+            }
+    ) && let Err(error) = crate::direct::bootstrap_saved_credential().await
+    {
+        eprintln!("direct access is not available: {error:#}");
+    }
     let result = match cli.command {
         Top::Serve(command) => space::run(command).await,
         Top::Join { link, name, email } => {
             account::join(&link, name.as_deref(), email.as_deref()).await
         }
+        Top::Login {
+            connect,
+            connect_stdin,
+            ..
+        } if connect || connect_stdin => account::login_with_connect(connect_stdin).await,
         Top::Login {
             name,
             url,
@@ -450,6 +475,7 @@ async fn run_command_inner(cli: Cli) -> Result<()> {
             device_code,
             email_code,
             code,
+            ..
         } => account::login(name, url, password, device_code, email_code, code).await,
         Top::Signup {
             url,
@@ -462,6 +488,7 @@ async fn run_command_inner(cli: Cli) -> Result<()> {
         Top::Whoami => account::whoami().await,
         Top::Diagnostics { json } => diagnostics(json).await,
         Top::ConnectQr(command) => connect::run(command).await,
+        Top::Bridge(command) => bridge::run(command).await,
         Top::Device { command } => account::device_command(command).await,
         Top::User { command } => account::user(command).await,
         Top::Invitation { command } => account::invitation(command).await,

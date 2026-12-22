@@ -1,0 +1,75 @@
+# Self-hosted Neha P2P relay (iroh-relay protocol v3).
+#
+# Copy this file to `config/p2p-relay.toml` next to `docker-compose.yml` and
+# replace every placeholder. Relative `cert_path`, `key_path` and `token_file`
+# paths resolve against this file's directory (`/etc/neha-relay` inside the
+# container).
+#
+# ---------------------------------------------------------------------------
+# Listener addresses
+# ---------------------------------------------------------------------------
+# Plain HTTP listener. With [tls] configured it only serves the captive-portal
+# probe; without [tls] it serves the whole relay (development only).
+http_bind_addr = "0.0.0.0:80"
+
+# Canonical URLs clients dial and sign in the v3 handshake. They must match the
+# host in your TLS certificate and must use https:// when [tls] is set.
+relay_urls = ["https://p2p.example.com"]
+
+# The relay always enforces v3; any other value is rejected at startup.
+min_protocol_version = "iroh-relay-v3"
+
+# QUIC address discovery (QAD) lets clients learn their public UDP address.
+# Requires [tls]. The production port is 443/UDP; binding it needs root or
+# CAP_NET_BIND_SERVICE. On an unprivileged host either add that capability
+# (see docker-compose.yml) or pick another port, for example 7842, and make
+# sure clients carry the same `qad_port` in their connect code.
+enable_quic_addr_discovery = true
+quic_bind_addr = "0.0.0.0:443"
+
+# Optional Prometheus metrics listener. Keep it on loopback and scrape it from
+# inside the container network, or map the port in docker-compose.yml.
+enable_metrics = false
+metrics_bind_addr = "127.0.0.1:9090"
+
+# ---------------------------------------------------------------------------
+# TLS: manual certificate and key files
+# ---------------------------------------------------------------------------
+# The certificate file must contain the leaf certificate first and the issuing
+# CA after it. Clients that pin the CA compute the SHA-256 of the last
+# certificate in the chain, so a private CA works without public roots.
+[tls]
+https_bind_addr = "0.0.0.0:443"
+cert_path = "certs/fullchain.pem"
+key_path = "certs/privkey.pem"
+
+# ---------------------------------------------------------------------------
+# Admission control
+# ---------------------------------------------------------------------------
+# mode = "off"            open relay, any endpoint may connect
+# mode = "token"          one static bearer token from `tokens` and/or `token_file`
+# mode = "signed_ticket"  short-lived bootstrap tickets signed by a trusted
+#                         Space key in `trusted_space_keys`
+#
+# The shipped example uses a static token. Generate one with
+# `openssl rand -hex 32` and write it to `config/tokens.txt` (one token per
+# line, blank lines and `#` comments ignored). Tokens are compared in constant
+# time and never echoed in logs or errors.
+[access]
+mode = "token"
+token_file = "tokens.txt"
+# tokens = ["<64-hex-random-token>"]
+
+# Signed-ticket alternative (bootstrap only: the relay admits a ticket nonce for
+# one endpoint until the ticket expires; the same endpoint may reconnect with
+# it, any other endpoint replaying it is denied). Use the Space's P2P endpoint
+# id (the public key printed for the Space, base32 or hex):
+#
+# [access]
+# mode = "signed_ticket"
+# trusted_space_keys = ["<space-endpoint-id>"]
+#
+# Open relay, only for loopback development:
+#
+# [access]
+# mode = "off"

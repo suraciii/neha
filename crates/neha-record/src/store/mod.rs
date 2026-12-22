@@ -27,10 +27,12 @@ use rows::{
 pub mod append_rules;
 pub mod archive;
 pub mod background;
+pub mod p2p;
 pub mod projected;
 pub mod read;
 pub mod rows;
 
+pub use p2p::{P2pPeer, P2pPeerKind};
 pub use projected::{CommitReactor, EventPublisher, ProjectedStore};
 pub use read::{
     DigestWatermark, FileSearchMatch, PageLibraryRows, PagePublicLinkRow, ThreadSnapshot,
@@ -1526,6 +1528,43 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         seq: Seq,
         at: neha::time::Timestamp,
     ) -> BoxFuture<'_, Result<DigestWatermark, StoreError>>;
+    /// Inserts or replaces one paired P2P peer endpoint without appending
+    /// events.
+    ///
+    /// Every column is written, so a caller that re-pairs an endpoint decides
+    /// whether to clear its `revoked_at`.
+    fn upsert_p2p_peer(&self, peer: P2pPeer) -> BoxFuture<'_, Result<(), StoreError>>;
+    /// Reads every paired P2P peer, including revoked ones, ordered by
+    /// creation time then endpoint identifier.
+    fn p2p_peers(&self) -> BoxFuture<'_, Result<Vec<P2pPeer>, StoreError>>;
+    /// Reads every active (unrevoked) paired P2P peer, ordered by creation
+    /// time then endpoint identifier.
+    fn active_p2p_peers(&self) -> BoxFuture<'_, Result<Vec<P2pPeer>, StoreError>>;
+    /// Revokes every active peer bound to `session`, stamping `revoked_at`
+    /// with `now`.
+    ///
+    /// Returns the revoked endpoint identifiers, sorted; a second call returns
+    /// an empty list because already-revoked rows are left untouched. Peers of
+    /// the same owner bound to another session stay active.
+    fn revoke_p2p_peers_for_session(
+        &self,
+        session: Id,
+        now: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<Vec<String>, StoreError>>;
+    /// Revokes every active peer bound to `computer`, stamping `revoked_at`
+    /// with `now` and returning the revoked endpoint identifiers (idempotent).
+    fn revoke_p2p_peers_for_computer(
+        &self,
+        computer: Id,
+        now: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<Vec<String>, StoreError>>;
+    /// Revokes every active peer owned by `owner`, stamping `revoked_at` with
+    /// `now` and returning the revoked endpoint identifiers (idempotent).
+    fn revoke_p2p_peers_for_owner(
+        &self,
+        owner: Id,
+        now: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<Vec<String>, StoreError>>;
     fn continuation(
         &self,
         run: Id,
@@ -3115,6 +3154,36 @@ impl RecordBackend for Arc<dyn RecordBackend> {
         at: neha::time::Timestamp,
     ) -> BoxFuture<'_, Result<DigestWatermark, StoreError>> {
         (**self).set_digest_watermark(user, seq, at)
+    }
+    fn upsert_p2p_peer(&self, peer: P2pPeer) -> BoxFuture<'_, Result<(), StoreError>> {
+        (**self).upsert_p2p_peer(peer)
+    }
+    fn p2p_peers(&self) -> BoxFuture<'_, Result<Vec<P2pPeer>, StoreError>> {
+        (**self).p2p_peers()
+    }
+    fn active_p2p_peers(&self) -> BoxFuture<'_, Result<Vec<P2pPeer>, StoreError>> {
+        (**self).active_p2p_peers()
+    }
+    fn revoke_p2p_peers_for_session(
+        &self,
+        session: Id,
+        now: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<Vec<String>, StoreError>> {
+        (**self).revoke_p2p_peers_for_session(session, now)
+    }
+    fn revoke_p2p_peers_for_computer(
+        &self,
+        computer: Id,
+        now: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<Vec<String>, StoreError>> {
+        (**self).revoke_p2p_peers_for_computer(computer, now)
+    }
+    fn revoke_p2p_peers_for_owner(
+        &self,
+        owner: Id,
+        now: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<Vec<String>, StoreError>> {
+        (**self).revoke_p2p_peers_for_owner(owner, now)
     }
     fn continuation(
         &self,

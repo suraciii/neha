@@ -1,0 +1,67 @@
+# The self-hosted Neha P2P relay: one iroh-relay v3 server with Neha's
+# token / signed-ticket admission, TLS and QUIC address discovery.
+#
+# Setup (from the repository root):
+#
+#   mkdir -p deploy/relay/config/certs
+#   cp deploy/relay/p2p-relay.toml.example deploy/relay/config/p2p-relay.toml
+#   # edit relay_urls, TLS certificate names, and the access section
+#   printf '%s\n' "$(openssl rand -hex 32)" > deploy/relay/config/tokens.txt
+#   chmod 600 deploy/relay/config/tokens.txt
+#   cp fullchain.pem privkey.pem deploy/relay/config/certs/
+#   docker compose -f deploy/relay/docker-compose.yml up -d --build
+#
+# The whole `config/` directory is mounted at /etc/neha-relay, so `tokens.txt`,
+# `certs/fullchain.pem` and `certs/privkey.pem` sit next to `p2p-relay.toml`
+# and the relative paths in that file resolve inside the container.
+#
+# Admission:
+#   * token mode: `tokens.txt` holds one random token per line (mode 0600,
+#     readable by the container user). Clients put it in the relay entry's
+#     `auth_token` (`RelayConfig::with_auth_token`).
+#   * signed_ticket mode: put the Space's P2P endpoint id(s) in
+#     `access.trusted_space_keys`; no token file is needed. Each bootstrap
+#     ticket is bound to one endpoint until expiry and cannot be replayed by
+#     another endpoint.
+#
+# Ports and capabilities:
+#   * TCP 80/443 and UDP 443 are the production listeners. Ports below 1024
+#     need root or CAP_NET_BIND_SERVICE. The service runs as root with
+#     NET_BIND_SERVICE added for that reason; to run as the image's UID 10001
+#     instead, either keep the capability through your runtime's ambient-capability
+#     support, or move the listeners to unprivileged ports in p2p-relay.toml
+#     (for example 8080/8443/7842) and update relay_urls and the client
+#     `qad_port` to match.
+#   * `enable_quic_addr_discovery` uses UDP 443 (`quic_bind_addr`). Omitting
+#     the UDP port mapping keeps the relay working over TCP only, but clients
+#     lose QAD and direct-path discovery is weaker.
+#
+# Health: the relay serves `/healthz` and `/ping` on the HTTPS listener, and
+# `/generate_204` on the plain HTTP listener. The container has a read-only
+# root filesystem; only /tmp is writable.
+name: neha-p2p-relay
+
+services:
+  relay:
+    build:
+      context: ../..
+      dockerfile: deploy/relay/Dockerfile
+    image: neha-p2p-relay:${NEHA_P2P_RELAY_TAG:-local}
+    restart: unless-stopped
+    # The image's default user is UID 10001. Binding 80/443 needs root or the
+    # capability; see the header comment before switching users.
+    user: "0:0"
+    cap_add:
+      - NET_BIND_SERVICE
+    ports:
+      - "80:80/tcp"
+      - "443:443/tcp"
+      - "443:443/udp"
+    volumes:
+      - ./config:/etc/neha-relay:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 15s

@@ -50,6 +50,8 @@ deny = [
   { crate = "sad-web-push", wrappers = ["neha-space"], reason = "Web Push delivery must stay behind one delivery wrapper crate" },
   { crate = "eventsource-stream", wrappers = ["neha-model-client"], reason = "Model SSE streaming must stay behind one model wrapper crate" },
   { crate = "yamux", wrappers = ["neha-relay"], reason = "Yamux multiplexing belongs only to the relay tunnel crate" },
+  { crate = "iroh", wrappers = ["neha-p2p"], reason = "iroh QUIC transport belongs only to neha-p2p" },
+  { crate = "iroh-relay", wrappers = ["neha-p2p", "iroh"], reason = "iroh-relay is wrapped by iroh and neha-p2p; Neha code only in neha-p2p" },
 ]
 
 [sources]

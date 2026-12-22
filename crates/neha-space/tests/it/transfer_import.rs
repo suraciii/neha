@@ -1172,7 +1172,7 @@ async fn import_sqlite_archive_round_trip_sanitizes_and_verifies() {
     );
     assert_eq!(
         meta.get("min_reader_version").map(String::as_str),
-        Some("63")
+        Some("64")
     );
     assert_eq!(
         meta.get("space_scope").map(String::as_str),

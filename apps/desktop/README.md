@@ -62,7 +62,9 @@ With no saved Spaces, the app opens the welcome screen (**Neha is here**).
   **Back** or Escape returns to the welcome page.
 
 With saved Spaces, **Your Spaces** offers **Add a Space** for the same links
-and addresses. Both forms also accept loopback `http://` for development.
+and addresses. Both forms also accept a direct connect code
+(`neha-connect/1:…`), a link whose fragment carries `#p2p=`, and loopback
+`http://` for development.
 You can still start locally until this computer has a Local Space.
 
 The list is saved in `desktop-space.json` under the app's user data. Opening it
@@ -103,6 +105,32 @@ Bots in it wait on the User. The Console view is titled `Console — Neha`
 
 Opening a Hosted Space never starts the bundled Space or the local Computer
 daemon.
+
+### Direct Spaces
+
+The Local Space enables Direct access by default. A direct connect code, or a
+link whose fragment carries `#p2p=`, pairs this computer as a Client and saves a
+direct Space. The one-time code is written to a `0600` file inside the app's
+private `direct` directory and passed to `neha bridge` only by path; the code
+never appears on argv or in a log, and the file is removed once the bridge
+answers. The bridge writes a private descriptor naming its fresh loopback origin
+and capability cookie. The shell sets `_neha_bridge_gate` (and on first pairing
+the Host Session cookie) only on that exact bridge origin, in a persistent
+Electron session partition (`persist:direct-<slug>`) private to the Space, so
+the cookies never mix with the default session or another Space. It saves the
+Space under its stable canonical peer origin
+(`https://<slug>.p2p.neha.invalid/`), and loads the bridge address.
+
+A bridge port changes every time the shell starts one. A saved direct Space
+keeps its canonical key and metadata (`direct.stateFile`), and opening it starts
+or restarts `neha bridge --state-file <state> --descriptor-file <descriptor>`
+before loading the new bridge origin in the same isolated partition; a restart
+refreshes only the gate cookie and keeps the persisted Host Session cookie. A bridge that exits unexpectedly is
+cleaned up, marks its Space offline, and is restarted from saved state the next
+time the Space opens. Removing the Space or quitting the app stops the bridge
+child, clears its bridge cookies, and (on remove) deletes its pairing state.
+Adding a Space from the trusted list accepts a connect code or `#p2p=` link in
+the same field as a Space address.
 
 ### Console view
 
@@ -213,11 +241,25 @@ User runs. The trusted launcher edits it
 button that asks the shell to open the settings. No official relay address is
 prefilled. The record is saved with the Space list and reads as off for a file
 written before the feature existed:
-`{ enabled, mode, relayUrl, externalOrigin, port, preventSleep, trustedProxies }`,
+`{ enabled, mode, relayUrl, externalOrigin, port, preventSleep, trustedProxies, direct, directRelayUrl }`,
 defaulting to off, mode `relay`, an empty relay URL and proxy origin, port
-`7337`, sleep prevention on, and `127.0.0.1,::1`. A saved record without a mode
+`7337`, sleep prevention on, `127.0.0.1,::1`, Direct access on, and an empty
+direct relay origin. A record that omits Direct access reads as on, so an older
+shell keeps the default. A saved record without a mode
 migrates to `proxy` when Remote Access was on, so an old proxy setup keeps
 working.
+
+The launcher's Remote Access view shows **Direct access** at the top as the
+Local Space's own switch (on by default); **Enable Remote Access** and the web
+or relay controls sit below it as an optional fold for public access. Turning
+Direct access off, or changing its saved direct relay origin
+(`directRelayUrl`, one canonical `https://` origin saved when present), restarts
+a running Local Space even while Remote Access is off. Direct access needs no
+Remote Access enable: unless the saved record sets `direct: false`, every
+Local Space start passes `--direct` (and `--direct-relay <origin>` when
+`directRelayUrl` is set), and inherited direct-relay environment variables are
+removed. A direct relay origin has no launcher field yet; it is stored and
+validated in the saved record for callers that set it.
 
 The shell validates the record before saving it. In relay mode, `relayUrl` must
 be one canonical `https:` origin for a public DNS hostname, with no credentials,
@@ -247,13 +289,17 @@ with mode `0600` (temporary file in the same directory, file and directory fsync
 chmod, rename, cleanup on failure); the view only reports `hasRelayToken`. The
 same path is passed to the child. With relay Remote Access on, the Local Space
 starts as `neha serve --port 0 --ui <ui> --relay <relayUrl> --relay-token-file
-$NEHA_HOME/host/relay-token` and receives no relay environment variables, so a
+$NEHA_HOME/host/relay-token` (plus `--direct` unless Direct access is off) and
+receives no relay environment variables, so a
 stale `NEHA_RELAY_URL` or `NEHA_RELAY_TOKEN` in the shell environment is
 removed; the Local Computer daemon and the pairing CLI children remove the same
 variables. With proxy Remote Access on, it starts as `neha serve --port <port>
---ui <ui>` with `NEHA_PUBLIC_URL=https://<host>` and
+--ui <ui> --direct` with `NEHA_PUBLIC_URL=https://<host>` and
 `NEHA_TRUSTED_PROXIES=<list>`; with it off the Space keeps `--port 0` and those
-variables are removed. A pinned proxy port that is already in use is an
+variables are removed, still passing `--direct` unless it is turned off.
+The Local Space start parser also reads `Direct access: ready <slug>` (and an
+optional `Direct relay status: connected|disconnected|auth_failed`). A pinned
+proxy port that is already in use is an
 explicit failure: the shell waits for the child's stdio to close, tells a real
 socket collision apart from a permission or unavailable-address bind failure,
 and only then names the port in a native dialog with **Open Remote Access

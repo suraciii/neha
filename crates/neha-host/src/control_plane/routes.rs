@@ -94,6 +94,7 @@ pub fn router(hosting: Arc<ControlPlane>) -> Router {
             post(reset_authenticator),
         )
         .route("/api/host/connect/pair", post(create_connect_pair))
+        .route("/api/host/direct/pair", post(create_direct_pair))
         .route("/api/host/connect/pair/{nonce}", get(connect_pair_state))
         .route("/api/host/connect/start", post(start_browser_connect))
         .route(
@@ -1090,10 +1091,11 @@ pub use neha_host_api::routes::{
     BrowserConnectStarted, ConnectPairResponse, ConnectPairState, ConsoleAccountCapability,
     ConsoleAdminCapabilities, ConsoleCapabilities, ConsoleInvitationsCapability, ConsoleSection,
     ConsoleSpacesCapability, CreatedInvitation, CreatedSpaceResponse, DeploymentConfig,
-    DeviceApprovalResponse, EmailChangeResponse, ExternalProviderView, HostMe, IdentitiesResponse,
-    InvitationsResponse, LinkedIdentityResponse, LinkedIdentityView, MailTestResponse,
-    ReceivedSpaceInvitationAccepted, ReceivedSpaceInvitationsResponse, SessionView,
-    SpaceInvitationComplete, SpaceView, SpacesResponse, UrlResponse,
+    DeviceApprovalResponse, DirectPairRequest, DirectPairResponse, EmailChangeResponse,
+    ExternalProviderView, HostMe, IdentitiesResponse, InvitationsResponse, LinkedIdentityResponse,
+    LinkedIdentityView, MailTestResponse, ReceivedSpaceInvitationAccepted,
+    ReceivedSpaceInvitationsResponse, SessionView, SpaceInvitationComplete, SpaceView,
+    SpacesResponse, UrlResponse,
 };
 
 pub fn account_json(account: &HostAccount) -> Value {
@@ -1309,6 +1311,7 @@ async fn config(
         external_origin: hosting.external_origin().map(str::to_owned),
         deployment_mode: Some(deployment_mode),
         connect_enabled: Some(hosting.connect_origin().is_some()),
+        direct_access: Some(hosting.direct_access_enabled()),
         password_login: hosting.password_login(),
         external_providers: hosting
             .external_providers()
@@ -2037,6 +2040,29 @@ async fn create_connect_pair(
         nonce: pair.nonce,
         connect_url: pair.connect_url,
         expires_in: pair.expires_in,
+    }))
+}
+
+/// Mints one self-hosted direct pairing code for a signed-in Account.
+///
+/// Only the direct runtime decides whether the caller may pair a device; the
+/// Host API never holds the P2P identity key or mints the code itself.
+async fn create_direct_pair(
+    State(hosting): State<Arc<ControlPlane>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    Json(request): Json<DirectPairRequest>,
+) -> Result<Json<DirectPairResponse>, HostApiError> {
+    require_origin(&headers, &hosting)?;
+    let kind = if request.computer_pair {
+        super::direct::DirectPairKind::Computer
+    } else {
+        super::direct::DirectPairKind::Client
+    };
+    let code = hosting.direct_pair_code(authed.account.id, kind).await?;
+    Ok(Json(DirectPairResponse {
+        code: code.code,
+        expires_in: code.expires_in,
     }))
 }
 

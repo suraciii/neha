@@ -697,6 +697,80 @@ fn local_password_hint(
     })
 }
 
+/// Signs in by pairing this machine with a self-hosted direct connect code.
+pub(super) async fn login_with_connect(connect_stdin: bool) -> Result<()> {
+    let raw = if connect_stdin {
+        let mut line = String::new();
+        std::io::stdin()
+            .read_line(&mut line)
+            .context("cannot read the connect code from standard input")?;
+        line.trim().to_owned()
+    } else {
+        rpassword::prompt_password("Connect code or link: ")
+            .context("cannot read the connect code")?
+            .trim()
+            .to_owned()
+    };
+    if raw.is_empty() {
+        bail!("no connect code was given");
+    }
+    if raw.len() > 16 * 1024 {
+        bail!("the connect code is too large");
+    }
+    let text = crate::direct::extract_connect_code(&raw)
+        .context("paste a neha-connect/1: code or a link that carries #p2p=")?;
+    let code = neha_p2p::ConnectCodeV1::decode(&text)
+        .context("the direct connect code is not valid or has expired")?;
+    if code.computer_pair {
+        bail!(
+            "this code pairs a Remote Local Computer; run `neha computer pair --connect` instead"
+        );
+    }
+    let device_name = computer_runtime::cli_session_name();
+    let outcome = crate::direct::pair_with_code(&code, false, &device_name, None, None, None, None)
+        .await
+        .context("the Space refused the direct pairing")?;
+    let token = outcome
+        .token
+        .context("the Space did not issue a session for this device")?;
+    let account = outcome
+        .account
+        .context("the Space did not return the signed-in account")?;
+    let direct = outcome.direct;
+    let peer_origin = direct.peer_origin();
+    let bridge = crate::direct::install_bridge(&direct)
+        .await
+        .context("the local bridge could not start")?;
+    let credential = HostCredential {
+        version: 1,
+        kind: host::HostCredentialKind::Host,
+        url: bridge.url.clone(),
+        token,
+        account,
+        space_id: None,
+        spaces: Vec::new(),
+        direct: Some(direct.clone()),
+    };
+    let config = host::config(&credential.url)
+        .await
+        .context("the paired Space did not return its configuration")?;
+    host::me(&credential)
+        .await
+        .context("the paired session cannot reach the Space")?;
+    finish_sign_in(credential, &config, None, None).await?;
+    // Persist a stable canonical origin rather than the ephemeral bridge port;
+    // the next invocation starts a fresh bridge and rewrites the credential.
+    let mut saved = HostCredential::load().context("the paired sign-in was not saved")?;
+    saved.url = peer_origin.clone();
+    for space in &mut saved.spaces {
+        space.url = peer_origin.clone();
+    }
+    saved.direct = Some(direct);
+    saved.save()?;
+    print_credential_isolation_notice();
+    Ok(())
+}
+
 /// Fetches the directory, preserves a still-valid selection, and saves once.
 async fn finish_sign_in(
     mut credential: HostCredential,
@@ -740,7 +814,7 @@ async fn finish_sign_in(
     credential.save()?;
     println!(
         "Signed in to {} as {}.",
-        credential.url,
+        crate::direct::display_origin(&credential.url),
         crate::cli::escape_text(&credential.account.display_name)
     );
     if let Some(space) = credential.selected_space().cloned() {
@@ -822,6 +896,7 @@ async fn login_with_device_code(server: &str, config: &DeploymentConfig) -> Resu
         token,
         account,
         space_id: None,
+        direct: None,
         spaces: Vec::new(),
     };
     println!("Approved — signing in…");

@@ -79,7 +79,7 @@ test("Remote Access pins the port and injects the canonical proxy environment", 
     }),
     "/ui",
   );
-  assert.deepEqual(launch.args, ["serve", "--port", "7337", "--ui", "/ui"]);
+  assert.deepEqual(launch.args, ["serve", "--port", "7337", "--ui", "/ui", "--direct"]);
   assert.deepEqual(launch.env, {
     NEHA_PUBLIC_URL: "https://my-pc.tailnet.ts.net",
     NEHA_TRUSTED_PROXIES: "127.0.0.1,::1",
@@ -108,11 +108,12 @@ test("Relay Remote Access keeps the random port, passes the relay and token file
     "https://relay.example.com",
     "--relay-token-file",
     "/data/relay-token",
+    "--direct",
   ]);
   assert.deepEqual(launch.env, {});
   // A disabled record ignores relay fields and needs no token file.
   assert.deepEqual(spaceLaunch({ ...relay(), enabled: false }, "/ui"), {
-    args: ["serve", "--port", "0", "--ui", "/ui"],
+    args: ["serve", "--port", "0", "--ui", "/ui", "--direct"],
     env: {},
   });
   // A legacy enabled record without a mode used the proxy launch rules.
@@ -123,7 +124,14 @@ test("Relay Remote Access keeps the random port, passes the relay and token file
     preventSleep: true,
     trustedProxies: "127.0.0.1,::1",
   };
-  assert.deepEqual(spaceLaunch(legacy, "/ui").args, ["serve", "--port", "7443", "--ui", "/ui"]);
+  assert.deepEqual(spaceLaunch(legacy, "/ui").args, [
+    "serve",
+    "--port",
+    "7443",
+    "--ui",
+    "/ui",
+    "--direct",
+  ]);
 });
 
 test("Relay Remote Access needs a valid relay origin and a token file path", () => {
@@ -152,10 +160,53 @@ test("Remote Access off keeps the random port and injects nothing", () => {
     { ...emptyRemoteAccess(), enabled: false },
   ]) {
     assert.deepEqual(spaceLaunch(remoteAccess, "/ui"), {
-      args: ["serve", "--port", "0", "--ui", "/ui"],
+      args: ["serve", "--port", "0", "--ui", "/ui", "--direct"],
       env: {},
     });
   }
+});
+
+test("Direct access is on by default and a saved relay origin is passed as an origin", () => {
+  // A record from a shell that predates Direct access keeps it on.
+  const legacy = { enabled: false, mode: "relay", port: 7337 };
+  assert.deepEqual(spaceLaunch(legacy, "/ui").args, [
+    "serve",
+    "--port",
+    "0",
+    "--ui",
+    "/ui",
+    "--direct",
+  ]);
+  assert.deepEqual(spaceLaunch({ ...emptyRemoteAccess(), direct: false }, "/ui").args, [
+    "serve",
+    "--port",
+    "0",
+    "--ui",
+    "/ui",
+  ]);
+  // The direct relay origin is an https origin, even over loopback.
+  assert.deepEqual(
+    spaceLaunch({ ...emptyRemoteAccess(), directRelayUrl: "https://relay.example.com/" }, "/ui")
+      .args,
+    [
+      "serve",
+      "--port",
+      "0",
+      "--ui",
+      "/ui",
+      "--direct",
+      "--direct-relay",
+      "https://relay.example.com",
+    ],
+  );
+  // A disabled Direct switch never passes its saved relay address.
+  assert.deepEqual(
+    spaceLaunch(
+      { ...emptyRemoteAccess(), direct: false, directRelayUrl: "https://relay.example.com" },
+      "/ui",
+    ).args,
+    ["serve", "--port", "0", "--ui", "/ui"],
+  );
 });
 
 test("Remote Access never falls back to a random port when enabled", () => {
@@ -355,6 +406,8 @@ test("a Remote Access off start asks for a random port and clears every inherite
     NEHA_MULTI_SPACE: "1",
     NEHA_RELAY_URL: "https://relay.example.com",
     NEHA_RELAY_TOKEN: "stale-relay-token",
+    NEHA_DIRECT_RELAY: "https://stale-direct-relay.example.com",
+    NEHA_DIRECT_RELAY_TOKEN: "stale-direct-relay-token",
   };
   Object.assign(main.context.process.env, inherited);
   const starting = vm.runInContext("startSpace()", main.context);
@@ -405,6 +458,7 @@ test("a relay start passes the saved token file path and reports connecting on s
     RELAY_ORIGIN,
     "--relay-token-file",
     path.join(main.home, "space", "host", "relay-token"),
+    "--direct",
   ]);
   for (const name of [
     "NEHA_PUBLIC_URL",

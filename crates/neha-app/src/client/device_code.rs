@@ -130,7 +130,7 @@ pub enum PairingPoll {
 /// whatever origin the answer names. The system's certificate store is the
 /// only trust anchor, so a self-signed Space is refused.
 fn remote_pairing_client(space_url: &str) -> Result<reqwest::Client> {
-    super::no_redirect_http_builder(space_url)
+    crate::direct::with_gate_cookie(super::no_redirect_http_builder(space_url), space_url)
         .build()
         .context("cannot build the pairing HTTP client")
 }
@@ -147,7 +147,8 @@ fn pairing_uses_proxy(space_url: &str) -> bool {
 
 /// The HTTP client for a pairing exchange that carries secrets.
 pub(super) fn pairing_client(space_url: &str) -> Result<reqwest::Client> {
-    let builder = super::no_redirect_http_builder(space_url);
+    let builder =
+        crate::direct::with_gate_cookie(super::no_redirect_http_builder(space_url), space_url);
     let builder = if pairing_uses_proxy(space_url) {
         builder
     } else {

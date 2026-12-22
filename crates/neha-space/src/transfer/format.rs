@@ -2,7 +2,7 @@
 //!
 //! An archive is a gzip-compressed tar stream whose entries are, in order:
 //!
-//! 1. `data/<table>.jsonl` for each of the 43 whitelisted tables in
+//! 1. `data/<table>.jsonl` for each of the 44 whitelisted tables in
 //!    [`EXPORT_TABLES`] order, one JSON object per line keyed by the canonical
 //!    table column names (never `space_id`),
 //! 2. `blobs/<sha256[..2]>/<sha256>` for every referenced content-addressed
@@ -78,6 +78,7 @@ pub const EXPORT_TABLES: &[&str] = &[
     "labs_overrides",
     "user_locales",
     "digest_watermarks",
+    "p2p_peers",
 ];
 
 /// The tables and state deliberately stripped from every archive.
@@ -168,7 +169,7 @@ pub const MAX_IMPORT_ACCOUNTS: usize = 10_000;
 /// The most `space_users` rows one archive may carry.
 pub const MAX_IMPORT_SPACE_USERS: usize = 10_000;
 
-/// The most business rows one archive may carry across all 43 tables.
+/// The most business rows one archive may carry across all 44 tables.
 pub const MAX_IMPORT_ROWS: u64 = 5_000_000;
 
 /// The most `bots` rows one archive may carry. Import buffers Bot rows until
@@ -566,7 +567,7 @@ pub fn hex_lower(bytes: &[u8]) -> String {
 /// Validates a manifest against the `neha-space-export/1` contract.
 ///
 /// Checks the format identifier, schema versions, meta range and marker
-/// strings, the exact ordered 43-table whitelist, and every blob descriptor's
+/// strings, the exact ordered 44-table whitelist, and every blob descriptor's
 /// path/hash/size relationship. Row counts and entry hashes are additionally
 /// checked by the importer against the streamed entries.
 pub fn validate_manifest(manifest: &ExportManifest) -> Result<(), TransferError> {
