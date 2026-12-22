@@ -118,8 +118,9 @@
     --elev-popover: 0 0 0 1px rgb(10 10 10 / 8%), 0 8px 24px rgb(0 0 0 / 8%);
     --elev-dialog: 0 0 0 1px rgb(10 10 10 / 8%), 0 24px 64px rgb(0 0 0 / 16%);
     --scrim: rgba(0, 0, 0, 0.25);
-    /* The one focus ring: the ink edge plus a quiet outer halo. */
-    --focus-ring: 0 0 0 1px var(--ink), 0 0 0 3.5px rgb(10 10 10 / 18%);
+    /* Keyboard focus must stand apart from selection and pointer feedback. */
+    --focus: #0877e5;
+    --focus-ring: 0 0 0 2px var(--focus);
 
     /* A Bot's picture: the measured eleven coat colours and eye fill. */
     --bav-eye: #ffffff;
@@ -308,7 +309,7 @@
     --elev-popover: 0 0 0 1px rgb(255 255 255 / 11%), 0 8px 24px rgb(0 0 0 / 40%);
     --elev-dialog: 0 0 0 1px rgb(255 255 255 / 12%), 0 24px 64px rgb(0 0 0 / 60%);
     --scrim: rgba(0, 0, 0, 0.6);
-    --focus-ring: 0 0 0 1px var(--ink), 0 0 0 3.5px rgb(245 245 245 / 22%);
+    --focus: #65afff;
 
     /* The screen's desktop frame is the same dark surface in both palettes: a
      monitor's picture does not follow the client's theme. */

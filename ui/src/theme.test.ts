@@ -209,7 +209,7 @@ const NAMED_COLOUR = new RegExp(`(?<![-\\w])(?:${NAMED_COLOURS.join("|")})(?![-\
 
 // A token carries a colour when its value holds any colour literal: a plain
 // colour, or one inside a shadow or overlay shorthand (`--elev-popover`,
-// `--focus-ring`, `--scrim`, `--ink-hover`). Every such token has a dark counterpart.
+// `--scrim`, `--ink-hover`). Every such token has a dark counterpart.
 const COLOR_VALUE =
   /#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsla?\(|\b(?:oklch|oklab|lab|lch|hwb|color|light-dark)\(/i;
 
@@ -432,6 +432,9 @@ const TEXT_PAIRS: [string, string][] = [
 
 // A boundary or a focus ring: 3:1 is the floor.
 const BOUNDARY_PAIRS: [string, string][] = [
+  ["--focus", "--raised"],
+  ["--focus", "--sidebar"],
+  ["--focus", "--accent-soft"],
   ["--control-line", "--raised"],
   ["--control-line", "--bg"],
   ["--accent", "--bg"],
@@ -636,7 +639,6 @@ describe("the theme's palette", () => {
       "--elev-composer-focus",
       "--elev-popover",
       "--elev-dialog",
-      "--focus-ring",
     ];
     // The white ground holds every hue out of the chrome; the dark roles keep
     // their product ground. Both exist for every light chrome role.
@@ -657,14 +659,23 @@ describe("the theme's palette", () => {
     }
   });
 
-  it("keeps saturated colour for the picture and the semantic marks only", () => {
-    // A Bot's picture and the danger/success marks are the only chromatic
+  it("reserves blue for keyboard focus, not the selected or resting control", () => {
+    expect(customProps(":root")["--focus-ring"]).toContain("var(--focus)");
+    for (const [name, palette] of palettes) {
+      const [r, g, b] = colourLevels(palette["--focus"]!)[0]!;
+      expect(b, `${name} focus is blue`).toBeGreaterThan(Math.max(r, g));
+    }
+  });
+
+  it("keeps saturated colour for pictures, keyboard focus and semantic marks", () => {
+    // Pictures, focus and the danger/success marks are the only chromatic
     // values: the accent, the attention state, every surface, and every line
     // are neutral in both themes. A tinted token cannot land without failing
     // here, and neither can the old palette: its paper ground and forest accent
     // are listed as forbidden.
     const CHROMATIC = new Set([
       ...PICTURE_COLORS,
+      "--focus",
       "--danger",
       "--danger-soft",
       "--danger-line",

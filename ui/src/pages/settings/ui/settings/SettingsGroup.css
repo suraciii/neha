@@ -87,8 +87,9 @@
     text-align: start;
   }
 
-  .settings-fold__summary:hover {
-    color: var(--ink);
+  :where(html:not([data-touch])) .settings-fold__summary:is(:hover, :active),
+  .settings-fold__summary[data-touch-press] {
+    background: var(--ink-hover-soft);
   }
 
   .settings-fold__text {

@@ -1,16 +1,4 @@
 @layer shell {
-  .roster__row,
-  .roster__apps,
-  .roster__search,
-  .roster__new,
-  .roster__account {
-    transition:
-      background-color var(--dur-fast) var(--ease-soft),
-      border-color var(--dur-fast) var(--ease-soft),
-      color var(--dur-fast) var(--ease-soft),
-      transform var(--dur-fast) var(--ease-soft);
-  }
-
   /* -------------------------------------------------------------- roster --- */
 
   /* The identity row and the utilities stay in reach while the Chat list scrolls. */
@@ -61,8 +49,8 @@
 
   .roster__search[aria-expanded="true"],
   .roster__new[aria-expanded="true"],
-  .roster__search:hover,
-  .roster__new:hover {
+  :where(html:not([data-touch])) :is(.roster__search, .roster__new):is(:hover, :active),
+  :is(.roster__search, .roster__new)[data-touch-press] {
     background: var(--sunken);
     color: var(--ink);
   }
@@ -80,13 +68,6 @@
     border-radius: var(--r-md);
     color: var(--ink);
     text-align: left;
-    transition:
-      background-color var(--dur-fast) var(--ease-soft),
-      transform var(--dur-fast) var(--ease-soft);
-  }
-
-  .spacechip:hover {
-    background: var(--ink-hover-soft);
   }
 
   /* The desktop shell's own Space is one compact icon: the name stays in the
@@ -360,7 +341,9 @@
     padding-inline-end: 56px;
   }
 
-  .roster__row:hover {
+  :where(html:not([data-touch]))
+    :is(.spacechip, .roster__row, .roster__apps, .roster__account):is(:hover, :active),
+  :is(.spacechip, .roster__row, .roster__apps, .roster__account)[data-touch-press] {
     background: var(--ink-hover-soft);
   }
 
@@ -688,7 +671,6 @@
     color: var(--ink-4);
   }
 
-  .roster__apps:hover,
   .roster__apps[aria-expanded="true"] {
     background: var(--ink-hover-soft);
     color: var(--ink);
@@ -741,8 +723,7 @@
     color: var(--ink-4);
   }
 
-  .roster__account[aria-expanded="true"],
-  .roster__account:hover {
+  .roster__account[aria-expanded="true"] {
     background: var(--ink-hover-soft);
   }
 
@@ -1113,14 +1094,6 @@
     }
   }
 
-  .roster__row:active,
-  .roster__apps:active,
-  .roster__search:active,
-  .roster__new:active,
-  .roster__account:active {
-    transform: translateY(1px);
-  }
-
   @media (max-width: 900px) {
     .group-members__role-select {
       font-size: 16px;
@@ -1284,9 +1257,10 @@
       color: var(--ink-2);
     }
 
-    .roster--collapsed .roster__expand:hover,
-    .roster--collapsed .roster__search:hover,
-    .roster--collapsed .roster__new:hover {
+    :where(html:not([data-touch]))
+      .roster--collapsed
+      :is(.roster__expand, .roster__search, .roster__new):is(:hover, :active),
+    .roster--collapsed :is(.roster__expand, .roster__search, .roster__new)[data-touch-press] {
       background: var(--sunken);
       color: var(--ink);
     }

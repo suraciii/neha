@@ -168,10 +168,6 @@
     transition: background-color var(--dur-fast) var(--ease-soft);
   }
 
-  button.computer-bot__row:hover {
-    background: var(--ink-hover-soft);
-  }
-
   .computer-bot__row--static {
     grid-template-columns: auto minmax(0, 1fr) minmax(0, auto);
     border-radius: 0;
@@ -701,10 +697,6 @@
     align-items: start;
   }
 
-  button.computers-add__option:hover {
-    background: var(--ink-hover-soft);
-  }
-
   .computers-add__icon {
     display: grid;
     place-items: center;
@@ -914,12 +906,10 @@
     transition: background-color var(--dur-fast) var(--ease-soft);
   }
 
-  .computers-row:hover {
+  :where(html:not([data-touch]))
+    button:is(.computer-bot__row, .computers-add__option, .computers-row):is(:hover, :active),
+  button:is(.computer-bot__row, .computers-add__option, .computers-row)[data-touch-press] {
     background: var(--ink-hover-soft);
-  }
-
-  .computers-row:active {
-    background: var(--ink-hover);
   }
 
   .computers-row__icon {

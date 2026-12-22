@@ -156,26 +156,17 @@
     font-weight: 500;
     text-align: start;
     text-decoration: none;
-    transition:
-      background-color var(--dur-fast) var(--ease-soft),
-      color var(--dur-fast) var(--ease-soft),
-      transform var(--dur-fast) var(--ease-soft);
   }
 
-  .settings__item:hover,
-  .settings__nav-link:hover {
+  :where(html:not([data-touch])) :is(.settings__item, .settings__nav-link):is(:hover, :active),
+  :is(.settings__item, .settings__nav-link)[data-touch-press] {
     background: var(--ink-hover-soft);
-    color: var(--ink);
   }
 
   .settings__item.is-active {
     background: var(--accent-soft);
     color: var(--ink);
     font-weight: 600;
-  }
-
-  .settings__item:active {
-    transform: translateY(1px);
   }
 
   .settings__item .icon,
@@ -340,19 +331,11 @@
     color: var(--ink);
     font-size: var(--text-md);
     text-align: start;
-    transition:
-      background-color var(--dur-fast) var(--ease-soft),
-      border-color var(--dur-fast) var(--ease-soft),
-      transform var(--dur-fast) var(--ease-soft);
   }
 
-  .model-default:hover:not(:disabled) {
-    border-color: var(--control-line);
+  :where(html:not([data-touch])) .model-default:is(:hover, :active):not(:disabled),
+  .model-default[data-touch-press]:not(:disabled) {
     background: var(--ink-hover-soft);
-  }
-
-  .model-default:active:not(:disabled) {
-    transform: translateY(1px);
   }
 
   .model-default:disabled {
@@ -523,11 +506,6 @@
     gap: var(--sp-3);
     padding: 8px 6px;
     border-radius: var(--r-sm);
-    transition: background-color var(--dur-fast) var(--ease-soft);
-  }
-
-  .model-row:hover {
-    background: var(--ink-hover-soft);
   }
 
   .model-row__text {
