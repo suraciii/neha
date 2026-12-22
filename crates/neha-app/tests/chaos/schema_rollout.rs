@@ -587,16 +587,17 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
         !rollout.v64_objects_present().await?,
         "the oldest supported fixture must not have the schema 64 p2p_peers table before expand"
     );
-    // The pinned N-1 binary is schema 63, two releases ahead of this oldest
+    // The pinned N-1 binary is schema 63, one release ahead of this oldest
     // supported schema 62 fixture. It must refuse to start until expand has
     // installed the schema 63 digest_watermarks table.
     let old_before = rollout
         .start_space(&rollout.old_binary, "old-before-baseline-expand")
         .await;
-    assert!(
-        old_before.is_err(),
-        "the N-1 binary must not start on an unexpanded oldest-supported baseline"
-    );
+    let refusal = match old_before {
+        Ok(_) => panic!("the N-1 binary must not start on an unexpanded oldest-supported baseline"),
+        Err(error) => format!("{error:#}"),
+    };
+    assert!(refusal.contains("schema 63"), "{refusal}");
     let output = cli_stdout(&rollout.migrate("--expand").await?)?;
     assert!(
         output.contains(&format!(
