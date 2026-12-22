@@ -516,7 +516,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
           : [],
         all_bots: event.data.all_bots === true,
         reply_to: replyTo,
-        ...(threadId ? { thread_id: threadId } : {}),
+        ...(host.chat.activeGroup?.id === chat && threadId ? { thread_id: threadId } : {}),
         ...(handoff ? { handoff } : {}),
         ...(automation ? { automation } : {}),
         file: carried,

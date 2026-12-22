@@ -27,6 +27,7 @@ import type {
 import { indexFiles } from "@/shared/api";
 import { byApproval, isAudienceApproval } from "@/shared/lib/chat";
 import { compareSeq, sameJson } from "@/shared/lib/primitives";
+import type { ChatQuote } from "./chatQuote";
 import { byRequest, isRequestAnswered, mergeCredentials } from "./credentials";
 import { emptyMemories } from "./panels";
 import type { ChatRuns, RunStep } from "./runs";
@@ -161,6 +162,8 @@ export interface ChatState {
   // puts its text back only while this count has not moved, so text the User
   // wrote since is never overwritten.
   draftEdits: Record<string, number>;
+  // Replacing or removing an excerpt is independent of editing the question.
+  draftQuotes: Record<string, { quote: ChatQuote | null; revision: number }>;
   // Thread drafts are keyed by "groupId/threadId". A Thread's own composer
   // keeps its text when the reader closes it or changes the panel layout, and
   // never borrows the Group draft or another Thread's draft.
@@ -270,6 +273,7 @@ export function emptyChatState(): ChatState {
     unread: {},
     drafts: {},
     draftEdits: {},
+    draftQuotes: {},
     threadDrafts: {},
     threadDraftEdits: {},
     questionDrafts: {},
@@ -305,6 +309,13 @@ export function setDraft(setChat: ChatSetter, chatId: string, text: string, edit
   setChat((draft) => {
     draft.drafts[chatId] = text;
     if (edited) draft.draftEdits[chatId] = (draft.draftEdits[chatId] ?? 0) + 1;
+  });
+}
+
+export function setDraftQuote(setChat: ChatSetter, chatId: string, quote: ChatQuote | null) {
+  setChat((draft) => {
+    const revision = (draft.draftQuotes[chatId]?.revision ?? 0) + 1;
+    draft.draftQuotes[chatId] = { quote, revision };
   });
 }
 

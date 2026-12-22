@@ -420,6 +420,35 @@ export function createConversationRuntime(deps: ConversationDeps) {
     return selectConversation(group, focus, message);
   }
 
+  // A source outside the last page is a detached Message, just like a deep
+  // link. Leave the paging cursor and the rest of the loaded stream alone.
+  async function readQuoteSource(chatId: string, message: string): Promise<void> {
+    const chat = deps.chat.activeChat;
+    if (!chat || chat.id !== chatId || chat.bot_usable === false || deps.chat.activeGroup) return;
+    const generation = deps.epochs.run();
+    try {
+      const raw = await deps.commands.command("chat_read", { chat: chatId, message });
+      if (!deps.isCurrentChat(chat, generation) || deps.chat.activeChat?.bot_usable === false)
+        return;
+      const found = unpackMessagePage(raw).messages.find((item) => item.id === message);
+      if (
+        found?.chat !== chatId ||
+        found.author.kind !== "bot" ||
+        found.author.id !== chat.bot ||
+        found.card ||
+        !found.text ||
+        deps.chat.messages.some((item) => item.id === message)
+      )
+        return;
+      deps.updateChat({
+        messages: prependEarlierMessages(deps.chat.messages, [found]),
+        detachedMessageIds: [...deps.chat.detachedMessageIds, message],
+      });
+    } catch {
+      // The timeline reports an unavailable origin inline beside the draft.
+    }
+  }
+
   async function loadEarlierMessages(): Promise<boolean> {
     const conversation = deps.activeConversation();
     const cursor = deps.chat.olderCursor;
@@ -515,6 +544,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
     selectChat,
     selectGroup,
     loadEarlierMessages,
+    readQuoteSource,
     retireActiveChat,
     backToList,
     closeChat,

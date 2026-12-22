@@ -1,4 +1,4 @@
-import { fireEvent, type render, waitFor } from "@solidjs/testing-library";
+import { fireEvent, type render, screen, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { FileSummary, Message, RecordEvent } from "@/shared/api";
@@ -1047,6 +1047,73 @@ describe("App with Files", () => {
     );
     flush(() => setLocale("zh-CN"));
     expect(element<HTMLElement>(view, ".roster__preview").textContent).toBe("已发送文件");
+  });
+
+  it("undoes a replacement through the live Chat store without changing or sending the question", async () => {
+    space.messages.push(
+      { ...reply("m1", "h1", "r1", "First **line**."), seq: "1" },
+      reply("m2", "h1", "r2", "Second line."),
+    );
+    const view = await openChat();
+    type(view, "What does this mean?");
+    const take = async (id: string) => {
+      const button = element(view, `[data-message="${id}"] button[aria-label="Message actions"]`);
+      flush(() => fireEvent.click(button));
+      const item = await screen.findByRole("menuitem", { name: "Quote message" });
+      flush(() => fireEvent.click(item));
+    };
+    await take("m1");
+    await take("m2");
+    expect(element(view, "[data-quote-open]").textContent).toBe("Second line.");
+    expect(view.queryByRole("dialog")).toBeNull();
+    flush(() => fireEvent.click(element(view, "[data-quote-undo]")));
+    expect(element(view, "[data-quote-open]").textContent).toBe("First line.");
+    flush(() => fireEvent.click(element(view, "[data-quote-clear]")));
+    expect(view.baseElement.querySelector("[data-composer-quote]")).toBeNull();
+    expect(element<HTMLTextAreaElement>(view, "textarea").value).toBe("What does this mean?");
+    expect(space.asked).not.toContain("message_send");
+  });
+
+  it("reads just the linked passage outside the latest page without consuming the history cursor", async () => {
+    const source = {
+      ...reply("m1", "h1", "r1", "A bell breaks the silence."),
+      seq: "1",
+      run: null,
+    };
+    space.messages.push(source);
+    for (let i = 2; i <= 65; i++) {
+      space.messages.push({ ...source, id: `m${i}`, seq: String(i), text: `Other message ${i}` });
+    }
+    const followUp: Message = {
+      ...source,
+      id: "m66",
+      seq: "66",
+      author: { kind: "user", id: "u1" },
+      acting: null,
+      text: "> A bell breaks the silence.\n\nWhat does this mean?",
+      reply_to: source.id,
+    };
+    space.messages.push(followUp, { ...followUp, id: "m67", seq: "67", reply_to: null });
+    const view = await openChat();
+    const root = view.baseElement;
+    const quote = element<HTMLButtonElement>(view, '[data-message="m66"] [data-quote-sent]');
+    expect(quote.textContent).toBe(source.text);
+    expect(element(view, '[data-message="m66"] .chat__text').textContent).toBe(
+      "What does this mean?",
+    );
+    expect(element(view, '[data-message="m67"] .chat__text').textContent).toBe(followUp.text);
+    expect(root.querySelector('[data-message="m1"]')).toBeNull();
+    flush(() => fireEvent.click(quote));
+    await waitFor(() => expect(root.querySelector('[data-quote-source="m1"]')).not.toBeNull());
+    expect(space.frames).toContainEqual({ name: "chat_read", args: { chat: "h1", message: "m1" } });
+    expect(root.querySelector('[data-message="m2"]')).toBeNull();
+    flush(() => fireEvent.click(element(view, ".chat__load-earlier-btn")));
+    await waitFor(() => expect(root.querySelector('[data-message="m2"]')).not.toBeNull());
+    expect(space.frames).toContainEqual({
+      name: "chat_read",
+      args: { chat: "h1", before_seq: "18", limit: 50 },
+    });
+    expect(root.querySelectorAll('[data-message="m1"]')).toHaveLength(1);
   });
 
   it("paginates a long Chat with Load earlier and keeps earlier pages across live refreshes", async () => {

@@ -88,6 +88,7 @@ import {
   latestDraftTemplateMessageId,
 } from "../../model/botTemplate";
 import { cardFile } from "../../model/cards";
+import { type ChatQuote, readChatQuote } from "../../model/chatQuote";
 import { computerCanControl } from "../../model/computer";
 import { canPostGroup } from "../../model/groupAuthority";
 import { messageFiles } from "../../model/messages";
@@ -101,6 +102,7 @@ import { groupDocumentMessages } from "./fileGroups";
 import GroupMentionText from "./GroupMentionText";
 import type { ChatIdentity } from "./identity";
 import type { ChatViewProps } from "./props";
+import QuoteSelection from "./QuoteSelection";
 import { startsAuthorRun, startsDay, startsTimeGroup } from "./rows";
 import type { ChatStatusView } from "./status";
 import { liveSuggestionsFrom, STATIC_SUGGESTION_KEYS, suggestionIcon } from "./suggestions";
@@ -200,6 +202,7 @@ type MessageTimelineProps = Pick<
   onOpenPage: (page: string) => void;
   onSuggest?: (text: string) => void;
   onPrompt?: (text: string) => void;
+  onQuoteSelection?: (quote: ChatQuote) => void;
   onReply: (message: Message) => void;
   hideReply?: boolean;
   onOpenThread?: (thread: string) => void;
@@ -223,6 +226,7 @@ type GroupAvatar =
 export function MessageActions(props: {
   compact: boolean;
   text?: string;
+  onQuote?: () => void;
   summary?: RunSummary | null;
   onOpenRun?: ChatViewProps["onOpenRun"];
   // The Space's command surface, read for the voice capability. A Space that
@@ -277,10 +281,17 @@ export function MessageActions(props: {
     icon: "clipboard",
     onSelect: copyMarkdown,
   });
+  const textItems = (): ActionMenuItem[] => {
+    const items: ActionMenuItem[] = [];
+    if (props.onQuote)
+      items.push({ label: t("chat.quote.whole"), icon: "quote", onSelect: props.onQuote });
+    items.push(markdownItem());
+    return items;
+  };
   const compactItems = () => {
     const choices: ActionMenuItem[] = [];
     if (props.text) choices.push({ label: t("chat.message.copy"), icon: "copy", onSelect: copy });
-    if (props.text) choices.push(markdownItem());
+    if (props.text) choices.push(...textItems());
     if (speechVisible()) {
       choices.push({
         label: speechLabel(),
@@ -436,7 +447,7 @@ export function MessageActions(props: {
               <ActionMenu
                 label={t("chat.message.actions")}
                 actionClass="chat__message-menu"
-                items={[markdownItem()]}
+                items={textItems()}
               />
             </Show>
             <Show when={props.summary}>
@@ -1488,6 +1499,16 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         props.playback?.notifyViewport();
       }}
     >
+      <Show when={singleChat() && props.onQuoteSelection}>
+        {(take) => (
+          <QuoteSelection
+            root={() => streamEl}
+            conversationId={props.conversationId}
+            disabled={props.retiring || props.submitting || props.voiceActive}
+            onQuote={take()}
+          />
+        )}
+      </Show>
       <Show when={!props.conversationLoaded}>
         <div class="chat__loading" role="status">
           {t("chat.loading")}
@@ -1731,6 +1752,19 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             );
             const isOwnUser = () =>
               message.author.kind === "user" && message.author.id === props.account.id;
+            const source = createMemo(
+              () =>
+                singleChat() &&
+                message.chat === props.conversationId &&
+                message.author.kind === "bot" &&
+                message.author.id === props.chat?.bot &&
+                !message.card &&
+                hasBubble() &&
+                shownText() === message.text,
+            );
+            const quoted = createMemo(() =>
+              singleChat() && isOwnUser() ? readChatQuote(message.text, message.reply_to) : null,
+            );
             const author = () => props.identity.authorName(message);
             const handoffSource = () =>
               message.handoff
@@ -1909,12 +1943,33 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                           <Show when={hasBubble()}>
                             <div
                               class={`chat__bubble ${isBot() || !isOwnUser() ? "chat__bubble--bot" : "chat__bubble--user"}`}
+                              data-quote-source={source() ? message.id : undefined}
                             >
+                              <Show when={quoted()}>
+                                {(entry) => (
+                                  <button
+                                    type="button"
+                                    class="chat__sent-quote"
+                                    data-quote-sent
+                                    aria-label={t("chat.quote.open", { text: entry().quote.text })}
+                                    onPointerDown={(event) => {
+                                      if (event.button === 0) event.preventDefault();
+                                    }}
+                                    onClick={() => void props.timeline.locateQuote(entry().quote)}
+                                  >
+                                    <Icon name="quote" size="sm" />
+                                    <span>{entry().quote.text}</span>
+                                  </button>
+                                )}
+                              </Show>
                               <Show
                                 when={isBot()}
                                 fallback={
                                   <p class="chat__text">
-                                    <Show when={groupStream()} fallback={message.text}>
+                                    <Show
+                                      when={groupStream()}
+                                      fallback={quoted()?.body ?? message.text}
+                                    >
                                       <GroupMentionText
                                         text={message.text}
                                         bots={groupMentionBots(message)}
@@ -1932,6 +1987,19 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                             <MessageActions
                               compact={compactActions()}
                               text={hasBubble() ? message.text : viewCardPlainText(message.card)}
+                              onQuote={
+                                source() &&
+                                props.onQuoteSelection &&
+                                !props.submitting &&
+                                !props.retiring &&
+                                !props.voiceActive
+                                  ? () =>
+                                      props.onQuoteSelection?.({
+                                        messageId: message.id,
+                                        text: markdownToClipboard(message.text).plain.trim(),
+                                      })
+                                  : undefined
+                              }
                               summary={summary()}
                               onOpenRun={props.onOpenRun}
                               commands={props.commands}

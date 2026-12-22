@@ -3,13 +3,26 @@ import type { Bot, Message, MessageRoute } from "@/shared/api";
 import { localComputerId, resolveDroppedFolderPath, spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { openShortcutLayer } from "@/shared/lib/interaction";
+import { type ChatQuote, withChatQuote } from "../../model/chatQuote";
 import type { ChatIdentity } from "./identity";
 import type { ChatViewProps } from "./props";
 
 type ComposerProps = Pick<
   ChatViewProps,
-  "group" | "bot" | "submitting" | "draft" | "edits" | "retiring" | "onDraft" | "onEdit" | "onSend"
+  | "group"
+  | "bot"
+  | "submitting"
+  | "draft"
+  | "edits"
+  | "retiring"
+  | "onDraft"
+  | "onEdit"
+  | "onSend"
+  | "quote"
+  | "quoteRevision"
+  | "onQuote"
 > & {
+  conversationId?: ChatViewProps["conversationId"];
   // The composer's own way to tell a known upload failure from a refused
   // Message, and a lost receipt from a delivered Message. Views that mount the
   // hook without them keep the shared Banner path.
@@ -19,6 +32,19 @@ type ComposerProps = Pick<
 };
 
 export const MAX_ATTACHMENTS = 10;
+const QUOTE_UNDO_MS = 6500;
+
+interface DraftCursor {
+  start: number;
+  end: number;
+  direction: "forward" | "backward" | "none";
+}
+
+interface QuoteUndo {
+  previous: ChatQuote;
+  next: ChatQuote;
+  revision: number;
+}
 
 // One File the composer has picked but not sent yet. Its id keeps removal and
 // slot reconciliation stable, and an image's object URL feeds the thumbnail
@@ -214,6 +240,27 @@ export function createComposer(
   );
   const [allBots, setAllBotsSignal] = createSignal(initialSlot?.context.allBots ?? false);
   const [reply, setReplySignal] = createSignal<Message | null>(initialSlot?.context.reply ?? null);
+  // The page owns the quote and its monotonic revision. This controller keeps
+  // only the one-shot replacement offer; a late send may clear the exact quote
+  // it carried, never a newer selection made while its receipt was in flight.
+  const quote = () => (props.group ? null : (props.quote ?? null));
+  const [quoteUndo, setQuoteUndo] = createSignal<QuoteUndo | null>(null);
+  let quoteUndoTimer: ReturnType<typeof setTimeout> | undefined;
+  const sameQuote = (left: ChatQuote, right: ChatQuote) =>
+    left.messageId === right.messageId && left.text === right.text && left.offset === right.offset;
+  const clearQuoteUndo = () => {
+    if (quoteUndoTimer !== undefined) clearTimeout(quoteUndoTimer);
+    quoteUndoTimer = undefined;
+    setQuoteUndo(null);
+  };
+  const offerQuoteUndo = (offer: QuoteUndo) => {
+    if (quoteUndoTimer !== undefined) clearTimeout(quoteUndoTimer);
+    setQuoteUndo(offer);
+    quoteUndoTimer = setTimeout(() => {
+      quoteUndoTimer = undefined;
+      setQuoteUndo(null);
+    }, QUOTE_UNDO_MS);
+  };
   // Why the last dropped folder did not become a path, when it did not. One
   // quiet line replaces the attachment the drop would otherwise have left.
   const [dropNotice, setDropNotice] = createSignal<string | null>(null);
@@ -237,11 +284,45 @@ export function createComposer(
   let form: HTMLFormElement | undefined;
   let composer: HTMLTextAreaElement | undefined;
   let picker: HTMLInputElement | undefined;
+  let draftCursor: DraftCursor = { start: 0, end: 0, direction: "none" };
+  const rememberDraftCursor = () => {
+    if (!composer || document.activeElement !== composer) return;
+    draftCursor = {
+      start: composer.selectionStart,
+      end: composer.selectionEnd,
+      direction: composer.selectionDirection ?? "none",
+    };
+  };
+  const restoreDraftCursor = () => {
+    queueMicrotask(() => {
+      if (!composer) return;
+      composer.focus({ preventScroll: true });
+      composer.setSelectionRange(draftCursor.start, draftCursor.end, draftCursor.direction);
+    });
+  };
+  // A native selection in the timeline can blur the field and reset its DOM
+  // offsets before the quote action runs. Save the caret on the original
+  // pointer press, and on editor gestures only while the editor owns focus.
+  const onDocumentPointerDown = () => rememberDraftCursor();
+  const detachComposer = (element: HTMLTextAreaElement) => {
+    for (const event of ["input", "keyup", "pointerup", "click", "select"] as const) {
+      element.removeEventListener(event, rememberDraftCursor);
+    }
+  };
   const setForm = (element: HTMLFormElement | undefined) => {
     form = element;
   };
   const setComposer = (element: HTMLTextAreaElement | undefined) => {
+    if (composer === element) return;
+    if (composer) detachComposer(composer);
     composer = element;
+    if (composer && props.onQuote && !props.group && typeof document !== "undefined") {
+      for (const event of ["input", "keyup", "pointerup", "click", "select"] as const) {
+        composer.addEventListener(event, rememberDraftCursor);
+      }
+      document.addEventListener("selectionchange", rememberDraftCursor);
+      document.addEventListener("pointerdown", onDocumentPointerDown, true);
+    }
   };
   const setPicker = (element: HTMLInputElement | undefined) => {
     picker = element;
@@ -329,6 +410,51 @@ export function createComposer(
     if (changed) publishField("reply", next);
   };
 
+  function quoteSelection(next: ChatQuote) {
+    if (props.group || !props.onQuote) return;
+    const current = quote();
+    if (current && sameQuote(current, next)) {
+      clearQuoteUndo();
+      restoreDraftCursor();
+      return;
+    }
+    // The Store publishes the new props after this event. Capture the old
+    // value now and compare against this edit's revision on the next press.
+    const revision = (props.quoteRevision ?? 0) + 1;
+    const previous = current && { ...current };
+    props.onQuote(next);
+    if (previous) {
+      offerQuoteUndo({ previous, next, revision });
+    } else {
+      clearQuoteUndo();
+    }
+    restoreDraftCursor();
+  }
+
+  function restoreQuote() {
+    const undo = quoteUndo();
+    if (!undo) return;
+    const current = quote();
+    if (
+      !current ||
+      !sameQuote(current, undo.next) ||
+      (props.quoteRevision ?? 0) !== undo.revision
+    ) {
+      clearQuoteUndo();
+      return;
+    }
+    clearQuoteUndo();
+    props.onQuote?.(undo.previous);
+    restoreDraftCursor();
+  }
+
+  function clearQuote() {
+    if (!quote()) return;
+    clearQuoteUndo();
+    props.onQuote?.(null);
+    restoreDraftCursor();
+  }
+
   // A replacement Thread view (opened while an older view's send is still in
   // flight) consumes the slot's accepted updates instead of starting from a
   // one-time snapshot.
@@ -377,6 +503,7 @@ export function createComposer(
       setDropNotice(null);
       setMentionOpen(false);
       setReply(null);
+      clearQuoteUndo();
       setSendFailure(null);
       setUnconfirmed(null);
     },
@@ -423,6 +550,12 @@ export function createComposer(
   // A Thread's slot outlives the view, so the Chat view releases those when
   // the slot is dropped or the Chat leaves.
   onCleanup(() => {
+    if (composer) detachComposer(composer);
+    if (typeof document !== "undefined") {
+      document.removeEventListener("selectionchange", rememberDraftCursor);
+      document.removeEventListener("pointerdown", onDocumentPointerDown, true);
+    }
+    if (quoteUndoTimer !== undefined) clearTimeout(quoteUndoTimer);
     if (!keep) releaseAttachments(contextState.attachments);
   });
 
@@ -655,6 +788,10 @@ export function createComposer(
     const sentMentions = [...contextState.mentions];
     const sentAllBots = contextState.allBots;
     const sentReply = contextState.reply;
+    const sentQuote = quote();
+    const sentQuoteRevision = props.quoteRevision ?? 0;
+    const sentConversationId = props.conversationId;
+    const sentText = sentQuote ? withChatQuote(sentQuote, text.trim()) : text.trim();
     // The visit and the edit count this send belongs to. A File belongs to the
     // visit that picked it, and text the User has written since moved the draft
     // on, so neither is put back over what the composer holds now.
@@ -665,6 +802,7 @@ export function createComposer(
     setSendFailure(null);
     setUnconfirmed(null);
     setDropNotice(null);
+    clearQuoteUndo();
     // The reader joins the conversation at the foot again.
     onJoinFoot();
     props.onDraft("");
@@ -679,11 +817,13 @@ export function createComposer(
           replyTo: sentReply?.id ?? null,
           ...(sentReply ? { thread: sentReply.thread_id ?? sentReply.id } : {}),
         }
-      : undefined;
+      : sentQuote
+        ? { replyTo: sentQuote.messageId }
+        : undefined;
     // The recorded Sending preference decides how a Message behaves while the
     // Run works; the composer names no per-Message mode.
     const outcome = await sendMessage(
-      text.trim(),
+      sentText,
       sentAttachments.map((attachment) => attachment.file),
       route,
     );
@@ -709,10 +849,9 @@ export function createComposer(
       }
     } else {
       if (outcome === "unknown" && !props.group) {
-        const sent = text.trim();
-        const delivered = recordedMessage(sent, before);
+        const delivered = recordedMessage(sentText, before);
         setUnconfirmed({
-          text: sent,
+          text: sentText,
           checking: false,
           checked: delivered,
           delivered,
@@ -730,6 +869,17 @@ export function createComposer(
         setMentionOpen(false);
       }
       if (contextState.reply === sentReply) setReply(null);
+      const currentQuote = quote();
+      if (
+        sentQuote &&
+        currentQuote &&
+        props.conversationId === sentConversationId &&
+        sameQuote(currentQuote, sentQuote) &&
+        (props.quoteRevision ?? 0) === sentQuoteRevision
+      ) {
+        clearQuoteUndo();
+        props.onQuote?.(null);
+      }
     }
     if (composer) composer.focus();
   }
@@ -856,6 +1006,11 @@ export function createComposer(
     allBots,
     reply,
     setReply,
+    quote,
+    quoteUndo,
+    quoteSelection,
+    restoreQuote,
+    clearQuote,
     setForm,
     setComposer,
     setPicker,

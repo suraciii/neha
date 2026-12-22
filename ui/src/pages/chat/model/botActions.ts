@@ -288,6 +288,7 @@ export function createBotActions(deps: BotActionsDeps) {
           delete draft.unread[id];
           delete draft.drafts[id];
           delete draft.draftEdits[id];
+          delete draft.draftQuotes[id];
         }
         for (const [id, approval] of Object.entries(draft.pending)) {
           if (approval.bot === bot) delete draft.pending[id];
