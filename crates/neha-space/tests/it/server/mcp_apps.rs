@@ -435,7 +435,11 @@ async fn an_mcp_app_tool_records_its_card_and_html() {
         assert_eq!(history[0]["role"], "system");
         assert_eq!(history[1]["content"], "search");
         assert_eq!(history[2]["content"], "done");
-        assert_eq!(history[3]["content"], "hello again");
+        let last_user = history[3]["content"].as_str().unwrap();
+        assert!(
+            last_user == "hello again" || last_user.starts_with("hello again\n\n[Current date: "),
+            "current trigger message reaches the Model: {last_user}"
+        );
         assert!(
             history
                 .iter()

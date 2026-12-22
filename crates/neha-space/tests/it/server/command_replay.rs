@@ -39,7 +39,12 @@ async fn the_next_message_sees_the_previous_one() {
             .collect();
         assert!(texts.contains(&"hello"));
         assert!(texts.contains(&"Hello from fake"));
-        assert!(texts.contains(&"again"));
+        assert!(
+            texts
+                .iter()
+                .any(|text| text.starts_with("again\n\n[Current date: ") || *text == "again"),
+            "current trigger message reaches the model: {texts:?}"
+        );
     }
     socket.close(None).await.unwrap();
     provider_task.abort();

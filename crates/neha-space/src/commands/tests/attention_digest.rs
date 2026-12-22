@@ -1665,6 +1665,7 @@ async fn the_attention_summary_tool_reads_only_the_acting_users_work() {
             skills: String::new(),
             unavailable_mcps: Vec::new(),
             prerequisite_evidence: HashMap::new(),
+            capabilities: neha_bot::run::PromptCapabilities::default(),
             runtime: space.plane.bot_runtime.clone(),
         },
         history_cursors: Vec::new(),

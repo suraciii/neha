@@ -3885,6 +3885,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
             skills: String::new(),
             unavailable_mcps: Vec::new(),
             prerequisite_evidence: HashMap::new(),
+            capabilities: neha_bot::run::PromptCapabilities::default(),
             runtime: space.plane.bot_runtime.clone(),
         },
         history_cursors: Vec::new(),
