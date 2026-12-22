@@ -803,6 +803,9 @@ const core = {
   "settings.account.sessions.retry": "Try again",
   "settings.account.signOut.client": "Sign out this client",
   "settings.account.signOut.everywhere": "Sign out everywhere",
+  "settings.account.signOut.everywhere.account": "Sign out everywhere in Account",
+  "settings.account.signOut.everywhere.account.hint":
+    "Sessions cover every Space on this account. Continue to the Account page to sign out everywhere.",
   "settings.account.signOut.everywhere.armed": "Sign out everywhere?",
   "settings.account.signOut.everywhere.hint":
     "This signs out every client in every Space, including this one.",

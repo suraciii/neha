@@ -561,7 +561,10 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
 
   // The group the jump control lives on is recomputed from the measured lane
   // positions, so no earlier selection stays lit after a scroll or refresh.
+  // The four wide columns are read together and carry no current group; only
+  // the stacked list marks one.
   const currentLane = () => {
+    if (!stacked()) return null;
     const list = lanes();
     const active = current();
     return active !== null && list.includes(active) ? active : (list[0] ?? null);

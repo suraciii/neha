@@ -915,6 +915,7 @@ describe("BoardTaskLanes stacked jump", () => {
   interface FrameHarness {
     flush: () => void;
     pending: () => number;
+    restore: () => void;
   }
 
   function installFrames(): FrameHarness {
@@ -932,6 +933,10 @@ describe("BoardTaskLanes stacked jump", () => {
         for (const callback of current) callback(0);
       },
       pending: () => callbacks.size,
+      restore: () => {
+        callbacks.clear();
+        vi.unstubAllGlobals();
+      },
     };
   }
 
@@ -994,6 +999,67 @@ describe("BoardTaskLanes stacked jump", () => {
   function dispatchScroll(container: ParentNode): void {
     container.querySelector("[data-test-scroll]")?.dispatchEvent(new Event("scroll"));
   }
+
+  it("leaves every wide column title unmarked and marks the current group when stacked", async () => {
+    const originalMatch = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: narrowMatchMedia(false),
+    });
+    const layout: LayoutState = { width: 900, boxes: defaultBoxes() };
+    const restoreLayout = installLayout(layout);
+    try {
+      const view = render(() => <Harness tasks={stackedRows()} />);
+      await waitFor(() =>
+        expect(view.container.querySelectorAll(".board-lanes__lane-title")).toHaveLength(4),
+      );
+
+      // The four wide columns are read together: none claims to be the current
+      // group, so no title is deepened or marked as the jump target.
+      for (const title of view.container.querySelectorAll(".board-lanes__lane-title")) {
+        expect(title.classList.contains("is-current")).toBe(false);
+        expect(title.getAttribute("data-current")).not.toBe("true");
+      }
+      expect(view.container.querySelector(".board-lanes__jump-control")).toBeNull();
+
+      // Stacking the same lanes restores exactly one current group and its mark.
+      layout.width = 700;
+      window.dispatchEvent(new Event("resize"));
+      await waitFor(() => expect(currentLane(view.container)).toBe("attention"));
+      expect(view.container.querySelectorAll(".board-lanes__lane-title.is-current")).toHaveLength(
+        1,
+      );
+      expect(
+        view.container
+          .querySelector('[data-lane="attention"] .board-lanes__lane-title')
+          ?.getAttribute("data-current"),
+      ).toBe("true");
+      expect(
+        view.container.querySelector('[data-lane="attention"] .board-lanes__jump-control'),
+      ).toBeTruthy();
+
+      // Widening again clears the mark instead of leaving the last narrow group
+      // current in the four-column layout.
+      layout.width = 900;
+      window.dispatchEvent(new Event("resize"));
+      await waitFor(() =>
+        expect(view.container.querySelectorAll(".board-lanes__lane-title.is-current")).toHaveLength(
+          0,
+        ),
+      );
+      for (const title of view.container.querySelectorAll(".board-lanes__lane-title")) {
+        expect(title.getAttribute("data-current")).not.toBe("true");
+      }
+    } finally {
+      restoreLayout();
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: originalMatch,
+      });
+    }
+  });
 
   it("lists the groups with counts and follows manual scroll without a stale highlight", async () => {
     const originalMatch = window.matchMedia;
@@ -1320,6 +1386,89 @@ describe("BoardTaskLanes stacked jump", () => {
       outside.remove();
       restoreLayout();
       scrolling.restore();
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: originalMatch,
+      });
+    }
+  });
+
+  it("cancels a pending smooth jump on pointer down when the window is the scroll host", async () => {
+    const originalMatch = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: narrowMatchMedia(false),
+    });
+    const frames = installFrames();
+    const scrolling = installScrollIntoView();
+    const layout: LayoutState = { width: 700, boxes: defaultBoxes() };
+    const restoreLayout = installLayout(layout);
+    const scrollTo = vi.fn();
+    const originalScrollTo = Object.getOwnPropertyDescriptor(window, "scrollTo");
+    const originalScrollX = Object.getOwnPropertyDescriptor(window, "scrollX");
+    const originalScrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+    Object.defineProperty(window, "scrollTo", {
+      configurable: true,
+      writable: true,
+      value: scrollTo,
+    });
+    Object.defineProperty(window, "scrollX", { configurable: true, value: 120 });
+    Object.defineProperty(window, "scrollY", { configurable: true, value: 360 });
+    try {
+      const rows = stackedRows();
+      // No overflow-scrolling ancestor: the lanes scroll with the page, so the
+      // scroll host resolves to the window.
+      const view = render(() => (
+        <div data-test-page>
+          <BoardTaskLanes
+            tasks={rows}
+            titles={titlesFor(rows)}
+            bots={[]}
+            filter={noTaskFilter()}
+            onFilterChange={() => {}}
+            onOpen={() => {}}
+          />
+        </div>
+      ));
+      frames.flush();
+      flush();
+      await waitFor(() => expect(currentLane(view.container)).toBe("attention"));
+
+      const trigger = await openJumpMenu(view.container);
+      frames.flush();
+      chooseJump("done");
+      expect(scrolling.mock).toHaveBeenCalledWith({ block: "start", behavior: "smooth" });
+      expect(frames.pending()).toBe(1);
+
+      // The press stops the smooth scroll with a same-position instant scroll
+      // on the window; top and left keep their own axis.
+      flush(() => fireEvent.pointerDown(document));
+      expect(scrollTo).toHaveBeenCalledTimes(1);
+      expect(scrollTo).toHaveBeenCalledWith({ top: 360, left: 120, behavior: "auto" });
+
+      // The pending jump is canceled by the press: the current group stays on
+      // the lane actually in view and focus returns to its jump control, even
+      // when the scheduled measurement runs.
+      expect(currentLane(view.container)).toBe("attention");
+      await waitFor(() =>
+        expect(document.activeElement).toBe(
+          view.container.querySelector('[data-lane="attention"] .board-lanes__jump-control'),
+        ),
+      );
+      expect(document.activeElement).toBe(trigger);
+      frames.flush();
+      flush();
+      expect(currentLane(view.container)).toBe("attention");
+    } finally {
+      restoreLayout();
+      scrolling.restore();
+      frames.restore();
+      if (originalScrollTo) Object.defineProperty(window, "scrollTo", originalScrollTo);
+      else delete (window as { scrollTo?: unknown }).scrollTo;
+      if (originalScrollX) Object.defineProperty(window, "scrollX", originalScrollX);
+      if (originalScrollY) Object.defineProperty(window, "scrollY", originalScrollY);
       Object.defineProperty(window, "matchMedia", {
         configurable: true,
         writable: true,

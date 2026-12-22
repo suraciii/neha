@@ -96,9 +96,9 @@ The receiving User becomes the Space Owner, and the sending User becomes an Admi
 
 ## Share a Bot
 
-Only a Bot's owner decides who else may use it. The owner changes it on the Bot's settings page in the browser, or with `neha bot share` from the CLI. A personal Local Space hides **Who can use it** because there is no other User to share with. Your Primary Bot is never shared one-to-one: its settings have no **Who can use it**, and the Space refuses to share it. Put the Bot's id from `neha bot list` in `BOT_ID` first.
+Only a Bot's owner decides who else may use it. The owner changes it on the Bot's settings page in the browser, or with `neha bot share` from the CLI. A personal Local Space hides **Who may use it** because there is no other User to share with. Your Primary Bot is never shared one-to-one: its settings have no **Who may use it**, and the Space refuses to share it. Put the Bot's id from `neha bot list` in `BOT_ID` first.
 
-In the browser, open the Bot's settings and choose **Who can use it**. The page offers three choices: only you, everyone in the Space, or the Users you pick. With Named Users, the row opens a searchable member picker: **Done** fills the draft, **Cancel** leaves it unchanged, and **Save access** stores the range. A refused save keeps the draft and names the range the Space still holds, so you can try again. Below the divider, the Group response mode saves at once; a refused write puts the switch back. A User you share with reads the page without the controls: they see only the range, the owner, the named Members, and the Group reply mode. From the CLI:
+In the browser, open the Bot's settings and choose **Who may use it**. The page offers three choices: **Only you**, **Everyone in the Space**, or **Specific members**. With **Specific members**, the row opens a searchable member picker: **Done** fills the draft, **Cancel** leaves it unchanged, and **Save access** stores the range. A refused save shows its reason above **Save access**, keeps your selection, and names the range the Space still holds. The message stays until a retry succeeds, you return the draft to the current range, or you open another Bot. Below the divider, the Group response mode saves at once; a refused write puts the switch back. Neither outcome clears the sharing message. A Member you share with reads the page without the controls: they see only the range, the owner, the specific Members, and the Group reply mode. A private range reads **Only the owner**, not **Only you**. From the CLI:
 
 ```bash
 target/debug/neha bot share "$BOT_ID" --everyone
@@ -178,7 +178,9 @@ Open **Account & security** → **Sessions**. The same device can have more than
 
 A client that goes thirty days without acting signs in again, and so does one that signed in a hundred and eighty days ago or more. Nothing else ends a session on its own.
 
-**Sign out this client** ends only this session and leaves the others. When more than one other session is open, **Sign out other sessions** appears below the list; it keeps this one and ends all the others across your Spaces. **Sign out everywhere** sits beside it in the footer and ends every session, including this one. Both bulk actions ask for confirmation. On a Space subdomain, **Sign out everywhere** opens the Account page on the deployment's root domain instead of signing out from the subdomain.
+**Sign out this client** ends only this session and leaves the others. When more than one other session is open, **Sign out other sessions** appears below the list; it keeps this one and ends all the others across your Spaces, after confirmation. On the root Console or a single-origin Deployment, **Sign out everywhere** sits beside it in the footer, asks for confirmation, and ends every session, including this one.
+
+On a Space subdomain, the Account entry goes to the Account page on the deployment's root domain. The Sessions footer shows **Sign out everywhere in Account** instead of an inline confirmation. That button opens `/console/account` on the root domain. Before you confirm **Sign out everywhere** there, the current session stays signed in and the Space does not clear its offline shell cache.
 
 On a personal Local Space in the desktop app, **Sign out this client** and **Sign out everywhere** wait until the Space confirms a password or passkey exists; until then a reminder names **Password & sign-in**, while ending other sessions stays available. If the session list cannot be read, the page says so and offers **Try again** instead of showing an empty list.
 

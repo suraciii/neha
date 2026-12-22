@@ -591,10 +591,80 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
     }
   }
 
+  // A Bot added on the Share tab joins with Post and claims ready Tasks by
+  // default, the same as one chosen in the Board form. Keep the sheet busy
+  // through the whole write-and-read sequence: a concurrent add or save that
+  // wrote from a stale claimant list could overwrite this claim.
+  async function addBotMember(id: string): Promise<void> {
+    setBusy(true);
+    setError(null);
+    const board = props.board().board;
+    try {
+      try {
+        await props.commands.command("board_grant_set", {
+          board,
+          principal: { kind: "bot", id },
+          role: "post",
+        });
+      } catch (reason) {
+        setError(boardCommandError(reason));
+        return;
+      }
+      // The Grant landed, so the Bot is on the Board; stop previewing it as
+      // waiting to join even if claiming cannot be turned on next.
+      if (addBot() === id) setAddBot("");
+      // Read the record directly rather than through the Board view: an event
+      // read can supersede the view's own refresh and leave its props stale,
+      // and writing claimants from stale props would overwrite claims
+      // accepted since the sheet opened.
+      let fresh: BoardView | null = null;
+      try {
+        fresh = await props.commands.command("board_show", { board });
+      } catch {
+        fresh = null;
+      }
+      if (
+        fresh === null ||
+        !fresh.members.some((member) => member.member.kind === "bot" && member.member.id === id)
+      ) {
+        setError(t("boards.grants.addBotClaimFailed", { name: botName(id) }));
+        await refreshQuietly();
+        return;
+      }
+      const held = fresh.claimants;
+      const claimants = held.includes(id) ? [...held] : [...held, id];
+      try {
+        await props.commands.command("board_update", { board, claimants });
+      } catch {
+        // The Bot stays on the Board. Re-read so its row shows, and point the
+        // reader at the one place that can still turn claiming on.
+        setError(t("boards.grants.addBotClaimFailed", { name: botName(id) }));
+        await refreshQuietly();
+        return;
+      }
+      // The claim is saved: fold it into the local draft before the final read
+      // so a later Settings save cannot overwrite it with the old list.
+      setClaimants((known) => (known.includes(id) ? known : [...known, id]));
+      // A partial Grant for this Bot is now fully saved; retire its warning
+      // and the disabled switch and close confirmation that came with it.
+      setPartialGrants((known) => known.filter((candidate) => candidate !== id));
+      setPartialArmed(false);
+      // Best effort for the Board view; the claim is already accepted, so a
+      // superseded or failed read must not turn it into a failure.
+      await refreshQuietly();
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function addMember(kind: "user" | "bot") {
     if (busy() || archived() || !manage()) return;
     const id = kind === "user" ? addUser() : addBot();
     if (id === "") return;
+    if (kind === "bot") {
+      void addBotMember(id);
+      return;
+    }
     const board = props.board().board;
     void apply(() =>
       props.commands.command("board_grant_set", {
@@ -605,14 +675,7 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
     ).then((saved) => {
       if (!saved) return;
       // A late answer clears only the target it was actually for.
-      if (kind === "user") {
-        if (addUser() === id) setAddUser("");
-      } else {
-        if (addBot() === id) setAddBot("");
-        // A Bot joining the Board claims ready Tasks by default, the same as
-        // one chosen in the Board form; the Advanced switch turns it off.
-        setClaimants((known) => (known.includes(id) ? known : [...known, id]));
-      }
+      if (addUser() === id) setAddUser("");
     });
   }
 
@@ -890,10 +953,7 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
             </Button>
             <Show when={addBot() !== ""}>
               <p class="board-settings__preview field__hint" role="status">
-                {t("grants.add.botPreview", {
-                  name: botName(addBot()),
-                  container: t("grants.container.board"),
-                })}
+                {t("boards.grants.addBotPreview", { name: botName(addBot()) })}
               </p>
             </Show>
           </div>

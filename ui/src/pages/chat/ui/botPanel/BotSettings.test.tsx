@@ -11,8 +11,10 @@ import type {
   ResponseMode,
   User,
 } from "@/shared/api";
+import { ProtocolError } from "@/shared/api";
 import { botVoiceChoice, SPEECH_VOICES, setBotVoiceChoice } from "@/shared/audio";
 import { setLocale, t } from "@/shared/i18n";
+import type { WriteOutcome } from "@/shared/lib/errors";
 import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/interaction";
 import { FakeCommands, space } from "@/test/fakeSpace";
 import { emptyStandingWork } from "../../model/standing";
@@ -36,7 +38,7 @@ interface Options {
   onRename?: (name: string) => Promise<boolean>;
   onInstructions?: (text: string) => Promise<boolean>;
   onRequestDelete?: () => void;
-  onAccess?: (access: BotAccess) => boolean | Promise<boolean>;
+  onAccess?: (access: BotAccess) => WriteOutcome | Promise<WriteOutcome>;
   onOpenComputerSettings?: (computer: string) => void;
   onResponseMode?: (mode: ResponseMode) => Promise<boolean>;
   standingSupported?: boolean;
@@ -45,6 +47,7 @@ interface Options {
 function renderPanel(options: Options = {}) {
   const commands = new FakeCommands() as unknown as Commands;
   const answer = vi.fn(async () => true);
+  const accessAnswer = vi.fn(async (): Promise<WriteOutcome> => ({ ok: true }));
   const standing = emptyStandingWork();
   standing.supported = options.standingSupported ?? true;
   const bot = () => (options.getBot ? options.getBot() : (options.bot ?? space.bot));
@@ -77,7 +80,7 @@ function renderPanel(options: Options = {}) {
       onDescription={answer}
       onInstructions={options.onInstructions ?? answer}
       onPicture={answer}
-      onAccess={options.onAccess ?? answer}
+      onAccess={options.onAccess ?? accessAnswer}
       onResponseMode={options.onResponseMode ?? answer}
       onManagePlugins={() => {}}
       onOpenComputerSettings={options.onOpenComputerSettings}
@@ -158,6 +161,12 @@ function saveAccessButton(view: View): HTMLButtonElement {
   return button;
 }
 
+function botAccessError(view: View): HTMLElement {
+  const error = view.container.querySelector<HTMLElement>("[data-bot-access-error]");
+  if (!error) throw new Error("no inline access error");
+  return error;
+}
+
 function picker(): HTMLElement {
   const dialog = document.querySelector<HTMLElement>(".bot-picker");
   if (!dialog) throw new Error("no member picker");
@@ -180,7 +189,7 @@ function pickerButton(label: string): HTMLButtonElement {
 
 function openPicker(view: View): void {
   const trigger = view.container.querySelector<HTMLButtonElement>("[data-bot-access-pick]");
-  if (!trigger) throw new Error("no Named Users picker trigger");
+  if (!trigger) throw new Error("no Specific members picker trigger");
   flush(() => fireEvent.click(trigger));
 }
 
@@ -218,18 +227,19 @@ function renderLive(
   const accesses: BotAccess[] = [];
   const responses: ResponseMode[] = [];
   let refuseAccess = false;
+  let accessFailure: unknown = new ProtocolError("forbidden", "only the owner changes sharing");
   let refuseResponse = false;
   const accessGates: (() => void)[] = [];
   let heldAccess = options.holdAccess ?? 0;
-  const onAccess = vi.fn(async (access: BotAccess) => {
+  const onAccess = vi.fn(async (access: BotAccess): Promise<WriteOutcome> => {
     accesses.push(access);
-    if (refuseAccess) return false;
+    if (refuseAccess) return { ok: false, error: accessFailure };
     if (heldAccess > 0) {
       heldAccess -= 1;
       await new Promise<void>((resolve) => accessGates.push(resolve));
     }
     if (options.syncAccess !== false) setBot((known) => ({ ...known, access }));
-    return true;
+    return { ok: true };
   });
   const onResponseMode = vi.fn(async (mode: ResponseMode) => {
     responses.push(mode);
@@ -257,6 +267,10 @@ function renderLive(
     onResponseMode,
     refuseAccess: (value: boolean) => {
       refuseAccess = value;
+    },
+    failAccess: (reason: unknown) => {
+      accessFailure = reason;
+      refuseAccess = true;
     },
     refuseResponse: (value: boolean) => {
       refuseResponse = value;
@@ -718,7 +732,7 @@ describe("the Bot settings home", () => {
   });
 
   it("offers to take back an earlier share on the Primary Bot in one press", async () => {
-    const onAccess = vi.fn(async () => true);
+    const onAccess = vi.fn(async (): Promise<WriteOutcome> => ({ ok: true }));
     const view = renderPanel({
       bot: {
         ...space.bot,
@@ -736,6 +750,42 @@ describe("the Bot settings home", () => {
     if (!reclaim) throw new Error("no reclaim button");
     flush(() => fireEvent.click(reclaim));
     await waitFor(() => expect(onAccess).toHaveBeenCalledWith({ kind: "owner_only" }));
+    // The accepted write is the result even if the Bot prop still holds the
+    // earlier range because its follow-up read has not landed.
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-bot-primary-shared]")).toBeNull(),
+    );
+    expect(view.container.querySelector("[data-bot-access-error]")).toBeNull();
+  });
+
+  it("keeps a refused Primary Bot withdrawal beside its control", async () => {
+    const refused = new ProtocolError("forbidden", "only the owner changes sharing");
+    const onAccess = vi.fn(async (): Promise<WriteOutcome> => ({ ok: false, error: refused }));
+    const view = renderPanel({
+      bot: {
+        ...space.bot,
+        primary: true,
+        access: { kind: "named", users: ["u2"] },
+      },
+      users: spaceUsers(member("u2", "Grace")),
+      onAccess,
+    });
+    const block = view.container.querySelector<HTMLElement>("[data-bot-primary-shared]");
+    if (!block) throw new Error("no primary share block");
+    const reclaim = block.querySelector<HTMLButtonElement>("button");
+    if (!reclaim) throw new Error("no reclaim button");
+    flush(() => fireEvent.click(reclaim));
+
+    const error = await waitFor(() => botAccessError(view));
+    expect(error.getAttribute("role")).toBe("alert");
+    expect(error.textContent).toBe(
+      t("bot.access.save.error", {
+        reason: t("error.permission"),
+        access: "Specific members: Grace",
+      }),
+    );
+    expect(view.container.querySelector(".bot-panel .page__error")).toBeNull();
+    expect(block.querySelector<HTMLButtonElement>("button")?.disabled).toBe(false);
   });
 });
 
@@ -936,11 +986,11 @@ describe("the Bot's Home Computer", () => {
   });
 });
 
-describe("sharing a Bot with Named Users", () => {
+describe("sharing a Bot with Specific members", () => {
   it("does not treat a missing access result as an accepted save", async () => {
-    // JavaScript callers can still return nothing; only an explicit true is
-    // the write result the panel may call saved.
-    const onAccess = vi.fn(() => undefined as unknown as boolean);
+    // JavaScript callers can still return nothing; only an explicit successful
+    // outcome is the write result the panel may call saved.
+    const onAccess = vi.fn(() => undefined as unknown as WriteOutcome);
     const view = renderPanel({
       initialTab: "share",
       users: spaceUsers(member("u2", "Grace")),
@@ -1109,12 +1159,13 @@ describe("sharing a Bot with Named Users", () => {
     live.refuseAccess(true);
     expect(saveAccessButton(live.view).textContent).toBe(t("bot.access.save"));
     flush(() => fireEvent.click(saveAccessButton(live.view)));
-    await waitFor(() =>
-      expect(live.view.container.querySelector("[data-bot-access-error]")).toBeTruthy(),
-    );
-    expect(live.view.container.querySelector("[data-bot-access-error]")?.textContent).toBe(
-      t("bot.access.save.error", { access: t("bot.access.ownerOnly") }),
-    );
+    await waitFor(() => expect(botAccessError(live.view)).toBeTruthy());
+    const refusedMessage = t("bot.access.save.error", {
+      reason: t("error.permission"),
+      access: t("bot.access.onlyYou"),
+    });
+    expect(botAccessError(live.view).getAttribute("role")).toBe("alert");
+    expect(botAccessError(live.view).textContent).toBe(refusedMessage);
     expect(live.view.container.querySelector("[data-bot-access-saved]")).toBeNull();
     expect(live.bot().access).toEqual({ kind: "owner_only" });
     expect(live.view.container.querySelector("[data-bot-access-pick]")?.textContent).toContain(
@@ -1135,7 +1186,7 @@ describe("sharing a Bot with Named Users", () => {
     await waitFor(() => expect(modes()[1]?.getAttribute("aria-pressed")).toBe("true"));
     expect(live.accesses).toEqual([{ kind: "named", users: ["u2"] }]);
     expect(saveAccessButton(live.view).textContent).toBe(t("bot.access.save.retry"));
-    expect(live.view.container.querySelector("[data-bot-access-error]")).toBeTruthy();
+    expect(botAccessError(live.view).textContent).toBe(refusedMessage);
     expect(live.view.container.querySelector("[data-bot-access-pick]")?.textContent).toContain(
       "Grace",
     );
@@ -1147,6 +1198,87 @@ describe("sharing a Bot with Named Users", () => {
       expect(live.view.container.querySelector("[data-bot-access-error]")).toBeNull(),
     );
     expect(saveAccessButton(live.view).disabled).toBe(true);
+  });
+
+  it("keeps a refused draft's reason across an external range read and a refused unrelated write", async () => {
+    const live = renderLive({ users: spaceUsers(member("u2", "Grace")) });
+    flush(() => fireEvent.click(accessRadio(live.view, "named")));
+    pickMembers(live.view, ["u2"]);
+    await waitFor(() => expect(document.querySelector(".bot-picker")).toBeNull());
+    live.refuseAccess(true);
+    flush(() => fireEvent.click(saveAccessButton(live.view)));
+    await waitFor(() => expect(botAccessError(live.view)).toBeTruthy());
+
+    // Another client moves the range. The dirty selection stays, and the old
+    // refusal remains with the new current range rather than becoming a Banner.
+    live.setBot((known) => ({ ...known, access: { kind: "everyone" } }));
+    await waitFor(() =>
+      expect(botAccessError(live.view).textContent).toBe(
+        t("bot.access.save.error", {
+          reason: t("error.permission"),
+          access: t("bot.access.everyone"),
+        }),
+      ),
+    );
+    expect(accessRadio(live.view, "named").checked).toBe(true);
+    expect(saveAccessButton(live.view).disabled).toBe(true);
+
+    live.refuseResponse(true);
+    const group = live.view.container.querySelector<HTMLElement>(
+      'fieldset[aria-label="Group response mode"]',
+    );
+    if (!group) throw new Error("no Group response mode");
+    const all = group.querySelectorAll<HTMLButtonElement>("button")[1];
+    if (!all) throw new Error("no all-Members response choice");
+    flush(() => fireEvent.click(all));
+    await waitFor(() => expect(live.responses).toEqual(["all"]));
+    await waitFor(() =>
+      expect(
+        group.querySelectorAll<HTMLButtonElement>("button")[1]?.getAttribute("aria-pressed"),
+      ).toBe("false"),
+    );
+    expect(botAccessError(live.view).textContent).toContain(t("error.permission"));
+    expect(live.view.container.querySelector("[data-bot-access-pick]")?.textContent).toContain(
+      "Grace",
+    );
+  });
+
+  it("clears a refused draft when the owner returns to the current range", async () => {
+    const live = renderLive({ users: spaceUsers(member("u2", "Grace")) });
+    flush(() => fireEvent.click(accessRadio(live.view, "named")));
+    pickMembers(live.view, ["u2"]);
+    await waitFor(() => expect(document.querySelector(".bot-picker")).toBeNull());
+    live.refuseAccess(true);
+    flush(() => fireEvent.click(saveAccessButton(live.view)));
+    await waitFor(() => expect(botAccessError(live.view)).toBeTruthy());
+
+    flush(() => fireEvent.click(accessRadio(live.view, "owner_only")));
+    await waitFor(() =>
+      expect(live.view.container.querySelector("[data-bot-access-error]")).toBeNull(),
+    );
+    expect(saveAccessButton(live.view).textContent).toBe(t("bot.access.save"));
+    expect(saveAccessButton(live.view).disabled).toBe(true);
+  });
+
+  it.each([
+    { key: "bot.access.missing" },
+    "bot_sharing_failed",
+    "Error: E_BOT_SHARING",
+    new ProtocolError("internal_failure", "E_BOT_SHARING"),
+  ])("uses a calm fallback instead of an unknown refusal or code (%#)", async (reason) => {
+    const live = renderLive({ users: spaceUsers(member("u2", "Grace")) });
+    flush(() => fireEvent.click(accessRadio(live.view, "everyone")));
+    live.failAccess(reason);
+    flush(() => fireEvent.click(saveAccessButton(live.view)));
+
+    const error = await waitFor(() => botAccessError(live.view));
+    expect(error.textContent).toBe(
+      t("bot.access.save.error.fallback", { access: t("bot.access.onlyYou") }),
+    );
+    expect(error.textContent).not.toContain("bot.access.");
+    expect(error.textContent).not.toContain("bot_sharing_failed");
+    expect(error.textContent).not.toContain("E_BOT_SHARING");
+    expect(error.textContent).not.toContain("undefined");
   });
 
   it("follows a revoke while the draft is clean and keeps a draft the owner changed", async () => {
@@ -1347,6 +1479,47 @@ describe("sharing a Bot with Named Users", () => {
     flush(() => fireEvent.click(saveAccessButton(live.view)));
     await waitFor(() => expect(live.accesses).toEqual([{ kind: "named", users: ["u2"] }]));
     expect(live.bot().response_mode).toBe("all");
+  });
+
+  it("distinguishes the owner's private choice from a reader's owner-only range", () => {
+    const home = renderPanel();
+    expect(home.container.querySelector("[data-bot-tab='share']")?.textContent).toContain(
+      "Only you",
+    );
+    home.unmount();
+
+    const owner = renderPanel({ initialTab: "share" });
+    expect(owner.getByRole("radio", { name: "Only you" })).toBeTruthy();
+    expect(owner.queryByRole("radio", { name: "Only the owner" })).toBeNull();
+    owner.unmount();
+
+    const reader = renderPanel({
+      bot: { ...space.bot, owner: "u2", access: { kind: "owner_only" } },
+      initialTab: "share",
+    });
+    expect(reader.container.textContent).toContain("Only the owner");
+    expect(reader.container.textContent).not.toContain("Only you");
+    expect(reader.container.querySelector('input[name="bot_access"]')).toBeNull();
+  });
+
+  it("uses 仅自己 only for the owner's private choice and 仅所有者 for a reader", () => {
+    flush(() => setLocale("zh-CN"));
+    const home = renderPanel();
+    expect(home.container.querySelector("[data-bot-tab='share']")?.textContent).toContain("仅自己");
+    home.unmount();
+
+    const owner = renderPanel({ initialTab: "share" });
+    expect(owner.getByRole("radio", { name: "仅自己" })).toBeTruthy();
+    expect(owner.queryByRole("radio", { name: "仅所有者" })).toBeNull();
+    owner.unmount();
+
+    const reader = renderPanel({
+      bot: { ...space.bot, owner: "u2", access: { kind: "owner_only" } },
+      initialTab: "share",
+    });
+    expect(reader.container.textContent).toContain("仅所有者");
+    expect(reader.container.textContent).not.toContain("仅自己");
+    expect(reader.container.querySelector('input[name="bot_access"]')).toBeNull();
   });
 
   it("shows a shared reader only the range, owner, visible Members, and Group reply mode", () => {

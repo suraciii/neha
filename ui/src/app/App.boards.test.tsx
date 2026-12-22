@@ -2077,7 +2077,7 @@ describe("a standalone Board", () => {
     expect(document.querySelector(".task-dialog .approval--group .approval__actions")).toBeNull();
   });
 
-  it("adds a Bot on Share and saves its claiming choice in Board settings", async () => {
+  it("adds a Bot on Share with Post and claiming on, then saves it off in Board settings", async () => {
     space.extraBots = [space.thirdBot];
     space.boards = [boardFixture()];
     const view = await openBoard();
@@ -2101,8 +2101,14 @@ describe("a standalone Board", () => {
         role: "post",
       }),
     );
-    // The joining Bot claims by default; the Board save writes the surviving
-    // claimants. Turning its claiming off in Advanced saves it without a claim.
+    // Adding on Share already turns claiming on for the joining Bot, writing
+    // only its Grant and the claimants.
+    await waitFor(() =>
+      expect(space.boardUpdates.at(-1)).toEqual({
+        board: "board1",
+        claimants: ["b2", "b3"],
+      }),
+    );
     flush(() =>
       fireEvent.click(
         within(dialog()).getByRole("tab", { name: t("boards.settings.tabSettings") }),
@@ -2113,12 +2119,66 @@ describe("a standalone Board", () => {
         .find((row) => row.textContent?.includes("Sage"))
         ?.querySelector<HTMLInputElement>('input[role="switch"]');
     await waitFor(() => expect(sageSwitch()?.checked).toBe(true));
-    flush(() => fireEvent.click(within(dialog()).getByRole("button", { name: t("boards.save") })));
-    await waitFor(() => expect(space.boardUpdates.at(-1)?.claimants).toEqual(["b2", "b3"]));
+    // Turning its claiming off in Advanced saves it without a claim.
     await waitFor(() => expect(sageSwitch()?.disabled).toBe(false));
     flush(() => fireEvent.click(sageSwitch()!));
     flush(() => fireEvent.click(within(dialog()).getByRole("button", { name: t("boards.save") })));
     await waitFor(() => expect(space.boardUpdates.at(-1)?.claimants).toEqual(["b2"]));
+  });
+
+  it("keeps a Bot joined on Share when claiming fails and points to Settings → Advanced", async () => {
+    space.extraBots = [space.thirdBot];
+    space.boards = [boardFixture()];
+    const view = await openBoard();
+    await boardAction(view, "Board settings");
+    await waitFor(() => expect(document.querySelector(".board-settings")).toBeTruthy());
+    const dialog = () => document.querySelector<HTMLElement>(".board-settings")!;
+    flush(() =>
+      fireEvent.click(within(dialog()).getByRole("tab", { name: t("boards.settings.tabShare") })),
+    );
+    space.refuse.board_update = new ProtocolError("unavailable", "Board update unavailable");
+    const addBot = within(dialog()).getByRole<HTMLSelectElement>("combobox", {
+      name: t("boards.grants.addBot"),
+    });
+    flush(() => fireEvent.change(addBot, { target: { value: "b3" } }));
+    flush(() =>
+      fireEvent.click(within(dialog()).getByRole("button", { name: t("boards.grants.addBot") })),
+    );
+    await waitFor(() =>
+      expect(within(dialog()).getByRole("alert").textContent).toBe(
+        t("boards.grants.addBotClaimFailed", { name: "Sage" }),
+      ),
+    );
+    expect(space.boardUpdates).toHaveLength(0);
+    expect(space.boardGrants.at(-1)).toEqual({
+      board: "board1",
+      principal: { kind: "bot", id: "b3" },
+      role: "post",
+    });
+    // The Bot stays a member and the re-read shows its row.
+    await waitFor(() =>
+      expect(
+        [...dialog().querySelectorAll<HTMLElement>(".board-settings__grant")].some((row) =>
+          row.textContent?.includes("Sage"),
+        ),
+      ).toBe(true),
+    );
+    // Advanced shows the joined Bot as not claiming; saving there can turn it on.
+    flush(() =>
+      fireEvent.click(
+        within(dialog()).getByRole("tab", { name: t("boards.settings.tabSettings") }),
+      ),
+    );
+    const sageSwitch = () =>
+      [...dialog().querySelectorAll<HTMLElement>(".board-settings__choice")]
+        .find((row) => row.textContent?.includes("Sage"))
+        ?.querySelector<HTMLInputElement>('input[role="switch"]');
+    await waitFor(() => expect(sageSwitch()).toBeTruthy());
+    expect(sageSwitch()?.checked).toBe(false);
+    space.refuse.board_update = undefined;
+    flush(() => fireEvent.click(sageSwitch()!));
+    flush(() => fireEvent.click(within(dialog()).getByRole("button", { name: t("boards.save") })));
+    await waitFor(() => expect(space.boardUpdates.at(-1)?.claimants).toEqual(["b2", "b3"]));
   });
 
   it("clears an armed delete when the reader opens another Board", async () => {

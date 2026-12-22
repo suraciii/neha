@@ -458,6 +458,51 @@ describe("i18n", () => {
     expect(t("boards.tab.canvas")).toBe("画布");
   });
 
+  it("uses Specific members and member language throughout Bot sharing", () => {
+    const english = catalogs["en-US"] as Record<string, string>;
+    const chinese = catalogs["zh-CN"] as Record<string, string>;
+    const expectedEnglish = {
+      "bot.access.onlyYou": "Only you",
+      "bot.access.ownerOnly": "Only the owner",
+      "bot.access.named": "Specific members",
+      "bot.access.namedUsers": "Specific members: {names}",
+      "bot.access.named.choose": "Choose at least one member",
+      "bot.access.named.empty": "No other members in this Space.",
+      "bot.access.named.pick": "Choose members",
+      "bot.access.picker.search": "Search members",
+      "bot.access.picker.noMatch": "No member matches.",
+      "bot.access.save.error.fallback": "Not saved. Your selection is kept. Currently: {access}.",
+      "bot.access.saved.named": "Saved. Specific members who can use this Bot: {names}.",
+    };
+    const expectedChinese = {
+      "bot.access.onlyYou": "仅自己",
+      "bot.access.ownerOnly": "仅所有者",
+      "bot.access.named": "指定成员",
+      "bot.access.namedUsers": "指定成员：{names}",
+      "bot.access.named.choose": "选择至少一位成员",
+      "bot.access.named.empty": "Space 中没有其他成员。",
+      "bot.access.named.pick": "选择成员",
+      "bot.access.picker.search": "搜索成员",
+      "bot.access.picker.noMatch": "没有匹配的成员。",
+      "bot.access.save.error.fallback": "没能保存，已选成员保留。当前：{access}。",
+      "bot.access.saved.named": "已保存。可以使用这个 Bot 的指定成员：{names}。",
+    };
+    for (const [key, value] of Object.entries(expectedEnglish)) {
+      expect(english[key], key).toBe(value);
+    }
+    for (const [key, value] of Object.entries(expectedChinese)) {
+      expect(chinese[key], key).toBe(value);
+    }
+    for (const [key, value] of Object.entries(english)) {
+      if (key.startsWith("bot.access.")) {
+        expect(withoutData(value), key).not.toMatch(/\bUsers?\b/i);
+      }
+    }
+    for (const [key, value] of Object.entries(chinese)) {
+      if (key.startsWith("bot.access.")) expect(value, key).not.toContain("共享成员");
+    }
+  });
+
   it("uses the product's Chinese terms and never says 计算机", () => {
     const chinese = catalogs["zh-CN"] as Record<string, string>;
     // Cover plurals and letter case: a half-translated "Vaults" or
