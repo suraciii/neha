@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import {
   type Bot,
   type ChatStatus,
@@ -43,9 +43,8 @@ import CopyableValue from "@/shared/ui/CopyableValue";
 import Disclosure from "@/shared/ui/Disclosure";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
-import Meter from "@/shared/ui/Meter";
 import { LoadingState } from "@/shared/ui/Spinner";
-import { BackgroundProcessSection } from "@/widgets/background-processes";
+import { BackgroundProcessPeek } from "@/widgets/background-processes";
 import {
   computerKind,
   computerSharing,
@@ -96,6 +95,9 @@ interface ComputerPanelProps {
   onWatch: () => void;
   // Opens the Run in the page's one Run details reader.
   onOpenRun?: (run: string, trigger: HTMLElement) => void;
+  // Opens the current Run's plan quick look, when the row shows a readable,
+  // working Run with a real plan. The page owns the live plan and Stop.
+  onOpenPlan?: (run: string, trigger: HTMLElement) => void;
   // The Groups the Space knows, so a last Run in a Group names its origin.
   groupIds?: string[];
   // Whether the Chat's Screen is open over the conversation. The static
@@ -114,13 +116,6 @@ function statusOf(status: ChatStatus): string {
   if (status === "waiting") return t("roster.waiting");
   if (status === "failed") return t("chat.failed");
   return t("bot.activity.status.idle");
-}
-
-// How one plan entry stands, in the reader's language.
-function planStateOf(state: RunActivity["plan"][number]["state"]): string {
-  if (state === "done") return t("chat.activity.plan.done");
-  if (state === "doing") return t("chat.activity.plan.doing");
-  return t("chat.activity.plan.pending");
 }
 
 // One Computer the panel can show: the Bot's Home Computer, or a Local
@@ -149,14 +144,13 @@ function latestActionComputer(activity: RunActivity | null, home: string | null)
 }
 
 // The row that opens a Run: the current work or the Bot's last Run. With a
-// Run and a reader that can open it, the whole row is one button; without one
-// the same facts stay a plain row and claim no action.
+// reader action the whole row is one button; without one the same facts stay
+// a plain row and claim no action.
 function OngoingRow(props: {
   status: RunMarkStatus;
   title: string;
   sub: string | null;
-  run: string | null;
-  onOpenRun?: (run: string, trigger: HTMLElement) => void;
+  onOpen?: (trigger: HTMLElement) => void;
 }) {
   const content = () => (
     <>
@@ -165,38 +159,24 @@ function OngoingRow(props: {
         <span class="computer__ongoing-title">{props.title}</span>
         <Show when={props.sub}>{(sub) => <span class="computer__ongoing-sub">{sub()}</span>}</Show>
       </span>
-      <Icon name="chevron-right" size="sm" class="computer__ongoing-chev" />
+      <Show when={props.onOpen}>
+        <Icon name="chevron-right" size="sm" class="computer__ongoing-chev" />
+      </Show>
     </>
   );
   return (
     <Show
-      when={props.run !== null && props.onOpenRun !== undefined}
+      when={props.onOpen !== undefined}
       fallback={<div class="computer__ongoing">{content()}</div>}
     >
       <button
         type="button"
         class="computer__ongoing"
-        onClick={(event) => {
-          const run = props.run;
-          if (run !== null) props.onOpenRun?.(run, event.currentTarget);
-        }}
+        onClick={(event) => props.onOpen?.(event.currentTarget)}
       >
         {content()}
       </button>
     </Show>
-  );
-}
-
-// One granted Computer's process list under its own row, so a Run that moves
-// between machines never swaps another machine's processes into view.
-function MachineProcesses(props: { commands: Commands; computer: string }) {
-  const list = createProcessList(props.commands, () => ({ computer: props.computer }));
-  return (
-    <BackgroundProcessSection
-      items={list.items()}
-      commands={props.commands}
-      onChanged={list.refresh}
-    />
   );
 }
 
@@ -314,12 +294,6 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   };
   const activeWork = () =>
     props.status === "working" || props.status === "waiting" || props.status === "failed";
-  const plan = () =>
-    activeWork() ? planProgress(props.activity?.plan ?? []) : { done: 0, total: 0 };
-  // What still has to happen: a finished entry is already counted above and
-  // needs no row, so the overview names only the work the reader is waiting on.
-  const openPlan = () =>
-    activeWork() ? (props.activity?.plan ?? []).filter((entry) => entry.state !== "done") : [];
   // The Computers the panel offers: the Bot's Home Computer, then each Local
   // Computer a Computer Grant lets it use. Each machine keeps its own row.
   const targets = (): PanelTarget[] => {
@@ -738,7 +712,15 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   // The current-work row: the plan entry in progress, else the state word in
   // the reader's language. Raw tool names and arguments stay in the Run's own
   // record, never in the Bot overview.
-  const canOpenWork = () => props.activity !== null && props.onOpenRun !== undefined;
+  const workEntry = () => {
+    const activity = props.activity;
+    if (!activity) return undefined;
+    const open =
+      props.status === "working" && activity.plan.length
+        ? (props.onOpenPlan ?? props.onOpenRun)
+        : props.onOpenRun;
+    return open ? (trigger: HTMLElement) => open(activity.run, trigger) : undefined;
+  };
   const workStatus = (): RunMarkStatus => {
     if (props.status === "working") return "running";
     if (props.status === "waiting") return "waiting";
@@ -752,11 +734,17 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     return statusOf(props.status);
   };
   const workSub = (): string | null => {
+    // While waiting the row opens the original Run, not a live plan. Keep
+    // the last count beside the request without restating the whole list.
+    if (props.status === "waiting" && props.activity?.plan.length) {
+      const { done, total } = planProgress(props.activity.plan);
+      return t("chat.activity.progress", { done, total });
+    }
     if (props.status === "working") {
       const acting = actingTarget();
       if (acting) return t("computer.work.onComputer", { computer: targetTitle(acting) });
     }
-    return canOpenWork() ? t("runDetails.viewDetails") : null;
+    return workEntry() ? t("runDetails.viewDetails") : null;
   };
 
   // The Bot's newest Run, read while the Chat itself is idle. The generation
@@ -827,10 +815,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
 
   return (
     <>
-      {/* The current work comes first. An idle Chat shows the Bot's last Run
-          instead, so the tab never invents work that is not happening. A live
-          Run keeps the plan's progress and the steps still open; a tool log
-          belongs to the Run's own record, not to the Bot overview. */}
+      {/* Only the summary belongs here. An idle Chat shows the last Run. */}
       <Show when={activeWork()}>
         <section class="computer__work" aria-labelledby="computer-work-title">
           <h3 class="computer__work-title" id="computer-work-title">
@@ -840,39 +825,8 @@ export default function ComputerPanel(props: ComputerPanelProps) {
             status={workStatus()}
             title={workTitle()}
             sub={workSub()}
-            run={props.activity?.run ?? null}
-            onOpenRun={props.onOpenRun}
+            onOpen={workEntry()}
           />
-          <Show when={plan().total > 0 && plan().done > 0}>
-            <div class="computer__progress">
-              <Meter
-                class="computer__bar"
-                value={plan().done}
-                max={plan().total}
-                label={t("bot.activity.plan")}
-                valueText={t("chat.activity.progress", {
-                  done: plan().done,
-                  total: plan().total,
-                })}
-              />
-              <span class="computer__count">
-                {t("chat.activity.plan.count", { done: plan().done, total: plan().total })}
-              </span>
-            </div>
-          </Show>
-          <Show when={openPlan().length > 0}>
-            <ol class="computer__plan" aria-label={t("bot.activity.plan")}>
-              <For each={openPlan()}>
-                {(entry) => (
-                  <li class={`computer__plan-entry computer__plan-entry--${entry.state}`}>
-                    <span class="computer__plan-mark" aria-hidden="true" />
-                    <span class="computer__plan-title">{entry.title}</span>
-                    <span class="computer__plan-state">{planStateOf(entry.state)}</span>
-                  </li>
-                )}
-              </For>
-            </ol>
-          </Show>
         </section>
       </Show>
 
@@ -886,8 +840,11 @@ export default function ComputerPanel(props: ComputerPanelProps) {
               status={entry().status}
               title={recentTitle(entry())}
               sub={recentSub(entry())}
-              run={entry().run}
-              onOpenRun={props.onOpenRun}
+              onOpen={
+                props.onOpenRun !== undefined
+                  ? (trigger) => props.onOpenRun?.(entry().run, trigger)
+                  : undefined
+              }
             />
           </section>
         )}
@@ -916,8 +873,14 @@ export default function ComputerPanel(props: ComputerPanelProps) {
           fallback={<LoadingState class="computer__loading" label={t("chat.loading")} />}
         >
           <ul class="computer__machines">
-            <For each={targets()}>
+            <For each={targets()} keyed={(target) => `${target.home}:${target.id}`}>
               {(target) => {
+                // Keep the dialog and its confirmation through a new snapshot
+                // of this Computer, never across a change of machine or grant.
+                const { home, id } = untrack(target);
+                const processes = home
+                  ? processList
+                  : createProcessList(props.commands, () => ({ computer: id }));
                 const headContent = () => (
                   <>
                     <span class="computer__machine-icon" aria-hidden="true">
@@ -925,36 +888,36 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                     </span>
                     <span class="computer__machine-body">
                       <span class="computer__machine-title">
-                        <span class="computer__machine-name">{targetTitle(target)}</span>
-                        <Show when={target.home}>
+                        <span class="computer__machine-name">{targetTitle(target())}</span>
+                        <Show when={home}>
                           <span class="computer__machine-tag">{t("chat.target.home")}</span>
                         </Show>
-                        <Show when={actingId() === target.id}>
+                        <Show when={actingId() === id}>
                           <span class="computer__machine-acting">
                             <span class="computer__target-pulse" aria-hidden="true" />
                             {t("chat.target.acting")}
                           </span>
                         </Show>
                       </span>
-                      <span class="computer__machine-note">{rowNote(target)}</span>
+                      <span class="computer__machine-note">{rowNote(target())}</span>
                     </span>
                     <span class="computer__machine-state">
-                      <span class={targetDot(target)} aria-hidden="true" />
-                      <span class="computer__machine-state-text">{targetState(target)}</span>
-                      <Show when={target.home && preview()}>
+                      <span class={targetDot(target())} aria-hidden="true" />
+                      <span class="computer__machine-state-text">{targetState(target())}</span>
+                      <Show when={home && preview()}>
                         <Icon name="chevron-right" size="sm" class="computer__machine-chev" />
                       </Show>
                     </span>
                   </>
                 );
                 return (
-                  <li class="computer__machine-row" data-computer={target.id}>
+                  <li class="computer__machine-row" data-computer={id}>
                     {/* The Home Computer's screen is the one this Chat can open.
                         Its row is the action, labelled with what pressing it does;
                         another machine names its own state and reason, not a
                         second screen this Chat cannot show. */}
                     <Show
-                      when={target.home && preview()}
+                      when={home && preview()}
                       fallback={<div class="computer__machine-head">{headContent()}</div>}
                     >
                       <button
@@ -968,8 +931,8 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                     </Show>
                     <Show
                       when={
-                        target.computer.update_status === "update_available" &&
-                        updateHint(target.computer) !== null
+                        target().computer.update_status === "update_available" &&
+                        updateHint(target().computer) !== null
                       }
                     >
                       <div class="computer__update">
@@ -977,13 +940,13 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                           variant="quiet"
                           size="sm"
                           class="computer__update-ignore"
-                          onClick={() => hideUpdate(target.computer)}
+                          onClick={() => hideUpdate(target().computer)}
                         >
                           {t("computer.update.ignore")}
                         </Button>
                       </div>
                     </Show>
-                    <Show when={target.home}>
+                    <Show when={home}>
                       {/* A draining Computer is winding down after its usage ran
                           out; the Workspace stays, so the reader is told the
                           files are safe. The server's reason names the actual
@@ -1082,19 +1045,15 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                         </Show>
                       </Show>
                     </Show>
-                    {/* Each Computer keeps its own background processes under
-                        its row, so moving between machines never mixes two
-                        machines' work in one list. */}
-                    <Show when={target.home}>
-                      <BackgroundProcessSection
-                        items={processList.items()}
-                        commands={props.commands}
-                        onChanged={processList.refresh}
-                      />
-                    </Show>
-                    <Show when={!target.home}>
-                      <MachineProcesses commands={props.commands} computer={target.id} />
-                    </Show>
+                    <BackgroundProcessPeek
+                      computer={id}
+                      computerName={targetTitle(target())}
+                      stateLabel={targetState(target())}
+                      online={online(target())}
+                      items={processes.items()}
+                      commands={props.commands}
+                      onChanged={processes.refresh}
+                    />
                   </li>
                 );
               }}

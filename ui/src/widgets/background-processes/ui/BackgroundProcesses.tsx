@@ -1,10 +1,18 @@
 // The background processes a reader may see, rendered twice: the Activity
 // panel's list of running and recently ended processes, and the Chat header's
 // quiet pill for the Conversation's running ones. Both read the same row
-// shape, so a process names and reports itself the same way wherever it
-// appears.
+// shape, and the per-Computer peek folds the same parts behind a disclosure,
+// so a process names and reports itself the same way wherever it appears.
 
-import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  onCleanup,
+  Show,
+} from "solid-js";
 import type { Commands } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import {
@@ -34,7 +42,7 @@ const PROCESS_CLOCK_FRESH_MS = 60_000;
 // A running process reports how long it has been up, so the row's words must
 // move on their own. One self-scheduling timeout serves a whole list and only
 // runs while a process is running; an ended list has nothing to count.
-function createProcessClock(running: () => ProcessSessionItem[], focused: () => boolean) {
+export function createProcessClock(running: () => ProcessSessionItem[], focused: () => boolean) {
   const [now, setNow] = createSignal(Date.now());
   createEffect(
     () => {
@@ -109,6 +117,15 @@ function ProcessCopyButton(props: { value: string; label: string }) {
   );
 }
 
+// What a host surface reads to arbitrate its own Escape or a phone's Back
+// around an armed Stop. A handle outlives its control only as a stale
+// reference: once the control unmounts it reports neither armed nor busy.
+export interface ProcessStopHandle {
+  armed(): boolean;
+  busy(): boolean;
+  disarm(): void;
+}
+
 // The one Stop control a row offers. Every surface arms it first: the list
 // stays open beside the process it would change, and a second press confirms.
 // While armed, Escape disarms the focused control without closing the surface
@@ -117,6 +134,8 @@ function ProcessStop(props: {
   item: ProcessSessionItem;
   commands: Commands;
   onChanged: () => void;
+  /** Receives the control's handle once, for a host that steps back on Escape. */
+  onHandle?: (handle: ProcessStopHandle) => void;
 }) {
   const [confirming, setConfirming] = createSignal(false);
   const [stopping, setStopping] = createSignal(false);
@@ -126,6 +145,10 @@ function ProcessStop(props: {
   let cancelButton: HTMLButtonElement | undefined;
   let confirmButton: HTMLButtonElement | undefined;
   let restoreFocus = false;
+  let mounted = true;
+  onCleanup(() => {
+    mounted = false;
+  });
 
   function focusSoon(target: HTMLButtonElement | undefined) {
     queueMicrotask(() => {
@@ -215,6 +238,14 @@ function ProcessStop(props: {
     }
   }
 
+  props.onHandle?.({
+    armed: () => mounted && confirming(),
+    busy: () => mounted && stopping(),
+    disarm: () => {
+      if (mounted) disarm();
+    },
+  });
+
   return (
     <>
       <Show
@@ -268,7 +299,7 @@ function ProcessStop(props: {
 }
 
 // One row's session reference: the allowlisted identifier and its copy action.
-function ProcessSessionRef(props: { agent: CodingAgentMeta | null }) {
+export function ProcessSessionRef(props: { agent: CodingAgentMeta | null }) {
   return (
     <Show when={props.agent?.sessionId && props.agent.copyValue}>
       <div class="process-ref-row">
@@ -288,6 +319,46 @@ function ProcessSessionRef(props: { agent: CodingAgentMeta | null }) {
   );
 }
 
+// One row's working directory and its copy action: nothing for a process the
+// reader may not inspect or that reported no directory.
+export function ProcessCwd(props: { item: ProcessSessionItem }) {
+  const path = () => processCwd(props.item);
+  return (
+    <Show when={path()}>
+      {(cwd) => (
+        <div class="process-cwd-row">
+          <span class="process-cwd mono" title={props.item.cwd}>
+            {cwd()}
+          </span>
+          <ProcessCopyButton value={props.item.cwd ?? ""} label={t("chat.processes.copyPath")} />
+        </div>
+      )}
+    </Show>
+  );
+}
+
+// One row's Stop control, offered only to a running process the reader may
+// stop: an ended or unstoppable one gets no empty action bar.
+export function ProcessActions(props: {
+  item: ProcessSessionItem;
+  commands: Commands;
+  onChanged: () => void;
+  onHandle?: (handle: ProcessStopHandle) => void;
+}) {
+  return (
+    <Show when={props.item.can_stop && props.item.status === "running"}>
+      <div class="process-actions">
+        <ProcessStop
+          item={props.item}
+          commands={props.commands}
+          onChanged={props.onChanged}
+          onHandle={props.onHandle}
+        />
+      </div>
+    </Show>
+  );
+}
+
 // One process row shared by the Activity panel and the header popover. A
 // Computer owner reading another User's process has no inspect fields, so the
 // row shows only its resource line and Stop control.
@@ -298,7 +369,6 @@ function ProcessRow(props: {
   onChanged: () => void;
 }) {
   const title = () => processTitle(props.item);
-  const cwd = () => processCwd(props.item);
   const agent = createMemo(() => (props.item.can_inspect ? detectCodingAgent(props.item) : null));
 
   return (
@@ -322,24 +392,11 @@ function ProcessRow(props: {
         </Show>
         <ProcessMeta item={props.item} now={props.now} />
       </div>
-      <Show when={props.item.can_inspect && cwd()}>
-        {(path) => (
-          <div class="process-cwd-row">
-            <span class="process-cwd mono" title={props.item.cwd}>
-              {path()}
-            </span>
-            <ProcessCopyButton value={props.item.cwd ?? ""} label={t("chat.processes.copyPath")} />
-          </div>
-        )}
-      </Show>
+      <ProcessCwd item={props.item} />
       <Show when={props.item.can_inspect}>
         <ProcessSessionRef agent={agent()} />
       </Show>
-      <Show when={props.item.can_stop && props.item.status === "running"}>
-        <div class="process-actions">
-          <ProcessStop item={props.item} commands={props.commands} onChanged={props.onChanged} />
-        </div>
-      </Show>
+      <ProcessActions item={props.item} commands={props.commands} onChanged={props.onChanged} />
     </div>
   );
 }

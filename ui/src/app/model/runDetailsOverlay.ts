@@ -1,4 +1,5 @@
 import { createSignal, onCleanup } from "solid-js";
+import type { PlanPeekSource } from "@/pages/chat";
 
 interface HistoryState {
   nehaRunDetails?: unknown;
@@ -10,7 +11,9 @@ interface Layer {
   run: string;
   trigger: HTMLElement | null;
   focusAction: string | null;
-  // The card body's scroll when a child Run opened over this layer.
+  // Only the first layer can be the live plan. Its source never enters history.
+  plan?: PlanPeekSource;
+  // The card body's scroll when the reader went one level deeper.
   scrollTop: number;
 }
 
@@ -23,7 +26,7 @@ function newSession(): string {
 // Parent and Subagent Runs form one in-memory stack; a phone keeps one history
 // entry for the whole stack and replaces its marker as the reader moves.
 // Closing the card dismisses the whole stack, while Back returns from a child
-// Run to the parent card. The trigger stays in this controller: closing gives
+// Run to the parent card or from a trace to its plan. Closing gives
 // the keyboard back after the dialog has released its focus trap. A row that
 // opens one action carries that action along, so the reader can land on it
 // without losing the card's Back target; the marker itself keeps only the Run.
@@ -56,6 +59,8 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
   let layers: Layer[] =
     initial === null ? [] : [{ run: initial, trigger: null, focusAction: null, scrollTop: 0 }];
   const [run, setRun] = createSignal<string | null>(initial);
+  const [plan, setPlan] = createSignal<PlanPeekSource | null>(null);
+  const view = () => (plan() ? "plan" : "run");
   const [focusAction, setFocusAction] = createSignal<string | null>(null);
   const [hasParent, setHasParent] = createSignal(layers.length > 1);
   const [restoreScroll, setRestoreScroll] = createSignal<number | null>(null);
@@ -63,7 +68,8 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
   let closing = false;
 
   function currentScroll(): number {
-    return document.querySelector<HTMLElement>(".run-details__body")?.scrollTop ?? 0;
+    const selector = plan() ? ".plan-peek__body" : ".run-details__body";
+    return document.querySelector<HTMLElement>(selector)?.scrollTop ?? 0;
   }
 
   function restoreFocus(target: HTMLElement | null) {
@@ -76,9 +82,9 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
       // A parent Run remounts after its child closes, so the row that opened
       // the child is a new node. The parent reader's Back (or, at the root,
       // Close) is the stable target while a card remains.
-      const stable =
-        document.querySelector<HTMLElement>("[data-run-details-back]") ??
-        document.querySelector<HTMLElement>("[data-run-details-close]");
+      const stable = document.querySelector<HTMLElement>(
+        "[data-plan-peek-view], [data-run-details-back], [data-run-details-close]",
+      );
       stable?.focus();
     });
   }
@@ -89,20 +95,43 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
     setHasParent(false);
     setRestoreScroll(null);
     setRun(null);
+    setPlan(null);
     setFocusAction(null);
     restoreFocus(trigger);
   }
 
-  function open(next: string, nextTrigger: HTMLElement, nextFocusAction?: string) {
-    if (disposed || next === "") return;
-    const focus = nextFocusAction ?? null;
-    const replacing = run() !== null;
-    if (!replacing) {
-      layers = [];
-      setRestoreScroll(null);
-    }
+  function show(layer: Layer) {
+    const parent = layers.at(-1);
+    if (parent) parent.scrollTop = currentScroll();
+    layers.push(layer);
+    setRestoreScroll(null);
+    setPlan(layer.plan ?? null);
+    setRun(layer.run);
+    setFocusAction(layer.focusAction);
+    setHasParent(layers.length > 1);
+    if (!isMobile()) return;
+    const state = markerState(layer.run);
+    if (recordedRun() !== null) history.replaceState(state, "");
+    else history.pushState(state, "");
+  }
+
+  function openPlan(next: string, trigger: HTMLElement, source: PlanPeekSource) {
+    if (disposed || closing || next === "" || run() !== null) return;
+    show({ run: next, trigger, plan: source, focusAction: null, scrollTop: 0 });
+  }
+
+  function viewRunFromPlan(trigger: HTMLElement) {
     const top = layers.at(-1);
-    if (top?.run === next) {
+    if (!disposed && !closing && top?.plan) {
+      show({ run: top.run, trigger, focusAction: null, scrollTop: 0 });
+    }
+  }
+
+  function open(next: string, nextTrigger: HTMLElement, nextFocusAction?: string) {
+    if (disposed || closing || next === "") return;
+    const focus = nextFocusAction ?? null;
+    const top = layers.at(-1);
+    if (top?.run === next && !top.plan) {
       // The same Run stays open: a new action merely moves the reader's place
       // inside it, without stacking a second layer or history step.
       if (nextFocusAction !== undefined) {
@@ -111,18 +140,7 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
       }
       return;
     }
-    // Opening a child over a parent remembers where the reader was, so Back
-    // can put the parent card back at the same scroll position.
-    if (replacing && top) top.scrollTop = currentScroll();
-    layers.push({ run: next, trigger: nextTrigger, focusAction: focus, scrollTop: 0 });
-    setRestoreScroll(null);
-    setRun(next);
-    setFocusAction(focus);
-    setHasParent(layers.length > 1);
-    if (!isMobile()) return;
-    const state = markerState(next);
-    if (recordedRun() !== null) history.replaceState(state, "");
-    else history.pushState(state, "");
+    show({ run: next, trigger: nextTrigger, focusAction: focus, scrollTop: 0 });
   }
 
   // Dismiss the whole card: the close control, Escape, a scrim press, and a
@@ -138,13 +156,14 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
     closeNow();
   }
 
-  // Step back from a child Run to the parent card without dismissing it.
+  // Step back inside the card without dismissing it.
   function back() {
-    if (run() === null || layers.length < 2) return;
+    if (closing || run() === null || layers.length < 2) return;
     layers.pop();
     const previous = layers.at(-1);
     if (!previous) return;
     setRestoreScroll(previous.scrollTop);
+    setPlan(previous.plan ?? null);
     setRun(previous.run);
     setFocusAction(previous.focusAction);
     setHasParent(layers.length > 1);
@@ -155,14 +174,23 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
   }
 
   function onPopState() {
+    const dismiss = closing;
     closing = false;
     const next = recordedRun();
     if (next === run()) return;
     if (next === null) {
+      // A phone has one step for the whole card. System Back from the trace
+      // first reveals its live plan. Explicit Close still leaves in one step.
+      const parent = layers.at(-2);
+      if (!dismiss && isMobile() && parent?.plan && parent.trigger?.isConnected) {
+        back();
+        history.pushState(markerState(parent.run), "");
+        return;
+      }
       closeNow();
       return;
     }
-    const at = layers.findIndex((layer) => layer.run === next);
+    const at = layers.findIndex((layer) => !layer.plan && layer.run === next);
     if (at >= 0) {
       layers.splice(at + 1);
       const restored = layers[at];
@@ -171,6 +199,7 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
       layers = [{ run: next, trigger: null, focusAction: null, scrollTop: 0 }];
     }
     // The marker records only the Run, so Back and Forward open at its start.
+    setPlan(null);
     setFocusAction(null);
     setRestoreScroll(null);
     setRun(next);
@@ -198,6 +227,7 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
     setRestoreScroll(null);
     session = newSession();
     setRun(null);
+    setPlan(null);
     setFocusAction(null);
     if (history.state !== null) history.replaceState(withoutRunDetails(), "");
   }
@@ -205,5 +235,19 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
   window.addEventListener("popstate", onPopState);
   onCleanup(teardown);
 
-  return { run, focusAction, hasParent, restoreScroll, open, close, back, reset, dispose };
+  return {
+    run,
+    view,
+    plan,
+    focusAction,
+    hasParent,
+    restoreScroll,
+    open,
+    openPlan,
+    viewRunFromPlan,
+    close,
+    back,
+    reset,
+    dispose,
+  };
 }

@@ -157,6 +157,7 @@ function view(
     localAppControlEnabled?: boolean;
     schedule?: SidebarScheduleProps;
     onOpenRun?: (run: string, trigger: HTMLElement) => void;
+    onOpenPlan?: (run: string, trigger: HTMLElement) => void;
     groupIds?: string[];
   } = {},
 ) {
@@ -183,6 +184,7 @@ function view(
       schedule={options.schedule}
       onWatch={onWatch}
       onOpenRun={options.onOpenRun}
+      onOpenPlan={options.onOpenPlan}
       groupIds={options.groupIds}
     />
   ));
@@ -817,46 +819,75 @@ describe("ComputerPanel activity and details", () => {
     expect(working.container.querySelector(".computer__work")).toBeTruthy();
   });
 
-  it("keeps only unfinished plan steps in the work section, without tool logs", () => {
-    const working = view({}, null, bot, {
-      status: "working",
-      activity: {
-        run: "r1",
-        step: 4,
-        actions: [
-          {
-            action: "a1",
-            step: 4,
-            tool: "shell",
-            server: null,
-            status: "running",
-            error: null,
-            image: null,
-          } as ToolAction,
-        ],
-        plan: [
-          { title: "Read the folder", state: "done" },
-          { title: "Summarize the interviews", state: "doing" },
-          { title: "Send the brief", state: "pending" },
-        ],
-        files: [],
-        error: null,
-        usage: null,
-      },
-    });
+  it("keeps a compact work summary and opens the plan quick look from it", () => {
+    const onOpenPlan = vi.fn();
+    const onOpenRun = vi.fn();
+    const activity: RunActivity = {
+      run: "r1",
+      step: 4,
+      actions: [
+        {
+          action: "a1",
+          step: 4,
+          tool: "shell",
+          server: null,
+          status: "running",
+          error: null,
+          image: null,
+        } as ToolAction,
+      ],
+      plan: [
+        { title: "Read the folder", state: "done" },
+        { title: "Summarize the interviews", state: "doing" },
+        { title: "Send the brief", state: "pending" },
+      ],
+      files: [],
+      error: null,
+      usage: null,
+    };
+    const working = view({}, null, bot, { status: "working", activity, onOpenPlan, onOpenRun });
     const work = element<HTMLElement>(working.container, ".computer__work");
     expect(element(work, ".computer__ongoing-title").textContent).toBe("Summarize the interviews");
     expect(element(work, ".computer__ongoing-sub").textContent).toBe("Working on Studio Laptop…");
-    expect(element(work, ".computer__count").textContent).toBe("1 / 3");
-    expect(
-      [...work.querySelectorAll(".computer__plan-title")].map((entry) => entry.textContent),
-    ).toEqual(["Summarize the interviews", "Send the brief"]);
-    expect(
-      [...work.querySelectorAll(".computer__plan-state")].map((entry) => entry.textContent),
-    ).toEqual(["In progress", "Pending"]);
-    // A tool name and the step counter belong to the Run's record, not here.
+    // The work section is one compact summary: no persistent progress bar and
+    // no per-step list before the reader asks for the plan.
+    expect(work.querySelector(".computer__progress")).toBeNull();
+    expect(work.querySelector(".computer__bar")).toBeNull();
+    expect(work.querySelector(".computer__count")).toBeNull();
+    expect(work.querySelector(".computer__plan")).toBeNull();
+    expect(work.textContent).not.toContain("Send the brief");
     expect(work.textContent).not.toContain("shell");
     expect(work.textContent).not.toContain("Step");
+
+    const row = element<HTMLButtonElement>(work, "button.computer__ongoing");
+    fireEvent.click(row);
+    expect(onOpenPlan).toHaveBeenCalledExactlyOnceWith("r1", row);
+    expect(onOpenRun).not.toHaveBeenCalled();
+  });
+
+  it("keeps the Run entry when the work has no plan, is waiting, or failed", () => {
+    const onOpenPlan = vi.fn();
+    const onOpenRun = vi.fn();
+    const planned = {
+      ...activityAt("p1"),
+      plan: [{ title: "Search mail", state: "doing" as const }],
+    };
+    const noPlan = view({}, null, bot, {
+      status: "working",
+      activity: activityAt("p1"),
+      onOpenPlan,
+      onOpenRun,
+    });
+    fireEvent.click(element<HTMLButtonElement>(noPlan.container, "button.computer__ongoing"));
+    expect(onOpenPlan).not.toHaveBeenCalled();
+    expect(onOpenRun).toHaveBeenCalledTimes(1);
+
+    for (const status of ["waiting", "failed"] as const) {
+      const other = view({}, null, bot, { status, activity: planned, onOpenPlan, onOpenRun });
+      fireEvent.click(element<HTMLButtonElement>(other.container, "button.computer__ongoing"));
+    }
+    expect(onOpenPlan).not.toHaveBeenCalled();
+    expect(onOpenRun).toHaveBeenCalledTimes(3);
   });
 
   it("places scheduled tasks after the computers and before the low-frequency details", () => {
@@ -1924,6 +1955,16 @@ describe("ComputerPanel background processes", () => {
     };
   }
 
+  async function openProcesses(container: HTMLElement, computer = "p1") {
+    const trigger = await waitFor(() =>
+      element<HTMLButtonElement>(machineRow(container, computer), "button.process-peek"),
+    );
+    fireEvent.click(trigger);
+    return waitFor(() =>
+      element<HTMLElement>(document.body, '.process-peek__dialog[role="dialog"]'),
+    );
+  }
+
   it("hides the section for a Computer with no process", async () => {
     const panel = view();
     await waitFor(() =>
@@ -1931,7 +1972,7 @@ describe("ComputerPanel background processes", () => {
         computer: "p1",
       }),
     );
-    expect(panel.container.querySelector(".computer__processes")).toBeNull();
+    expect(panel.container.querySelector("button.process-peek")).toBeNull();
   });
 
   it("renders running, ended, and redacted rows and stops a process after confirmation", async () => {
@@ -1970,30 +2011,28 @@ describe("ComputerPanel background processes", () => {
     });
     const panel = view({}, null, bot, { commands: { command } as unknown as Commands });
 
-    await waitFor(() =>
-      expect(panel.container.querySelector(".computer__processes")).not.toBeNull(),
-    );
-    const section = element<HTMLElement>(panel.container, ".computer__processes");
-    expect(section.querySelectorAll(".process-row")).toHaveLength(3);
-    expect(element(section, "[data-session='session-1'] .process-meta").textContent).toContain(
-      "5m 0s",
-    );
-    expect(element(section, "[data-session='session-2'] .process-meta").textContent).toContain(
-      "Exit code 3",
-    );
-    expect(section.querySelector(".process-expand")).toBeNull();
-    expect(section.querySelector(".process-dialog-open")).toBeNull();
+    await waitFor(() => expect(panel.container.textContent).toContain("2 running"));
+    expect(panel.container.textContent).not.toContain("Dev server");
+    expect(panel.container.textContent).not.toContain("npm test");
+    expect(panel.container.querySelector(".process-stop")).toBeNull();
+    const section = await openProcesses(panel.container);
+    expect(section.textContent).toContain("Studio Laptop");
+    expect(section.textContent).toContain("Dev server");
+    expect(section.querySelector("[data-session='session-2']")).toBeNull();
+    fireEvent.click(element(section, ".process-peek__fold"));
+    await waitFor(() => expect(section.textContent).toContain("Exit code 3"));
 
     const redacted = element<HTMLElement>(section, "[data-session='session-3']");
-    expect(redacted.querySelector(".process-name")?.textContent).toBe("Another user's process");
+    expect(redacted.textContent).toContain("Another user's process");
     expect(redacted.querySelector(".process-cwd")).toBeNull();
     expect(redacted.querySelector(".process-icon")).toBeNull();
 
+    fireEvent.click(element(section, "[data-session='session-1'] .process-peek__cell"));
     fireEvent.click(
-      element<HTMLButtonElement>(section, "[data-session='session-1'] .process-stop"),
+      await waitFor(() => element(section, "[data-session='session-1'] .process-stop")),
     );
     const confirm = await waitFor(() => {
-      const found = panel.container.querySelector<HTMLButtonElement>(
+      const found = section.querySelector<HTMLButtonElement>(
         "[data-session='session-1'] .process-confirm-stop",
       );
       if (!found) throw new Error("the process stop did not arm");
@@ -2154,7 +2193,7 @@ describe("ComputerPanel background processes", () => {
     await waitFor(() => expect(panel.container.querySelector(".inline-confirm")).toBeNull());
   });
 
-  it("renders each Computer's processes under its own row", async () => {
+  it("opens only the processes for the chosen Computer", async () => {
     const command = vi.fn(async (name: string, args?: Record<string, unknown>) => {
       if (name === "subagent_list") return { subagents: [] };
       if (name === "process_session_list") {
@@ -2174,34 +2213,32 @@ describe("ComputerPanel background processes", () => {
       computers: [computer, grantedComputer, otherGrantedComputer],
       commands: { command } as unknown as Commands,
     });
-    await waitFor(() =>
-      expect(
-        machineRow(panel.container, "p1").querySelector('[data-session="home-1"]'),
-      ).toBeTruthy(),
-    );
-    await waitFor(() =>
-      expect(
-        machineRow(panel.container, "p3").querySelector('[data-session="lab-1"]'),
-      ).toBeTruthy(),
-    );
-    expect(machineRow(panel.container, "p2").querySelector(".computer__processes")).toBeNull();
-    // Each row keeps only its own machine's processes.
-    expect(machineRow(panel.container, "p1").textContent).not.toContain("Lab build");
-    expect(machineRow(panel.container, "p3").textContent).not.toContain("Dev server");
+    const home = await openProcesses(panel.container);
+    expect(home.textContent).toContain("Dev server");
+    expect(home.textContent).not.toContain("Lab build");
+    fireEvent.click(element(home, ".dialog__close"));
+    await waitFor(() => expect(home.isConnected).toBe(false));
+    const lab = await openProcesses(panel.container, "p3");
+    expect(lab.textContent).toContain("Lab Box");
+    expect(lab.textContent).toContain("Lab build");
+    expect(lab.textContent).not.toContain("Dev server");
+    expect(machineRow(panel.container, "p2").querySelector("button.process-peek")).toBeNull();
   });
 
-  it("keeps an armed process Stop when an activity update stays on the same Computer", async () => {
-    const command = vi.fn(async (name: string) => {
+  it("keeps an armed process Stop through new activity and a refresh of the same Computer", async () => {
+    const command = vi.fn(async (name: string, args?: { computer?: string }) => {
       if (name === "subagent_list") return { subagents: [] };
-      if (name === "process_session_list") return { sessions: [session()] };
+      if (name === "process_session_list")
+        return { sessions: args?.computer === "p1" ? [session()] : [] };
       throw new Error(`unexpected command ${name}`);
     });
+    const [machine, setMachine] = createSignal(computer);
     const [activity, setActivity] = createSignal<RunActivity | null>(activityAt("p1"));
     const panel = render(() => (
       <ComputerPanel
         bot={grantedBot}
-        computer={computer}
-        computers={[computer, grantedComputer, otherGrantedComputer]}
+        computer={machine()}
+        computers={[machine(), grantedComputer, otherGrantedComputer]}
         accountId="u1"
         commands={{ command } as unknown as Commands}
         conversationId="h1"
@@ -2210,17 +2247,22 @@ describe("ComputerPanel background processes", () => {
         onWatch={vi.fn()}
       />
     ));
-    fireEvent.click(
-      await waitFor(() => element<HTMLButtonElement>(panel.container, ".process-stop")),
-    );
-    await waitFor(() =>
-      expect(panel.container.querySelector(".process-confirm-stop")).not.toBeNull(),
-    );
+    const dialog = await openProcesses(panel.container);
+    fireEvent.click(element(dialog, ".process-peek__cell"));
+    fireEvent.click(await waitFor(() => element(dialog, ".process-stop")));
+    await waitFor(() => expect(dialog.querySelector(".process-confirm-stop")).not.toBeNull());
 
     // A new activity for the same Computer stays on the same row without
     // unmounting or disarming its confirmation.
-    flush(() => setActivity(activityAt("p1")));
-    expect(panel.container.querySelector(".process-confirm-stop")).not.toBeNull();
+    flush(() => {
+      setActivity(activityAt("p1"));
+      setMachine({ ...computer, name: "Studio Mini" });
+    });
+    expect(dialog.isConnected).toBe(true);
+    expect(dialog.querySelector(".process-peek__machine-name")?.textContent).toContain(
+      "Studio Mini",
+    );
+    expect(dialog.querySelector(".process-confirm-stop")).not.toBeNull();
     expect(command).not.toHaveBeenCalledWith("process_session_inspect", expect.anything());
   });
 });

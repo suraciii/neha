@@ -550,10 +550,10 @@ export function createChatSelectors({
   // queues behind its active Runs.
   const busyChat = () => holdsChat(chatStatus()) || chatState.queue !== null;
 
-  // The working or waiting target can be stopped. A queue with no predecessor
-  // still working has nothing to stop.
-  const canStop = () =>
-    stopTargetRun({
+  // The Chat follows its current target. An open plan belongs to a specific
+  // Run and must never offer Stop for the work that replaces it.
+  const canStop = (run?: string) => {
+    const target = stopTargetRun({
       chatId: activeId(),
       activeChat: chatState.activeChat,
       activeGroup: chatState.activeGroup,
@@ -561,7 +561,9 @@ export function createChatSelectors({
       followed: followed(),
       isSubagentRun,
       workingPredecessor: workingPredecessor(),
-    }) !== null;
+    });
+    return target !== null && (run === undefined || target === run);
+  };
 
   return {
     attentionEntries,

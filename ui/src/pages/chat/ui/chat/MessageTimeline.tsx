@@ -165,6 +165,7 @@ type MessageTimelineProps = Pick<
   | "publicPagesEnabled"
   | "templateLinkOf"
   | "onOpenRun"
+  | "onOpenPlan"
   | "onOpenPlugins"
   | "onOpenModelsSettings"
   | "onOpenApprovalsSettings"
@@ -1422,6 +1423,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             ? (runId, trigger, focusAction) => props.onOpenRun?.(runId, trigger, focusAction)
             : undefined
         }
+        onOpenPlan={jobline && !voiceJobline() ? props.onOpenPlan : undefined}
       />
     );
   }

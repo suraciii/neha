@@ -1,0 +1,206 @@
+/* One Computer's process summary row and the floating card it opens. The card
+   shows the same directory, session, and Stop parts the Activity panel does,
+   folded behind each row's disclosure; nothing here restyles those parts. */
+
+@layer pages {
+  /* The summary row under a machine: the same quiet navigation row as the
+     memory link beside it, with the live count on the edge. */
+  .process-peek {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-item);
+    width: 100%;
+    min-height: var(--h-ctl-md);
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-2);
+    font: inherit;
+    font-size: var(--text-md);
+    text-align: start;
+  }
+
+  .process-peek:hover {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .process-peek :where(.icon) {
+    flex: none;
+    color: var(--ink-4);
+  }
+
+  .process-peek__label {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .process-peek__edge {
+    flex: none;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  /* The card's first line: which machine these processes belong to and how it
+     stands now, in the state word the panel already computed. */
+  .process-peek__machine {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--gap-item);
+    padding-bottom: var(--sp-2);
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  .process-peek__machine-name {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink-3);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .process-peek__machine-fact {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+    text-align: end;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .process-peek__dot {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--ink-4);
+  }
+
+  .process-peek__dot--online {
+    background: var(--success);
+  }
+
+  /* Each row and the fold draw the hairline above them, so the machine line
+     and every row part with one rule. */
+  .process-peek-row,
+  .process-peek__fold {
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .process-peek__cell {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-item);
+    width: 100%;
+    min-height: calc(var(--h-ctl-lg) + var(--sp-2));
+    padding: var(--sp-1) 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    text-align: start;
+  }
+
+  .process-peek__cell:hover {
+    background: var(--ink-hover-soft);
+  }
+
+  /* A row with nothing to open is the same line without a control's hover. */
+  .process-peek__cell--static:hover {
+    background: transparent;
+  }
+
+  .process-peek__mark {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: var(--sp-4);
+    height: var(--sp-4);
+    color: var(--ink-3);
+  }
+
+  .process-peek__mark--danger {
+    color: var(--danger);
+  }
+
+  /* A long name wraps rather than hiding its end: the row is the one place
+     the reader learns what the process is. */
+  .process-peek__title {
+    flex: 1;
+    min-width: 0;
+    font-weight: 500;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+
+  .process-peek__time {
+    flex: none;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .process-peek__time--danger {
+    color: var(--danger);
+  }
+
+  .process-peek__chev {
+    flex: none;
+    color: var(--ink-4);
+  }
+
+  .process-peek-row--ended .process-peek__title {
+    color: var(--ink-2);
+    font-weight: 400;
+  }
+
+  /* The details open under the name they describe, on the title's own inset. */
+  .process-peek__child {
+    display: flex;
+    flex-direction: column;
+    gap: var(--gap-cluster);
+    padding: 0 0 var(--sp-3) calc(var(--sp-4) + var(--gap-item));
+  }
+
+  .process-peek__fact {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  /* The fold under the running rows: how many ended processes the card keeps,
+     and those rows once it opens. */
+  .process-peek__fold {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--gap-cluster);
+    width: 100%;
+    min-height: var(--h-ctl-lg);
+    padding: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-3);
+    font: inherit;
+    font-size: var(--text-sm);
+  }
+
+  .process-peek__fold:hover {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+}

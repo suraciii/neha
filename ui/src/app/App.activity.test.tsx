@@ -980,6 +980,130 @@ describe("App run activity", () => {
     await waitFor(() => expect(view.container.querySelector(".activity--stopped")).toBeNull());
   });
 
+  it("opens a live plan quick look from the single Chat's row without reading a trace", async () => {
+    workingChat();
+    const request = space.messages[0];
+    if (!request) throw new Error("no user Message");
+    request.run = "r1";
+    request.runs = ["r1"];
+    space.runs["r1"] = { status: "running" };
+    space.statuses["h1"] = "working";
+    space.activeRuns["h1"] = "r1";
+    const view = await openChat();
+    await waitFor(() => expect(space.runShows).toContain("r1"));
+    await waitFor(() => expect(view.container.querySelector(".chat__live .activity")).toBeTruthy());
+    record("neha.run.planned", {
+      run: "r1",
+      step: 1,
+      call: "call1",
+      entries: [
+        { title: "Read the request", state: "done" },
+        { title: "Write the report", state: "doing" },
+        { title: "Send the report", state: "pending" },
+      ],
+    });
+    record("neha.action.started", {
+      run: "r1",
+      step: 1,
+      action: "act1",
+      tool: "shell",
+      arguments: { command: "printf hi" },
+    });
+    await waitFor(() => expect(title(view)).toBe("Shell command · printf hi…"));
+    const head = element<HTMLButtonElement>(view, ".chat__live .activity__head");
+    // The summary opens the plan instead of expanding the old inline panel.
+    expect(head.getAttribute("aria-expanded")).toBeNull();
+    expect(space.frames.filter((frame) => frame.name === "run_trace")).toHaveLength(0);
+
+    flush(() => fireEvent.click(head));
+    await waitFor(() => expect(view.baseElement.querySelector(".plan-peek")).toBeTruthy());
+    expect(view.baseElement.querySelector(".run-details")).toBeNull();
+    expect(view.baseElement.querySelectorAll(".dialog")).toHaveLength(1);
+    expect(element(view, ".plan-peek__progress").textContent).toBe("1 of 3 done");
+    expect(
+      [...view.baseElement.querySelectorAll(".plan-peek__step")].map((step) => step.textContent),
+    ).toEqual(["Read the requestDone", "Write the reportIn progress", "Send the reportPending"]);
+    // The quick look reads the live projection, never a second trace.
+    expect(space.frames.filter((frame) => frame.name === "run_trace")).toHaveLength(0);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(element(view, ".plan-peek .dialog__close")),
+    );
+
+    // The inline actions the row used to expand in place stay reachable.
+    const details = element<HTMLButtonElement>(view, ".chat__live .activity__plan-details");
+    expect(details.textContent).toBe("View details");
+    flush(() => fireEvent.click(element(view, ".plan-peek .dialog__close")));
+    await waitFor(() => expect(view.baseElement.querySelector(".plan-peek")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(head));
+    flush(() => fireEvent.click(details));
+    await waitFor(() => expect(view.container.querySelector(".activity__flow")).toBeTruthy());
+    expect(flowRows(view).map((row) => row.textContent)).toEqual(["Shell command · printf hi"]);
+  });
+
+  it("closes the plan quick look when the Run clears its plan", async () => {
+    workingChat();
+    const request = space.messages[0];
+    if (!request) throw new Error("no user Message");
+    request.run = "r1";
+    request.runs = ["r1"];
+    space.runs["r1"] = { status: "running" };
+    space.statuses["h1"] = "working";
+    space.activeRuns["h1"] = "r1";
+    const view = await openChat();
+    await waitFor(() => expect(space.runShows).toContain("r1"));
+    record("neha.run.planned", { run: "r1", step: 1, call: "call1", entries: plan(5, 1) });
+    await waitFor(() => expect(title(view)).toBe("Line 2 · 1/5"));
+    const head = await waitFor(() =>
+      element<HTMLButtonElement>(view, ".chat__live .activity__head"),
+    );
+    flush(() => fireEvent.click(head));
+    await waitFor(() => expect(view.baseElement.querySelector(".plan-peek")).toBeTruthy());
+    expect(view.baseElement.querySelector(".plan-peek__step--doing")).toBeTruthy();
+
+    record("neha.run.planned", { run: "r1", step: 1, call: "call2", entries: [] });
+    await waitFor(() => expect(view.baseElement.querySelector(".plan-peek")).toBeNull());
+    expect(view.baseElement.querySelector(".plan-peek__step")).toBeNull();
+  });
+
+  it("marks a finished Run's plan as no longer in progress", async () => {
+    workingChat();
+    const request = space.messages[0];
+    if (!request) throw new Error("no user Message");
+    request.run = "r1";
+    request.runs = ["r1"];
+    space.runs["r1"] = { status: "running" };
+    space.statuses["h1"] = "working";
+    space.activeRuns["h1"] = "r1";
+    const view = await openChat();
+    await waitFor(() => expect(space.runShows).toContain("r1"));
+    record("neha.run.planned", { run: "r1", step: 1, call: "call1", entries: plan(4, 1) });
+    await waitFor(() => expect(title(view)).toBe("Line 2 · 1/4"));
+    const head = await waitFor(() =>
+      element<HTMLButtonElement>(view, ".chat__live .activity__head"),
+    );
+    flush(() => fireEvent.click(head));
+    await waitFor(() => expect(view.baseElement.querySelector(".plan-peek")).toBeTruthy());
+    expect(element(view, ".plan-peek__step--doing .plan-peek__state").textContent).toBe(
+      "In progress",
+    );
+
+    const queued = space.runs["r1"];
+    if (!queued) throw new Error("the Run is not recorded");
+    queued.status = "succeeded";
+    space.activeRuns["h1"] = null;
+    space.statuses["h1"] = "idle";
+    record("neha.run.finished", { run: "r1", status: "succeeded", reply: null, usage: null });
+    await waitFor(() =>
+      expect(element(view, ".plan-peek__step--doing .plan-peek__state").textContent).toBe(
+        "Not updated",
+      ),
+    );
+    // A finished Run has nothing left to stop from the plan.
+    expect(view.baseElement.querySelector(".plan-peek__stop")).toBeNull();
+    flush(() => fireEvent.click(element(view, ".plan-peek .dialog__close")));
+    await waitFor(() => expect(view.baseElement.querySelector(".plan-peek")).toBeNull());
+  });
+
   it("shows a plan's progress in the L0 line and lists its entries in L1", async () => {
     workingChat();
     const view = await openChat();

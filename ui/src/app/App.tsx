@@ -72,6 +72,7 @@ import {
   emptyChatState,
   type GroupAction,
   GroupActionDialog,
+  PlanPeekView,
   RunDetailsView,
   requestPageOpen,
   setDraft,
@@ -1466,6 +1467,7 @@ export default function App() {
         },
         onOpenBoardTask: openBoardTaskFromChat,
         onOpenRun: runDetails.open,
+        onOpenPlan: runDetails.openPlan,
         onOpenPlugins: () => openPluginsTab("added"),
         onOpenModelsSettings: openModelsSettings,
         onOpenPersonalModelsSettings: openPersonalModelsSettings,
@@ -2039,21 +2041,38 @@ export default function App() {
                             </Show>
                             <Show when={runDetails.run()} keyed>
                               {(run) => (
-                                <Loading fallback={null}>
-                                  <RunDetailsView
-                                    run={run}
-                                    focusAction={runDetails.focusAction()}
-                                    commands={commands}
-                                    computers={chatState.computers}
-                                    bots={chatState.bots}
-                                    onClose={runDetails.close}
-                                    onBack={runDetails.back}
-                                    hasParent={runDetails.hasParent()}
-                                    initialScrollTop={runDetails.restoreScroll()}
-                                    onOpenRun={runDetails.open}
-                                    onOpenSettingsModels={openModelsSettings}
-                                  />
-                                </Loading>
+                                <Show
+                                  when={runDetails.plan()}
+                                  fallback={
+                                    <Loading fallback={null}>
+                                      <RunDetailsView
+                                        run={run}
+                                        focusAction={runDetails.focusAction()}
+                                        commands={commands}
+                                        computers={chatState.computers}
+                                        bots={chatState.bots}
+                                        onClose={runDetails.close}
+                                        onBack={runDetails.back}
+                                        hasParent={runDetails.hasParent()}
+                                        initialScrollTop={runDetails.restoreScroll()}
+                                        onOpenRun={runDetails.open}
+                                        onOpenSettingsModels={openModelsSettings}
+                                      />
+                                    </Loading>
+                                  }
+                                >
+                                  {(source) => (
+                                    <Loading fallback={null}>
+                                      <PlanPeekView
+                                        run={run}
+                                        source={source()}
+                                        initialScrollTop={runDetails.restoreScroll()}
+                                        onViewRun={runDetails.viewRunFromPlan}
+                                        onClose={runDetails.close}
+                                      />
+                                    </Loading>
+                                  )}
+                                </Show>
                               )}
                             </Show>
                           </main>
