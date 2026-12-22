@@ -526,6 +526,218 @@ describe("ComputerPanel screen capability", () => {
   });
 });
 
+describe("ComputerPanel Local update states", () => {
+  afterEach(() => {
+    localStorage.clear();
+  });
+
+  it("names each blocking update state and the true offline reason instead of a missing screen", () => {
+    for (const [status, word, reason] of [
+      [
+        "update_required",
+        "Needs update",
+        "Neha on this computer needs an update before it can connect.",
+      ],
+      ["space_outdated", "Space needs update", "Neha on this computer is newer than this Space."],
+      ["updating", "Updating", "An update is being applied to this computer."],
+    ] as const) {
+      const panel = view({
+        online: false,
+        screen: false,
+        update_status: status,
+        update_target_version: "2099.12.99",
+        update_target_build_id: "build-secret-424242",
+      });
+      const row = machineRow(panel.container, "p1");
+      expect(row.querySelector(".computer__machine-state-text")?.textContent).toBe(word);
+      expect(row.querySelector(".computer__machine-note")?.textContent).toBe(reason);
+      expect(panel.container.textContent).not.toContain("The local screen is unavailable.");
+      expect(panel.container.textContent).not.toContain("2099.12.99");
+      expect(panel.container.textContent).not.toContain("build-secret-424242");
+      const dot = row.querySelector(".computer__status-dot");
+      expect(dot?.classList.contains("computer__status-dot--danger")).toBe(status !== "updating");
+      expect(dot?.classList.contains("computer__status-dot--online")).toBe(false);
+      cleanup();
+    }
+
+    const offline = view({ online: false, screen: false });
+    const offlineRow = machineRow(offline.container, "p1");
+    expect(offlineRow.querySelector(".computer__machine-state-text")?.textContent).toBe("Offline");
+    expect(offlineRow.querySelector(".computer__machine-note")?.textContent).toBe(
+      "Not connected to the Space.",
+    );
+    expect(offline.container.textContent).not.toContain("The local screen is unavailable.");
+  });
+
+  it("gives a granted Local Computer the same update word and reason", () => {
+    const blocked: Computer = {
+      ...grantedComputer,
+      update_status: "update_required",
+      update_target_version: "2099.12.99",
+    };
+    const panel = view(
+      {},
+      null,
+      { ...bot, granted_computers: ["p2"] },
+      {
+        computers: [computer, blocked],
+      },
+    );
+    const row = machineRow(panel.container, "p2");
+    expect(row.querySelector(".computer__machine-state-text")?.textContent).toBe("Needs update");
+    expect(row.querySelector(".computer__machine-note")?.textContent).toBe(
+      "Neha on this computer needs an update before it can connect.",
+    );
+    expect(
+      row
+        .querySelector(".computer__status-dot")
+        ?.classList.contains("computer__status-dot--danger"),
+    ).toBe(true);
+    expect(row.textContent).not.toContain("The local screen is unavailable.");
+    expect(
+      panel.container.querySelector('.computer__target-details[data-computer="p2"]')?.textContent,
+    ).not.toContain("The local screen is unavailable.");
+    expect(panel.container.textContent).not.toContain("2099.12.99");
+  });
+
+  it("keeps an online Computer with an available update green and names the missing capabilities", () => {
+    const panel = view({
+      online: true,
+      screen: false,
+      update_status: "update_available",
+      update_target_version: "2099.12.99",
+      update_target_build_id: "build-secret-424242",
+      missing_capabilities: ["computer_mcp", "workspace_management", "append_file"],
+    });
+    const row = machineRow(panel.container, "p1");
+    expect(row.querySelector(".computer__machine-state-text")?.textContent).toBe("Online");
+    expect(
+      row
+        .querySelector(".computer__status-dot")
+        ?.classList.contains("computer__status-dot--online"),
+    ).toBe(true);
+    expect(row.querySelector(".computer__machine-note")?.textContent).toBe(
+      "Update available. Computer MCP, working-directory changes, appending files unavailable until this computer updates.",
+    );
+    expect(panel.container.textContent).toContain("Unavailable until update");
+    expect(panel.container.textContent).toContain(
+      "Computer MCP, working-directory changes, appending files",
+    );
+    // The hint names what waits for the update, never an internal version.
+    expect(panel.container.textContent).not.toContain("2099.12.99");
+    expect(panel.container.textContent).not.toContain("build-secret-424242");
+  });
+
+  it("hides only one available-update hint per Computer, target version, and build", () => {
+    const panel = view({
+      online: true,
+      screen: false,
+      update_status: "update_available",
+      update_target_version: "v9.9.9",
+      update_target_build_id: "build-1",
+    });
+    const ignore = element<HTMLButtonElement>(panel.container, ".computer__update-ignore");
+    expect(ignore.textContent).toBe("Ignore this update");
+    fireEvent.click(ignore);
+    flush();
+    expect(
+      machineRow(panel.container, "p1").querySelector(".computer__machine-note")?.textContent,
+    ).toBe("The local screen is unavailable.");
+    expect(panel.container.querySelector(".computer__update-ignore")).toBeNull();
+    const stored = Object.keys(localStorage).filter((key) =>
+      key.startsWith("neha.computerUpdate.ignored"),
+    );
+    expect(stored).toHaveLength(1);
+    expect(stored[0]).toContain("p1");
+
+    // A new target version or build is a new update message.
+    for (const target of [
+      { update_target_version: "v10.0.0", update_target_build_id: "build-1" },
+      { update_target_version: "v9.9.9", update_target_build_id: "build-2" },
+    ]) {
+      const next = view({
+        online: true,
+        screen: false,
+        update_status: "update_available",
+        ...target,
+      });
+      expect(
+        machineRow(next.container, "p1").querySelector(".computer__machine-note")?.textContent,
+      ).toContain("An update is available for this computer.");
+      expect(next.container.querySelector(".computer__update-ignore")).toBeTruthy();
+      cleanup();
+    }
+
+    // UpdateRequired is never hidden, even when the same target was ignored.
+    localStorage.clear();
+    const available = view({
+      online: true,
+      screen: false,
+      update_status: "update_available",
+      update_target_version: "v9.9.9",
+    });
+    fireEvent.click(element<HTMLButtonElement>(available.container, ".computer__update-ignore"));
+    flush();
+    const required = view({
+      online: false,
+      screen: false,
+      update_status: "update_required",
+      update_target_version: "v9.9.9",
+    });
+    const row = machineRow(required.container, "p1");
+    expect(row.querySelector(".computer__machine-state-text")?.textContent).toBe("Needs update");
+    expect(row.querySelector(".computer__machine-note")?.textContent).toBe(
+      "Neha on this computer needs an update before it can connect.",
+    );
+    expect(required.container.querySelector(".computer__update-ignore")).toBeNull();
+  });
+
+  it("aligns the update words, reasons, and capability names in Chinese", () => {
+    flush(() => setLocale("zh-CN"));
+    const required = view({
+      online: false,
+      screen: false,
+      update_status: "update_required",
+      update_target_version: "2099.12.99",
+    });
+    expect(
+      machineRow(required.container, "p1").querySelector(".computer__machine-state-text")
+        ?.textContent,
+    ).toBe("需要更新");
+    expect(
+      machineRow(required.container, "p1").querySelector(".computer__machine-note")?.textContent,
+    ).toBe("这台电脑上的 Neha 需要更新后才能连接。");
+    expect(required.container.textContent).not.toContain("2099.12.99");
+
+    const outdated = view({ online: false, screen: false, update_status: "space_outdated" });
+    expect(
+      machineRow(outdated.container, "p1").querySelector(".computer__machine-state-text")
+        ?.textContent,
+    ).toBe("需要更新 Space");
+    expect(
+      machineRow(outdated.container, "p1").querySelector(".computer__machine-note")?.textContent,
+    ).toBe("这台电脑的 Neha 版本高于当前 Space。");
+
+    const available = view({
+      online: true,
+      screen: false,
+      update_status: "update_available",
+      missing_capabilities: ["computer_mcp", "append_file"],
+    });
+    expect(
+      machineRow(available.container, "p1").querySelector(".computer__machine-state-text")
+        ?.textContent,
+    ).toBe("在线");
+    expect(
+      machineRow(available.container, "p1").querySelector(".computer__machine-note")?.textContent,
+    ).toBe("有可用更新。更新后才能使用：电脑 MCP、追加文件。");
+    expect(available.container.querySelector(".computer__update-ignore")?.textContent).toBe(
+      "不再提示",
+    );
+    cleanup();
+  });
+});
+
 // A pointer or a keyboard on a screen entry is the moment to warm the Screen
 // panel's chunk: the press that follows then mounts it from memory.
 describe("ComputerPanel screen preload", () => {
@@ -875,7 +1087,7 @@ describe("ComputerPanel activity and details", () => {
       "The local screen is unavailable.",
     );
     expect(rows[1]?.querySelector(".computer__machine-note")?.textContent).toBe(
-      "The local screen is unavailable.",
+      "Not connected to the Space.",
     );
     expect(panel.container.querySelector(".computer__targets")).toBeNull();
   });
@@ -1393,7 +1605,7 @@ describe("ComputerPanel Computer targets", () => {
     expect(acting.querySelector(".computer__target-pulse")).toBeTruthy();
     expect(home.querySelector(".computer__machine-acting")).toBeNull();
     expect(acting.querySelector(".computer__machine-note")?.textContent).toBe(
-      "The local screen is unavailable.",
+      "Not connected to the Space.",
     );
     expect(panel.container.querySelector(".computer__watch")).toBeNull();
   });

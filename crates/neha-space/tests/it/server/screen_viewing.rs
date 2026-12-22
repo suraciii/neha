@@ -969,10 +969,10 @@ async fn a_local_screen_counts_its_viewers_and_refuses_control() {
         .await
         .unwrap();
     let greeting = device.next().await.unwrap().unwrap().into_text().unwrap();
-    assert_eq!(
+    assert!(matches!(
         serde_json::from_str::<HostFrame>(&greeting).unwrap(),
-        HostFrame::Welcome
-    );
+        HostFrame::Welcome { .. }
+    ));
     let refused = try_command(&mut socket, Id::new(), CommandCall::ControlRelease { bot })
         .await
         .expect_err("a Local screen cannot be controlled remotely");

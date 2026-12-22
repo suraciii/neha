@@ -726,6 +726,12 @@ const STATUS_TARGET = "neha::computer::status";
 const ACTION_TARGET = "neha::computer";
 /** The connect-failure reason that means the Space refused the pairing token. */
 const CREDENTIAL_REJECTED = "credential";
+// Controller statuses for a Local Computer whose daemon is alive but cannot
+// work until it or its Space updates. They replace the connection word in the
+// menu and tray, and the shell never exposes their protocol details.
+const NEEDS_UPDATE_STATUS = "Needs update";
+const SPACE_OUTDATED_STATUS = "Space outdated";
+const UPDATE_AVAILABLE_STATUS = "Update available";
 
 /** The ancestry of live Unix processes. A driver or shell can start a new
  * session, so a signal to the daemon's group alone does not reach them all.
@@ -820,7 +826,15 @@ function killDaemonGroups(pid, log) {
   kill(pid);
 }
 
-/** Reads only status records from the desktop-managed daemon's JSON stderr.
+/**
+ * Reads only status records from the desktop-managed daemon's JSON stderr.
+ *
+ * Update records belong to the daemon's own target (`neha::computer`) and
+ * arrive as its protocol answer instead of a connected state, so they are
+ * recognized without the status target. A version mismatch means this
+ * machine's daemon needs updating; a space-outdated answer means the Space is
+ * older than the daemon. `computer.update_available` is recognized as a hint
+ * for a daemon that stays connected.
  * @param {string} line
  */
 function localComputerStatus(line) {
@@ -830,7 +844,17 @@ function localComputerStatus(line) {
   } catch {
     return null;
   }
-  if (record?.target !== STATUS_TARGET || record.service !== "neha-computer") return null;
+  if (record?.service !== "neha-computer") return null;
+  if (record.event === "computer.update_required") {
+    return record.reason === "space_outdated" ? SPACE_OUTDATED_STATUS : NEEDS_UPDATE_STATUS;
+  }
+  if (record.event === "computer.update_available") return UPDATE_AVAILABLE_STATUS;
+  if (record.event === "computer.connect.failed") {
+    if (record.reason === "version_mismatch") return NEEDS_UPDATE_STATUS;
+    if (record.reason === "space_outdated") return SPACE_OUTDATED_STATUS;
+    return null;
+  }
+  if (record.target !== STATUS_TARGET) return null;
   switch (record.event) {
     case "computer.connected":
       return "Online";
@@ -978,6 +1002,9 @@ module.exports = {
   localComputerConnectFailure,
   localComputerId,
   localComputerStatus,
+  NEEDS_UPDATE_STATUS,
+  SPACE_OUTDATED_STATUS,
+  UPDATE_AVAILABLE_STATUS,
   machineName,
   prefetchPairings,
   pairingWorkspace,

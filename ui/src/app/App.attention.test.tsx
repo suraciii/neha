@@ -778,6 +778,111 @@ describe("the Space-wide waiting sheet", () => {
   });
 });
 
+describe("Computer update attention", () => {
+  it("surfaces a Computer that needs an update, lists available ones quietly, and opens its detail", async () => {
+    space.computerUpdateNotices = [
+      {
+        computer_id: space.computer.id,
+        name: "Workstation",
+        status: "update_required",
+        target_version: "2099.12.99",
+        target_build_id: "build-secret-1",
+        missing_capabilities: ["computer_mcp"],
+        update_capability: { kind: "manual_only", reason: "legacy_daemon" },
+      },
+      {
+        computer_id: space.otherComputer.id,
+        name: "Laptop",
+        status: "update_available",
+        target_version: "2099.12.99",
+        target_build_id: "build-secret-2",
+        missing_capabilities: ["computer_mcp"],
+      },
+    ];
+    const view = await openChat();
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-attention-bar]")?.textContent).toContain(
+        "1 computer needs an update",
+      ),
+    );
+    expect(view.baseElement.querySelector("[data-attention-bar]")?.textContent).not.toContain(
+      "2099.12.99",
+    );
+
+    flush(() => fireEvent.click(element(view, "[data-attention-bar]")));
+    const sheet = await waitFor(() => element<HTMLElement>(view, ".board-requests-sheet"));
+    expect(sheet.textContent).toContain("Computers");
+    const required = sheet.querySelector<HTMLElement>('[data-computer-update="p1"]');
+    const available = sheet.querySelector<HTMLElement>('[data-computer-update="p9"]');
+    expect(required?.textContent).toContain("Needs update");
+    expect(required?.textContent).toContain(
+      "Neha on this computer needs an update before it can connect.",
+    );
+    expect(available?.textContent).toContain("Update available");
+    expect(available?.textContent).toContain(
+      "Update available. Computer MCP unavailable until this computer updates.",
+    );
+    expect(sheet.textContent).not.toContain("2099.12.99");
+    expect(sheet.textContent).not.toContain("build-secret-2");
+
+    const open = sheet.querySelector<HTMLButtonElement>('[data-open-computer="p1"]');
+    if (!open) throw new Error("no Open computer action");
+    flush(() => fireEvent.click(open));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('.computers-detail[data-computer="p1"]')).toBeTruthy(),
+    );
+    expect(view.baseElement.querySelector(".board-requests-sheet")).toBeNull();
+  });
+
+  it("keeps the compact attention entry silent when a Computer only has an update available", async () => {
+    space.computerUpdateNotices = [
+      {
+        computer_id: space.computer.id,
+        name: "Workstation",
+        status: "update_available",
+        target_version: "2099.12.99",
+      },
+    ];
+    const view = await openChat();
+    await waitFor(() => expect(space.asked).toContain("attention_list"));
+    expect(view.baseElement.querySelector("[data-attention-bar]")).toBeNull();
+  });
+
+  it("names a required Computer update on the Primary Bot digest card", async () => {
+    space.computerUpdateNotices = [
+      {
+        computer_id: space.computer.id,
+        name: "Workstation",
+        status: "update_required",
+        target_version: "2099.12.99",
+      },
+    ];
+    space.recentOutcomes = [
+      outcome({ task: "t-done-1", title: "Done one", seq: "10" }),
+      outcome({ task: "t-done-2", title: "Done two", seq: "11" }),
+    ];
+    space.digestSnapshot = {
+      summary: "Two updates.",
+      summary_source: "model",
+      fingerprint: "fp-computer-update",
+    };
+    away();
+    const view = await openChat();
+    await waitFor(() =>
+      expect(
+        view.baseElement.querySelector("[data-digest-fingerprint=fp-computer-update]"),
+      ).toBeTruthy(),
+    );
+    const card = element(view, ".digest-card");
+    expect(card.textContent).toContain("1 computer needs an update");
+    expect(card.textContent).not.toContain("2099.12.99");
+    const row = card.querySelector<HTMLButtonElement>('[data-digest-group="computers"]');
+    if (!row) throw new Error("no digest computer update row");
+    flush(() => fireEvent.click(row));
+    await waitFor(() => expect(element(view, ".board-requests-sheet")).toBeTruthy());
+  });
+});
+
 describe("the Primary Bot digest card", () => {
   beforeEach(() => {
     localStorage.removeItem(LAST_ACTIVE_KEY);

@@ -6,10 +6,53 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::State;
+use neha::id::Id;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{ApiError, Authed, SpaceServer};
+
+impl SpaceServer {
+    /// Notifies one owner's live browser sessions that a Local Computer they
+    /// own needs Neha updated before it can keep working.
+    ///
+    /// The owner's Space-wide notification mute suppresses it. It writes no
+    /// record event and fabricates no Attention item: the push only opens
+    /// Settings -> Computers.
+    pub(crate) async fn notify_computer_update(
+        &self,
+        owner: Id,
+        computer: Id,
+        name: &str,
+        target_version: &str,
+        target_build_id: Option<&str>,
+    ) {
+        let allowed = self
+            .state
+            .read()
+            .map(|state| crate::push::computer_update_notice_allowed(&state, owner))
+            .unwrap_or(false);
+        if !allowed {
+            return;
+        }
+        let Ok(live) = self.live_session_ids(owner).await else {
+            return;
+        };
+        if live.is_empty() {
+            return;
+        }
+        self.push
+            .notify_computer_update(
+                owner,
+                &live,
+                computer,
+                name,
+                target_version,
+                target_build_id,
+            )
+            .await;
+    }
+}
 
 #[derive(Serialize)]
 pub(super) struct PushStatusBody {

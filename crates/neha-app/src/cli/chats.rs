@@ -1691,7 +1691,7 @@ pub(super) fn action_hint(action: &ActionCardInput, show: &dyn Fn(&str) -> Strin
 /// reach names the app alone.
 fn action_place(target: &ActionTarget, show: &dyn Fn(&str) -> String) -> (String, String) {
     match target {
-        ActionTarget::Settings { section, add } => match section {
+        ActionTarget::Settings { section, add, .. } => match section {
             SettingsSection::Preferences => (
                 "open Settings → Preferences in Neha".to_owned(),
                 "neha preference show".to_owned(),

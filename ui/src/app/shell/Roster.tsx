@@ -20,6 +20,7 @@ import type {
   ChatStatus,
   Commands,
   Computer,
+  ComputerUpdateNotice,
   Group,
   Model,
   NotificationScope,
@@ -108,6 +109,10 @@ interface RosterProps {
   // Every approval and credential request that waits for the User. A row whose
   // Chat holds one says what waits.
   attention: AttentionEntry[];
+  // Local Computers the Space says need an update or have one available.
+  // Only UpdateRequired adds the compact attention entry while nothing else
+  // waits; UpdateAvailable stays quiet until the sheet is open.
+  computerUpdates?: ComputerUpdateNotice[];
   // How many recent unread Board Task outcomes the SPACE named for the User.
   attentionOutcomeCount?: number;
   // The one shared action projection for the roster entry, the waiting sheet,
@@ -266,6 +271,18 @@ export default function Roster(props: RosterProps) {
   };
   const attentionSummary = () => {
     const { waiting, retryable, progress, done } = attentionCounts();
+    const requiredUpdates = (props.computerUpdates ?? []).filter(
+      (notice) => notice.status === "update_required",
+    ).length;
+    const updateHint =
+      requiredUpdates > 0
+        ? t(
+            requiredUpdates === 1
+              ? "attention.roster.computerUpdates.one"
+              : "attention.roster.computerUpdates.other",
+            { count: requiredUpdates },
+          )
+        : null;
     const progressLabel = (count: number) =>
       t(count === 1 ? "attention.count.progress.one" : "attention.count.progress.other", { count });
     if (waiting > 0) {
@@ -278,7 +295,7 @@ export default function Roster(props: RosterProps) {
               ? t("attention.count.done", { count: done })
               : progress > 0
                 ? progressLabel(progress)
-                : null,
+                : updateHint,
         badge: waiting,
       };
     }
@@ -290,22 +307,30 @@ export default function Roster(props: RosterProps) {
             ? t("attention.count.done", { count: done })
             : progress > 0
               ? progressLabel(progress)
-              : null,
+              : updateHint,
         badge: retryable,
       };
     }
     if (done > 0) {
       return {
         primary: t("attention.roster.done"),
-        hint: progress > 0 ? progressLabel(progress) : null,
+        hint: progress > 0 ? progressLabel(progress) : updateHint,
         badge: done,
       };
     }
     if (progress > 0) {
       return {
         primary: t("attention.roster.progress"),
-        hint: null,
+        hint: updateHint,
         badge: progress,
+      };
+    }
+    if (requiredUpdates > 0) {
+      return {
+        primary:
+          updateHint ?? t("attention.roster.computerUpdates.other", { count: requiredUpdates }),
+        hint: null,
+        badge: requiredUpdates,
       };
     }
     return null;

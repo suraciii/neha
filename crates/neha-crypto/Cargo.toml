@@ -13,7 +13,11 @@ base = true
 [dependencies]
 aes-gcm = { workspace = true }
 base64.workspace = true
+ed25519-dalek.workspace = true
 rand.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 
 [target.'cfg(unix)'.dependencies]

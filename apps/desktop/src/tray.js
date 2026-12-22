@@ -22,6 +22,7 @@ const { buildMenuTemplate, connectPhoneItem } = require("./menu");
  *   connectPhone?: () => void,
  *   openLocalSpaceInBrowser?: () => void,
  *   turnOffRemoteAccess?: () => void,
+ *   checkForUpdate?: () => void,
  *   onQuitOnClose?: (checked: boolean | undefined) => void,
  *   quit?: () => void,
  * }} TrayOptions
@@ -47,6 +48,7 @@ function createTray({
   connectPhone,
   openLocalSpaceInBrowser,
   turnOffRemoteAccess,
+  checkForUpdate,
   onQuitOnClose,
   quit,
 }) {
@@ -79,6 +81,17 @@ function createTray({
     const copy = messages(currentLocale, appName);
     const displayStatus = formatComputerStatus(currentStatus, currentLocale);
     tray.setToolTip(copy.trayTooltip(displayStatus));
+    // A Local Computer that needs an update, has one available, or is older
+    // than its Space names the state in the status line; the one action it
+    // offers is the shell's existing update check, never a silent install.
+    const updateStatus =
+      currentStatus === "Needs update" ||
+      currentStatus === "Space outdated" ||
+      currentStatus === "Update available";
+    const updateItems =
+      updateStatus && typeof checkForUpdate === "function"
+        ? [{ label: copy.updateCheck, click: checkForUpdate }]
+        : [];
 
     // Opening the Local Space in the system browser is a Local Space action;
     // only a shell that knows the Local Space exists offers it.
@@ -120,6 +133,7 @@ function createTray({
         // Running state is read-only: Neha keeps added Spaces online until the
         // user quits, so the tray never offers Start/Stop controls.
         { label: copy.localComputerStatus(displayStatus), enabled: false },
+        ...updateItems,
         ...openInBrowserItems,
         ...remoteAccessItems,
         // Windows closes to its status item by default, so the quit preference
@@ -530,6 +544,7 @@ function createTrayShell({ ctx, electron, lib }) {
       connectPhone: () => void ctx.connectPhoneFromMenu(),
       openLocalSpaceInBrowser: () => void ctx.openLocalSpaceInBrowserFromMenu(),
       turnOffRemoteAccess: () => void ctx.turnOffRemoteAccess(),
+      checkForUpdate: () => void ctx.checkForUpdateFromMenu(),
       onQuitOnClose: setQuitOnClose,
       quit: () => app.quit(),
     });

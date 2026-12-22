@@ -10,7 +10,12 @@ import type {
   McpServerInfo,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { mcpConfigErrorText, mcpStateKey, mcpToolsLabel } from "@/shared/lib/computers";
+import {
+  mcpConfigErrorText,
+  mcpStateKey,
+  mcpToolsLabel,
+  missingCapabilityExplanation,
+} from "@/shared/lib/computers";
 import { invalidArgumentReason, messageFor } from "@/shared/lib/errors";
 import Button from "@/shared/ui/Button";
 import { Field, Input, Textarea } from "@/shared/ui/Field";
@@ -84,6 +89,7 @@ export default function ComputerMcpSection(props: ComputerMcpSectionProps) {
 
   const working = () => props.busy === true || pending() !== null;
   const saving = () => pending() === "save";
+  const missingMcp = () => (computer().missing_capabilities ?? []).includes("computer_mcp");
   const owner = () => props.accountId !== undefined && computer().owner === props.accountId;
   // A Local Computer and a worker-backed Hosted Computer have a daemon channel
   // to edit over. A process-local Hosted Computer runs inside the Space and
@@ -92,6 +98,7 @@ export default function ComputerMcpSection(props: ComputerMcpSectionProps) {
     computer().kind === "local" ||
     (computer().kind === "hosted" && props.computeSupported === true);
   const editable = () =>
+    !missingMcp() &&
     owner() &&
     hasDaemon() &&
     props.onGetMcpConfig !== undefined &&
@@ -440,222 +447,240 @@ export default function ComputerMcpSection(props: ComputerMcpSectionProps) {
         <h3 class="computer-mcp__title">{t("settings.computers.mcp.title")}</h3>
       </div>
       <p class="computer-mcp__hint">{t("settings.computers.mcp.hint")}</p>
-      <Show when={shownError()}>
-        {(error) => (
-          <p class="computer-mcp__error" role="alert">
-            {error()}
-          </p>
-        )}
+      <Show when={missingMcp()}>
+        <p class="computer-mcp__missing" role="status">
+          {missingCapabilityExplanation("computer_mcp")}
+        </p>
       </Show>
-      <Show when={status()}>
-        {(message) => (
-          <p class="computer-mcp__status" role="status">
-            {message()}
-          </p>
-        )}
-      </Show>
-      <Show
-        when={reported()}
-        fallback={<p class="computer-mcp__unknown">{t("settings.computers.mcp.unknown")}</p>}
-      >
-        <Show
-          when={displayedServers().length > 0}
-          fallback={
-            <Show when={configError() === null && actionError() === null}>
-              <p class="computer-mcp__empty">{t("settings.computers.mcp.empty")}</p>
-            </Show>
-          }
-        >
-          <ul class="computer-mcp__list">
-            <For each={displayedServers()}>
-              {(server) => (
-                <li class="computer-mcp__row" data-mcp-server={server.name}>
-                  <div class="computer-mcp__row-main">
-                    <span class="computer-mcp__name">{server.name}</span>
-                    <span class={`computer-mcp__state is-${server.state}`}>
-                      {t(mcpStateKey(server.state))}
-                    </span>
-                    <span class="computer-mcp__tools">{mcpToolsLabel(server.tool_count)}</span>
-                  </div>
-                  <Show when={editable() && editor() === null}>
-                    <div class="computer-mcp__row-actions">
-                      <IconButton
-                        icon="edit"
-                        size="sm"
-                        label={t("settings.rowAction", {
-                          action: t("settings.computers.mcp.edit"),
-                          name: server.name,
-                        })}
-                        disabled={working()}
-                        loading={pending() === `edit:${server.name}`}
-                        onClick={(event) => {
-                          void openEditor({ mode: "edit", name: server.name }, event.currentTarget);
-                        }}
-                      />
-                      <InlineConfirm
-                        armed={armedRemove() === server.name}
-                        label={t("settings.computers.mcp.remove")}
-                        ariaLabel={t("settings.rowAction", {
-                          action: t("settings.computers.mcp.remove"),
-                          name: server.name,
-                        })}
-                        confirmLabel={t("settings.computers.mcp.remove.confirm", {
-                          name: server.name,
-                        })}
-                        hint={t("settings.computers.mcp.remove.hint")}
-                        actionVariant="ghost-danger"
-                        actionSize="sm"
-                        disabled={working()}
-                        fallback={() => addButton ?? null}
-                        onArm={() => {
-                          setActionError(null);
-                          setFormError(null);
-                          setStatus(null);
-                          setArmedRemove(server.name);
-                        }}
-                        onCancel={() => setArmedRemove(null)}
-                        onConfirm={() => removeServer(server)}
-                      />
-                    </div>
-                  </Show>
-                </li>
-              )}
-            </For>
-          </ul>
+      <Show when={!missingMcp()}>
+        <Show when={shownError()}>
+          {(error) => (
+            <p class="computer-mcp__error" role="alert">
+              {error()}
+            </p>
+          )}
         </Show>
-      </Show>
-      <Show when={editable() && editor() === null}>
-        <div class="computer-mcp__actions">
-          <Button
-            variant="quiet"
-            size="sm"
-            icon="plus"
-            ref={(element) => {
-              addButton = element;
-            }}
-            disabled={working()}
-            loading={pending() === "add"}
-            onClick={(event) => {
-              void openEditor({ mode: "add" }, event.currentTarget);
-            }}
-          >
-            {configError() !== null
-              ? t("settings.computers.mcp.repair")
-              : t("settings.computers.mcp.add")}
-          </Button>
-        </div>
-      </Show>
-      <Show when={editor() !== null ? draft() : null}>
-        {(current) => (
-          <form
-            class="computer-mcp__form"
-            aria-label={
-              editor()?.mode === "edit"
-                ? t("settings.computers.mcp.form.edit")
-                : t("settings.computers.mcp.form.add")
+        <Show when={status()}>
+          {(message) => (
+            <p class="computer-mcp__status" role="status">
+              {message()}
+            </p>
+          )}
+        </Show>
+        <Show
+          when={reported()}
+          fallback={<p class="computer-mcp__unknown">{t("settings.computers.mcp.unknown")}</p>}
+        >
+          <Show
+            when={displayedServers().length > 0}
+            fallback={
+              <Show when={configError() === null && actionError() === null}>
+                <p class="computer-mcp__empty">{t("settings.computers.mcp.empty")}</p>
+              </Show>
             }
-            onSubmit={(event) => {
-              event.preventDefault();
-              void saveEditor();
-            }}
           >
-            <h4 class="computer-mcp__form-title">
-              {editor()?.mode === "edit"
-                ? t("settings.computers.mcp.form.edit")
-                : t("settings.computers.mcp.form.add")}
-            </h4>
-            <Field label={t("settings.computers.mcp.form.name")}>
-              <Input
-                ref={(element) => {
-                  nameField = element;
-                }}
-                name="mcp_server_name"
-                maxlength={64}
-                autocomplete="off"
-                spellcheck={false}
-                value={current().name}
-                disabled={saving()}
-                onInput={(event) => patchDraft({ name: event.currentTarget.value })}
-              />
-            </Field>
-            <Field label={t("settings.computers.mcp.form.command")}>
-              <Input
-                name="mcp_server_command"
-                autocomplete="off"
-                spellcheck={false}
-                value={current().command}
-                disabled={saving()}
-                onInput={(event) => patchDraft({ command: event.currentTarget.value })}
-              />
-            </Field>
-            <Field
-              label={t("settings.computers.mcp.form.args")}
-              hint={t("settings.computers.mcp.form.args.hint")}
-            >
-              <Textarea
-                name="mcp_server_args"
-                rows={3}
-                spellcheck={false}
-                value={current().args}
-                disabled={saving()}
-                onInput={(event) => patchDraft({ args: event.currentTarget.value })}
-              />
-            </Field>
-            <div class="computer-mcp__env">
-              <div class="computer-mcp__env-head">
-                <span class="field__label">{t("settings.computers.mcp.form.env")}</span>
-                <span class="field__hint">{t("settings.computers.mcp.form.env.hint")}</span>
-              </div>
-              <For each={current().env} keyed={false}>
-                {(row) => (
-                  <div class="computer-mcp__env-row">
-                    <Input
-                      size="sm"
-                      name={`mcp_env_key_${row().id}`}
-                      ariaLabel={t("settings.computers.mcp.form.env.key")}
-                      placeholder={t("settings.computers.mcp.form.env.keyPlaceholder")}
-                      autocomplete="off"
-                      spellcheck={false}
-                      value={row().key}
-                      disabled={saving()}
-                      onInput={(event) => updateEnvRow(row().id, "key", event.currentTarget.value)}
-                    />
-                    <Input
-                      size="sm"
-                      name={`mcp_env_value_${row().id}`}
-                      ariaLabel={t("settings.computers.mcp.form.env.value")}
-                      placeholder={t("settings.computers.mcp.form.env.valuePlaceholder")}
-                      autocomplete="off"
-                      spellcheck={false}
-                      value={row().value}
-                      disabled={saving()}
-                      onInput={(event) =>
-                        updateEnvRow(row().id, "value", event.currentTarget.value)
-                      }
-                    />
-                    <IconButton
-                      icon="x"
-                      label={t("settings.computers.mcp.form.env.remove")}
-                      size="sm"
-                      disabled={saving()}
-                      onClick={() => removeEnvRow(row().id)}
-                    />
-                  </div>
+            <ul class="computer-mcp__list">
+              <For each={displayedServers()}>
+                {(server) => (
+                  <li class="computer-mcp__row" data-mcp-server={server.name}>
+                    <div class="computer-mcp__row-main">
+                      <span class="computer-mcp__name">{server.name}</span>
+                      <span class={`computer-mcp__state is-${server.state}`}>
+                        {t(mcpStateKey(server.state))}
+                      </span>
+                      <span class="computer-mcp__tools">{mcpToolsLabel(server.tool_count)}</span>
+                    </div>
+                    <Show when={editable() && editor() === null}>
+                      <div class="computer-mcp__row-actions">
+                        <IconButton
+                          icon="edit"
+                          size="sm"
+                          label={t("settings.rowAction", {
+                            action: t("settings.computers.mcp.edit"),
+                            name: server.name,
+                          })}
+                          disabled={working()}
+                          loading={pending() === `edit:${server.name}`}
+                          onClick={(event) => {
+                            void openEditor(
+                              { mode: "edit", name: server.name },
+                              event.currentTarget,
+                            );
+                          }}
+                        />
+                        <InlineConfirm
+                          armed={armedRemove() === server.name}
+                          label={t("settings.computers.mcp.remove")}
+                          ariaLabel={t("settings.rowAction", {
+                            action: t("settings.computers.mcp.remove"),
+                            name: server.name,
+                          })}
+                          confirmLabel={t("settings.computers.mcp.remove.confirm", {
+                            name: server.name,
+                          })}
+                          hint={t("settings.computers.mcp.remove.hint")}
+                          actionVariant="ghost-danger"
+                          actionSize="sm"
+                          disabled={working()}
+                          fallback={() => addButton ?? null}
+                          onArm={() => {
+                            setActionError(null);
+                            setFormError(null);
+                            setStatus(null);
+                            setArmedRemove(server.name);
+                          }}
+                          onCancel={() => setArmedRemove(null)}
+                          onConfirm={() => removeServer(server)}
+                        />
+                      </div>
+                    </Show>
+                  </li>
                 )}
               </For>
-              <Button variant="quiet" size="sm" icon="plus" disabled={saving()} onClick={addEnvRow}>
-                {t("settings.computers.mcp.form.env.add")}
-              </Button>
-            </div>
-            <SubpageFormFoot
-              cancelLabel={t("common.cancel")}
-              onCancel={() => closeEditor()}
-              confirmLabel={t("common.save")}
-              busy={saving()}
-              onConfirm={() => void saveEditor()}
-            />
-          </form>
-        )}
+            </ul>
+          </Show>
+        </Show>
+        <Show when={editable() && editor() === null}>
+          <div class="computer-mcp__actions">
+            <Button
+              variant="quiet"
+              size="sm"
+              icon="plus"
+              ref={(element) => {
+                addButton = element;
+              }}
+              disabled={working()}
+              loading={pending() === "add"}
+              onClick={(event) => {
+                void openEditor({ mode: "add" }, event.currentTarget);
+              }}
+            >
+              {configError() !== null
+                ? t("settings.computers.mcp.repair")
+                : t("settings.computers.mcp.add")}
+            </Button>
+          </div>
+        </Show>
+        <Show when={editor() !== null ? draft() : null}>
+          {(current) => (
+            <form
+              class="computer-mcp__form"
+              aria-label={
+                editor()?.mode === "edit"
+                  ? t("settings.computers.mcp.form.edit")
+                  : t("settings.computers.mcp.form.add")
+              }
+              onSubmit={(event) => {
+                event.preventDefault();
+                void saveEditor();
+              }}
+            >
+              <h4 class="computer-mcp__form-title">
+                {editor()?.mode === "edit"
+                  ? t("settings.computers.mcp.form.edit")
+                  : t("settings.computers.mcp.form.add")}
+              </h4>
+              <Field label={t("settings.computers.mcp.form.name")}>
+                <Input
+                  ref={(element) => {
+                    nameField = element;
+                  }}
+                  name="mcp_server_name"
+                  maxlength={64}
+                  autocomplete="off"
+                  spellcheck={false}
+                  value={current().name}
+                  disabled={saving()}
+                  onInput={(event) => patchDraft({ name: event.currentTarget.value })}
+                />
+              </Field>
+              <Field label={t("settings.computers.mcp.form.command")}>
+                <Input
+                  name="mcp_server_command"
+                  autocomplete="off"
+                  spellcheck={false}
+                  value={current().command}
+                  disabled={saving()}
+                  onInput={(event) => patchDraft({ command: event.currentTarget.value })}
+                />
+              </Field>
+              <Field
+                label={t("settings.computers.mcp.form.args")}
+                hint={t("settings.computers.mcp.form.args.hint")}
+              >
+                <Textarea
+                  name="mcp_server_args"
+                  rows={3}
+                  spellcheck={false}
+                  value={current().args}
+                  disabled={saving()}
+                  onInput={(event) => patchDraft({ args: event.currentTarget.value })}
+                />
+              </Field>
+              <div class="computer-mcp__env">
+                <div class="computer-mcp__env-head">
+                  <span class="field__label">{t("settings.computers.mcp.form.env")}</span>
+                  <span class="field__hint">{t("settings.computers.mcp.form.env.hint")}</span>
+                </div>
+                <For each={current().env} keyed={false}>
+                  {(row) => (
+                    <div class="computer-mcp__env-row">
+                      <Input
+                        size="sm"
+                        name={`mcp_env_key_${row().id}`}
+                        ariaLabel={t("settings.computers.mcp.form.env.key")}
+                        placeholder={t("settings.computers.mcp.form.env.keyPlaceholder")}
+                        autocomplete="off"
+                        spellcheck={false}
+                        value={row().key}
+                        disabled={saving()}
+                        onInput={(event) =>
+                          updateEnvRow(row().id, "key", event.currentTarget.value)
+                        }
+                      />
+                      <Input
+                        size="sm"
+                        name={`mcp_env_value_${row().id}`}
+                        ariaLabel={t("settings.computers.mcp.form.env.value")}
+                        placeholder={t("settings.computers.mcp.form.env.valuePlaceholder")}
+                        autocomplete="off"
+                        spellcheck={false}
+                        value={row().value}
+                        disabled={saving()}
+                        onInput={(event) =>
+                          updateEnvRow(row().id, "value", event.currentTarget.value)
+                        }
+                      />
+                      <IconButton
+                        icon="x"
+                        label={t("settings.computers.mcp.form.env.remove")}
+                        size="sm"
+                        disabled={saving()}
+                        onClick={() => removeEnvRow(row().id)}
+                      />
+                    </div>
+                  )}
+                </For>
+                <Button
+                  variant="quiet"
+                  size="sm"
+                  icon="plus"
+                  disabled={saving()}
+                  onClick={addEnvRow}
+                >
+                  {t("settings.computers.mcp.form.env.add")}
+                </Button>
+              </div>
+              <SubpageFormFoot
+                cancelLabel={t("common.cancel")}
+                onCancel={() => closeEditor()}
+                confirmLabel={t("common.save")}
+                busy={saving()}
+                onConfirm={() => void saveEditor()}
+              />
+            </form>
+          )}
+        </Show>
       </Show>
     </section>
   );

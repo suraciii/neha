@@ -3190,4 +3190,53 @@ mod tests {
         assert_eq!(listed[0]["access"], json!({"kind": "owner_only"}));
         assert!(!listed[0].to_string().contains(&departed.to_string()));
     }
+
+    #[tokio::test]
+    async fn management_computer_list_carries_owner_update_state() {
+        let space = crate::commands::fixtures::TestSpace::open().await;
+        let owner = Id::new();
+        let computer = Id::new();
+        space
+            .record(
+                Id::new(),
+                "management-computer-list",
+                vec![neha::record::EventDraft::new(
+                    neha::record::EventKind::ComputerCreated,
+                    neha::record::Author::User(owner),
+                    json!({
+                        "computer": computer,
+                        "owner": owner,
+                        "kind": "local",
+                        "workspace": "/home/ada/neha",
+                        "name": "Listed",
+                        "sharing": "shared",
+                    }),
+                )],
+                json!({}),
+            )
+            .await;
+        let (frames, _incoming) = tokio::sync::mpsc::channel(8);
+        let _link = space.plane.links.connect_with_version(
+            computer,
+            frames,
+            crate::computer_link::AccessCapabilities::SUPPORTED,
+            None,
+            None,
+            crate::computer_link::ScreenDeclaration::default(),
+            27,
+            None,
+        );
+        let listed = {
+            let state = space.plane.state.read().unwrap();
+            list_computers(&state, &space.plane, owner)
+        };
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0]["name"], json!("Listed"));
+        assert_eq!(listed[0]["update_status"], json!("update_available"));
+        assert_eq!(listed[0]["missing_capabilities"], json!(["remote_update"]));
+        assert_eq!(
+            listed[0]["update_target_version"],
+            json!(neha::build_info::APP_VERSION)
+        );
+    }
 }

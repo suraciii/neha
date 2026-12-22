@@ -1141,6 +1141,10 @@ async fn connect_local_computer_with_mcp(
         mcp_servers: servers,
         mcp_error: None,
         office_python: None,
+        app_version: None,
+        build_id: None,
+        target_triple: None,
+        update_capability: None,
     };
     socket
         .send(Message::Text(serde_json::to_string(&frame).unwrap().into()))
@@ -1198,7 +1202,7 @@ async fn spawn_mcp_device_with_tools(
                 continue;
             };
             match frame {
-                HostFrame::Welcome => {
+                HostFrame::Welcome { .. } => {
                     if let Some(ready) = ready.take() {
                         let _ = ready.send(());
                     }

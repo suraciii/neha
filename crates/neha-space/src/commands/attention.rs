@@ -118,10 +118,13 @@ pub(crate) async fn attention_list_command(
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let items = waiting_items(&state, account.id, &pending_approvals, &pending_requests);
+        let computer_updates =
+            crate::commands::computers::computer_update_notices(context, &state, account.id);
         AttentionListResult {
             items,
             recent_outcomes: (!outcomes.is_empty()).then_some(outcomes),
             digest_seen_at: watermark.map(|seen| seen.at),
+            computer_updates,
         }
     };
     Ok(Outcome {
@@ -171,6 +174,7 @@ pub(crate) fn attention_list_with(
         items: waiting_items(state, account, pending_approvals, pending_requests),
         recent_outcomes: None,
         digest_seen_at: None,
+        computer_updates: None,
     }
 }
 
@@ -634,12 +638,15 @@ pub(crate) async fn digest_snapshot(
         .presence
         .digest_floor(watermark.map(|seen| seen.seq));
     let candidates = outcome_candidates(context, account.id, floor).await?;
-    let items = {
+    let (items, computer_updates) = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        waiting_items(&state, account.id, &pending_approvals, &pending_requests)
+        (
+            waiting_items(&state, account.id, &pending_approvals, &pending_requests),
+            crate::commands::computers::computer_update_notices(context, &state, account.id),
+        )
     };
     let waiting = u32::try_from(items.len()).unwrap_or(u32::MAX);
     let counts = WaitingCounts::of(&items);
@@ -654,6 +661,7 @@ pub(crate) async fn digest_snapshot(
             summary: None,
             summary_source: None,
             fingerprint: None,
+            computer_updates,
         }
     } else {
         let outcomes =
@@ -695,6 +703,7 @@ pub(crate) async fn digest_snapshot(
             summary: Some(summary),
             summary_source: Some(summary_source),
             fingerprint: Some(fingerprint_hex),
+            computer_updates,
         }
     };
     Ok(Outcome {
@@ -923,12 +932,16 @@ pub(crate) async fn attention_summary(
         .presence
         .digest_floor(watermark.map(|seen| seen.seq));
     let candidates = outcome_candidates(context, account.id, floor).await?;
-    let items = {
+    let (items, computer_updates) = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        waiting_items(&state, account.id, &pending_approvals, &pending_requests)
+        (
+            waiting_items(&state, account.id, &pending_approvals, &pending_requests),
+            crate::commands::computers::computer_update_notices(context, &state, account.id)
+                .unwrap_or_default(),
+        )
     };
     let outcomes = enrich_outcomes(context, account.id, candidates, OutcomeDetail::Full).await;
     let waiting = items
@@ -979,6 +992,7 @@ pub(crate) async fn attention_summary(
         "recent_outcomes": recent_outcomes,
         "waiting_count": waiting.len(),
         "unread_outcomes": recent_outcomes.len(),
+        "computer_updates": computer_updates,
     }))
 }
 

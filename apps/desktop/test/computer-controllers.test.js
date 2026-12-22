@@ -412,6 +412,50 @@ test("a saved Space without a pairing record is never started or paired", async 
   assert.equal(paired.computerOnline, false, "the daemon spawned but has not connected yet");
 });
 
+test("a daemon waiting on an update reports the state without a short restart", async (t) => {
+  const spawned = fakeSpawn();
+  closeAll(t, spawned);
+  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  vm.runInContext("COMPUTER_CONNECT_TIMEOUT_MS = 25;", main.context);
+  seedSpace(main, ACME);
+  pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
+  run(main, ACME);
+  await flush();
+  const child = spawned.children[0];
+
+  // The maintenance daemon reports update_required on its own target.
+  child.stderr.write(
+    `${JSON.stringify({
+      service: "neha-computer",
+      target: "neha::computer",
+      event: "computer.update_required",
+      computer_id: computerId("p-acme"),
+    })}\n`,
+  );
+  await flush();
+  await flush();
+  assert.equal(controllerState(main, ACME, "status"), "Needs update");
+  assert.equal(menuSubmenu(main)[0].label, "Needs update");
+  assert.equal(vm.runInContext("aggregateComputerStatus()", main.context), "Needs update");
+  // The start watchdog would stop a daemon that missed its greeting; an
+  // update state is a live daemon handling its own retry and must survive it.
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  await flush();
+  assert.equal(controllerState(main, ACME, "daemon"), child);
+  assert.equal(controllerState(main, ACME, "status"), "Needs update");
+
+  await publishConnectFailure(child, "version_mismatch");
+  assert.equal(controllerState(main, ACME, "status"), "Needs update");
+  await publishConnectFailure(child, "space_outdated");
+  assert.equal(controllerState(main, ACME, "status"), "Space outdated");
+  assert.equal(menuSubmenu(main)[0].label, "Space outdated");
+  assert.equal(vm.runInContext("aggregateComputerStatus()", main.context), "Space outdated");
+
+  await publish(child, "computer.connected");
+  assert.equal(controllerState(main, ACME, "status"), "Online");
+  assert.equal(vm.runInContext("aggregateComputerStatus()", main.context), "Online");
+});
+
 test("a paired remote Space stops retrying after the Space rejects its credential", async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);

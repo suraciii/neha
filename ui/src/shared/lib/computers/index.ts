@@ -5,3 +5,4 @@ export * from "./computerMcp";
 export * from "./computerState";
 export * from "./processes";
 export * from "./sshStatus";
+export * from "./updateState";

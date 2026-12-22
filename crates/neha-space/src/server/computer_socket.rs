@@ -1,9 +1,11 @@
 //! Computer control channels, screen attachment, and handshake policy.
 //!
-//! A Space accepts only the current Computer channel version
-//! ([`neha_computer::channel::CHANNEL_VERSION`]) and refuses every other
-//! version during the handshake with an upgrade message, so every frame on a
-//! live channel is understood by both ends.
+//! A Space accepts every Computer channel version in
+//! `MIN_CHANNEL_VERSION..=CHANNEL_VERSION` on a working channel. A Local
+//! Computer below that window but speaking the maintenance protocol is placed
+//! on the permanent `update_only` channel; every other version is refused
+//! with a structured rejection or a readable close. A Hosted Worker never
+//! enters the maintenance channel.
 
 #[cfg(any(test, feature = "test-support"))]
 use std::collections::HashMap;
@@ -12,18 +14,21 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use axum::extract::ws::{Message, WebSocket};
+use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use axum::extract::{Query, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use futures_util::{SinkExt, StreamExt};
+use neha::build_info;
+use neha::computer::{ComputerUpdateCapability, ComputerUpdateStatus, UpdateUnavailableReason};
 use neha::error::ErrorCode;
 use neha::id::Id;
 
 use crate::computer_link::{self as computer_link, AccessCapabilities};
 use crate::screens::control::screen_generation;
 use neha_computer::channel::{
-    CHANNEL_VERSION, DeviceFrame, HostFrame, MAX_CHANNEL_FRAME_BYTES, MAX_SCREEN_FRAME_BYTES,
+    CHANNEL_VERSION, ChannelMode, DeviceFrame, HelloRejectReason, HostFrame,
+    MAINTENANCE_PROTOCOL_MIN_VERSION, MAX_CHANNEL_FRAME_BYTES, MAX_SCREEN_FRAME_BYTES,
     MIN_CHANNEL_VERSION,
 };
 use serde::Deserialize;
@@ -273,8 +278,106 @@ fn unauthorized_computer() -> ApiError {
     )
 }
 
-fn supported_channel_version(version: u32) -> bool {
-    (MIN_CHANNEL_VERSION..=CHANNEL_VERSION).contains(&version)
+/// How the Space should treat a Computer whose Hello named `version`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HandshakeRoute {
+    /// The version is inside the working window [`MIN_CHANNEL_VERSION`]
+    /// `..=` [`CHANNEL_VERSION`].
+    Full,
+    /// The version is below the working window but speaks the permanent
+    /// `update_only` maintenance protocol.
+    UpdateOnly,
+    /// The version is too old even for maintenance.
+    TooOld,
+    /// The version is newer than this Space understands.
+    SpaceOutdated,
+}
+
+/// Picks the handshake route for one Computer channel version.
+fn handshake_route(version: u32, min_channel_version: u32) -> HandshakeRoute {
+    if version > CHANNEL_VERSION {
+        HandshakeRoute::SpaceOutdated
+    } else if version >= min_channel_version {
+        HandshakeRoute::Full
+    } else if version >= MAINTENANCE_PROTOCOL_MIN_VERSION {
+        HandshakeRoute::UpdateOnly
+    } else {
+        HandshakeRoute::TooOld
+    }
+}
+
+/// Applies the Hosted Worker exclusion to a route.
+///
+/// A Hosted Worker never enters `update_only`: its Supervisor alone replaces
+/// its container, so a maintenance version is refused like an unsupported
+/// version.
+fn handshake_route_for(version: u32, min_channel_version: u32, hosted: bool) -> HandshakeRoute {
+    let route = handshake_route(version, min_channel_version);
+    if hosted && route == HandshakeRoute::UpdateOnly {
+        HandshakeRoute::TooOld
+    } else {
+        route
+    }
+}
+
+/// The Welcome frame one Computer receives for its negotiated version.
+///
+/// A Computer speaking an older channel than version 28 gets the bare
+/// `{"type":"welcome"}` those daemons already expect; every newer Computer
+/// gets the Space metadata and the channel mode.
+fn welcome_frame(version: u32, mode: ChannelMode) -> HostFrame {
+    if version < MAINTENANCE_PROTOCOL_MIN_VERSION {
+        HostFrame::Welcome {
+            mode: None,
+            space_version: None,
+            space_build_id: None,
+            space_channel_version: None,
+            min_channel_version: None,
+        }
+    } else {
+        HostFrame::Welcome {
+            mode: Some(mode),
+            space_version: Some(build_info::APP_VERSION.to_owned()),
+            space_build_id: build_info::build_id().map(str::to_owned),
+            space_channel_version: Some(CHANNEL_VERSION),
+            min_channel_version: Some(MIN_CHANNEL_VERSION),
+        }
+    }
+}
+
+/// The structured refusal sent to a version-28-or-newer Computer.
+fn hello_rejected_frame(reason: HelloRejectReason) -> HostFrame {
+    HostFrame::HelloRejected {
+        reason,
+        space_version: build_info::APP_VERSION.to_owned(),
+        space_channel_version: CHANNEL_VERSION,
+        min_channel_version: MIN_CHANNEL_VERSION,
+    }
+}
+
+/// The readable close reason for a Computer speaking an unsupported version.
+const COMPUTER_VERSION_CLOSE_REASON: &str =
+    "this Computer's Neha is too old for this Space; update Neha on this computer, then reconnect";
+
+/// The readable close reason when a maintenance connection meets a live
+/// working channel for the same Computer.
+const MAINTENANCE_BUSY_CLOSE_REASON: &str =
+    "this Computer already has a working channel on this Space";
+
+/// The WebSocket close code for a policy refusal.
+const CLOSE_POLICY: u16 = 1008;
+
+/// A WebSocket close frame carrying a policy refusal and a readable reason.
+fn policy_close(reason: &'static str) -> Message {
+    Message::Close(Some(CloseFrame {
+        code: CLOSE_POLICY,
+        reason: reason.into(),
+    }))
+}
+
+/// Chooses the readable close reason for an unsupported version.
+fn version_close_frame() -> Message {
+    policy_close(COMPUTER_VERSION_CLOSE_REASON)
 }
 
 /// Applies one hot-reload MCP inventory push to the live link.
@@ -492,6 +595,167 @@ fn writer_teardown(cancelled_mid_send: bool, stopping: bool, restart: bool) -> W
     }
 }
 
+/// One Computer's decoded Hello with its derived access and screen facts.
+struct Greeting {
+    version: u32,
+    named: String,
+    sandbox: bool,
+    access: AccessCapabilities,
+    origin: Option<String>,
+    read_isolation: Option<Box<neha_computer::channel::ReadIsolationReport>>,
+    screen: computer_link::ScreenDeclaration,
+    connection: Option<String>,
+    workspace: String,
+    mcp_servers: Vec<neha_computer::channel::McpServerInfo>,
+    mcp_error: Option<String>,
+    office_python: Option<String>,
+    app_version: Option<String>,
+    build_id: Option<String>,
+    update_capability: Option<ComputerUpdateCapability>,
+}
+
+/// Verifies under the revocation gate that a token still authorizes one
+/// Computer and that its owner is active.
+async fn still_authorized(server: &SpaceServer, computer: Id, token: &str) -> bool {
+    let allowed = match server.identity.authenticate_computer(token).await {
+        Ok(Some(found)) => {
+            found == computer
+                && computer_is_recorded(server, computer).unwrap_or(false)
+                && match recorded_computer_owner(server, computer) {
+                    Some(owner) => server.delegated_member_active(owner).await.unwrap_or(false),
+                    None => false,
+                }
+        }
+        Ok(None) | Err(_) => false,
+    };
+    #[cfg(any(test, feature = "test-support"))]
+    let allowed = allowed && !final_check_refused_for_test(computer);
+    allowed
+}
+
+/// The update capability recorded with a refusal.
+fn refusal_capability(
+    version: u32,
+    reported: Option<ComputerUpdateCapability>,
+) -> Option<ComputerUpdateCapability> {
+    Some(if version < MAINTENANCE_PROTOCOL_MIN_VERSION {
+        ComputerUpdateCapability::ManualOnly {
+            reason: UpdateUnavailableReason::LegacyDaemon,
+        }
+    } else {
+        reported.unwrap_or(ComputerUpdateCapability::ManualOnly {
+            reason: UpdateUnavailableReason::LegacyDaemon,
+        })
+    })
+}
+
+/// Spawns the one owner push for a Local Computer blocked on an update.
+///
+/// The caller must have dropped the revocation gate first, so the push never
+/// holds registration still.
+fn spawn_update_notice(
+    server: &Arc<SpaceServer>,
+    computer: Id,
+    target_version: String,
+    target_build_id: Option<String>,
+) {
+    let Some(owner) = recorded_computer_owner(server, computer) else {
+        return;
+    };
+    let name = server
+        .state
+        .read()
+        .ok()
+        .and_then(|state| state.computers.get(&computer).map(|view| view.name.clone()))
+        .unwrap_or_default();
+    let server = Arc::clone(server);
+    tokio::spawn(async move {
+        server
+            .notify_computer_update(
+                owner,
+                computer,
+                &name,
+                &target_version,
+                target_build_id.as_deref(),
+            )
+            .await;
+    });
+}
+
+/// Refuses one Computer's unsupported channel version and closes its socket.
+///
+/// Only a Local Computer records the refusal, under the revocation gate and
+/// after a second authentication; a Hosted Worker is rejected without
+/// leaving any update state behind.
+#[allow(clippy::too_many_arguments)]
+async fn reject_computer_version(
+    socket: &mut WebSocket,
+    server: &Arc<SpaceServer>,
+    computer: Id,
+    token: &str,
+    local: bool,
+    route: HandshakeRoute,
+    version: u32,
+    metadata: &computer_link::HelloMetadata,
+) {
+    let reason = match route {
+        HandshakeRoute::SpaceOutdated => HelloRejectReason::SpaceOutdated,
+        _ => HelloRejectReason::VersionMismatch,
+    };
+    let guidance = match route {
+        HandshakeRoute::SpaceOutdated => "this Computer requires a newer Space",
+        _ => "this Computer's channel version is not supported by this Space",
+    };
+    eprintln!(
+        "neha: this Computer speaks channel version {version}, but this Space speaks {CHANNEL_VERSION}; {guidance}, so update the Computer (or the Space), then reconnect it"
+    );
+    tracing::warn!(
+        target: "neha::computer",
+        event = "computer.reject",
+        computer_id = %computer,
+        version,
+        reason = match reason {
+            HelloRejectReason::VersionMismatch => "version_mismatch",
+            HelloRejectReason::SpaceOutdated => "space_outdated",
+        },
+        "{guidance}"
+    );
+    if local {
+        let revoking = server.links.lock_revocations().await;
+        if !still_authorized(server, computer, token).await {
+            return;
+        }
+        let rejection = match route {
+            HandshakeRoute::SpaceOutdated => computer_link::ComputerRejection {
+                status: ComputerUpdateStatus::SpaceOutdated,
+                channel_version: version,
+                app_version: metadata.app_version.clone(),
+                build_id: metadata.build_id.clone(),
+                update_capability: metadata.update_capability.clone(),
+            },
+            _ => computer_link::ComputerRejection {
+                status: ComputerUpdateStatus::UpdateRequired,
+                channel_version: version,
+                app_version: metadata.app_version.clone(),
+                build_id: metadata.build_id.clone(),
+                update_capability: refusal_capability(version, metadata.update_capability.clone()),
+            },
+        };
+        server.links.record_rejection(computer, rejection);
+        let notice = server.links.claim_update_notice(computer);
+        drop(revoking);
+        if let Some((target_version, target_build_id)) = notice {
+            spawn_update_notice(server, computer, target_version, target_build_id);
+        }
+    }
+    if version >= MAINTENANCE_PROTOCOL_MIN_VERSION {
+        let rejected = hello_rejected_frame(reason);
+        let text = serde_json::to_string(&rejected).expect("a refusal frame serializes");
+        let _ = socket.send(Message::Text(text.into())).await;
+    }
+    let _ = socket.send(version_close_frame()).await;
+}
+
 async fn handle_computer_socket(
     mut socket: WebSocket,
     server: Arc<SpaceServer>,
@@ -547,11 +811,15 @@ async fn handle_computer_socket(
                             mcp_servers,
                             mcp_error,
                             office_python,
-                        }) => Some((
+                            app_version,
+                            build_id,
+                            target_triple: _,
+                            update_capability,
+                        }) => Some(Greeting {
                             version,
                             named,
                             sandbox,
-                            hello_access(
+                            access: hello_access(
                                 sandbox,
                                 supports_grants,
                                 supports_full_access,
@@ -560,7 +828,7 @@ async fn handle_computer_socket(
                             ),
                             origin,
                             read_isolation,
-                            screen_declaration(
+                            screen: screen_declaration(
                                 supports_screen,
                                 supports_local_viewing,
                                 supports_local_control,
@@ -577,7 +845,10 @@ async fn handle_computer_socket(
                             mcp_servers,
                             mcp_error,
                             office_python,
-                        )),
+                            app_version,
+                            build_id,
+                            update_capability,
+                        }),
                         _ => None,
                     }
                 }
@@ -588,7 +859,10 @@ async fn handle_computer_socket(
     // A connection that names another Computer would act as that Computer, so
     // it is refused; a Hosted daemon that cannot fence its machine is refused
     // below, while a Local one states its native conduct by design.
-    let Some((
+    let Some(hello) = hello else {
+        return;
+    };
+    let Greeting {
         version,
         named,
         sandbox,
@@ -601,10 +875,10 @@ async fn handle_computer_socket(
         mcp_servers,
         mcp_error,
         office_python,
-    )) = hello
-    else {
-        return;
-    };
+        app_version,
+        build_id,
+        update_capability,
+    } = hello;
     // A Hosted Computer must still declare its container fence: it is what
     // keeps an untrusted repository away from the machine. A Local Computer
     // runs natively as the machine's own user by design, so its greeting
@@ -617,32 +891,12 @@ async fn handle_computer_socket(
         .and_then(|state| state.computers.get(&computer).map(|view| view.kind.clone()));
     let hosted = kind.as_deref().is_none_or(|kind| kind == "hosted");
     let local = kind.as_deref() == Some("local");
-    if !supported_channel_version(version) || named != computer.to_string() || (hosted && !sandbox)
-    {
-        let reason = if !supported_channel_version(version) {
-            "version_mismatch"
-        } else if named != computer.to_string() {
+    if named != computer.to_string() || (hosted && !sandbox) {
+        let reason = if named != computer.to_string() {
             "name_mismatch"
         } else {
             "sandbox_not_allowed"
         };
-        let version_rejection = if version < MIN_CHANNEL_VERSION {
-            Some(
-                "this Computer's channel version is older than the oldest version this Space supports",
-            )
-        } else if version > CHANNEL_VERSION {
-            Some("this Computer requires a newer Space")
-        } else {
-            None
-        };
-        if let Some(rejection) = version_rejection {
-            // Only the current channel version is accepted. Any other version
-            // needs an upgrade on one side before the channel can carry work.
-            eprintln!(
-                "neha: this Computer speaks channel version {version}, but this Space speaks {CHANNEL_VERSION}; {rejection}, so update the Computer (or the Space), then reconnect it"
-            );
-        }
-        let rejection = version_rejection.unwrap_or("handshake rejected");
         tracing::warn!(
             target: "neha::computer",
             event = "computer.reject",
@@ -650,8 +904,35 @@ async fn handle_computer_socket(
             version,
             sandbox,
             reason,
-            "{rejection}"
+            "handshake rejected"
         );
+        return;
+    }
+    let metadata = computer_link::HelloMetadata {
+        app_version,
+        build_id,
+        update_capability: if local { update_capability } else { None },
+    };
+    let mut route = handshake_route_for(version, MIN_CHANNEL_VERSION, hosted);
+    if !local && route == HandshakeRoute::UpdateOnly {
+        // Only a Local Computer may use the maintenance channel.
+        route = HandshakeRoute::TooOld;
+    }
+    if matches!(
+        route,
+        HandshakeRoute::TooOld | HandshakeRoute::SpaceOutdated
+    ) {
+        reject_computer_version(
+            &mut socket,
+            &server,
+            computer,
+            &token,
+            local,
+            route,
+            version,
+            &metadata,
+        )
+        .await;
         return;
     }
     // The origin reaches a Bot's shell environment; a malformed one would put
@@ -677,23 +958,40 @@ async fn handle_computer_socket(
     // Hello passed its checks. The gate makes the final authentication and the
     // link publication one step: a revoked token cannot register a channel.
     let revoking = server.links.lock_revocations().await;
-    let still_allowed = match server.identity.authenticate_computer(&token).await {
-        Ok(Some(found)) => {
-            found == computer
-                && computer_is_recorded(&server, computer).unwrap_or(false)
-                && match recorded_computer_owner(&server, computer) {
-                    Some(owner) => server.delegated_member_active(owner).await.unwrap_or(false),
-                    None => false,
-                }
-        }
-        Ok(None) | Err(_) => false,
-    };
-    #[cfg(any(test, feature = "test-support"))]
-    let still_allowed = still_allowed && !final_check_refused_for_test(computer);
-    if !still_allowed {
+    if !still_authorized(&server, computer, &token).await {
         // Nothing was switched: a greeting that fails here, as one whose token
         // a revoke deleted after the HTTP check, leaves the previous
         // connection's sessions, windows, and startup rules as they are.
+        return;
+    }
+    if route == HandshakeRoute::UpdateOnly {
+        let (frames, outgoing) = mpsc::channel::<HostFrame>(computer_link::FRAME_QUEUE);
+        let Some(link) =
+            server
+                .links
+                .register_maintenance(computer, version, metadata, frames.clone())
+        else {
+            // A maintenance connection must never evict an active working
+            // channel for the same Computer.
+            drop(revoking);
+            let _ = socket
+                .send(policy_close(MAINTENANCE_BUSY_CLOSE_REASON))
+                .await;
+            return;
+        };
+        let welcome = welcome_frame(version, ChannelMode::UpdateOnly);
+        if frames.try_send(welcome).is_err() {
+            server.links.remove_maintenance(&link);
+            return;
+        }
+        // The Computer is now blocked on an update: push once per target
+        // after the revocation gate is released.
+        let notice = server.links.claim_update_notice(computer);
+        drop(revoking);
+        if let Some((target_version, target_build_id)) = notice {
+            spawn_update_notice(&server, computer, target_version, target_build_id);
+        }
+        serve_maintenance(socket, server, computer, link, outgoing).await;
         return;
     }
 
@@ -727,7 +1025,7 @@ async fn handle_computer_socket(
     // published, so a request that obtains the link cannot put an Action ahead
     // of the greeting answer.
     frames
-        .send(HostFrame::Welcome)
+        .send(welcome_frame(version, ChannelMode::Full))
         .await
         .expect("the fresh channel queue accepts its first frame");
     if let Some(geometry) = recorded_geometry {
@@ -748,7 +1046,7 @@ async fn handle_computer_socket(
     )
     .ok()
     .filter(|workspace| !workspace.trim().is_empty());
-    let link = server.links.connect_with_version(
+    let link = server.links.connect_with_hello(
         computer,
         frames.clone(),
         access,
@@ -757,6 +1055,7 @@ async fn handle_computer_socket(
         screen,
         version,
         Some(generation.clone()),
+        metadata,
     );
     link.set_mcp_servers(mcp_servers);
     link.set_mcp_error(crate::computer_link::bounded_mcp_error(mcp_error));
@@ -1366,6 +1665,95 @@ async fn handle_computer_socket(
     link.mark_writer_stopped();
 }
 
+/// Serves one Local Computer's permanent `update_only` maintenance channel.
+///
+/// The channel carries no work: it answers heartbeats, forwards any update
+/// frames queued for it, and ends when the Space stops, the Computer closes or
+/// misbehaves, its owner's membership ends, or the link is closed by a
+/// revoke, delete, replacement, or working-channel registration.
+async fn serve_maintenance(
+    socket: WebSocket,
+    server: Arc<SpaceServer>,
+    computer: Id,
+    link: Arc<computer_link::MaintenanceLink>,
+    mut outgoing: mpsc::Receiver<HostFrame>,
+) {
+    let (mut sink, mut stream) = socket.split();
+    let mut stopping = server.stopping.subscribe();
+    let mut closing = link.closed_signal();
+    let mut ping =
+        tokio::time::interval_at(tokio::time::Instant::now() + COMPUTER_PING, COMPUTER_PING);
+    let mut last_pong = Instant::now();
+    loop {
+        if link.is_closed()
+            || server.is_closed()
+            || !computer_member_active(&server, computer).await
+        {
+            break;
+        }
+        tokio::select! {
+            biased;
+            _ = stopping.recv() => {
+                let _ = tokio::time::timeout(
+                    computer_link::FRAME_TIMEOUT,
+                    sink.send(super::socket::stopping_close(server.pod_draining())),
+                )
+                .await;
+                break;
+            }
+            changed = closing.changed() => {
+                let _ = changed;
+                break;
+            }
+            _ = ping.tick() => {
+                if last_pong.elapsed() >= COMPUTER_IDLE {
+                    break;
+                }
+                if !link.notify(HostFrame::Ping) {
+                    break;
+                }
+            }
+            frame = outgoing.recv() => {
+                let Some(mut frame) = frame else { break; };
+                let Some(message) = serialize_host_frame(&mut frame) else {
+                    break;
+                };
+                let sent = tokio::time::timeout(
+                    computer_link::FRAME_TIMEOUT,
+                    sink.send(message),
+                )
+                .await;
+                if !matches!(sent, Ok(Ok(()))) {
+                    break;
+                }
+            }
+            message = stream.next() => {
+                let Some(Ok(message)) = message else { break; };
+                let text = match message {
+                    Message::Text(text) => text,
+                    Message::Close(_) => break,
+                    Message::Ping(_) | Message::Pong(_) => continue,
+                    // The channel speaks JSON text, nothing else.
+                    Message::Binary(_) => break,
+                };
+                if text.len() > MAX_CHANNEL_FRAME_BYTES {
+                    break;
+                }
+                match serde_json::from_str::<DeviceFrame>(text.as_str()) {
+                    Ok(DeviceFrame::Pong) => last_pong = Instant::now(),
+                    // A second Hello ends the maintenance channel. Any other
+                    // frame from a daemon that should not send work here is
+                    // ignored: the Space holds no working link for it.
+                    Ok(DeviceFrame::Hello { .. }) => break,
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
+            }
+        }
+    }
+    server.links.remove_maintenance(&link);
+}
+
 /// Closes one reconnecting channel whose Computer may not run.
 ///
 /// The drain mark is recorded with the privacy-safe reason, queued Runs end,
@@ -1750,22 +2138,290 @@ mod tests {
 
         running.shutdown().await;
     }
+
+    #[derive(Clone)]
+    struct MaintenanceTestState {
+        server: Arc<crate::server::SpaceServer>,
+        computer: Id,
+    }
+
+    async fn maintenance_test_ws(
+        axum::extract::State(state): axum::extract::State<MaintenanceTestState>,
+        socket: axum::extract::ws::WebSocketUpgrade,
+    ) -> axum::response::Response {
+        socket.on_upgrade(move |socket| async move {
+            let (frames, outgoing) = mpsc::channel(8);
+            let Some(link) = state.server.links.register_maintenance(
+                state.computer,
+                neha_computer::channel::MAINTENANCE_PROTOCOL_MIN_VERSION,
+                crate::computer_link::HelloMetadata {
+                    app_version: Some(neha::build_info::APP_VERSION.to_owned()),
+                    build_id: None,
+                    update_capability: Some(neha_computer::ComputerUpdateCapability::OneClick),
+                },
+                frames.clone(),
+            ) else {
+                return;
+            };
+            let _ = frames.try_send(super::welcome_frame(
+                neha_computer::channel::MAINTENANCE_PROTOCOL_MIN_VERSION,
+                neha_computer::channel::ChannelMode::UpdateOnly,
+            ));
+            super::serve_maintenance(socket, state.server, state.computer, link, outgoing).await;
+        })
+    }
+
+    async fn next_maintenance_text(
+        socket: &mut tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+    ) -> String {
+        use futures_util::StreamExt as _;
+        use tokio_tungstenite::tungstenite::Message;
+        loop {
+            match socket
+                .next()
+                .await
+                .expect("the socket stays open")
+                .expect("a frame")
+            {
+                Message::Text(text) => return text.to_string(),
+                Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => {}
+                other => panic!("unexpected maintenance frame {other:?}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_maintenance_channel_answers_pings_and_removes_its_link() {
+        use axum::Router;
+        use axum::routing::get;
+        use futures_util::{SinkExt as _, StreamExt as _};
+        use neha_computer::channel::{ChannelMode, DeviceFrame, HostFrame};
+        use std::time::Duration;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let directory = tempfile::tempdir().expect("temporary home");
+        let home =
+            Home::open_with_ticket_directory(directory.path(), directory.path().join("tickets"))
+                .expect("home");
+        let running = start_with_clock(home, 0, Arc::new(ManualClock::default()))
+            .await
+            .expect("Space");
+        let server = Arc::clone(server_for_test(&running));
+        let computer = Id::new();
+        let owner = Id::new();
+        let draft = neha::record::EventDraft::new(
+            neha::record::EventKind::ComputerCreated,
+            neha::record::Author::User(owner),
+            serde_json::json!({
+                "computer": computer,
+                "owner": owner,
+                "kind": "local",
+                "workspace": "/tmp/neha-maintenance-test",
+            }),
+        );
+        crate::server::test_support::append_for_test(
+            server.as_ref(),
+            crate::AppendRequest::new(
+                Id::new(),
+                format!("test:maintenance:{computer}"),
+                vec![draft],
+            ),
+        )
+        .await
+        .expect("the test Computer is recorded");
+        let app = Router::new()
+            .route("/ws", get(maintenance_test_ws))
+            .with_state(MaintenanceTestState {
+                server: Arc::clone(&server),
+                computer,
+            });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let address = listener.local_addr().expect("addr");
+        let serving = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{address}/ws"))
+            .await
+            .expect("connect");
+
+        // The maintenance greeting is `update_only`, and a Space Ping earns a
+        // Device Pong.
+        let text = next_maintenance_text(&mut client).await;
+        assert!(matches!(
+            serde_json::from_str::<HostFrame>(&text).unwrap(),
+            HostFrame::Welcome {
+                mode: Some(ChannelMode::UpdateOnly),
+                ..
+            }
+        ));
+        let link = server
+            .links
+            .maintenance_link(computer)
+            .expect("maintenance registered");
+        assert!(link.notify(HostFrame::Ping));
+        let text = next_maintenance_text(&mut client).await;
+        assert_eq!(
+            serde_json::from_str::<HostFrame>(&text).unwrap(),
+            HostFrame::Ping
+        );
+        client
+            .send(Message::Text(
+                serde_json::to_string(&DeviceFrame::Pong).unwrap().into(),
+            ))
+            .await
+            .unwrap();
+
+        // Revoking/deleting clears the maintenance link and the loop drops
+        // the socket.
+        server.links.clear_metadata(computer);
+        assert!(link.is_closed());
+        assert!(server.links.maintenance_link(computer).is_none());
+        let closed = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                match client.next().await {
+                    None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break true,
+                    Some(Ok(_)) => continue,
+                }
+            }
+        })
+        .await
+        .expect("the maintenance socket ends after revocation");
+        assert!(closed);
+
+        // A Computer that closes the maintenance socket removes its own link.
+        let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{address}/ws"))
+            .await
+            .expect("connect again");
+        let text = next_maintenance_text(&mut client).await;
+        assert!(matches!(
+            serde_json::from_str::<HostFrame>(&text).unwrap(),
+            HostFrame::Welcome { .. }
+        ));
+        assert!(server.links.maintenance_link(computer).is_some());
+        client.close(None).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while server.links.maintenance_link(computer).is_some() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the maintenance loop removes its link when the Computer closes");
+
+        serving.abort();
+        running.shutdown().await;
+    }
 }
 
 #[cfg(test)]
 mod wire_tests {
-    use super::{serialize_host_frame, supported_channel_version};
+    use super::{
+        CLOSE_POLICY, COMPUTER_VERSION_CLOSE_REASON, HandshakeRoute, MAINTENANCE_BUSY_CLOSE_REASON,
+        handshake_route, handshake_route_for, hello_rejected_frame, serialize_host_frame,
+        version_close_frame, welcome_frame,
+    };
     use neha_computer::channel::{
-        CHANNEL_VERSION, ControlEvent, HostFrame, MIN_CHANNEL_VERSION, WireAction,
+        CHANNEL_VERSION, ChannelMode, ControlEvent, HelloRejectReason, HostFrame,
+        MAINTENANCE_PROTOCOL_MIN_VERSION, MIN_CHANNEL_VERSION, WireAction,
     };
 
     #[test]
-    fn only_version_27_is_accepted_in_the_channel_window() {
+    fn the_channel_window_accepts_min_through_current() {
         assert_eq!(MIN_CHANNEL_VERSION, 27);
-        assert_eq!(CHANNEL_VERSION, 27);
-        assert!(supported_channel_version(CHANNEL_VERSION));
-        assert!(!supported_channel_version(26));
-        assert!(!supported_channel_version(CHANNEL_VERSION + 1));
+        assert_eq!(CHANNEL_VERSION, 28);
+        assert_eq!(MAINTENANCE_PROTOCOL_MIN_VERSION, 28);
+        for version in MIN_CHANNEL_VERSION..=CHANNEL_VERSION {
+            assert_eq!(
+                handshake_route(version, MIN_CHANNEL_VERSION),
+                HandshakeRoute::Full,
+                "version {version} is inside the working window"
+            );
+        }
+        assert_eq!(
+            handshake_route(MIN_CHANNEL_VERSION - 1, MIN_CHANNEL_VERSION),
+            HandshakeRoute::TooOld
+        );
+        assert_eq!(
+            handshake_route(CHANNEL_VERSION + 1, MIN_CHANNEL_VERSION),
+            HandshakeRoute::SpaceOutdated
+        );
+    }
+
+    #[test]
+    fn the_four_local_handshake_routes_are_decided_by_synthetic_windows() {
+        // Path 1: inside the working window.
+        assert_eq!(handshake_route(28, 28), HandshakeRoute::Full);
+        assert_eq!(handshake_route(27, 27), HandshakeRoute::Full);
+        // Path 2: below the working window but on the maintenance protocol.
+        assert_eq!(handshake_route(28, 29), HandshakeRoute::UpdateOnly);
+        // Path 3: too old even for maintenance.
+        assert_eq!(handshake_route(27, 29), HandshakeRoute::TooOld);
+        // Path 4: newer than this Space.
+        assert_eq!(handshake_route(30, 28), HandshakeRoute::SpaceOutdated);
+        // With today's constants the maintenance path is unreachable.
+        assert!(
+            (0..=64).all(|version| {
+                handshake_route(version, MIN_CHANNEL_VERSION) != HandshakeRoute::UpdateOnly
+            }),
+            "MIN_CHANNEL_VERSION <= MAINTENANCE_PROTOCOL_MIN_VERSION leaves no maintenance version"
+        );
+        // A Hosted Worker is excluded from the maintenance route.
+        assert_eq!(
+            handshake_route_for(28, 29, false),
+            HandshakeRoute::UpdateOnly
+        );
+        assert_eq!(handshake_route_for(28, 29, true), HandshakeRoute::TooOld);
+        assert_eq!(
+            handshake_route_for(30, 28, true),
+            HandshakeRoute::SpaceOutdated
+        );
+    }
+
+    #[test]
+    fn version_27_gets_the_bare_welcome_and_newer_versions_get_metadata() {
+        let legacy = welcome_frame(27, ChannelMode::Full);
+        assert_eq!(
+            serde_json::to_value(&legacy).unwrap(),
+            serde_json::json!({"type": "welcome"}),
+            "a version 27 Computer must receive only the bare acknowledgement"
+        );
+        let full = welcome_frame(CHANNEL_VERSION, ChannelMode::Full);
+        let value = serde_json::to_value(&full).unwrap();
+        assert_eq!(value["mode"], "full");
+        assert_eq!(value["space_channel_version"], CHANNEL_VERSION);
+        assert_eq!(value["min_channel_version"], MIN_CHANNEL_VERSION);
+        assert!(value["space_version"].is_string());
+        let update_only = serde_json::to_value(welcome_frame(
+            MAINTENANCE_PROTOCOL_MIN_VERSION,
+            ChannelMode::UpdateOnly,
+        ))
+        .unwrap();
+        assert_eq!(update_only["mode"], "update_only");
+        assert_eq!(update_only["space_channel_version"], CHANNEL_VERSION);
+
+        let rejected = hello_rejected_frame(HelloRejectReason::SpaceOutdated);
+        let value = serde_json::to_value(&rejected).unwrap();
+        assert_eq!(value["type"], "hello_rejected");
+        assert_eq!(value["reason"], "space_outdated");
+        assert_eq!(value["space_channel_version"], CHANNEL_VERSION);
+        assert_eq!(value["min_channel_version"], MIN_CHANNEL_VERSION);
+    }
+
+    #[test]
+    fn readable_version_closes_fit_the_websocket_reason_limit() {
+        assert!(
+            COMPUTER_VERSION_CLOSE_REASON.len() <= 123,
+            "a close reason is bounded to 123 UTF-8 bytes"
+        );
+        assert!(MAINTENANCE_BUSY_CLOSE_REASON.len() <= 123);
+        let axum::extract::ws::Message::Close(Some(frame)) = version_close_frame() else {
+            panic!("an unsupported version closes with a frame");
+        };
+        assert_eq!(frame.code, CLOSE_POLICY);
+        assert_eq!(frame.reason.as_str(), COMPUTER_VERSION_CLOSE_REASON);
     }
 
     #[test]

@@ -1204,7 +1204,15 @@ printf '{"version":"2.7","ok":true,"command":"%s","data":%s}\n' "$command" "$dat
             driver.wait_for_reaping().await;
             socket
                 .send(Message::Text(
-                    serde_json::to_string(&HostFrame::Welcome).unwrap().into(),
+                    serde_json::to_string(&HostFrame::Welcome {
+                        mode: None,
+                        space_version: None,
+                        space_build_id: None,
+                        space_channel_version: None,
+                        min_channel_version: None,
+                    })
+                    .unwrap()
+                    .into(),
                 ))
                 .await
                 .unwrap();

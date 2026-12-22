@@ -596,6 +596,11 @@ grants: Array<string>,
 read_grants: Array<string>, };
 
 /**
+ * One capability a Computer channel version may lack.
+ */
+export type ComputerFeature = "computer_mcp" | "workspace_management" | "append_file" | "remote_update";
+
+/**
  * One Computer-local MCP server's complete configuration.
  *
  * The owner's machine is the only authority for this configuration: it lives
@@ -696,6 +701,20 @@ startup_timeout_secs?: number,
  * How long one tool call may take; absent uses the default call window.
  */
 call_timeout_secs?: number, };
+
+/**
+ * How one Local Computer can receive an update.
+ */
+export type ComputerUpdateCapability = { "kind": "one_click" } | { "kind": "desktop_app" } | { "kind": "manual_only",
+/**
+ * Why the Space cannot update it directly.
+ */
+reason: UpdateUnavailableReason, };
+
+/**
+ * How a Local Computer's Neha compares with the connected Space's version.
+ */
+export type ComputerUpdateStatus = "up_to_date" | "update_available" | "update_required" | "space_outdated" | "updating";
 
 /**
  * A Computer.
@@ -884,7 +903,39 @@ ssh?: SshComputerConfig | null,
  * An SSH Computer's last connection state in this Space process; absent
  * for other kinds.
  */
-ssh_status?: SshStatus | null, };
+ssh_status?: SshStatus | null,
+/**
+ * How this Local Computer's Neha compares with the Space's target.
+ *
+ * The record never holds this: commands overlay what the live channel,
+ * maintenance connection, or last rejection reported. Hosted and SSH
+ * Computers never report it, and a reader who is not the owner sees
+ * only the blocking states `update_required` and `space_outdated`.
+ */
+update_status?: ComputerUpdateStatus,
+/**
+ * The version the Space wants this Local Computer to run, when it is
+ * behind. Absent for other kinds or when the Space knows no target.
+ */
+update_target_version?: string,
+/**
+ * The Space build id that target names, when it has one.
+ */
+update_target_build_id?: string,
+/**
+ * How this Local Computer can receive an update, when the Space knows.
+ *
+ * Only the owner sees this: a reader who is not the owner has the
+ * update path and target details cleared.
+ */
+update_capability?: ComputerUpdateCapability,
+/**
+ * Capabilities this Local Computer's version lacks.
+ *
+ * Absent when none are missing or the channel facts are unknown. Only
+ * the owner sees this.
+ */
+missing_capabilities?: Array<ComputerFeature>, };
 
 /**
  * A Conversation a client can open.
@@ -1959,6 +2010,11 @@ last_activity: string,
  * The cursor of the Thread's last Message.
  */
 last_activity_seq: string, };
+
+/**
+ * Why a Local Computer cannot update itself through the Space.
+ */
+export type UpdateUnavailableReason = "package_manager" | "read_only_binary" | "dev_build" | "unsupported_platform" | "legacy_daemon";
 
 /**
  * A person in the Space.

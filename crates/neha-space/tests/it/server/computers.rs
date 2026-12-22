@@ -2963,7 +2963,7 @@ async fn an_older_channel_version_is_refused_by_the_connection_window() {
     let mut device = raw_computer(&running, &machine).await;
     let hello = json!({
         "type": "hello",
-        "version": neha_computer::channel::CHANNEL_VERSION - 1,
+        "version": MIN_CHANNEL_VERSION - 1,
         "computer": computer,
         "workspace": MACHINE_WORKSPACE,
         "sandbox": true,
@@ -2972,23 +2972,275 @@ async fn an_older_channel_version_is_refused_by_the_connection_window() {
         .send(Message::Text(hello.to_string().into()))
         .await
         .unwrap();
-    // Only the current channel version is accepted. An older daemon is
-    // refused before it can claim the Computer, so it never receives an
+    // A version below the compatibility window is closed with a readable
+    // policy reason before it can claim the Computer, so it never receives an
     // action it cannot serve.
     let next = tokio::time::timeout(Duration::from_secs(2), device.next())
         .await
         .expect("the Space closes a refused channel");
+    let Some(Ok(Message::Close(Some(frame)))) = next else {
+        panic!("an older daemon is closed with a readable reason: {next:?}");
+    };
+    assert_eq!(
+        frame.code,
+        tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::Policy
+    );
     assert!(
-        !matches!(next, Some(Ok(Message::Text(_)))),
-        "an older daemon receives no frame: {next:?}"
+        frame.reason.as_str().contains("too old"),
+        "{}",
+        frame.reason
     );
     let listed = command(&mut socket, Id::new(), CommandCall::ComputerList).await;
     assert!(
         !online_of(&listed, computer),
         "a refused daemon never comes online: {listed}"
     );
+    let info = running
+        .test_fields()
+        .links
+        .update_info(computer)
+        .expect("the refusal is recorded for its owner");
+    assert_eq!(
+        info.status,
+        neha_computer::ComputerUpdateStatus::UpdateRequired
+    );
+    assert_eq!(
+        info.capability,
+        Some(neha_computer::ComputerUpdateCapability::ManualOnly {
+            reason: neha_computer::UpdateUnavailableReason::LegacyDaemon,
+        }),
+        "a daemon that predates the update protocol cannot update itself"
+    );
+
+    // The boundary version at MIN_CHANNEL_VERSION is accepted with the bare
+    // welcome and comes online.
+    let mut boundary = raw_computer(&running, &machine).await;
+    send_hello(
+        &mut boundary,
+        MIN_CHANNEL_VERSION,
+        &computer.to_string(),
+        true,
+    )
+    .await;
+    let greeting = tokio::time::timeout(Duration::from_secs(2), boundary.next())
+        .await
+        .expect("the Space acknowledges the boundary version")
+        .expect("the socket stays open")
+        .expect("the greeting is readable");
+    let Message::Text(text) = greeting else {
+        panic!("the boundary welcome is a text frame: {greeting:?}");
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(text.as_str()).unwrap(),
+        json!({"type": "welcome"}),
+        "a version 27 Computer receives the bare acknowledgement"
+    );
+    wait_online(&mut socket, computer).await;
+    boundary.close(None).await.unwrap();
+    wait_offline(&mut socket, computer).await;
 
     let _ = device.close(None).await;
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+/// A version 27 Computer is inside the compatibility window: it receives the
+/// bare welcome frame and stays online, while its update state says newer
+/// capabilities are missing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_min_channel_version_computer_stays_online_with_a_bare_welcome() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (computer, machine) =
+        paired_computer_with_token(&mut socket, &running, &machine_token_n(93)).await;
+    let mut device = raw_computer(&running, &machine).await;
+    let hello = json!({
+        "type": "hello",
+        "version": MIN_CHANNEL_VERSION,
+        "computer": computer,
+        "workspace": MACHINE_WORKSPACE,
+        "sandbox": true,
+    });
+    device
+        .send(Message::Text(hello.to_string().into()))
+        .await
+        .unwrap();
+    let greeting = tokio::time::timeout(Duration::from_secs(2), device.next())
+        .await
+        .expect("the Space acknowledges a version 27 Computer")
+        .expect("the channel stays open")
+        .expect("the greeting is readable");
+    let Message::Text(text) = greeting else {
+        panic!("the welcome is a text frame: {greeting:?}");
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(text.as_str()).unwrap(),
+        json!({"type": "welcome"}),
+        "a version 27 daemon must receive only the bare acknowledgement"
+    );
+    wait_online(&mut socket, computer).await;
+    let info = running
+        .test_fields()
+        .links
+        .update_info(computer)
+        .expect("an online Local Computer reports its update state");
+    assert_eq!(
+        info.status,
+        neha_computer::ComputerUpdateStatus::UpdateAvailable
+    );
+    assert_eq!(
+        info.target_version.as_deref(),
+        Some(neha::build_info::APP_VERSION)
+    );
+    assert_eq!(
+        info.target_build_id,
+        neha::build_info::build_id().map(str::to_owned)
+    );
+    assert_eq!(
+        info.capability,
+        Some(neha_computer::ComputerUpdateCapability::ManualOnly {
+            reason: neha_computer::UpdateUnavailableReason::LegacyDaemon,
+        })
+    );
+    assert_eq!(
+        info.missing_capabilities,
+        vec![neha_computer::ComputerFeature::RemoteUpdate]
+    );
+
+    device.close(None).await.unwrap();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+/// A Computer newer than this Space gets a structured refusal and its owner
+/// sees that the Space itself needs updating.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_newer_computer_is_told_the_space_is_outdated() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (computer, machine) =
+        paired_computer_with_token(&mut socket, &running, &machine_token_n(94)).await;
+    let mut device = raw_computer(&running, &machine).await;
+    let hello = json!({
+        "type": "hello",
+        "version": CHANNEL_VERSION + 1,
+        "computer": computer,
+        "workspace": MACHINE_WORKSPACE,
+        "sandbox": true,
+    });
+    device
+        .send(Message::Text(hello.to_string().into()))
+        .await
+        .unwrap();
+    let rejected = tokio::time::timeout(Duration::from_secs(2), device.next())
+        .await
+        .expect("the Space answers a newer Computer promptly")
+        .expect("the socket stays open")
+        .expect("the refusal is readable");
+    let Message::Text(text) = rejected else {
+        panic!("HelloRejected arrives before the close: {rejected:?}");
+    };
+    let HostFrame::HelloRejected {
+        reason,
+        space_version,
+        space_channel_version,
+        min_channel_version,
+    } = serde_json::from_str::<HostFrame>(&text).unwrap()
+    else {
+        panic!("a newer Computer receives HelloRejected, got {text}");
+    };
+    assert_eq!(
+        reason,
+        neha_computer::channel::HelloRejectReason::SpaceOutdated
+    );
+    assert_eq!(space_version, neha::build_info::APP_VERSION);
+    assert_eq!(space_channel_version, CHANNEL_VERSION);
+    assert_eq!(min_channel_version, MIN_CHANNEL_VERSION);
+    let next = tokio::time::timeout(Duration::from_secs(2), device.next())
+        .await
+        .expect("the Space closes the refused channel")
+        .expect("the socket stays open")
+        .expect("the close is readable");
+    assert!(matches!(next, Message::Close(_)), "{next:?}");
+
+    let info = running
+        .test_fields()
+        .links
+        .update_info(computer)
+        .expect("the owner sees why the Computer is offline");
+    assert_eq!(
+        info.status,
+        neha_computer::ComputerUpdateStatus::SpaceOutdated
+    );
+    assert_eq!(info.target_version, None);
+    assert_eq!(info.target_build_id, None);
+    assert_eq!(info.capability, None);
+    assert!(info.missing_capabilities.is_empty());
+    assert!(!running.test_fields().links.online(computer));
+
+    let _ = device.close(None).await;
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+/// A Hosted Worker is never placed on maintenance and never records an
+/// update refusal: its Supervisor alone replaces its container.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hosted_worker_never_enters_update_states() {
+    let (_dir, running, invite) = running().await;
+    let mut socket = admin_socket(&running, &invite).await;
+    let created = command(&mut socket, Id::new(), add_bot("Scout", None)).await;
+    let computer: Id = serde_json::from_value(created["computer"]["id"].clone()).unwrap();
+    assert_eq!(created["computer"]["kind"], "hosted");
+    let token = machine_token_n(95);
+    running
+        .test_fields()
+        .identity
+        .record_computer_token(computer, &token)
+        .await
+        .unwrap();
+
+    // Too old and too new Hosted Workers are both refused without a state.
+    for version in [MIN_CHANNEL_VERSION - 1, CHANNEL_VERSION + 1] {
+        let mut device = raw_computer(&running, &token).await;
+        send_hello(&mut device, version, &computer.to_string(), true).await;
+        if version > CHANNEL_VERSION {
+            let rejected = tokio::time::timeout(Duration::from_secs(2), device.next())
+                .await
+                .expect("a newer Hosted Worker is answered promptly")
+                .expect("the socket stays open")
+                .expect("the refusal is readable");
+            let Message::Text(text) = rejected else {
+                panic!("a newer Hosted Worker first receives HelloRejected: {rejected:?}");
+            };
+            assert!(matches!(
+                serde_json::from_str::<HostFrame>(&text).unwrap(),
+                HostFrame::HelloRejected {
+                    reason: neha_computer::channel::HelloRejectReason::SpaceOutdated,
+                    ..
+                }
+            ));
+        }
+        assert!(
+            closed(&mut device).await,
+            "a Hosted Worker at version {version} is refused"
+        );
+        assert_eq!(
+            running.test_fields().links.update_info(computer),
+            None,
+            "a Hosted Worker leaves no update state behind at version {version}"
+        );
+        assert!(!running.test_fields().links.online(computer));
+        assert!(
+            running
+                .test_fields()
+                .links
+                .maintenance_link(computer)
+                .is_none(),
+            "a Hosted Worker never gets a maintenance link"
+        );
+    }
+
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }

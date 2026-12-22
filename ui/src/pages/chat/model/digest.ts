@@ -198,6 +198,7 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
       backlog: snapshot.backlog,
       collapsed: current?.collapsed ?? false,
       trigger: opened,
+      computerUpdates: snapshot.computer_updates ?? [],
     };
     deps.updateChat({ digest: next });
   }

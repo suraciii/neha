@@ -4,6 +4,7 @@ import { Show } from "solid-js";
 import type { Computer } from "@/shared/api";
 import { openLocalWorkspaceOnThisComputer } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
+import { missingCapabilityExplanation } from "@/shared/lib/computers";
 import { invalidArgumentReason, type WriteOutcome } from "@/shared/lib/errors";
 import Button from "@/shared/ui/Button";
 import FolderField from "../../FolderField";
@@ -40,6 +41,8 @@ export default function ComputerWorkspaceSection(props: ComputerWorkspaceSection
   // Only the owner of a Local Computer changes its working directory. Another
   // User reads no path and no control for a machine they do not own.
   const ownsComputer = (computer: Computer) => computer.owner === props.accountId;
+  const missingWorkspace = () =>
+    (computer().missing_capabilities ?? []).includes("workspace_management");
   const editingWorkspace = (computer: Computer) => {
     const draft = workspaceDraft();
     return draft !== null && draft.computer === computer.id;
@@ -57,7 +60,7 @@ export default function ComputerWorkspaceSection(props: ComputerWorkspaceSection
   }
 
   function beginWorkspaceEdit(computer: Computer) {
-    if (computer.online !== true || props.busy) return;
+    if (missingWorkspace() || computer.online !== true || props.busy) return;
     setWorkspaceDraft({ computer: computer.id, value: computer.workspace });
     setWorkspaceError(null);
     setWorkspaceOpenError(null);
@@ -145,14 +148,16 @@ export default function ComputerWorkspaceSection(props: ComputerWorkspaceSection
                     {t("settings.computers.workspace.open")}
                   </Button>
                 </Show>
-                <Button
-                  variant="quiet"
-                  size="sm"
-                  disabled={props.busy || computer().online !== true}
-                  onClick={() => beginWorkspaceEdit(computer())}
-                >
-                  {t("settings.computers.workspace.change")}
-                </Button>
+                <Show when={!missingWorkspace()}>
+                  <Button
+                    variant="quiet"
+                    size="sm"
+                    disabled={props.busy || computer().online !== true}
+                    onClick={() => beginWorkspaceEdit(computer())}
+                  >
+                    {t("settings.computers.workspace.change")}
+                  </Button>
+                </Show>
               </div>
             }
           >
@@ -194,9 +199,14 @@ export default function ComputerWorkspaceSection(props: ComputerWorkspaceSection
               </div>
             </form>
           </Show>
-          <Show when={computer().online !== true}>
+          <Show when={computer().online !== true && !missingWorkspace()}>
             <p class="computer-working-dir__offline" role="status">
               {t("settings.computers.workspace.offline")}
+            </p>
+          </Show>
+          <Show when={missingWorkspace()}>
+            <p class="computer-working-dir__offline" role="status">
+              {missingCapabilityExplanation("workspace_management")}
             </p>
           </Show>
           <Show when={workspaceOpenError()}>

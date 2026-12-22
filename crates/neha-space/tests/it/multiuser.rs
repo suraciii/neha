@@ -695,6 +695,10 @@ async fn group_fixture_with_presence(
                 mcp_servers: vec![],
                 mcp_error: None,
                 office_python: None,
+                app_version: None,
+                build_id: None,
+                target_triple: None,
+                update_capability: None,
             })
             .unwrap()
             .into(),

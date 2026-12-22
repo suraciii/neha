@@ -536,6 +536,38 @@ pub struct ComputerView {
     /// for other kinds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh_status: Option<SshStatus>,
+    /// How this Local Computer's Neha compares with the Space's target.
+    ///
+    /// The record never holds this: commands overlay what the live channel,
+    /// maintenance connection, or last rejection reported. Hosted and SSH
+    /// Computers never report it, and a reader who is not the owner sees
+    /// only the blocking states `update_required` and `space_outdated`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub update_status: Option<neha::computer::ComputerUpdateStatus>,
+    /// The version the Space wants this Local Computer to run, when it is
+    /// behind. Absent for other kinds or when the Space knows no target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub update_target_version: Option<String>,
+    /// The Space build id that target names, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub update_target_build_id: Option<String>,
+    /// How this Local Computer can receive an update, when the Space knows.
+    ///
+    /// Only the owner sees this: a reader who is not the owner has the
+    /// update path and target details cleared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub update_capability: Option<neha::computer::ComputerUpdateCapability>,
+    /// Capabilities this Local Computer's version lacks.
+    ///
+    /// Absent when none are missing or the channel facts are unknown. Only
+    /// the owner sees this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub missing_capabilities: Option<Vec<neha::computer::ComputerFeature>>,
 }
 
 /// The live state of a Chat, projected from its runs.

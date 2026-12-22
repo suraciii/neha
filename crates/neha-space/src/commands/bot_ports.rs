@@ -592,6 +592,10 @@ impl BotLinksPort for CommandPlane {
         self.links.channel_version(computer)
     }
 
+    fn computer_update_status(&self, computer: Id) -> Option<neha::computer::ComputerUpdateStatus> {
+        self.links.update_info(computer).map(|info| info.status)
+    }
+
     fn access_capabilities(&self, computer: Id) -> BotComputerAccess {
         bot_computer_access(&self.links, computer)
     }
@@ -778,6 +782,10 @@ impl BotLinksPort for crate::computer_link::ComputerLinks {
 
     fn channel_version(&self, computer: Id) -> Option<u32> {
         ComputerLinks::channel_version(self, computer)
+    }
+
+    fn computer_update_status(&self, computer: Id) -> Option<neha::computer::ComputerUpdateStatus> {
+        self.update_info(computer).map(|info| info.status)
     }
 
     fn access_capabilities(&self, computer: Id) -> BotComputerAccess {

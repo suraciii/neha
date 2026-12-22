@@ -20,7 +20,7 @@ import {
 } from "@/shared/lib/computers";
 import { computeAwakeSeconds, formatComputeDuration } from "@/shared/lib/usage";
 import type { ThisComputer } from "./pairing";
-import { sshAccess, stateOf } from "./presentation";
+import { sshAccess, stateOf, updateStateWordOf } from "./presentation";
 import type { ComputersSectionProps, ComputersSectionState } from "./types";
 
 interface ComputersModelInputs {
@@ -247,6 +247,11 @@ export function createComputersModel(inputs: ComputersModelInputs) {
   );
 
   function statusTone(computer: Computer): "online" | "offline" | "wait" | "error" {
+    const blockedUpdate =
+      computer.kind === "local" &&
+      (computer.update_status === "update_required" || computer.update_status === "space_outdated");
+    if (blockedUpdate) return "error";
+    if (computer.kind === "local" && computer.update_status === "updating") return "wait";
     if (isThisComputer(computer)) {
       if (connecting()) return "wait";
       return thisComputerOnline() || computer.online ? "online" : "offline";
@@ -266,6 +271,8 @@ export function createComputersModel(inputs: ComputersModelInputs) {
   }
 
   function statusText(computer: Computer): string {
+    const updateWord = updateStateWordOf(computer);
+    if (updateWord !== null) return updateWord;
     if (isThisComputer(computer)) {
       if (connecting()) return t("settings.computers.connect.working");
       return thisComputerOnline() || computer.online ? t("chat.online") : t("chat.offline");

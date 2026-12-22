@@ -6,6 +6,7 @@ import type {
   AttentionItem,
   BoardTaskOutcome,
   CommandResultMap,
+  ComputerUpdateNotice,
   DigestSnapshotResult,
   EffectiveReviewModel,
   InFlightMode,
@@ -25,6 +26,9 @@ export function preferencesState() {
     digestSnapshot: null as Partial<DigestSnapshotResult> | null,
     digestCalls: 0,
     digestAcks: 0,
+    // The Local Computers the Space reports as needing an update or having
+    // one available, as attention_list and digest_snapshot carry them.
+    computerUpdateNotices: [] as ComputerUpdateNotice[],
     notificationMutes: [] as { scope: NotificationScope; muted: boolean }[],
     // The signed-in User's sending preference, and the mode each send named.
     inFlightMode: "steer" as InFlightMode,
@@ -68,6 +72,7 @@ export function resetPreferences(space: FakeSpace): void {
   space.digestSnapshot = null;
   space.digestCalls = 0;
   space.digestAcks = 0;
+  space.computerUpdateNotices = [];
   space.omitReviewModelFields = false;
   space.notificationMutes = [];
   space.storedNotificationMutes = [];
@@ -343,6 +348,7 @@ export function preferencesCommand(ctx: FakeContext, name: string, args: unknown
         items,
         recent_outcomes: space.recentOutcomes,
         digest_seen_at: space.digestSeenAt,
+        computer_updates: space.computerUpdateNotices,
       } satisfies CommandResultMap["attention_list"];
     }
     case "digest_snapshot": {
@@ -360,6 +366,7 @@ export function preferencesCommand(ctx: FakeContext, name: string, args: unknown
           backlog >= 2
             ? `fake-${backlog}-${space.recentOutcomes.map((outcome) => outcome.task).join("-")}`
             : null,
+        computer_updates: space.computerUpdateNotices,
       };
       return { ...base, ...space.digestSnapshot } satisfies CommandResultMap["digest_snapshot"];
     }

@@ -303,6 +303,14 @@
     color: var(--ink-2);
   }
 
+  /* The quiet action that hides one available-update hint for its target.
+     It sits below the row head, never inside the row's screen button. */
+  .computer__update {
+    display: flex;
+    justify-content: flex-start;
+    margin-top: calc(-1 * var(--gap-cluster));
+  }
+
   .computer__status-dot {
     flex: none;
     width: 6px;

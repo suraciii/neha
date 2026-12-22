@@ -199,6 +199,103 @@ pub(super) struct FrameContext<'a> {
 /// How long a daemon waits for the Space to acknowledge its greeting.
 const HELLO_ACK_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How the Space accepted this daemon's greeting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WelcomeMode {
+    /// A working channel.
+    Full,
+    /// The permanent `update_only` maintenance channel.
+    UpdateOnly,
+}
+
+/// One accepted greeting's mode and the Space build metadata it carried.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Welcome {
+    /// The channel part the Space accepted.
+    pub mode: WelcomeMode,
+    /// The Space's application version, when the greeting carried one.
+    pub space_version: Option<String>,
+    /// The Space's build identifier, when the greeting carried one.
+    pub space_build_id: Option<String>,
+}
+
+/// A Space refused this Computer's channel version.
+#[derive(Debug)]
+pub struct VersionRejected {
+    /// The structured reason: `version_mismatch` or `space_outdated`.
+    pub reason: &'static str,
+    /// The readable detail for diagnostics.
+    pub detail: String,
+}
+
+impl std::fmt::Display for VersionRejected {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.detail)
+    }
+}
+
+impl std::error::Error for VersionRejected {}
+
+/// A maintenance channel ended while this Computer still needs an update.
+#[derive(Debug)]
+pub struct UpdateRequired {
+    /// The readable detail for diagnostics.
+    pub detail: String,
+}
+
+impl std::fmt::Display for UpdateRequired {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.detail)
+    }
+}
+
+impl std::error::Error for UpdateRequired {}
+
+/// Returns the structured reason when `error` is a version refusal.
+pub(crate) fn version_rejection_reason(error: &anyhow::Error) -> Option<&'static str> {
+    error
+        .downcast_ref::<VersionRejected>()
+        .map(|rejected| rejected.reason)
+}
+
+/// Whether `error` says an `update_only` maintenance channel ended.
+pub(crate) fn maintenance_ended(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<UpdateRequired>().is_some()
+}
+
+/// Returns the version-refusal reason a greeting close frame names.
+///
+/// The Space closes an old Computer with a policy frame whose reason explains
+/// the version mismatch. Any other close (a Space stop, a dropped socket) is
+/// an ordinary channel loss and leaves the normal retry schedule in place.
+fn close_version_rejection(
+    frame: &tokio_tungstenite::tungstenite::protocol::CloseFrame,
+) -> Option<&'static str> {
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+
+    let lower = frame.reason.as_str().to_ascii_lowercase();
+    let names_space_outdated = lower.contains("space outdated")
+        || lower.contains("newer space")
+        || lower.contains("space is too old")
+        || lower.contains("update this space")
+        || lower.contains("requires a newer space");
+    let names_version = lower.contains("channel version")
+        || lower.contains("version")
+        || lower.contains("too old")
+        || lower.contains("too new")
+        || lower.contains("neha is too old");
+    if frame.code != CloseCode::Policy && !names_version {
+        return None;
+    }
+    if names_space_outdated {
+        Some("space_outdated")
+    } else if names_version || frame.code == CloseCode::Policy {
+        Some("version_mismatch")
+    } else {
+        None
+    }
+}
+
 /// How long the reader may wait for a frame before treating the link as
 /// half-open.
 ///
@@ -704,6 +801,16 @@ pub(super) async fn connect_and_serve(
         mcp_servers: mcp.servers(),
         mcp_error: mcp.config_error(),
         office_python,
+        app_version: Some(neha::build_info::APP_VERSION.to_owned()),
+        build_id: neha::build_info::build_id().map(str::to_owned),
+        target_triple: Some(env!("NEHA_TARGET_TRIPLE").to_owned()),
+        // A Hosted Worker is replaced by its Supervisor, never by an update
+        // instruction from the Space.
+        update_capability: if worker {
+            None
+        } else {
+            Some(super::update::detect_update_capability())
+        },
     };
     let hello = send(&mut socket, &hello_frame);
     if channel_step(&mut stopped, hello).await?.is_none() {
@@ -712,9 +819,26 @@ pub(super) async fn connect_and_serve(
     // The greeting is not a connection until the Space says it accepted it:
     // an old Space, a proxy answering for it, or a Space that registered a
     // different Computer must not reset the retry pace.
-    let welcome = wait_for_welcome(&mut socket);
-    if channel_step(&mut stopped, welcome).await?.is_none() {
+    let welcome = channel_step(&mut stopped, wait_for_welcome(&mut socket)).await?;
+    let Some(welcome) = welcome else {
         return Ok(());
+    };
+    if welcome.mode == WelcomeMode::UpdateOnly {
+        // The Space made this Computer a maintenance-only peer: it cannot run
+        // work until Neha is updated, but the Space can still keep it alive
+        // and (in a later release) deliver an update. Report the human truth
+        // once for the Desktop shell and logs, then answer heartbeats instead
+        // of entering the working loop.
+        tracing::error!(
+            target: "neha::computer",
+            event = "computer.update_required",
+            space_key = %config.space_key,
+            space_url = %config.space_url,
+            computer_id = %config.computer,
+            reason = "version_mismatch",
+            "this Computer's Neha is too old to work with this Space; update Neha on this computer. Staying connected on the maintenance channel"
+        );
+        return serve_maintenance(socket, &mut stopped).await;
     }
     acknowledged.store(true, Ordering::Relaxed);
     println!("Connected to {}.", config.display_space_url());
@@ -722,6 +846,27 @@ pub(super) async fn connect_and_serve(
         tracing::debug!(target: "neha::computer::status", event = "computer.connected",
             space_key = %config.space_key, space_url = %config.space_url,
             computer_id = %config.computer, "Local Computer connected");
+        if let Some(space_version) = welcome.space_version.as_deref()
+            && neha::computer::build_differs_from_target(
+                Some(neha::build_info::APP_VERSION),
+                neha::build_info::build_id(),
+                space_version,
+                welcome.space_build_id.as_deref(),
+            )
+        {
+            tracing::debug!(
+                target: "neha::computer::status",
+                event = "computer.update_available",
+                space_key = %config.space_key,
+                space_url = %config.space_url,
+                computer_id = %config.computer,
+                app_version = neha::build_info::APP_VERSION,
+                space_version = space_version,
+                build_id = neha::build_info::build_id().unwrap_or(""),
+                space_build_id = welcome.space_build_id.as_deref().unwrap_or(""),
+                "an update is available for this Computer"
+            );
+        }
     }
 
     let result = serve_channel(ChannelDeps {
@@ -779,7 +924,7 @@ async fn channel_step<T>(
 ///
 /// One deadline covers the whole greeting: a Space that only sends heartbeats
 /// cannot keep a daemon waiting forever.
-async fn wait_for_welcome(socket: &mut Socket) -> Result<()> {
+async fn wait_for_welcome(socket: &mut Socket) -> Result<Welcome> {
     let deadline = std::time::Instant::now() + HELLO_ACK_TIMEOUT;
     loop {
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
@@ -793,7 +938,41 @@ async fn wait_for_welcome(socket: &mut Socket) -> Result<()> {
             .context("the channel failed during the greeting")?;
         match message {
             Message::Text(text) => match serde_json::from_str::<HostFrame>(text.as_str()) {
-                Ok(HostFrame::Welcome) => return Ok(()),
+                Ok(HostFrame::Welcome {
+                    mode,
+                    space_version,
+                    space_build_id,
+                    ..
+                }) => {
+                    return Ok(Welcome {
+                        mode: match mode {
+                            None | Some(crate::channel::ChannelMode::Full) => WelcomeMode::Full,
+                            Some(crate::channel::ChannelMode::UpdateOnly) => {
+                                WelcomeMode::UpdateOnly
+                            }
+                        },
+                        space_version,
+                        space_build_id,
+                    });
+                }
+                Ok(HostFrame::HelloRejected {
+                    reason,
+                    space_version,
+                    space_channel_version,
+                    min_channel_version,
+                }) => {
+                    let reason = match reason {
+                        crate::channel::HelloRejectReason::VersionMismatch => "version_mismatch",
+                        crate::channel::HelloRejectReason::SpaceOutdated => "space_outdated",
+                    };
+                    return Err(VersionRejected {
+                        reason,
+                        detail: format!(
+                            "the Space (version {space_version}, channel {space_channel_version}, minimum {min_channel_version}) refused this Computer's channel version ({reason})"
+                        ),
+                    }
+                    .into());
+                }
                 Ok(HostFrame::Ping) => continue,
                 Ok(other) => bail!("the Space sent {other:?} before acknowledging the greeting"),
                 Err(error) => bail!("the Space's greeting answer is not a frame: {error}"),
@@ -801,7 +980,105 @@ async fn wait_for_welcome(socket: &mut Socket) -> Result<()> {
             Message::Ping(_) | Message::Pong(_) | Message::Binary(_) | Message::Frame(_) => {
                 continue;
             }
-            Message::Close(_) => bail!("the Space closed the channel during the greeting"),
+            Message::Close(Some(frame)) => {
+                let reason = frame.reason.as_str().trim().to_owned();
+                let detail = if reason.is_empty() {
+                    "the Space closed the channel during the greeting".to_owned()
+                } else {
+                    format!("the Space closed the channel during the greeting: {reason}")
+                };
+                if let Some(rejection) = close_version_rejection(&frame) {
+                    return Err(VersionRejected {
+                        reason: rejection,
+                        detail,
+                    }
+                    .into());
+                }
+                bail!("{detail}");
+            }
+            Message::Close(None) => bail!("the Space closed the channel during the greeting"),
+        }
+    }
+}
+
+/// Keeps an `update_only` maintenance channel alive until it ends.
+///
+/// The Computer answers the Space's heartbeats with Pongs and nothing else;
+/// it never enters the working frame loop, so no work can reach a Computer
+/// whose protocol cannot carry it. The maintenance channel ending returns an
+/// [`UpdateRequired`] error so the daemon retries at the wide backoff pace.
+async fn serve_maintenance(socket: Socket, stopped: &mut watch::Receiver<bool>) -> Result<()> {
+    let (mut sink, mut stream) = socket.split();
+    let closed = |detail: String| -> anyhow::Error { UpdateRequired { detail }.into() };
+    loop {
+        if *stopped.borrow_and_update() {
+            return Ok(());
+        }
+        tokio::select! {
+            biased;
+            _ = stopped.changed() => return Ok(()),
+            message = tokio::time::timeout(SILENT_READ_TIMEOUT, stream.next()) => {
+                let message = match message {
+                    Err(_) => {
+                        return Err(closed(
+                            "the Space stopped sending frames on the maintenance channel; the channel is half-open".to_owned(),
+                        ));
+                    }
+                    Ok(message) => message,
+                };
+                match message {
+                    Some(Ok(Message::Text(text))) => {
+                        match serde_json::from_str::<HostFrame>(text.as_str()) {
+                            Ok(HostFrame::Ping) => {
+                                let pong = serde_json::to_string(&DeviceFrame::Pong)?;
+                                if let Err(error) = sink.send(Message::Text(pong.into())).await {
+                                    return Err(closed(format!(
+                                        "the maintenance channel failed while answering a heartbeat: {error}"
+                                    )));
+                                }
+                            }
+                            // A repeated acknowledgement changes nothing.
+                            Ok(HostFrame::Welcome { .. }) => {}
+                            Ok(other) => {
+                                return Err(closed(format!(
+                                    "the Space sent {other:?} on the maintenance channel instead of a heartbeat"
+                                )));
+                            }
+                            Err(error) => {
+                                return Err(closed(format!(
+                                    "the Space sent a frame the maintenance channel cannot decode: {error}"
+                                )));
+                            }
+                        }
+                    }
+                    Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => {}
+                    Some(Ok(Message::Binary(_))) => {
+                        return Err(closed(
+                            "the Space sent a binary frame on the maintenance channel".to_owned(),
+                        ));
+                    }
+                    Some(Ok(Message::Close(frame))) => {
+                        let detail = frame
+                            .map(|frame| frame.reason.as_str().trim().to_owned())
+                            .filter(|reason| !reason.is_empty())
+                            .map_or_else(
+                                || "the Space closed the maintenance channel".to_owned(),
+                                |reason| format!("the Space closed the maintenance channel: {reason}"),
+                            );
+                        return Err(closed(detail));
+                    }
+                    Some(Err(error)) => {
+                        return Err(closed(format!(
+                            "the maintenance channel failed: {error}"
+                        )));
+                    }
+                    None => {
+                        return Err(closed(
+                            "the Space closed the maintenance channel".to_owned(),
+                        ));
+                    }
+                }
+            }
         }
     }
 }
@@ -2876,7 +3153,9 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
         // The greeting was acknowledged before this channel served any
         // frame; a repeated acknowledgement needs no work. Cancel is handled
         // out of band by the reader.
-        HostFrame::Welcome | HostFrame::Cancel { .. } => DeviceFrame::Pong,
+        HostFrame::Welcome { .. } | HostFrame::HelloRejected { .. } | HostFrame::Cancel { .. } => {
+            DeviceFrame::Pong
+        }
         // Managed process sessions are answered by their own tasks beside the
         // reader, so a process frame that reaches the serial worker is a
         // support question, not an action.
@@ -6328,6 +6607,43 @@ for line in sys.stdin:
             .await
             .expect("the channel ends")
             .expect("the channel task ends");
+    }
+
+    #[test]
+    fn a_version_policy_close_names_its_refusal_reason() {
+        use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+        use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+
+        let close = |code, reason: &'static str| CloseFrame {
+            code,
+            reason: reason.into(),
+        };
+        assert_eq!(
+            super::close_version_rejection(&close(
+                CloseCode::Policy,
+                "this Computer's Neha is too old for this Space; update Neha on this computer, then reconnect",
+            )),
+            Some("version_mismatch")
+        );
+        assert_eq!(
+            super::close_version_rejection(&close(
+                CloseCode::Policy,
+                "this Computer requires a newer Space",
+            )),
+            Some("space_outdated")
+        );
+        // A Space stop or a normal goodbye is not a version refusal.
+        assert_eq!(
+            super::close_version_rejection(&close(
+                CloseCode::from(1012),
+                "the Space is restarting",
+            )),
+            None
+        );
+        assert_eq!(
+            super::close_version_rejection(&close(CloseCode::Normal, "going away")),
+            None
+        );
     }
 }
 

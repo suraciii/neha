@@ -11,7 +11,7 @@
 //! reconnects before the old connection noticed, the new link replaces it and
 //! the old one fails its own requests.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -66,10 +66,14 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
 use neha::record::ScreenGeometry;
 use neha_computer::channel::{
-    ComputerMcpServerConfig, DeviceFrame, HostFrame, McpContentBlock, McpServerInfo,
-    McpServerState, McpToolInfo, PlatformOs, WirePicture,
+    CHANNEL_VERSION, ComputerMcpServerConfig, DeviceFrame, HostFrame,
+    MAINTENANCE_PROTOCOL_MIN_VERSION, McpContentBlock, McpServerInfo, McpServerState, McpToolInfo,
+    PlatformOs, WirePicture,
 };
-use neha_computer::{Action, ActionResult, ActionStatus};
+use neha_computer::{
+    Action, ActionResult, ActionStatus, ComputerFeature, ComputerUpdateCapability,
+    ComputerUpdateStatus, UpdateUnavailableReason,
+};
 #[cfg(feature = "test-support")]
 use tokio::sync::Notify;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -365,6 +369,236 @@ pub(crate) enum RequestAttempt {
 /// Resolves one waiting request.
 type Pending = oneshot::Sender<Answer>;
 
+/// The version metadata one Computer declared in its Hello.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct HelloMetadata {
+    /// The daemon's application version, when it reported one.
+    pub app_version: Option<String>,
+    /// The build identifier the daemon was built with, when it has one.
+    pub build_id: Option<String>,
+    /// How the Computer says it can receive an update.
+    pub update_capability: Option<ComputerUpdateCapability>,
+}
+
+/// The update state one Local Computer's channel implies for its owner.
+///
+/// A working link is `UpdateAvailable` or `UpToDate`; a maintenance link or
+/// a recorded refusal is `UpdateRequired`, and a Computer speaking a newer
+/// channel than this Space is `SpaceOutdated`. This is computed only from
+/// channel facts; who may see the details is the caller's decision.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComputerUpdateInfo {
+    /// What the Computer's update state is.
+    pub status: ComputerUpdateStatus,
+    /// The application version the Space wants the Computer to run, when an
+    /// update is available or required.
+    pub target_version: Option<String>,
+    /// The build identifier the Space wants the Computer to run, when the
+    /// update target names one.
+    pub target_build_id: Option<String>,
+    /// How the Computer can receive an update.
+    pub capability: Option<ComputerUpdateCapability>,
+    /// Capabilities the Computer's channel version does not carry.
+    pub missing_capabilities: Vec<ComputerFeature>,
+}
+
+/// The structured refusal recorded for a Computer that could not connect.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ComputerRejection {
+    /// Why the Computer was refused: `UpdateRequired` or `SpaceOutdated`.
+    pub status: ComputerUpdateStatus,
+    /// The channel version its refused Hello spoke.
+    pub channel_version: u32,
+    /// The application version its refused Hello reported, when it did.
+    pub app_version: Option<String>,
+    /// The build identifier its refused Hello reported, when it did.
+    pub build_id: Option<String>,
+    /// How the Computer said it could receive an update.
+    pub update_capability: Option<ComputerUpdateCapability>,
+}
+
+/// One Local Computer's permanent `update_only` maintenance channel.
+///
+/// It is not a [`ComputerLink`]: no action, file request, or Run can reach a
+/// Computer through it. The Space sends heartbeats and (in later releases)
+/// update frames on it, and the Computer answers pings.
+pub struct MaintenanceLink {
+    /// The Computer this maintenance channel serves.
+    computer: Id,
+    /// The channel version this Computer negotiated in its Hello.
+    version: u32,
+    /// The version metadata its Hello declared.
+    metadata: HelloMetadata,
+    /// The writer half for update frames the Space sends on this channel.
+    frames: mpsc::Sender<HostFrame>,
+    /// Set once this maintenance channel is closing.
+    closed: AtomicBool,
+    /// Tells the maintenance loop to stop reading.
+    closer: watch::Sender<bool>,
+}
+
+impl MaintenanceLink {
+    fn new(
+        computer: Id,
+        version: u32,
+        metadata: HelloMetadata,
+        frames: mpsc::Sender<HostFrame>,
+    ) -> Self {
+        let (closer, _) = watch::channel(false);
+        Self {
+            computer,
+            version,
+            metadata,
+            frames,
+            closed: AtomicBool::new(false),
+            closer,
+        }
+    }
+
+    /// Returns the Computer this maintenance channel serves.
+    #[must_use]
+    pub fn computer(&self) -> Id {
+        self.computer
+    }
+
+    /// Returns the channel version this Computer negotiated in its Hello.
+    #[must_use]
+    pub fn channel_version(&self) -> u32 {
+        self.version
+    }
+
+    /// Returns the application version this Computer reported, when it did.
+    #[must_use]
+    pub fn app_version(&self) -> Option<&str> {
+        self.metadata.app_version.as_deref()
+    }
+
+    /// Returns the build identifier this Computer reported, when it has one.
+    #[must_use]
+    pub fn build_id(&self) -> Option<&str> {
+        self.metadata.build_id.as_deref()
+    }
+
+    /// Returns how this Computer said it could receive an update.
+    #[must_use]
+    pub fn update_capability(&self) -> Option<ComputerUpdateCapability> {
+        self.metadata.update_capability.clone()
+    }
+
+    /// Returns whether this maintenance channel is closing.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+
+    /// Returns a receiver that turns `true` once the channel is closing.
+    #[must_use]
+    pub fn closed_signal(&self) -> watch::Receiver<bool> {
+        self.closer.subscribe()
+    }
+
+    /// Queues one frame for the Computer, or refuses when the channel closes.
+    pub(crate) fn notify(&self, frame: HostFrame) -> bool {
+        !self.is_closed() && self.frames.try_send(frame).is_ok()
+    }
+
+    /// Closes the maintenance channel and wakes its loop to stop reading.
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        let _ = self.closer.send_replace(true);
+    }
+}
+
+/// The Space's own target version and build identifier.
+fn space_target() -> (String, Option<String>) {
+    (
+        neha::build_info::APP_VERSION.to_owned(),
+        neha::build_info::build_id().map(str::to_owned),
+    )
+}
+
+/// Chooses the update capability a Computer has, defaulting to a legacy
+/// daemon that has not declared one or predates the update protocol.
+fn update_capability(
+    version: u32,
+    reported: Option<ComputerUpdateCapability>,
+) -> ComputerUpdateCapability {
+    if version < MAINTENANCE_PROTOCOL_MIN_VERSION {
+        ComputerUpdateCapability::ManualOnly {
+            reason: UpdateUnavailableReason::LegacyDaemon,
+        }
+    } else {
+        reported.unwrap_or(ComputerUpdateCapability::ManualOnly {
+            reason: UpdateUnavailableReason::LegacyDaemon,
+        })
+    }
+}
+
+/// Computes the update state of an online working link from its greeting.
+fn full_update_info(metadata: &HelloMetadata, version: u32) -> ComputerUpdateInfo {
+    let space_build = neha::build_info::build_id();
+    let needs_update = version < CHANNEL_VERSION
+        || neha_computer::build_differs_from_target(
+            metadata.app_version.as_deref(),
+            metadata.build_id.as_deref(),
+            neha::build_info::APP_VERSION,
+            space_build,
+        );
+    let (target_version, target_build_id) = space_target();
+    ComputerUpdateInfo {
+        status: if needs_update {
+            ComputerUpdateStatus::UpdateAvailable
+        } else {
+            ComputerUpdateStatus::UpToDate
+        },
+        target_version: needs_update.then_some(target_version),
+        target_build_id: needs_update.then_some(target_build_id).flatten(),
+        capability: Some(update_capability(
+            version,
+            metadata.update_capability.clone(),
+        )),
+        missing_capabilities: neha_computer::missing_features_for_version(version),
+    }
+}
+
+/// Computes the blocked-on-update state of a maintenance link or refusal.
+fn update_required_info(metadata: &HelloMetadata, version: u32) -> ComputerUpdateInfo {
+    let (target_version, target_build_id) = space_target();
+    ComputerUpdateInfo {
+        status: ComputerUpdateStatus::UpdateRequired,
+        target_version: Some(target_version),
+        target_build_id,
+        capability: Some(update_capability(
+            version,
+            metadata.update_capability.clone(),
+        )),
+        missing_capabilities: neha_computer::missing_features_for_version(version),
+    }
+}
+
+/// Computes the update state a recorded handshake refusal implies.
+fn rejection_update_info(rejection: &ComputerRejection) -> ComputerUpdateInfo {
+    match rejection.status {
+        ComputerUpdateStatus::UpdateRequired => update_required_info(
+            &HelloMetadata {
+                app_version: rejection.app_version.clone(),
+                build_id: rejection.build_id.clone(),
+                update_capability: rejection.update_capability.clone(),
+            },
+            rejection.channel_version,
+        ),
+        // A Computer newer than this Space cannot be updated by updating it:
+        // the Space itself must move first.
+        status => ComputerUpdateInfo {
+            status,
+            target_version: None,
+            target_build_id: None,
+            capability: None,
+            missing_capabilities: Vec::new(),
+        },
+    }
+}
+
 /// One Computer's control channel.
 pub struct ComputerLink {
     /// The Computer this channel serves.
@@ -431,6 +665,8 @@ pub struct ComputerLink {
     mcp_epoch: AtomicU64,
     /// The Space-wide request id source for background MCP list requests.
     next_id: Arc<AtomicU64>,
+    /// The version metadata this Computer's Hello declared.
+    metadata: HelloMetadata,
 }
 
 /// The screen capabilities this machine declared in its current greeting.
@@ -514,6 +750,7 @@ impl PictureBytes {
 
 impl ComputerLink {
     /// Builds a link over a frame writer.
+    #[allow(clippy::too_many_arguments)]
     fn new(
         computer: Id,
         version: u32,
@@ -522,6 +759,7 @@ impl ComputerLink {
         frames: mpsc::Sender<HostFrame>,
         mut screen: ScreenDeclaration,
         next_id: Arc<AtomicU64>,
+        metadata: HelloMetadata,
     ) -> Self {
         screen.restrict_control(screen.requires_macos_permissions());
         let (closer, _) = watch::channel(false);
@@ -549,6 +787,7 @@ impl ComputerLink {
             mcp_lists: Mutex::new(HashMap::new()),
             mcp_epoch: AtomicU64::new(0),
             next_id,
+            metadata,
         }
     }
 
@@ -964,6 +1203,24 @@ impl ComputerLink {
     #[must_use]
     pub fn connection(&self) -> Option<&str> {
         self.connection.as_deref()
+    }
+
+    /// Returns the application version the Computer reported, when it did.
+    #[must_use]
+    pub fn app_version(&self) -> Option<&str> {
+        self.metadata.app_version.as_deref()
+    }
+
+    /// Returns the build identifier the Computer reported, when it has one.
+    #[must_use]
+    pub fn build_id(&self) -> Option<&str> {
+        self.metadata.build_id.as_deref()
+    }
+
+    /// Returns how the Computer said it could receive an update.
+    #[must_use]
+    pub fn update_capability(&self) -> Option<ComputerUpdateCapability> {
+        self.metadata.update_capability.clone()
     }
 
     pub(crate) fn supports_local_viewing(&self) -> bool {
@@ -1849,6 +2106,60 @@ pub struct ComputerLinks {
     stopping: Mutex<HashMap<Id, Arc<ComputerLink>>>,
     /// The Space-wide request counter; every request on every channel uses it.
     next_id: Arc<AtomicU64>,
+    /// The live `update_only` maintenance channels, by Computer.
+    ///
+    /// A Local Computer that is online in no working link but still paired may
+    /// hold one, so the Space can deliver an update to it without sending any
+    /// work it cannot understand.
+    maintenance_links: Mutex<HashMap<Id, Arc<MaintenanceLink>>>,
+    /// Why each offline Computer was last refused a working channel.
+    ///
+    /// Kept until the Computer reconnects with a working channel or is
+    /// revoked, deleted, or forgotten, so its owner can see why it went away.
+    last_rejection: Mutex<HashMap<Id, ComputerRejection>>,
+    /// The update targets whose `UpdateRequired` push was already delivered.
+    update_notices: Mutex<UpdateNotices>,
+}
+
+/// The most distinct update targets remembered for push deduplication.
+const MAX_UPDATE_NOTICES: usize = 1024;
+
+/// One `(Computer, target version, target build)` push already delivered.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct UpdateNoticeKey {
+    computer: Id,
+    target_version: String,
+    target_build_id: Option<String>,
+}
+
+/// A bounded in-process record of the update pushes already delivered.
+#[derive(Default)]
+struct UpdateNotices {
+    seen: HashSet<UpdateNoticeKey>,
+    order: VecDeque<UpdateNoticeKey>,
+}
+
+impl UpdateNotices {
+    /// Records one target, returning whether it is new, and evicts the oldest
+    /// entries past [`MAX_UPDATE_NOTICES`].
+    fn claim(&mut self, key: UpdateNoticeKey) -> bool {
+        if !self.seen.insert(key.clone()) {
+            return false;
+        }
+        self.order.push_back(key);
+        while self.order.len() > MAX_UPDATE_NOTICES {
+            if let Some(oldest) = self.order.pop_front() {
+                self.seen.remove(&oldest);
+            }
+        }
+        true
+    }
+
+    /// Forgets every target for one Computer, after a revoke or deletion.
+    fn remove_computer(&mut self, computer: Id) {
+        self.seen.retain(|key| key.computer != computer);
+        self.order.retain(|key| key.computer != computer);
+    }
 }
 
 /// A live Local watch belongs to this particular channel. A replacement
@@ -1893,6 +2204,9 @@ impl ComputerLinks {
             revocations: tokio::sync::Mutex::new(()),
             stopping: Mutex::new(HashMap::new()),
             next_id: Arc::new(AtomicU64::new(1)),
+            maintenance_links: Mutex::new(HashMap::new()),
+            last_rejection: Mutex::new(HashMap::new()),
+            update_notices: Mutex::new(UpdateNotices::default()),
         }
     }
 
@@ -2081,14 +2395,19 @@ impl ComputerLinks {
     /// Whether the acting account may use this Computer's local MCP servers.
     ///
     /// Only the machine's owner decides what its MCP servers run, and only a
-    /// live channel can serve them; an SSH Computer dials no daemon and runs
-    /// none.
+    /// live channel that speaks the Computer MCP version can serve them; an
+    /// older channel stays online but cannot answer MCP requests, and an SSH
+    /// Computer dials no daemon and runs none.
     pub(crate) fn offers_computer_mcp(
         &self,
         computer: &neha_record::state::ComputerView,
         acting: Id,
     ) -> bool {
-        computer.kind != "ssh" && computer.owner == acting && self.link(computer.id).is_some()
+        computer.kind != "ssh"
+            && computer.owner == acting
+            && self.link(computer.id).is_some_and(|link| {
+                link.channel_version() >= neha_computer::COMPUTER_MCP_CHANNEL_VERSION
+            })
     }
 
     /// The Computer-local MCP servers this Computer's current greeting
@@ -2269,6 +2588,132 @@ impl ComputerLinks {
         self.link(computer).and_then(|link| link.office_python())
     }
 
+    /// Returns the active `update_only` maintenance channel of one Computer.
+    #[must_use]
+    pub fn maintenance_link(&self, computer: Id) -> Option<Arc<MaintenanceLink>> {
+        self.maintenance_links
+            .lock()
+            .expect("computer maintenance lock")
+            .get(&computer)
+            .cloned()
+    }
+
+    /// Registers a Local Computer's `update_only` maintenance channel.
+    ///
+    /// Replaces an older maintenance channel for the same Computer and closes
+    /// it. Refuses with `None` while the Computer has an active working link:
+    /// a maintenance connection must never evict a working channel.
+    pub(crate) fn register_maintenance(
+        &self,
+        computer: Id,
+        version: u32,
+        metadata: HelloMetadata,
+        frames: mpsc::Sender<HostFrame>,
+    ) -> Option<Arc<MaintenanceLink>> {
+        let links = self.links.lock().expect("computer links lock");
+        if links.contains_key(&computer) {
+            return None;
+        }
+        let link = Arc::new(MaintenanceLink::new(computer, version, metadata, frames));
+        let previous = self
+            .maintenance_links
+            .lock()
+            .expect("computer maintenance lock")
+            .insert(computer, Arc::clone(&link));
+        drop(links);
+        if let Some(previous) = previous {
+            previous.close();
+        }
+        self.notify_change(computer);
+        Some(link)
+    }
+
+    /// Removes a maintenance channel when it is still the Computer's current
+    /// one, and closes it.
+    pub(crate) fn remove_maintenance(&self, link: &Arc<MaintenanceLink>) -> bool {
+        let current = {
+            let mut maintenance = self
+                .maintenance_links
+                .lock()
+                .expect("computer maintenance lock");
+            let current = maintenance
+                .get(&link.computer)
+                .is_some_and(|current| Arc::ptr_eq(current, link));
+            if current {
+                maintenance.remove(&link.computer);
+            }
+            current
+        };
+        link.close();
+        if current {
+            self.notify_change(link.computer);
+        }
+        current
+    }
+
+    /// Records why one Computer's handshake was refused and invalidates its
+    /// views.
+    pub(crate) fn record_rejection(&self, computer: Id, rejection: ComputerRejection) {
+        self.last_rejection
+            .lock()
+            .expect("computer rejection lock")
+            .insert(computer, rejection);
+        self.notify_change(computer);
+    }
+
+    /// Returns the update state one Computer's channel facts imply.
+    ///
+    /// A live working link reports whether it trails the Space; a maintenance
+    /// link or a recorded refusal reports `UpdateRequired`, and a Computer
+    /// newer than this Space reports `SpaceOutdated`. An offline Computer with
+    /// no refusal has no state to show. The caller decides who may see the
+    /// details.
+    #[must_use]
+    pub fn update_info(&self, computer: Id) -> Option<ComputerUpdateInfo> {
+        if let Some(link) = self.link(computer) {
+            return Some(full_update_info(&link.metadata, link.channel_version()));
+        }
+        if let Some(link) = self.maintenance_link(computer) {
+            return Some(update_required_info(&link.metadata, link.channel_version()));
+        }
+        self.last_rejection
+            .lock()
+            .expect("computer rejection lock")
+            .get(&computer)
+            .map(rejection_update_info)
+    }
+
+    /// Claims the one push for a Computer that is currently blocked on an
+    /// update, returning the target when this target was never announced.
+    ///
+    /// The notice is keyed by `(computer, target_version, target_build_id)`.
+    /// A working channel that later comes online does not clear the key, so a
+    /// Computer that falls back to the same target is not announced twice;
+    /// revoking or deleting the Computer clears its keys.
+    pub(crate) fn claim_update_notice(&self, computer: Id) -> Option<(String, Option<String>)> {
+        let info = self.update_info(computer)?;
+        if info.status != ComputerUpdateStatus::UpdateRequired {
+            return None;
+        }
+        let target_version = info.target_version?;
+        let target_build_id = info.target_build_id;
+        let key = UpdateNoticeKey {
+            computer,
+            target_version: target_version.clone(),
+            target_build_id: target_build_id.clone(),
+        };
+        if self
+            .update_notices
+            .lock()
+            .expect("computer update notices lock")
+            .claim(key)
+        {
+            Some((target_version, target_build_id))
+        } else {
+            None
+        }
+    }
+
     /// Registers a Computer's new channel, replacing one that still lingers.
     pub fn connect(
         &self,
@@ -2326,6 +2771,38 @@ impl ComputerLinks {
         version: u32,
         connection: Option<String>,
     ) -> Arc<ComputerLink> {
+        self.connect_with_hello(
+            computer,
+            frames,
+            access,
+            origin,
+            read_isolation,
+            screen,
+            version,
+            connection,
+            HelloMetadata::default(),
+        )
+    }
+
+    /// Registers a Computer's new working channel with the version metadata
+    /// its Hello declared.
+    ///
+    /// A working channel supersedes any maintenance channel and clears a
+    /// recorded refusal: the Computer is online and speaking this Space's
+    /// protocol again.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn connect_with_hello(
+        &self,
+        computer: Id,
+        frames: mpsc::Sender<HostFrame>,
+        access: AccessCapabilities,
+        origin: Option<String>,
+        read_isolation: Option<neha_computer::channel::ReadIsolationReport>,
+        screen: ScreenDeclaration,
+        version: u32,
+        connection: Option<String>,
+        metadata: HelloMetadata,
+    ) -> Arc<ComputerLink> {
         self.access
             .lock()
             .expect("computer access lock")
@@ -2366,15 +2843,33 @@ impl ComputerLinks {
             frames,
             screen,
             Arc::clone(&self.next_id),
+            metadata,
         ));
-        let replaced = self
-            .links
-            .lock()
-            .expect("computer links lock")
-            .insert(computer, Arc::clone(&link));
+        let replaced = {
+            let mut links = self.links.lock().expect("computer links lock");
+            let replaced = links.insert(computer, Arc::clone(&link));
+            // A working channel supersedes a maintenance channel. Remove it
+            // while holding the registration lock so no maintenance connection
+            // can register behind this one.
+            let maintenance = self
+                .maintenance_links
+                .lock()
+                .expect("computer maintenance lock")
+                .remove(&computer);
+            if let Some(maintenance) = maintenance {
+                maintenance.close();
+            }
+            replaced
+        };
         if let Some(replaced) = replaced {
             replaced.close();
         }
+        // A working channel is no longer refused: its owner sees the live
+        // status instead of the stale rejection.
+        self.last_rejection
+            .lock()
+            .expect("computer rejection lock")
+            .remove(&computer);
         self.notify_channel_change(computer);
         link
     }
@@ -2436,6 +2931,24 @@ impl ComputerLinks {
         if let Some(link) = self.link(computer) {
             link.set_office_python(None);
         }
+        // A revoked or deleted Computer must not keep a maintenance channel
+        // or a stale refusal.
+        if let Some(maintenance) = self
+            .maintenance_links
+            .lock()
+            .expect("computer maintenance lock")
+            .remove(&computer)
+        {
+            maintenance.close();
+        }
+        self.last_rejection
+            .lock()
+            .expect("computer rejection lock")
+            .remove(&computer);
+        self.update_notices
+            .lock()
+            .expect("computer update notices lock")
+            .remove_computer(computer);
     }
 
     /// Removes every channel and capability the Computer had.
@@ -2522,16 +3035,22 @@ mod tests {
     use base64::Engine as _;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use neha::id::Id;
-    use neha_computer::channel::{ComputerMcpServerConfig, DeviceFrame, HostFrame, WirePicture};
+    use neha_computer::channel::{
+        CHANNEL_VERSION, ComputerMcpServerConfig, DeviceFrame, HostFrame, WirePicture,
+    };
     use neha_computer::{Action, ActionStatus, ToolOutput};
     use tokio::sync::mpsc;
 
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::{
-        AccessCapabilities, Answer, ComputerLink, ComputerLinks, FRAME_QUEUE, MAX_MCP_ERROR_BYTES,
-        MAX_OFFICE_PYTHON_BYTES, OFFLINE, RequestAttempt, ScreenDeclaration, answer,
+        AccessCapabilities, Answer, ComputerLink, ComputerLinks, ComputerRejection, FRAME_QUEUE,
+        HelloMetadata, MAX_MCP_ERROR_BYTES, MAX_OFFICE_PYTHON_BYTES, MAX_UPDATE_NOTICES, OFFLINE,
+        RequestAttempt, ScreenDeclaration, UpdateNoticeKey, UpdateNotices, answer,
         bounded_mcp_error, workspace_path_style,
+    };
+    use neha_computer::{
+        ComputerFeature, ComputerUpdateCapability, ComputerUpdateStatus, UpdateUnavailableReason,
     };
 
     fn connected() -> (
@@ -3687,6 +4206,410 @@ mod tests {
         assert!(
             !offline.remove_empty_bot_dir(computer, "bot-1"),
             "an offline Computer has no channel to receive the frame"
+        );
+    }
+
+    fn capability(reason: UpdateUnavailableReason) -> ComputerUpdateCapability {
+        ComputerUpdateCapability::ManualOnly { reason }
+    }
+
+    fn legacy_manual() -> ComputerUpdateCapability {
+        capability(UpdateUnavailableReason::LegacyDaemon)
+    }
+
+    fn metadata(
+        app_version: Option<&str>,
+        build_id: Option<&str>,
+        update_capability: Option<ComputerUpdateCapability>,
+    ) -> HelloMetadata {
+        HelloMetadata {
+            app_version: app_version.map(str::to_owned),
+            build_id: build_id.map(str::to_owned),
+            update_capability,
+        }
+    }
+
+    fn connect_full(
+        links: &ComputerLinks,
+        computer: Id,
+        version: u32,
+        metadata: HelloMetadata,
+    ) -> (Arc<ComputerLink>, mpsc::Receiver<HostFrame>) {
+        let (frames, outgoing) = mpsc::channel(FRAME_QUEUE);
+        let link = links.connect_with_hello(
+            computer,
+            frames,
+            AccessCapabilities::SUPPORTED,
+            None,
+            None,
+            ScreenDeclaration::default(),
+            version,
+            None,
+            metadata,
+        );
+        (link, outgoing)
+    }
+
+    #[test]
+    fn an_old_working_link_reports_an_available_update_and_missing_capabilities() {
+        let links = ComputerLinks::new();
+        let computer = Id::new();
+        let (_link, _outgoing) = connect_full(&links, computer, 27, HelloMetadata::default());
+        let info = links
+            .update_info(computer)
+            .expect("an online link reports its update state");
+        assert_eq!(info.status, ComputerUpdateStatus::UpdateAvailable);
+        assert_eq!(
+            info.target_version.as_deref(),
+            Some(neha::build_info::APP_VERSION)
+        );
+        assert_eq!(
+            info.target_build_id,
+            neha::build_info::build_id().map(str::to_owned)
+        );
+        assert_eq!(info.capability, Some(legacy_manual()));
+        assert_eq!(
+            info.missing_capabilities,
+            vec![ComputerFeature::RemoteUpdate]
+        );
+    }
+
+    #[test]
+    fn a_current_link_is_up_to_date_and_a_different_app_version_is_available() {
+        let links = ComputerLinks::new();
+        let computer = Id::new();
+        let (link, _outgoing) = connect_full(
+            &links,
+            computer,
+            CHANNEL_VERSION,
+            metadata(
+                Some(neha::build_info::APP_VERSION),
+                neha::build_info::build_id(),
+                Some(ComputerUpdateCapability::OneClick),
+            ),
+        );
+        assert_eq!(link.channel_version(), CHANNEL_VERSION);
+        let info = links.update_info(computer).expect("online");
+        assert_eq!(info.status, ComputerUpdateStatus::UpToDate);
+        assert_eq!(info.target_version, None);
+        assert_eq!(info.target_build_id, None);
+        assert_eq!(info.capability, Some(ComputerUpdateCapability::OneClick));
+        assert!(info.missing_capabilities.is_empty());
+
+        let previous = format!("{}-previous", neha::build_info::APP_VERSION);
+        let other = Id::new();
+        let (_link, _outgoing) = connect_full(
+            &links,
+            other,
+            CHANNEL_VERSION,
+            metadata(Some(&previous), None, None),
+        );
+        let info = links.update_info(other).expect("online");
+        assert_eq!(info.status, ComputerUpdateStatus::UpdateAvailable);
+        assert_eq!(
+            info.target_version.as_deref(),
+            Some(neha::build_info::APP_VERSION)
+        );
+        assert_eq!(info.capability, Some(legacy_manual()));
+    }
+
+    #[test]
+    fn a_maintenance_connection_never_evicts_a_working_link() {
+        let links = ComputerLinks::new();
+        let computer = Id::new();
+        let (full, _outgoing) = connect_full(
+            &links,
+            computer,
+            CHANNEL_VERSION,
+            metadata(
+                Some(neha::build_info::APP_VERSION),
+                None,
+                Some(ComputerUpdateCapability::OneClick),
+            ),
+        );
+        let (frames, _outgoing) = mpsc::channel(FRAME_QUEUE);
+        let refused = links.register_maintenance(
+            computer,
+            28,
+            metadata(None, None, Some(ComputerUpdateCapability::OneClick)),
+            frames,
+        );
+        assert!(refused.is_none(), "a live working link is never evicted");
+        assert!(!full.is_closed());
+        assert!(links.online(computer));
+        assert!(links.maintenance_link(computer).is_none());
+        assert_eq!(
+            links.update_info(computer).expect("online").status,
+            ComputerUpdateStatus::UpToDate
+        );
+    }
+
+    #[test]
+    fn maintenance_registration_replaces_old_maintenance_and_full_clears_it() {
+        let links = ComputerLinks::new();
+        let computer = Id::new();
+        let (frames, _outgoing) = mpsc::channel(FRAME_QUEUE);
+        let first = links
+            .register_maintenance(
+                computer,
+                28,
+                metadata(None, None, Some(ComputerUpdateCapability::OneClick)),
+                frames,
+            )
+            .expect("a maintenance channel registers without a working link");
+        let info = links.update_info(computer).expect("maintenance state");
+        assert_eq!(info.status, ComputerUpdateStatus::UpdateRequired);
+        assert!(
+            !links.online(computer) && links.link(computer).is_none(),
+            "a maintenance channel is never a working link"
+        );
+        assert_eq!(
+            info.target_version.as_deref(),
+            Some(neha::build_info::APP_VERSION)
+        );
+        assert_eq!(
+            info.target_build_id,
+            neha::build_info::build_id().map(str::to_owned)
+        );
+        assert_eq!(info.capability, Some(ComputerUpdateCapability::OneClick));
+
+        let (frames, _outgoing) = mpsc::channel(FRAME_QUEUE);
+        let second = links
+            .register_maintenance(
+                computer,
+                28,
+                metadata(None, None, Some(ComputerUpdateCapability::DesktopApp)),
+                frames,
+            )
+            .expect("a replacement maintenance channel registers");
+        assert!(first.is_closed(), "the replaced maintenance channel closes");
+        assert!(Arc::ptr_eq(
+            &links
+                .maintenance_link(computer)
+                .expect("current maintenance"),
+            &second
+        ));
+        assert_eq!(
+            links
+                .update_info(computer)
+                .expect("maintenance state")
+                .capability,
+            Some(ComputerUpdateCapability::DesktopApp)
+        );
+
+        links.record_rejection(
+            computer,
+            ComputerRejection {
+                status: ComputerUpdateStatus::SpaceOutdated,
+                channel_version: CHANNEL_VERSION + 1,
+                app_version: None,
+                build_id: None,
+                update_capability: None,
+            },
+        );
+        assert!(links.remove_maintenance(&second));
+        assert!(second.is_closed());
+        assert_eq!(
+            links
+                .update_info(computer)
+                .expect("recorded refusal")
+                .status,
+            ComputerUpdateStatus::SpaceOutdated
+        );
+
+        let (full, _outgoing) = connect_full(
+            &links,
+            computer,
+            CHANNEL_VERSION,
+            metadata(
+                Some(neha::build_info::APP_VERSION),
+                None,
+                Some(ComputerUpdateCapability::OneClick),
+            ),
+        );
+        assert!(!full.is_closed());
+        assert!(links.maintenance_link(computer).is_none());
+        let info = links.update_info(computer).expect("online");
+        assert_eq!(info.status, ComputerUpdateStatus::UpToDate);
+        assert_eq!(info.capability, Some(ComputerUpdateCapability::OneClick));
+    }
+
+    #[test]
+    fn recorded_rejections_report_update_required_or_space_outdated() {
+        let links = ComputerLinks::new();
+        let required = Id::new();
+        links.record_rejection(
+            required,
+            ComputerRejection {
+                status: ComputerUpdateStatus::UpdateRequired,
+                channel_version: 26,
+                app_version: Some("old".to_owned()),
+                build_id: None,
+                update_capability: None,
+            },
+        );
+        let info = links.update_info(required).expect("recorded refusal");
+        assert_eq!(info.status, ComputerUpdateStatus::UpdateRequired);
+        assert_eq!(
+            info.target_version.as_deref(),
+            Some(neha::build_info::APP_VERSION)
+        );
+        assert_eq!(
+            info.target_build_id,
+            neha::build_info::build_id().map(str::to_owned)
+        );
+        assert_eq!(info.capability, Some(legacy_manual()));
+        assert_eq!(
+            info.missing_capabilities,
+            vec![ComputerFeature::RemoteUpdate]
+        );
+
+        let outdated = Id::new();
+        links.record_rejection(
+            outdated,
+            ComputerRejection {
+                status: ComputerUpdateStatus::SpaceOutdated,
+                channel_version: CHANNEL_VERSION + 1,
+                app_version: None,
+                build_id: None,
+                update_capability: Some(ComputerUpdateCapability::OneClick),
+            },
+        );
+        let info = links.update_info(outdated).expect("recorded refusal");
+        assert_eq!(info.status, ComputerUpdateStatus::SpaceOutdated);
+        assert_eq!(info.target_version, None);
+        assert_eq!(info.target_build_id, None);
+        assert_eq!(info.capability, None);
+        assert!(info.missing_capabilities.is_empty());
+    }
+
+    #[tokio::test]
+    async fn forget_and_clear_metadata_remove_maintenance_rejection_and_notice_dedup() {
+        let links = ComputerLinks::new();
+        let computer = Id::new();
+        let (frames, _outgoing) = mpsc::channel(FRAME_QUEUE);
+        let maintenance = links
+            .register_maintenance(
+                computer,
+                28,
+                metadata(None, None, Some(ComputerUpdateCapability::OneClick)),
+                frames,
+            )
+            .expect("registers");
+        let target = links
+            .claim_update_notice(computer)
+            .expect("first blocked target earns a push");
+        assert_eq!(target.0, neha::build_info::APP_VERSION);
+        assert_eq!(target.1, neha::build_info::build_id().map(str::to_owned));
+        assert_eq!(
+            links.claim_update_notice(computer),
+            None,
+            "the same target is notified once"
+        );
+        assert!(links.remove_maintenance(&maintenance));
+        assert!(maintenance.is_closed());
+        assert_eq!(links.update_info(computer), None);
+
+        let (frames, _outgoing) = mpsc::channel(FRAME_QUEUE);
+        let maintenance = links
+            .register_maintenance(
+                computer,
+                28,
+                metadata(None, None, Some(ComputerUpdateCapability::OneClick)),
+                frames,
+            )
+            .expect("registers again");
+        assert_eq!(
+            links.claim_update_notice(computer),
+            None,
+            "reconnecting to the same blocked target does not re-notify"
+        );
+        links.record_rejection(
+            computer,
+            ComputerRejection {
+                status: ComputerUpdateStatus::UpdateRequired,
+                channel_version: 26,
+                app_version: None,
+                build_id: None,
+                update_capability: None,
+            },
+        );
+        assert!(links.forget(computer).await);
+        assert!(maintenance.is_closed());
+        assert!(links.maintenance_link(computer).is_none());
+        assert_eq!(
+            links.update_info(computer),
+            None,
+            "forget clears the recorded refusal"
+        );
+
+        let (frames, _outgoing) = mpsc::channel(FRAME_QUEUE);
+        let maintenance = links
+            .register_maintenance(
+                computer,
+                28,
+                metadata(None, None, Some(ComputerUpdateCapability::OneClick)),
+                frames,
+            )
+            .expect("registers after forget");
+        assert!(
+            links.claim_update_notice(computer).is_some(),
+            "forget clears the dedup key"
+        );
+        links.record_rejection(
+            computer,
+            ComputerRejection {
+                status: ComputerUpdateStatus::SpaceOutdated,
+                channel_version: CHANNEL_VERSION + 1,
+                app_version: None,
+                build_id: None,
+                update_capability: None,
+            },
+        );
+        links.clear_metadata(computer);
+        assert!(maintenance.is_closed());
+        assert!(links.maintenance_link(computer).is_none());
+        assert_eq!(links.update_info(computer), None);
+        let (frames, _outgoing) = mpsc::channel(FRAME_QUEUE);
+        links
+            .register_maintenance(
+                computer,
+                28,
+                metadata(None, None, Some(ComputerUpdateCapability::OneClick)),
+                frames,
+            )
+            .expect("registers after clear_metadata");
+        assert!(
+            links.claim_update_notice(computer).is_some(),
+            "clear_metadata clears the dedup key"
+        );
+    }
+
+    #[test]
+    fn update_notice_dedup_is_bounded_and_forgets_a_removed_computer() {
+        let mut notices = UpdateNotices::default();
+        let computer = Id::new();
+        let key = |index: usize| UpdateNoticeKey {
+            computer,
+            target_version: format!("v{index}"),
+            target_build_id: None,
+        };
+        for index in 0..MAX_UPDATE_NOTICES {
+            assert!(notices.claim(key(index)), "new key {index}");
+        }
+        assert!(!notices.claim(key(0)), "a seen key is not claimed again");
+        assert!(
+            notices.claim(key(MAX_UPDATE_NOTICES)),
+            "one past the cap is claimed and evicts the oldest"
+        );
+        assert!(
+            notices.claim(key(0)),
+            "the evicted key can be claimed again"
+        );
+        notices.remove_computer(computer);
+        assert!(
+            notices.claim(key(MAX_UPDATE_NOTICES)),
+            "removal forgets every key for the Computer"
         );
     }
 }

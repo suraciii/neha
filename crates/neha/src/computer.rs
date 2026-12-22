@@ -1487,17 +1487,17 @@ pub struct ProcessInfo {
 
 /// The protocol version both ends speak.
 ///
-/// The Space accepts only this version: a Computer on any other version is
-/// refused during the handshake with an upgrade message, so every frame on a
-/// live channel is understood by both ends. Version 27 adds the owner-editable
-/// Computer MCP configuration (`HostFrame::McpConfigGet` and
-/// `HostFrame::McpConfigSet`, answered by `DeviceFrame::McpConfig`, with
-/// `DeviceFrame::McpInventoryUpdated` pushing the refreshed inventory after a
-/// hot reload) and pre-reserves `HostFrame::RemoveEmptyBotDir`, a one-way notice
-/// that removes one empty Bot folder under the Computer's Workspace without
-/// recursion.
+/// The Space accepts every version in [`MIN_CHANNEL_VERSION`]..=[`CHANNEL_VERSION`]
+/// on a working channel, so a Computer on an older compatible version stays
+/// online with only the capabilities that version lacks refused. Version 28
+/// adds the maintenance handshake (`HostFrame::Welcome` metadata and
+/// `HostFrame::HelloRejected`), the permanent `update_only` maintenance
+/// channel, and update capability and status reporting. The remote update
+/// frames (`HostFrame::ApplyUpdate` and `DeviceFrame::UpdateProgress`) ship
+/// with the update engine in a later release; a Space must not send them to a
+/// Computer that was built without that engine.
 ///
-/// Earlier pre-release versions, in order: 6 screen actions; 7 viewer control;
+/// Earlier versions, in order: 6 screen actions; 7 viewer control;
 /// 8 the held screen lease; 9 the screen control generation; 10 the target
 /// Computer's path style and named working directory; 11 screen capability and
 /// platform permission observations; 12 `HostFrame::Cancel`; 13
@@ -1515,15 +1515,194 @@ pub struct ProcessInfo {
 /// (`HostFrame::McpList`/`McpCall` and `DeviceFrame::McpTools`/`McpResult`);
 /// 24 the Hosted browser semantic tools and the horizontal screen scroll axis;
 /// 25 working-directory management (`bot_folder`, `SetWorkspace`/
-/// `WorkspaceUpdated`, and `ensure_shared`); 26 `WireAction::AppendFile`.
-pub const CHANNEL_VERSION: u32 = 27;
+/// `WorkspaceUpdated`, and `ensure_shared`); 26 `WireAction::AppendFile`;
+/// 27 owner-editable Computer MCP configuration (`HostFrame::McpConfigGet`/
+/// `McpConfigSet`, `DeviceFrame::McpConfig`, `McpInventoryUpdated`) and
+/// `HostFrame::RemoveEmptyBotDir`.
+pub const CHANNEL_VERSION: u32 = 28;
 
-/// The oldest Computer channel version this Space still accepts.
+/// The oldest Computer channel version this Space accepts on a working channel.
 ///
-/// Only [`CHANNEL_VERSION`] is accepted: a Computer on any older version is
-/// refused before it can claim the Computer, so it never receives a frame it
-/// cannot decode.
-pub const MIN_CHANNEL_VERSION: u32 = CHANNEL_VERSION;
+/// A Computer on an older version is not silently treated as current: it is
+/// either placed on the permanent `update_only` maintenance channel (when it
+/// speaks the maintenance protocol) or refused with an upgrade message.
+pub const MIN_CHANNEL_VERSION: u32 = 27;
+
+/// The oldest channel version that speaks the permanent `update_only`
+/// maintenance protocol.
+///
+/// A Computer below [`MIN_CHANNEL_VERSION`] but at or above this version gets
+/// only heartbeats and update frames, so it can still receive an update
+/// without being allowed to carry work it may not understand. Computers older
+/// than this baseline never understood `update_only` and are closed with a
+/// readable upgrade message.
+pub const MAINTENANCE_PROTOCOL_MIN_VERSION: u32 = 28;
+
+/// The channel version that introduced Computer MCP tools.
+pub const COMPUTER_MCP_CHANNEL_VERSION: u32 = 23;
+/// The channel version that introduced working-directory management.
+pub const WORKSPACE_MANAGEMENT_CHANNEL_VERSION: u32 = 25;
+/// The channel version that introduced `WireAction::AppendFile`.
+pub const APPEND_FILE_CHANNEL_VERSION: u32 = 26;
+/// The channel version at which the remote update protocol is reserved.
+///
+/// The update engine and its `ApplyUpdate`/`UpdateProgress` frames ship in a
+/// later release. Until then only the absence of this capability is reported
+/// for older Computers; a new frame is sent only to a daemon that declares
+/// the update engine.
+pub const REMOTE_UPDATE_CHANNEL_VERSION: u32 = 28;
+
+/// How a Local Computer's Neha compares with the connected Space's version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "state.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum ComputerUpdateStatus {
+    /// The Computer is online and matches the Space's target version.
+    UpToDate,
+    /// The Computer is online and can run, but is behind the Space's target.
+    UpdateAvailable,
+    /// The Computer must update before it can carry work again.
+    UpdateRequired,
+    /// The Computer runs a newer channel than this Space understands.
+    SpaceOutdated,
+    /// An update is currently being applied to the Computer.
+    Updating,
+}
+
+/// Why a Local Computer cannot update itself through the Space.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "state.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateUnavailableReason {
+    /// Installed through a package manager the Space never takes over.
+    PackageManager,
+    /// The executable's directory is not writable by the daemon.
+    ReadOnlyBinary,
+    /// A development build that must be replaced explicitly by its owner.
+    DevBuild,
+    /// The platform has no supported self-update path.
+    UnsupportedPlatform,
+    /// A daemon too old to report or apply remote updates.
+    LegacyDaemon,
+}
+
+/// How one Local Computer can receive an update.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "state.ts")]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ComputerUpdateCapability {
+    /// The daemon can replace itself after the Space sends the update.
+    OneClick,
+    /// The machine's Desktop shell updates the app and its bundled Computer.
+    DesktopApp,
+    /// The owner must update this machine themselves.
+    ManualOnly {
+        /// Why the Space cannot update it directly.
+        reason: UpdateUnavailableReason,
+    },
+}
+
+/// One capability a Computer channel version may lack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "state.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum ComputerFeature {
+    /// Computer-local MCP tools.
+    ComputerMcp,
+    /// Working-directory management (`SetWorkspace` and the workspace field).
+    WorkspaceManagement,
+    /// Appending to a File instead of replacing its bytes.
+    AppendFile,
+    /// Receiving a remote update from the Space.
+    RemoteUpdate,
+}
+
+impl ComputerFeature {
+    /// The oldest channel version that carries this feature.
+    #[must_use]
+    pub const fn min_channel_version(self) -> u32 {
+        match self {
+            Self::ComputerMcp => COMPUTER_MCP_CHANNEL_VERSION,
+            Self::WorkspaceManagement => WORKSPACE_MANAGEMENT_CHANNEL_VERSION,
+            Self::AppendFile => APPEND_FILE_CHANNEL_VERSION,
+            Self::RemoteUpdate => REMOTE_UPDATE_CHANNEL_VERSION,
+        }
+    }
+
+    /// The human-readable feature name used in refusals and notices.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ComputerMcp => "Computer MCP",
+            Self::WorkspaceManagement => "working-directory changes",
+            Self::AppendFile => "appending files",
+            Self::RemoteUpdate => "remote updates",
+        }
+    }
+}
+
+/// Returns every capability a Computer speaking `version` lacks.
+///
+/// The order is stable, so views and summaries stay deterministic.
+#[must_use]
+pub fn missing_features_for_version(version: u32) -> Vec<ComputerFeature> {
+    [
+        ComputerFeature::ComputerMcp,
+        ComputerFeature::WorkspaceManagement,
+        ComputerFeature::AppendFile,
+        ComputerFeature::RemoteUpdate,
+    ]
+    .into_iter()
+    .filter(|feature| version < feature.min_channel_version())
+    .collect()
+}
+
+/// Whether a Computer's greeting names a build different from a Space target.
+///
+/// A missing version or build identifier means "unknown", never "different":
+/// an older daemon that omitted them is still caught by the channel window,
+/// and a Space without a build identifier does not flag every daemon.
+#[must_use]
+pub fn build_differs_from_target(
+    app_version: Option<&str>,
+    build_id: Option<&str>,
+    target_version: &str,
+    target_build_id: Option<&str>,
+) -> bool {
+    app_version.is_some_and(|version| version != target_version)
+        || (build_id.is_some() && target_build_id.is_some() && build_id != target_build_id)
+}
+
+/// One Local Computer whose update state needs the owner's attention.
+///
+/// This rides beside waiting items rather than inside the Attention item
+/// type, because a Computer update has no Run, Chat, or Bot identity to
+/// answer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct ComputerUpdateNotice {
+    /// The Computer that needs attention.
+    pub computer_id: crate::id::Id,
+    /// Its name for its owner.
+    pub name: String,
+    /// Whether it needs an update before working or merely has one available.
+    pub status: ComputerUpdateStatus,
+    /// The version the Space wants this Computer to run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub target_version: Option<String>,
+    /// The Space build id the target names, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub target_build_id: Option<String>,
+    /// Capabilities this Computer's version lacks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_capabilities: Vec<ComputerFeature>,
+    /// How this Computer can update itself, when the Space knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub update_capability: Option<ComputerUpdateCapability>,
+}
 
 /// The most Computer MCP servers one machine may configure.
 pub const COMPUTER_MCP_MAX_SERVERS: usize = 32;
@@ -1567,6 +1746,30 @@ pub const LOCAL_APP_CONTROL_REFUSAL: &str =
 #[must_use]
 pub fn local_offline_refusal(name: &str) -> String {
     format!("{name} is offline, so nothing can run there now")
+}
+
+/// Returns why a Local Computer cannot run an action, naming an update when
+/// its status explains the absence better than a plain disconnect.
+#[must_use]
+pub fn local_unavailable_refusal(name: &str, status: Option<ComputerUpdateStatus>) -> String {
+    match status {
+        Some(ComputerUpdateStatus::UpdateRequired) => format!(
+            "{name} needs an update before it can be used again; update Neha on that computer, then reconnect it"
+        ),
+        Some(ComputerUpdateStatus::SpaceOutdated) => format!(
+            "{name} runs a newer Neha version than this Space; update this Space, then reconnect that computer"
+        ),
+        _ => local_offline_refusal(name),
+    }
+}
+
+/// Returns why an online Computer cannot use one feature it is too old for.
+#[must_use]
+pub fn feature_unavailable_refusal(name: &str, feature: ComputerFeature) -> String {
+    format!(
+        "{name} is online, but its Neha version does not support {} yet; update Neha on that computer, then try again",
+        feature.label()
+    )
 }
 
 /// The timestamp prefix of the identifier the Space mints for one Computer MCP
@@ -2855,5 +3058,124 @@ mod tests {
         assert_eq!(config.env["API_KEY"], "abc");
         let debug = format!("{config:?}");
         assert!(!debug.contains("abc"), "{debug}");
+    }
+
+    #[test]
+    fn the_compatibility_window_reports_only_the_features_a_version_lacks() {
+        assert_eq!(
+            super::missing_features_for_version(super::CHANNEL_VERSION),
+            Vec::new()
+        );
+        assert_eq!(
+            super::missing_features_for_version(27),
+            vec![super::ComputerFeature::RemoteUpdate],
+            "a v27 Computer keeps every working feature and only lacks remote updates"
+        );
+        assert_eq!(
+            super::missing_features_for_version(22),
+            vec![
+                super::ComputerFeature::ComputerMcp,
+                super::ComputerFeature::WorkspaceManagement,
+                super::ComputerFeature::AppendFile,
+                super::ComputerFeature::RemoteUpdate,
+            ]
+        );
+        assert_eq!(super::MIN_CHANNEL_VERSION, 27);
+        assert_eq!(super::CHANNEL_VERSION, 28);
+        assert_eq!(super::MAINTENANCE_PROTOCOL_MIN_VERSION, 28);
+    }
+
+    #[test]
+    fn an_unavailable_local_computer_explains_an_update_instead_of_offline() {
+        assert_eq!(
+            super::local_unavailable_refusal("Desk Mac", None),
+            super::local_offline_refusal("Desk Mac")
+        );
+        assert_eq!(
+            super::local_unavailable_refusal(
+                "Desk Mac",
+                Some(super::ComputerUpdateStatus::UpToDate)
+            ),
+            super::local_offline_refusal("Desk Mac")
+        );
+        let required = super::local_unavailable_refusal(
+            "Desk Mac",
+            Some(super::ComputerUpdateStatus::UpdateRequired),
+        );
+        assert!(required.contains("needs an update"), "{required}");
+        assert!(!required.contains("offline"), "{required}");
+        let outdated = super::local_unavailable_refusal(
+            "Desk Mac",
+            Some(super::ComputerUpdateStatus::SpaceOutdated),
+        );
+        assert!(
+            outdated.contains("newer Neha version than this Space"),
+            "{outdated}"
+        );
+        assert!(!outdated.contains("offline"), "{outdated}");
+    }
+
+    #[test]
+    fn a_missing_feature_refusal_names_the_feature_and_the_online_machine() {
+        let refusal =
+            super::feature_unavailable_refusal("Desk Mac", super::ComputerFeature::ComputerMcp);
+        assert!(refusal.contains("Desk Mac"), "{refusal}");
+        assert!(refusal.contains("online"), "{refusal}");
+        assert!(refusal.contains("Computer MCP"), "{refusal}");
+        assert!(refusal.contains("update Neha"), "{refusal}");
+    }
+
+    #[test]
+    fn update_capability_serializes_as_a_tagged_union() {
+        let one_click = serde_json::to_value(super::ComputerUpdateCapability::OneClick).unwrap();
+        assert_eq!(one_click, serde_json::json!({"kind": "one_click"}));
+        let manual = serde_json::to_value(super::ComputerUpdateCapability::ManualOnly {
+            reason: super::UpdateUnavailableReason::LegacyDaemon,
+        })
+        .unwrap();
+        assert_eq!(
+            manual,
+            serde_json::json!({"kind": "manual_only", "reason": "legacy_daemon"})
+        );
+    }
+
+    #[test]
+    fn a_build_differs_only_from_a_known_target() {
+        assert!(!super::build_differs_from_target(
+            None,
+            None,
+            "2026.12.1",
+            None
+        ));
+        assert!(!super::build_differs_from_target(
+            Some("2026.12.1"),
+            None,
+            "2026.12.1",
+            None
+        ));
+        assert!(super::build_differs_from_target(
+            Some("2025.1.1"),
+            None,
+            "2026.12.1",
+            None
+        ));
+        assert!(!super::build_differs_from_target(
+            Some("2026.12.1"),
+            Some("abc"),
+            "2026.12.1",
+            Some("abc")
+        ));
+        assert!(super::build_differs_from_target(
+            Some("2026.12.1"),
+            Some("abc"),
+            "2026.12.1",
+            Some("def")
+        ));
+        assert!(!super::build_differs_from_target(
+            Some("2026.12.1"),
+            Some("abc"),
+            "2026.12.1",
+            None
+        ));
     }
 }

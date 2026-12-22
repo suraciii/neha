@@ -540,6 +540,189 @@ async fn an_append_file_action_reaches_the_current_daemon() {
     assert_eq!(result.output.text, "appended");
 }
 
+#[tokio::test]
+async fn an_old_daemon_refuses_append_file_before_a_frame_is_sent() {
+    let links = Arc::new(ComputerLinks::new());
+    let computer = Id::new();
+    let bot = Id::new();
+    let (frames, mut outgoing) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let link = links.connect_with_version(
+        computer,
+        frames,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+        None,
+        None,
+        crate::computer_link::ScreenDeclaration::default(),
+        neha::computer::APPEND_FILE_CHANNEL_VERSION - 1,
+        None,
+    );
+    let runtime = RemoteRuntime::new(
+        Arc::clone(&link),
+        bot,
+        links.ids(),
+        Duration::from_millis(50),
+    );
+    let result = runtime
+        .execute(Action::AppendFile {
+            path: "notes.txt".to_owned(),
+            content: "more\n".to_owned(),
+        })
+        .await;
+    assert_eq!(result.status, ActionStatus::Failed);
+    assert_eq!(
+        result.output.text,
+        neha::computer::feature_unavailable_refusal(
+            "this Computer",
+            neha::computer::ComputerFeature::AppendFile
+        )
+    );
+    assert!(
+        outgoing.try_recv().is_err(),
+        "a daemon below the AppendFile version never receives the action"
+    );
+
+    // A lazy runtime names the Computer from the record when it knows it.
+    let owner = Id::new();
+    let named = lazy_runtime_with_state(&links, computer, local_state(computer, owner, "Desk Mac"));
+    let result = named
+        .execute(Action::AppendFile {
+            path: "notes.txt".to_owned(),
+            content: "more\n".to_owned(),
+        })
+        .await;
+    assert_eq!(result.status, ActionStatus::Failed);
+    assert_eq!(
+        result.output.text,
+        neha::computer::feature_unavailable_refusal(
+            "Desk Mac",
+            neha::computer::ComputerFeature::AppendFile
+        )
+    );
+    assert!(
+        outgoing.try_recv().is_err(),
+        "the named refusal also sends no frame"
+    );
+}
+
+/// One Local Computer record in a shared snapshot for remote-run tests.
+fn local_state(computer: Id, owner: Id, name: &str) -> neha_record::state::SharedState {
+    let view: neha_record::state::ComputerView = serde_json::from_value(serde_json::json!({
+        "id": computer,
+        "owner": owner,
+        "kind": "local",
+        "online": true,
+        "workspace": "/home/ada/neha",
+        "name": name,
+        "sharing": "shared",
+        "space": false,
+    }))
+    .unwrap();
+    let state = neha_record::state::SharedState::from_state(neha_record::state::State::default());
+    {
+        let mut state = state.write().unwrap();
+        state.computers.insert(computer, view);
+        state.computer_order.push(computer);
+    }
+    state
+}
+
+fn lazy_runtime_with_state(
+    links: &Arc<ComputerLinks>,
+    computer: Id,
+    state: neha_record::state::SharedState,
+) -> RemoteRuntime {
+    let runs = Arc::new(neha_bot::run::RunQueue::new());
+    let connector = Arc::new(RemoteConnector::new(
+        computer,
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        false,
+        "action",
+        Arc::clone(links),
+        None,
+        None,
+        runs.drain_changes(),
+        state,
+        runs.stop_changes(),
+        None,
+    ));
+    RemoteRuntime::lazy(connector, Id::new(), links.ids(), Duration::from_millis(50))
+}
+
+#[tokio::test]
+async fn an_offline_local_bind_names_its_update_state_instead_of_plain_offline() {
+    let links = Arc::new(ComputerLinks::new());
+    let computer = Id::new();
+    let owner = Id::new();
+
+    // Truly offline: no link and no recorded refusal.
+    let plain = lazy_runtime_with_state(&links, computer, local_state(computer, owner, "Desk Mac"));
+    let result = plain
+        .execute(Action::Shell {
+            command: "pwd".to_owned(),
+        })
+        .await;
+    assert_eq!(result.status, ActionStatus::Failed);
+    assert_eq!(
+        result.output.text,
+        neha::computer::local_offline_refusal("Desk Mac")
+    );
+
+    // A refused handshake records why the machine cannot be used.
+    links.record_rejection(
+        computer,
+        crate::computer_link::ComputerRejection {
+            status: neha::computer::ComputerUpdateStatus::UpdateRequired,
+            channel_version: 26,
+            app_version: Some("0.15.0".to_owned()),
+            build_id: None,
+            update_capability: None,
+        },
+    );
+    let refused =
+        lazy_runtime_with_state(&links, computer, local_state(computer, owner, "Desk Mac"));
+    let result = refused
+        .execute(Action::Shell {
+            command: "pwd".to_owned(),
+        })
+        .await;
+    assert_eq!(result.status, ActionStatus::Failed);
+    assert_eq!(
+        result.output.text,
+        neha::computer::local_unavailable_refusal(
+            "Desk Mac",
+            Some(neha::computer::ComputerUpdateStatus::UpdateRequired)
+        )
+    );
+
+    links.record_rejection(
+        computer,
+        crate::computer_link::ComputerRejection {
+            status: neha::computer::ComputerUpdateStatus::SpaceOutdated,
+            channel_version: neha_computer::channel::CHANNEL_VERSION + 1,
+            app_version: None,
+            build_id: None,
+            update_capability: None,
+        },
+    );
+    let outdated =
+        lazy_runtime_with_state(&links, computer, local_state(computer, owner, "Desk Mac"));
+    let result = outdated
+        .execute(Action::Shell {
+            command: "pwd".to_owned(),
+        })
+        .await;
+    assert_eq!(result.status, ActionStatus::Failed);
+    assert_eq!(
+        result.output.text,
+        neha::computer::local_unavailable_refusal(
+            "Desk Mac",
+            Some(neha::computer::ComputerUpdateStatus::SpaceOutdated)
+        )
+    );
+}
+
 /// One small real JPEG as a Computer would send it.
 ///
 /// The bytes of the picture must decode: the Space checks a picture with a
