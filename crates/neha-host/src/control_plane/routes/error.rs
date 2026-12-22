@@ -1,0 +1,479 @@
+//! The root domain's error and the Session every root endpoint shares.
+
+use std::sync::Arc;
+
+use axum::extract::FromRequestParts;
+use axum::http::StatusCode;
+use axum::http::request::Parts;
+use axum::response::{IntoResponse, Json, Response};
+#[cfg(any(test, feature = "test-support"))]
+use serde_json::Value;
+use serde_json::json;
+
+use super::{FREEZE_INCOMPLETE_MESSAGE, UNFREEZE_INCOMPLETE_MESSAGE};
+
+use crate::control_plane::{ControlPlane, HostAccount, HostSession, HostingError};
+
+/// An error the root domain answers.
+pub struct HostApiError {
+    pub(super) status: StatusCode,
+    pub(super) code: &'static str,
+    pub(super) message: String,
+}
+
+impl HostApiError {
+    pub fn invalid(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            code: "invalid_argument",
+            message: message.into(),
+        }
+    }
+
+    pub fn password_too_short() -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            code: "password_too_short",
+            message: "a password is at least 8 characters".to_owned(),
+        }
+    }
+
+    fn invalid_current_password() -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            code: "invalid_current_password",
+            message: "the current password is not correct".to_owned(),
+        }
+    }
+
+    fn invalid_email() -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            code: "invalid_email",
+            message: "enter an email address, such as you@example.com".to_owned(),
+        }
+    }
+
+    fn invalid_username(message: &str) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            code: "invalid_username",
+            message: message.to_owned(),
+        }
+    }
+
+    fn invalid_display_name() -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            code: "invalid_display_name",
+            message: "a display name is 1 to 64 characters".to_owned(),
+        }
+    }
+
+    pub fn unauthorized(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::UNAUTHORIZED,
+            code: "unauthorized",
+            message: message.into(),
+        }
+    }
+
+    /// The request is not allowed to perform this action.
+    pub fn forbidden(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::FORBIDDEN,
+            code: "forbidden",
+            message: message.into(),
+        }
+    }
+
+    fn conflict(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code: "conflict",
+            message: message.into(),
+        }
+    }
+
+    pub fn not_found(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::NOT_FOUND,
+            code: "not_found",
+            message: message.into(),
+        }
+    }
+
+    fn internal(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            code: "internal",
+            message: message.into(),
+        }
+    }
+
+    fn rate_limited(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            code: "rate_limited",
+            message: message.into(),
+        }
+    }
+
+    fn service_unavailable(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            code: "unavailable",
+            message: message.into(),
+        }
+    }
+
+    /// The configured mail gateway refused the message.
+    pub(super) fn bad_gateway(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::BAD_GATEWAY,
+            code: "email_failed",
+            message: message.into(),
+        }
+    }
+
+    pub(super) fn name_taken() -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code: "name_taken",
+            message: "choose another name for this Space".to_owned(),
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl HostApiError {
+    /// Returns the status and JSON body a test helper reproduces.
+    pub fn into_test_body(self) -> (StatusCode, Value) {
+        (
+            self.status,
+            serde_json::json!({"code": self.code, "message": self.message}),
+        )
+    }
+}
+
+impl From<HostingError> for HostApiError {
+    fn from(error: HostingError) -> Self {
+        match error {
+            HostingError::Host(super::HostError::EmailTaken) => {
+                Self::forbidden("that email is already registered")
+            }
+            HostingError::EmailTaken => Self {
+                status: StatusCode::CONFLICT,
+                code: "email_taken",
+                message: "that email is already registered".to_owned(),
+            },
+            HostingError::EmailUnchanged => Self {
+                status: StatusCode::BAD_REQUEST,
+                code: "email_unchanged",
+                message: "that is already your email".to_owned(),
+            },
+            HostingError::Host(super::HostError::UsernameTaken) => {
+                Self::forbidden("that username is already registered")
+            }
+            HostingError::Host(super::HostError::AccountExists) => Self {
+                status: StatusCode::CONFLICT,
+                code: "account_exists",
+                message: "an Account already uses that email; sign in to accept the invitation"
+                    .to_owned(),
+            },
+            HostingError::Host(super::HostError::AddressTaken) => {
+                Self::forbidden("that Space address is taken")
+            }
+            HostingError::Host(super::HostError::SpaceNotFound) => Self::not_found("no such Space"),
+            HostingError::Host(super::HostError::SpaceOwnerCannotLeave) => {
+                Self::forbidden("the Space Owner cannot leave")
+            }
+            HostingError::Host(super::HostError::MembershipCleanupPending) => Self {
+                status: StatusCode::CONFLICT,
+                code: "membership_cleanup_pending",
+                message: super::HostError::MembershipCleanupPending.to_string(),
+            },
+            HostingError::Host(super::HostError::Quota) => {
+                Self::forbidden("this Account has no Space left to create")
+            }
+            HostingError::Host(super::HostError::Capacity) => {
+                Self::forbidden("this deployment has no Space capacity left")
+            }
+            HostingError::Host(super::HostError::AlreadyInitialized) => {
+                Self::conflict("this deployment already has an account")
+            }
+            HostingError::Host(super::HostError::Invitation(message)) => Self::invalid(message),
+            HostingError::Host(super::HostError::InvitationNotPending) => Self {
+                status: StatusCode::CONFLICT,
+                code: "invitation_not_pending",
+                message: super::HostError::InvitationNotPending.to_string(),
+            },
+            HostingError::Host(super::HostError::InvitationAlreadyPending) => Self {
+                status: StatusCode::CONFLICT,
+                code: "invitation_already_pending",
+                message: super::HostError::InvitationAlreadyPending.to_string(),
+            },
+            HostingError::Host(super::HostError::InvitationLimitReached)
+            | HostingError::InvitationLimitReached => Self {
+                status: StatusCode::CONFLICT,
+                code: "invitation_limit_reached",
+                message: "this Space already has the maximum number of pending direct invitations"
+                    .to_owned(),
+            },
+            HostingError::EmailUnverified => Self {
+                status: StatusCode::FORBIDDEN,
+                code: "email_unverified",
+                message: "verify your email address before opening Space invitations".to_owned(),
+            },
+            HostingError::Host(super::HostError::RecipientAlreadyMember)
+            | HostingError::RecipientAlreadyMember => Self {
+                status: StatusCode::CONFLICT,
+                code: "already_member",
+                message: "that Account is already a Member of this Space".to_owned(),
+            },
+            HostingError::DirectInvitationsUnavailable => Self {
+                status: StatusCode::BAD_REQUEST,
+                code: "direct_invitations_unavailable",
+                message: "direct invitations are not available on this deployment".to_owned(),
+            },
+            HostingError::Host(super::HostError::SessionEnded) => {
+                Self::unauthorized("this session was removed")
+            }
+            HostingError::Host(super::HostError::PasskeyMissing) => {
+                Self::not_found("no such passkey")
+            }
+            HostingError::Host(super::HostError::PasskeyLimit) => {
+                Self::conflict("this Account holds as many passkeys as it may")
+            }
+            HostingError::Host(super::HostError::PasskeyTaken) => {
+                Self::conflict("that passkey is already registered")
+            }
+            HostingError::Host(super::HostError::InvalidCode)
+            | HostingError::Host(super::HostError::AuthenticatorRequired) => {
+                Self::unauthorized("the sign-in was refused")
+            }
+            HostingError::Host(super::HostError::DeviceNotFound) => {
+                Self::not_found("no such device login")
+            }
+            HostingError::Host(super::HostError::DeviceCapacity) => {
+                Self::rate_limited("too many device logins are waiting")
+            }
+            HostingError::Host(super::HostError::TokenTaken) => {
+                Self::conflict("that token is already in use")
+            }
+            HostingError::Unauthorized(message) => Self::unauthorized(message),
+            HostingError::Forbidden(message) => Self::forbidden(message),
+            HostingError::NotFound(message) => Self::not_found(message),
+            HostingError::Host(super::HostError::ConfirmationMismatch)
+            | HostingError::ConfirmationMismatch => Self {
+                status: StatusCode::BAD_REQUEST,
+                code: "confirmation_mismatch",
+                message: "the Space name does not match".to_owned(),
+            },
+            HostingError::RestoreIncomplete => Self::conflict(
+                "the Space could not be restored; it is still deleted and can be retried",
+            ),
+            HostingError::SpaceNameTaken => Self::name_taken(),
+            HostingError::RegistrationClosed => Self {
+                status: StatusCode::FORBIDDEN,
+                code: "registration_closed",
+                message: "open registration is closed; join with an invitation".to_owned(),
+            },
+            HostingError::CleanupPending => Self {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                code: "cleanup_pending",
+                message: "你已离开，清理将在后台完成".to_owned(),
+            },
+            HostingError::MemberRemovalCleanupPending => Self {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                code: "cleanup_pending",
+                message: "成员已移除，清理将在后台完成".to_owned(),
+            },
+            HostingError::Host(super::HostError::Token) => {
+                Self::invalid("the setup token is not valid or has expired")
+            }
+            HostingError::PasswordTooShort => Self::password_too_short(),
+            HostingError::InvalidCurrentPassword => Self::invalid_current_password(),
+            HostingError::InvalidAuthenticatorCode => Self {
+                status: StatusCode::BAD_REQUEST,
+                code: "invalid_authenticator_code",
+                message: "the authenticator code is not correct".to_owned(),
+            },
+            HostingError::Host(super::HostError::InvalidEmail) => Self::invalid_email(),
+            HostingError::Host(super::HostError::OAuthClientUrlTaken) => Self {
+                status: StatusCode::CONFLICT,
+                code: "oauth_client_url_taken",
+                message: super::HostError::OAuthClientUrlTaken.to_string(),
+            },
+            HostingError::Host(super::HostError::InvalidUsername(message)) => {
+                Self::invalid_username(message)
+            }
+            HostingError::Host(super::HostError::InvalidDisplayName) => {
+                Self::invalid_display_name()
+            }
+            HostingError::Message(message) if message == super::EMAIL_UNCONFIGURED => {
+                Self::service_unavailable(message)
+            }
+            HostingError::Message(message)
+                if message.starts_with("the email code is not valid") =>
+            {
+                Self {
+                    status: StatusCode::BAD_REQUEST,
+                    code: "invalid_email_code",
+                    message,
+                }
+            }
+            HostingError::Host(super::HostError::Invalid(message))
+            | HostingError::Message(message) => Self::invalid(message),
+            HostingError::Host(super::HostError::InsufficientCredit) => {
+                Self::invalid("cannot revoke more than the Space's remaining credit")
+            }
+            HostingError::RateLimited => Self::rate_limited("too many requests"),
+            HostingError::SchemaUpgradeRequired => Self {
+                status: StatusCode::CONFLICT,
+                code: "schema_upgrade_required",
+                message: "Authenticator enrollment requires the completed Host schema upgrade"
+                    .to_owned(),
+            },
+            HostingError::FreezeIncomplete(_) => Self {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                code: "freeze_incomplete",
+                message: FREEZE_INCOMPLETE_MESSAGE.to_owned(),
+            },
+            HostingError::UnfreezeIncomplete(_) => Self {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                code: "unfreeze_incomplete",
+                message: UNFREEZE_INCOMPLETE_MESSAGE.to_owned(),
+            },
+            HostingError::Unavailable(_) => Self::internal("the Space could not be opened"),
+            HostingError::ComputePoolUnavailable(_) => Self {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                code: "space_creation_unavailable",
+                message: "Space creation is temporarily unavailable; retry later".to_owned(),
+            },
+            HostingError::NotificationPending => Self {
+                status: StatusCode::ACCEPTED,
+                code: "notification_pending",
+                message: "the Space notification is pending".to_owned(),
+            },
+            HostingError::MemberProvisionPending => Self {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                code: "member_provision_pending",
+                message: "the Space Owner is not ready; retry joining with the same Space name"
+                    .to_owned(),
+            },
+            HostingError::DirectoryUnavailable => Self {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                code: "space_directory_unavailable",
+                message: "the Space directory is unavailable; try again".to_owned(),
+            },
+            HostingError::AccountDirectoryUnavailable(_) => Self {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                code: "account_directory_unavailable",
+                message: "the Account Space directory is unavailable; try again".to_owned(),
+            },
+            HostingError::PasswordLoginDisabled => Self {
+                status: StatusCode::FORBIDDEN,
+                code: "password_login_disabled",
+                message: "this deployment signs Users in through an external provider".to_owned(),
+            },
+            HostingError::ExternalSignInUnavailable | HostingError::ExternalRefused(_) => Self {
+                status: StatusCode::FORBIDDEN,
+                code: "external_sign_in_refused",
+                message: error.to_string(),
+            },
+            HostingError::Host(super::HostError::IdentityMissing) => {
+                Self::not_found("no such linked account")
+            }
+            HostingError::Host(super::HostError::LastSignInMethod) => Self {
+                status: StatusCode::BAD_REQUEST,
+                code: "last_sign_in_method",
+                message: "that is the only way this Account can sign in".to_owned(),
+            },
+            HostingError::IdentityTaken => Self {
+                status: StatusCode::CONFLICT,
+                code: "identity_taken",
+                message: "that external account is already linked to another Account".to_owned(),
+            },
+            other => {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.request.failed",
+                    error = %other,
+                    "a hosting request failed"
+                );
+                Self::internal("the deployment hit an internal error")
+            }
+        }
+    }
+}
+
+impl IntoResponse for HostApiError {
+    fn into_response(self) -> Response {
+        (
+            self.status,
+            Json(json!({"code": self.code, "message": self.message})),
+        )
+            .into_response()
+    }
+}
+
+impl From<super::HostError> for HostApiError {
+    fn from(error: super::HostError) -> Self {
+        HostingError::Host(error).into()
+    }
+}
+
+/// The root session a request carries.
+pub struct HostAuthed {
+    pub account: HostAccount,
+    pub session: HostSession,
+}
+
+/// Resolves one root-domain endpoint's state to its Control Plane.
+///
+/// Both the account and the Space-lifecycle routers share the extractor, so
+/// either state type answers the same Host Session question.
+pub trait HostState {
+    fn control_plane(&self) -> &ControlPlane;
+}
+
+impl HostState for ControlPlane {
+    fn control_plane(&self) -> &ControlPlane {
+        self
+    }
+}
+
+impl<T: HostState + ?Sized> HostState for Arc<T> {
+    fn control_plane(&self) -> &ControlPlane {
+        (**self).control_plane()
+    }
+}
+
+impl<S: HostState + Send + Sync> FromRequestParts<S> for HostAuthed {
+    type Rejection = HostApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let hosting = state.control_plane();
+        let authenticated = match neha_net::credentials::request_credential(&parts.headers) {
+            Ok(Some(token)) => hosting
+                .store()
+                .authenticate(&super::store::hash_token(token))
+                .await
+                .ok()
+                .flatten(),
+            Ok(None) => hosting.session_from_cookie(&parts.headers).await,
+            Err(_) => {
+                return Err(HostApiError::unauthorized(
+                    "sign in to the deployment first",
+                ));
+            }
+        };
+        let Some((account, session)) = authenticated else {
+            return Err(HostApiError::unauthorized(
+                "sign in to the deployment first",
+            ));
+        };
+        Ok(Self { account, session })
+    }
+}
