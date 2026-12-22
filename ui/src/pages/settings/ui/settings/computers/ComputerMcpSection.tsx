@@ -479,10 +479,10 @@ export default function ComputerMcpSection(props: ComputerMcpSectionProps) {
                   </div>
                   <Show when={editable() && editor() === null}>
                     <div class="computer-mcp__row-actions">
-                      <Button
-                        variant="quiet"
+                      <IconButton
+                        icon="edit"
                         size="sm"
-                        ariaLabel={t("settings.rowAction", {
+                        label={t("settings.rowAction", {
                           action: t("settings.computers.mcp.edit"),
                           name: server.name,
                         })}
@@ -491,9 +491,7 @@ export default function ComputerMcpSection(props: ComputerMcpSectionProps) {
                         onClick={(event) => {
                           void openEditor({ mode: "edit", name: server.name }, event.currentTarget);
                         }}
-                      >
-                        {t("settings.computers.mcp.edit")}
-                      </Button>
+                      />
                       <InlineConfirm
                         armed={armedRemove() === server.name}
                         label={t("settings.computers.mcp.remove")}

@@ -108,12 +108,8 @@
     margin-top: var(--gap-detail);
   }
 
-  .bot-template-card__error {
-    margin: 0;
-    color: var(--danger);
-    font-size: var(--text-sm);
-    line-height: 1.45;
-    overflow-wrap: anywhere;
+  .bot-template-card__review {
+    width: 100%;
   }
 
   /* A replaced draft and a revoked link stay readable but step back: no main

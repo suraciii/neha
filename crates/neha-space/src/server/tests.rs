@@ -482,67 +482,6 @@ async fn each_5xx_logs_one_correlated_error_with_its_cause() {
 }
 
 #[tokio::test]
-async fn a_start_warns_about_legacy_vault_files_and_leaves_them() {
-    use std::sync::{Arc, Mutex};
-
-    use tracing::Subscriber;
-    use tracing::field::{Field, Visit};
-    use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
-
-    #[derive(Clone, Default)]
-    struct Fields(Arc<Mutex<Vec<Vec<String>>>>);
-    struct Record(Vec<String>);
-    impl Visit for Record {
-        fn record_str(&mut self, field: &Field, value: &str) {
-            self.0.push(format!("{}={value}", field.name()));
-        }
-        fn record_u64(&mut self, field: &Field, value: u64) {
-            self.0.push(format!("{}={value}", field.name()));
-        }
-        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-            self.0.push(format!("{}={value:?}", field.name()));
-        }
-    }
-    impl<S: Subscriber> Layer<S> for Fields {
-        fn on_event(&self, event: &tracing::Event<'_>, _context: Context<'_, S>) {
-            let mut record = Record(vec![format!("level={}", event.metadata().level())]);
-            event.record(&mut record);
-            self.0.lock().unwrap().push(record.0);
-        }
-    }
-
-    let directory = tempfile::tempdir().unwrap();
-    let home = crate::home::Home::open(directory.path()).unwrap();
-    let legacy = home
-        .root()
-        .join("secrets")
-        .join(format!("vault-{}.key", Id::new()));
-    std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
-    std::fs::write(&legacy, b"old sealed value").unwrap();
-    let fields = Fields::default();
-    let subscriber = tracing_subscriber::registry().with(fields.clone());
-    let _guard = tracing::subscriber::set_default(subscriber);
-
-    let server = super::SpaceServer::open(home)
-        .await
-        .expect("old Vault files do not fail the start");
-    drop(server);
-
-    assert!(legacy.exists(), "the old value is never deleted");
-    let events = fields.0.lock().unwrap();
-    assert!(events.iter().any(|record| {
-        record
-            .iter()
-            .any(|field| field == "event=vault.legacy_files")
-    }));
-    assert!(
-        events
-            .iter()
-            .any(|record| record.iter().any(|field| field == "level=WARN"))
-    );
-}
-
-#[tokio::test]
 async fn a_stop_waits_for_a_live_socket_before_it_returns() {
     let directory = tempfile::tempdir().unwrap();
     let home = crate::home::Home::open(directory.path()).unwrap();

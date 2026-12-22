@@ -452,9 +452,6 @@ async fn active_tick(
     if demanded(server, runtime, computer) {
         return None;
     }
-    if !matches!(server.store.workspace_archives_ready().await, Ok(true)) {
-        return None;
-    }
     // The Supervisor is the only evidence that a PVC exists: a Worker that
     // was never provisioned has nothing to archive, and an older Supervisor
     // answers the route with 404. Every preflight failure defers the durable
@@ -1908,9 +1905,6 @@ pub(crate) async fn cleanup_archived_on_startup(server: &SpaceServer, runtime: &
 /// manager loop.
 pub(crate) async fn sweep_orphans(server: &SpaceServer, runtime: &WorkerRuntime) {
     if server.is_closed() || !server.is_live_owner() {
-        return;
-    }
-    if !matches!(server.store.workspace_archives_ready().await, Ok(true)) {
         return;
     }
     cleanup_deleted_computer_archives(server, runtime).await;

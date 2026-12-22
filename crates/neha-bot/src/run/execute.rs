@@ -546,7 +546,7 @@ pub async fn finish_completion(
     } else {
         false
     };
-    let (drafts, result) = completion_drafts(
+    let drafts = completion_drafts(
         state,
         pending,
         text,
@@ -564,7 +564,7 @@ pub async fn finish_completion(
         Id::new(),
         format!("run.finish:{}", pending.run),
         drafts,
-        Some(result),
+        None,
     )
     .await?;
     runs.clear_active_run(
@@ -647,7 +647,7 @@ fn completion_drafts(
     subagents_pending: bool,
     error_code: Option<RunFailureCode>,
     error: Option<String>,
-) -> Result<(Vec<EventDraft>, Value), BotError> {
+) -> Result<Vec<EventDraft>, BotError> {
     let usage = state
         .read()
         .map_err(|_| BotError::internal("state lock"))?
@@ -688,17 +688,8 @@ fn completion_drafts(
         external_taint,
         subagents_pending,
     ));
-    let result = json!({
-        "run": pending.run,
-        "message": pending.message,
-        "status": status,
-        "reply": reply_id,
-        "silent": silent,
-        "text": text,
-        "usage": usage,
-    });
 
-    Ok((drafts, result))
+    Ok(drafts)
 }
 
 /// Constructs the final Bot Message for both live completion and recovery.
@@ -2451,7 +2442,6 @@ mod tests {
             acting: bot.owner,
             message: run.message,
             command: run.command,
-            settles_command: true,
             allow_silent: false,
             origin: neha::record::RunOrigin::User,
             quiet: false,

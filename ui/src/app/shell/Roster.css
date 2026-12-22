@@ -632,8 +632,8 @@
     color: var(--ink-3);
   }
 
-  /* The account stays on the left, Workspace on the right. The desktop
-     labels the layers mark; phones and the folded rail keep just the mark. */
+  /* The account stays on the left, Workspace on the right as one compact
+     layers mark across desktop, the folded rail, and phones. */
 
   .roster__foot {
     display: flex;
@@ -653,25 +653,18 @@
   }
 
   .roster__apps {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--gap-cluster);
-    min-height: var(--h-composer);
-    padding-inline: var(--sp-2);
+    display: grid;
+    place-items: center;
+    width: var(--h-composer);
+    height: var(--h-composer);
+    padding: 0;
     border-radius: var(--r-md);
     color: var(--ink-2);
-    font-size: var(--text-md);
-    font-weight: 500;
-    white-space: nowrap;
   }
 
   .roster__apps-mark {
     width: 18px;
     height: 18px;
-  }
-
-  .roster__apps-caret {
-    color: var(--ink-4);
   }
 
   .roster__apps[aria-expanded="true"] {
@@ -978,13 +971,8 @@
       height: 22px;
     }
     .roster__apps {
-      justify-content: center;
       width: var(--h-ctl-lg);
-      padding: 0;
-    }
-    .roster__apps-label,
-    .roster__apps-caret {
-      display: none;
+      height: var(--h-ctl-lg);
     }
     .roster__account {
       width: fit-content;
@@ -1408,17 +1396,8 @@
     }
 
     .roster--collapsed .roster__apps {
-      justify-content: center;
       width: 44px;
       height: var(--h-composer);
-      padding: 0;
-    }
-
-    /* The folded rail paints the Workspace entry as its mark alone; the
-       trigger keeps the aria-label that names it. */
-    .roster--collapsed .roster__apps-label,
-    .roster--collapsed .roster__apps-caret {
-      display: none;
     }
   }
 }

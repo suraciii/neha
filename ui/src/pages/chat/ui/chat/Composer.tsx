@@ -40,6 +40,7 @@ import Avatar from "@/shared/ui/Avatar";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
+import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import { canPostGroup } from "../../model/groupAuthority";
 import type { ModelPickerHandle } from "../BotModelPicker";
 import ChatModelValue from "../ChatModelValue";
@@ -137,6 +138,55 @@ interface DictationPress {
 const HOLD_MS = 350;
 const CANCEL_SLIDE_PX = 48;
 const LOCK_SLIDE_PX = 132;
+
+function ComposerTooltipButton(props: {
+  class: string;
+  icon: "mic" | "voice";
+  label: string;
+  tooltip: string;
+  disabled?: boolean;
+  onPointerDown?: (event: PointerEvent & { currentTarget: HTMLButtonElement }) => void;
+  onClick: (event: MouseEvent) => void;
+}) {
+  const [anchor, setAnchor] = createSignal<HTMLButtonElement>();
+  const tip = useTooltip({
+    content: () => props.tooltip,
+    anchor,
+    disabled: () => Boolean(props.disabled),
+    describe: () => false,
+    keyboardFocusOnly: true,
+  });
+
+  return (
+    <>
+      <button
+        ref={setAnchor}
+        class={props.class}
+        type="button"
+        aria-label={props.label}
+        disabled={props.disabled}
+        onMouseEnter={tip.onMouseEnter}
+        onMouseLeave={tip.onMouseLeave}
+        onPointerDown={(event) => {
+          tip.onPointerDown();
+          props.onPointerDown?.(event);
+        }}
+        onFocus={tip.onFocusIn}
+        onBlur={tip.onFocusOut}
+        onClick={props.onClick}
+      >
+        <Icon name={props.icon} size="sm" />
+      </button>
+      <TooltipPopover
+        anchor={anchor()}
+        open={tip.open()}
+        tooltipId={tip.tooltipId}
+        content={props.tooltip}
+        onClose={tip.hide}
+      />
+    </>
+  );
+}
 
 // The Chat's one Message composer: draft field, File attachment, Group mention
 // picker and reply target, queue/send captions, and send control. The page
@@ -1368,20 +1418,15 @@ export default function Composer(props: ComposerProps) {
                   )}
                 </Show>
                 <Show when={voiceSupported()}>
-                  <button
-                    class={`composer__mic${voiceEntryVisible() ? " composer__mic--label" : ""}`}
-                    type="button"
-                    aria-label={t("chatActions.dictation.start")}
-                    title={t("chatActions.dictation.startTitle")}
+                  <ComposerTooltipButton
+                    class="composer__mic"
+                    icon="mic"
+                    label={t("chatActions.dictation.start")}
+                    tooltip={t("chatActions.dictation.startTitle")}
                     disabled={micDisabled()}
                     onPointerDown={onMicPointerDown}
                     onClick={onMicClick}
-                  >
-                    <Icon name="mic" size="sm" />
-                    <Show when={voiceEntryVisible()}>
-                      <span class="composer__mic-label">{t("chatActions.dictation.label")}</span>
-                    </Show>
-                  </button>
+                  />
                 </Show>
                 <Show
                   when={voiceEntryVisible()}
@@ -1401,16 +1446,13 @@ export default function Composer(props: ComposerProps) {
                     </Button>
                   }
                 >
-                  <button
+                  <ComposerTooltipButton
                     class="composer__voice"
-                    type="button"
-                    aria-label={t("chatActions.voiceDock.open")}
-                    title={t("chatActions.voiceDock.openTitle")}
+                    icon="voice"
+                    label={t("chatActions.voiceDock.open")}
+                    tooltip={t("chatActions.voiceDock.openTitle")}
                     onClick={openVoiceDock}
-                  >
-                    <Icon name="voice" size="sm" />
-                    <span class="composer__voice-label">{t("chatActions.voiceDock.label")}</span>
-                  </button>
+                  />
                 </Show>
               </div>
             </Show>

@@ -13,29 +13,26 @@ import {
   BOT_TEMPLATE_FILE_SUFFIX,
   BOT_TEMPLATE_MEDIA_TYPE,
   type BotTemplate,
-  BotTemplateImportPlugins,
-  BotTemplateInstructionsOnlyNote,
+  BotTemplateImportReview,
   type BotTemplatePreviewResult,
-  BotTemplateScriptWarning,
-  BotTemplateSections,
-  BotTemplateWarnings,
   botTemplateUrlError,
-  computerIsOwnMachine,
   computerLabel,
   downloadBotTemplateBytes,
   hardTemplateWarnings,
+  installedTemplatePlugins,
   MAX_BOT_TEMPLATE_BYTES,
+  newBotComputerAvailable,
+  newBotComputers,
   parseBotTemplateBytes,
   previewBotTemplate,
+  selectedTemplatePluginIds,
   softTemplateWarnings,
   uploadBotTemplateBytes,
 } from "@/pages/chat";
 import type { BotPicture, Commands, Computer } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { isCurrentComputer } from "@/shared/lib/computers";
 import { invalidArgumentReason } from "@/shared/lib/errors";
 import Button from "@/shared/ui/Button";
-import Checkbox from "@/shared/ui/Checkbox";
 import DialogShell from "@/shared/ui/DialogShell";
 import { Field, Input, Select, Textarea } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
@@ -60,9 +57,8 @@ function urlPreviewErrorText(reason: unknown): string {
 // its way cannot be taken back.
 //
 // A blank Bot and one created from an uploaded `.neha-bot` share this dialog:
-// the template mode reads and uploads the file or fetches a public template
-// link, previews what will land, and lets the owner adjust the name, Computer,
-// and plugin choices before create.
+// the template mode reads and uploads the file, previews what will land, and
+// lets the owner adjust the name, Computer, and plugin choices before create.
 //
 // The wide viewport centres the dialog over the client. On a phone the same
 // dialog rises from the bottom as a sheet: the fields scroll on their own, and
@@ -97,7 +93,6 @@ export default function NewBotForm(props: {
   const [templateSource, setTemplateSource] = createSignal<"file" | "url">("file");
   const [name, setName] = createSignal("");
   let nameInput: HTMLInputElement | undefined;
-  let templateNameInput: HTMLInputElement | undefined;
   let templateFileInput: HTMLInputElement | undefined;
   const freshPicture = () => randomPicture(loadPreferredEngine(), { colour: "violet" });
   const [draftPicture, setDraftPicture] = createSignal<BotPicture>(freshPicture());
@@ -115,10 +110,6 @@ export default function NewBotForm(props: {
   const computerId = createUniqueId();
   const computerHintId = createUniqueId();
   const descriptionId = createUniqueId();
-  const templateNameId = createUniqueId();
-  const templateDescriptionId = createUniqueId();
-  const templateComputerId = createUniqueId();
-  const templateComputerHintId = createUniqueId();
   const templateUrlId = createUniqueId();
 
   // The uploaded template for this dialog: the digest the Space answered, the
@@ -130,9 +121,13 @@ export default function NewBotForm(props: {
     template: BotTemplate | null;
     preview: BotTemplatePreviewResult;
   } | null>(null);
+  const [templateFileName, setTemplateFileName] = createSignal("");
   const [templateName, setTemplateName] = createSignal("");
-  const [templateUrl, setTemplateUrl] = createSignal("");
+  // A machine chosen for a blank Bot is not consent to use it for an
+  // imported one. Replacing the file also starts with the default Home.
+  const [templateComputer, setTemplateComputer] = createSignal("");
   const [templateError, setTemplateError] = createSignal<string | null>(null);
+  const [templateUrl, setTemplateUrl] = createSignal("");
   const [templateBusy, setTemplateBusy] = createSignal(false);
   const [selectedPlugins, setSelectedPlugins] = createSignal<ReadonlySet<string>>(
     new Set<string>(),
@@ -146,7 +141,7 @@ export default function NewBotForm(props: {
   // The dialog opens on the name field; DialogShell keeps the keyboard in the
   // surface and refuses Escape while a create is on its way.
   createTrackedEffect(() => {
-    queueMicrotask(() => (templateNameInput ?? nameInput)?.focus());
+    queueMicrotask(() => nameInput?.focus());
   });
 
   // Once a name is typed, an untouched coat colour follows the trimmed name
@@ -157,15 +152,8 @@ export default function NewBotForm(props: {
     if (colourTouched() || trimmedName() === "" || !("colour" in base)) return base;
     return { ...base, colour: botColour(trimmedName()) };
   };
-  // A new Bot's Home may be any Computer its owner operates: Local or SSH.
-  // The Space's default Computer is already the empty choice above them, so
-  // it is not listed a second time.
-  const machines = () =>
-    props.computers.filter(
-      (known) => !known.space && computerIsOwnMachine(known) && isCurrentComputer(known),
-    );
-  const unavailable = () =>
-    computer() !== "" && !machines().some((known) => known.id === computer() && known.online);
+  const machines = () => newBotComputers(props.computers);
+  const unavailable = () => !newBotComputerAvailable(machines(), computer());
   const offlineHint = () =>
     machines().some((known) => !known.online) ? t("bots.new.computer.offline") : undefined;
   const blank = () => name().trim() === "";
@@ -185,7 +173,9 @@ export default function NewBotForm(props: {
   function resetTemplate(): void {
     uploadGeneration += 1;
     setLoadedTemplate(null);
+    setTemplateFileName("");
     setTemplateName("");
+    setTemplateComputer("");
     setTemplateError(null);
     setTemplateBusy(false);
     setSelectedPlugins(new Set<string>());
@@ -193,11 +183,10 @@ export default function NewBotForm(props: {
   }
 
   function changeTemplateSource(next: "file" | "url"): void {
-    if (next === templateSource()) return;
     setRefused(null);
     setNameError(null);
-    setTemplateSource(next);
     resetTemplate();
+    setTemplateSource(next);
   }
 
   function resetBlank(): void {
@@ -219,19 +208,6 @@ export default function NewBotForm(props: {
     });
   }
 
-  function selectedPluginIds(): string[] {
-    const current = loadedTemplate();
-    if (current === null) return [];
-    const chosen = selectedPlugins();
-    return current.preview.plugins
-      .filter(
-        (plugin) =>
-          chosen.has(plugin.plugin_id) &&
-          (plugin.state === "installed" || (plugin.state === "available" && plugin.can_install)),
-      )
-      .map((plugin) => plugin.plugin_id);
-  }
-
   const templateHardBlocked = () => {
     const current = loadedTemplate();
     if (current === null) return false;
@@ -246,12 +222,12 @@ export default function NewBotForm(props: {
   const templateReady = () => {
     const current = loadedTemplate();
     if (current === null || current.template === null || templateBusy() || sending()) return false;
+    if (current.preview.file !== current.digest) return false;
     if (props.commands === undefined || props.onCreateFromTemplate === undefined) return false;
     if (templateName().trim() === "") return false;
     if (templateHardBlocked()) return false;
     if (templateSoftWarnings().length > 0 && !confirmed()) return false;
-    if (unavailable()) return false;
-    return true;
+    return newBotComputerAvailable(machines(), templateComputer());
   };
 
   // Reads a chosen or dropped file: checks its suffix and size, uploads the
@@ -259,15 +235,10 @@ export default function NewBotForm(props: {
   // bytes for the full contents the preview summarizes.
   async function readTemplateFile(file: File): Promise<void> {
     if (sending() || templateBusy()) return;
-    const current = ++uploadGeneration;
-    setTemplateError(null);
+    resetTemplate();
+    const current = uploadGeneration;
     setRefused(null);
     setNameError(null);
-    setLoadedTemplate(null);
-    setTemplateName("");
-    setTemplateBusy(false);
-    setConfirmed(false);
-    setSelectedPlugins(new Set<string>());
     if (!file.name.toLowerCase().endsWith(BOT_TEMPLATE_FILE_SUFFIX)) {
       setTemplateError(t("bots.new.template.invalidFile"));
       return;
@@ -281,6 +252,7 @@ export default function NewBotForm(props: {
       return;
     }
     const checkCommands = props.commands;
+    setTemplateFileName(file.name);
     setTemplateBusy(true);
     try {
       let bytes: Uint8Array;
@@ -317,6 +289,11 @@ export default function NewBotForm(props: {
         return;
       }
       if (current !== uploadGeneration) return;
+      if (checked.file !== digest) {
+        // A preview for another digest cannot stand for this file.
+        setTemplateError(t("bots.new.template.previewFailed"));
+        return;
+      }
       const blocked = checked.hard_blocked || hardTemplateWarnings(checked.warnings).length > 0;
       if (blocked) {
         // The scan blocked this template: keep every raw field out of the DOM
@@ -334,13 +311,7 @@ export default function NewBotForm(props: {
       }
       setLoadedTemplate({ digest, template: parsed, preview: checked });
       setTemplateName(parsed.name);
-      setSelectedPlugins(
-        new Set<string>(
-          checked.plugins
-            .filter((plugin) => plugin.state === "installed")
-            .map((plugin) => plugin.plugin_id),
-        ),
-      );
+      setSelectedPlugins(installedTemplatePlugins(checked));
       setConfirmed(false);
     } finally {
       if (current === uploadGeneration) setTemplateBusy(false);
@@ -358,7 +329,9 @@ export default function NewBotForm(props: {
     setRefused(null);
     setNameError(null);
     setLoadedTemplate(null);
+    setTemplateFileName("");
     setTemplateName("");
+    setTemplateComputer("");
     setTemplateBusy(false);
     setConfirmed(false);
     setSelectedPlugins(new Set<string>());
@@ -420,13 +393,7 @@ export default function NewBotForm(props: {
       }
       setLoadedTemplate({ digest: checked.file, template: parsed, preview: checked });
       setTemplateName(parsed.name);
-      setSelectedPlugins(
-        new Set<string>(
-          checked.plugins
-            .filter((plugin) => plugin.state === "installed")
-            .map((plugin) => plugin.plugin_id),
-        ),
-      );
+      setSelectedPlugins(installedTemplatePlugins(checked));
       setConfirmed(false);
     } finally {
       if (current === uploadGeneration) setTemplateBusy(false);
@@ -443,12 +410,12 @@ export default function NewBotForm(props: {
       setRefused(null);
       setTemplateError(null);
       setSending(true);
-      const chosen = computer();
+      const chosen = templateComputer();
       const said = await props.onCreateFromTemplate?.(
         current.digest,
         templateName().trim(),
         chosen === "" ? undefined : chosen,
-        selectedPluginIds(),
+        selectedTemplatePluginIds(current.preview, selectedPlugins()),
       );
       setSending(false);
       if (said === null || said === undefined) {
@@ -661,47 +628,48 @@ export default function NewBotForm(props: {
           onChange={changeTemplateSource}
         />
         <Show when={templateSource() === "file"} fallback={urlPicker()}>
-          <fieldset
-            class="create-bot__template-drop"
-            onDragOver={(event) => {
-              event.preventDefault();
-            }}
-            onDrop={(event) => {
-              event.preventDefault();
-              if (sending() || templateBusy()) return;
-              const file = event.dataTransfer?.files?.[0];
-              if (file) void readTemplateFile(file);
-            }}
-          >
-            <legend class="sr-only">{t("bots.new.template.choose")}</legend>
-            <Icon name="file" size="md" />
-            <p class="create-bot__template-drop-text">{t("bots.new.template.drop")}</p>
-            <Button
-              variant="quiet"
-              size="sm"
-              icon="file"
-              disabled={sending() || templateBusy()}
-              onClick={() => templateFileInput?.click()}
-            >
-              {current() === null ? t("bots.new.template.choose") : t("bots.new.template.replace")}
-            </Button>
-            <input
-              ref={(element) => {
-                templateFileInput = element;
+          <Show when={current() === null}>
+            <fieldset
+              class="create-bot__template-drop"
+              onDragOver={(event) => {
+                event.preventDefault();
               }}
-              class="create-bot__template-input"
-              type="file"
-              name="bot_template_file"
-              accept={`.neha-bot,${BOT_TEMPLATE_MEDIA_TYPE}`}
-              aria-label={t("bots.new.template.choose")}
-              disabled={sending() || templateBusy()}
-              onChange={(event) => {
-                const file = event.currentTarget.files?.[0];
-                event.currentTarget.value = "";
+              onDrop={(event) => {
+                event.preventDefault();
+                if (sending() || templateBusy()) return;
+                const file = event.dataTransfer?.files?.[0];
                 if (file) void readTemplateFile(file);
               }}
-            />
-          </fieldset>
+            >
+              <legend class="sr-only">{t("bots.new.template.choose")}</legend>
+              <Icon name="file" size="md" />
+              <Button
+                variant="quiet"
+                size="sm"
+                icon="file"
+                disabled={sending() || templateBusy()}
+                onClick={() => templateFileInput?.click()}
+              >
+                {t("bots.new.template.choose")}
+              </Button>
+            </fieldset>
+          </Show>
+          <input
+            ref={(element) => {
+              templateFileInput = element;
+            }}
+            class="create-bot__template-input"
+            type="file"
+            name="bot_template_file"
+            accept={`.neha-bot,${BOT_TEMPLATE_MEDIA_TYPE}`}
+            aria-label={t("bots.new.template.choose")}
+            disabled={sending() || templateBusy()}
+            onChange={(event) => {
+              const file = event.currentTarget.files?.[0];
+              event.currentTarget.value = "";
+              if (file) void readTemplateFile(file);
+            }}
+          />
         </Show>
         <Show when={templateBusy()}>
           <p class="create-bot__template-status" role="status">
@@ -717,83 +685,34 @@ export default function NewBotForm(props: {
         </Show>
         <Show when={current()}>
           {(loaded) => (
-            <>
-              <Show when={templateHardBlocked() ? null : loaded().template}>
-                {(template) => (
-                  <>
-                    <div class="create-bot__template-head">
-                      <BotAvatar
-                        name={templateName() || template().name}
-                        picture={template().picture}
-                        size="lg"
-                        class="create-bot__template-avatar"
-                      />
-                      <Field
-                        forId={templateNameId}
-                        label={t("setup.bot.name")}
-                        error={
-                          templateName().trim() === "" ? t("bots.new.nameRequired") : undefined
-                        }
-                      >
-                        <Input
-                          ref={(element) => {
-                            templateNameInput = element;
-                          }}
-                          id={templateNameId}
-                          name="bot_template_name"
-                          type="text"
-                          maxlength={120}
-                          value={templateName()}
-                          disabled={sending() || templateBusy()}
-                          onInput={(event) => setTemplateName(event.currentTarget.value)}
-                        />
-                      </Field>
-                    </div>
-                    <Field forId={templateDescriptionId} label={t("bot.settings.description")}>
-                      <Input
-                        id={templateDescriptionId}
-                        name="bot_template_description"
-                        type="text"
-                        value={template().description}
-                        readonly
-                        disabled={sending() || templateBusy()}
-                      />
-                    </Field>
-                    {computerField(templateComputerId, templateComputerHintId)}
-                    <BotTemplateScriptWarning count={loaded().preview.template.skill_scripts} />
-                    <Show when={loaded().preview.skills_instructions_only}>
-                      <BotTemplateInstructionsOnlyNote />
-                    </Show>
-                    <BotTemplateSections
-                      template={template()}
-                      disabled={sending() || templateBusy()}
-                    />
-                    <BotTemplateImportPlugins
-                      plugins={loaded().preview.plugins}
-                      canInstallPlugins={loaded().preview.can_install_plugins}
-                      selected={selectedPlugins()}
-                      onToggle={togglePlugin}
-                      disabled={sending() || templateBusy()}
-                    />
-                  </>
-                )}
-              </Show>
-              <BotTemplateWarnings
-                warnings={loaded().preview.warnings}
-                hardBlocked={templateHardBlocked()}
-              />
-              <Show when={!templateHardBlocked() && templateSoftWarnings().length > 0}>
-                <Checkbox
-                  class="create-bot__template-confirm"
-                  name="template_confirm"
-                  checked={confirmed()}
-                  disabled={sending() || templateBusy()}
-                  onChange={(checked) => setConfirmed(checked)}
-                >
-                  <span>{t("bot.template.warnings.confirm")}</span>
-                </Checkbox>
-              </Show>
-            </>
+            <BotTemplateImportReview
+              file={loaded().digest}
+              template={loaded().template}
+              preview={loaded().preview}
+              name={templateName()}
+              nameInputName="bot_template_name"
+              onNameChange={(value) => {
+                setTemplateName(value);
+                setConfirmed(false);
+              }}
+              computers={props.computers}
+              computer={templateComputer()}
+              computerSelectName="bot_computer"
+              onComputerChange={(value) => {
+                setTemplateComputer(value);
+                setConfirmed(false);
+              }}
+              selectedPlugins={selectedPlugins()}
+              onTogglePlugin={(pluginId, checked) => {
+                togglePlugin(pluginId, checked);
+                setConfirmed(false);
+              }}
+              confirmed={confirmed()}
+              onConfirmedChange={setConfirmed}
+              disabled={sending() || templateBusy()}
+              originName={templateSource() === "file" ? templateFileName() : templateUrl().trim()}
+              onReplace={templateSource() === "file" ? () => templateFileInput?.click() : undefined}
+            />
           )}
         </Show>
       </>

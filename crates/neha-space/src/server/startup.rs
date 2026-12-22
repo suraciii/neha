@@ -326,7 +326,6 @@ async fn open_services(
         )
         .await?,
     );
-    warn_legacy_vault_files(home);
     let push_contact = public_url
         .map(str::to_owned)
         .unwrap_or_else(|| "mailto:neha@localhost".to_owned());
@@ -1959,46 +1958,6 @@ async fn wake_space(
     }
     server.wake();
     StatusCode::NO_CONTENT.into_response()
-}
-
-/// Notes old Vault files without importing or deleting them.
-///
-/// SQLite is authoritative after the upgrade. Old files may be the only copy of
-/// a pre-upgrade value, so the start leaves them in place and tells the operator
-/// that affected entries need to be filled again.
-fn warn_legacy_vault_files(home: &Home) {
-    let directory = home.root().join("secrets");
-    let listing = match std::fs::read_dir(&directory) {
-        Ok(listing) => listing,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
-        Err(error) => {
-            tracing::warn!(
-                target: "neha::vault",
-                event = "vault.legacy_files.unreadable",
-                error = %error,
-                "cannot check for old Vault files; the start continues"
-            );
-            return;
-        }
-    };
-    let mut found = 0usize;
-    for file in listing.flatten() {
-        if file
-            .file_name()
-            .to_str()
-            .is_some_and(|name| name.starts_with("vault-") && name.ends_with(".key"))
-        {
-            found += 1;
-        }
-    }
-    if found > 0 {
-        tracing::warn!(
-            target: "neha::vault",
-            event = "vault.legacy_files",
-            files = found,
-            "old Vault files are ignored; affected entries need to be filled again"
-        );
-    }
 }
 
 /// Binds a home on loopback and starts serving it.

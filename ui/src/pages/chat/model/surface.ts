@@ -157,7 +157,7 @@ export interface ChatShellPorts {
     // A Group's Members sheet opened from outside the Chat.
     groupMembersRequest: Accessor<GroupMembersRequest | null>;
     clearGroupMembersRequest: () => void;
-    // A Share as template click navigates to the Bot's Chat and leaves one
+    // An explicit request to prepare a copy navigates to the Bot's Chat and leaves one
     // request here; the page sends the curation prompt only when the composer,
     // Run, and draft state allow it, then clears the request.
     templateSharePrompt: Accessor<{ bot: string; chat: string } | null>;

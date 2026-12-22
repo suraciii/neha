@@ -151,18 +151,25 @@ function defaultPicker(): HTMLElement | null {
 }
 
 describe("App management", () => {
-  it("lets the Bot owner set the Group response mode", async () => {
+  it("rolls back a refused Group response change and retries it without changing who can use the Bot", async () => {
     ordinaryBot();
     const view = await openChat();
     await openBotPanel(view);
-    await openBotTab(view, "share");
     const group = element(view, 'fieldset[aria-label="Group response mode"]');
     const modes = () => Array.from(group.querySelectorAll<HTMLButtonElement>("button"));
     expect(modes()[0]?.getAttribute("aria-pressed")).toBe("true");
+    space.refuse.bot_update = new ProtocolError("unavailable", "update is unavailable");
+    flush(() => fireEvent.click(modes()[1] as HTMLButtonElement));
+    await waitFor(() => expect(space.asked).toContain("bot_update"));
+    await waitFor(() => expect(modes()[0]?.getAttribute("aria-pressed")).toBe("true"));
     expect(modes()[1]?.getAttribute("aria-pressed")).toBe("false");
+    expect(space.bot.response_mode).toBe("mentions");
+
+    delete space.refuse.bot_update;
     flush(() => fireEvent.click(modes()[1] as HTMLButtonElement));
     await waitFor(() => expect(space.updates).toContainEqual({ bot: "b1", response_mode: "all" }));
     await waitFor(() => expect(modes()[1]?.getAttribute("aria-pressed")).toBe("true"));
+    expect(space.sharings).toEqual([]);
   });
 
   it("confirms before the owner deletes a Bot", async () => {
@@ -1606,6 +1613,7 @@ describe("App management", () => {
 
     // The next refresh says the cache is unchanged. It must still read the
     // directory so a failed earlier list cannot leave the form stale forever.
+    await waitFor(() => expect(button(view, "Refresh catalog").disabled).toBe(false));
     space.refuse.catalog_list = undefined;
     space.catalogRefreshChanged = false;
     space.vendors = [openaiVendor];
@@ -1647,6 +1655,7 @@ describe("App management", () => {
     expect(view.baseElement.querySelector(".field__error")).toBeNull();
 
     // Restoring the old vendor must not resurrect its forgotten selection.
+    await waitFor(() => expect(button(view, "Refresh catalog").disabled).toBe(false));
     space.vendors = [openaiVendor, anthropic];
     press(view, "Refresh catalog");
     await waitFor(() => expect(space.catalogRefreshes).toBe(2));

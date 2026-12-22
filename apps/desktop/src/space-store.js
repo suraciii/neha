@@ -1,8 +1,8 @@
 // The desktop shell's shared configuration, saved model, and Space services.
 //
-// Paths, the saved Space list, preferences and legacy archives live here with
-// the catalog sync and add/remove operations that the windows and IPC layers
-// call. The composition root hands this module the shared shell context.
+// Paths, the saved Space list, and preferences live here with the catalog sync
+// and add/remove operations that the windows and IPC layers call. The
+// composition root hands this module the shared shell context.
 
 const { CHANNELS } = require("./ipc-channels");
 const {

@@ -82,7 +82,7 @@
   .space-usage__block-head {
     display: flex;
     flex-wrap: wrap;
-    align-items: baseline;
+    align-items: center;
     justify-content: space-between;
     gap: var(--sp-1) var(--sp-3);
   }

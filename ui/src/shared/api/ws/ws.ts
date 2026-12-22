@@ -479,8 +479,6 @@ export class Commands {
   private serverVersion: number | null = null;
   // The Space can start a subscription at its current end without scanning history.
   private subscribeTail = false;
-  // The capability strings the Space advertised in its hello.
-  private serverCapabilities = new Set<string>();
 
   /** Whether the Space's hello has landed, so it speaks this build's protocol. */
   supportsStandingWork(): boolean {
@@ -915,10 +913,8 @@ export class Commands {
               this.clearReconnectTimer();
               this.helloReject = null;
               this.serverVersion = frame.version ?? null;
-              this.serverCapabilities = new Set(
-                Array.isArray(frame.capabilities) ? frame.capabilities : [],
-              );
-              this.subscribeTail = this.serverCapabilities.has("subscribe_tail");
+              this.subscribeTail =
+                Array.isArray(frame.capabilities) && frame.capabilities.includes("subscribe_tail");
               helloResolve();
             } else if (frame?.type === "protocol_error") {
               socket.removeEventListener("message", onHello);

@@ -210,7 +210,6 @@ pub(super) fn pending(state: &State, bot: Id, chat: Id, acting: Id) -> PendingRu
         acting,
         message: Id::new(),
         command: Id::new(),
-        settles_command: true,
         allow_silent: false,
         origin: neha::record::RunOrigin::User,
         quiet: false,

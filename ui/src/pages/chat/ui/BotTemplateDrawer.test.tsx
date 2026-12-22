@@ -320,11 +320,24 @@ async function waitForLoaded(view: { baseElement: HTMLElement }) {
   );
 }
 
-async function waitForDrawerSettled(view: { baseElement: HTMLElement }) {
-  await waitFor(() => expect(document.querySelector(".bot-template-drawer")).not.toBeNull());
+async function waitForDraftLoaded(view: { baseElement: HTMLElement }) {
   await waitFor(() =>
-    expect(view.baseElement.querySelector(".bot-template-drawer__status")).toBeNull(),
+    expect(view.baseElement.querySelector("[data-bot-copy-contents]")).not.toBeNull(),
   );
+}
+
+function draftSaveButton(view: { baseElement: HTMLElement }): HTMLButtonElement {
+  const button = view.baseElement.querySelector<HTMLButtonElement>("[data-bot-copy-save]");
+  if (!button) throw new Error("no draft save action");
+  return button;
+}
+
+function openDraftEdit(view: { baseElement: HTMLElement }): void {
+  click(view.baseElement.querySelector("[data-bot-copy-edit]"));
+}
+
+function openDraftContents(view: { baseElement: HTMLElement }): void {
+  click(view.baseElement.querySelector("[data-bot-copy-contents] summary"));
 }
 
 function confirmCheckbox(view: { baseElement: HTMLElement }): HTMLInputElement | null {
@@ -363,19 +376,26 @@ describe("BotTemplateDrawer in draft mode", () => {
       commands: commands.commands,
       plan: { exportResult },
     });
-    await waitForLoaded(view);
+    await waitForDraftLoaded(view);
 
-    expect(view.baseElement.textContent).toContain("Template details");
-    expect(view.baseElement.textContent).toContain("Uncheck anything that should not be shared.");
+    expect(view.baseElement.textContent).toContain("Share a copy");
+    expect(view.baseElement.textContent).toContain("Copy contents");
+    expect(view.baseElement.textContent).toContain("No chats, files, or accounts.");
+    expect(view.baseElement.textContent).toContain("A shared file can't be taken back.");
     expect(view.baseElement.textContent).toContain("Answer in Chinese.");
     expect(view.baseElement.textContent).toContain("This template includes skill scripts.");
     expect(view.baseElement.textContent).not.toContain("Possible personal details");
+    expect(view.baseElement.querySelector('input[name="template_name"]')).toBeNull();
+
+    openDraftEdit(view);
     const name = view.baseElement.querySelector<HTMLInputElement>('input[name="template_name"]');
     const description = view.baseElement.querySelector<HTMLInputElement>(
       'input[name="template_description"]',
     );
     expect(name?.value).toBe("Cart");
     expect(description?.value).toBe("Keeps a shopping list.");
+    openDraftContents(view);
+    expect(view.baseElement.textContent).toContain("Uncheck anything that should not be shared.");
     expect(
       view.baseElement.querySelector<HTMLInputElement>('input[name="template_guideline_0"]')
         ?.checked,
@@ -387,8 +407,8 @@ describe("BotTemplateDrawer in draft mode", () => {
       view.baseElement.querySelector<HTMLInputElement>('input[name="template_plugin_office"]')
         ?.checked,
     ).toBe(true);
-    expect(primaryButton().disabled).toBe(false);
-    expect(primaryButton().textContent).toBe("Download .neha-bot");
+    expect(draftSaveButton(view).disabled).toBe(false);
+    expect(draftSaveButton(view).textContent).toContain("Save copy file");
 
     typeInto(name, "Cart Copy");
     typeInto(description, "Clean cart.");
@@ -403,14 +423,14 @@ describe("BotTemplateDrawer in draft mode", () => {
 
     // The first press uploads and exports; the export answer's soft warning is
     // authoritative for this revision and blocks the download until confirmed.
-    click(primaryButton());
+    click(draftSaveButton(view));
     await waitFor(() =>
       expect(view.baseElement.textContent).toContain("Possible personal details"),
     );
     expect(view.baseElement.textContent).toContain("guidelines[0]");
     expect(view.baseElement.textContent).toContain("a***@example.com");
     expect(confirmCheckbox(view)?.checked).toBe(false);
-    expect(primaryButton().disabled).toBe(true);
+    expect(draftSaveButton(view).disabled).toBe(true);
     expect(createObjectURL).not.toHaveBeenCalled();
     expect(anchorClicks).toEqual([]);
     expect(calls.some((call) => call.url === `/api/bot-template/files/${EXPORT_DIGEST}`)).toBe(
@@ -448,9 +468,9 @@ describe("BotTemplateDrawer in draft mode", () => {
     // Confirming the unchanged revision reruns the upload and export, then
     // downloads the file the export returned.
     click(confirmCheckbox(view));
-    await waitFor(() => expect(primaryButton().disabled).toBe(false));
-    click(primaryButton());
-    await waitFor(() => expect(view.baseElement.textContent).toContain("Downloaded Cart.neha-bot"));
+    await waitFor(() => expect(draftSaveButton(view).disabled).toBe(false));
+    click(draftSaveButton(view));
+    await waitFor(() => expect(view.baseElement.textContent).toContain("Saved Cart.neha-bot"));
     expect(commands.calls.filter((call) => call.name === "bot_template_export")).toHaveLength(2);
     expect(calls.filter((call) => call.method === "POST")).toHaveLength(2);
     expect(calls.some((call) => call.url === `/api/bot-template/files/${EXPORT_DIGEST}`)).toBe(
@@ -473,9 +493,10 @@ describe("BotTemplateDrawer in draft mode", () => {
       commands: commands.commands,
       plan: { exportResult },
     });
-    await waitForLoaded(view);
+    await waitForDraftLoaded(view);
+    openDraftEdit(view);
     typeInto(view.baseElement.querySelector('input[name="template_description"]'), "Clean cart.");
-    click(primaryButton());
+    click(draftSaveButton(view));
     await waitFor(() =>
       expect(anchorClicks).toEqual([{ href: "blob:template", download: "Cart.neha-bot" }]),
     );
@@ -490,14 +511,14 @@ describe("BotTemplateDrawer in draft mode", () => {
       commands: commands.commands,
       plan: { preview, exportResult },
     });
-    await waitForLoaded(view);
+    await waitForDraftLoaded(view);
     expect(view.baseElement.textContent).toContain("Possible personal details");
     expect(confirmCheckbox(view)?.checked).toBe(false);
-    expect(primaryButton().disabled).toBe(true);
+    expect(draftSaveButton(view).disabled).toBe(true);
 
     click(confirmCheckbox(view));
-    await waitFor(() => expect(primaryButton().disabled).toBe(false));
-    click(primaryButton());
+    await waitFor(() => expect(draftSaveButton(view).disabled).toBe(false));
+    click(draftSaveButton(view));
     await waitFor(() => expect(anchorClicks).toHaveLength(1));
     expect(commands.calls.filter((call) => call.name === "bot_template_export")).toHaveLength(1);
     const downloads = () =>
@@ -505,6 +526,7 @@ describe("BotTemplateDrawer in draft mode", () => {
     expect(downloads()).toBe(1);
 
     // An edit invalidates the stale findings and the earlier confirmation.
+    openDraftEdit(view);
     typeInto(
       view.baseElement.querySelector('input[name="template_description"]'),
       "Clean cart again.",
@@ -513,22 +535,22 @@ describe("BotTemplateDrawer in draft mode", () => {
       expect(view.baseElement.textContent).not.toContain("Possible personal details"),
     );
     expect(confirmCheckbox(view)).toBeNull();
-    expect(primaryButton().disabled).toBe(false);
+    expect(draftSaveButton(view).disabled).toBe(false);
 
     // The next press rescans the edited template and needs a fresh confirm.
-    click(primaryButton());
+    click(draftSaveButton(view));
     await waitFor(() =>
       expect(view.baseElement.textContent).toContain("Possible personal details"),
     );
     expect(confirmCheckbox(view)?.checked).toBe(false);
-    expect(primaryButton().disabled).toBe(true);
+    expect(draftSaveButton(view).disabled).toBe(true);
     expect(commands.calls.filter((call) => call.name === "bot_template_export")).toHaveLength(2);
     expect(downloads()).toBe(1);
     expect(anchorClicks).toHaveLength(1);
 
     click(confirmCheckbox(view));
-    await waitFor(() => expect(primaryButton().disabled).toBe(false));
-    click(primaryButton());
+    await waitFor(() => expect(draftSaveButton(view).disabled).toBe(false));
+    click(draftSaveButton(view));
     await waitFor(() => expect(anchorClicks).toHaveLength(2));
     expect(commands.calls.filter((call) => call.name === "bot_template_export")).toHaveLength(3);
   });
@@ -544,12 +566,13 @@ describe("BotTemplateDrawer in draft mode", () => {
       commands: commands.commands,
       plan: { uploadError },
     });
-    await waitForLoaded(view);
+    await waitForDraftLoaded(view);
+    openDraftEdit(view);
     typeInto(
       view.baseElement.querySelector('input[name="template_description"]'),
       "Email me at a@example.com",
     );
-    click(primaryButton());
+    click(draftSaveButton(view));
     await waitFor(() =>
       expect(
         view.baseElement.querySelector<HTMLElement>("[data-template-action-error]")?.textContent,
@@ -561,7 +584,7 @@ describe("BotTemplateDrawer in draft mode", () => {
     expect(anchorClicks).toEqual([]);
   });
 
-  it("hides raw template contents and disables download when the preview reports a hard block", async () => {
+  it("hides raw template contents and offers no action when the preview reports a hard block", async () => {
     const hardPreview = previewOf({
       hard_blocked: true,
       warnings: [
@@ -578,7 +601,6 @@ describe("BotTemplateDrawer in draft mode", () => {
       commands: commands.commands,
       plan: { preview: hardPreview },
     });
-    await waitForDrawerSettled(view);
     await waitFor(() => expect(view.baseElement.textContent).toContain("Credentials found"));
     expect(view.baseElement.textContent).toContain("This template contains credentials");
     expect(view.baseElement.textContent).toContain("instructions");
@@ -589,13 +611,45 @@ describe("BotTemplateDrawer in draft mode", () => {
     expect(view.baseElement.textContent).not.toContain("Prefer Taobao.");
     expect(view.baseElement.textContent).not.toContain("Compare two headphones.");
     expect(view.baseElement.textContent).not.toContain("Connect email.");
+    expect(view.baseElement.querySelector("[data-bot-copy-contents]")).toBeNull();
+    expect(view.baseElement.querySelector("[data-bot-copy-save]")).toBeNull();
+    expect(view.baseElement.querySelector(".bot-template-drawer .dialog__foot")).toBeNull();
     expect(view.baseElement.querySelector('input[name="template_name"]')).toBeNull();
     expect(view.baseElement.querySelector('input[name="template_description"]')).toBeNull();
     expect(view.baseElement.querySelector('input[name="template_confirm"]')).toBeNull();
-    expect(primaryButton().disabled).toBe(true);
-    click(primaryButton());
     expect(calls.filter((call) => call.method === "POST")).toEqual([]);
     expect(commands.calls.some((call) => call.name === "bot_template_export")).toBe(false);
+  });
+
+  it("keeps the sheet busy and ignores close and backdrop during a save", async () => {
+    let resolveExport: ((value: BotTemplateExportResult) => void) | undefined;
+    const deferred = new Promise<BotTemplateExportResult>((resolve) => {
+      resolveExport = resolve;
+    });
+    const preview = previewOf();
+    const calls: string[] = [];
+    const command = vi.fn(async (name: string) => {
+      calls.push(name);
+      if (name === "bot_template_preview") return preview;
+      if (name === "bot_template_export") return deferred;
+      throw new Error(`unexpected command ${name}`);
+    });
+    const onClose = vi.fn();
+    const { view } = mountDrawer({
+      commands: { command } as unknown as Commands,
+      onClose,
+    });
+    await waitForDraftLoaded(view);
+    click(draftSaveButton(view));
+    await waitFor(() => expect(calls).toContain("bot_template_export"));
+    const dialog = document.querySelector<HTMLElement>(".bot-template-drawer");
+    expect(dialog?.getAttribute("aria-busy")).toBe("true");
+    expect(dialog?.querySelector<HTMLButtonElement>(".dialog__close")?.disabled).toBe(true);
+    fireEvent.pointerDown(document.querySelector(".dialog-layer") as HTMLElement);
+    expect(onClose).not.toHaveBeenCalled();
+    flush(() => resolveExport?.({ ...exportResult, warnings: [] }));
+    await waitFor(() => expect(anchorClicks).toHaveLength(1));
+    expect(dialog?.getAttribute("aria-busy")).toBe("false");
   });
 });
 
@@ -645,15 +699,13 @@ describe("BotTemplateDrawer public template link", () => {
     const harness = mountHosted({
       afterPublish: (setLink) => setLink(activeStatus()),
     });
-    await waitForLoaded(harness.view);
+    await waitForDraftLoaded(harness.view);
     const root = harness.view.baseElement;
     expect(primaryButton().textContent).toBe("Publish");
     expect(root.querySelector("[data-template-publish-hint]")?.textContent).toContain(
       "Publishing creates a public link anyone can import from",
     );
-    expect(root.querySelector(".bot-template-drawer__secondary .btn")?.textContent).toBe(
-      "Download .neha-bot",
-    );
+    expect(root.querySelector("[data-bot-copy-save]")?.textContent).toBe("Save copy file");
 
     click(primaryButton());
     await waitFor(() => expect(harness.onPublished).toHaveBeenCalled());
@@ -666,7 +718,7 @@ describe("BotTemplateDrawer public template link", () => {
     const upload = harness.calls.find((call) => call.method === "POST");
     expect(upload?.url).toBe("/api/bot-template/files");
 
-    await waitFor(() => expect(primaryButton().textContent).toBe("Download .neha-bot"));
+    await waitFor(() => expect(primaryButton().textContent).toBe("Save copy file"));
     expect(root.textContent).toContain("Published. The link now shows this template.");
     const link = root.querySelector<HTMLElement>('[data-template-link="active"]');
     expect(link?.querySelector(".bot-template-link__address")?.textContent).toBe(
@@ -688,7 +740,7 @@ describe("BotTemplateDrawer public template link", () => {
       link: activeStatus({ snapshot: OTHER_DIGEST }),
       afterPublish: (setLink) => setLink(activeStatus({ snapshot: EXPORT_DIGEST })),
     });
-    await waitForLoaded(harness.view);
+    await waitForDraftLoaded(harness.view);
     const root = harness.view.baseElement;
     expect(primaryButton().textContent).toBe("Update link");
     expect(root.querySelector("[data-template-publish-hint]")?.textContent).toBe(
@@ -703,7 +755,7 @@ describe("BotTemplateDrawer public template link", () => {
     expect(
       harness.commands.calls.find((call) => call.name === "bot_template_publish")?.args,
     ).toEqual({ bot: "b1", file: EXPORT_DIGEST });
-    await waitFor(() => expect(primaryButton().textContent).toBe("Download .neha-bot"));
+    await waitFor(() => expect(primaryButton().textContent).toBe("Save copy file"));
     expect(
       root.querySelector('[data-template-link="active"] .bot-template-link__address')?.textContent,
     ).toBe("https://pages.example/t/token-1");
@@ -714,7 +766,7 @@ describe("BotTemplateDrawer public template link", () => {
       exportResult: { ...cleanExport, warnings: [softWarning()] },
       afterPublish: (setLink) => setLink(activeStatus()),
     });
-    await waitForLoaded(harness.view);
+    await waitForDraftLoaded(harness.view);
 
     click(primaryButton());
     await waitFor(() =>
@@ -750,7 +802,7 @@ describe("BotTemplateDrawer public template link", () => {
         "the template carries credentials at instructions",
       ),
     });
-    await waitForLoaded(harness.view);
+    await waitForDraftLoaded(harness.view);
     click(primaryButton());
     await waitFor(() =>
       expect(
@@ -773,7 +825,7 @@ describe("BotTemplateDrawer public template link", () => {
         },
       },
     });
-    await waitForLoaded(harness.view);
+    await waitForDraftLoaded(harness.view);
     click(primaryButton());
     await waitFor(() =>
       expect(
@@ -788,7 +840,7 @@ describe("BotTemplateDrawer public template link", () => {
     const harness = mountHosted({
       onPublishedError: new ApiError(503, "unavailable", "status unavailable"),
     });
-    await waitForLoaded(harness.view);
+    await waitForDraftLoaded(harness.view);
     click(primaryButton());
     await waitFor(() =>
       expect(
@@ -802,11 +854,10 @@ describe("BotTemplateDrawer public template link", () => {
 
   it("keeps the offline download as a secondary action on a hosted draft", async () => {
     const harness = mountHosted();
-    await waitForLoaded(harness.view);
-    const secondary = harness.view.baseElement.querySelector<HTMLButtonElement>(
-      ".bot-template-drawer__secondary .btn",
-    );
-    expect(secondary?.textContent).toBe("Download .neha-bot");
+    await waitForDraftLoaded(harness.view);
+    const secondary =
+      harness.view.baseElement.querySelector<HTMLButtonElement>("[data-bot-copy-save]");
+    expect(secondary?.textContent).toBe("Save copy file");
     click(secondary ?? null);
     await waitFor(() => expect(anchorClicks).toHaveLength(1));
     expect(harness.commands.calls.some((call) => call.name === "bot_template_publish")).toBe(false);
@@ -818,7 +869,7 @@ describe("BotTemplateDrawer public template link", () => {
       publicPagesEnabled: true,
       templateLink: activeStatus({ snapshot: FILE_DIGEST }),
     });
-    await waitForLoaded(harness.view);
+    await waitForDraftLoaded(harness.view);
     const root = harness.view.baseElement;
     const link = root.querySelector<HTMLElement>('[data-template-link="active"]');
     expect(link?.querySelector(".bot-template-link__address")?.textContent).toBe(
@@ -827,11 +878,11 @@ describe("BotTemplateDrawer public template link", () => {
     expect(link?.querySelector(".bot-template-link__qr")).toBeTruthy();
     expect(root.querySelector("[data-template-publish-hint]")).toBeNull();
     expect(root.textContent).not.toContain("Update link");
-    expect(primaryButton().textContent).toBe("Download .neha-bot");
+    expect(primaryButton().textContent).toBe("Save copy file");
     const footer = [...root.querySelectorAll<HTMLButtonElement>(".dialog__foot .btn")].map(
       (button) => button.textContent,
     );
-    expect(footer).toEqual(["Close", "Download .neha-bot"]);
+    expect(footer).toEqual(["Save copy file"]);
 
     click(primaryButton());
     await waitFor(() => expect(anchorClicks).toHaveLength(1));
@@ -844,9 +895,9 @@ describe("BotTemplateDrawer public template link", () => {
       publicPagesEnabled: false,
       templateLink: activeStatus(),
     });
-    await waitForLoaded(harness.view);
+    await waitForDraftLoaded(harness.view);
     expect(harness.view.baseElement.querySelector("[data-template-link]")).toBeNull();
-    expect(primaryButton().textContent).toBe("Download .neha-bot");
+    expect(primaryButton().textContent).toBe("Save copy file");
     fireEvent.click(primaryButton());
     await waitFor(() => expect(anchorClicks).toHaveLength(1));
     expect(commands.calls.some((call) => call.name === "bot_template_publish")).toBe(false);
@@ -863,14 +914,14 @@ describe("BotTemplateDrawer public template link", () => {
         setLink(activeStatus());
       },
     });
-    await waitForLoaded(harness.view);
+    await waitForDraftLoaded(harness.view);
     const root = harness.view.baseElement;
     expect(primaryButton().textContent).toBe("Publish");
     expect(root.querySelector('[data-template-link="revoked"]')?.textContent).toContain("Revoked");
     expect(root.querySelector(".bot-template-link")).toBeNull();
 
     fireEvent.click(primaryButton());
-    await waitFor(() => expect(primaryButton().textContent).toBe("Download .neha-bot"));
+    await waitFor(() => expect(primaryButton().textContent).toBe("Save copy file"));
     expect(root.querySelector("[data-template-published]")).toBeTruthy();
   });
 });
@@ -892,6 +943,66 @@ describe("BotTemplateDrawer in import mode", () => {
     installed_plugin: null,
     can_install: false,
   };
+
+  it("refuses an import preview that belongs to another digest", async () => {
+    const stalePreview = previewOf({ file: "f".repeat(64) });
+    const commands = commandsFor({ preview: stalePreview });
+    const onImported = vi.fn();
+    const { view } = mountDrawer({
+      reference: referenceOf({ mode: "import" }),
+      commands: commands.commands,
+      plan: { preview: stalePreview },
+      onImported,
+    });
+    await waitFor(() =>
+      expect(view.baseElement.textContent).toContain("This template could not be read."),
+    );
+    expect(view.baseElement.querySelector('input[name="template_name"]')).toBeNull();
+    expect(view.baseElement.querySelector('input[name="template_confirm"]')).toBeNull();
+    expect(commands.calls.some((call) => call.name === "bot_template_import")).toBe(false);
+    expect(onImported).not.toHaveBeenCalled();
+  });
+
+  it("ignores an import answer after the drawer closes", async () => {
+    let resolveImport: ((value: BotTemplateImportResult) => void) | undefined;
+    const deferred = new Promise<BotTemplateImportResult>((resolve) => {
+      resolveImport = resolve;
+    });
+    const preview = previewOf();
+    const calls: string[] = [];
+    const command = vi.fn(async (name: string) => {
+      calls.push(name);
+      if (name === "bot_template_preview") return preview;
+      if (name === "bot_template_import") return deferred;
+      throw new Error(`unexpected command ${name}`);
+    });
+    const onImported = vi.fn();
+    const onClose = vi.fn();
+    const { view } = mountDrawer({
+      reference: referenceOf({ mode: "import" }),
+      commands: { command } as unknown as Commands,
+      onImported,
+      onClose,
+    });
+    await waitForLoaded(view);
+    click(primaryButton());
+    await waitFor(() => expect(calls).toContain("bot_template_import"));
+    view.unmount();
+    flush(() =>
+      resolveImport?.({
+        bot: "b-new",
+        chat: "h-new",
+        computer: "p1",
+        name: "Cart",
+        warnings: [],
+        enabled_plugins: [],
+        skipped_plugins: [],
+      }),
+    );
+    await Promise.resolve();
+    expect(onImported).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
 
   it("imports with the chosen name, Computer, and plugins", async () => {
     const preview = previewOf({

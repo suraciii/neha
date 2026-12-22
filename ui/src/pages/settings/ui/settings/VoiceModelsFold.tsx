@@ -20,6 +20,7 @@ import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import Disclosure from "@/shared/ui/Disclosure";
 import { Field, Select } from "@/shared/ui/Field";
+import IconButton from "@/shared/ui/IconButton";
 import { LoadingState } from "@/shared/ui/Spinner";
 import "./SettingsGroup.css";
 
@@ -389,9 +390,14 @@ export default function VoiceModelsFold() {
           </Show>
           <Show when={config() !== null}>
             <div>
-              <Button variant="link" disabled={status() === "loading"} onClick={() => void load()}>
-                {t("settings.voice.refresh")}
-              </Button>
+              <IconButton
+                icon="repeat"
+                size="sm"
+                label={t("settings.voice.refresh")}
+                disabled={status() === "loading"}
+                loading={status() === "loading"}
+                onClick={() => void load()}
+              />
             </div>
           </Show>
         </div>

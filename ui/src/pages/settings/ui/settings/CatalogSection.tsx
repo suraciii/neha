@@ -4,8 +4,8 @@ import type { MessageKey } from "@/shared/i18n";
 import { locale, t } from "@/shared/i18n";
 import { dayLabel } from "@/shared/lib/format";
 import Banner from "@/shared/ui/Banner";
-import Button from "@/shared/ui/Button";
 import Disclosure from "@/shared/ui/Disclosure";
+import IconButton from "@/shared/ui/IconButton";
 import type { SettingsReadStatus } from "../../model/store";
 
 // A value the record does not state. A missing field is not a stated value:
@@ -49,6 +49,7 @@ export default function CatalogSection(props: {
   onNote: (note: MessageKey | null) => void;
 }) {
   const [open, setOpen] = createSignal(false);
+  const [refreshing, setRefreshing] = createSignal(false);
 
   const summary = () => {
     const catalog = props.catalog;
@@ -68,9 +69,14 @@ export default function CatalogSection(props: {
   };
 
   async function refresh() {
-    if (props.busy) return;
+    if (props.busy || refreshing()) return;
     props.onNote(null);
-    if (await props.onCatalog()) props.onNote("settings.catalog.updated");
+    setRefreshing(true);
+    try {
+      if (await props.onCatalog()) props.onNote("settings.catalog.updated");
+    } finally {
+      setRefreshing(false);
+    }
   }
 
   return (
@@ -90,9 +96,14 @@ export default function CatalogSection(props: {
           }
         />
         <Show when={props.admin}>
-          <Button variant="ghost" size="sm" disabled={props.busy} onClick={() => void refresh()}>
-            {props.busy ? t("common.working") : t("settings.catalog.refresh")}
-          </Button>
+          <IconButton
+            icon="repeat"
+            size="sm"
+            label={t("settings.catalog.refresh")}
+            disabled={props.busy}
+            loading={refreshing()}
+            onClick={() => void refresh()}
+          />
         </Show>
       </div>
       <Show when={open()}>

@@ -20,7 +20,6 @@ const console: Record<ConsoleKey, string> = {
   "console.admin.accounts.protected": "部署管理员账号不能被停用。",
   "console.admin.accounts.protected_self": "这是你的账号。部署管理员账号不能被停用。",
   "console.admin.accounts.quota": "Space 配额",
-  "console.admin.accounts.quota_edit": "修改",
   "console.admin.accounts.quota_edit_aria": "修改 {email} 的 Space 配额",
   "console.admin.accounts.quota_input_aria": "{email} 的 Space 配额",
   "console.admin.accounts.quota_range": "请输入 0 到 100 的整数。",
@@ -108,6 +107,7 @@ const console: Record<ConsoleKey, string> = {
   "console.admin.models.addProvider": "添加部署提供商",
   "console.admin.models.default": "默认",
   "console.admin.models.draft": "未上线",
+  "console.admin.models.edit_aria": "编辑 {name}",
   "console.admin.models.hint":
     "统一配置部署提供商与每 1M Token 定价，并将部署模型上线给有额度的 Space 使用。",
   "console.admin.models.modelsEmpty": "还没有可用部署模型。",
@@ -541,7 +541,6 @@ const console: Record<ConsoleKey, string> = {
   "console.admin.plugins.oauth.add": "添加客户端",
   "console.admin.plugins.oauth.saveChanges": "保存更改",
   "console.admin.plugins.oauth.saving": "正在保存…",
-  "console.admin.plugins.oauth.edit": "编辑",
   "console.admin.plugins.oauth.edit_aria": "编辑 OAuth 客户端 {name}",
   "console.admin.plugins.oauth.delete": "删除",
   "console.admin.plugins.oauth.delete_aria": "删除 OAuth 客户端 {name}",

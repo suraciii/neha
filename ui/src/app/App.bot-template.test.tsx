@@ -131,6 +131,25 @@ function panelButton(view: View, text: string): HTMLButtonElement {
   return button;
 }
 
+// Opens the Bot's Share sheet, picks its Send a copy pane, and presses the
+// guarded prepare action that asks the Bot to curate a new draft.
+async function prepareCopyFromShare(view: View): Promise<void> {
+  await openBotPanel(view);
+  flush(() => fireEvent.click(element<HTMLButtonElement>(view, "[data-bot-share]")));
+  await waitFor(() => expect(document.querySelector("[data-bot-share-sheet]")).toBeTruthy());
+  const tab = [
+    ...document.querySelectorAll<HTMLButtonElement>("[data-bot-share-tabs] .segmented__item"),
+  ].find((known) => known.textContent?.trim() === t("bot.share.mode.copy"));
+  if (!tab) throw new Error("no Send a copy tab");
+  flush(() => fireEvent.click(tab));
+  await waitFor(() => expect(document.querySelector("[data-bot-copy-prepare]")).toBeTruthy());
+  flush(() =>
+    fireEvent.click(
+      document.querySelector<HTMLButtonElement>("[data-bot-copy-prepare]") as HTMLButtonElement,
+    ),
+  );
+}
+
 const TEMPLATE_URL = "https://pages.example/t/token-1";
 
 function formRoot(): ParentNode {
@@ -204,18 +223,12 @@ describe("the Bot template public link", () => {
     await waitFor(() =>
       expect(templateCard(view).getAttribute("data-template-action")).toBe("publish"),
     );
-    const publish = templateCard(view).querySelector<HTMLButtonElement>(".btn--primary");
-    if (!publish) throw new Error("no Publish action on the draft card");
-    expect(publish.textContent).toBe("Publish");
-    flush(() => fireEvent.click(publish));
+    const review = templateCard(view).querySelector<HTMLButtonElement>(".btn--primary");
+    if (!review) throw new Error("no review action on the draft card");
+    expect(review.textContent).toBe("Share a copy");
+    flush(() => fireEvent.click(review));
 
     await waitFor(() => expect(document.querySelector(".bot-template-drawer")).toBeTruthy());
-    await waitFor(() =>
-      expect(
-        document.querySelector<HTMLInputElement>('.bot-template-drawer input[name="template_name"]')
-          ?.value,
-      ).toBe("Cart"),
-    );
     await waitFor(() => expect(drawerPrimary().textContent).toBe("Publish"));
     flush(() => fireEvent.click(drawerPrimary()));
 
@@ -227,12 +240,15 @@ describe("the Bot template public link", () => {
     );
     expect(space.templateLinks.b1?.url).toMatch(/^https:\/\/pages\.example\/t\//);
     expect(space.templateLinks.b1?.file).toBe(FILE);
-    await waitFor(() => expect(drawerPrimary().textContent).toBe("Download .neha-bot"));
+    await waitFor(() => expect(drawerPrimary().textContent).toBe("Save copy file"));
 
     // Close the drawer: the Card behind now shows the published link.
-    const close = document.querySelector<HTMLButtonElement>(
-      ".bot-template-drawer .dialog__foot .btn--quiet",
+    await waitFor(() =>
+      expect(
+        document.querySelector<HTMLButtonElement>(".bot-template-drawer .dialog__close")?.disabled,
+      ).toBe(false),
     );
+    const close = document.querySelector<HTMLButtonElement>(".bot-template-drawer .dialog__close");
     if (!close) throw new Error("no drawer Close");
     flush(() => fireEvent.click(close));
     await waitFor(() => expect(document.querySelector(".bot-template-drawer")).toBeNull());
@@ -302,7 +318,7 @@ describe("the Bot template public link", () => {
     expect(section.textContent).toContain("Revoked");
     expect(section.querySelector(".bot-template-link__address")).toBeNull();
     expect(section.querySelector(".bot-template-link__qr")).toBeNull();
-    expect(view.container.querySelector("[data-bot-share-template]")).toBeTruthy();
+    expect(view.container.querySelector("[data-bot-share]")).toBeTruthy();
 
     // Back to the Chat: the Card shares the same status and turns Revoked.
     flush(() => fireEvent.click(element<HTMLButtonElement>(view, "[data-bot-back]")));
@@ -332,9 +348,7 @@ describe("the Bot template public link", () => {
     );
     expect(space.templateLinkReads).toEqual([]);
     expect(templateCard(view).getAttribute("data-bot-template-card")).toBe("draft");
-    expect(templateCard(view).querySelector(".btn--primary")?.textContent).toBe(
-      "Download .neha-bot",
-    );
+    expect(templateCard(view).querySelector(".btn--primary")?.textContent).toBe("Share a copy");
     expect(templateCard(view).querySelector(".bot-template-link")).toBeNull();
     expect(templateCard(view).textContent).not.toContain("Publish");
     expect(templateCard(view).textContent).not.toContain("Update link");
@@ -344,7 +358,7 @@ describe("the Bot template public link", () => {
     expect(view.container.querySelector("[data-bot-template-link]")).toBeNull();
     expect(view.container.querySelector(".bot-template-link__qr")).toBeNull();
     expect(view.container.textContent).not.toContain("Revoke link");
-    expect(view.container.querySelector("[data-bot-share-template]")).toBeTruthy();
+    expect(view.container.querySelector("[data-bot-share]")).toBeTruthy();
   });
 
   it("reads status only for Bots the reader owns and never for the Primary Bot", async () => {
@@ -482,11 +496,9 @@ describe("the Bot template public link", () => {
 
     await waitFor(() => expect(document.querySelector(".bot-template-drawer")).toBeTruthy());
     await waitFor(() =>
-      expect(
-        document.querySelector<HTMLInputElement>(
-          '.bot-template-drawer input[name="template_description"]',
-        )?.value,
-      ).toBe("Keeps a shopping list and compares prices."),
+      expect(document.querySelector(".bot-share-copy__description")?.textContent).toBe(
+        "Keeps a shopping list and compares prices.",
+      ),
     );
     await waitFor(() => expect(drawerPrimary().textContent).toBe("Update link"));
     flush(() => fireEvent.click(drawerPrimary()));
@@ -502,12 +514,15 @@ describe("the Bot template public link", () => {
     // The address stays the same and the active snapshot becomes the new file.
     expect(space.templateLinks.b1?.url).toBe("https://pages.example/t/token-1");
     expect(space.templateLinks.b1?.file).toBe(NEW_FILE);
-    await waitFor(() => expect(drawerPrimary().textContent).toBe("Download .neha-bot"));
+    await waitFor(() => expect(drawerPrimary().textContent).toBe("Save copy file"));
     expect(requests).toContain(`GET /api/bot-template/files/${NEW_FILE}`);
 
-    const close = document.querySelector<HTMLButtonElement>(
-      ".bot-template-drawer .dialog__foot .btn--quiet",
+    await waitFor(() =>
+      expect(
+        document.querySelector<HTMLButtonElement>(".bot-template-drawer .dialog__close")?.disabled,
+      ).toBe(false),
     );
+    const close = document.querySelector<HTMLButtonElement>(".bot-template-drawer .dialog__close");
     if (!close) throw new Error("no drawer Close");
     flush(() => fireEvent.click(close));
     await waitFor(() => expect(document.querySelector(".bot-template-drawer")).toBeNull());
@@ -536,7 +551,7 @@ describe("the Bot template public link", () => {
     expect(space.templateLinks.b1?.file).toBe(NEW_FILE);
   });
 
-  it("sends a curation prompt from Share as template once the newest draft is published", async () => {
+  it("sends a curation prompt from the Share sheet once the newest draft is published", async () => {
     serveTemplateFiles();
     scoutIsNotPrimary();
     space.templateLinks.b1 = {
@@ -550,10 +565,7 @@ describe("the Bot template public link", () => {
     const view = await openChat({ bootstrap: { public_pages_enabled: true } });
     await waitForPublishedCard(view);
 
-    await openBotPanel(view);
-    const share = view.container.querySelector<HTMLButtonElement>("[data-bot-share-template]");
-    if (!share) throw new Error("no Share as template row");
-    flush(() => fireEvent.click(share));
+    await prepareCopyFromShare(view);
     const prompt = t("bot.template.sharePrompt");
     await waitFor(() => expect(sentTexts()).toContain(prompt));
     expect(view.container.textContent).not.toContain(t("bot.template.shareBlocked"));
@@ -568,10 +580,7 @@ describe("the Bot template public link", () => {
       expect(templateCard(view).getAttribute("data-template-action")).toBe("publish"),
     );
 
-    await openBotPanel(view);
-    const share = view.container.querySelector<HTMLButtonElement>("[data-bot-share-template]");
-    if (!share) throw new Error("no Share as template row");
-    flush(() => fireEvent.click(share));
+    await prepareCopyFromShare(view);
     await waitFor(() =>
       expect(view.container.textContent).toContain(t("bot.template.shareBlocked")),
     );

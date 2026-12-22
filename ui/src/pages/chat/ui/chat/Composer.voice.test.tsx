@@ -309,23 +309,16 @@ describe("the composer's voice conversation entry", () => {
     const talk = need<HTMLButtonElement>(empty.container, ".composer__voice");
     const dictate = need<HTMLButtonElement>(empty.container, ".composer__mic");
     expect(query(empty.container, ".composer__send")).toBeNull();
-    expect(need(empty.container, ".composer__voice-label").textContent).toBe(
-      t("chatActions.voiceDock.label"),
-    );
+    expect(talk.textContent?.trim()).toBe("");
     expect(talk.getAttribute("aria-label")).toBe(t("chatActions.voiceDock.open"));
-    expect(talk.getAttribute("aria-label")).toContain(t("chatActions.voiceDock.label"));
-    expect(talk.getAttribute("title")).toBe(t("chatActions.voiceDock.openTitle"));
-    expect(need(dictate, ".composer__mic-label").textContent).toBe(
-      t("chatActions.dictation.label"),
-    );
+    expect(talk.getAttribute("title")).toBeNull();
+    expect(dictate.textContent?.trim()).toBe("");
     expect(dictate.getAttribute("aria-label")).toBe(t("chatActions.dictation.start"));
-    expect(dictate.getAttribute("aria-label")).toContain(t("chatActions.dictation.label"));
-    expect(dictate.getAttribute("title")).toBe(t("chatActions.dictation.startTitle"));
+    expect(dictate.getAttribute("title")).toBeNull();
     empty.view.unmount();
 
     const typed = mount({ draft: "Hello" });
     expect(query(typed.container, ".composer__voice")).toBeNull();
-    expect(query(typed.container, ".composer__mic-label")).toBeNull();
     expect(query(typed.container, ".composer__send")).not.toBeNull();
     typed.view.unmount();
 
@@ -349,7 +342,6 @@ describe("the composer's voice conversation entry", () => {
 
     const group = mount({ group: baseGroup, chat: null });
     expect(query(group.container, ".composer__voice")).toBeNull();
-    expect(query(group.container, ".composer__mic-label")).toBeNull();
     group.view.unmount();
   });
 
@@ -572,7 +564,6 @@ describe("the composer's voice conversation entry", () => {
     const screen = mount({ featureFlags: {} });
     expect(query(screen.container, ".composer__voice")).toBeNull();
     expect(query(screen.container, ".composer__mic")).not.toBeNull();
-    expect(query(screen.container, ".composer__mic-label")).toBeNull();
   });
 
   it("hangs up an active voice conversation when voice_realtime turns off", async () => {

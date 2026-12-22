@@ -3265,7 +3265,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pruned_cursor_emits_cursor_expired_or_tail_snapshot() {
+    async fn pruned_cursor_emits_cursor_expired() {
         use neha::record::{Author, EventDraft, EventKind};
         use neha::seq::Seq;
         use neha_record_sql::store::AppendRequest;

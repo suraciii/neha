@@ -7,6 +7,7 @@ import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import EmptyState from "@/shared/ui/EmptyState";
 import { Textarea } from "@/shared/ui/Field";
+import IconButton from "@/shared/ui/IconButton";
 import Markdown from "@/shared/ui/Markdown";
 import { LoadingState } from "@/shared/ui/Spinner";
 import { boardCommandError, canvasRevision, isCanvasConflict } from "../model/errors";
@@ -302,9 +303,7 @@ export default function BoardCanvas(props: BoardCanvasProps) {
           </Show>
         </div>
         <Show when={writable() && !editing() && !reloading() && !loadError()}>
-          <Button variant="quiet" onClick={startEdit}>
-            {t("canvas.edit")}
-          </Button>
+          <IconButton icon="edit" label={t("canvas.edit")} onClick={startEdit} />
         </Show>
       </header>
 

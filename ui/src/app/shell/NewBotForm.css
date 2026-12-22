@@ -34,13 +34,6 @@
     color: var(--ink-3);
   }
 
-  .create-bot__template-drop-text {
-    margin: 0;
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    line-height: 1.45;
-  }
-
   .create-bot__template-input {
     display: none;
   }
@@ -50,31 +43,5 @@
     color: var(--ink-3);
     font-size: var(--text-sm);
     line-height: 1.45;
-  }
-
-  .create-bot__template-head {
-    display: flex;
-    align-items: flex-start;
-    gap: var(--gap-item);
-    min-width: 0;
-  }
-
-  .create-bot__template-head .create-bot__template-avatar {
-    flex: none;
-  }
-
-  .create-bot__template-head .field {
-    flex: 1;
-    min-width: 0;
-  }
-
-  .create-bot__template-confirm {
-    align-items: flex-start;
-    width: 100%;
-    min-width: 0;
-  }
-
-  .create-bot__template-confirm > input {
-    margin-top: var(--sp-1);
   }
 }

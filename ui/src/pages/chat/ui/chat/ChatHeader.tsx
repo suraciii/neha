@@ -877,27 +877,23 @@ export default function ChatHeader(props: ChatHeaderProps) {
           />
         </Show>
         <Show when={available() && props.group && !phone()}>
-          <button
+          <IconButton
             class={`chat__canvas-entry${props.canvasOpen ? " chat__canvas-entry--open" : ""}`}
             id="group-view-canvas"
-            type="button"
-            aria-haspopup="dialog"
-            aria-expanded={props.canvasOpen ? "true" : "false"}
-            aria-label={t("group.view.canvas")}
-            title={t("group.view.canvas")}
+            variant="quiet"
+            size="sm"
+            icon="book"
+            ariaHasPopup="dialog"
+            ariaExpanded={props.canvasOpen}
+            label={t("group.view.canvas")}
+            badge={
+              props.group?.canvas_present === true ||
+              (props.group?.canvas?.content.trim() ?? "") !== "" ? (
+                <span class="chat__group-view-dot" aria-hidden="true" />
+              ) : undefined
+            }
             onClick={props.onCanvasToggle}
-          >
-            <Icon name="book" size="sm" />
-            <span class="chat__canvas-entry-label">{t("group.view.canvas")}</span>
-            <Show
-              when={
-                props.group?.canvas_present === true ||
-                (props.group?.canvas?.content.trim() ?? "") !== ""
-              }
-            >
-              <span class="chat__group-view-dot" aria-hidden="true" />
-            </Show>
-          </button>
+          />
         </Show>
         <Show when={available() && props.bot && screenReady() && !phone()}>
           <button

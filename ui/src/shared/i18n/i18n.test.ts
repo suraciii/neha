@@ -470,26 +470,24 @@ describe("i18n", () => {
       "bot.access.ownerOnly": "Only the owner",
       "bot.access.named": "Specific members",
       "bot.access.namedUsers": "Specific members: {names}",
-      "bot.access.named.choose": "Choose at least one member",
       "bot.access.named.empty": "No other members in this Space.",
-      "bot.access.named.pick": "Choose members",
+      "bot.share.find.aria": "Find all members",
       "bot.access.picker.search": "Search members",
       "bot.access.picker.noMatch": "No member matches.",
       "bot.access.save.error.fallback": "Not saved. Your selection is kept. Currently: {access}.",
-      "bot.access.saved.named": "Saved. Specific members who can use this Bot: {names}.",
+      "bot.share.state.named": "Shared with {names}",
     };
     const expectedChinese = {
       "bot.access.onlyYou": "仅自己",
       "bot.access.ownerOnly": "仅所有者",
       "bot.access.named": "指定成员",
       "bot.access.namedUsers": "指定成员：{names}",
-      "bot.access.named.choose": "选择至少一位成员",
       "bot.access.named.empty": "Space 中没有其他成员。",
-      "bot.access.named.pick": "选择成员",
+      "bot.share.find.aria": "查找全部成员",
       "bot.access.picker.search": "搜索成员",
       "bot.access.picker.noMatch": "没有匹配的成员。",
       "bot.access.save.error.fallback": "没能保存，已选成员保留。当前：{access}。",
-      "bot.access.saved.named": "已保存。可以使用这个 Bot 的指定成员：{names}。",
+      "bot.share.state.named": "已与{names}共用",
     };
     for (const [key, value] of Object.entries(expectedEnglish)) {
       expect(english[key], key).toBe(value);

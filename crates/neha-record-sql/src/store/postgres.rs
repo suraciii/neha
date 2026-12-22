@@ -1175,18 +1175,6 @@ impl RecordBackend for PostgresStore {
         Some(Arc::new(self.lease.clone()))
     }
 
-    fn background_processes_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
-        // The schema always includes the background-process projection; the
-        // runtime refuses unsupported baselines before a Space opens.
-        Box::pin(async { Ok(true) })
-    }
-
-    fn workspace_archives_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
-        // The schema always includes the Workspace archive projection; the
-        // runtime refuses unsupported baselines before a Space opens.
-        Box::pin(async { Ok(true) })
-    }
-
     fn set_wakeup_context(&self, context: Option<WakeupContext>) {
         *self.wakeup_context.lock().expect("wakeup context lock") = context;
     }

@@ -36,6 +36,7 @@ import {
   type TemplateSecretRule,
   type TemplateSecretSeverity,
 } from "@/shared/api";
+import { t } from "@/shared/i18n";
 import { invalidArgumentReason, messageFor } from "@/shared/lib/errors";
 
 export type {
@@ -459,6 +460,57 @@ export function countTemplateScripts(template: BotTemplate): number {
   return (template.skills ?? []).reduce((total, skill) => total + (skill.scripts?.length ?? 0), 0);
 }
 
+// The Card and both reviews count the same contents. In the owner's review
+// these numbers describe the edited copy, not the original draft.
+export function templateContents(
+  {
+    guidelines,
+    skills,
+    starter_prompts: starters,
+  }: Pick<BotTemplateSummary, "guidelines" | "skills" | "starter_prompts">,
+  includeInstructions = false,
+): string {
+  const parts = includeInstructions ? [t("bot.template.card.instructions")] : [];
+  if (guidelines > 0)
+    parts.push(
+      guidelines === 1
+        ? t("bot.template.card.guidelines.one")
+        : t("bot.template.card.guidelines.many", { count: guidelines }),
+    );
+  if (skills > 0)
+    parts.push(
+      skills === 1
+        ? t("bot.template.card.skills.one")
+        : t("bot.template.card.skills.many", { count: skills }),
+    );
+  if (starters > 0)
+    parts.push(
+      starters === 1
+        ? t("bot.template.card.starters.one")
+        : t("bot.template.card.starters.many", { count: starters }),
+    );
+  return parts.length > 0 ? parts.join(" · ") : t("bot.template.card.instructions");
+}
+
+// Both import paths start with only the receiver's installed, enabled plugins.
+// The wire selection is always explicit, including an empty list.
+export function installedTemplatePlugins(preview: BotTemplatePreviewResult): ReadonlySet<string> {
+  return new Set(preview.plugins.filter((p) => p.state === "installed").map((p) => p.plugin_id));
+}
+
+export function pluginSelectable(plugin: BotTemplatePluginStatus): boolean {
+  return plugin.state === "installed" || (plugin.state === "available" && plugin.can_install);
+}
+
+export function selectedTemplatePluginIds(
+  preview: BotTemplatePreviewResult,
+  selected: ReadonlySet<string>,
+): string[] {
+  return preview.plugins
+    .filter((plugin) => selected.has(plugin.plugin_id) && pluginSelectable(plugin))
+    .map((plugin) => plugin.plugin_id);
+}
+
 // The Message whose draft template Card is the active one in a Chat: the
 // newest draft Card is active and every earlier draft Card reads as Replaced.
 // Import Cards never take part in that rule.
@@ -555,7 +607,7 @@ export function latestDraftTemplateIsPublished(input: {
   return templateLinkKind(input.link) === "active" && input.link.snapshot === reference.file;
 }
 
-// Whether a Share as template request may send the curation prompt on its own:
+// Whether a request to prepare a copy may send the curation prompt on its own:
 // the composer is empty, no Run is working, and no draft template Card already
 // waits for review in the Chat.
 export function canShareTemplateNow(state: {
@@ -771,17 +823,4 @@ export function saveBotTemplateFile(fileName: string, bytes: Uint8Array): void {
   if (typeof URL.revokeObjectURL === "function") {
     setTimeout(() => URL.revokeObjectURL(url), 0);
   }
-}
-
-// Exports the current file for a Bot's owner, reads the Space's canonical
-// bytes, and starts the browser download. Any refusal stays with the caller.
-export async function downloadBotTemplateFile(
-  commands: Commands,
-  bot: string,
-  file: string,
-): Promise<BotTemplateExportResult> {
-  const exported = await botTemplateExport(commands, { bot, file });
-  const bytes = await downloadBotTemplateBytes(exported.file);
-  saveBotTemplateFile(exported.file_name, bytes);
-  return exported;
 }

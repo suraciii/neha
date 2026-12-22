@@ -10,7 +10,7 @@ import java.util.Map;
  * Persistent storage for the Spaces saved on this device.
  *
  * <p>The ordered list and its active origin live in one JSON string so the
- * plain-Java list owns migration, normalization, deduplication, and limits.
+ * plain-Java list owns normalization, deduplication, and limits.
  * Every read-modify-write uses one process-wide lock because the plugin and the
  * Activity can reach this store from different threads.
  *

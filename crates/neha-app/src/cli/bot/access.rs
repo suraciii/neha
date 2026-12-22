@@ -38,8 +38,8 @@ pub(super) fn print_shown_access(credential: &Credential, shown: &BotShowResult)
 /// Returns whether a Computer is a current native Local Computer.
 ///
 /// A native Local Computer runs Bots as the machine user and has no Workspace
-/// fence for folder grants or full access. Only a pre-v19 daemon that reports
-/// `sandboxed = true` keeps the older fenced model.
+/// fence for folder grants or full access. Only a Computer reporting
+/// `sandboxed = true` uses the fenced model.
 pub(super) fn is_native_local(kind: &str, sandboxed: Option<bool>) -> bool {
     kind == "local" && sandboxed != Some(true)
 }

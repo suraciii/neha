@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BotTemplateStatusResult, Card } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
@@ -69,63 +69,43 @@ afterEach(() => {
 });
 
 describe("BotTemplateCard", () => {
-  it("shows a draft's contents and warnings, and downloads directly without soft warnings", async () => {
+  it("shows a clean draft as one review action", () => {
     const value = reference({ summary: summary({ soft_warnings: 0 }) });
     const onViewDetails = vi.fn();
-    const onDownload = vi.fn(async () => null);
-    const onImport = vi.fn();
     const view = render(() => (
-      <BotTemplateCard
-        card={cardOf(value)}
-        status="draft"
-        onViewDetails={onViewDetails}
-        onDownload={onDownload}
-        onImport={onImport}
-      />
+      <BotTemplateCard card={cardOf(value)} status="draft" onViewDetails={onViewDetails} />
     ));
     const card = view.container.querySelector<HTMLElement>("[data-bot-template-card]");
     expect(card?.getAttribute("data-bot-template-card")).toBe("draft");
     expect(card?.getAttribute("aria-label")).toBe("Bot template: Cart");
     expect(card?.textContent).toContain("Cart");
     expect(card?.textContent).toContain("Keeps a shopping list and compares prices.");
-    expect(card?.textContent).toContain("Draft");
+    expect(card?.textContent).not.toContain("Draft");
     expect(card?.textContent).toContain("Instructions · 2 guidelines · 1 skill · 3 starters");
-    expect(card?.textContent).toContain("Excluded: personal notes, chats, credentials, 2 plugins");
+    expect(card?.textContent).toContain(
+      "No chats, personal notes, work files, or credentials. 2 plugins left out.",
+    );
     expect(card?.textContent).toContain("Includes 2 skill scripts. Review them before running.");
     expect(card?.textContent).not.toContain("potential personal detail");
 
-    const viewDetails = card?.querySelector<HTMLButtonElement>(".btn--quiet");
-    const download = card?.querySelector<HTMLButtonElement>(".btn--primary");
-    expect(viewDetails?.textContent).toBe("View details");
-    expect(download?.textContent).toBe("Download .neha-bot");
-    expect(card?.querySelectorAll("button").length).toBe(2);
-
-    fireEvent.click(viewDetails as HTMLButtonElement);
+    const buttons = [...(card?.querySelectorAll("button") ?? [])];
+    expect(buttons.map((button) => button.textContent)).toEqual(["Share a copy"]);
+    fireEvent.click(buttons[0] as HTMLButtonElement);
     expect(onViewDetails).toHaveBeenCalledWith(value);
-    fireEvent.click(download as HTMLButtonElement);
-    await waitFor(() => expect(onDownload).toHaveBeenCalledWith(value));
-    expect(onImport).not.toHaveBeenCalled();
   });
 
-  it("opens the review drawer from the primary action when soft warnings exist", () => {
+  it("names the review action first when soft warnings exist", () => {
     const value = reference();
     const onViewDetails = vi.fn();
-    const onDownload = vi.fn(async () => null);
     const view = render(() => (
-      <BotTemplateCard
-        card={cardOf(value)}
-        status="draft"
-        onViewDetails={onViewDetails}
-        onDownload={onDownload}
-      />
+      <BotTemplateCard card={cardOf(value)} status="draft" onViewDetails={onViewDetails} />
     ));
     const card = view.container.querySelector<HTMLElement>("[data-bot-template-card]");
     expect(card?.textContent).toContain("Check 1 potential personal detail before sharing.");
-    const primary = card?.querySelector<HTMLButtonElement>(".btn--primary");
-    expect(primary?.textContent).toBe("Download .neha-bot");
-    fireEvent.click(primary as HTMLButtonElement);
+    const buttons = [...(card?.querySelectorAll("button") ?? [])];
+    expect(buttons.map((button) => button.textContent)).toEqual(["Review copy"]);
+    fireEvent.click(buttons[0] as HTMLButtonElement);
     expect(onViewDetails).toHaveBeenCalledWith(value);
-    expect(onDownload).not.toHaveBeenCalled();
   });
 
   it("shows only View details on a replaced draft and omits zero counts", () => {
@@ -143,12 +123,7 @@ describe("BotTemplateCard", () => {
     });
     const onViewDetails = vi.fn();
     const view = render(() => (
-      <BotTemplateCard
-        card={cardOf(value)}
-        status="replaced"
-        onViewDetails={onViewDetails}
-        onDownload={() => Promise.resolve(null)}
-      />
+      <BotTemplateCard card={cardOf(value)} status="replaced" onViewDetails={onViewDetails} />
     ));
     const card = view.container.querySelector<HTMLElement>("[data-bot-template-card]");
     expect(card?.textContent).toContain("Replaced");
@@ -156,7 +131,7 @@ describe("BotTemplateCard", () => {
     expect(card?.textContent).not.toContain("guidelines");
     expect(card?.textContent).not.toContain("skill");
     expect(card?.textContent).not.toContain("starters");
-    expect(card?.textContent).toContain("Excluded: personal notes, chats, credentials");
+    expect(card?.textContent).toContain("No chats, personal notes, work files, or credentials.");
     expect(card?.textContent).not.toContain("plugins");
     expect(card?.textContent).not.toContain("skill scripts");
     expect(card?.textContent).not.toContain("potential personal");
@@ -166,33 +141,24 @@ describe("BotTemplateCard", () => {
     expect(onViewDetails).toHaveBeenCalledWith(value);
   });
 
-  it("offers Import and View details on an import card", () => {
+  it("offers one Import review action on an import card", () => {
     const value = reference({ mode: "import" });
     const onViewDetails = vi.fn();
-    const onImport = vi.fn();
     const view = render(() => (
-      <BotTemplateCard
-        card={cardOf(value)}
-        status="import"
-        onViewDetails={onViewDetails}
-        onImport={onImport}
-      />
+      <BotTemplateCard card={cardOf(value)} status="import" onViewDetails={onViewDetails} />
     ));
     const card = view.container.querySelector<HTMLElement>("[data-bot-template-card]");
     expect(card?.textContent).toContain("Template");
     expect(card?.textContent).not.toContain("Draft");
     const buttons = [...(card?.querySelectorAll("button") ?? [])];
-    expect(buttons.map((button) => button.textContent)).toEqual(["View details", "Import"]);
-    fireEvent.click(buttons[1] as HTMLButtonElement);
-    expect(onImport).toHaveBeenCalledWith(value);
+    expect(buttons.map((button) => button.textContent)).toEqual(["Import"]);
     fireEvent.click(buttons[0] as HTMLButtonElement);
     expect(onViewDetails).toHaveBeenCalledWith(value);
   });
 
-  it("opens the review drawer from Publish on a hosted owner's draft", () => {
+  it("opens the review drawer from a hosted owner's draft", () => {
     const value = reference({ summary: summary({ soft_warnings: 0 }) });
     const onViewDetails = vi.fn();
-    const onDownload = vi.fn(async () => null);
     const view = render(() => (
       <BotTemplateCard
         card={cardOf(value)}
@@ -200,20 +166,15 @@ describe("BotTemplateCard", () => {
         action="publish"
         templateLink={{ bot: "b1" }}
         onViewDetails={onViewDetails}
-        onDownload={onDownload}
       />
     ));
     const card = view.container.querySelector<HTMLElement>("[data-bot-template-card]");
     expect(card?.getAttribute("data-bot-template-card")).toBe("draft");
     expect(card?.getAttribute("data-template-action")).toBe("publish");
     const primary = card?.querySelector<HTMLButtonElement>(".btn--primary");
-    expect(primary?.textContent).toBe("Publish");
-    expect(card?.querySelector(".btn--primary .icon use")?.getAttribute("href")).toBe(
-      "/sprite.svg#i-share",
-    );
+    expect(primary?.textContent).toBe("Share a copy");
     fireEvent.click(primary as HTMLButtonElement);
     expect(onViewDetails).toHaveBeenCalledWith(value);
-    expect(onDownload).not.toHaveBeenCalled();
   });
 
   it("shows Update link when an active link serves another snapshot", () => {
@@ -226,7 +187,6 @@ describe("BotTemplateCard", () => {
         action="update"
         templateLink={activeLink({ snapshot: "b".repeat(64) })}
         onViewDetails={onViewDetails}
-        onDownload={() => Promise.resolve(null)}
       />
     ));
     const card = view.container.querySelector<HTMLElement>("[data-bot-template-card]");
@@ -240,14 +200,12 @@ describe("BotTemplateCard", () => {
   it("shows the published link, copy, QR, and View details without a primary action", () => {
     const value = reference({ summary: summary({ soft_warnings: 0 }) });
     const onViewDetails = vi.fn();
-    const onDownload = vi.fn(async () => null);
     const view = render(() => (
       <BotTemplateCard
         card={cardOf(value)}
         status="published"
         templateLink={activeLink()}
         onViewDetails={onViewDetails}
-        onDownload={onDownload}
       />
     ));
     const card = view.container.querySelector<HTMLElement>("[data-bot-template-card]");
@@ -273,20 +231,17 @@ describe("BotTemplateCard", () => {
     expect(viewDetails?.textContent).toBe("View details");
     fireEvent.click(viewDetails as HTMLButtonElement);
     expect(onViewDetails).toHaveBeenCalledWith(value);
-    expect(onDownload).not.toHaveBeenCalled();
   });
 
   it("keeps a revoked Card static with View details only", () => {
     const value = reference({ summary: summary({ soft_warnings: 0 }) });
     const onViewDetails = vi.fn();
-    const onDownload = vi.fn(async () => null);
     const view = render(() => (
       <BotTemplateCard
         card={cardOf(value)}
         status="revoked"
         templateLink={revokedLink()}
         onViewDetails={onViewDetails}
-        onDownload={onDownload}
       />
     ));
     const card = view.container.querySelector<HTMLElement>("[data-bot-template-card]");
@@ -302,24 +257,6 @@ describe("BotTemplateCard", () => {
     expect(buttons.map((button) => button.textContent)).toEqual(["View details"]);
     fireEvent.click(buttons[0] as HTMLButtonElement);
     expect(onViewDetails).toHaveBeenCalledWith(value);
-    expect(onDownload).not.toHaveBeenCalled();
-  });
-
-  it("reports a failed download in place", async () => {
-    const onDownload = vi.fn(async () => "The template file is gone.");
-    const view = render(() => (
-      <BotTemplateCard
-        card={cardOf(reference({ summary: summary({ soft_warnings: 0 }) }))}
-        status="draft"
-        onDownload={onDownload}
-      />
-    ));
-    fireEvent.click(view.container.querySelector(".btn--primary") as HTMLButtonElement);
-    await waitFor(() =>
-      expect(view.container.querySelector('[role="alert"]')?.textContent).toBe(
-        "The template file is gone.",
-      ),
-    );
   });
 
   it("shows the placeholder when the card input is not a valid reference", () => {

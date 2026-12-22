@@ -14,6 +14,7 @@ import {
   type BotTemplatePlugin,
   type BotTemplatePluginStatus,
   hardTemplateWarnings,
+  pluginSelectable,
   softTemplateWarnings,
   type TemplateSecretHit,
 } from "../model/botTemplate";
@@ -25,6 +26,8 @@ export interface BotTemplateSectionsProps {
   excludedSkills?: ReadonlySet<number>;
   onToggleGuideline?: (index: number, checked: boolean) => void;
   onToggleSkill?: (index: number, checked: boolean) => void;
+  /** Keep skill scripts out of the skill folds when a separate script review shows them. */
+  showScripts?: boolean;
   disabled?: boolean;
 }
 
@@ -145,7 +148,7 @@ export function BotTemplateSections(props: BotTemplateSectionsProps) {
                           )}
                         </For>
                       </Show>
-                      <Show when={(skill.scripts?.length ?? 0) > 0}>
+                      <Show when={props.showScripts !== false && (skill.scripts?.length ?? 0) > 0}>
                         <h4 class="bot-template-skill__sub">
                           {t("bot.template.drawer.skill.scripts", {
                             count: skill.scripts?.length ?? 0,
@@ -239,6 +242,8 @@ export interface BotTemplateImportPluginsProps {
   canInstallPlugins: boolean;
   selected: ReadonlySet<string>;
   onToggle: (pluginId: string, checked: boolean) => void;
+  /** The compact receiver row names the section already. */
+  hideTitle?: boolean;
   disabled?: boolean;
 }
 
@@ -248,8 +253,6 @@ export interface BotTemplateImportPluginsProps {
 // uninstalled official plugin is installable by an Admin; an unknown plugin
 // stays visible with the reason the Bot is created without it.
 export function BotTemplateImportPlugins(props: BotTemplateImportPluginsProps) {
-  const selectable = (plugin: BotTemplatePluginStatus) =>
-    plugin.state === "installed" || (plugin.state === "available" && plugin.can_install);
   const disabledInstalled = (plugin: BotTemplatePluginStatus) =>
     plugin.state === "available" && plugin.installed_plugin != null && !plugin.can_install;
   const uninstalledAvailable = (plugin: BotTemplatePluginStatus) =>
@@ -299,7 +302,9 @@ export function BotTemplateImportPlugins(props: BotTemplateImportPluginsProps) {
   return (
     <Show when={props.plugins.length > 0}>
       <section class="bot-template-section">
-        <h3 class="bot-template-section__title">{t("bot.template.section.plugins")}</h3>
+        <Show when={!props.hideTitle}>
+          <h3 class="bot-template-section__title">{t("bot.template.section.plugins")}</h3>
+        </Show>
         <ul class="bot-template-section__list">
           <For each={props.plugins}>
             {(plugin) => (
@@ -313,7 +318,7 @@ export function BotTemplateImportPlugins(props: BotTemplateImportPluginsProps) {
                     class="bot-template-section__check"
                     name={`import_plugin_${plugin.plugin_id}`}
                     checked={props.selected.has(plugin.plugin_id)}
-                    disabled={props.disabled || !selectable(plugin)}
+                    disabled={props.disabled || !pluginSelectable(plugin)}
                     onChange={(checked) => props.onToggle(plugin.plugin_id, checked)}
                   >
                     {pluginContent(plugin)}
@@ -351,9 +356,19 @@ function WarningList(props: { hits: TemplateSecretHit[] }) {
 export function BotTemplateWarnings(props: {
   warnings: TemplateSecretHit[];
   hardBlocked?: boolean;
+  /** Share review talks about sharing; the receiver talks about importing. */
+  mode?: "share" | "receive";
 }) {
   const hard = () => hardTemplateWarnings(props.warnings);
   const soft = () => softTemplateWarnings(props.warnings);
+  const hardBlockedText = () =>
+    props.mode === "receive"
+      ? t("bot.receiveCopy.warnings.hardBlocked")
+      : t("bot.template.warnings.hardBlocked");
+  const softNote = () =>
+    props.mode === "receive"
+      ? t("bot.receiveCopy.warnings.softNote")
+      : t("bot.template.warnings.softNote");
   return (
     <Show when={hard().length > 0 || soft().length > 0 || props.hardBlocked === true}>
       <section class="bot-template-warnings" aria-label={t("bot.template.warnings.heading")}>
@@ -362,7 +377,7 @@ export function BotTemplateWarnings(props: {
           <div class="bot-template-warnings__group" role="alert" data-template-hard-warnings>
             <p class="bot-template-warnings__title">{t("bot.template.warnings.hardHeading")}</p>
             <Show when={props.hardBlocked === true}>
-              <p class="bot-template-warnings__text">{t("bot.template.warnings.hardBlocked")}</p>
+              <p class="bot-template-warnings__text">{hardBlockedText()}</p>
             </Show>
             <WarningList hits={hard()} />
           </div>
@@ -370,7 +385,7 @@ export function BotTemplateWarnings(props: {
         <Show when={soft().length > 0}>
           <div class="bot-template-warnings__group" data-template-soft-warnings>
             <p class="bot-template-warnings__title">{t("bot.template.warnings.softHeading")}</p>
-            <p class="bot-template-warnings__text">{t("bot.template.warnings.softNote")}</p>
+            <p class="bot-template-warnings__text">{softNote()}</p>
             <WarningList hits={soft()} />
           </div>
         </Show>

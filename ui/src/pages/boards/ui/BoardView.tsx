@@ -874,12 +874,11 @@ export default function BoardView(props: BoardViewProps) {
                         onClick={() => void toggleMute()}
                       />
                       <Show when={manage()}>
-                        <Button
-                          variant="quiet"
+                        <IconButton
+                          icon={props.soloLocal ? "gear" : "share"}
+                          label={props.soloLocal ? t("boards.settings.title") : t("boards.share")}
                           onClick={() => openBoardSettings(props.soloLocal ? "settings" : "share")}
-                        >
-                          {props.soloLocal ? t("boards.settings.title") : t("boards.share")}
-                        </Button>
+                        />
                       </Show>
                       <Show when={headerMenuItems().length > 0}>
                         <ActionMenu

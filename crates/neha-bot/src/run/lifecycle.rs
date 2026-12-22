@@ -45,8 +45,6 @@ pub struct PendingRun {
     pub locale: Option<String>,
     /// The command to confirm when the run finishes.
     pub command: Id,
-    /// Whether this Run settles the command that queued it.
-    pub settles_command: bool,
     /// Whether an empty final reply is a silent success.
     pub allow_silent: bool,
     /// The run's source.
@@ -345,7 +343,6 @@ pub async fn resume_pending_with_billing(
         input: run.input.clone(),
         locale: run.locale.clone(),
         command: run.command,
-        settles_command: run.settles_command,
         allow_silent: run.allow_silent,
         origin: run.origin,
         quiet: run.quiet,
@@ -922,7 +919,6 @@ mod tests {
             acting: user,
             message: Id::new(),
             command: Id::new(),
-            settles_command: true,
             allow_silent: false,
             origin,
             quiet: false,

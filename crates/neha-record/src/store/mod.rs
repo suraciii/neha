@@ -1242,12 +1242,6 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
     /// Removes one User's persisted UI locale (called on member leave).
     fn delete_user_locale(&self, user: Id) -> BoxFuture<'_, Result<(), StoreError>>;
 
-    /// Reports whether this backend may persist background processes.
-    ///
-    /// Every supported schema carries the background-process projection, so
-    /// both backends report ready; the method stays on the store seam for the
-    /// shared background-process writers and readers.
-    fn background_processes_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>>;
     /// Inserts or replaces one background process.
     fn insert_background_process(
         &self,
@@ -1323,12 +1317,6 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         session: String,
     ) -> BoxFuture<'_, Result<(), StoreError>>;
 
-    /// Reports whether this backend may use the Workspace archive ledger.
-    ///
-    /// Every supported schema carries the archive table and a reader that
-    /// preserves its wakeup, so both backends report ready; the method stays on
-    /// the store seam for the shared archive readers and writers.
-    fn workspace_archives_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>>;
     /// Installs the Workspace archive idle-days and always-on policy.
     ///
     /// The default policy disables archiving (`idle_days == 0`), so a backend
@@ -2859,9 +2847,6 @@ impl RecordBackend for Arc<dyn RecordBackend> {
     fn delete_user_locale(&self, user: Id) -> BoxFuture<'_, Result<(), StoreError>> {
         (**self).delete_user_locale(user)
     }
-    fn background_processes_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
-        (**self).background_processes_ready()
-    }
     fn insert_background_process(
         &self,
         row: BackgroundProcessRow,
@@ -2951,9 +2936,6 @@ impl RecordBackend for Arc<dyn RecordBackend> {
         session: String,
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         (**self).delete_background_process(computer, session)
-    }
-    fn workspace_archives_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
-        (**self).workspace_archives_ready()
     }
     fn set_workspace_archive_policy(&self, policy: WorkspaceArchivePolicy) {
         (**self).set_workspace_archive_policy(policy)

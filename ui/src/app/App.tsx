@@ -359,7 +359,7 @@ export default function App() {
   const [boardReturn, setBoardReturn] = createSignal<((created: string | null) => void) | null>(
     null,
   );
-  // A Share as template click navigates to the Bot's Chat and leaves one
+  // An explicit request to prepare a copy navigates to the Bot's Chat and leaves one
   // request; the Chat page decides whether to send it or show a quiet hint.
   const [templateShareRequest, setTemplateShareRequest] = createSignal<{
     bot: string;
@@ -705,7 +705,7 @@ export default function App() {
     );
   }
 
-  // Share as template opens the Bot's 1:1 Chat and asks it to curate a clean
+  // Preparing a copy opens the Bot's 1:1 Chat and asks it to curate a clean
   // template. The Chat page sends the prompt only when nothing is running or
   // drafted; otherwise a quiet hint above the composer leaves the user's work
   // untouched.

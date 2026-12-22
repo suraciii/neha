@@ -109,7 +109,7 @@ just ui-browser-check
 # Or choose one combination/view and keep evidence outside the repository:
 node scripts/e2e/board-lanes.mjs \
   --combo 320-zh-light-reduce --view board --scenario mixed \
-  --out /data/workspaces/neha-project-context/evidence/<run-dir>
+  --out "/path/outside-repo/evidence/<run-dir>"
 ```
 
 The matrix covers `320x720`, `390x844`, and `1440x900` across English/Chinese,
