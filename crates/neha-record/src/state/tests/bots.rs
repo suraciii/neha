@@ -399,6 +399,18 @@ fn an_old_bot_moved_event_into_an_occupied_folder_still_replays() {
             ))
             .unwrap();
     }
+    // Simulate an N-1 writer that left only the flat marker for the moving
+    // Bot's source Computer.
+    state
+        .used_bot_workspace_dirs_by_computer
+        .get_mut(&first)
+        .unwrap()
+        .remove("scout");
+    state
+        .used_bot_workspace_dir_owners_by_computer
+        .get_mut(&first)
+        .unwrap()
+        .remove("scout");
     // An N-1 Pod's BotMove had no per-Computer collision check. Its event is
     // already committed, so the newer reducer must project it rather than
     // leaving the record unreadable; new commands still refuse the move.
@@ -415,6 +427,14 @@ fn an_old_bot_moved_event_into_an_occupied_folder_still_replays() {
         state
             .used_bot_workspace_dirs_for_computer(second)
             .contains("scout")
+    );
+    assert!(
+        state.used_bot_workspace_dirs_by_computer[&first].contains("scout"),
+        "a replaying move records the source Computer's flat reservation"
+    );
+    assert_eq!(
+        state.used_bot_workspace_dir_owners_by_computer[&first].get("scout"),
+        Some(&one)
     );
 }
 

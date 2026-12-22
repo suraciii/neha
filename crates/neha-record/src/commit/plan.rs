@@ -378,7 +378,8 @@ impl CommitPlan {
             || events.iter().any(|event| {
                 matches!(
                     event.kind,
-                    neha::record::EventKind::BotCreated
+                    neha::record::EventKind::ComputerCreated
+                        | neha::record::EventKind::BotCreated
                         | neha::record::EventKind::BotDeleted
                         | neha::record::EventKind::BotMoved
                 )
@@ -493,8 +494,8 @@ impl CommitPlan {
     }
 
     /// Returns the Bot folder names reserved per Computer after this batch
-    /// when the batch created, deleted, or moved a Bot (or started from
-    /// `Seq::ZERO`).
+    /// when the batch created a Computer, created, deleted, or moved a Bot,
+    /// or started from `Seq::ZERO`.
     pub fn used_bot_workspace_dirs_by_computer(
         &self,
     ) -> Option<&std::collections::BTreeMap<Id, std::collections::BTreeSet<String>>> {
@@ -502,8 +503,8 @@ impl CommitPlan {
     }
 
     /// Returns the last Bot that reserved each folder on a Computer after
-    /// this batch when the batch created, deleted, or moved a Bot (or started
-    /// from `Seq::ZERO`).
+    /// this batch when the batch created a Computer, created, deleted, or
+    /// moved a Bot, or started from `Seq::ZERO`.
     pub fn used_bot_workspace_dir_owners_by_computer(
         &self,
     ) -> Option<&std::collections::BTreeMap<Id, std::collections::BTreeMap<String, Id>>> {
@@ -3217,6 +3218,101 @@ mod tests {
                 .is_some_and(|context| context.contains("question-chat-answer")),
             "the cross-Chat duplicate must not hide the answer's own context: {cross_chat:?}"
         );
+    }
+
+    #[test]
+    fn creating_a_computer_persists_the_folder_maps_of_earlier_computers() {
+        let owner = Id::new();
+        let existing = Id::new();
+        let fresh = Id::new();
+        let bot = Id::new();
+        let mut wakeup = WakeupState::default();
+        let setup = vec![
+            joined(owner, 1),
+            event(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                2,
+                serde_json::json!({
+                    "computer": existing,
+                    "owner": owner,
+                    "kind": "local",
+                    "workspace": "/tmp/existing",
+                    "name": "Existing",
+                    "sharing": "shared",
+                }),
+            ),
+            event(
+                EventKind::BotCreated,
+                Author::User(owner),
+                3,
+                serde_json::json!({
+                    "bot": bot,
+                    "owner": owner,
+                    "name": "Scout",
+                    "computer": existing,
+                    "chat": Id::new(),
+                    "workspace_dir": "Scout",
+                }),
+            ),
+        ];
+        let plan = CommitPlan::build(
+            &State::default(),
+            Seq::ZERO,
+            setup,
+            &wakeup,
+            Timestamp::UNIX_EPOCH,
+        )
+        .expect("the setup applies");
+        let mut state = State::default();
+        plan.apply(Seq::ZERO, &mut state, &mut wakeup)
+            .expect("the setup state applies");
+        // Re-create the legacy hydration state: only the flat name survived
+        // before the missing per-Computer history was expanded.
+        state.used_bot_workspace_dirs_by_computer.clear();
+        state.used_bot_workspace_dir_owners_by_computer.clear();
+        state.reserve_legacy_bot_workspace_dirs();
+
+        let plan = CommitPlan::build(
+            &state,
+            Seq::from_i64(3).unwrap(),
+            vec![event(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                4,
+                serde_json::json!({
+                    "computer": fresh,
+                    "owner": owner,
+                    "kind": "local",
+                    "workspace": "/tmp/fresh",
+                    "name": "Fresh",
+                    "sharing": "shared",
+                }),
+            )],
+            &wakeup,
+            Timestamp::UNIX_EPOCH,
+        )
+        .expect("the fresh Computer applies");
+        let map = plan
+            .used_bot_workspace_dirs_by_computer()
+            .expect("creating a Computer persists the legacy folder maps");
+        assert!(
+            map.get(&existing)
+                .is_some_and(|dirs| dirs.contains("scout")),
+            "the established Computer keeps the expanded reservation"
+        );
+        assert!(
+            !map.contains_key(&fresh),
+            "the fresh Computer must not receive the legacy reservation"
+        );
+        let owners = plan
+            .used_bot_workspace_dir_owners_by_computer()
+            .expect("creating a Computer persists the owner maps");
+        assert_eq!(
+            owners.get(&existing).and_then(|owners| owners.get("scout")),
+            Some(&bot)
+        );
+        assert!(!owners.contains_key(&fresh));
     }
 
     #[test]

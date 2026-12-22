@@ -45,7 +45,9 @@ where
     // because the flat reservation was global before per-Computer folders
     // existed; refusing it here keeps an imported or malformed event from
     // creating an unrecoverable shared folder.
-    if used_workspace_dirs_for_computer(state, data.computer).contains(&used_workspace_dir) {
+    if used_workspace_dirs_for_computer(state, data.computer).contains(&used_workspace_dir)
+        && folder_owner_for_computer(state, data.computer, &used_workspace_dir) != Some(data.bot)
+    {
         return Err("a Bot's folder must be free on its Computer".to_owned());
     }
     state.insert_bot(
@@ -153,12 +155,24 @@ pub(super) fn apply_moved<S: StateAccess>(state: &mut S, data: BotMoved) -> Resu
     used_workspace_dirs.insert(folder.clone());
     state.set_used_bot_workspace_dirs(used_workspace_dirs);
     let mut by_computer = state.used_bot_workspace_dirs_by_computer();
+    // Keep the source reservation too. New writers already recorded it at
+    // creation, but an N-1 move event may be the first proof of a former
+    // Computer that the old writer never added to the per-Computer marker.
+    by_computer
+        .entry(data.from)
+        .or_default()
+        .insert(folder.clone());
     by_computer
         .entry(data.to)
         .or_default()
         .insert(folder.clone());
     state.set_used_bot_workspace_dirs_by_computer(by_computer);
     let mut owners = state.used_bot_workspace_dir_owners_by_computer();
+    owners
+        .entry(data.from)
+        .or_default()
+        .entry(folder.clone())
+        .or_insert(data.bot);
     owners.entry(data.to).or_default().insert(folder, data.bot);
     state.set_used_bot_workspace_dir_owners_by_computer(owners);
     Ok(())
