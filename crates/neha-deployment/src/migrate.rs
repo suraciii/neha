@@ -2927,7 +2927,6 @@ mod tests {
             "ALTER TABLE run_actions DROP COLUMN screenshot_generation".to_owned(),
             "ALTER TABLE messages DROP COLUMN bot_id".to_owned(),
             "DROP TABLE IF EXISTS page_public_links".to_owned(),
-            "DROP TABLE IF EXISTS p2p_peers".to_owned(),
             "ALTER TABLE messages DROP COLUMN files_json".to_owned(),
         ] {
             sqlx::query(sqlx::AssertSqlSafe(statement))
@@ -4204,6 +4203,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let seed = seed_space(&directory.path().join("home"), Id::new()).await;
         append_rich_migration_corpus(&seed).await;
+        materialize_sqlite_projections(&seed.root, seed.space).await;
 
         // Rewind the certified SQLite source to schema 64: it predates the
         // schema 65 `bot_template_links` table and nullable
