@@ -1,6 +1,6 @@
 // What the Chat shows while a Run works: one quiet L0 line, its inline L1
 // panel, the stream's failure and stop rows, and the reader an action opens.
-import { fireEvent, waitFor } from "@solidjs/testing-library";
+import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { PlanEntry } from "@/shared/api";
@@ -251,7 +251,7 @@ describe("App run activity", () => {
     flush(() => fireEvent.click(head));
     expect(head.getAttribute("aria-expanded")).toBe("true");
     expect(view.container.querySelector(".chat__live .activity__panel")).toBeTruthy();
-    expect(view.queryByRole("dialog", { name: "Run details" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Run details" })).toBeNull();
     expect(field.closest("[inert]")).toBeNull();
     expect(view.container.querySelector(".chat__head")).toBeTruthy();
     expect(field.value).toBe("My next question");
@@ -290,14 +290,14 @@ describe("App run activity", () => {
     const row = element<HTMLButtonElement>(view, '.activity__flow [data-action="act1"]');
     row.focus();
     flush(() => fireEvent.click(row));
-    const page = await waitFor(() => view.getByRole("dialog", { name: "Run details" }));
+    const page = await waitFor(() => screen.getByRole("dialog", { name: "Run details" }));
     await waitFor(() => expect(page.textContent).toContain("deployed"));
     expect(space.frames.some((frame) => frame.name === "run_trace")).toBe(true);
     expect(space.frames.some((frame) => frame.name === "run_item_detail")).toBe(true);
     const readerRow = page.querySelector<HTMLButtonElement>('[data-action="act1"] button');
     expect(readerRow?.getAttribute("aria-expanded")).toBe("true");
-    const back = page.querySelector<HTMLButtonElement>(".run-details__back");
-    if (!back) throw new Error("no reader Back");
+    const back = page.querySelector<HTMLButtonElement>(".run-details__close");
+    if (!back) throw new Error("no reader Close");
     flush(() => fireEvent.click(back));
     await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeNull());
     expect(field.value).toBe("My next question");

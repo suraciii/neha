@@ -1,4 +1,4 @@
-import { fireEvent, waitFor } from "@solidjs/testing-library";
+import { fireEvent, screen, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -3259,14 +3259,14 @@ describe("App Groups", () => {
     );
     flush(() => fireEvent.click(scout));
     // L1 opens in place; the action row opens the one Run's reader.
-    expect(view.queryByRole("dialog", { name: "Run details" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Run details" })).toBeNull();
     const scoutRow = element<HTMLButtonElement>(view, '.chat__live [data-action="act-0"]');
     flush(() => fireEvent.click(scoutRow));
-    const page = await waitFor(() => view.getByRole("dialog", { name: "Run details" }));
+    const page = await waitFor(() => screen.getByRole("dialog", { name: "Run details" }));
     expect(page.getAttribute("data-run-details")).toBe(runs[0]);
     expect(page.textContent).not.toContain("Write file");
-    const back = page.querySelector<HTMLButtonElement>(".run-details__back");
-    if (!back) throw new Error("no reader Back");
+    const back = page.querySelector<HTMLButtonElement>(".run-details__close");
+    if (!back) throw new Error("no reader Close");
     flush(() => fireEvent.click(back));
     await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeNull());
     record("neha.action.finished", {

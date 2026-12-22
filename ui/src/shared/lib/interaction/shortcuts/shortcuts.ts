@@ -156,9 +156,9 @@ export function openShortcutLayer(layer: ShortcutLayer): () => void {
  * Makes everything a reader nested in `.main` covers inert.
  *
  * A reader covers its siblings on every level up to `.main`: the Page viewer
- * and the Run reader sit in the Chat pane, so the Computer panel beside that
- * pane is covered too. The Roster outside `.main` keeps the keyboard. Returns
- * the cleanup that restores the siblings.
+ * sits in the Chat pane, so the Computer panel beside that pane is covered
+ * too. The Roster outside `.main` keeps the keyboard. Returns the cleanup that
+ * restores the siblings.
  */
 export function coverSiblingsOf(root: Element | null | undefined): () => void {
   const main = root?.closest(".main");
@@ -176,26 +176,6 @@ export function coverSiblingsOf(root: Element | null | undefined): () => void {
   for (const element of covered) element.setAttribute("inert", "");
   return () => {
     for (const element of covered) element.removeAttribute("inert");
-  };
-}
-
-/**
- * Opens the surface Escape closes next and makes everything it covers inert.
- *
- * The surface registers once, for as long as it is open, so a layer that
- * opened above it stays above it; the siblings it covers are a separate
- * cleanup, so a surface that changes between covering and standing beside
- * the Chat re-covers them without touching the layer's place.
- */
-export function openCoveredLayer(
-  layer: ShortcutLayer,
-  root: Element | null | undefined,
-): () => void {
-  const remove = openShortcutLayer(layer);
-  const restore = coverSiblingsOf(root);
-  return () => {
-    restore();
-    remove();
   };
 }
 

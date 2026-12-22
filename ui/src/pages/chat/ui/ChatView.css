@@ -2354,8 +2354,7 @@
      second, larger frame around it. Forced colors keep the native outline. */
   @media (forced-colors: none) {
     :is(.chat__head, .composer, .chat__bot-actions) button:focus-visible,
-    .activity__head:focus-visible,
-    .run-details__back:focus-visible {
+    .activity__head:focus-visible {
       outline: none;
       box-shadow: var(--focus-ring);
     }

@@ -111,7 +111,7 @@ describe("cold pages", () => {
     flush(() => fireEvent.click(element(view, ".chat__run-action")));
     await waitFor(() => expect(element(view, ".run-details")).toBeTruthy());
     expect(loaded).toEqual({ ...none, runDetails: true });
-    flush(() => fireEvent.click(element(view, ".run-details__back")));
+    flush(() => fireEvent.click(element(view, ".run-details__close")));
     await waitFor(() => expect(view.baseElement.querySelector(".run-details")).toBeNull());
 
     // Settings loads on open; the Vault section keeps its own separate chunk.

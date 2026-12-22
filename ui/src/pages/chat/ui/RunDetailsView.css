@@ -1,37 +1,67 @@
 @layer pages {
-  /* Run details is a reading surface, not a card stack: one ground, one reading
-   column, and hairlines between the Step, reasoning, and action rows. */
+  /* Run details is one floating reading card over the conversation: a quiet
+     scrim, a fixed head, and one scrolling reading column with hairlines
+     between Steps, reasoning, and action rows. It is not a card stack. */
 
-  /* The reader covers the Chat's main area; on a wide viewport the roster
-   stays beside it, and a phone turns the same surface into a full-screen
-   sheet over a scrim. */
+  /* The modal layer leaves 48px of scrim around the desktop card so the card
+     can cap at 860px high inside the viewport. A phone turns the same card
+     into a bottom sheet with its own height cap. */
+  .run-details-layer {
+    padding: 48px 32px;
+  }
 
-  .run-details {
-    position: absolute;
-    inset: 0;
-    z-index: var(--z-overlay);
-    display: flex;
-    flex-direction: column;
+  .dialog.run-details {
+    width: min(840px, 100%);
+    height: auto;
+    max-height: min(860px, 100%);
     min-height: 0;
-    background: var(--bg);
+    overflow: hidden;
+    border-radius: var(--r-xl);
+    background: var(--raised);
+    box-shadow: var(--elev-dialog);
     color: var(--ink);
   }
 
-  .run-details__head {
-    padding: calc(8px + var(--safe-top)) calc(var(--gutter-page) + var(--safe-right)) 8px
-      calc(var(--gutter-page) + var(--safe-left));
+  .run-details .dialog__head {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--gap-item);
+    min-height: 0;
+    padding: var(--sp-4) var(--inset-dialog-inline) var(--sp-3);
+    border-bottom: 1px solid var(--line);
+    background: var(--raised);
+  }
+
+  .run-details__titles {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .run-details__title {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    margin: 0;
+    color: var(--ink);
+    font-size: var(--text-lg);
+    font-weight: 600;
+    line-height: 1.3;
+    letter-spacing: var(--tracking-tight);
+    overflow-wrap: anywhere;
   }
 
   .run-details__meta {
     display: flex;
     align-items: center;
     gap: 6px;
-    margin: 0;
+    margin: 4px 0 0;
     min-width: 0;
-    overflow: hidden;
     color: var(--ink-4);
     font-size: var(--text-sm);
-    white-space: nowrap;
+    line-height: 1.5;
   }
 
   /* Keep the status and the Bot/start/duration facts in one wrapping group so a
@@ -47,7 +77,7 @@
     flex: 1 1 auto;
     flex-wrap: wrap;
     row-gap: 2px;
-    overflow: hidden;
+    min-width: 0;
   }
 
   .run-details__meta-part {
@@ -69,10 +99,44 @@
     flex: none;
     color: var(--line-strong);
   }
-  /* A Stop failure lives below the PageHeader in a tray with its own column,
-     so the header's Back and Stop controls keep one height. */
+
+  .run-details__head-actions {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--gap-cluster);
+  }
+
+  /* The Stop control is icon-only: a solid stop square on a soft neutral
+     circle, never a bordered form button. It stays monochrome because stopping
+     a Run is not a destructive action. 18px is the Icon lg step; the smaller
+     drawn square inside i-stop reads at text height. */
+  .run-details__stop {
+    background: var(--sunken);
+    color: var(--ink-2);
+  }
+
+  .run-details__stop:hover:not(:disabled) {
+    background: var(--accent-soft);
+    color: var(--ink);
+  }
+
+  .run-details__stop .icon {
+    width: 18px;
+    height: 18px;
+    fill: currentColor;
+  }
+
+  .run-details__stop .spinner {
+    width: 16px;
+    height: 16px;
+  }
+
+  /* A Stop failure lives below the head in a tray with its own column, so the
+     head's Back, Stop, and Close controls keep one height. */
   .run-details__head-tray {
     flex: none;
+    background: var(--raised);
   }
 
   .run-details__head-tray[data-error="true"] {
@@ -80,7 +144,7 @@
   }
 
   .run-details__head-tray-inner {
-    width: min(100% - 2 * var(--gutter-page), var(--measure-read));
+    width: min(100% - 48px, var(--measure-read));
     margin: 0 auto;
   }
 
@@ -100,22 +164,57 @@
   }
 
   .run-details__body {
-    flex: 1;
+    flex: 1 1 auto;
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding-bottom: var(--safe-bottom);
-    scroll-behavior: auto;
+    padding: 12px 24px 20px;
+    /* Reserve the scrollbar on both edges so the 720px column stays centred
+       against the head when content crosses the card's height cap. */
+    scrollbar-gutter: stable both-edges;
+    scroll-padding: 12px 0;
+    /* The inner local gradients hide the scroll shadows at the two ends; the
+       radial layers appear only while another row or field is off-screen. */
+    background:
+      linear-gradient(var(--raised) 30%, color-mix(in srgb, var(--raised), transparent)) center top
+      / 100% 24px no-repeat local,
+      linear-gradient(color-mix(in srgb, var(--raised), transparent), var(--raised) 70%) center
+      bottom / 100% 24px no-repeat local,
+      radial-gradient(
+        farthest-side at 50% 0,
+        color-mix(in srgb, var(--scrim) 55%, transparent),
+        transparent
+      )
+      center top / 100% 14px no-repeat scroll,
+      radial-gradient(
+        farthest-side at 50% 100%,
+        color-mix(in srgb, var(--scrim) 55%, transparent),
+        transparent
+      )
+      center bottom / 100% 14px no-repeat scroll,
+      var(--raised);
   }
 
   .run-details__column {
-    width: min(100% - 2 * var(--gutter-page), var(--measure-read));
+    width: min(100%, var(--measure-read));
     margin: 0 auto;
-    padding: var(--sp-5) 0 var(--sp-8);
+    padding: 0;
+  }
+
+  /* Loading, failure, and an empty trace hold the card at about 320px high so
+     the page does not jump when the first trace arrives. */
+  .run-details__page-shell {
+    display: grid;
+    min-height: 240px;
+    place-items: center;
+  }
+
+  .run-details__page-shell > .run-details__load-error {
+    width: 100%;
   }
 
   .run-details__subagents {
-    margin-bottom: var(--sp-4);
+    margin: 0 0 var(--sp-3);
     padding: var(--sp-2) 0;
     border-top: 1px solid var(--line);
     border-bottom: 1px solid var(--line);
@@ -201,7 +300,11 @@
   }
 
   .run-details__step {
-    padding: var(--sp-4) 0;
+    padding: 12px 0 14px;
+  }
+
+  .run-details__step:first-child {
+    padding-top: 4px;
   }
 
   .run-details__step + .run-details__step {
@@ -265,9 +368,8 @@
   }
 
   /* One heading opens each contiguous group of calls on the same Computer.
-   The heading is printed once; each call keeps the machine in its accessible
-   name through a visually hidden label inside the toggle. */
-
+     The heading is printed once; each call keeps the machine in its accessible
+     name through a visually hidden label inside the toggle. */
   .run-details__computer-group {
     display: flex;
     align-items: center;
@@ -297,8 +399,7 @@
   }
 
   /* A call's readable line: its tool name, summary, and result cue. The
-   status shape and word follow on the right. */
-
+     status shape and word follow on the right. */
   .run-details__action-main {
     display: flex;
     flex-direction: column;
@@ -375,7 +476,7 @@
 
   .run-details__reasoning-body,
   .run-details__action-body {
-    padding: var(--sp-2) 0 var(--sp-4) var(--sp-4);
+    padding: 6px 0 12px 16px;
   }
 
   .run-details__prose {
@@ -396,9 +497,16 @@
   }
 
   .run-details__field + .run-details__field {
-    margin-top: var(--sp-4);
-    padding-top: var(--sp-4);
+    margin-top: 12px;
+    padding-top: 12px;
     border-top: 1px solid var(--line-soft);
+  }
+
+  /* Long outputs scroll inside their own block first; at the block edge the
+     wheel or swipe continues into the card body instead of locking. */
+  .run-details__field .code-block__pre {
+    max-height: min(320px, 40vh);
+    overscroll-behavior: auto;
   }
 
   .run-details__exit,
@@ -457,13 +565,18 @@
   }
 
   .run-details__page {
+    display: flex;
+    align-items: center;
+    justify-content: center;
     width: 100%;
+    min-height: var(--h-ctl-lg);
     padding: var(--sp-2);
     border: 0;
     border-top: 1px solid var(--line);
     border-bottom: 1px solid var(--line);
     border-radius: 0;
     color: var(--ink-3);
+    text-align: center;
   }
 
   .run-details__retry:hover,
@@ -509,8 +622,7 @@
   }
 
   /* The Model and its recorded usage share one quiet fold below the timeline,
-   away from the status line. The total stays visible in the fold's summary. */
-
+     away from the status line. The total stays visible in the fold's summary. */
   .run-details__tech {
     margin-top: var(--sp-4);
     border-top: 1px solid var(--line);
@@ -612,22 +724,81 @@
   }
 
   @media (max-width: 900px) {
-    .run-details {
-      position: fixed;
-      inset: 0;
-      height: var(--viewport-height, 100%);
-      padding-top: 6px;
-      /* The Chat stays visible and dimmed behind the sheet's top edge. */
-      background: var(--scrim);
+    /* A phone raises the card as a bottom sheet: it hugs its content until the
+       cap, then only the reading column scrolls under the fixed head. */
+    .run-details-layer {
+      padding: 0 var(--safe-right) 0 var(--safe-left);
+      place-items: end center;
     }
 
-    .run-details__head {
-      gap: var(--sp-2);
-      padding: calc(8px + var(--safe-top)) calc(var(--gutter-page) + var(--safe-right)) 4px
-        calc(var(--gutter-page) + var(--safe-left));
-      border-bottom: 0;
+    .dialog.run-details {
+      width: 100%;
+      height: auto;
+      max-height: calc(100% - clamp(28px, 8vh, 64px));
       border-radius: var(--r-sheet) var(--r-sheet) 0 0;
+      box-shadow: var(--elev-dialog);
+    }
+
+    .run-details .dialog__head {
+      align-items: flex-start;
+      gap: var(--gap-cluster);
+      padding: var(--sp-4) var(--inset-dialog-inline) var(--sp-3);
+    }
+
+    .run-details__title {
+      font-size: 17px;
+      line-height: 1.35;
+    }
+
+    .run-details__head-actions {
+      gap: var(--gap-cluster);
+    }
+
+    .run-details__stop {
+      width: var(--h-ctl-md);
+      height: var(--h-ctl-md);
+    }
+
+    .run-details__close {
+      border: 1px solid var(--line);
+      border-radius: 50%;
       background: var(--raised);
+      color: var(--ink);
+    }
+
+    .run-details__close .icon {
+      width: 18px;
+      height: 18px;
+    }
+
+    .run-details__meta {
+      flex-wrap: wrap;
+      row-gap: 0;
+      white-space: normal;
+    }
+
+    .run-details__meta-group--lead {
+      flex: 1 1 100%;
+      flex-wrap: wrap;
+      row-gap: 2px;
+    }
+
+    .run-details__head-tray-inner {
+      width: 100%;
+      padding-inline: 16px;
+    }
+
+    .run-details__head-tray[data-error="true"] .run-details__head-tray-inner {
+      padding: var(--sp-2) 16px var(--sp-3);
+    }
+
+    .run-details__body {
+      padding: 8px 16px calc(24px + var(--safe-bottom));
+      scrollbar-gutter: auto;
+    }
+
+    .run-details__column {
+      width: 100%;
     }
 
     .run-details__toggle,
@@ -636,38 +807,6 @@
     .run-details__image,
     .run-details__subagent {
       min-height: var(--h-ctl-md);
-    }
-
-    .run-details__head-tray {
-      background: var(--raised);
-    }
-
-    .run-details__body {
-      background: var(--raised);
-    }
-
-    .run-details__column {
-      padding: var(--sp-4) 0 var(--sp-8);
-    }
-  }
-
-  @media (max-width: 560px) {
-    .run-details__meta {
-      flex-wrap: wrap;
-      row-gap: 0;
-      overflow: visible;
-      white-space: normal;
-    }
-
-    .run-details__meta-group--lead {
-      flex: 1 1 100%;
-      flex-wrap: wrap;
-      row-gap: 2px;
-      overflow: visible;
-    }
-
-    .run-details__toggle--action {
-      grid-template-columns: auto minmax(0, 1fr) auto auto;
     }
 
     .run-details__subagent {
@@ -681,12 +820,52 @@
     .run-details__subagent-id {
       display: none;
     }
+
+    .run-details__action-body,
+    .run-details__reasoning-body {
+      padding-left: 0;
+    }
+
+    .run-details__action-body .run-details__step-note {
+      padding-left: 16px;
+    }
+
+    .run-details__field .code-block__pre {
+      max-height: min(260px, 36vh);
+    }
+  }
+
+  @keyframes run-details-layer-in {
+    from {
+      opacity: 0;
+    }
+  }
+
+  @keyframes run-details-card-in {
+    from {
+      opacity: 0;
+      transform: translateY(6px) scale(0.985);
+    }
+  }
+
+  .run-details-layer {
+    animation: run-details-layer-in var(--dur-fast) var(--ease-soft);
+  }
+
+  .dialog.run-details {
+    animation: run-details-card-in var(--dur-base) var(--ease-soft);
   }
 
   @media (prefers-reduced-motion: reduce) {
     .run-details__toggle,
-    .run-details__subagent {
+    .run-details__subagent,
+    .run-details__chev {
       transition: none;
+    }
+
+    .run-details-layer,
+    .dialog.run-details {
+      animation: none;
     }
   }
 }
