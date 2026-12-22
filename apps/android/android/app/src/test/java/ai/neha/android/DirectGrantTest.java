@@ -157,4 +157,17 @@ public final class DirectGrantTest {
         assertFalse(record.toString().contains(renewed));
         assertFalse(record.toString().contains(DirectTargetTest.TOKEN));
     }
+    @Test
+    public void a_grant_reports_the_wait_before_its_renewal_window() {
+        assertEquals(-1, DirectGrant.renewalDelayMillis("relay-static-token", NOW));
+        assertEquals(-1, DirectGrant.renewalDelayMillis(null, NOW));
+        assertEquals(-1, DirectGrant.renewalDelayMillis("neha-grant/1:not-a-grant", NOW));
+        assertEquals(
+            5L * DAY * 1000,
+            DirectGrant.renewalDelayMillis(grant(NOW + 15 * DAY), NOW)
+        );
+        assertEquals(0, DirectGrant.renewalDelayMillis(grant(NOW + 5 * DAY), NOW));
+        assertEquals(0, DirectGrant.renewalDelayMillis(grant(NOW - 1), NOW));
+    }
+
 }

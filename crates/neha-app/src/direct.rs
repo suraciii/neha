@@ -12,7 +12,7 @@
 //! through the bridge whenever the saved grant is close to expiring, so a
 //! long-lived pairing never needs a second code.
 
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, OnceLock, RwLock, Weak};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
@@ -38,6 +38,8 @@ use crate::host::HostCredential;
 const GRANT_RENEW_MARGIN_SECS: u64 = 10 * 24 * 60 * 60;
 /// Budget for one renewal request through the local bridge.
 const GRANT_RENEW_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long a long-lived bridge waits before retrying a failed renewal.
+const GRANT_RENEW_RETRY_SECS: u64 = 15 * 60;
 
 /// A stable description of one direct Space, saved beside a credential or in a
 /// Computer pairing record.
@@ -451,11 +453,16 @@ pub(crate) async fn bootstrap_saved_credential() -> Result<()> {
 /// it is, and a grant with time left is kept until it needs renewing.
 #[must_use]
 pub(crate) fn relay_grant_due(relay_token: Option<&str>, now_unix: u64) -> Option<PeerGrant> {
+    let grant = relay_grant(relay_token)?;
+    (grant.exp.saturating_sub(now_unix) < GRANT_RENEW_MARGIN_SECS).then_some(grant)
+}
+
+/// The signed grant inside a saved relay token, when it is a grant at all.
+fn relay_grant(relay_token: Option<&str>) -> Option<PeerGrant> {
     let token = relay_token
         .map(str::trim)
         .filter(|token| token.starts_with(PEER_GRANT_PREFIX))?;
-    let grant = PeerGrant::decode_token(token).ok()?;
-    (grant.exp.saturating_sub(now_unix) < GRANT_RENEW_MARGIN_SECS).then_some(grant)
+    PeerGrant::decode_token(token).ok()
 }
 
 /// Renews the saved relay grant when it is due, through the bridge that
@@ -569,6 +576,62 @@ async fn apply_relay_grant(
         .await
         .map(|_| ())
         .context("the P2P endpoint is closed")
+}
+
+/// Keeps one long-lived bridge's relay grant fresh while the bridge lives.
+///
+/// The first renewal happens when the saved grant enters the 10-day margin;
+/// a short-lived CLI command renews synchronously instead. The task holds the
+/// client only weakly, so dropping the bridge ends it, and it waits in the
+/// same wall-clock slices as the Space so a sleeping laptop cannot delay a
+/// renewal. A failed attempt retries after a quarter of an hour; nothing here
+/// interrupts the bridge.
+#[must_use]
+pub(crate) fn spawn_relay_grant_renewal(
+    client: Weak<P2pClient>,
+    bridge_url: String,
+    gate_cookie: String,
+    mut target: DirectTarget,
+    bearer_token: String,
+    persist: impl Fn(&DirectTarget) -> Result<()> + Send + Sync + 'static,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut retry_at = None;
+        loop {
+            let Some(grant) = relay_grant(target.relay_token.as_deref()) else {
+                return;
+            };
+            let now = now_unix();
+            let due_at = grant.exp.saturating_sub(GRANT_RENEW_MARGIN_SECS);
+            let wake_at = retry_at.take().unwrap_or(due_at);
+            if now < wake_at {
+                neha_p2p::sleep::sleep_until_wall_clock(wake_at).await;
+                continue;
+            }
+            let Some(current) = client.upgrade() else {
+                return;
+            };
+            match request_grant_renewal(&bridge_url, &gate_cookie, &bearer_token).await {
+                Ok(Some(renewed)) if renewed.relay_token.starts_with(PEER_GRANT_PREFIX) => {
+                    target.relay_token = Some(renewed.relay_token.clone());
+                    if let Err(error) = persist(&target) {
+                        tracing::debug!(%error, "the renewed relay grant was not saved");
+                    }
+                    if let Err(error) =
+                        apply_relay_grant(&current, &target, &renewed.relay_token).await
+                    {
+                        tracing::debug!(%error, "the live bridge kept its previous relay grant");
+                    }
+                }
+                Ok(_) => return,
+                Err(error) => {
+                    tracing::debug!(%error, "the relay grant was not renewed; retrying later");
+                    retry_at = Some(now_unix().saturating_add(GRANT_RENEW_RETRY_SECS));
+                }
+            }
+            drop(current);
+        }
+    })
 }
 
 fn now_unix() -> u64 {
@@ -743,7 +806,13 @@ pub(crate) async fn pair_with_code(
 
 #[cfg(test)]
 mod tests {
-    use super::{GRANT_RENEW_MARGIN_SECS, relay_grant_due, request_grant_renewal};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use super::{
+        DirectTarget, EndpointOptions, GRANT_RENEW_MARGIN_SECS, P2pClient, now_unix,
+        relay_grant_due, request_grant_renewal, spawn_relay_grant_renewal,
+    };
     use neha_p2p::codec::{AdminBootstrapTicket, PeerGrant};
     use neha_p2p::identity::P2pIdentity;
 
@@ -881,6 +950,67 @@ mod tests {
             .await
             .expect_err("a refusal is not a grant");
         assert!(format!("{error:#}").contains("(403"), "{error:#}");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_running_bridge_renews_when_the_calendar_crosses_the_margin() {
+        let now = now_unix();
+        let old = PeerGrant::issue_until(
+            &P2pIdentity::from_bytes([7; 32]).secret_key(),
+            now + GRANT_RENEW_MARGIN_SECS + 3,
+            [2; 16],
+        )
+        .encode_token();
+        let fresh = grant(now + 30 * DAY);
+        let (base, seen, server) = renewing_space((
+            reqwest::StatusCode::OK,
+            serde_json::json!({"relay_token": fresh, "expires_at": now + 30 * DAY}),
+        ))
+        .await;
+        let client = Arc::new(
+            P2pClient::start(
+                &P2pIdentity::from_bytes([9; 32]),
+                EndpointOptions::loopback(),
+            )
+            .await
+            .unwrap(),
+        );
+        let target = DirectTarget {
+            endpoint_id: "target".to_owned(),
+            hints: Vec::new(),
+            relay_url: None,
+            ca_sha256: None,
+            qad_port: None,
+            relay_token: Some(old),
+            cookie_name: None,
+            space_id: None,
+            space_address: None,
+            space_name: None,
+        };
+        let renewed = Arc::new(Mutex::new(None::<String>));
+        let changed = Arc::new(tokio::sync::Notify::new());
+        let saved = Arc::clone(&renewed);
+        let wake = Arc::clone(&changed);
+        let task = spawn_relay_grant_renewal(
+            Arc::downgrade(&client),
+            base,
+            "_neha_bridge_gate=gate-secret".to_owned(),
+            target,
+            "session-token".to_owned(),
+            move |updated| {
+                *saved.lock().unwrap() = updated.relay_token.clone();
+                wake.notify_one();
+                Ok(())
+            },
+        );
+        tokio::time::timeout(Duration::from_secs(8), changed.notified())
+            .await
+            .expect("the renewal threshold wakes the running bridge");
+        assert_eq!(renewed.lock().unwrap().as_deref(), Some(fresh.as_str()));
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        task.abort();
+        client.close().await;
         server.abort();
     }
 }

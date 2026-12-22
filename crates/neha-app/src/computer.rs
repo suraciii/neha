@@ -216,6 +216,29 @@ async fn start_direct_bridges(
             pairing::Pairings::save_direct_relay_token(&config.space_key, relay_token)
         })
         .await;
+        // A Local Computer daemon keeps its bridges for the whole process:
+        // schedule the renewal at the 10-day threshold too, not only at start.
+        let mut task_target = target.clone();
+        task_target.relay_token = config
+            .direct
+            .as_ref()
+            .and_then(|saved| saved.relay_token.clone());
+        let space_key = config.space_key.clone();
+        // Detached by design: the weak client ends this task when the bridge does.
+        let _renewal = crate::direct::spawn_relay_grant_renewal(
+            std::sync::Arc::downgrade(&handle.client),
+            handle.url.clone(),
+            handle.gate_cookie.clone(),
+            task_target,
+            computer_token,
+            move |updated| {
+                let token = updated
+                    .relay_token
+                    .as_deref()
+                    .context("the renewed relay grant is missing")?;
+                pairing::Pairings::save_direct_relay_token(&space_key, token)
+            },
+        );
         config.space_url = handle.url.clone();
         config.bridge = Some(daemon::BridgeAccess {
             origin: handle.url.clone(),

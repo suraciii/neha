@@ -41,6 +41,21 @@ final class DirectGrant {
         return expiresAt - nowUnixSeconds < RENEW_MARGIN_SECONDS;
     }
 
+    /**
+     * How long until this grant enters the renewal margin, in milliseconds.
+     *
+     * Returns zero when it is already due and {@code -1} when the token is not
+     * a signed grant (a static relay token or a bootstrap ticket).
+     */
+    static long renewalDelayMillis(String relayToken, long nowUnixSeconds) {
+        Long expiresAt = grantExpiry(relayToken);
+        if (expiresAt == null || expiresAt < 0) return -1;
+        long renewAt = expiresAt - RENEW_MARGIN_SECONDS;
+        if (renewAt <= nowUnixSeconds) return 0;
+        long seconds = renewAt - nowUnixSeconds;
+        return seconds > Long.MAX_VALUE / 1000 ? Long.MAX_VALUE : seconds * 1000;
+    }
+
     /** The absolute expiry inside a {@code neha-grant/1:} token, or null for any other text. */
     static Long grantExpiry(String relayToken) {
         if (relayToken == null) return null;

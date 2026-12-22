@@ -6,6 +6,7 @@
 //! file; the shell keeps the Host session cookie itself.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context as _, Result, bail};
 use clap::Args;
@@ -162,6 +163,19 @@ async fn renew_saved_relay_grant(
         write_private_json(state_path, target)
     })
     .await;
+    // A bridge lives as long as the desktop app: keep its grant fresh when
+    // the renewal threshold is crossed while the app stays open.
+    let state_file = state_path.to_path_buf();
+    let current = target.clone();
+    // Detached by design: the weak client ends this task when the bridge does.
+    let _renewal = direct::spawn_relay_grant_renewal(
+        Arc::downgrade(&handle.client),
+        handle.url.clone(),
+        handle.gate_cookie.clone(),
+        current,
+        session_token,
+        move |updated| write_private_json(&state_file, updated),
+    );
 }
 
 fn read_private_text(path: &Path, limit: usize) -> Result<String> {
