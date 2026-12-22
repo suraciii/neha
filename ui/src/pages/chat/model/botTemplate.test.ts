@@ -13,6 +13,7 @@ import {
   canShareTemplateNow,
   deriveBotTemplateCardState,
   latestDraftTemplateIsPublished,
+  latestDraftTemplateIsRevoked,
   latestDraftTemplateMessageId,
   parseBotTemplateBytes,
   parseBotTemplateValue,
@@ -348,6 +349,22 @@ describe("public template link state", () => {
       status: "revoked",
       action: "download",
     });
+    // A draft staged before revocation stays revoked, while a fresh draft
+    // staged after revoked_at becomes an actionable draft ready to publish.
+    expect(
+      deriveBotTemplateCardState({
+        ...base,
+        link: revoked,
+        messageAt: "2026-01-03T02:00:00.000Z",
+      }),
+    ).toEqual({ status: "revoked", action: "download" });
+    expect(
+      deriveBotTemplateCardState({
+        ...base,
+        link: revoked,
+        messageAt: "2026-01-03T04:00:00.000Z",
+      }),
+    ).toEqual({ status: "draft", action: "publish" });
     // A Local or non-serving Space, another reader, a missing status, and an
     // older draft keep the PR1 reading whatever the link says.
     for (const fallback of [
@@ -395,6 +412,40 @@ describe("public template link state", () => {
       latestDraftTemplateIsPublished({
         ...base,
         messages: [{ id: "m3", card: cardOf(reference({ mode: "import" })) }],
+      }),
+    ).toBe(false);
+
+    // A pre-revoke newest draft is settled and allows "Prepare new copy" to
+    // trigger a fresh curation, while a post-revoke draft protects itself.
+    const preRevoke = {
+      id: "m4",
+      at: "2026-01-03T02:00:00.000Z",
+      card: cardOf(reference({ file: DIGEST })),
+    };
+    const postRevoke = {
+      id: "m5",
+      at: "2026-01-03T04:00:00.000Z",
+      card: cardOf(reference({ file: "b".repeat(64) })),
+    };
+    expect(
+      latestDraftTemplateIsRevoked({
+        publicPagesEnabled: true,
+        link: revoked,
+        messages: [preRevoke],
+      }),
+    ).toBe(true);
+    expect(
+      latestDraftTemplateIsRevoked({
+        publicPagesEnabled: true,
+        link: revoked,
+        messages: [preRevoke, postRevoke],
+      }),
+    ).toBe(false);
+    expect(
+      latestDraftTemplateIsRevoked({
+        publicPagesEnabled: true,
+        link: active,
+        messages: [preRevoke],
       }),
     ).toBe(false);
   });

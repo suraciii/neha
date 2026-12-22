@@ -30,11 +30,39 @@ pub const REDACTED: &str = "[redacted]";
 /// The shortest token after an auth scheme word that still counts as a secret.
 const MIN_SCHEME_TOKEN: usize = 8;
 
-/// The shortest run after a vendor key prefix that still counts as a key.
+/// The shortest run after a vendor key prefix (`sk-`, `glpat-`, `github_pat_`)
+/// that still counts as a key.
 const MIN_VENDOR_KEY: usize = 20;
 
+/// The shortest alphanumeric run after a GitHub classic/app token prefix
+/// (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`) that still counts as a key.
+const MIN_GITHUB_TOKEN: usize = 30;
+
 /// The shortest Slack token after its `xox?-` prefix.
-const MIN_SLACK_TOKEN: usize = 10;
+const MIN_SLACK_TOKEN: usize = 20;
+
+/// The shortest Google API key body after its `AIza` prefix.
+const MIN_GOOGLE_API_KEY: usize = 30;
+
+/// High-confidence vendor secret prefixes recognized by [`api_key_at_with_cache`]
+/// and [`secret_token_partial_suffix_len`].
+const VENDOR_KEY_PREFIXES: &[&str] = &[
+    "sk-",
+    "glpat-",
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "ghr_",
+    "github_pat_",
+    "xoxb-",
+    "xoxa-",
+    "xoxp-",
+    "xoxr-",
+    "xoxs-",
+    "AIza",
+    "AKIA",
+];
 
 /// The longest URL userinfo one scan follows before giving up.
 const MAX_USERINFO: usize = 512;
@@ -115,9 +143,10 @@ impl SecretSetBuilder {
     ///
     /// The default set holds only the Aho-Corasick automatons: it matches,
     /// scrubs, and detects secrets, but carries no streaming prefix/suffix
-    /// index and no plaintext tail buffers. A caller that answers a managed
-    /// session's output while it is still being written asks for
-    /// [`Self::build_streaming`] instead.
+    /// index and no plaintext tail buffers. The high-confidence vendor
+    /// secret-token fallback applies in every build mode, including an empty
+    /// set. A caller that answers a managed session's output while it is still
+    /// being written asks for [`Self::build_streaming`] instead.
     pub fn build(self) -> SecretSet {
         self.build_inner(false)
     }
@@ -448,10 +477,12 @@ fn scan_suffix(hashes: &HashSet<u64>, bytes: &[u8]) -> usize {
 /// A precompiled set of secrets and their encoded forms.
 ///
 /// One `SecretSet` is compiled per scope and reused across every text, JSON,
-/// and byte check in that scope. Every operation is a fast no-op when empty.
-/// A set built by [`SecretSetBuilder::build`] holds only the automatons; a set
-/// built by [`SecretSetBuilder::build_streaming`] additionally carries the
-/// streaming prefix/suffix index.
+/// and byte check in that scope. An empty set skips Aho-Corasick matching
+/// while still applying the high-confidence vendor secret-token fallback on
+/// text, JSON, and streaming suffix checks. A set built by
+/// [`SecretSetBuilder::build`] holds only the automatons; a set built by
+/// [`SecretSetBuilder::build_streaming`] additionally carries the streaming
+/// prefix/suffix index.
 pub struct SecretSet {
     /// Matches every plain secret, every encoded form of long secrets, and
     /// every plain-only entry in a single pass.
@@ -481,7 +512,10 @@ impl Default for SecretSet {
 }
 
 impl SecretSet {
-    /// Returns an empty set that matches nothing.
+    /// Returns a set with no explicitly registered secrets.
+    ///
+    /// Text, JSON, and streaming checks still apply the high-confidence vendor
+    /// secret-token fallback (`sk-`, `ghp_`, `xox*-`, `AIza`, `AKIA`, `glpat-`).
     pub fn empty() -> Self {
         Self {
             text_ac: None,
@@ -516,30 +550,28 @@ impl SecretSet {
         self.streaming.is_some()
     }
 
-    /// Replaces every matched secret form in `text` with `[redacted]` in one
-    /// pass over the original text.
+    /// Replaces every matched secret form and high-confidence vendor secret
+    /// token in `text` with `[redacted]` in one pass over the original text.
     ///
     /// Overlapping and touching matches merge into one marker, and inserted
     /// `[redacted]` markers are never scanned again, so short secrets spelled
     /// inside `[redacted]` (such as `"act"` or `"red"`) cannot cause nesting
     /// or unbounded growth.
     pub fn scrub_text(&self, text: &str) -> String {
-        if text.is_empty() || self.text_ac.is_none() {
-            return text.to_owned();
+        if text.is_empty() {
+            return String::new();
         }
         let spans = self.match_spans(text);
         replace_spans(text, spans)
     }
 
     /// Scrubs every string, object key, and scalar (`Number`, `Bool`, `Null`)
-    /// in a decoded JSON value using this precompiled set.
+    /// in a decoded JSON value using this precompiled set and the fallback
+    /// high-confidence vendor secret-token scanner.
     ///
     /// A scalar keeps its type when its textual representation carries no
     /// secret; otherwise it becomes `Value::String("[redacted]")`.
     pub fn scrub_json(&self, value: Value) -> Value {
-        if self.is_empty() {
-            return value;
-        }
         self.scrub_json_inner(value)
     }
 
@@ -558,9 +590,14 @@ impl SecretSet {
                     .map(|(key, entry)| (self.scrub_text(&key), self.scrub_json_inner(entry)))
                     .collect(),
             ),
-            Value::Number(number) => self.scrub_scalar(&number.to_string(), Value::Number(number)),
-            Value::Bool(flag) => self.scrub_scalar(&flag.to_string(), Value::Bool(flag)),
-            Value::Null => self.scrub_scalar("null", Value::Null),
+            Value::Number(number) if !self.is_empty() => {
+                self.scrub_scalar(&number.to_string(), Value::Number(number))
+            }
+            Value::Bool(flag) if !self.is_empty() => {
+                self.scrub_scalar(&flag.to_string(), Value::Bool(flag))
+            }
+            Value::Null if !self.is_empty() => self.scrub_scalar("null", Value::Null),
+            other => other,
         }
     }
 
@@ -573,30 +610,30 @@ impl SecretSet {
     }
 
     /// Returns whether `text` carries any secret in plain form, any compiled
-    /// encoded form, case-insensitive `%xx` form, or percent-decoded form
-    /// (covering partial encodings such as `encodeURI` and double-encoding).
+    /// encoded form, case-insensitive `%xx` form, percent-decoded form
+    /// (covering partial encodings such as `encodeURI` and double-encoding),
+    /// or any high-confidence vendor secret token.
     pub fn contains_in_text(&self, text: &str) -> bool {
-        let Some(text_ac) = &self.text_ac else {
-            return false;
-        };
         if text.is_empty() {
             return false;
         }
-        if text_ac.is_match(text.as_bytes()) {
-            return true;
+        if let Some(text_ac) = &self.text_ac {
+            if text_ac.is_match(text.as_bytes()) {
+                return true;
+            }
+            if let Some(percent_ac) = &self.percent_ac
+                && let Cow::Owned(normalized) = normalize_percent_hex(text)
+                && percent_ac.is_match(normalized.as_bytes())
+            {
+                return true;
+            }
+            if let Some(long_ac) = self.long_ac()
+                && self.percent_decoded_matches(text.as_bytes(), long_ac)
+            {
+                return true;
+            }
         }
-        if let Some(percent_ac) = &self.percent_ac
-            && let Cow::Owned(normalized) = normalize_percent_hex(text)
-            && percent_ac.is_match(normalized.as_bytes())
-        {
-            return true;
-        }
-        if let Some(long_ac) = self.long_ac()
-            && self.percent_decoded_matches(text.as_bytes(), long_ac)
-        {
-            return true;
-        }
-        false
+        has_api_key(text)
     }
 
     /// Returns whether raw bytes spell any secret, encoded form, or
@@ -673,11 +710,8 @@ impl SecretSet {
     }
 
     /// Returns whether any string, object key, or scalar in `value` carries a
-    /// secret in text or base64 form.
+    /// secret in text or base64 form, or a high-confidence vendor secret token.
     pub fn contains_in_json(&self, value: &Value) -> bool {
-        if self.is_empty() {
-            return false;
-        }
         match value {
             Value::String(text) => self.contains_in_text(text) || self.contains_in_base64(text),
             Value::Array(items) => items.iter().any(|item| self.contains_in_json(item)),
@@ -686,9 +720,10 @@ impl SecretSet {
                     || self.contains_in_base64(key)
                     || self.contains_in_json(entry)
             }),
-            Value::Number(number) => self.contains_in_text(&number.to_string()),
-            Value::Bool(flag) => self.contains_in_text(&flag.to_string()),
-            Value::Null => self.contains_in_text("null"),
+            Value::Number(number) if !self.is_empty() => self.contains_in_text(&number.to_string()),
+            Value::Bool(flag) if !self.is_empty() => self.contains_in_text(&flag.to_string()),
+            Value::Null if !self.is_empty() => self.contains_in_text("null"),
+            Value::Number(_) | Value::Bool(_) | Value::Null => false,
         }
     }
 
@@ -710,14 +745,22 @@ impl SecretSet {
 
     /// Returns whether a post-scrub string still carries an unredacted secret.
     ///
-    /// When no secret in this set matches the literal `[redacted]` marker,
-    /// checks the unsplit string directly (catching secrets that themselves
-    /// contain `[redacted]`). Only when a secret matches `[redacted]` (such as
-    /// `"act"` or `"redacted"`) does it split on `[redacted]` to avoid false
-    /// positives on inserted markers, while still checking `long_ac` unsplit
-    /// whenever long secrets do not themselves match `[redacted]`.
+    /// Checks both explicitly registered secrets and high-confidence vendor
+    /// secret tokens. When no secret in this set matches the literal
+    /// `[redacted]` marker, checks the unsplit string directly (catching
+    /// secrets that themselves contain `[redacted]`). Only when a secret
+    /// matches `[redacted]` (such as `"act"` or `"redacted"`) does it split on
+    /// `[redacted]` to avoid false positives on inserted markers, while still
+    /// checking `long_ac` unsplit whenever long secrets do not themselves match
+    /// `[redacted]`.
     pub fn contains_unredacted_in_text(&self, scrubbed: &str) -> bool {
-        if scrubbed.is_empty() || self.is_empty() {
+        if scrubbed.is_empty() {
+            return false;
+        }
+        if has_api_key(scrubbed) {
+            return true;
+        }
+        if self.is_empty() {
             return false;
         }
         if !self.matches_redacted {
@@ -750,9 +793,6 @@ impl SecretSet {
     /// Returns whether a post-scrub JSON value still carries any unredacted
     /// secret in any string, object key, or surviving scalar.
     pub fn contains_unredacted_in_json(&self, scrubbed: &Value) -> bool {
-        if self.is_empty() {
-            return false;
-        }
         match scrubbed {
             Value::String(text) => self.contains_unredacted_in_text(text),
             Value::Array(items) => items
@@ -761,9 +801,10 @@ impl SecretSet {
             Value::Object(entries) => entries.iter().any(|(key, entry)| {
                 self.contains_unredacted_in_text(key) || self.contains_unredacted_in_json(entry)
             }),
-            Value::Number(number) => self.contains_in_text(&number.to_string()),
-            Value::Bool(flag) => self.contains_in_text(&flag.to_string()),
-            Value::Null => self.contains_in_text("null"),
+            Value::Number(number) if !self.is_empty() => self.contains_in_text(&number.to_string()),
+            Value::Bool(flag) if !self.is_empty() => self.contains_in_text(&flag.to_string()),
+            Value::Null if !self.is_empty() => self.contains_in_text("null"),
+            Value::Number(_) | Value::Bool(_) | Value::Null => false,
         }
     }
 
@@ -772,19 +813,23 @@ impl SecretSet {
     /// A managed session answers output while it is still being written, so a
     /// caller that withholds this many trailing bytes never answers the start
     /// of a secret before the rest of it arrives. The answer covers every form
-    /// this set matches, and a case-insensitive comparison can only make the
+    /// this set matches as well as any partial or still-growing high-confidence
+    /// vendor secret token, and a case-insensitive comparison can only make the
     /// answer longer, never shorter.
     ///
     /// A non-empty set built without [`SecretSetBuilder::build_streaming`]
     /// cannot know which tail could still grow into a pattern, so it withholds
     /// the whole text: a caller then answers nothing until the output closes,
-    /// never a partial secret.
+    /// never a partial secret. The high-confidence vendor secret-token
+    /// fallback applies at every build mode, including an empty or
+    /// non-streaming set.
     pub fn partial_suffix_len(&self, text: &str) -> usize {
-        match &self.streaming {
+        let patterns = match &self.streaming {
             Some(streaming) => streaming.prefixes.suffix_len(text),
             None if self.is_empty() => 0,
             None => text.len(),
-        }
+        };
+        patterns.max(secret_token_partial_suffix_len(text))
     }
 
     /// Returns the longest prefix of `text` that is a non-empty proper suffix
@@ -856,19 +901,32 @@ impl SecretSet {
 
     /// Returns the merged, ordered, disjoint byte spans of every match in `text`.
     pub fn match_spans(&self, text: &str) -> Vec<(usize, usize)> {
-        let Some(text_ac) = &self.text_ac else {
-            return Vec::new();
-        };
-        let primary = ac_spans(text_ac, text.as_bytes());
-        if let Some(percent_ac) = &self.percent_ac
-            && let Cow::Owned(normalized) = normalize_percent_hex(text)
-        {
-            let secondary = ac_spans(percent_ac, normalized.as_bytes());
-            if !secondary.is_empty() {
-                return merge_span_lists(&primary, &secondary);
+        let mut spans = if let Some(text_ac) = &self.text_ac {
+            let primary = ac_spans(text_ac, text.as_bytes());
+            if let Some(percent_ac) = &self.percent_ac
+                && let Cow::Owned(normalized) = normalize_percent_hex(text)
+            {
+                let secondary = ac_spans(percent_ac, normalized.as_bytes());
+                if !secondary.is_empty() {
+                    merge_span_lists(&primary, &secondary)
+                } else {
+                    primary
+                }
+            } else {
+                primary
             }
+        } else {
+            Vec::new()
+        };
+        let fallback = secret_token_spans(text);
+        if !fallback.is_empty() {
+            spans = if spans.is_empty() {
+                fallback
+            } else {
+                merge_span_lists(&spans, &fallback)
+            };
         }
-        primary
+        spans
     }
 
     fn long_ac(&self) -> Option<&AhoCorasick> {
@@ -1297,16 +1355,27 @@ pub fn run(token: Option<&str>, values: &[impl AsRef<str>]) -> SecretSet {
 }
 
 /// Returns whether `text` could carry `secret` in any form a [`SecretSet`]
-/// built from `secret` matches, without compiling an automaton.
+/// built from `secret` matches, or a high-confidence vendor secret token the
+/// set's fallback scanner matches, without compiling an automaton.
 ///
 /// This is a conservative probe for an occasional log-only value (a provider
 /// host, a short classification string): a `false` answer guarantees that a
 /// set compiled from `secret` would neither rewrite `text` nor report a
-/// residual secret, so a hot path that only needs to scrub when a secret is
-/// present can skip compiling the set. A `true` answer only says the set may
-/// match; the caller still compiles it and applies the authoritative rules.
+/// residual secret, including the vendor secret-token fallback that applies
+/// even when the set is empty or `secret` is empty, so a hot path that only
+/// needs to scrub when a secret is present can skip compiling the set. A
+/// `true` answer only says the set may match; the caller still compiles it and
+/// applies the authoritative rules.
 pub fn might_contain_secret(secret: &str, text: &str) -> bool {
-    if secret.is_empty() || text.is_empty() {
+    if text.is_empty() {
+        return false;
+    }
+    // The vendor fallback redacts high-confidence tokens in `text` regardless
+    // of the set's registered secrets.
+    if has_api_key(text) {
+        return true;
+    }
+    if secret.is_empty() {
         return false;
     }
     // Multiline secrets register each body line as its own pattern; let the
@@ -1426,7 +1495,176 @@ pub fn has_private_key(text: &str) -> bool {
 
 /// Returns whether `text` carries a high-confidence API-key prefix.
 pub fn has_api_key(text: &str) -> bool {
-    find_at(text, 0, api_key_at).is_some()
+    let bytes = text.as_bytes();
+    let mut cache = VendorRunCache::default();
+    let mut at = 0;
+    while at < bytes.len() {
+        if matches!(bytes[at], b's' | b'g' | b'x' | b'A')
+            && api_key_at_with_cache(text, at, &mut cache).is_some()
+        {
+            return true;
+        }
+        at += 1;
+    }
+    false
+}
+
+/// Returns whether the entire `text` is a single high-confidence vendor API key.
+#[must_use]
+pub fn is_api_key(text: &str) -> bool {
+    !text.is_empty()
+        && api_key_at_with_cache(text, 0, &mut VendorRunCache::default()) == Some(0..text.len())
+}
+
+/// Cached summary of the current contiguous `is_vendor_key_byte` run
+/// `[start..end)` so repeated prefix checks inside one run (such as
+/// `"-sk-".repeat(65_536)`) stay `O(1)` per byte instead of `O(n^2)`.
+#[derive(Default)]
+struct VendorRunCache {
+    start: usize,
+    end: usize,
+    last_upper_or_digit: Option<usize>,
+}
+
+impl VendorRunCache {
+    /// Returns `(run_end, last_upper_or_digit)` for the contiguous
+    /// `is_vendor_key_byte` run containing `at`, scanning each run once.
+    fn run_for(&mut self, bytes: &[u8], at: usize) -> (usize, Option<usize>) {
+        if at >= self.start && at < self.end {
+            return (self.end, self.last_upper_or_digit);
+        }
+        let mut end = at;
+        let mut last_upper_or_digit = None;
+        while end < bytes.len() && is_vendor_key_byte(bytes[end]) {
+            if bytes[end].is_ascii_uppercase() || bytes[end].is_ascii_digit() {
+                last_upper_or_digit = Some(end);
+            }
+            end += 1;
+        }
+        self.start = at;
+        self.end = end;
+        self.last_upper_or_digit = last_upper_or_digit;
+        (end, last_upper_or_digit)
+    }
+}
+
+/// Returns ordered, disjoint `(start, end)` byte spans for every high-confidence
+/// vendor secret token in `text`.
+///
+/// Every vendor key starts with one of four ASCII bytes (`s`, `g`, `x`, `A`),
+/// and [`VendorRunCache`] scans each contiguous vendor-key run at most once,
+/// guaranteeing strictly `O(n)` worst-case time with zero allocations when
+/// nothing matches.
+fn secret_token_spans(text: &str) -> Vec<(usize, usize)> {
+    let bytes = text.as_bytes();
+    let mut spans = Vec::new();
+    let mut cache = VendorRunCache::default();
+    let mut at = 0;
+    while at < bytes.len() {
+        if matches!(bytes[at], b's' | b'g' | b'x' | b'A')
+            && let Some(found) = api_key_at_with_cache(text, at, &mut cache)
+        {
+            spans.push((found.start, found.end));
+            at = found.end;
+            continue;
+        }
+        at += 1;
+    }
+    spans
+}
+
+/// Returns the longest suffix of `text` that could still become or extend a
+/// high-confidence vendor secret token once more streaming bytes arrive.
+///
+/// Returns `0` immediately in `O(1)` when `text` does not end on a vendor key
+/// byte (`[A-Za-z0-9_-]`), so ordinary line-delimited output (`ready\n`,
+/// `Listening on :3000\n`) and prose never stall. Records the rightmost `-`
+/// and `_` positions during the single backward scan so every prefix check in
+/// the forward pass is `O(1)` (strictly `O(n)` worst case).
+fn secret_token_partial_suffix_len(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let Some(&last) = bytes.last() else {
+        return 0;
+    };
+    if !is_vendor_key_byte(last) {
+        return 0;
+    }
+    let mut run_start = bytes.len();
+    let mut last_hyphen = None;
+    let mut last_underscore = None;
+    while run_start > 0 && is_vendor_key_byte(bytes[run_start - 1]) {
+        run_start -= 1;
+        match bytes[run_start] {
+            b'-' if last_hyphen.is_none() => last_hyphen = Some(run_start),
+            b'_' if last_underscore.is_none() => last_underscore = Some(run_start),
+            _ => {}
+        }
+    }
+    let mut pos = run_start;
+    while pos < bytes.len() {
+        if word_start(text, pos)
+            && matches!(bytes[pos], b's' | b'g' | b'x' | b'A')
+            && is_partial_or_growing_vendor_key(text, pos, last_hyphen, last_underscore)
+        {
+            return bytes.len() - pos;
+        }
+        pos += 1;
+    }
+    0
+}
+
+/// Returns whether `&text[pos..]` (already verified to contain only vendor-key
+/// bytes) is a proper prefix of a vendor key prefix or a still-growing vendor
+/// key token whose body has not yet terminated. Runs in `O(1)` time.
+fn is_partial_or_growing_vendor_key(
+    text: &str,
+    pos: usize,
+    last_hyphen: Option<usize>,
+    last_underscore: Option<usize>,
+) -> bool {
+    let tail = &text[pos..];
+    if VENDOR_KEY_PREFIXES
+        .iter()
+        .any(|prefix| prefix.len() > tail.len() && prefix.starts_with(tail))
+    {
+        return true;
+    }
+    if tail.starts_with("sk-") || tail.starts_with("glpat-") || tail.starts_with("AIza") {
+        // Every byte in `tail` is already in `[A-Za-z0-9_-]`.
+        return true;
+    }
+    for prefix in ["ghp_", "gho_", "ghu_", "ghs_", "ghr_"] {
+        if tail.starts_with(prefix) {
+            let body_start = pos + prefix.len();
+            return !last_hyphen.is_some_and(|idx| idx >= body_start)
+                && !last_underscore.is_some_and(|idx| idx >= body_start);
+        }
+    }
+    if tail.starts_with("github_pat_") {
+        let body_start = pos + "github_pat_".len();
+        return !last_hyphen.is_some_and(|idx| idx >= body_start);
+    }
+    for prefix in ["xoxb-", "xoxa-", "xoxp-", "xoxr-", "xoxs-"] {
+        if tail.starts_with(prefix) {
+            let body_start = pos + prefix.len();
+            return !last_underscore.is_some_and(|idx| idx >= body_start);
+        }
+    }
+    if let Some(rest) = tail.strip_prefix("AKIA") {
+        // Hold up to the exact 16-byte body so one more byte (or stream end)
+        // can confirm the trailing non-alphanumeric boundary.
+        return rest.len() <= 16
+            && rest
+                .bytes()
+                .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit());
+    }
+    false
+}
+
+/// Returns whether `byte` belongs to the union of all vendor secret-token
+/// alphabets (`[A-Za-z0-9_-]`).
+fn is_vendor_key_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')
 }
 
 /// Returns whether a `remember` write carries a credential the Vault owns.
@@ -1436,12 +1674,14 @@ pub fn has_credential(text: &str) -> bool {
 
 /// Returns the first recognized credential at or after `from`.
 fn find(text: &str, from: usize) -> Option<Range<usize>> {
-    find_at(text, from, |text, at| {
+    let mut cache = VendorRunCache::default();
+    text[from..].char_indices().find_map(|(offset, _)| {
+        let at = from + offset;
         private_key_at(text, at)
             .or_else(|| url_credentials_at(text, at))
             .or_else(|| authorization_at(text, at))
             .or_else(|| scheme_token_at(text, at))
-            .or_else(|| api_key_at(text, at))
+            .or_else(|| api_key_at_with_cache(text, at, &mut cache))
     })
 }
 
@@ -1744,39 +1984,53 @@ fn scheme_token(text: &str, start: usize) -> Option<Range<usize>> {
     (end - start >= MIN_SCHEME_TOKEN).then_some(start..end)
 }
 
-/// Returns a high-confidence vendor API key at `at`.
-fn api_key_at(text: &str, at: usize) -> Option<Range<usize>> {
+/// Returns a high-confidence vendor API key at `at`, reusing `cache` across
+/// contiguous `is_vendor_key_byte` runs for `O(1)` per-position checks.
+fn api_key_at_with_cache(
+    text: &str,
+    at: usize,
+    cache: &mut VendorRunCache,
+) -> Option<Range<usize>> {
     if !word_start(text, at) {
         return None;
     }
     let bytes = text.as_bytes();
-    // OpenAI project and legacy keys. A real key mixes case or carries digits,
-    // so an ordinary word such as `sk-learn-is-a-popular-library` is not one.
+    // Provider `sk-` API keys (`sk-cp-...`, `sk-proj-...`, `sk-ant-...`,
+    // `sk-live-...`, OpenAI/DeepSeek/Anthropic/etc.). A real key mixes case,
+    // carries digits, or begins with a vendor-specific sub-prefix, so an
+    // ordinary hyphenated phrase such as `sk-learn-is-a-popular-library` is
+    // left untouched.
     if text[at..].starts_with("sk-") {
         let start = at + "sk-".len();
-        let end = token_end(text, start);
+        let (end, last_upper_or_digit) = cache.run_for(bytes, at);
         let token = &text[start..end];
-        return (token.len() >= MIN_VENDOR_KEY
-            && token
-                .bytes()
-                .any(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit()))
-        .then_some(at..end);
+        let has_entropy = last_upper_or_digit.is_some_and(|idx| idx >= start)
+            || token.starts_with("ant-")
+            || token.starts_with("proj-")
+            || token.starts_with("cp-");
+        return (token.len() >= MIN_VENDOR_KEY && has_entropy).then_some(at..end);
     }
     // GitLab personal access tokens.
     if text[at..].starts_with("glpat-") {
         let start = at + "glpat-".len();
-        let end = token_end(text, start);
+        let (end, _) = cache.run_for(bytes, at);
         return (end - start >= MIN_VENDOR_KEY).then_some(at..end);
     }
-    // GitHub tokens.
-    for prefix in ["ghp_", "gho_", "ghs_", "github_pat_"] {
+    // GitHub classic/OAuth/app/refresh tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`).
+    for prefix in ["ghp_", "gho_", "ghu_", "ghs_", "ghr_"] {
         if text[at..].starts_with(prefix) {
             let start = at + prefix.len();
-            let end = run_end(text, start, |byte| {
-                byte.is_ascii_alphanumeric() || byte == b'_'
-            });
-            return (end - start >= MIN_VENDOR_KEY).then_some(at..end);
+            let end = run_end(text, start, |byte| byte.is_ascii_alphanumeric());
+            return (end - start >= MIN_GITHUB_TOKEN).then_some(at..end);
         }
+    }
+    // GitHub fine-grained personal access tokens.
+    if text[at..].starts_with("github_pat_") {
+        let start = at + "github_pat_".len();
+        let end = run_end(text, start, |byte| {
+            byte.is_ascii_alphanumeric() || byte == b'_'
+        });
+        return (end - start >= MIN_VENDOR_KEY).then_some(at..end);
     }
     // Slack tokens: xoxb-, xoxa-, xoxp-, xoxr-, and xoxs-.
     if text[at..].starts_with("xox") {
@@ -1792,16 +2046,23 @@ fn api_key_at(text: &str, at: usize) -> Option<Range<usize>> {
         }
         return None;
     }
+    // Google API keys: `AIza` followed by at least 30 `[0-9A-Za-z_-]` bytes.
+    if text[at..].starts_with("AIza") {
+        let start = at + 4;
+        let (end, _) = cache.run_for(bytes, at);
+        return (end - start >= MIN_GOOGLE_API_KEY).then_some(at..end);
+    }
     // AWS access key identifiers: AKIA and sixteen uppercase alphanumerics.
     if text[at..].starts_with("AKIA") {
         let start = at + 4;
-        let end = run_end(text, start, |byte| {
-            byte.is_ascii_uppercase() || byte.is_ascii_digit()
-        });
+        let body = bytes.get(start..start + 16)?;
+        let all_valid = body
+            .iter()
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit());
         let bounded = bytes
-            .get(end)
+            .get(start + 16)
             .is_none_or(|byte| !byte.is_ascii_alphanumeric());
-        return (end - start == 16 && bounded).then_some(at..end);
+        return (all_valid && bounded).then_some(at..start + 16);
     }
 
     None
@@ -2442,6 +2703,161 @@ mod tests {
         secret.zeroize();
         assert!(secret.as_str().is_empty());
     }
+
+    #[test]
+    fn fallback_secret_prefixes_are_scrubbed_in_text_and_json_even_when_empty() {
+        let set = SecretSet::empty();
+        let tokens = [
+            "sk-cp-1234567890abcdefghij1234",
+            "sk-proj-Abc123defGHI456jkl012345",
+            "sk-ant-api03-AbcDef1234567890_xyz-99",
+            "sk-live-ABCDEFGH123456789012",
+            "sk-abc123def456ghi789jkl012",
+            "ghp_0123456789abcdefghijklmnopqrstuvwxyz",
+            "gho_0123456789abcdefghijklmnopqrstuvwxyz",
+            "ghu_0123456789abcdefghijklmnopqrstuvwxyz",
+            "ghs_0123456789abcdefghijklmnopqrstuvwxyz",
+            "ghr_0123456789abcdefghijklmnopqrstuvwxyz",
+            "github_pat_11ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789",
+            "xoxb-1234567890-1234567890-abcdefghij",
+            "xoxa-1234567890-1234567890-abcdefghij",
+            "xoxp-1234567890-1234567890-abcdefghij",
+            "xoxr-1234567890-1234567890-abcdefghij",
+            "xoxs-1234567890-1234567890-abcdefghij",
+            "AIzaSyA1234567890abcdefghijklmnopqr_st",
+            "AKIAIOSFODNN7EXAMPLE",
+            "glpat-abcdefghijklmnopqrst",
+        ];
+
+        for token in tokens {
+            let line = format!("API_KEY={token}.");
+            let scrubbed = set.scrub_text(&line);
+            assert_eq!(scrubbed, "API_KEY=[redacted].", "plain scrub for {token}");
+            assert!(set.contains_in_text(&line), "contains_in_text for {token}");
+            assert!(
+                !set.contains_unredacted_in_text(&scrubbed),
+                "residual check for {token}"
+            );
+
+            let payload = json!({
+                token: {
+                    "nested": [format!("bearer={token}")],
+                    "count": 42,
+                    "ok": true,
+                    "none": null,
+                }
+            });
+            assert!(
+                set.contains_in_json(&payload),
+                "contains_in_json for {token}"
+            );
+            let scrubbed_json = set.scrub_json(payload);
+            assert_eq!(
+                scrubbed_json,
+                json!({
+                    "[redacted]": {
+                        "nested": ["bearer=[redacted]"],
+                        "count": 42,
+                        "ok": true,
+                        "none": null,
+                    }
+                }),
+                "json scrub for {token}"
+            );
+            assert!(
+                !set.contains_unredacted_in_json(&scrubbed_json),
+                "json residual check for {token}"
+            );
+        }
+
+        // Overlapping registered and fallback matches merge into a single marker.
+        let combined = SecretSet::single("prefix-sk-cp");
+        assert_eq!(
+            combined.scrub_text("prefix-sk-cp-1234567890abcdefghij1234"),
+            REDACTED
+        );
+    }
+
+    #[test]
+    fn fallback_secret_scanner_has_zero_false_positives_on_ordinary_inputs() {
+        let set = SecretSet::empty();
+        for benign in [
+            "id 550e8400-e29b-41d4-a716-446655440000",
+            "commit da39a3ee5e6b4b0d3255bfef95601890afd80709",
+            "digest 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+            "https://github.com/org/repo/commit/da39a3ee5e6b4b0d3255bfef95601890afd80709",
+            "/tmp/disk-check-12345678901234567890",
+            "/var/log/task-2026-plan-0123456789abcdef/output.log",
+            "risk-management-framework-2026-01",
+            "sk-learn-is-a-popular-library",
+            "sk-short123",
+            "ghp_short1234567890123456789",
+            "github_pat_short123",
+            "xoxb-short123456789",
+            "AIzaShort1234567890123456789",
+            "AKIA1234567890",
+            "AKIAIOSFODNN7EXAMPLEX",
+            "XAKIAIOSFODNN7EXAMPLE",
+            "ready\nListening on :3000\n",
+        ] {
+            assert_eq!(
+                set.scrub_text(benign),
+                benign,
+                "false positive on {benign:?}"
+            );
+            assert!(
+                !set.contains_in_text(benign),
+                "contains_in_text false positive on {benign:?}"
+            );
+            assert!(
+                !set.contains_unredacted_in_text(benign),
+                "contains_unredacted_in_text false positive on {benign:?}"
+            );
+        }
+        assert_eq!(set.partial_suffix_len("ready\n"), 0);
+        assert_eq!(set.partial_suffix_len("Listening on :3000\n"), 0);
+        assert_eq!(
+            set.partial_suffix_len("/tmp/disk-check-12345678901234567890"),
+            0
+        );
+    }
+
+    #[test]
+    fn fallback_secret_scanning_and_partial_suffix_stay_linear_on_adversarial_runs() {
+        let set = SecretSet::empty();
+
+        // Nested match inside a hyphenated `sk-` run still matches the inner vendor key.
+        assert_eq!(
+            set.scrub_text("sk-learn-sk-cp-abcdefghijklmnopqrst"),
+            "sk-learn-[redacted]"
+        );
+
+        let repeated_sk = "-sk-".repeat(65_536);
+        let repeated_xoxb = format!("{}_", "-xoxb-".repeat(43_690));
+        let repeated_pat = format!("{}-", "_github_pat_".repeat(21_845));
+
+        let started = std::time::Instant::now();
+        assert!(!set.contains_in_text(&repeated_sk));
+        assert_eq!(set.scrub_text(&repeated_sk), repeated_sk);
+        assert_eq!(super::mask(&repeated_sk), repeated_sk);
+        // `repeated_sk` ends in `-sk-` (a valid growing `sk-` tail starting at index 1).
+        assert_eq!(set.partial_suffix_len(&repeated_sk), repeated_sk.len() - 1);
+
+        // Trailing `_` invalidates every `-xoxb-` body in O(1); trailing `-` invalidates
+        // every `_github_pat_` body in O(1).
+        assert_eq!(set.partial_suffix_len(&repeated_xoxb), 0);
+        assert_eq!(set.partial_suffix_len(&repeated_pat), 0);
+        assert!(set.contains_in_text(&repeated_xoxb));
+        assert!(set.contains_in_text(&repeated_pat));
+        assert_eq!(set.scrub_text(&repeated_xoxb), "-[redacted]_");
+        assert_eq!(set.scrub_text(&repeated_pat), "_[redacted]-");
+
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "adversarial 256 KiB fallback scans took {elapsed:?} (expected linear time)"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -2697,6 +3113,97 @@ mod proptests {
                     once
                 );
             }
+        }
+
+        #[test]
+        fn fallback_secret_tokens_never_leak_across_text_json_or_chunked_streams(
+            token in prop_oneof![
+                "sk-cp-[A-Za-z0-9_-]{20,36}",
+                "sk-ant-[A-Za-z0-9_-]{20,36}",
+                "sk-proj-[A-Za-z0-9_-]{20,36}",
+                "sk-live-[A-Z0-9][A-Za-z0-9_-]{19,35}",
+                "glpat-[A-Za-z0-9_-]{20,36}",
+                "(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,40}",
+                "github_pat_[A-Za-z0-9_]{30,44}",
+                "xox[baprs]-[A-Za-z0-9-]{20,36}",
+                "AIza[0-9A-Za-z_-]{30,39}",
+                "AKIA[0-9A-Z]{16}",
+            ],
+            prefix in "[a-z0-9 :=]{0,10} ",
+            suffix in " [a-z0-9 .,]{0,10}",
+            chunk_sizes in prop::collection::vec(1_usize..=7, 1..=32),
+        ) {
+            let set = SecretSet::empty();
+            let stream = format!("{prefix}{token}{suffix}");
+            let expected = format!("{prefix}{REDACTED}{suffix}");
+
+            prop_assert!(set.contains_in_text(&stream));
+            let scrubbed = set.scrub_text(&stream);
+            prop_assert_eq!(&scrubbed, &expected);
+            prop_assert!(!set.contains_unredacted_in_text(&scrubbed));
+
+            let json_val = serde_json::json!({"out": stream});
+            let scrubbed_json = set.scrub_json(json_val);
+            prop_assert_eq!(scrubbed_json["out"].as_str(), Some(expected.as_str()));
+            prop_assert!(!set.contains_unredacted_in_json(&scrubbed_json));
+
+            // Arbitrary chunk boundaries never emit any part of the secret and
+            // match whole-string scrubbing identically.
+            let mut pending = String::new();
+            let mut emitted = String::new();
+            let mut pos = 0;
+            let mut idx = 0;
+            while pos < stream.len() {
+                let step = chunk_sizes[idx % chunk_sizes.len()];
+                idx += 1;
+                let end = (pos + step).min(stream.len());
+                pending.push_str(&stream[pos..end]);
+                pos = end;
+
+                let hold = set.partial_suffix_len(&pending);
+                let safe_end = pending.len().saturating_sub(hold);
+                if safe_end > 0 {
+                    let spans = set.match_spans(&pending);
+                    let mut cursor = 0;
+                    let mut stop = safe_end;
+                    for (start, end) in spans {
+                        if start >= stop {
+                            break;
+                        }
+                        if end > safe_end {
+                            stop = start;
+                            break;
+                        }
+                        emitted.push_str(&pending[cursor..start]);
+                        emitted.push_str(REDACTED);
+                        cursor = end;
+                    }
+                    if cursor < stop {
+                        emitted.push_str(&pending[cursor..stop]);
+                        cursor = stop;
+                    }
+                    pending.drain(..cursor);
+                }
+            }
+            if !pending.is_empty() {
+                emitted.push_str(&set.scrub_text(&pending));
+            }
+            prop_assert_eq!(&emitted, &expected, "streamed fallback mismatch");
+            prop_assert!(!set.contains_unredacted_in_text(&emitted));
+        }
+
+        #[test]
+        fn uuids_git_shas_and_disk_paths_never_trigger_fallback_redaction(
+            uuid in "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+            sha in "[0-9a-f]{40}",
+            slug in "[a-z0-9_-]{20,36}",
+        ) {
+            let set = SecretSet::empty();
+            let text = format!(
+                "uuid={uuid} sha={sha} path=/tmp/disk-{slug} url=https://example.com/commits/{sha}"
+            );
+            prop_assert_eq!(set.scrub_text(&text), text.as_str());
+            prop_assert!(!set.contains_in_text(&text));
         }
     }
 }

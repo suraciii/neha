@@ -775,11 +775,18 @@ describe("SettingsDialog section boundaries", () => {
   });
 
   it("keeps Personal and Space Computer drafts separate and disarms both on navigation", () => {
-    const view = renderDialog("computers", { state: { adminComputers: [adminComputer] } });
+    const view = renderDialog("computers", {
+      state: {
+        adminComputers: [adminComputer],
+        deployment: { ...deployment, external_origin: "https://home.example.test" },
+      },
+    });
     const add = () =>
-      flush(() => fireEvent.click(screen.getByRole("button", { name: "Add a computer" })));
+      flush(() => fireEvent.click(screen.getByRole("button", { name: "Add your own computer" })));
     const select = (label: RegExp) =>
       flush(() => fireEvent.click(screen.getByRole("button", { name: label })));
+    const scope = (name: string) =>
+      flush(() => fireEvent.click(screen.getByRole("button", { name })));
     const previous = () =>
       flush(() => fireEvent.click(view.baseElement.querySelector(".settings__back")!));
     add();
@@ -787,6 +794,7 @@ describe("SettingsDialog section boundaries", () => {
     type(field(view.baseElement, "computer_name"), "Personal Desktop");
     previous();
     select(/command line/i);
+    expect(screen.getByText("neha computer pair --space https://home.example.test")).toBeTruthy();
     type(field(view.baseElement, "pairing_code"), "ABCD-2345");
     previous();
     previous();
@@ -798,7 +806,10 @@ describe("SettingsDialog section boundaries", () => {
     flush();
     expect(button(view.baseElement, "Reset Nova's Computer?")).toBeTruthy();
 
-    view.open("space-computers");
+    // The scope switch sits on the lists alone, so the detail page leaves its
+    // Back first; changing scope disarms the reset confirmation left behind.
+    previous();
+    scope("Space computers");
     expect(view.baseElement.querySelector('[name="computer_name"]')).toBeNull();
     expect(view.baseElement.querySelector('[name="pairing_code"]')).toBeNull();
     fireEvent.click(button(view.baseElement, "Change limits"));
@@ -809,7 +820,7 @@ describe("SettingsDialog section boundaries", () => {
     flush();
     expect(button(view.baseElement, "Stop this Hosted Computer?")).toBeTruthy();
 
-    view.open("computers");
+    scope("My computers");
     expect(view.baseElement.querySelector(".inline-confirm")).toBeNull();
     add();
     select(/Hosted Computer/);
@@ -819,7 +830,10 @@ describe("SettingsDialog section boundaries", () => {
     expect(field(view.baseElement, "pairing_code").value).toBe("ABCD-2345");
     expect(view.baseElement.querySelector('[name="desktop_quotas_per_user"]')).toBeNull();
 
-    view.open("space-computers");
+    // Leave the add flow back to the list before the scope switch returns.
+    previous();
+    previous();
+    scope("Space computers");
     expect(field(view.baseElement, "desktop_quotas_per_user").value).toBe("4");
     expect(field(view.baseElement, "desktop_quotas_per_space").value).toBe("8");
     expect(button(view.baseElement, "Stop")).toBeTruthy();
@@ -889,7 +903,7 @@ describe("SettingsDialog section boundaries", () => {
 
     flush(() => setCurrentAccount({ ...account, role: "member", is_admin: false }));
     expect(view.baseElement.querySelector(".settings-section__title")?.textContent).toBe(
-      "Preferences",
+      "Computers",
     );
     expect(view.baseElement.querySelector(".admin-computers")).toBeNull();
 
@@ -1130,6 +1144,30 @@ describe("SettingsDialog section boundaries", () => {
     expect(view.baseElement.querySelector('[data-section="personal-models"]')).toBeNull();
   });
 
+  it("lands a legacy Notifications address in Preferences at its notifications group", () => {
+    const view = renderDialog("notifications");
+    expect(view.baseElement.querySelector(".settings__pane")?.getAttribute("aria-label")).toBe(
+      "Preferences",
+    );
+    expect(view.baseElement.querySelector('[data-section="notifications"]')).toBeNull();
+    expect(view.baseElement.querySelector('[name="space_notifications"]')).toBeTruthy();
+    expect(view.baseElement.querySelector(".settings-notifications__device")).toBeTruthy();
+  });
+
+  it("falls back to the Personal Computers list for a legacy Space Computers address a Member cannot open", () => {
+    const view = renderDialog("space-computers", {
+      state: {
+        account: { ...account, is_admin: false, role: "member" },
+        adminComputers: [adminComputer],
+      },
+    });
+    expect(view.baseElement.querySelector(".settings__pane")?.getAttribute("aria-label")).toBe(
+      "Computers",
+    );
+    expect(screen.queryByRole("button", { name: "Space computers" })).toBeNull();
+    expect(view.baseElement.querySelector(".admin-computers")).toBeNull();
+  });
+
   it("draws one Models section and keeps Add Provider beside its title", () => {
     const view = renderDialog("models", { state: { users, allowPersonalProviders: true } });
     expect(view.baseElement.querySelectorAll('section[aria-label="Models"]').length).toBe(1);
@@ -1364,10 +1402,9 @@ describe("SettingsDialog section boundaries", () => {
       "preferences",
       "models",
       "computers",
-      "approvals",
       "channels",
+      "approvals",
       "vault",
-      "notifications",
       "usage",
       "account",
     ]);
@@ -1421,27 +1458,23 @@ describe("SettingsDialog section boundaries", () => {
       "preferences",
       "models",
       "computers",
-      "approvals",
       "channels",
+      "approvals",
       "vault",
-      "notifications",
       "usage",
       "account",
     ]);
     expect(remoteView.baseElement.textContent).not.toContain("Operator");
     remoteView.unmount();
 
-    // A historical Local Space with more than one Member restores both groups
-    // and the collaboration sections.
+    // A historical Local Space with more than one Member restores the
+    // collaboration sections in the same two untitled rows groups.
     const multiLocalView = renderDialog("members", {
       state: { deployment: localLoopback, users, members },
       actions: { onAllowPersonalProviders: async () => true },
     });
-    expect(
-      Array.from(multiLocalView.baseElement.querySelectorAll(".settings__group-title")).map(
-        (title) => title.textContent,
-      ),
-    ).toEqual(["Personal", "Space"]);
+    expect(multiLocalView.baseElement.querySelectorAll(".settings__group-title")).toHaveLength(0);
+    expect(multiLocalView.baseElement.querySelectorAll(".settings__group")).toHaveLength(2);
     expect(
       multiLocalView.baseElement.querySelector(".settings__pane")?.getAttribute("aria-label"),
     ).toBe("Members & invitations");
@@ -1451,7 +1484,7 @@ describe("SettingsDialog section boundaries", () => {
     expect(
       multiLocalView.baseElement.querySelector('.settings__item[data-section="computers"]')
         ?.textContent,
-    ).toBe("Personal Computers");
+    ).toBe("Computers");
     // Every Member keeps a built-in Primary Bot: no Space switch turns it off.
     expect(multiLocalView.baseElement.querySelector('[name="welcome_bot"]')).toBeNull();
     // The personal Provider policy moved into Models, where the Space's other
@@ -1622,9 +1655,7 @@ describe("SettingsDialog Computer pages", () => {
     fireEvent.click(detailBack as HTMLButtonElement);
     flush();
     expect(view.baseElement.querySelector(".computers-detail")).toBeNull();
-    expect(view.baseElement.querySelector(".dialog__title")?.textContent).toBe(
-      "Personal Computers",
-    );
+    expect(view.baseElement.querySelector(".dialog__title")?.textContent).toBe("Computers");
     await waitFor(() =>
       expect(document.activeElement).toBe(view.baseElement.querySelector(".computers-row")),
     );
@@ -1890,30 +1921,28 @@ describe("SettingsDialog personal Model focus", () => {
       },
     ];
 
-    // Hosted multi-member: User Lab in Preferences, Space Lab in Space → Experimental features.
+    // Hosted multi-member: both Labs groups live in Preferences, the Space one
+    // under its own heading; there is no separate Experimental features row.
     const hosted = renderDialog("preferences", {
       state: { labs: bothLabs, flagsStatus: "ready", labCopy },
       actions: { onSetLab: async () => true },
     });
-    expect(hosted.baseElement.querySelector('[data-section="space-labs"]')).toBeTruthy();
+    expect(hosted.baseElement.querySelector('[data-section="space-labs"]')).toBeNull();
     expect(hosted.baseElement.querySelector('input[name="lab_test_user_lab"]')).toBeTruthy();
-    expect(hosted.baseElement.querySelector('input[name="lab_test_space_lab"]')).toBeNull();
-
-    hosted.open("space-labs");
     const spaceSwitch = hosted.baseElement.querySelector<HTMLInputElement>(
       'input[name="lab_test_space_lab"]',
     );
     expect(spaceSwitch).toBeTruthy();
-    expect(hosted.baseElement.querySelector('input[name="lab_test_user_lab"]')).toBeNull();
+    expect(hosted.baseElement.textContent).toContain("Space experimental features");
     // Arm Space Lab disable confirmation, then switch sections: switching disarms it.
     flush(() => fireEvent.click(spaceSwitch!));
     expect(hosted.baseElement.querySelector(".inline-confirm")).toBeTruthy();
+    hosted.open("models");
     hosted.open("preferences");
-    hosted.open("space-labs");
     expect(hosted.baseElement.querySelector(".inline-confirm")).toBeNull();
     hosted.unmount();
 
-    // Non-admin Member still sees Space → Experimental features with read-only badge.
+    // Non-admin Member still sees the Space Labs group with a read-only badge.
     const member = renderDialog("space-labs", {
       state: {
         account: { ...account, is_admin: false, role: "member" },
@@ -1923,7 +1952,7 @@ describe("SettingsDialog personal Model focus", () => {
       },
       actions: { onSetLab: async () => true },
     });
-    expect(member.baseElement.querySelector('[data-section="space-labs"]')).toBeTruthy();
+    expect(member.baseElement.querySelector('[data-section="space-labs"]')).toBeNull();
     expect(member.baseElement.querySelector('input[name="lab_test_space_lab"]')).toBeNull();
     expect(member.baseElement.querySelector(".badge")?.textContent).toBe("On");
     expect(member.baseElement.textContent).toContain(
@@ -1931,7 +1960,7 @@ describe("SettingsDialog personal Model focus", () => {
     );
     member.unmount();
 
-    // solo_local folds Space Labs into Preferences and hides the space-labs nav item.
+    // solo_local folds Space Labs into the merged Labs group in Preferences.
     const solo = renderDialog("space-labs", {
       soloLocal: true,
       memberCount: 1,

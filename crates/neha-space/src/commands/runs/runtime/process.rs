@@ -67,6 +67,20 @@ pub(super) struct BackgroundStart {
     pub(super) hosted: bool,
 }
 
+/// Clears any blocking wait on a `ProcessCall::Read` so it returns whatever
+/// output is already buffered immediately.
+fn zero_process_read_wait(call: &mut neha_computer::ProcessCall) {
+    if let neha_computer::ProcessCall::Read {
+        wait_ms,
+        wait_for_exit,
+        ..
+    } = call
+    {
+        *wait_ms = 0;
+        *wait_for_exit = false;
+    }
+}
+
 /// Returns the session one managed process call addresses, when it names one.
 fn process_call_session(call: &neha_computer::ProcessCall) -> Option<&str> {
     match call {
@@ -451,56 +465,73 @@ impl RedactingRuntime<'_> {
         // check has the last word once the room is there, with nothing
         // awaiting between it and the queue, so a revocation that lands
         // during that wait still stops the frame.
-        let call_for_dispatch = call.clone();
-        let result = match &*runtime {
-            // A Computer this Space runs itself keeps its sessions in the
-            // Space's own manager. Background sessions need the owner key on
-            // every request, which the channel-shaped `Runtime::process`
-            // cannot name, so they go to the manager directly.
-            RunRuntime::Managed(local) if starting_background => match background_start.as_ref() {
-                Some(start) => {
-                    self.start_managed_background(
-                        local,
-                        target,
-                        &call,
-                        start,
-                        &environment,
-                        &selection,
-                    )
-                    .await
+        let mut call_for_dispatch = call.clone();
+        let waiting_read = matches!(
+            &call_for_dispatch,
+            neha_computer::ProcessCall::Read { wait_ms, view, .. }
+                if *wait_ms > 0 && view.is_stream()
+        );
+        let already_steered = waiting_read && self.has_unconsumed_steer();
+        if already_steered {
+            zero_process_read_wait(&mut call_for_dispatch);
+        }
+        let result = if waiting_read && !already_steered {
+            let mut immediate_call = call_for_dispatch.clone();
+            zero_process_read_wait(&mut immediate_call);
+            let dispatch = self.dispatch_process(
+                &runtime,
+                target,
+                starting_background,
+                background_start.as_ref(),
+                call_for_dispatch,
+                dispatch_owner.as_deref(),
+                cursors,
+                &environment,
+                &selection,
+            );
+            let steered = tokio::select! {
+                biased;
+                result = dispatch => Ok(result),
+                () = self.wait_for_steer() => Err(()),
+            };
+            match steered {
+                Ok(result) => result,
+                Err(()) => {
+                    // Dropping the blocking read above cancelled only the
+                    // wait (never the process). Collect whatever output has
+                    // accumulated so far without waiting so the Model can
+                    // answer the user's steer immediately.
+                    if let Some(reason) = self.process_refusal(target) {
+                        ActionResult::failed(reason)
+                    } else {
+                        self.dispatch_process(
+                            &runtime,
+                            target,
+                            false,
+                            None,
+                            immediate_call,
+                            dispatch_owner.as_deref(),
+                            cursors,
+                            &environment,
+                            &selection,
+                        )
+                        .await
+                    }
                 }
-                None => ActionResult::failed("this start lost its ownership metadata"),
-            },
-            RunRuntime::Managed(_) if dispatch_owner.is_some() => {
-                self.call_managed_background(
-                    target,
-                    call_for_dispatch,
-                    dispatch_owner.as_deref().unwrap_or_default(),
-                    cursors,
-                )
-                .await
             }
-            RunRuntime::Remote(remote) => {
-                remote
-                    .process_as(
-                        self.run,
-                        call_for_dispatch,
-                        cursors,
-                        dispatch_owner.as_deref(),
-                        || self.process_refusal(target),
-                    )
-                    .await
-            }
-            RunRuntime::Ssh(_) => ActionResult::failed(
-                "an SSH Computer does not run managed process sessions; run them on a Computer this Space hosts",
-            ),
-            _ => {
-                runtime
-                    .process(self.bot, self.run, call_for_dispatch, cursors, || {
-                        self.process_refusal(target)
-                    })
-                    .await
-            }
+        } else {
+            self.dispatch_process(
+                &runtime,
+                target,
+                starting_background,
+                background_start.as_ref(),
+                call_for_dispatch,
+                dispatch_owner.as_deref(),
+                cursors,
+                &environment,
+                &selection,
+            )
+            .await
         };
         self.finish_process(FinishProcess {
             computer: target,
@@ -513,6 +544,111 @@ impl RedactingRuntime<'_> {
             owner_key: dispatch_owner.as_deref(),
         })
         .await
+    }
+
+    /// Sends one prepared managed process call to its Managed or Remote runtime.
+    #[allow(clippy::too_many_arguments)]
+    async fn dispatch_process(
+        &self,
+        runtime: &RunRuntime,
+        target: Id,
+        starting_background: bool,
+        background_start: Option<&BackgroundStart>,
+        call: neha_computer::ProcessCall,
+        dispatch_owner: Option<&str>,
+        cursors: neha_computer::local::ProcessCursors,
+        environment: &[(String, SecretString)],
+        selection: &VaultSelection,
+    ) -> ActionResult {
+        match runtime {
+            // A Computer this Space runs itself keeps its sessions in the
+            // Space's own manager. Background sessions need the owner key on
+            // every request, which the channel-shaped `Runtime::process`
+            // cannot name, so they go to the manager directly.
+            RunRuntime::Managed(local) if starting_background => match background_start {
+                Some(start) => {
+                    self.start_managed_background(
+                        local,
+                        target,
+                        &call,
+                        start,
+                        environment,
+                        selection,
+                    )
+                    .await
+                }
+                None => ActionResult::failed("this start lost its ownership metadata"),
+            },
+            RunRuntime::Managed(_) if dispatch_owner.is_some() => {
+                self.call_managed_background(
+                    target,
+                    call,
+                    dispatch_owner.unwrap_or_default(),
+                    cursors,
+                )
+                .await
+            }
+            RunRuntime::Remote(remote) => {
+                remote
+                    .process_as(self.run, call, cursors, dispatch_owner, || {
+                        self.process_refusal(target)
+                    })
+                    .await
+            }
+            RunRuntime::Ssh(_) => ActionResult::failed(
+                "an SSH Computer does not run managed process sessions; run them on a Computer this Space hosts",
+            ),
+            _ => {
+                runtime
+                    .process(self.bot, self.run, call, cursors, || {
+                        self.process_refusal(target)
+                    })
+                    .await
+            }
+        }
+    }
+
+    /// Whether this Run already has an unconsumed user steer waiting.
+    fn has_unconsumed_steer(&self) -> bool {
+        self.state
+            .read()
+            .is_ok_and(|state| !state.unconsumed_steers(self.run).is_empty())
+    }
+
+    /// Waits until an unconsumed user steer arrives for this Run.
+    ///
+    /// Subscribes to the Space's broadcast stream before inspecting Hot state
+    /// so a steer committed concurrently with the check cannot be missed.
+    async fn wait_for_steer(&self) {
+        let mut events = self.plane.map(|plane| plane.events.subscribe());
+        if self.has_unconsumed_steer() {
+            return;
+        }
+        let Some(ref mut events) = events else {
+            std::future::pending::<()>().await;
+            return;
+        };
+        let run_str = self.run.to_string();
+        loop {
+            match events.recv().await {
+                Ok(event) => {
+                    if event.kind == EventKind::RunSteered
+                        && event.data.get("run").and_then(Value::as_str) == Some(run_str.as_str())
+                    {
+                        return;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    if self.has_unconsumed_steer() {
+                        return;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                    std::future::pending::<()>().await;
+                    return;
+                }
+            }
+        }
     }
 
     /// Returns why this Run may not start a background process on a Computer.
@@ -1160,17 +1296,18 @@ impl RedactingRuntime<'_> {
                 sessions.ended(computer, self.run, &reply.session, connection);
             }
         }
-        // A read names the cursors the Model was last answered at; a start
-        // reads from the beginning and a stop carries none.
+        // A read validates any explicit cursor the Model passed and continues
+        // from the Space's current model cursor when omitted; a start reads
+        // from the beginning and a stop carries none.
         let expected = match call {
-            neha_computer::ProcessCall::Start { .. } => Some((0, 0)),
+            neha_computer::ProcessCall::Start { .. } => (Some(0), Some(0)),
             neha_computer::ProcessCall::Read {
                 stdout_cursor,
                 stderr_cursor,
                 view,
                 ..
-            } if view.is_stream() => Some((*stdout_cursor, *stderr_cursor)),
-            _ => None,
+            } if view.is_stream() => (*stdout_cursor, *stderr_cursor),
+            _ => (None, None),
         };
         if !reply.stdout.text.is_empty() || !reply.stderr.text.is_empty() {
             sessions.touch_output(computer, &reply.session);
@@ -1179,6 +1316,29 @@ impl RedactingRuntime<'_> {
             Ok(reply) => reply,
             Err(message) => return ActionResult::failed(message),
         };
+        // A foreground `process_read` that already observed the background
+        // process's exit with both streams drained to end consumes the
+        // trailing `notify_on_exit` wake so the user does not receive a
+        // duplicate ProcessEvent notice right afterwards.
+        if owner_key.is_some()
+            && matches!(call, neha_computer::ProcessCall::Read { view, .. } if view.is_stream())
+            && reply.exited
+            && reply.stdout.at_end
+            && reply.stderr.at_end
+        {
+            if let Some(holder) = self.plane_holder() {
+                neha_bot::process_events::mark_foreground_exit_collected(
+                    holder,
+                    computer,
+                    &reply.session,
+                    owner_key,
+                    reply.exit_code,
+                )
+                .await;
+            } else {
+                sessions.mark_exit_wake_consumed(computer, &reply.session);
+            }
+        }
         // The rendered screen is not part of the stream window, so it is
         // scrubbed here, before serialization. Scrubbing the serialized JSON
         // instead would miss a short secret whose `"`, `\`, or newline

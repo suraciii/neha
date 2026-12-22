@@ -51,7 +51,10 @@ pub struct Scrubbed {
 }
 
 impl Scrubbed {
-    /// Returns an empty scrubber that matches nothing.
+    /// Returns a scrubber with no explicitly registered run or Vault secrets.
+    ///
+    /// High-confidence vendor secret-token fallback redaction still applies via
+    /// [`SecretSet::empty`].
     pub fn empty() -> Self {
         Self {
             secrets: Arc::new(SecretSet::empty()),
@@ -1059,7 +1062,7 @@ mod tests {
         let first = sessions
             .windowed(
                 computer,
-                Some((0, 0)),
+                (Some(0), Some(0)),
                 reply(0, 8, "hello su", false),
                 &scrubber,
             )
@@ -1072,7 +1075,7 @@ mod tests {
         let second = sessions
             .windowed(
                 computer,
-                Some((6, 0)),
+                (Some(6), Some(0)),
                 reply(8, 22, "persecretvalue", false),
                 &scrubber,
             )
@@ -1080,7 +1083,7 @@ mod tests {
         assert_eq!(second.stdout.text, "[redacted]");
         // The exit flushes what is left: nothing.
         let third = sessions
-            .windowed(computer, None, reply(22, 22, "", true), &scrubber)
+            .windowed(computer, (None, None), reply(22, 22, "", true), &scrubber)
             .expect("the window answers");
         let answered = format!(
             "{}{}{}",
@@ -1107,17 +1110,45 @@ mod tests {
         let first = sessions
             .windowed(
                 computer,
-                Some((0, 0)),
+                (Some(0), Some(0)),
                 reply(0, 26, "hello supersecretvalue\n", true),
                 &scrubber,
             )
             .expect("the window answers");
         assert_eq!(first.stdout.text, "hello [redacted]\n");
-        let refused = sessions.windowed(computer, Some((7, 0)), reply(26, 26, "", true), &scrubber);
-        assert!(
-            refused.is_err_and(|error| error.contains("read cursor is out of date")),
-            "a cursor inside the secret is refused"
+        let refused = sessions.windowed(
+            computer,
+            (Some(7), Some(0)),
+            reply(26, 26, "", true),
+            &scrubber,
         );
+        let error = refused.expect_err("a cursor inside the secret is refused");
+        assert!(
+            error.contains("read cursor is out of date"),
+            "unexpected error: {error}"
+        );
+        assert!(
+            error.contains("Omit the cursor or pass byte 23."),
+            "error guides caller to omit or pass current cursor: {error}"
+        );
+        assert!(
+            !error.contains("Read the session again from its start"),
+            "misleading hint must be gone: {error}"
+        );
+
+        // Omitting cursors continues seamlessly from the Space's current model
+        // cursor without weakening the explicit-cursor refusal above.
+        let continued = sessions
+            .windowed(
+                computer,
+                (None, None),
+                reply(26, 31, "more\n", true),
+                &scrubber,
+            )
+            .expect("omitted cursors continue from model_cursor");
+        assert_eq!(continued.stdout.cursor, 23);
+        assert_eq!(continued.stdout.next_cursor, 28);
+        assert_eq!(continued.stdout.text, "more\n");
     }
 
     #[test]
@@ -1131,7 +1162,7 @@ mod tests {
         let first = sessions
             .windowed(
                 computer,
-                Some((0, 0)),
+                (Some(0), Some(0)),
                 reply(0, 6, "ready\n", false),
                 &scrubber,
             )
@@ -1141,7 +1172,7 @@ mod tests {
         let second = sessions
             .windowed(
                 computer,
-                Some((6, 0)),
+                (Some(6), Some(0)),
                 reply(6, 25, "Listening on :3000\n", false),
                 &scrubber,
             )
@@ -1159,7 +1190,7 @@ mod tests {
         let first = sessions
             .windowed(
                 computer,
-                Some((0, 0)),
+                (Some(0), Some(0)),
                 reply(0, 14, "value is super", false),
                 &scrubber,
             )
@@ -1169,7 +1200,7 @@ mod tests {
         let second = sessions
             .windowed(
                 computer,
-                Some((9, 0)),
+                (Some(9), Some(0)),
                 reply(14, 20, "ficial", false),
                 &scrubber,
             )
@@ -1183,7 +1214,7 @@ mod tests {
         let first = sessions
             .windowed(
                 computer,
-                Some((0, 0)),
+                (Some(0), Some(0)),
                 reply(0, 14, "value is super", false),
                 &scrubber,
             )
@@ -1192,7 +1223,7 @@ mod tests {
         let second = sessions
             .windowed(
                 computer,
-                Some((9, 0)),
+                (Some(9), Some(0)),
                 reply(14, 25, "secretvalue", false),
                 &scrubber,
             )
@@ -1236,7 +1267,7 @@ mod tests {
         let first = sessions
             .windowed(
                 computer,
-                Some((0, 0)),
+                (Some(0), Some(0)),
                 reply_at(0, 7, secret, false, false, 0),
                 &scrubber,
             )
@@ -1251,7 +1282,7 @@ mod tests {
         let last = sessions
             .windowed(
                 computer,
-                Some((0, 0)),
+                (Some(0), Some(0)),
                 reply_at(7, 7, "", true, true, 0),
                 &scrubber,
             )
@@ -1284,7 +1315,7 @@ mod tests {
         let first = sessions
             .windowed(
                 computer,
-                Some((0, 0)),
+                (Some(0), Some(0)),
                 reply_at(0, 4, "abcd", false, false, 0),
                 &scrubber,
             )
@@ -1298,7 +1329,7 @@ mod tests {
         let second = sessions
             .windowed(
                 computer,
-                Some((0, 0)),
+                (Some(0), Some(0)),
                 reply_at(4, 7, "efg", false, false, 0),
                 &scrubber,
             )
@@ -1320,7 +1351,7 @@ mod tests {
         let first = sessions
             .windowed(
                 computer,
-                Some((0, 0)),
+                (Some(0), Some(0)),
                 reply_at(0, 16 * 1024, &format!("{filler}supersec"), true, false, 0),
                 &scrubber,
             )
@@ -1333,7 +1364,7 @@ mod tests {
         let second = sessions
             .windowed(
                 computer,
-                Some((first.stdout.next_cursor, 0)),
+                (Some(first.stdout.next_cursor), Some(0)),
                 reply_at(
                     16 * 1024,
                     32 * 1024,
@@ -1353,7 +1384,7 @@ mod tests {
         let third = sessions
             .windowed(
                 computer,
-                Some((second.stdout.next_cursor, 0)),
+                (Some(second.stdout.next_cursor), Some(0)),
                 reply_at(32 * 1024, 32 * 1024 + 4, "tail", true, true, 0),
                 &scrubber,
             )
@@ -1392,7 +1423,7 @@ mod tests {
         let first = sessions
             .windowed(
                 computer,
-                Some((0, 0)),
+                (Some(0), Some(0)),
                 reply_at(0, 11, "ok supersec", false, false, 0),
                 &scrubber,
             )
@@ -1401,7 +1432,7 @@ mod tests {
         let second = sessions
             .windowed(
                 computer,
-                Some((first.stdout.next_cursor, 0)),
+                (Some(first.stdout.next_cursor), Some(0)),
                 reply_at(11, 11, "", false, false, 0),
                 &scrubber,
             )
@@ -1410,7 +1441,7 @@ mod tests {
         let third = sessions
             .windowed(
                 computer,
-                Some((second.stdout.next_cursor, 0)),
+                (Some(second.stdout.next_cursor), Some(0)),
                 reply_at(11, 19, "retvalue", false, true, 0),
                 &scrubber,
             )
@@ -1437,7 +1468,7 @@ mod tests {
         let first = sessions
             .windowed(
                 computer,
-                Some((0, 0)),
+                (Some(0), Some(0)),
                 reply_at(0, 14, "value is super", false, false, 0),
                 &scrubber,
             )
@@ -1449,7 +1480,7 @@ mod tests {
         let second = sessions
             .windowed(
                 computer,
-                Some((first.stdout.next_cursor, 0)),
+                (Some(first.stdout.next_cursor), Some(0)),
                 reply_at(14, 118, "xxxx", false, false, 100),
                 &scrubber,
             )
@@ -1486,7 +1517,7 @@ mod tests {
             at_end: false,
         };
         let first = sessions
-            .windowed(computer, Some((0, 0)), first, &scrubber)
+            .windowed(computer, (Some(0), Some(0)), first, &scrubber)
             .expect("the window answers");
         assert_eq!(first.stdout.text, "abc");
         assert_eq!(first.stderr.text, "xyz");
@@ -1501,7 +1532,7 @@ mod tests {
         };
         assert!(
             sessions
-                .windowed(computer, Some((3, 3)), rejected, &scrubber)
+                .windowed(computer, (Some(3), Some(3)), rejected, &scrubber)
                 .is_err(),
             "a stale stderr cursor rejects the whole answer"
         );
@@ -1516,7 +1547,7 @@ mod tests {
             at_end: false,
         };
         let second = sessions
-            .windowed(computer, Some((3, 3)), second, &scrubber)
+            .windowed(computer, (Some(3), Some(3)), second, &scrubber)
             .expect("the valid answer continues from the unchanged window");
         assert_eq!(second.stdout.text, "def");
         assert_eq!(second.stderr.text, "uvw");
@@ -1533,7 +1564,7 @@ mod tests {
         let first = sessions
             .windowed(
                 computer,
-                Some((0, 0)),
+                (Some(0), Some(0)),
                 reply_at(0, 20_000, &text, false, true, 0),
                 &scrubber,
             )
@@ -1550,7 +1581,7 @@ mod tests {
         let second = sessions
             .windowed(
                 computer,
-                Some((first.stdout.next_cursor, 0)),
+                (Some(first.stdout.next_cursor), Some(0)),
                 reply_at(20_000, 20_000, "", false, true, 0),
                 &scrubber,
             )
@@ -1587,7 +1618,7 @@ mod tests {
         let first = sessions
             .windowed(
                 computer,
-                Some((0, 0)),
+                (Some(0), Some(0)),
                 reply_at(0, secret.len() as u64, &secret, false, true, 0),
                 &scrubber,
             )
@@ -1602,7 +1633,7 @@ mod tests {
         let second = sessions
             .windowed(
                 computer,
-                Some((first.stdout.next_cursor, 0)),
+                (Some(first.stdout.next_cursor), Some(0)),
                 reply_at(secret.len() as u64, secret.len() as u64, "", false, true, 0),
                 &scrubber,
             )
@@ -1629,7 +1660,7 @@ mod tests {
             reads += 1;
             assert!(reads < 20, "the reads reach the end");
             let window = sessions
-                .windowed(computer, Some((expected, 0)), reply, &scrubber)
+                .windowed(computer, (Some(expected), Some(0)), reply, &scrubber)
                 .expect("the window answers");
             assert!(
                 window.stdout.text.len() <= neha::computer::MAX_PROCESS_READ_BYTES,
@@ -1661,7 +1692,7 @@ mod tests {
         let mut reply = reply_at(0, 16_384, &"a".repeat(16_384), false, true, 0);
         reply.stderr = reply_at(0, 6, "secret", false, true, 0).stdout;
         let window = sessions
-            .windowed(computer, Some((0, 0)), reply, &scrubber)
+            .windowed(computer, (Some(0), Some(0)), reply, &scrubber)
             .expect("the window answers");
         assert_eq!(window.stdout.text.len(), 16_384, "stdout spends the budget");
         assert_eq!(
@@ -1685,7 +1716,7 @@ mod tests {
         let mut reply = reply_at(16_384, 16_384, "", false, true, 0);
         reply.stderr = reply_at(6, 6, "", false, true, 0).stdout;
         let window = sessions
-            .windowed(computer, Some((16_384, 0)), reply, &scrubber)
+            .windowed(computer, (Some(16_384), Some(0)), reply, &scrubber)
             .expect("the window answers");
         assert_eq!(window.stderr.text, "[redacted]");
         assert_eq!(window.stderr.next_cursor, 6);
@@ -1703,14 +1734,14 @@ mod tests {
         let mut reply = reply_at(0, 16_382, &"a".repeat(16_382), false, true, 0);
         reply.stderr = reply_at(0, 3, "界", false, true, 0).stdout;
         let window = sessions
-            .windowed(computer, Some((0, 0)), reply, &scrubber)
+            .windowed(computer, (Some(0), Some(0)), reply, &scrubber)
             .expect("the window answers");
         assert_eq!(window.stderr.text, "", "no partial character is answered");
         assert_eq!(window.stderr.next_cursor, 0);
         let mut reply = reply_at(16_382, 16_382, "", false, true, 0);
         reply.stderr = reply_at(3, 3, "", false, true, 0).stdout;
         let window = sessions
-            .windowed(computer, Some((16_382, 0)), reply, &scrubber)
+            .windowed(computer, (Some(16_382), Some(0)), reply, &scrubber)
             .expect("the window answers");
         assert_eq!(window.stderr.text, "界");
         assert_eq!(window.stderr.next_cursor, 3);
@@ -1741,7 +1772,7 @@ mod tests {
         let lost = (10 + secret.len()) as u64;
         let total = reply.stderr.next_cursor;
         let window = sessions
-            .windowed(computer, Some((0, 0)), reply, &scrubber)
+            .windowed(computer, (Some(0), Some(0)), reply, &scrubber)
             .expect("the window answers");
         assert_eq!(
             window.stderr.text,
@@ -1775,7 +1806,7 @@ mod tests {
                 at_end: true,
             };
             let window = sessions
-                .windowed(computer, Some((0, model)), reply, &scrubber)
+                .windowed(computer, (Some(0), Some(model)), reply, &scrubber)
                 .expect("the window answers");
             assert_eq!(window.stderr.cursor, model);
             assert_eq!(window.stderr.lost_bytes, 0);
@@ -1807,7 +1838,7 @@ mod tests {
             at_end: false,
         };
         let first = sessions
-            .windowed(computer, Some((0, 0)), first, &scrubber)
+            .windowed(computer, (Some(0), Some(0)), first, &scrubber)
             .expect("the window answers");
         assert_eq!(first.stdout.text, "value is ", "the stdout tail waits");
         assert_eq!(
@@ -1825,7 +1856,7 @@ mod tests {
         let second = sessions
             .windowed(
                 computer,
-                Some((first.stdout.next_cursor, 5)),
+                (Some(first.stdout.next_cursor), Some(5)),
                 second,
                 &scrubber,
             )
@@ -1863,5 +1894,124 @@ mod tests {
             neha::blob::digest(shell.stdout.as_bytes()),
             "stdout_sha256 must match the NUL-sanitized redacted stdout"
         );
+    }
+
+    #[test]
+    fn fallback_secret_prefixes_are_scrubbed_across_actions_reasoning_and_streaming_processes() {
+        let scrubber = Scrubbed::empty();
+        let sk = "sk-cp-1234567890abcdefghij1234";
+        let ghp = "ghp_0123456789abcdefghijklmnopqrstuvwxyz";
+        let google = "AIzaSyA1234567890abcdefghijklmnopqr_st";
+        let aws = "AKIAIOSFODNN7EXAMPLE";
+
+        // ActionResult (shell stdout, text, and error) scrubs unregistered vendor keys.
+        let dirty = neha::computer::ActionResult {
+            status: neha::computer::ActionStatus::Failed,
+            output: neha::computer::ToolOutput {
+                text: format!("out {sk} and /tmp/disk-check-12345678901234567890"),
+                truncated: false,
+                omitted_bytes: 0,
+                shell: Some(Box::new(neha::computer::ShellOutput {
+                    exit_code: Some(1),
+                    stdout_sha256: String::new(),
+                    stdout: format!("API_KEY={sk}\nGOOGLE={google}\n"),
+                    stdout_truncated: false,
+                    stdout_complete: true,
+                })),
+            },
+            error: Some(format!("auth failed for {aws}")),
+        };
+        let clean = super::redacted_result(dirty, &scrubber);
+        assert_eq!(
+            clean.output.text,
+            "out [redacted] and /tmp/disk-check-12345678901234567890"
+        );
+        assert_eq!(clean.error.as_deref(), Some("auth failed for [redacted]"));
+        let shell = clean.output.shell.expect("complete shell preserved");
+        assert_eq!(shell.stdout, "API_KEY=[redacted]\nGOOGLE=[redacted]\n");
+        assert_eq!(
+            shell.stdout_sha256,
+            neha::blob::digest(shell.stdout.as_bytes())
+        );
+
+        // Reasoning scrubs unregistered vendor keys and withholds seam-reassembled ones.
+        let row = reasoning_row_with(
+            ReasoningCapture {
+                text: Some(format!("Found key {sk} in config")),
+                redacted: false,
+            },
+            &scrubber,
+        );
+        assert_eq!(row.text.as_deref(), Some("Found key [redacted] in config"));
+        assert_eq!(row.preview, "Found key [redacted] in config");
+
+        let seam_text = format!(
+            "{} {} {}{} {}",
+            "h".repeat(REASONING_HEAD_BYTES - 11),
+            &sk[..10],
+            "m".repeat(100),
+            &sk[10..],
+            "t".repeat(REASONING_TAIL_BYTES - (sk.len() - 10) - 1),
+        );
+        let seam_row = reasoning_row_with(
+            ReasoningCapture {
+                text: Some(seam_text),
+                redacted: false,
+            },
+            &scrubber,
+        );
+        assert_eq!(
+            seam_row.text, None,
+            "a fallback vendor key assembled at the truncation seam is withheld"
+        );
+
+        // Streaming process output withholds boundary-spanning vendor keys and
+        // still answers ordinary short lines immediately.
+        let sessions = ProcessSessions::default();
+        let computer = Id::new();
+        let chunk1 = format!("ready\nKEY={}", &sk[..12]);
+        let first = sessions
+            .windowed(
+                computer,
+                (Some(0), Some(0)),
+                reply(0, chunk1.len() as u64, &chunk1, false),
+                &scrubber,
+            )
+            .expect("first chunk answers");
+        assert_eq!(first.stdout.text, "ready\nKEY=");
+
+        // Deliver the rest of `sk` without a terminating newline yet; it stays
+        // withheld until a delimiter proves no trailing key bytes follow.
+        let chunk2 = &sk[12..];
+        let c1_end = chunk1.len() as u64;
+        let c2_end = c1_end + chunk2.len() as u64;
+        let second = sessions
+            .windowed(
+                computer,
+                (Some(first.stdout.next_cursor), Some(0)),
+                reply(c1_end, c2_end, chunk2, false),
+                &scrubber,
+            )
+            .expect("second chunk answers");
+        assert_eq!(second.stdout.text, "");
+
+        let chunk3 = format!("\nGH={ghp}\n");
+        let c3_end = c2_end + chunk3.len() as u64;
+        let third = sessions
+            .windowed(
+                computer,
+                (Some(second.stdout.next_cursor), Some(0)),
+                reply(c2_end, c3_end, &chunk3, true),
+                &scrubber,
+            )
+            .expect("third chunk answers");
+        let full = format!(
+            "{}{}{}",
+            first.stdout.text, second.stdout.text, third.stdout.text
+        );
+        assert_eq!(full, "ready\nKEY=[redacted]\nGH=[redacted]\n");
+        assert!(!full.contains(&sk[..12]));
+        assert!(!full.contains(&sk[12..]));
+        assert!(!full.contains(ghp));
     }
 }

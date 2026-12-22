@@ -13,7 +13,8 @@ export interface ContextMenuYieldOptions {
   allowInsideCode?: boolean;
 }
 
-const EDITABLE_SELECTOR = "input, textarea, select, [contenteditable='true'], [contenteditable='']";
+const EDITABLE_SELECTOR =
+  "input, textarea, select, [contenteditable='true'], [contenteditable=''], [contenteditable='plaintext-only']";
 
 function elementOf(target: EventTarget | null): Element | null {
   if (target instanceof Element) return target;

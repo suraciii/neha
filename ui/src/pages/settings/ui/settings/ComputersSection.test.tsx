@@ -12,7 +12,8 @@ import type {
   SshProbeResult,
   SshUpgradeJob,
 } from "@/shared/api";
-import { ProtocolError } from "@/shared/api";
+import { api, ProtocolError } from "@/shared/api";
+import type { LocalComputerState } from "@/shared/desktop";
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer } from "@/shared/lib/interaction";
 import { botUsageOf } from "@/test/fakeSpace";
@@ -205,7 +206,7 @@ function menuItem(_view: { container: HTMLElement }, name: string) {
 type SectionQueries = Pick<ReturnType<typeof renderSection>, "getByRole">;
 
 function openAdd(view: SectionQueries) {
-  press(view.getByRole("button", { name: "Add a computer" }));
+  press(view.getByRole("button", { name: "Add your own computer" }));
 }
 
 function chooseAdd(view: SectionQueries, name: string) {
@@ -218,7 +219,7 @@ function openHostedAdd(view: SectionQueries) {
 }
 
 function openPairAdd(view: SectionQueries) {
-  chooseAdd(view, "Add another computer or server (command line)");
+  chooseAdd(view, "Pair via command line");
 }
 
 function openSshAdd(view: SectionQueries) {
@@ -243,7 +244,7 @@ function deferred<T>() {
 }
 
 function desktopBridge(overrides: Record<string, unknown> = {}) {
-  const states: Array<(state: { phase: "connected" | "failed"; message?: string }) => void> = [];
+  const states: Array<(state: LocalComputerState) => void> = [];
   return {
     states,
     isLocalSpace: false,
@@ -260,7 +261,7 @@ function desktopBridge(overrides: Record<string, unknown> = {}) {
       phase: "offline",
       message: null,
     }),
-    onLocalComputerState: (callback: (state: { phase: "connected" | "failed" }) => void) => {
+    onLocalComputerState: (callback: (state: LocalComputerState) => void) => {
       states.push(callback);
       return () => {};
     },
@@ -330,22 +331,6 @@ afterEach(() => {
 });
 
 describe("ComputersSection confirmations", () => {
-  it("explains when to choose each kind of Computer only on the list view", () => {
-    const intro =
-      "Choose a Computer for a Bot: Hosted runs in a Space-managed sandbox; Local runs on a machine you control and pair (this computer or a dev server), with full tools and background terminals; SSH runs remote commands without installing anything, but has no background terminal.";
-    const view = renderSection({ computers: [makeComputer({ kind: "local", name: "Studio" })] });
-    expect(view.getByText(intro)).toBeTruthy();
-
-    openDetail(view, "Studio");
-    expect(view.queryByText(intro)).toBeNull();
-
-    press(view.getByRole("button", { name: "Back to Computers" }));
-    expect(view.getByText(intro)).toBeTruthy();
-
-    press(view.getByRole("button", { name: "Add a computer" }));
-    expect(view.queryByText(intro)).toBeNull();
-  });
-
   it.each(destructiveCases)(
     "$name asks for inline confirmation before writing",
     async (testCase) => {
@@ -1260,368 +1245,160 @@ describe("ComputersSection confirmations", () => {
     expect(view.getAllByRole("button", { name: "Working…" })).toHaveLength(1);
   });
 
-  it("leads a browser's Add page with the desktop app and keeps the command line next", () => {
-    const view = renderSection();
+  it("guides a phone to the named Space on the desktop and copies the external address", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const view = renderSection({
+      mobile: true,
+      spaceName: "Home",
+      soloLocal: true,
+      externalOrigin: "https://home.example.test",
+    });
     openAdd(view);
-
-    const options = [...view.container.querySelectorAll(".computers-add__options > *")];
-    expect(options[0]?.classList.contains("computers-add__option--recommended")).toBe(true);
-    expect(view.getByText("Add this computer (recommended)")).toBeTruthy();
-    expect(
-      view.getByText(
-        "Download and open the Neha desktop app to add this computer in one click, no command line needed.",
-      ),
-    ).toBeTruthy();
-    const download = view.getByRole("link", { name: /Download Neha for desktop/ });
-    expect(download.getAttribute("href")).toBe("https://github.com/suraciii/neha/releases");
-    expect(download.getAttribute("target")).toBe("_blank");
-    expect(
-      options.map(
-        (option) => option.querySelector(".computers-add__option-title")?.textContent ?? "",
-      ),
-    ).toEqual([
-      "Add this computer (recommended)",
-      "Add another computer or server (command line)",
-      "Connect over SSH",
-      "Create a Hosted Computer",
-    ]);
+    expect(view.getByRole("heading", { name: "Add your computer to “Home”" })).toBeTruthy();
+    expect(view.queryByRole("button", { name: /Add this computer/ })).toBeNull();
+    const download = view.getByText("Download Neha for desktop");
+    expect(download.closest("details")?.open).toBe(false);
+    press(view.getByText("Install and sign in"));
+    expect(view.getByRole("link", { name: /Download Neha for desktop/ }).getAttribute("href")).toBe(
+      "https://github.com/suraciii/neha/releases",
+    );
+    press(view.getByRole("button", { name: "Copy Space address" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("https://home.example.test"));
+    expect(view.getByRole("button", { name: "Connect over SSH" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "Pair via command line" })).toBeTruthy();
   });
 
-  it("does not offer the desktop download inside the desktop app", () => {
+  it("offers another device's new pairing without opening old or unrelated records", () => {
+    const existing = makeComputer({ id: "old", name: "Old", kind: "local", paired: true });
+    const [computers, setComputers] = createSignal<Computer[]>([existing]);
+    const props = defaults({ mobile: true });
+    const view = render(() => <ComputersSection {...props} computers={computers()} />);
+    openAdd(view);
+    flush(() =>
+      setComputers([
+        { ...existing, online: false },
+        { ...existing, id: "other", name: "Other", owner: "u2" },
+        { ...existing, id: "mine", name: "Studio", online: false },
+      ]),
+    );
+    const added = view.getByRole("button", { name: /Open newly added computer/ });
+    expect(added.textContent).toContain("Studio");
+    press(added);
+    expect(view.getByText("Bring Studio online")).toBeTruthy();
+  });
+
+  it("uses the native pairing action instead of a desktop download on the Add page", () => {
+    const bridge = desktopBridge();
+    const pair = vi.fn(async () => ({ ok: false, cancelled: true }));
     Object.defineProperty(window, "nehaDesktop", {
       configurable: true,
-      value: desktopBridge(),
+      value: { ...bridge, pairLocalComputer: pair },
     });
-    const view = renderSection();
+    const view = renderSection({ spaceName: "Core Space" });
     openAdd(view);
-
-    expect(view.queryByText("Add this computer (recommended)")).toBeNull();
-    expect(
-      view.getByRole("button", { name: "Add another computer or server (command line)" }),
-    ).toBeTruthy();
+    expect(view.queryByText("Download Neha for desktop")).toBeNull();
+    press(view.getByRole("button", { name: "Add this computer to Core Space" }));
+    expect(pair).toHaveBeenCalledTimes(1);
   });
 
-  it("generates a one-time pairing token and shows the command for this Space", async () => {
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.defineProperty(navigator, "clipboard", {
-      configurable: true,
-      value: { writeText },
-    });
-    const token = "t".repeat(43);
-    const onCreatePairToken = vi.fn(async () => ({ token, expires_in: 600 }));
-    const view = renderSection({ onCreatePairToken });
-    openPairAdd(view);
-
-    // The 8-character code flow waits collapsed behind its own fold, with its
-    // command and the Space's address kept as code literals.
-    const fold = view.container.querySelector<HTMLDetailsElement>("details.computers-add__code");
-    if (!fold) throw new Error("no pairing code fold");
-    expect(fold.open).toBe(false);
-    expect(fold.querySelector("summary")?.textContent).toContain("Use an 8-character pairing code");
-    expect(fold.querySelector(".command-snippet__code")?.textContent).toBe(
-      `neha computer pair --space ${location.origin}`,
-    );
-    expect(fold.querySelector(".computers-add__address-value")?.textContent).toBe(location.origin);
-
-    // The default path mints a token for this Space and shows the command that
-    // takes it to the target machine.
-    press(view.getByRole("button", { name: "Generate pairing token" }));
-    await waitFor(() => expect(onCreatePairToken).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(view.getByText(token)).toBeTruthy());
-    expect(view.getByText("This pairing token works once and expires in 10 minutes.")).toBeTruthy();
-    const commands = [...view.container.querySelectorAll(".command-snippet__code")].map(
-      (node) => node.textContent,
-    );
-    expect(commands).toEqual([
-      `neha computer pair --connect --space ${location.origin}`,
-      `neha computer pair --space ${location.origin}`,
-    ]);
-    press(view.getByRole("button", { name: "Copy pairing token" }));
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith(token));
-    press(view.getAllByRole("button", { name: "Copy command" })[0] as HTMLElement);
-    await waitFor(() =>
-      expect(writeText).toHaveBeenCalledWith(
-        `neha computer pair --connect --space ${location.origin}`,
-      ),
-    );
-
-    // Pairing is not yet online: the page names the Next commands for the
-    // target machine, with the commands kept as code literals.
-    expect(view.container.textContent).toContain("After pairing, on the target machine run");
-    expect(view.container.textContent).toContain("--install-service");
-    expect(view.container.textContent).toContain("neha computer service install");
-    expect(view.container.textContent).toContain("neha computer run");
-    const cliLink = view.getByRole("link", { name: "Download Neha CLI" });
-    expect(cliLink.getAttribute("href")).toBe("https://github.com/suraciii/neha/releases");
-    expect(cliLink.getAttribute("target")).toBe("_blank");
-    expect(cliLink.getAttribute("rel")).toBe("noopener noreferrer");
-
-    // A new token replaces the one on screen.
-    const next = "u".repeat(43);
-    onCreatePairToken.mockResolvedValueOnce({ token: next, expires_in: 600 });
-    press(view.getByRole("button", { name: "Generate a new token" }));
-    await waitFor(() => expect(view.getByText(next)).toBeTruthy());
-    expect(view.queryByText(token)).toBeNull();
-
-    // The old flow keeps the Space's address one press away beside its command.
-    press(fold.querySelector("summary") as HTMLElement);
-    expect(fold.open).toBe(true);
-    const writeTextAgain = vi.fn().mockResolvedValue(undefined);
-    Object.defineProperty(navigator, "clipboard", {
-      configurable: true,
-      value: { writeText: writeTextAgain },
-    });
-    press(view.getByRole("button", { name: "Copy Space address" }));
-    await waitFor(() => expect(writeTextAgain).toHaveBeenCalledWith(location.origin));
-  });
-
-  it("reports a failed pairing token and lets the reader try again", async () => {
-    const token = "u".repeat(43);
-    const onCreatePairToken = vi.fn();
-    onCreatePairToken.mockResolvedValueOnce(null).mockResolvedValueOnce({ token, expires_in: 600 });
-    const view = renderSection({ onCreatePairToken });
-    openPairAdd(view);
-
-    press(view.getByRole("button", { name: "Generate pairing token" }));
-    await waitFor(() =>
-      expect(view.getByRole("alert").textContent).toBe(
-        "A pairing token could not be generated. Try again.",
-      ),
-    );
-    expect(view.queryByText(token)).toBeNull();
-    expect(view.queryByRole("button", { name: "Generate a new token" })).toBeNull();
-
-    press(view.getByRole("button", { name: "Generate pairing token" }));
-    await waitFor(() => expect(view.getByText(token)).toBeTruthy());
-    expect(view.queryByRole("alert")).toBeNull();
-    expect(view.getByRole("button", { name: "Generate a new token" })).toBeTruthy();
-  });
-
-  it("keeps the code flow behind its fold and clears a generated token when the add flow closes", async () => {
-    const state = createComputersSectionState();
-    const token = "t".repeat(43);
-    const [computers, setComputers] = createSignal<Computer[]>([]);
-    const onAdd = vi.fn(async (code: string) => {
-      expect(code).toBe("ABCD-2345");
-      setComputers([
-        makeComputer({ id: "new-1", kind: "local", name: "Studio", online: false, paired: true }),
-      ]);
-      return "new-1";
-    });
-    const onNote = vi.fn();
-    const props = defaults({
-      state,
+  it("starts with a short code and makes the Linux service opt-in", async () => {
+    const onCreatePairToken = vi.fn(async () => null),
+      onAdd = vi.fn(async () => null);
+    const view = renderSection({
+      externalOrigin: "https://home.example.test",
       onAdd,
-      onNote,
-      onCreatePairToken: async () => ({ token, expires_in: 600 }),
+      onCreatePairToken,
     });
-    const view = render(() => <ComputersSection {...props} computers={computers()} />);
     openPairAdd(view);
-
-    // Leaving the pair step for the chooser or closing the add flow clears
-    // the generated secret.
-    press(view.getByRole("button", { name: "Generate pairing token" }));
-    await waitFor(() => expect(state.pairToken()?.token).toBe(token));
-    press(view.getByRole("button", { name: "Back" }));
-    expect(state.pairToken()).toBeNull();
-    press(view.getByRole("button", { name: "Back" }));
-    expect(state.pairToken()).toBeNull();
-    expect(view.container.querySelector(".computers-add")).toBeNull();
-
-    // The folded code flow still pairs a machine and opens its detail page.
-    openPairAdd(view);
-    const fold = view.container.querySelector<HTMLDetailsElement>("details.computers-add__code");
-    if (!fold) throw new Error("no pairing code fold");
-    expect(fold.open).toBe(false);
-    press(fold.querySelector("summary") as HTMLElement);
-    expect(fold.open).toBe(true);
-    const code = view.container.querySelector<HTMLInputElement>('[name="pairing_code"]');
-    if (!code) throw new Error("no pairing code field");
-    flush(() => fireEvent.input(code, { target: { value: "ABCD-2345" } }));
-    press(view.getByRole("button", { name: "Add computer" }));
-    await waitFor(() =>
-      expect(view.container.querySelector('.computers-detail[data-computer="new-1"]')).toBeTruthy(),
-    );
-    expect(onNote).toHaveBeenCalledWith("settings.computers.add.done");
-    expect(state.pairToken()).toBeNull();
+    const cmd = "neha computer pair --space https://home.example.test";
+    expect(view.getByText(cmd)).toBeTruthy();
+    press(view.getByRole("checkbox", { name: /Linux background service/ }));
+    expect(view.getByText(`${cmd} --install-service`)).toBeTruthy();
+    expect(onCreatePairToken).not.toHaveBeenCalled();
+    const code = view.getByRole("textbox", { name: /Code from the terminal/ });
+    const add = view.getByRole<HTMLButtonElement>("button", { name: "Add computer" });
+    flush(() => fireEvent.input(code, { target: { value: "ABCD-23456" } }));
+    expect(add.disabled).toBe(true);
+    expect(view.getByRole<HTMLInputElement>("textbox").value).toBe("");
+    flush(() => fireEvent.input(code, { target: { value: "abcd 2345" } }));
+    expect(onAdd).not.toHaveBeenCalled();
+    press(add);
+    await waitFor(() => expect(view.getByRole("alert").textContent).toContain("Check the code"));
+    expect(onAdd).toHaveBeenCalledWith("ABCD-2345");
   });
 
-  it("drops a pairing token that answers after the pair step closed", async () => {
-    const state = createComputersSectionState();
-    const token = "l".repeat(43);
-    const pending = deferred<{ token: string; expires_in: number } | null>();
-    const onCreatePairToken = vi.fn(() => pending.promise);
-    const view = renderSection({ state, onCreatePairToken });
+  it("keeps the secret out of the command, copies it on demand and retires it at expiry", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const token = "a".repeat(43);
+    const onCreatePairToken = vi.fn(async () => ({ token, expires_in: 30 }));
+    const view = renderSection({ externalOrigin: "https://home.example.test", onCreatePairToken });
     openPairAdd(view);
-
+    press(view.getByRole("button", { name: "Use a one-time token" }));
+    expect(onCreatePairToken).not.toHaveBeenCalled();
     press(view.getByRole("button", { name: "Generate pairing token" }));
-    expect(view.container.querySelector(".computers-add__token-actions .spinner")).toBeTruthy();
-    // Back to the chooser while the request is still pending.
-    press(view.getByRole("button", { name: "Back" }));
-    pending.resolve({ token, expires_in: 600 });
-    await Promise.resolve();
-    await Promise.resolve();
-    flush();
-
-    // The answer arrived after the User left the pair step, so it is dropped
-    // and the next visit starts ready to generate instead of showing it.
-    expect(state.pairToken()).toBeNull();
-    press(view.getByRole("button", { name: "Add another computer or server (command line)" }));
+    const copy = await view.findByRole("button", { name: "Copy pairing token" });
+    expect(view.container.textContent).not.toContain(token);
+    press(copy);
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(token));
+    press(view.getByRole("button", { name: "Show pairing token" }));
+    expect(view.getByText(token)).toBeTruthy();
+    expect(
+      view.getByText("neha computer pair --connect --space https://home.example.test"),
+    ).toBeTruthy();
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 31000);
+    flush(() => fireEvent(document, new Event("visibilitychange")));
     expect(view.queryByText(token)).toBeNull();
-    expect(view.queryByText("Pairing token")).toBeNull();
-    const generate = view.getByRole<HTMLButtonElement>("button", {
-      name: "Generate pairing token",
-    });
-    expect(generate.disabled).toBe(false);
-    expect(view.container.querySelector(".computers-add__token-actions .spinner")).toBeNull();
+    expect(view.getByText("Expired")).toBeTruthy();
+    expect(view.getByRole("button", { name: "Generate pairing token" })).toBeTruthy();
   });
 
-  it("drops a pairing failure that answers after the add flow closed", async () => {
-    const state = createComputersSectionState();
-    const pending = deferred<{ token: string; expires_in: number } | null>();
-    const onCreatePairToken = vi.fn(() => pending.promise);
-    const view = renderSection({ state, onCreatePairToken });
+  it("ignores a secret that arrives after leaving the method, preserving only the short code draft", async () => {
+    type Token = { token: string; expires_in: number };
+    let resolve!: (value: Token) => void;
+    const promise = new Promise<Token>((done) => {
+      resolve = done;
+    });
+    const view = renderSection({
+      externalOrigin: "https://home.example.test",
+      onCreatePairToken: () => promise,
+    });
     openPairAdd(view);
-
+    const code = view.getByRole("textbox");
+    flush(() => fireEvent.input(code, { target: { value: "ABC" } }));
+    press(view.getByRole("button", { name: "Use a one-time token" }));
     press(view.getByRole("button", { name: "Generate pairing token" }));
-    press(view.getByRole("button", { name: "Back" }));
-    press(view.getByRole("button", { name: "Back" }));
-    expect(view.container.querySelector(".computers-add")).toBeNull();
-    pending.resolve(null);
-    await Promise.resolve();
-    await Promise.resolve();
+    press(view.getByRole("button", { name: "Enter a pairing code" }));
+    expect(view.getByRole<HTMLInputElement>("textbox").value).toBe("ABC");
+    press(view.getByRole("button", { name: "Use a one-time token" }));
+    resolve({ token: "a".repeat(43), expires_in: 600 });
+    await promise;
     flush();
-    expect(state.pairToken()).toBeNull();
-
-    // Reopening the pair step shows neither a token nor the late refusal, and
-    // the button is ready to ask again.
-    openPairAdd(view);
-    expect(view.queryByRole("alert")).toBeNull();
+    expect(view.queryByRole("button", { name: "Copy pairing token" })).toBeNull();
     expect(
       view.getByRole<HTMLButtonElement>("button", { name: "Generate pairing token" }).disabled,
     ).toBe(false);
-    expect(view.container.querySelector(".computers-add__token-actions .spinner")).toBeNull();
   });
 
-  it("clears a stale pairing token when a new add flow opens", () => {
-    const state = createComputersSectionState();
-    const stale = "s".repeat(43);
-    state.setPairToken({ token: stale, expires_in: 600 });
-    const view = renderSection({ state });
-
-    openPairAdd(view);
-    expect(state.pairToken()).toBeNull();
-    expect(view.queryByText(stale)).toBeNull();
-    expect(view.getByRole("button", { name: "Generate pairing token" })).toBeTruthy();
-  });
-
-  it("clears a generated token when the add flow is left through SSH cancel", async () => {
-    const state = createComputersSectionState();
-    const token = "t".repeat(43);
-    const onProbeSsh = vi.fn(async () => ({
-      reachable: true,
-      host_key_fingerprint: "SHA256:fresh",
-      key_type: "ssh-ed25519",
-      methods: ["publickey"],
-      auth_ok: false,
-      sftp_ok: false,
-    }));
+  it("uses a Computer direct code, not a login code or another machine's loopback address", async () => {
+    const pair = vi.spyOn(api, "directPair").mockRejectedValue(new Error("not enabled"));
     const view = renderSection({
-      state,
-      onProbeSsh,
-      onCreatePairToken: async () => ({ token, expires_in: 600 }),
+      isLocalDeployment: true,
+      externalOrigin: "https://neha-abc.localhost:8888",
     });
     openPairAdd(view);
-    press(view.getByRole("button", { name: "Generate pairing token" }));
-    await waitFor(() => expect(state.pairToken()?.token).toBe(token));
-    press(view.getByRole("button", { name: "Back" }));
-    expect(state.pairToken()).toBeNull();
-
-    // Choose SSH, check the host so the form shows its Cancel, and leave the
-    // add flow: the next pair step shows no old token.
-    press(view.getByRole("button", { name: "Connect over SSH" }));
-    const field = (name: string) => {
-      const input = view.container.querySelector<HTMLInputElement>(`[name="${name}"]`);
-      if (!input) throw new Error(`no ${name} field`);
-      return input;
-    };
-    flush(() => fireEvent.input(field("ssh_name"), { target: { value: "Build" } }));
-    flush(() => fireEvent.input(field("ssh_host"), { target: { value: "build.example.com" } }));
-    flush(() => fireEvent.input(field("ssh_username"), { target: { value: "deploy" } }));
-    press(view.getByRole("button", { name: "Check host" }));
-    await waitFor(() => expect(onProbeSsh).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(view.getByText("SHA256:fresh")).toBeTruthy());
-    flush(() =>
-      fireEvent.click(view.getByRole("checkbox", { name: "I compared this fingerprint" })),
-    );
-    press(view.getByRole("button", { name: "Cancel" }));
-    expect(view.container.querySelector(".computers-add")).toBeNull();
-    expect(state.pairToken()).toBeNull();
-
-    openPairAdd(view);
-    expect(state.pairToken()).toBeNull();
-    expect(view.queryByText(token)).toBeNull();
-    expect(view.getByRole("button", { name: "Generate pairing token" })).toBeTruthy();
-  });
-
-  it("clears the pairing token when the section closes and keeps other add drafts", async () => {
-    const [shown, setShown] = createSignal(true);
-    const state = createComputersSectionState();
-    const token = "t".repeat(43);
-    const props = defaults({
-      state,
-      onCreatePairToken: async () => ({ token, expires_in: 600 }),
-    });
-    const view = render(() => <ComputersSection {...props} shown={shown()} />);
-    openPairAdd(view);
-    const code = view.container.querySelector<HTMLInputElement>('[name="pairing_code"]');
-    if (!code) throw new Error("no pairing code field");
-    flush(() => fireEvent.input(code, { target: { value: "ABCD-2345" } }));
-    press(view.getByRole("button", { name: "Generate pairing token" }));
-    await waitFor(() => expect(view.getByText(token)).toBeTruthy());
-
-    // Switching Settings sections hides the add flow; the one-time token is
-    // cleared while the other add drafts stay for the next visit.
-    setShown(false);
-    flush();
-    expect(state.pairToken()).toBeNull();
-    setShown(true);
-    flush();
-    expect(view.container.querySelector(".computers-add")).toBeTruthy();
-    expect(view.queryByText(token)).toBeNull();
-    expect(view.getByRole("button", { name: "Generate pairing token" })).toBeTruthy();
-    expect(state.pairingCode()).toBe("ABCD-2345");
-  });
-
-  it("drops a pending token when the section closes and reopens", async () => {
-    const [shown, setShown] = createSignal(true);
-    const state = createComputersSectionState();
-    const token = "p".repeat(43);
-    const pending = deferred<{ token: string; expires_in: number } | null>();
-    const onCreatePairToken = vi.fn(() => pending.promise);
-    const props = defaults({ state, onCreatePairToken });
-    const view = render(() => <ComputersSection {...props} shown={shown()} />);
-    openPairAdd(view);
-    press(view.getByRole("button", { name: "Generate pairing token" }));
-    expect(view.container.querySelector(".computers-add__token-actions .spinner")).toBeTruthy();
-
-    setShown(false);
-    flush();
-    pending.resolve({ token, expires_in: 600 });
-    await Promise.resolve();
-    await Promise.resolve();
-    flush();
-    setShown(true);
-    flush();
-    // Back on the pair step: no token, no refusal, and the button is ready.
-    expect(state.pairToken()).toBeNull();
-    expect(view.queryByText(token)).toBeNull();
-    expect(view.queryByRole("alert")).toBeNull();
-    const generate = view.getByRole<HTMLButtonElement>("button", {
-      name: "Generate pairing token",
-    });
-    expect(generate.disabled).toBe(false);
-    expect(view.container.querySelector(".computers-add__token-actions .spinner")).toBeNull();
+    expect(view.getByText("neha computer pair --connect")).toBeTruthy();
+    expect(view.container.textContent).not.toContain("localhost");
+    expect(view.queryByRole("button", { name: "Use a one-time token" })).toBeNull();
+    expect(pair).not.toHaveBeenCalled();
+    press(view.getByRole("button", { name: "Generate direct code" }));
+    await view.findByText("Direct access is not available for this Space.");
+    expect(pair).toHaveBeenCalledWith(true);
+    press(view.getByRole("button", { name: "Enter a pairing code" }));
+    expect(view.getByRole("textbox")).toBeTruthy();
+    expect(view.container.querySelector(".command-snippet")).toBeNull();
+    expect(view.queryByRole("button", { name: "Use a one-time token" })).toBeNull();
   });
 
   it("opens the add flow once for a navigation request", async () => {
@@ -1659,7 +1436,7 @@ describe("ComputersSection confirmations", () => {
     expect(view.queryByRole("button", { name: /Add this computer/ })).toBeNull();
   });
 
-  it("adds this computer to the named Space and shows it in the list with its badge", async () => {
+  it("keeps the same offline Computer after a failed daemon start until it connects", async () => {
     let pairedId: string | null = null;
     const bridge = desktopBridge({ localComputerId: async () => pairedId });
     Object.defineProperty(window, "nehaDesktop", {
@@ -1693,20 +1470,32 @@ describe("ComputersSection confirmations", () => {
     await waitFor(() => expect(onAdd).toHaveBeenCalledWith("ABCD2345"));
     expect(view.getByRole("button", { name: "Connecting…" })).toBeTruthy();
 
-    const notifyConnected = bridge.states[0];
-    if (!notifyConnected) throw new Error("the section did not subscribe to shell state");
-    notifyConnected({ phase: "connected" });
+    const notify = bridge.states[0];
+    if (!notify) throw new Error("the section did not subscribe to shell state");
+    notify({ phase: "paired" });
+    notify({ phase: "failed" });
     await waitFor(() => expect(view.container.querySelector(".computer-setup")).toBeNull());
     const row = view.container.querySelector<HTMLElement>(".computers-row");
     expect(row?.textContent).toContain("Desktop");
     expect(row?.textContent).toContain("This computer");
     expect(row?.textContent).toContain("Offline");
+    expect(view.queryByRole("button", { name: /Add this computer/ })).toBeNull();
+    expect(onNote).toHaveBeenCalledWith("settings.computers.add.done");
+    expect(onNote).not.toHaveBeenCalledWith("settings.computers.connect.done");
+    flush(() => setComputers((list) => list.map((c) => ({ ...c, online: true }))));
+    notify({ phase: "connected" });
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-computer="paired"]')?.textContent).toContain(
+        "Online",
+      ),
+    );
+    expect(onAdd).toHaveBeenCalledOnce();
     expect(onNote).toHaveBeenCalledWith("settings.computers.connect.done");
   });
 
-  it("keeps a failed shell transaction retryable after the server approval", async () => {
-    const onAdd = vi.fn(async () => "c1");
-    const bridge = desktopBridge();
+  it("offers a fresh attempt if pairing failed before the Space approved it", async () => {
+    const onAdd = vi.fn(async () => null);
+    const bridge = desktopBridge({ localComputerId: async () => "not-in-this-account" });
     Object.defineProperty(window, "nehaDesktop", {
       configurable: true,
       value: bridge,
@@ -1726,10 +1515,10 @@ describe("ComputersSection confirmations", () => {
   });
 
   it("keeps the command fallback when no desktop shell is present", () => {
-    const view = renderSection();
+    const view = renderSection({ externalOrigin: "https://desk.example.test" });
     expect(view.queryByRole("button", { name: /Add this computer/ })).toBeNull();
     openPairAdd(view);
-    expect(view.container.querySelector(".command-snippet__code")).toBeTruthy();
+    expect(view.getByText("neha computer pair --space https://desk.example.test")).toBeTruthy();
   });
 
   it("keeps the command fallback in the Local Space when the shell cannot retry", () => {
@@ -1737,13 +1526,13 @@ describe("ComputersSection confirmations", () => {
       configurable: true,
       value: desktopBridge({ isLocalSpace: true, retryLocalComputer: undefined }),
     });
-    const view = renderSection();
+    const view = renderSection({ isLocalDeployment: true });
 
     expect(
       view.queryByRole("button", { name: /Add this computer|Connect this computer/ }),
     ).toBeNull();
     openPairAdd(view);
-    expect(view.container.querySelector(".command-snippet__code")).toBeTruthy();
+    expect(view.getByText("neha computer pair --connect")).toBeTruthy();
   });
 
   it("shows a failed automatic connection without offering a manual reconnect", async () => {
@@ -2384,7 +2173,7 @@ describe("ComputersSection Computer Grants", () => {
 
     // No grant exists yet, so the card keeps one roster line, not an empty one.
     expect(view.queryByText("Also allowed here")).toBeNull();
-    press(view.getByRole("button", { name: /Authorize a Bot/ }));
+    press(view.getByRole("button", { name: /Choose a Bot/ }));
 
     // Only the owner's Bot that neither runs there nor holds a grant is offered.
     const candidate = view.getByRole("button", { name: "Allow Nova to use Studio" });
@@ -2396,7 +2185,7 @@ describe("ComputersSection Computer Grants", () => {
     await waitFor(() => expect(onGrantBot).toHaveBeenCalledWith("c1", "b2"));
     await waitFor(() => expect(onNote).toHaveBeenCalledWith("settingsGrants.grant.done"));
     expect(view.queryByRole("button", { name: "Allow Nova to use Studio" })).toBeNull();
-    expect(view.getByRole("button", { name: /Authorize a Bot/ })).toBeTruthy();
+    expect(view.getByRole("button", { name: /Choose a Bot/ })).toBeTruthy();
   });
 
   it("shows no grant action when no Bot can be added", () => {
@@ -2405,7 +2194,7 @@ describe("ComputersSection Computer Grants", () => {
       bots: [scout],
     });
     const sharedDetail = openDetail(shared, "Studio");
-    expect(within(sharedDetail).queryByRole("button", { name: /Authorize a Bot/ })).toBeNull();
+    expect(within(sharedDetail).queryByRole("button", { name: /Choose a Bot/ })).toBeNull();
     expect(shared.queryByText(/already runs on this Computer/)).toBeNull();
     cleanup();
 
@@ -2418,7 +2207,7 @@ describe("ComputersSection Computer Grants", () => {
     // here with a reason instead.
     expect(
       within(openDetail(exclusive, "Studio")).queryByRole("button", {
-        name: /Authorize a Bot/,
+        name: /Choose a Bot/,
       }),
     ).toBeNull();
     expect(exclusive.queryByText(/exclusive, so only/)).toBeNull();
@@ -2452,7 +2241,7 @@ describe("ComputersSection Computer Grants", () => {
       bots: [scout, nova],
     });
     openDetail(view, "Studio");
-    const opener = view.getByRole("button", { name: /Authorize a Bot/ });
+    const opener = view.getByRole("button", { name: /Choose a Bot/ });
     press(opener);
 
     const candidate = view.getByRole("button", { name: "Allow Nova to use Studio" });
@@ -2461,7 +2250,7 @@ describe("ComputersSection Computer Grants", () => {
     // The opener is a fresh element once the picker closes, so the keyboard
     // lands on the button the card renders now.
     await waitFor(() =>
-      expect(document.activeElement).toBe(view.getByRole("button", { name: /Authorize a Bot/ })),
+      expect(document.activeElement).toBe(view.getByRole("button", { name: /Choose a Bot/ })),
     );
   });
 
@@ -3374,9 +3163,6 @@ describe("ComputersSection pages", () => {
     const props = defaults({ onAdd, onNote, bots: [bot] });
     const view = render(() => <ComputersSection {...props} computers={computers()} />);
     openPairAdd(view);
-    const fold = view.container.querySelector<HTMLDetailsElement>("details.computers-add__code");
-    if (!fold) throw new Error("no pairing code fold");
-    press(fold.querySelector("summary") as HTMLElement);
     const code = view.container.querySelector<HTMLInputElement>('[name="pairing_code"]');
     if (!code) throw new Error("no pairing code field");
     flush(() => fireEvent.input(code, { target: { value: "ABCD-2345" } }));
@@ -3387,7 +3173,7 @@ describe("ComputersSection pages", () => {
     );
     const detail = view.container.querySelector<HTMLElement>(".computers-detail");
     expect(detail?.querySelector(".computers-detail__name")?.textContent).toBe("Studio");
-    expect(detail?.textContent).toContain("This computer is offline. On that machine, run");
+    expect(detail?.textContent).toContain("Bring Studio online");
     expect(detail?.textContent).toContain("neha computer service install");
     expect(detail?.textContent).toContain("neha computer run");
     expect(detail?.textContent).toContain("Scout");
@@ -3622,7 +3408,7 @@ describe("ComputersSection pages", () => {
     });
     const view = render(() => <ComputersSection {...props} shown={shown()} />);
     openDetail(view, "Studio");
-    press(view.getByRole("button", { name: /Authorize a Bot/ }));
+    press(view.getByRole("button", { name: /Choose a Bot/ }));
     expect(view.container.querySelector(".computer-grant")).toBeTruthy();
 
     setShown(false);

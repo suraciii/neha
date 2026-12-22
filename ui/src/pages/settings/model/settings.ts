@@ -1218,15 +1218,19 @@ export function createSettings(deps: SettingsDeps) {
     }
   }
 
-  // The Admin's read-only inventory belongs to Space Computers. A personal
+  // The Admin's read-only inventory belongs to the Computers page in both
+  // scopes: the Personal list needs it to know whether the Space scope has
+  // Hosted Computers to switch to, and the Space scope lists it. A personal
   // Computer write still refreshes both lists, but this read runs only while
-  // that section is open. Only the newest request may fill the inventory.
+  // that page is open. Only the newest request may fill the inventory.
   let adminComputersRequest = 0;
   onCleanup(() => {
     adminComputersRequest += 1;
   });
   const canReadAdminComputers = () =>
-    deps.open() && effectiveSection() === "space-computers" && account()?.is_admin === true;
+    deps.open() &&
+    (effectiveSection() === "computers" || effectiveSection() === "space-computers") &&
+    account()?.is_admin === true;
 
   async function refreshAdminComputers(): Promise<void> {
     const request = ++adminComputersRequest;
@@ -1502,12 +1506,16 @@ export function createSettings(deps: SettingsDeps) {
   async function addComputer(code: string): Promise<string | null> {
     const fail = beginWrite();
     try {
-      const added = await commands.command("computer_add", { code });
+      // Pairing from Settings is separate from choosing a Bot in the detail view.
+      const added = await commands.command("computer_add", { code, grant_primary: false });
       await refreshComputerLists();
       patch({ managing: false });
       return typeof added.id === "string" && added.id !== "" ? added.id : null;
     } catch (reason) {
-      fail(reason);
+      // The code field (or native setup card) already explains a rejected
+      // code. Preserve the dialog's error for connectivity and other failures.
+      if (isInvalidArgument(reason)) patch({ managing: false });
+      else fail(reason);
       return null;
     }
   }
@@ -1619,10 +1627,13 @@ export function createSettings(deps: SettingsDeps) {
     },
   );
 
-  // The Space mute is read when its own section opens, so the rest of the
+  // The Space mute is read with Preferences, where its group now lives, and
+  // on the old Notifications address that used to own it, so the rest of the
   // client does not depend on the push endpoint being configured.
   createEffect(
-    () => deps.open() && effectiveSection() === "notifications",
+    () =>
+      deps.open() &&
+      (effectiveSection() === "preferences" || effectiveSection() === "notifications"),
     (shown, previous) => {
       if (shown && previous !== true) void deps.loadMutes();
     },
@@ -1667,18 +1678,28 @@ export function createSettings(deps: SettingsDeps) {
     },
   );
 
-  // Space Computers reads the Admin inventory when it opens, including when
-  // the dialog opened on its list and the User then chose that section. The
-  // personal Computers section never asks for the Admin inventory.
+  // The Computers page reads the Admin inventory when it opens, whichever
+  // scope it starts on: the Personal list offers the Space scope only for a
+  // Space whose inventory is not empty, and a direct Space address shows it.
   createEffect(
-    () => deps.open() && effectiveSection() === "space-computers" && account()?.is_admin === true,
+    () =>
+      deps.open() &&
+      (effectiveSection() === "computers" || effectiveSection() === "space-computers") &&
+      account()?.is_admin === true,
     (shown, previous) => {
       if (shown && previous !== true) void refreshAdminComputers();
     },
   );
 
+  // The unified Usage page opens on the reader's own bill; the Space bill has
+  // no scope yet, so the Workbench asks for it when the reader switches into
+  // the Space scope. A direct Space address reads both, so switching back to
+  // the Personal scope already has its answer.
   createEffect(
-    () => deps.open() && effectiveSection() === "usage" && usageIdentity(),
+    () =>
+      deps.open() &&
+      (effectiveSection() === "usage" || effectiveSection() === "space-usage") &&
+      usageIdentity(),
     (shown, previous) => {
       if (shown && previous !== shown) void refreshMyUsage();
     },
@@ -1708,14 +1729,20 @@ export function createSettings(deps: SettingsDeps) {
 
   // Another client's Computer change reaches an open Admin inventory, and an
   // open Personal Computers list: a Computer created by another client or
-  // redeemed with a one-time pairing token appears without a manual retry.
+  // redeemed with a one-time pairing token appears without a manual retry. The
+  // unified Computers page shows either scope, so its Personal scope refreshes
+  // both lists and a direct Space address refreshes the inventory it shows.
   createEffect(
     () => deps.computerEvents(),
     (count, previous) => {
       if (previous === undefined || count === previous) return;
       const section = untrack(() => (deps.open() ? effectiveSection() : null));
-      if (section === "space-computers") void refreshAdminComputers();
-      else if (section === "computers") void refreshComputers();
+      if (section === "computers") {
+        void refreshComputers();
+        void refreshAdminComputers();
+      } else if (section === "space-computers") {
+        void refreshAdminComputers();
+      }
     },
   );
 

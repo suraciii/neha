@@ -1,5 +1,7 @@
 # Use Neha on Android
 
+[English](android.md) | [简体中文](zh-CN/android.md)
+
 Neha for Android is the browser client in an app shell. It connects to a Space
 you already run or join, and the Space serves every page, so the client and its
 record stay the Space's. The app holds no copy of the record.
@@ -47,8 +49,9 @@ another form or a Remove confirmation returns to the list first.
 
 An Android browser can connect without typing the Space's address. Scan the QR
 code that **Account & security** → **Connect phone** shows—in the Console on a
-Hosted Deployment, or under Settings → Personal on a Local Deployment—or open
-the external `https://` address and choose **Request a connection to this
+Hosted Deployment, or under **Settings → Account & security** on a Local
+Deployment (**Settings → Devices & security** in a personal Local Space)—or
+open the external `https://` address and choose **Request a connection to this
 device**. The page shows an eight-character code; approve it on the computer.
 
 The Neha Android app scans that code for you. Open the app, choose **Scan QR

@@ -2,12 +2,12 @@ import { createEffect, createSignal, For, Show } from "solid-js";
 import type { McpServer } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Button from "@/shared/ui/Button";
+import Checkbox from "@/shared/ui/Checkbox";
 import CopyableValue from "@/shared/ui/CopyableValue";
 import { Field, Input } from "@/shared/ui/Field";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import PasswordInput from "@/shared/ui/PasswordInput";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
-import Switch from "@/shared/ui/Switch";
 import type { OAuthAuthMethod, ServerOAuthInfo } from "../model/library";
 import { serverConnection } from "../model/selectors";
 import ConnectionMark from "./ConnectionMark";
@@ -517,11 +517,9 @@ export default function PluginConnection(props: PluginConnectionProps) {
                       onChange={chooseAuthMethod}
                     />
                   </Field>
-                  <Field
-                    label={t("plugins.connection.oauth.sendResource")}
-                    hint={t("plugins.connection.oauth.sendResourceHint")}
-                  >
-                    <Switch
+                  <Field hint={t("plugins.connection.oauth.sendResourceHint")}>
+                    <Checkbox
+                      name={`oauth_client_send_resource_${server.server}`}
                       checked={oauthSendResource()}
                       disabled={props.busy}
                       ariaLabel={t("plugins.connection.oauth.sendResource")}
@@ -529,7 +527,9 @@ export default function PluginConnection(props: PluginConnectionProps) {
                         setOAuthInteracted(true);
                         setOAuthSendResource(checked);
                       }}
-                    />
+                    >
+                      <span>{t("plugins.connection.oauth.sendResource")}</span>
+                    </Checkbox>
                   </Field>
                   <Field
                     label={t("plugins.connection.oauth.scopes")}

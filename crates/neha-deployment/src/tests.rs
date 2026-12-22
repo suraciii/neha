@@ -1906,7 +1906,10 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
         let local = execute_test_command(
             server,
             &member_local,
-            CommandCall::ComputerAdd { code: pairing.code },
+            CommandCall::ComputerAdd {
+                code: pairing.code,
+                grant_primary: None,
+            },
         )
         .await
         .expect("the Local Computer");

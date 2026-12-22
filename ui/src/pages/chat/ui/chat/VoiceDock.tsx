@@ -1,7 +1,7 @@
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import {
   DICTATION_WAVE_BAR_FACTORS,
-  dictationBarHeight,
+  dictationBarScale,
   type VoiceSession,
   type VoiceSessionFailure,
   type VoiceSessionFailureKind,
@@ -372,7 +372,7 @@ export default function VoiceDock(props: VoiceDockProps) {
                 {(factor) => (
                   <span
                     class="voice-dock__bar"
-                    style={{ height: dictationBarHeight(props.level.rms, factor) }}
+                    style={{ transform: `scaleY(${dictationBarScale(props.level.rms, factor)})` }}
                   />
                 )}
               </For>

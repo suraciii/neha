@@ -1,4 +1,4 @@
-import { createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, For, Show } from "solid-js";
 import type {
   Account,
   AttentionEntry,
@@ -229,8 +229,37 @@ function BoardsIndex(props: {
       ? null
       : ([...props.boards, ...props.archivedBoards].find((known) => known.board === id) ?? null);
   const menuBoard = () => boardById(menu()?.board);
+  let boardMenuPanel: HTMLDivElement | undefined;
   const ownerName = (id: string) =>
     props.users.find((known) => known.id === id)?.display_name ?? id;
+
+  // A Board removed by another client while its row menu is open closes the
+  // menu instead of leaving a dead anchor and stranded state.
+  createEffect(
+    () => menu() !== null && menuBoard() === null,
+    (orphaned) => {
+      if (orphaned) {
+        setMenu(null);
+        setMenuError(null);
+      }
+    },
+  );
+
+  // Keep the portaled menu's dataset aligned when switching between rows
+  // without unmounting the panel.
+  createEffect(
+    () => menu()?.board ?? null,
+    (boardId) => {
+      if (!boardMenuPanel) return;
+      if (boardId === null) {
+        delete boardMenuPanel.dataset.boardMenu;
+        delete boardMenuPanel.dataset.boardMenuPanel;
+      } else {
+        boardMenuPanel.dataset.boardMenu = boardId;
+        boardMenuPanel.dataset.boardMenuPanel = boardId;
+      }
+    },
+  );
 
   async function created(board: string) {
     setCreating(false);
@@ -240,7 +269,6 @@ function BoardsIndex(props: {
 
   function openMenu(board: Board, anchor: HTMLElement, point: PopoverPoint | null) {
     setMenuError(null);
-    setRestoring(null);
     setMenu({ board: board.board, anchor, point });
   }
 
@@ -248,7 +276,6 @@ function BoardsIndex(props: {
     const current = menu();
     setMenu(null);
     setMenuError(null);
-    setRestoring(null);
     if (current !== null && returnFocus && current.anchor.isConnected) {
       current.anchor.focus({ preventScroll: true });
     }
@@ -275,8 +302,12 @@ function BoardsIndex(props: {
     if (restoring() !== null) return;
     setMenuError(null);
     setRestoring(board.board);
-    const refused = await props.onRestoreBoard(board);
-    setRestoring(null);
+    let refused: string | null;
+    try {
+      refused = await props.onRestoreBoard(board);
+    } finally {
+      setRestoring((current) => (current === board.board ? null : current));
+    }
     if (menu()?.board !== board.board) return;
     if (refused === null) closeMenu();
     else setMenuError(refused);
@@ -389,7 +420,10 @@ function BoardsIndex(props: {
                       type="button"
                       aria-label={t("boards.open", { name: board.name })}
                       aria-keyshortcuts="ContextMenu Shift+F10"
-                      onClick={() => props.onOpenBoard(board.board)}
+                      onClick={() => {
+                        if (menu() !== null) closeMenu(false);
+                        props.onOpenBoard(board.board);
+                      }}
                       onContextMenu={(event) => {
                         if (shouldYieldToNativeContextMenu(event)) return;
                         event.preventDefault();
@@ -474,6 +508,7 @@ function BoardsIndex(props: {
         maxWidth={248}
         label={t("boards.more", { name: menuBoard()?.name ?? "" })}
         panelRef={(element) => {
+          boardMenuPanel = element;
           const current = menu();
           if (current !== null) {
             element.dataset.boardMenu = current.board;

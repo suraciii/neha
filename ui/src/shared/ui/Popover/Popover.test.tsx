@@ -280,4 +280,31 @@ describe("Popover", () => {
     window.dispatchEvent(new Event("scroll"));
     expect(closed).not.toHaveBeenCalled();
   });
+
+  it("closes a pointer-placed menu when the anchor itself is pressed, but keeps anchor-placed triggers exempt", async () => {
+    const pointerClosed = vi.fn();
+    const anchor = document.createElement("button");
+    document.body.append(anchor);
+    render(() => (
+      <Popover anchor={anchor} point={{ x: 40, y: 40 }} open={true} onClose={pointerClosed}>
+        <div>Menu</div>
+      </Popover>
+    ));
+    await waitFor(() => expect(document.querySelector(".popover")).toBeTruthy());
+    anchor.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    expect(pointerClosed).toHaveBeenCalledWith("outside");
+    cleanup();
+
+    const anchorClosed = vi.fn();
+    const trigger = document.createElement("button");
+    document.body.append(trigger);
+    render(() => (
+      <Popover anchor={trigger} open={true} onClose={anchorClosed}>
+        <div>Menu</div>
+      </Popover>
+    ));
+    await waitFor(() => expect(document.querySelector(".popover")).toBeTruthy());
+    trigger.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    expect(anchorClosed).not.toHaveBeenCalled();
+  });
 });

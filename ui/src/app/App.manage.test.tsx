@@ -36,7 +36,6 @@ import {
   openOtherBot,
   openProvider,
   openSettings,
-  openSettingsSection,
   openSettingsSurface,
   pickerRows,
   pickModel,
@@ -2115,7 +2114,7 @@ describe("App management", () => {
     space.bot.computer = "p1";
     space.computersCapability.desktops = true;
     space.otherBot.computer = "p9";
-    const view = await openSettings("Personal Computers", "computers");
+    const view = await openSettings("Computers", "computers");
 
     const rows = () =>
       Array.from(view.baseElement.querySelectorAll<HTMLButtonElement>(".computers-row"));
@@ -2152,9 +2151,9 @@ describe("App management", () => {
     // The dialog is not a way into a Bot's details: that panel opens from a
     // Chat's header alone.
     expect(view.baseElement.querySelector(".bot-panel")).toBeNull();
-    // The personal list never reads or shows the Space's Admin inventory,
-    // even when the signed-in User is an Admin.
-    expect(space.asked).not.toContain("computer_admin_inventory");
+    // The unified page reads the Admin inventory to decide whether a Space
+    // scope exists, but the Personal list never shows it.
+    expect(view.baseElement.querySelector(".settings-space-computers")).toBeNull();
     expect(view.baseElement.querySelector(".admin-computers")).toBeNull();
     expect(view.baseElement.textContent).not.toContain("Hosted Computer limits");
   });
@@ -2777,9 +2776,9 @@ describe("App management", () => {
       // The list is the whole sheet: no section is open beside it.
       expect(view.baseElement.querySelector(".settings__pane")).toBeNull();
 
-      flush(() => fireEvent.click(settingsSection(view, "Personal Computers", "computers")));
-      await waitFor(() => expect(anyPanelText(view, "Personal Computers")).toBeTruthy());
-      expect(element(view, ".dialog__title").textContent).toBe("Personal Computers");
+      flush(() => fireEvent.click(settingsSection(view, "Computers", "computers")));
+      await waitFor(() => expect(anyPanelText(view, "Computers")).toBeTruthy());
+      expect(element(view, ".dialog__title").textContent).toBe("Computers");
       expect(view.baseElement.querySelector(".settings__nav")).toBeNull();
 
       // Back returns to the list, and the section stays remembered.

@@ -1113,7 +1113,7 @@ async fn an_unattended_approval_expires_without_executing_and_the_run_continues(
     assert_eq!(finished.data["status"], "succeeded");
     assert!(tool_result_recorded(
         &fixture.recorded.lock().unwrap(),
-        "expired"
+        neha_record::state::EXPIRED_TOOL_RESULT
     ));
     {
         let projected = fixture

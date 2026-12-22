@@ -1,5 +1,7 @@
 # Reach a Local Space from a phone or another computer
 
+[English](remote-access.md) | [简体中文](zh-CN/remote-access.md)
+
 A Local Space runs on your computer. You can keep using it on that computer and also reach it from a phone over HTTPS. This guide covers one Space on one computer; a deployment with several Spaces uses [Serve a Space on a domain](deploying.md). Neha serves both addresses at the same time, and the phone reaches the Space through one of three paths: Neha Relay, Tailscale Serve, or a reverse proxy you run.
 
 This guide compares the paths, covers the `NEHA_TRUSTED_PROXIES` setting, the QR connection ceremony, and the failures you are likely to meet.
@@ -65,8 +67,8 @@ neha login --connect            # or: neha login --connect-stdin < code.txt
 This pairs this machine, saves the stable peer origin and its direct target,
 and every later CLI command starts a private local bridge automatically. To
 add a Remote Local Computer instead, generate a direct code with
-`neha computer pair-token --direct` (or **Generate direct code** in the Space's
-Add another computer page), then run `neha computer pair --connect` there; see
+`neha computer pair-token --direct` (or **Generate direct code** under
+**Add your own computer → Pair via command line**), then run `neha computer pair --connect` there; see
 [Run a Local Computer](computer.md#pair-over-encrypted-direct-access).
 
 ### Self-hosted relay for direct access
@@ -264,7 +266,7 @@ The external origin never replaces the loopback origin. Keep the computer's own 
 ## Connect a phone with a QR code
 
 1. Sign in on the computer at the loopback address.
-2. In the Local Space, open Settings → Personal → **Account & security** and choose **Connect phone**, or run `neha connect-qr` in a terminal. On a Hosted Space, the same control is under the Console's **Account & security**.
+2. In the Local Space, open **Settings → Account & security** (or **Settings → Devices & security** in a personal Local Space) and choose **Connect phone**, or run `neha connect-qr` in a terminal. On a Hosted Space, the same control is under the Console's **Account & security**.
 3. Scan the QR code with the phone's camera. The phone opens `https://<host>/connect?pair=<nonce>`, where `<host>` is your relay subdomain or proxy host.
 4. Choose **Request a connection to this device** on the phone. The phone shows an eight-character code.
 5. The computer shows the phone's name and the same code. Compare them, then choose **Approve**.
@@ -285,7 +287,7 @@ After a phone connects and is signed in, open the Space, then add it to the Home
 - On iPhone and iPad, open the Space in Safari, tap Share, then Add to Home Screen.
 - On Android, open the Space in Chrome, open the menu, then tap Install app or Add to Home screen.
 
-Add the Space itself, not the sign-in page. A multi-Space Deployment adds each Space from its own address: each installs as its own app, and on iPhone and iPad the icons can share one Home Screen folder. Do not add the Console at the deployment root. On iPhone and iPad, Web Push works only from a Home Screen app (iOS 16.4 or later): open the Space from the Home Screen, then enable notifications in Settings → Personal → Notifications. [Notifications](notifications.md) covers the steps.
+Add the Space itself, not the sign-in page. A multi-Space Deployment adds each Space from its own address: each installs as its own app, and on iPhone and iPad the icons can share one Home Screen folder. Do not add the Console at the deployment root. On iPhone and iPad, Web Push works only from a Home Screen app (iOS 16.4 or later): open the Space from the Home Screen, then enable notifications in Settings → Preferences → Notifications. [Notifications](notifications.md) covers the steps.
 
 The Home Screen name follows the Space name, which for a Local Space defaults to the computer name. On iPhone and iPad, iOS fixes the Home Screen name when you add the app. After you rename the Space, reload or reopen it, delete the old Home Screen icon, and add the Space again to update the name.
 

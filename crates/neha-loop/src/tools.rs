@@ -445,22 +445,22 @@ pub fn specs_for(shell: ShellTarget) -> Vec<ToolSpec> {
         ShellTarget::Posix => format!(
             "Run a POSIX shell command in the Bot's Computer workspace. \
              The output is the command's exit code, stdout, and stderr. \
-             A command has a {} second limit; split long tasks or start them \
-             in the background and poll.",
+             Commands have a {} second limit; use process_start with \
+             background: true for longer or background work.",
             DEFAULT_TIMEOUT.as_secs()
         ),
         ShellTarget::PowerShell => format!(
             "Run a PowerShell command on the Bot's Windows Computer (use PowerShell \
              syntax, not POSIX/bash). The output is the command's exit code, stdout, \
-             and stderr. A command has a {} second limit; split long tasks or start \
-             them in the background and poll.",
+             and stderr. Commands have a {} second limit; use process_start with \
+             background: true for longer or background work.",
             DEFAULT_TIMEOUT.as_secs()
         ),
         ShellTarget::Mixed => format!(
             "Run a shell command on the target Computer using its shell (PowerShell \
              on Windows; POSIX sh on Unix, Hosted, or SSH). The output is the \
-             command's exit code, stdout, and stderr. A command has a {} second \
-             limit; split long tasks or start them in the background and poll.",
+             command's exit code, stdout, and stderr. Commands have a {} second \
+             limit; use process_start with background: true for longer or background work.",
             DEFAULT_TIMEOUT.as_secs()
         ),
     };

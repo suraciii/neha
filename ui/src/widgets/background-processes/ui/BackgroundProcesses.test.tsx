@@ -88,45 +88,50 @@ describe("BackgroundProcessSection", () => {
   });
 
   it("lists running and ended processes without terminal preview controls or inspect calls", () => {
-    const commands = commandOf(() => {
-      throw new Error("unexpected command");
-    });
-    const view = render(() => (
-      <BackgroundProcessSection
-        items={[
-          item(),
-          item({
-            session_id: "session-2",
-            label: undefined,
-            command: "npm test",
-            status: "exited",
-            exit_code: 3,
-            cwd: "/workspace/neha/api",
-            pty: false,
-          }),
-        ]}
-        commands={commands}
-        onChanged={vi.fn()}
-      />
-    ));
-    const rows = view.container.querySelectorAll<HTMLElement>(".process-row");
-    expect(rows).toHaveLength(2);
-    expect(rows[0]?.querySelector(".process-name")?.textContent).toBe("Dev server");
-    expect(rows[0]?.querySelector(".process-meta")?.textContent).toContain("Running");
-    expect(rows[0]?.querySelector(".process-meta")?.textContent).toContain("5m 0s");
-    expect(rows[0]?.querySelector(".process-cwd")?.textContent).toBe("…/neha/ui");
-    expect(rows[0]?.querySelector(".process-icon")).not.toBeNull();
-    expect(rows[0]?.querySelector(".process-stop")).not.toBeNull();
-    // Ended row is named by its command, reports its exit code, and has no empty action bar.
-    expect(rows[1]?.querySelector(".process-name")?.textContent).toBe("npm test");
-    expect(rows[1]?.querySelector(".process-meta")?.textContent).toContain("Exited");
-    expect(rows[1]?.querySelector(".process-meta")?.textContent).toContain("Exit code 3");
-    expect(rows[1]?.querySelector(".process-icon")).toBeNull();
-    expect(rows[1]?.querySelector(".process-actions")).toBeNull();
-    // No inline terminal preview or wide dialog controls exist, and inspect is never called.
-    expect(view.container.querySelector(".process-expand")).toBeNull();
-    expect(view.container.querySelector(".process-dialog-open")).toBeNull();
-    expect(commands.command).not.toHaveBeenCalled();
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-05-01T12:00:00.000Z") });
+    try {
+      const commands = commandOf(() => {
+        throw new Error("unexpected command");
+      });
+      const view = render(() => (
+        <BackgroundProcessSection
+          items={[
+            item(),
+            item({
+              session_id: "session-2",
+              label: undefined,
+              command: "npm test",
+              status: "exited",
+              exit_code: 3,
+              cwd: "/workspace/neha/api",
+              pty: false,
+            }),
+          ]}
+          commands={commands}
+          onChanged={vi.fn()}
+        />
+      ));
+      const rows = view.container.querySelectorAll<HTMLElement>(".process-row");
+      expect(rows).toHaveLength(2);
+      expect(rows[0]?.querySelector(".process-name")?.textContent).toBe("Dev server");
+      expect(rows[0]?.querySelector(".process-meta")?.textContent).toContain("Running");
+      expect(rows[0]?.querySelector(".process-meta")?.textContent).toContain("5m 0s");
+      expect(rows[0]?.querySelector(".process-cwd")?.textContent).toBe("…/neha/ui");
+      expect(rows[0]?.querySelector(".process-icon")).not.toBeNull();
+      expect(rows[0]?.querySelector(".process-stop")).not.toBeNull();
+      // Ended row is named by its command, reports its exit code, and has no empty action bar.
+      expect(rows[1]?.querySelector(".process-name")?.textContent).toBe("npm test");
+      expect(rows[1]?.querySelector(".process-meta")?.textContent).toContain("Exited");
+      expect(rows[1]?.querySelector(".process-meta")?.textContent).toContain("Exit code 3");
+      expect(rows[1]?.querySelector(".process-icon")).toBeNull();
+      expect(rows[1]?.querySelector(".process-actions")).toBeNull();
+      // No inline terminal preview or wide dialog controls exist, and inspect is never called.
+      expect(view.container.querySelector(".process-expand")).toBeNull();
+      expect(view.container.querySelector(".process-dialog-open")).toBeNull();
+      expect(commands.command).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("shows another User's redacted row without inspect fields while preserving Stop", () => {

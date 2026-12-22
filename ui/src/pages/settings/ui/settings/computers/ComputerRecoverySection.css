@@ -1,0 +1,15 @@
+@layer pages {
+  .computer-recovery {
+    display: grid;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
+  /* The two terminal paths stack with the same rhythm as the sections above
+     them, inside the disclosure's own padding. */
+  .computer-recovery__commands {
+    display: grid;
+    gap: var(--sp-3);
+    min-width: 0;
+  }
+}

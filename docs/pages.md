@@ -1,5 +1,7 @@
 # Pages
 
+[English](pages.md) | [简体中文](zh-CN/pages.md)
+
 A Page is a durable HTML report a Bot makes for you in a Chat. Unlike a File, a Page has a title, versions, and its own sharing. The Bot writes its content; you own it and decide who reads it.
 
 ![Neha desktop view showing an inline custom Card beside an interactive Page](assets/hero-desktop.webp)

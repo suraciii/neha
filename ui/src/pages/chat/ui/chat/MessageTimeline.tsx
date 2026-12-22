@@ -6,7 +6,6 @@ import {
   For,
   Match,
   onCleanup,
-  onSettled,
   Show,
   Switch,
   untrack,
@@ -38,6 +37,7 @@ import {
 } from "@/shared/lib/chat";
 import { isSoloOwnerGroup } from "@/shared/lib/domain";
 import { failureCodeOf, failureKey, quotaFailureKey, quotaFailureOf } from "@/shared/lib/errors";
+import { channelsEnabled } from "@/shared/lib/flags";
 import { dayLabel, isToday, plainPreview, timeOfDay } from "@/shared/lib/format";
 import {
   type AudioPlaybackController,
@@ -165,6 +165,8 @@ type MessageTimelineProps = Pick<
   | "onOpenPlugins"
   | "onOpenModelsSettings"
   | "onOpenApprovalsSettings"
+  | "featureFlags"
+  | "onOpenChannels"
   | "vendors"
   | "providerBusy"
   | "error"
@@ -228,6 +230,12 @@ type MessageTimelineProps = Pick<
 type GroupAvatar =
   { kind: "bot"; name: string; picture?: BotPicture | null } | { kind: "user"; name: string };
 
+// `useMessageTimeline.onScroll` keeps following while the foot gap is at most
+// 24px. The Group end mark uses that same 24px band: it stays visible until
+// the gap reaches 24px, and a reader a full 24px above the foot is not pulled
+// back. A shorter move stays inside the band, so content growth still follows.
+const GROUP_FOOT_TOLERANCE = 24;
+
 // The complete conversation stream: Message identity and grouping, inline
 // Cards, waiting and ended approvals, takeover and credential requests, and Run
 // activity. It owns no page state; the timeline controller owns the row and
@@ -273,6 +281,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       publicPagesEnabled: props.publicPagesEnabled === true,
       owned,
       link,
+      messageAt: message.at,
     });
   }
   // Three starting prompts open the empty Chat at once. The static copy
@@ -446,7 +455,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   // Only the Group's main Stream carries the outside-avatar reading layout.
   // A Thread keeps the timeline it already owns, and a one-to-one Chat keeps
   // its header identity and aligned bubbles.
-  const groupStream = () => props.group != null && !props.thread;
+  const groupStream = createMemo(() => props.group != null && !props.thread);
   const replyLabel = (count: number) =>
     count > 0
       ? t(count === 1 ? "group.threads.reply.one" : "group.threads.reply.other", { count })
@@ -563,6 +572,12 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     return article?.querySelector<HTMLElement>(".chat__message-menu, .chat__turn-copy") ?? bubble;
   }
   let streamEl: HTMLDivElement | undefined;
+  const [streamElement, setStreamElement] = createSignal<HTMLDivElement | undefined>();
+  const [streamEnd, setStreamEnd] = createSignal<HTMLDivElement | undefined>();
+  // The Group foot observer: whether its end mark is in view, and the stream's
+  // foot scroll position (its full scroll range) when it was last in view.
+  let groupFootVisible = false;
+  let groupFootScrollTop: number | null = null;
   let liveEl: HTMLDivElement | undefined;
   let credentialTrigger: HTMLButtonElement | undefined;
 
@@ -801,6 +816,13 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     if (props.group) return props.activities ?? [];
     return props.activity ? [props.activity] : [];
   });
+  // Every row names its Run's activity; one index keeps that lookup O(1)
+  // instead of a linear scan of the whole Run list for each rendered Message.
+  const activityIndex = createMemo(() => {
+    const index = new Map<string, RunActivity>();
+    for (const entry of activities()) index.set(entry.run, entry);
+    return index;
+  });
 
   const [expandedActivityRun, setExpandedActivityRun] = createSignal<string | null>(null);
   const [heldActivity, setHeldActivity] = createSignal<RunActivity | null>(null);
@@ -850,6 +872,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   createEffect(
     () => ({
       current: activities(),
+      index: activityIndex(),
       expanded: expandedActivityRun(),
       failed: props.status.failed(),
       waiting:
@@ -860,7 +883,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         props.status.takeover() !== null,
       stoppedRun: props.stopped?.run ?? null,
     }),
-    ({ current, expanded, failed, waiting, stoppedRun }) => {
+    ({ current, index, expanded, failed, waiting, stoppedRun }) => {
       const runs = new Set(current.map((entry) => entry.run));
       const added = current.filter((entry) => !previousActivityRuns.has(entry.run));
       previousActivityRuns = runs;
@@ -874,7 +897,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         // taking the strip does not fold the reader's view of that work.
         return;
       }
-      const matching = current.find((entry) => entry.run === expanded);
+      const matching = index.get(expanded);
       if (matching) {
         lastExpandedSnapshot = matching;
         setHeldActivity(null);
@@ -915,7 +938,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   const heldAnchorId = createMemo(() => {
     const held = heldActivity();
     if (!held?.completed || expandedActivityRun() !== held.run) return null;
-    if (activities().some((entry) => entry.run === held.run)) return null;
+    if (activityIndex().has(held.run)) return null;
     const rows = props.timeline.rows();
     const reply =
       rows.find((row) => row.message.author.kind === "bot" && row.message.run === held.run) ??
@@ -1020,12 +1043,12 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   const liveActivities = (): RunActivity[] => {
     const current = activities();
     const held = heldActivity();
-    const shownByStream = props.status.failed() ? new Set(current.map((entry) => entry.run)) : null;
+    const shownByStream = props.status.failed() ? new Set(activityIndex().keys()) : null;
     const list =
       held !== null &&
       expandedActivityRun() === held.run &&
       heldAnchorId() === null &&
-      !current.some((entry) => entry.run === held.run)
+      !activityIndex().has(held.run)
         ? [...current, held]
         : current;
     // The failed main Run already sits in the stream through CurrentActivity;
@@ -1301,6 +1324,42 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     </div>
   );
 
+  // A Group's foot grows when content loads; scroll anchoring may move
+  // scrollTop in response without the reader leaving. Inside the 24px band the
+  // timeline keeps its normal follow rule. Beyond it, content growth and
+  // anchoring can raise the gap while the reader is still within the band of
+  // the foot they were at; keep the timeline's following state for that case
+  // and let the end mark's observer decide.
+  function onStreamScroll() {
+    const stream = streamEl;
+    if (!groupFootVisible || stream === undefined) {
+      props.timeline.onScroll();
+      return;
+    }
+    const foot = stream.scrollHeight - stream.clientHeight;
+    if (foot - stream.scrollTop < GROUP_FOOT_TOLERANCE) {
+      groupFootScrollTop = foot;
+      props.timeline.onScroll();
+      return;
+    }
+    if (
+      groupFootScrollTop !== null &&
+      groupFootScrollTop - stream.scrollTop < GROUP_FOOT_TOLERANCE
+    ) {
+      return;
+    }
+    props.timeline.onScroll();
+    if (
+      groupFootScrollTop !== null &&
+      groupFootScrollTop - stream.scrollTop >= GROUP_FOOT_TOLERANCE
+    ) {
+      // A full tolerance above the foot is leaving: keep following off even
+      // at the 24px boundary, where the timeline's gap rule alone would still
+      // call it following.
+      props.timeline.pauseFollowFoot();
+    }
+  }
+
   const Stream = () => (
     <div
       class={`chat__stream${props.conversationLoaded ? "" : " chat__stream--loading"}${
@@ -1308,12 +1367,10 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       }`}
       ref={(element) => {
         streamEl = element;
+        setStreamElement(element);
         props.timeline.setStream(element);
       }}
-      onScroll={() => {
-        props.timeline.onScroll();
-        props.playback?.notifyViewport();
-      }}
+      onScroll={onStreamScroll}
     >
       <Show when={singleChat() && props.onQuoteSelection}>
         {(take) => (
@@ -1440,6 +1497,25 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                     </For>
                   </div>
                 </Show>
+                <Show
+                  when={
+                    props.conversationLoaded &&
+                    props.bot?.primary === true &&
+                    props.messages.length === 0 &&
+                    !props.group &&
+                    channelsEnabled(props.featureFlags ?? {}) &&
+                    props.onOpenChannels !== undefined
+                  }
+                >
+                  <Button
+                    variant="link"
+                    size="sm"
+                    class="chat__channels-link"
+                    onClick={() => props.onOpenChannels?.()}
+                  >
+                    {t("channels.openChat")}
+                  </Button>
+                </Show>
               </div>
             }
           >
@@ -1525,9 +1601,9 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             // record and for copying; the bubble explains it in the reader's
             // language. A truncated reply keeps its generated prose as the
             // Message, which reads as prose and is never replaced.
-            const shownText = () => {
+            const shownText = createMemo(() => {
               if (!isBot() || message.run === null) return message.text;
-              const runActivity = activities().find((entry) => entry.run === message.run);
+              const runActivity = activityIndex().get(message.run);
               if (runActivity && !runActivity.failed) return message.text;
               // A failed Run can keep the prose its Model generated before
               // the failure. Only the failure sentence itself is replaced;
@@ -1556,7 +1632,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                 );
               }
               return code === null ? message.text : t(failureKey(code));
-            };
+            });
             const summary = () => {
               const entry = message.run_summary;
               if (!isBot() || !entry?.has_details || !props.onOpenRun) return null;
@@ -1648,7 +1724,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                   author: author(),
                   reply: () => props.onReply(message),
                   promote: () => props.onPromoteTask?.(message),
-                  runTrigger: () => bubbleEl,
+                  runTrigger: () => (bubbleEl ? messageMenuAnchor(bubbleEl) : undefined),
                 },
                 actions,
               );
@@ -2047,6 +2123,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                                     message.author.kind === "bot"
                                       ? message.author.id
                                       : (props.bot?.id ?? ""),
+                                    templateCardState(message, card()).status,
                                   )
                                 }
                               />
@@ -2350,6 +2427,14 @@ export default function MessageTimeline(props: MessageTimelineProps) {
           );
         }}
       </Show>
+      {/* A one-pixel end mark at the very end of a Group's stream. One
+          IntersectionObserver rooted at the stream watches only this element:
+          any row that grows (an image group opening, a chart painting, a
+          reply arriving) pushes it out of view, which tells the timeline to
+          keep the foot. */}
+      <Show when={groupStream()}>
+        <div class="chat__stream-end" aria-hidden="true" ref={(element) => setStreamEnd(element)} />
+      </Show>
     </div>
   );
 
@@ -2369,55 +2454,64 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     props.timeline.showLatest() ||
     props.timeline.readingNote() !== null;
 
-  // Observe the stream and its rows once. Playback needs the visible rect;
-  // a Group also grows when a late reply count arrives or its draft wraps.
-  onSettled(() => {
-    const playback = props.playback;
-    const element = streamEl;
-    if (!element || (!playback && !groupStream())) return;
-    const notify = () => playback?.notifyViewport();
-    const onResize = () => {
-      if (groupStream()) props.timeline.onGroupResize();
-      notify();
-    };
-    const observed = new Set<Element>();
-    const resizer = typeof ResizeObserver === "function" ? new ResizeObserver(onResize) : null;
-    const syncObserved = () => {
-      if (!resizer) return;
-      for (const known of observed) {
-        if (!known.isConnected) {
-          resizer.unobserve(known);
-          observed.delete(known);
-        }
-      }
-      for (const child of [element, ...Array.from(element.children)]) {
-        if (child instanceof Element && !observed.has(child)) {
-          resizer.observe(child);
-          observed.add(child);
-        }
-      }
-    };
-    syncObserved();
-    const mutations =
-      typeof MutationObserver === "function"
-        ? new MutationObserver(() => {
-            syncObserved();
-            notify();
-          })
-        : null;
-    mutations?.observe(element, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ["hidden", "data-open"],
-    });
-    window.addEventListener("resize", notify);
-    return () => {
-      resizer?.disconnect();
-      mutations?.disconnect();
-      window.removeEventListener("resize", notify);
-    };
-  });
+  // Only a Group keeps its foot by content height. One end mark at the
+  // end of its stream is watched by one IntersectionObserver rooted at the
+  // stream: any row that grows - an image group opening, a chart painting, a
+  // reply or its count arriving, the composer resizing the stream - pushes
+  // the mark out of view and asks the timeline to bring the foot back. No row
+  // is observed, no subtree mutation is watched, and a reader who scrolled up
+  // is left where they are. The single Chat watches nothing at all.
+  createEffect(
+    () => {
+      if (!groupStream() || typeof IntersectionObserver !== "function") return null;
+      const stream = streamElement();
+      const end = streamEnd();
+      return stream && end ? { stream, end } : null;
+    },
+    (target) => {
+      if (!target) return;
+      groupFootVisible = false;
+      groupFootScrollTop = null;
+      const observer = new IntersectionObserver(
+        (entries) => {
+          const entry = entries.at(-1);
+          if (!entry) return;
+          if (entry.isIntersecting) {
+            groupFootVisible = true;
+            groupFootScrollTop = target.stream.scrollHeight - target.stream.clientHeight;
+            return;
+          }
+          const wasVisible = groupFootVisible;
+          groupFootVisible = false;
+          // The initial off-screen state is the timeline's own landing to
+          // handle; only leaving the view after being at the foot asks to
+          // follow content growth.
+          if (!wasVisible) {
+            groupFootScrollTop = null;
+            return;
+          }
+          // The mark stays visible through a 24px foot gap. A reader a full
+          // 24px above the foot keeps their place; a shorter move is still
+          // following and onGroupResize() decides with followFoot/gap.
+          if (
+            groupFootScrollTop !== null &&
+            groupFootScrollTop - target.stream.scrollTop >= GROUP_FOOT_TOLERANCE
+          ) {
+            groupFootScrollTop = null;
+            return;
+          }
+          untrack(() => props.timeline.onGroupResize());
+        },
+        { root: target.stream, threshold: 0 },
+      );
+      observer.observe(target.end);
+      return () => {
+        groupFootVisible = false;
+        groupFootScrollTop = null;
+        observer.disconnect();
+      };
+    },
+  );
   return (
     <>
       <Stream />

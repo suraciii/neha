@@ -166,10 +166,11 @@ export default function MenuPanel(props: MenuPanelProps) {
           // elsewhere does: close without touching where it landed.
           const next = event.relatedTarget;
           if (!(next instanceof Node) || panel()?.contains(next)) return;
-          // Pressing the trigger focuses it before the click toggles the menu;
-          // treating that as "left the menu" would close and reopen it in one
-          // press, so the menu could never be closed from its own trigger.
-          if (props.anchor?.contains(next)) return;
+          // Pressing an anchor-placed trigger focuses it before click toggles
+          // the menu; treating that as "left the menu" would close and reopen
+          // it in one press. Pointer-placed menus have no toggle trigger.
+          const pointerPlaced = untrack(() => props.point ?? null) !== null;
+          if (!pointerPlaced && props.anchor?.contains(next)) return;
           props.onClose("outside");
         }}
       >

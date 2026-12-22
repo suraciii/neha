@@ -1926,10 +1926,13 @@ function createComputer({ ctx, electron, lib }) {
   /**
    * Saves the approved pairing, marks the Space, and starts its daemon.
    *
-   * A failure after the table was written takes the record back. The rollback
-   * names the key and the Computer this transaction wrote, never a key derived
-   * from the Space's current origin: an origin that moved while the write
-   * waited would otherwise name a sibling Space's pairing.
+   * A failure before the table and the saved Space are both written takes the
+   * record back. The rollback names the key and the Computer this transaction
+   * wrote, never a key derived from the Space's current origin: an origin that
+   * moved while the write waited would otherwise name a sibling Space's
+   * pairing. Once both writes are durable for a live approved request, a
+   * daemon that cannot start keeps the approved Computer and credential for
+   * the bounded restart instead of leaving an orphan Space Computer.
    * @param {PairingSession} session
    * @param {string} computer
    */
@@ -1940,7 +1943,6 @@ function createComputer({ ctx, electron, lib }) {
     const wasRejected = controller.credentialRejected;
     let saved = false;
     let marked = false;
-    let child = null;
     try {
       await applyPairing(ctx.binaryPath(), controller.home, {
         space_key: record.spaceKey,
@@ -1956,21 +1958,7 @@ function createComputer({ ctx, electron, lib }) {
       ctx.writeModel(selection.setRemoteLocalComputer(ctx.model, controller.key, true));
       marked = true;
       if (!ctx.sessionIsLive(session)) throw ctx.stalePairing();
-      controller.credentialRejected = false;
-      controller.phase = "starting";
-      controller.status = "Offline";
-      ctx.refreshSpaceLists?.();
-      ctx.installMenu();
-      child = await ctx.startControllerDaemon(controller, session.origin);
-      if (!ctx.sessionIsLive(session)) throw ctx.stalePairing();
-      ctx.emitComputerState(controller, "connected");
-      ctx.log(`paired this computer with ${session.origin}`);
-      return child;
     } catch (error) {
-      if (child !== null) {
-        if (controller.daemon === child) controller.daemon = undefined;
-        void stopComputerDaemon(child, { force: true, log: ctx.log });
-      }
       controller.credentialRejected = wasRejected;
       if (marked) {
         try {
@@ -1997,6 +1985,50 @@ function createComputer({ ctx, electron, lib }) {
       ctx.installMenu();
       throw error;
     }
+    // Both writes are durable and the request is still live: this pairing is
+    // committed, so starting the daemon may no longer roll it back.
+    controller.credentialRejected = false;
+    controller.phase = "starting";
+    controller.status = "Offline";
+    ctx.refreshSpaceLists?.();
+    ctx.installMenu();
+    ctx.emitComputerState(controller, "paired");
+    let child;
+    try {
+      child = await ctx.startControllerDaemon(controller, session.origin);
+    } catch (error) {
+      if (!ctx.sessionIsLive(session)) throw ctx.stalePairing();
+      // A spawn that failed before creating a child never reached the close
+      // cleanup that returns the controller to Offline.
+      if (controller.phase === "starting") {
+        controller.phase = "offline";
+        controller.status = "Offline";
+        ctx.installMenu();
+      }
+      // Keep the saved pairing and retry this same daemon. A Space that
+      // rejected the credential is never repaired or restarted on its own.
+      if (!controller.credentialRejected) scheduleControllerRestart(controller);
+      throw error;
+    }
+    if (!ctx.sessionIsLive(session)) {
+      // A Stop, Remove, or Quit that won the race still ends this exact child.
+      // Only the child this transaction started may be touched: a newer
+      // generation may already own the controller, so keep the committed
+      // pairing and stop no successor daemon or pairing.
+      if (controller.daemon === child) {
+        controller.daemon = undefined;
+        if (controller.generation === session.generation) {
+          controller.phase = "offline";
+          controller.status = "Offline";
+          ctx.refreshSpaceLists?.();
+          ctx.installMenu();
+        }
+      }
+      void stopComputerDaemon(child, { force: true, log: ctx.log });
+      throw ctx.stalePairing();
+    }
+    ctx.log(`paired this computer with ${session.origin}`);
+    return child;
   }
 
   /** Starts one paired remote controller, unless it is already running.

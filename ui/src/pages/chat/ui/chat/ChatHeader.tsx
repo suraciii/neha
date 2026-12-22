@@ -423,28 +423,87 @@ export default function ChatHeader(props: ChatHeaderProps) {
   const phoneSubagentsPanelId = createUniqueId();
   const available = () => props.chat?.bot_usable !== false;
   // A player the reader scrolled out of the stream's own view, while it is
-  // actually playing. The rect check uses the live stream viewport, so a
-  // player at the top or below the fold qualifies and one partially on screen
-  // does not.
+  // actually playing. Only a playing player is watched, against the stream
+  // that holds it, by its own IntersectionObserver; paused players and the
+  // rest of the stream cost nothing, and the header reads no geometry. A
+  // player partially on screen intersects and does not qualify.
+  const [offscreenTokens, setOffscreenTokens] = createSignal<ReadonlySet<string>>(new Set());
+  const watchedAudio = new Map<
+    string,
+    { observer: IntersectionObserver; element: HTMLElement; stream: HTMLElement }
+  >();
+  function markAudioOffscreen(token: string, offscreen: boolean) {
+    setOffscreenTokens((current) => {
+      if (current.has(token) === offscreen) return current;
+      const next = new Set(current);
+      if (offscreen) next.add(token);
+      else next.delete(token);
+      return next;
+    });
+  }
+  createEffect(
+    () => {
+      const playback = props.audioPlayback;
+      const conversation = props.conversationId;
+      const active = props.group == null && props.retiring !== true;
+      const wanted = new Map<string, { element: HTMLElement; stream: HTMLElement }>();
+      if (playback && active && typeof IntersectionObserver === "function") {
+        for (const instance of playback.instances()) {
+          if (instance.conversation() !== conversation || !instance.playing()) continue;
+          const element = instance.element();
+          const stream = element?.closest<HTMLElement>(".chat__stream");
+          if (!element || !element.isConnected || !stream) continue;
+          wanted.set(instance.token, { element, stream });
+        }
+      }
+      return wanted;
+    },
+    (wanted) => {
+      for (const [token, entry] of watchedAudio) {
+        const target = wanted.get(token);
+        if (target?.element === entry.element && target.stream === entry.stream) continue;
+        entry.observer.disconnect();
+        watchedAudio.delete(token);
+        markAudioOffscreen(token, false);
+      }
+      for (const [token, target] of wanted) {
+        if (watchedAudio.has(token)) continue;
+        const observer = new IntersectionObserver(
+          (entries) => {
+            const entry = entries.at(-1);
+            if (!entry || watchedAudio.get(token)?.observer !== observer) return;
+            const root = entry.rootBounds;
+            // A hidden stream or player is not a place the reader scrolled
+            // away from.
+            const measurable =
+              (root === null || (root.width > 0 && root.height > 0)) &&
+              (entry.boundingClientRect.width > 0 || entry.boundingClientRect.height > 0);
+            markAudioOffscreen(token, measurable && !entry.isIntersecting);
+          },
+          { root: target.stream, threshold: 0 },
+        );
+        observer.observe(target.element);
+        watchedAudio.set(token, { observer, element: target.element, stream: target.stream });
+      }
+    },
+  );
+  onCleanup(() => {
+    for (const entry of watchedAudio.values()) entry.observer.disconnect();
+    watchedAudio.clear();
+  });
   function offscreenPlaying(): AudioPlaybackInstance[] {
     const playback = props.audioPlayback;
     if (!playback || props.group || props.retiring === true) return [];
-    playback.viewport();
-    const found: AudioPlaybackInstance[] = [];
-    for (const instance of playback.instances()) {
-      if (!instance.playing()) continue;
-      if (instance.conversation() !== props.conversationId) continue;
+    const offscreen = offscreenTokens();
+    return playback.instances().filter((instance) => {
       const element = instance.element();
-      if (!element || !element.isConnected) continue;
-      const stream = element.closest<HTMLElement>(".chat__stream");
-      if (!stream) continue;
-      const view = stream.getBoundingClientRect();
-      if (view.width <= 0 || view.height <= 0) continue;
-      const control = element.getBoundingClientRect();
-      if (control.width <= 0 && control.height <= 0) continue;
-      if (control.bottom <= view.top || control.top >= view.bottom) found.push(instance);
-    }
-    return found;
+      return (
+        instance.playing() &&
+        instance.conversation() === props.conversationId &&
+        element?.isConnected === true &&
+        offscreen.has(instance.token)
+      );
+    });
   }
   const pauseTargets = createMemo(offscreenPlaying);
   const pauseLabel = () => {
@@ -474,12 +533,11 @@ export default function ChatHeader(props: ChatHeaderProps) {
     status.takeover() !== null;
   const projection = (): ChatStatus =>
     status.failed() ? "failed" : pending() ? "waiting" : props.busy ? "working" : "idle";
-  // Idle and working share a centred title; requests and failures need room
-  // for their own controls.
+  // On phones, background work is already in More. It must not move or stretch
+  // the title when a process starts. Inline controls still need their own room.
   const quiet = () =>
     !props.group &&
-    background().length === 0 &&
-    runningProcessesHere().length === 0 &&
+    (phone() || (background().length === 0 && runningProcessesHere().length === 0)) &&
     !status.failed() &&
     !pending();
   const state = () =>

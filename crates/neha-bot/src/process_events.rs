@@ -538,7 +538,18 @@ pub async fn on_ended(deps: &crate::run::RunDeps, computer: Id, ended: SessionEn
     // transiently), or a recorded generic wake never reported a user-stop
     // mark that arrived after it, record the confirmed wake now instead of
     // consuming the stop mark with nothing reporting the cause.
-    let settled = if already_exited && !has_final_output(ended.snapshot.as_deref()) {
+    // If a foreground Run already collected this session's terminal exit and
+    // drained both streams (or explicitly stopped it), skip appending a
+    // redundant ProcessEvent wake unless a user-stop cause still needs to be
+    // reported. Still settle any bound Board Tasks that were waiting on this
+    // `notify_on_exit` process.
+    let settled = if !user_stopped && sessions.is_exit_wake_consumed(computer, &session) {
+        if row.notify_on_exit {
+            let thread = row.thread_id.unwrap_or(row.origin_message_id);
+            let _ = plane.host.settle_thread_tasks(row.chat_id, thread).await;
+        }
+        true
+    } else if already_exited && !has_final_output(ended.snapshot.as_deref()) {
         match crate::run::process_wake::terminal_wake_recorded(plane, computer, &session).await {
             Ok(true) => {
                 if user_stopped && !sessions.user_stop_reported(computer, &session) {
@@ -915,18 +926,30 @@ pub async fn on_sync(deps: &crate::run::RunDeps, computer: Id, synced: Vec<Synce
             // exit notice arrived is a reconciled end: the mark stays for the
             // late confirmed exit notice to consume (and expires on its own if
             // none comes), and the late notice can append final output under
-            // the ordinary wake id.
-            wake_ended(
-                deps,
-                computer,
-                &sync.session,
-                sync.exit_code,
-                None,
-                Some(stop_reason),
-                None,
-                EndStage::Reconciled,
-            )
-            .await;
+            // the ordinary wake id. If a foreground Run already collected this
+            // session's terminal exit, skip the redundant wake while still
+            // settling bound Board Tasks.
+            if !user_stopped && sessions.is_exit_wake_consumed(computer, &sync.session) {
+                if current.notify_on_exit {
+                    let thread = current.thread_id.unwrap_or(current.origin_message_id);
+                    let _ = plane
+                        .host
+                        .settle_thread_tasks(current.chat_id, thread)
+                        .await;
+                }
+            } else {
+                wake_ended(
+                    deps,
+                    computer,
+                    &sync.session,
+                    sync.exit_code,
+                    None,
+                    Some(stop_reason),
+                    None,
+                    EndStage::Reconciled,
+                )
+                .await;
+            }
         }
     }
     // A session the Space counted as running but the Computer no longer
@@ -1136,21 +1159,68 @@ pub async fn finish_reconciled_end(
     } else {
         reason
     };
-    wake_ended(
-        deps,
-        computer,
-        &session,
-        None,
-        None,
-        Some(reason),
-        None,
-        EndStage::Reconciled,
-    )
-    .await;
+    if !user_stopped && sessions.is_exit_wake_consumed(computer, &session) {
+        if row.notify_on_exit {
+            let thread = row.thread_id.unwrap_or(row.origin_message_id);
+            let _ = plane.host.settle_thread_tasks(row.chat_id, thread).await;
+        }
+    } else {
+        wake_ended(
+            deps,
+            computer,
+            &session,
+            None,
+            None,
+            Some(reason),
+            None,
+            EndStage::Reconciled,
+        )
+        .await;
+    }
     // The reconciled transition and wake append are complete; release this
     // token only if it is still the latest schedule (a newer schedule began
     // during the append must keep its own token).
     sessions.cancel_reconcile(computer, &session, token);
+}
+
+/// Records that a foreground Run's `process_read` already observed a
+/// background session's exit with both streams at end, suppressing a redundant
+/// trailing `notify_on_exit` wake while still settling any bound Board Tasks.
+pub async fn mark_foreground_exit_collected(
+    plane: &PlaneHolder,
+    computer: Id,
+    session: &str,
+    owner_key: Option<&str>,
+    exit_code: Option<i32>,
+) {
+    let Some(owner_key) = owner_key else {
+        return;
+    };
+    let sessions = plane.process_sessions();
+    let _gate = sessions.terminal_gate(computer, session).await;
+    match plane
+        .store
+        .background_process(computer, session.to_owned())
+        .await
+    {
+        Ok(Some(row)) if row.owner_key == owner_key => {
+            sessions.mark_exit_wake_consumed(computer, session);
+            let was_running = row.status == BackgroundProcessStatus::Running;
+            if was_running {
+                let _ = record_background_exit(plane, computer, session, exit_code).await;
+                sessions.background_ended(computer, session);
+                plane
+                    .links
+                    .notify_background_changed(computer, Some(row.acting_user_id));
+                if row.notify_on_exit {
+                    let thread = row.thread_id.unwrap_or(row.origin_message_id);
+                    let _ = plane.host.settle_thread_tasks(row.chat_id, thread).await;
+                }
+            }
+        }
+        Ok(Some(_)) | Ok(None) => {}
+        Err(error) => log_failure("foreground_exit", error),
+    }
 }
 
 /// Forgets a background session a successful stop already ended.
@@ -1167,12 +1237,15 @@ pub async fn stop_background(
     let Some(owner_key) = owner_key else {
         return;
     };
+    let sessions = plane.process_sessions();
+    let _gate = sessions.terminal_gate(computer, session).await;
     match plane
         .store
         .background_process(computer, session.to_owned())
         .await
     {
         Ok(Some(row)) if row.owner_key == owner_key => {
+            sessions.mark_exit_wake_consumed(computer, session);
             let notify_was_running =
                 row.status == BackgroundProcessStatus::Running && row.notify_on_exit;
             let _ = plane
@@ -1180,9 +1253,7 @@ pub async fn stop_background(
                 .delete_background_process(computer, row.session_id.clone())
                 .await;
             delete_launch_secrets(plane.secrets.as_ref(), computer, &row.session_id).await;
-            plane
-                .process_sessions()
-                .forget_background(computer, &row.session_id);
+            sessions.forget_background(computer, &row.session_id);
             plane
                 .links
                 .notify_background_changed(computer, Some(row.acting_user_id));

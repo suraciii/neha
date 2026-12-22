@@ -10,6 +10,7 @@ export {
   fileKeepsNativeMenu,
   fileMenuActions,
   fileMenuAvailable,
+  targetKeepsNativeImageMenu,
 } from "./model/fileMenu";
 export { default as FileCard, type FileCardMenuExtras } from "./ui/FileCard";
 export { default as PdfPreview } from "./ui/FileCard/PdfPreview";

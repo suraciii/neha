@@ -21,9 +21,16 @@ Apply one test before adding a sentence to `README.md` or `docs/`:
 - **State behavior, not storage or wire internals.** Explain what happens for users and operators without exposing internal schema versions, protocol numbers, channel versions, or internal database table/index names (only PostgreSQL role-grant or DBA troubleshooting snippets may name tables when operators must run SQL directly).
 - **Use shared domain terms.** Follow [CONTEXT.md](../CONTEXT.md) and avoid its `_Avoid_` aliases (such as `remote Space` instead of `Hosted Space`, or `private Chat` instead of `Chat`).
 - **Write for published installs.** Use `neha ...` in examples. Keep source-build, toolchain, and test-gate instructions in [Building and verification](building.md) and the Development section of [README.md](../README.md).
-- **Keep active prose in English.** Wrap localized literal examples (such as WeChat reply keywords like `同意`) in inline code spans.
+- **Keep active prose in English in canonical guides.** Wrap localized literal examples (such as WeChat reply keywords like `同意`) in inline code spans; language-switcher links pointing to `README.zh-CN.md` or `docs/zh-CN/` are allowed.
 - **Add new guides to the index.** Every new file under `docs/` belongs in the appropriate user-journey section of [docs/README.md](README.md).
+
+## Translations (Simplified Chinese)
+
+- **English is the single source of truth.** `README.md` and `docs/*.md` are authoritative; `README.zh-CN.md` and `docs/zh-CN/*.md` mirror the English product guides for Simplified Chinese readers. Do not translate `specs/`, `CONTEXT.md`, `eng/`, `SECURITY.md`, or `docs/AGENTS.md`.
+- **Match filenames and UI terminology.** Every `docs/zh-CN/<name>.md` must correspond to an existing `docs/<name>.md`. Match Neha's Simplified Chinese UI labels in `ui/src/shared/i18n/messages/zh/`: keep `Space`, `Bot` (`主 Bot`, `Bot 模板`), and `MCP` in English; use `看板` (`Board`), `群聊`/`群组` (`Group`), `任务` (`Task`), `页面` (`Page`), `凭证库` (`Vault`), `审批` (`Approval`), `电脑` (`Computer`), `自动化` (`Automation`), `记忆` (`Memory`), `准则` (`Guideline`), `技能` (`Skill`), `插件` (`Plugin`), `直连访问` (`Direct Access`), and `中继` (`Relay`).
+- **Keep commands and identifiers verbatim.** Never translate CLI commands, flags, environment variables, configuration keys, or file paths.
+- **Keep translations in sync.** When updating `README.md` or any English guide that has a `docs/zh-CN/` mirror, update the Simplified Chinese file in the same PR.
 
 ## Enforcement
 
-`just check-specs` (`scripts/check_specs.py --strict`) enforces links, anchors, heading structure, lowercase modals, English prose, and forbidden build-path, schema/protocol-version, internal-table, and transient-phrasing patterns on `README.md` and `docs/`.
+`just check-specs` (`scripts/check_specs.py --strict`) enforces links, anchors, heading structure, lowercase modals, English prose on canonical guides, mirror parity for `docs/zh-CN/`, and forbidden build-path, schema/protocol-version, internal-table, and transient-phrasing patterns on `README.md`, `README.zh-CN.md`, and `docs/`.

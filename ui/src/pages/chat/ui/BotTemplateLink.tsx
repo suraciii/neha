@@ -13,6 +13,9 @@ import "./BotTemplateLink.css";
 export interface BotTemplateLinkProps {
   url: string;
   publishedAt?: string | null;
+  // Whether to show the QR code beside the address. Defaults to true; compact
+  // draft-update reviews can omit it until the link is published.
+  showQr?: boolean;
   class?: string;
 }
 
@@ -33,7 +36,9 @@ export default function BotTemplateLink(props: BotTemplateLinkProps) {
           fallbackElement={() => address}
         />
       </div>
-      <LinkQr value={props.url} label={t("bot.template.link.qr")} class="bot-template-link__qr" />
+      <Show when={props.showQr !== false}>
+        <LinkQr value={props.url} label={t("bot.template.link.qr")} class="bot-template-link__qr" />
+      </Show>
       <Show when={props.publishedAt}>
         {(at) => (
           <p class="bot-template-link__meta">

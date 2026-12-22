@@ -15,7 +15,7 @@ Read this before installing, configuring, or running `dsh`.
 - It ignores `$DSH_HOME/.credentials.yaml` and the account login saved by `dsh web` or Desktop.
 - It reads the API key from the launch environment, then `<cwd>/.env`, then `$DSH_HOME/.env`, in that order.
 - An exported empty `DEEPSEEK_API_KEY=""` shadows `.env`; `unset` it first.
-- Readiness check (read-only): check whether `DEEPSEEK_API_KEY` (or the configured provider key) is non-empty in the environment, `<cwd>/.env`, or `$DSH_HOME/.env`, or whether `$DSH_HOME/profiles/headless/cordis.patch.yml` re-enables saved credentials.
+- Readiness check (read-only): check whether `DEEPSEEK_API_KEY` (or the configured provider key) is non-empty in the environment (`test -n "${DEEPSEEK_API_KEY:-}"`) or whether `$DSH_HOME/profiles/headless/cordis.patch.yml` configures a provider or re-enables saved credentials, rather than printing `.credentials.yaml` or `.env` contents.
 - When collecting an API key via `request_credential`, request the matching Vault entry name (for example `deepseek-api-key`, which Neha injects directly as `DEEPSEEK_API_KEY` into `shell` and `process_start`). If the User grants an entry under another name, map the exact `env` variable reported by `request_credential`/`list_credentials` on launch (for example `DEEPSEEK_API_KEY="$<VAULT_ENV>"`) without printing the secret; let the User edit `$DSH_HOME/.env` directly if they want a local file instead.
 - To let headless reuse GUI-saved credentials, set `disabled: false` for `credentials`, `authorization`, and `deepseek-account` in `$DSH_HOME/profiles/headless/cordis.patch.yml` (or pass `--patch`).
 
@@ -29,8 +29,9 @@ Out of the box, only `DEEPSEEK_API_KEY` (`deepseek-official` / `deepseek-flash`)
 
 ## Run and resume
 
-- First run (do not pass `--session-id`: unlike `pi`, an unknown ID is an error):
+- First run (pass `cwd` in `process_start`, let NDJSON stream to stdout rather than redirecting to a log file, and omit `--session-id` because an unknown ID is an error):
   `dsh --profile headless --json --approval-policy never "<task>"`
+- Once started in the background with `notify_on_exit: true`, reply briefly and end your turn to wait for exit or silence wake.
 - This keeps the default `workspace-write` OS sandbox and uses `--approval-policy never` so a headless run does not stall on an approval.
 - Add `--add-dir <abs-path>` for extra writable directories. `--permission-mode danger-full-access` disables all OS sandboxing; use it only with explicit User approval or when the environment is already sandboxed.
 - Read `sessionId` from the first NDJSON line `{"type":"session","sessionId":"session-...","cwd":"..."}`.

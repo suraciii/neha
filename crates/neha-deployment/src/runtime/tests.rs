@@ -2927,10 +2927,9 @@ async fn the_host_router_cache_is_shared_cleared_before_unique_access_and_rebuil
     let idle = Arc::strong_count(&hosting);
     let first = hosting.router();
     let cached = Arc::strong_count(&hosting);
-    assert_eq!(
-        cached,
-        idle + 1,
-        "the cached router holds one Arc to the runtime"
+    assert!(
+        cached > idle,
+        "the cached router holds its handler Arcs to the runtime"
     );
     let second = hosting.router();
     assert_eq!(
@@ -2948,7 +2947,10 @@ async fn the_host_router_cache_is_shared_cleared_before_unique_access_and_rebuil
     });
     assert_eq!(Arc::strong_count(&hosting), idle);
     let rebuilt = hosting.router();
-    assert_eq!(Arc::strong_count(&hosting), idle + 1);
+    assert!(
+        Arc::strong_count(&hosting) > idle,
+        "a rebuilt router holds its handler Arcs again"
+    );
     drop(rebuilt);
     crate::runtime::with_control_plane_mut(&mut hosting, |_cp| {});
     assert_eq!(Arc::strong_count(&hosting), idle);

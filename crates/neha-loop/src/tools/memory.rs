@@ -274,7 +274,8 @@ pub(super) fn memory_specs() -> Vec<ToolSpec> {
                     },
                     "text": {
                         "type": "string",
-                        "description": "What to remember."
+                        "maxLength": neha::memory::MAX_RULE_CHARS,
+                        "description": "What to remember (keep each `note` concise and atomic, at most 600 characters)."
                     },
                     "replaces": {
                         "type": "array",

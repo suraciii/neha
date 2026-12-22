@@ -531,6 +531,14 @@ const TOOL_RESULT_TAIL_CHARS: usize = 1_024;
 /// The marker an old tool result carries where its clipped middle was.
 const TOOL_RESULT_MIDDLE_PRUNED: &str = "\n\n[... tool result middle pruned ...]\n\n";
 
+/// The percentage of the pressure threshold that placeholder pruning targets
+/// once triggered.
+///
+/// Pruning slightly past the trigger threshold creates hysteresis so a long Run
+/// does not rewrite the anchored prefix on every consecutive step while hovering
+/// right at the pressure line.
+const PRUNE_HYSTERESIS_PERCENT: u64 = 85;
+
 /// Returns the indices of the tool results older than the newest kept ones,
 /// always preserving the most recent `plan` tool result so the Model never
 /// loses sight of its own active checklist during a long Run.
@@ -713,15 +721,17 @@ fn trim_for_budget(mut projection: Projection, budget: u32) -> Projection {
 }
 
 /// Prunes old tool results without a Model call until the projection fits
-/// `threshold` or no old result remains.
+/// `threshold`, drops below the hysteresis target once triggered, or no old
+/// result remains.
 ///
 /// The newest [`KEPT_TOOL_RESULTS`] results stay raw. Any result the anchored
 /// request already sent as a placeholder or clipped body was already restored
 /// by [`projection_of`]. Remaining old results longer than the clip threshold
 /// lose their middle, keeping a head and a tail; when the projection still
 /// reaches `threshold`, old results become placeholders, oldest first, until
-/// it fits or none remain. The incremental estimate keeps each edit at that
-/// Message's difference from the previous count.
+/// the estimate drops below the hysteresis target or none remain. The
+/// incremental estimate keeps each edit at that Message's difference from the
+/// previous count.
 fn prune_tool_results_until(mut projection: Projection, threshold: u32) -> Projection {
     if projection.estimate < threshold {
         return projection;
@@ -737,9 +747,13 @@ fn prune_tool_results_until(mut projection: Projection, threshold: u32) -> Proje
     if clipped && projection.estimate < threshold {
         return projection;
     }
+    let target = u32::try_from(u64::from(threshold) * PRUNE_HYSTERESIS_PERCENT / 100)
+        .unwrap_or(threshold)
+        .max(1)
+        .min(threshold);
     for &index in &old {
         projection.replace_tool_result(index);
-        if projection.estimate < threshold {
+        if projection.estimate < target {
             break;
         }
     }
@@ -1593,7 +1607,6 @@ mod tests {
             projection.messages[4].content
         );
     }
-
     #[test]
     fn tool_schema_units_follow_the_json_shape_and_cjk_weight() {
         fn units(parameters: serde_json::Value) -> u64 {
@@ -1791,10 +1804,15 @@ mod tests {
                     estimate = reference_estimate_projection(&projection, tools, anchor);
                 }
                 if !clipped || estimate >= threshold {
+                    let target =
+                        u32::try_from(u64::from(threshold) * super::PRUNE_HYSTERESIS_PERCENT / 100)
+                            .unwrap_or(threshold)
+                            .max(1)
+                            .min(threshold);
                     for &index in &old {
                         super::replace_tool_result(&mut projection[index]);
                         estimate = reference_estimate_projection(&projection, tools, anchor);
-                        if estimate < threshold {
+                        if estimate < target {
                             break;
                         }
                     }
@@ -1866,6 +1884,51 @@ mod tests {
                     &messages[anchor.prefix.len()..],
                 ))),
             None => estimate_tokens(messages, tools),
+        }
+    }
+    #[test]
+    fn placeholder_pruning_uses_hysteresis_so_adjacent_steps_keep_the_anchor() {
+        let tools = probe_tools();
+        // Window 2,000, max_output 200 -> input_budget 1,800, threshold 1,550,
+        // hysteresis target 85% = 1,317. Five old tool results of 800 chars
+        // (~200 tokens each) plus three kept results of 1,000 chars (~250 each)
+        // put the raw prompt at ~1,750 tokens (above 1,550).
+        let threshold = context_threshold(2_000, 200).unwrap();
+        let target = u32::try_from(u64::from(threshold) * 85 / 100).unwrap();
+        let mut messages = vec![Message::system("system"), Message::user("go")];
+        for id in ["call-1", "call-2", "call-3", "call-4", "call-5"] {
+            messages.push(Message::tool_result(id, "a".repeat(800)));
+        }
+        for id in ["call-6", "call-7", "call-8"] {
+            messages.push(Message::tool_result(id, "b".repeat(1_000)));
+        }
+        let step1 = project_for_request(&messages, &tools, None, 2_000, 200);
+        assert!(
+            step1.estimate < target,
+            "once triggered, pruning drops below the hysteresis target ({target}): {}",
+            step1.estimate
+        );
+        let anchor = Anchor {
+            tokens: step1.estimate,
+            prefix: step1.messages.iter().map(fingerprinted).collect(),
+            pruned_state: step1.pruned,
+        };
+
+        // Appending one small tool step stays under the pressure threshold, so
+        // the anchored prefix stays intact without another rewrite.
+        messages.push(Message::tool_result("call-9", "c".repeat(400)));
+        let step2 = project_for_request(&messages, &tools, Some(&anchor), 2_000, 200);
+        assert!(
+            step2.estimate < threshold,
+            "adjacent step remains under threshold ({threshold}): {}",
+            step2.estimate
+        );
+        for (index, expected) in anchor.prefix.iter().enumerate() {
+            assert_eq!(
+                fingerprinted(&step2.messages[index]),
+                *expected,
+                "message {index} keeps its anchored fingerprint on the next step"
+            );
         }
     }
 }

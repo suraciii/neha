@@ -2191,7 +2191,10 @@ async fn a_left_members_existing_computer_channel_stops_on_its_next_frame() {
         let added = execute_test_command(
             server,
             &local,
-            CommandCall::ComputerAdd { code: pairing.code },
+            CommandCall::ComputerAdd {
+                code: pairing.code,
+                grant_primary: None,
+            },
         )
         .await
         .expect("the Local Computer");
@@ -2341,7 +2344,10 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
         let added = execute_test_command(
             server,
             &local,
-            CommandCall::ComputerAdd { code: pairing.code },
+            CommandCall::ComputerAdd {
+                code: pairing.code,
+                grant_primary: None,
+            },
         )
         .await
         .expect("the Local Computer");

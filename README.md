@@ -1,5 +1,7 @@
 # Neha
 
+[English](README.md) | [简体中文](README.zh-CN.md)
+
 *Neha is here.*
 
 Neha is an open-source, self-hosted AI assistant built for everyday work and real machines. Run it locally on your own computer or self-host it for yourself and your team, using your own model providers. Its Bots work on real computers—isolated containers, your own desktop, or SSH hosts—turn messy tasks into clean interactive Cards and Pages on mobile and desktop, keep running while you are away, and pause whenever they need your approval or decision.

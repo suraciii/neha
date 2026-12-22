@@ -231,7 +231,7 @@ describe("BotShareCopy", () => {
     expect(view.container.textContent).not.toContain("白露");
     expect(view.container.textContent).toContain("Keeps a shopping list.");
     expect(view.container.textContent).toContain("No chats, files, or accounts.");
-    expect(view.container.textContent).toContain("A shared file can't be taken back.");
+    expect(view.container.textContent).not.toContain("A shared file can't be taken back.");
     expect(view.container.querySelector('input[name="template_name"]')).toBeNull();
     const contents = view.container.querySelector<HTMLDetailsElement>("[data-bot-copy-contents]");
     expect(contents?.open).toBe(false);

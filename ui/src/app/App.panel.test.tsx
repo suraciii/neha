@@ -350,6 +350,7 @@ describe("the Bot details panel", () => {
   });
 
   it("links to Channels only while the Bot is the WeChat target", async () => {
+    ordinaryBot();
     const view = await openChat();
     const read = vi.spyOn(api, "channels").mockResolvedValue({
       enabled: true,
@@ -396,6 +397,38 @@ describe("the Bot details panel", () => {
     await drain();
     more(view);
     expect(element(view, '[role="menu"]').textContent).not.toContain("Channel settings");
+  });
+
+  it("keeps the Primary Bot's channel row before a connection and opens Channels", async () => {
+    space.primaryBot = space.bot.id;
+    const view = await openChat();
+    await openBotPanel(view);
+
+    const row = element<HTMLButtonElement>(view, '[data-bot-row="channels"]');
+    expect(row.textContent).toContain("Connect WeChat or Telegram");
+    flush(() => fireEvent.click(row));
+    await waitFor(() => expect(panelText(view, "Channels")).toBeTruthy());
+    expect(settingsSection(view, "Channels", "channels").getAttribute("aria-current")).toBe("page");
+  });
+
+  it("opens Channels from the Primary Bot's empty Chat", async () => {
+    space.primaryBot = space.bot.id;
+    const view = await openChat();
+
+    flush(() => fireEvent.click(button(view, "Chat on WeChat or Telegram")));
+    await waitFor(() => expect(panelText(view, "Channels")).toBeTruthy());
+    expect(settingsSection(view, "Channels", "channels").getAttribute("aria-current")).toBe("page");
+  });
+
+  it("hides both Primary Bot channel entries when the channel flags are off", async () => {
+    space.primaryBot = space.bot.id;
+    space.featureFlags.flags.channel_weixin = false;
+    space.featureFlags.flags.channel_telegram = false;
+    const view = await openChat();
+
+    expect(view.baseElement.querySelector(".chat__channels-link")).toBeNull();
+    await openBotPanel(view);
+    expect(view.baseElement.querySelector('[data-bot-row="channels"]')).toBeNull();
   });
 
   it("opens Added from the owner's quiet Manage plugins link", async () => {

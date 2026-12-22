@@ -110,7 +110,7 @@ async fn joined_space() -> (TestSpace, Account) {
 }
 
 #[tokio::test]
-async fn a_paired_computer_grants_an_existing_primary_bot_and_revokes_cleanly() {
+async fn a_legacy_computer_add_grants_an_existing_primary_bot_and_revokes_cleanly() {
     let (space, owner) = joined_space().await;
     let context = space.context_without_hosted_backend();
     let home = crate::commands::ensure_primary_bot(&context, &owner)
@@ -130,7 +130,10 @@ async fn a_paired_computer_grants_an_existing_primary_bot_and_revokes_cleanly() 
         &owner,
         &session(),
         Id::new(),
-        CommandCall::ComputerAdd { code: pairing.code },
+        CommandCall::ComputerAdd {
+            code: pairing.code,
+            grant_primary: None,
+        },
     )
     .await
     .unwrap();
@@ -195,6 +198,11 @@ async fn a_paired_computer_grants_an_existing_primary_bot_and_revokes_cleanly() 
 
 #[tokio::test]
 async fn a_paired_computer_without_a_primary_bot_still_offers_neha() {
+    assert_initial_pairing(None).await;
+    assert_initial_pairing(Some(false)).await;
+}
+
+async fn assert_initial_pairing(grant_primary: Option<bool>) {
     let (space, owner) = joined_space().await;
     let context = space.context_without_hosted_backend();
     let pairing = context
@@ -212,7 +220,10 @@ async fn a_paired_computer_without_a_primary_bot_still_offers_neha() {
         &owner,
         &session(),
         Id::new(),
-        CommandCall::ComputerAdd { code: pairing.code },
+        CommandCall::ComputerAdd {
+            code: pairing.code,
+            grant_primary,
+        },
     )
     .await
     .unwrap();
@@ -270,5 +281,75 @@ async fn a_paired_computer_without_a_primary_bot_still_offers_neha() {
     .unwrap()
     .result;
     assert_eq!(view(&listed, computer)["home_bots"], json!([primary]));
+    assert!(view(&listed, computer).get("granted_bots").is_none());
+}
+
+#[tokio::test]
+async fn a_paired_computer_can_skip_the_primary_bot_grant() {
+    let (space, owner) = joined_space().await;
+    let context = space.context_without_hosted_backend();
+    let home = crate::commands::ensure_primary_bot(&context, &owner)
+        .await
+        .unwrap()
+        .expect("the Owner receives Neha on this machine");
+    let primary: Id = serde_json::from_value(home.result["primary_bot"].clone()).unwrap();
+
+    let pairing = context
+        .identity
+        .begin_pairing(
+            "Laptop",
+            "/tmp/laptop",
+            "laptop-token-skip",
+            "laptop-poll-skip",
+        )
+        .await
+        .unwrap();
+    let added = execute(
+        &context,
+        &owner,
+        &session(),
+        Id::new(),
+        CommandCall::ComputerAdd {
+            code: pairing.code,
+            grant_primary: Some(false),
+        },
+    )
+    .await
+    .unwrap();
+    let computer: Id = serde_json::from_value(added.result["id"].clone()).unwrap();
+    assert!(
+        added.result.get("granted_bots").is_none(),
+        "the answer must not claim a Grant"
+    );
+    let kinds: Vec<EventKind> = added.events.iter().map(|event| event.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![EventKind::ComputerCreated],
+        "the Computer is recorded without a Grant"
+    );
+    {
+        let state = context.state.read().unwrap();
+        assert!(!state.has_computer_grant(computer, primary));
+        assert!(!state.granted_computers(primary).contains(&computer));
+    }
+
+    // A later connection must not turn the pair into a grant either.
+    assert!(
+        crate::commands::ensure_primary_bot(&context, &owner)
+            .await
+            .unwrap()
+            .is_none(),
+        "the existing Primary Bot is not offered again"
+    );
+    let listed = execute(
+        &context,
+        &owner,
+        &session(),
+        Id::new(),
+        CommandCall::ComputerList,
+    )
+    .await
+    .unwrap()
+    .result;
     assert!(view(&listed, computer).get("granted_bots").is_none());
 }

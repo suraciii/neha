@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { runInNewContext } from "node:vm";
+import { createContext, runInContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 
 const SOURCE = readFileSync(resolve(process.cwd(), "public", "pcm-player.worklet.js"), "utf8");
@@ -13,29 +13,61 @@ interface Processor {
   process: (inputs: unknown[], outputs?: Float32Array[][]) => boolean;
 }
 
+interface Calls {
+  shift: number;
+  subarray: number;
+}
+
 function loadProcessor(): {
   name: string;
   processor: Processor;
   postMessage: ReturnType<typeof vi.fn>;
+  calls: Calls;
+  resetCalls: () => void;
 } {
   const postMessage = vi.fn();
+  const calls: Calls = { shift: 0, subarray: 0 };
   let registered: { name: string; ctor: new () => Processor } | null = null;
-  const registerProcessor = vi.fn((name: string, ctor: new () => Processor) => {
-    registered = { name, ctor };
-  });
   class BaseAudioWorkletProcessor {
     port = { onmessage: null as Processor["port"]["onmessage"], postMessage };
   }
-  runInNewContext(SOURCE, {
+  const context = createContext({
     AudioWorkletProcessor: BaseAudioWorkletProcessor,
-    registerProcessor,
-    Float32Array,
-    ArrayBuffer,
-    Math,
+    registerProcessor: (name: string, ctor: new () => Processor) => {
+      registered = { name, ctor };
+    },
+    __calls: calls,
   });
+  // Instrument the realm's own array methods before the worklet runs, so the
+  // test observes whether rendering calls shift() or subarray() itself.
+  runInContext(
+    `
+      const __shift = Array.prototype.shift;
+      Array.prototype.shift = function (...args) {
+        __calls.shift += 1;
+        return __shift.apply(this, args);
+      };
+      const __subarray = Float32Array.prototype.subarray;
+      Float32Array.prototype.subarray = function (...args) {
+        __calls.subarray += 1;
+        return __subarray.apply(this, args);
+      };
+    `,
+    context,
+  );
+  runInContext(SOURCE, context);
   if (registered === null) throw new Error("the worklet registered no processor");
   const entry: { name: string; ctor: new () => Processor } = registered;
-  return { name: entry.name, processor: new entry.ctor(), postMessage };
+  return {
+    name: entry.name,
+    processor: new entry.ctor(),
+    postMessage,
+    calls,
+    resetCalls: () => {
+      calls.shift = 0;
+      calls.subarray = 0;
+    },
+  };
 }
 
 function sendPcm(processor: Processor, samples: number[]): void {
@@ -69,6 +101,66 @@ describe("PCM player worklet", () => {
 
     const silence = quantum(processor, 3);
     expect(Array.from(silence[0] ?? [])).toEqual([0, 0, 0]);
+  });
+
+  it("keeps silence on underrun and resumes when the next chunk arrives", () => {
+    const { processor } = loadProcessor();
+    sendPcm(processor, [0.5]);
+    expect(Array.from(quantum(processor, 2)[0] ?? [])).toEqual([0.5, 0]);
+
+    // The queue is empty: the output stays silent, not stale or repeated.
+    expect(Array.from(quantum(processor, 3)[0] ?? [])).toEqual([0, 0, 0]);
+    sendPcm(processor, [0.25, -0.25]);
+    expect(Array.from(quantum(processor, 3)[0] ?? [])).toEqual([0.25, -0.25, 0]);
+  });
+
+  it("renders chunks of any size in order without shifting the queue or slicing views", () => {
+    const { processor, calls, resetCalls } = loadProcessor();
+    const chunkSizes = [1, 7, 128, 3, 200, 5, 480, 176];
+    const expected: number[] = [];
+    for (const [chunk, size] of chunkSizes.entries()) {
+      // The worklet receives Float32 samples; mirror that precision here.
+      const samples = Array.from({ length: size }, (_, index) =>
+        Math.fround(((chunk * 100 + index) % 97) / 97),
+      );
+      sendPcm(processor, samples);
+      expected.push(...samples);
+    }
+    expect(expected).toHaveLength(1000);
+
+    resetCalls();
+    const rendered: number[] = [];
+    while (rendered.length < expected.length) {
+      const output = quantum(processor, 128, 2);
+      expect(Array.from(output[1] ?? [])).toEqual(Array.from(output[0] ?? []));
+      rendered.push(...Array.from(output[0] ?? []));
+    }
+    expect(rendered.slice(0, expected.length)).toEqual(expected);
+    expect(rendered.slice(expected.length).every((sample) => sample === 0)).toBe(true);
+    expect(calls.shift).toBe(0);
+    expect(calls.subarray).toBe(0);
+  });
+
+  it("compacts a long queue in place while keeping the sample stream exact", () => {
+    const { processor, calls, resetCalls } = loadProcessor();
+    const expected: number[] = [];
+    for (let chunk = 0; chunk < 200; chunk += 1) {
+      const samples = Array.from({ length: 8 }, (_, index) =>
+        Math.fround(((chunk * 8 + index) % 89) / 89),
+      );
+      sendPcm(processor, samples);
+      expected.push(...samples);
+    }
+
+    resetCalls();
+    const rendered: number[] = [];
+    while (rendered.length < expected.length) {
+      const output = quantum(processor, 1);
+      rendered.push(output[0]?.[0] ?? Number.NaN);
+    }
+    expect(rendered).toEqual(expected);
+    expect(calls.shift).toBe(0);
+    expect(calls.subarray).toBe(0);
   });
 
   it("waits for the queued samples before reporting the end of a drained stream", () => {

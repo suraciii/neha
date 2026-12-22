@@ -1,5 +1,7 @@
 # Email
 
+[English](email.md) | [简体中文](zh-CN/email.md)
+
 Neha can read, search, and draft mail in any IMAP/SMTP mailbox through the
 official **Email** Plugin, and can also use Fastmail and Gmail through their
 official remote MCP plugins. Every path keeps the credential boundary: the
@@ -54,7 +56,7 @@ Computer.
 ### 2. Add the app password to the Vault
 
 Ask the Bot to connect the mailbox, or create the entry in **Settings →
-Personal → Vault → Add credential → API key**:
+Vault → Add credential → API key**:
 
 - **Name**: `himalaya-password`
 - **Value**: the provider's application-specific password or authorization
@@ -83,7 +85,7 @@ entry that you own and that reaches at least one Bot the plugin is enabled for,
 the section says **Setup needed** and offers **Connect email** and **Open
 Vault**. **Connect email** opens a Chat with your Primary Bot and puts a setup
 sentence in the composer without sending it; press Enter to start the mailbox
-setup. **Open Vault** opens **Settings → Personal → Vault**, where you can add
+setup. **Open Vault** opens **Settings → Vault**, where you can add
 or grant the entry yourself. Once the credential is in place, the section says
 **Credential configured** and keeps the Vault link.
 

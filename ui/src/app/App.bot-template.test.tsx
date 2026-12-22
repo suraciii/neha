@@ -586,4 +586,39 @@ describe("the Bot template public link", () => {
     );
     expect(sentTexts()).not.toContain(t("bot.template.sharePrompt"));
   });
+
+  it("lets Prepare new copy on a revoked link send a curation prompt and stages an actionable draft", async () => {
+    serveTemplateFiles();
+    scoutIsNotPrimary();
+    space.templateLinks.b1 = {
+      file: FILE,
+      url: "https://pages.example/t/token-1",
+      published_at: PUBLISHED_AT,
+      updated_at: "2099-01-01T00:00:00Z",
+      revoked_at: "2099-01-01T00:00:00Z",
+    };
+    space.showBotTemplateCard(referenceOf());
+    const view = await openChat({ bootstrap: { public_pages_enabled: true } });
+    await waitFor(() =>
+      expect(templateCard(view).getAttribute("data-bot-template-card")).toBe("revoked"),
+    );
+
+    await openBotPanel(view);
+    await waitFor(() =>
+      expect(
+        view.container
+          .querySelector("[data-bot-template-link]")
+          ?.getAttribute("data-bot-template-link"),
+      ).toBe("revoked"),
+    );
+    const prepareNew = [
+      ...view.container.querySelectorAll<HTMLButtonElement>("[data-bot-template-link] button"),
+    ].find((button) => button.textContent === "Prepare new copy");
+    if (!prepareNew) throw new Error("no Prepare new copy button");
+    flush(() => fireEvent.click(prepareNew));
+
+    const prompt = t("bot.template.sharePrompt");
+    await waitFor(() => expect(sentTexts()).toContain(prompt));
+    expect(view.container.textContent).not.toContain(t("bot.template.shareBlocked"));
+  });
 });

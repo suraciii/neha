@@ -4,7 +4,7 @@ A Space runs as a Local Space on the computer where the desktop app starts it, o
 
 A Space listens on loopback on the machine that runs it. A Hosted Space needs a TLS proxy in front of it and a public origin named with `--domain` or `NEHA_DOMAIN` (a host with an optional port), or with `NEHA_PUBLIC_URL` (a full `https://` origin).
 
-A Local Space also accepts an external HTTPS origin beside its loopback origin. [Reach a Local Space from a phone or another computer](remote-access.md) covers that path; [Run a Neha Relay](relay.md) covers reaching it without a public port. A Hosted single-Space Deployment offers the same QR connection in Settings, Account: the phone opens the public origin's `/connect` page and a signed-in computer approves its code.
+A Local Space also accepts an external HTTPS origin beside its loopback origin. [Reach a Local Space from a phone or another computer](remote-access.md) covers that path; [Run a Neha Relay](relay.md) covers reaching it without a public port. A Hosted single-Space Deployment offers the same QR connection from the Console's **Account & security** page: the phone opens the public origin's `/connect` page and a signed-in computer approves its code.
 
 The proxy is the only public port. The Space never opens one itself.
 
@@ -221,7 +221,7 @@ This file is an Operator control, not a product Settings surface. The Admin-wide
 
 ### Auto review
 
-Auto review needs no `[approvals]` entry. A Space Admin or Owner chooses the Space's review Model in Settings → Space → Models or with `neha space review-model set <model-id>` (and `neha space review-model clear` to return to the automatic order). A Space Operator can name a fallback review Model in the same `config.toml`:
+Auto review needs no `[approvals]` entry. A Space Admin or Owner chooses the Space's review Model in Settings → Approvals or with `neha space review-model set <model-id>` (and `neha space review-model clear` to return to the automatic order). A Space Operator can name a fallback review Model in the same `config.toml`:
 
 ```toml
 [approvals]

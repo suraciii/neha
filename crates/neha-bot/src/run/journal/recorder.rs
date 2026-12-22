@@ -131,7 +131,7 @@ impl RunRecorder<'_> {
             .bot_memories(self.log.parts.bot, true)
             .await
             .unwrap_or_default();
-        crate::run::prompt::prompt_for_with_previews_and_memories(
+        crate::run::prompt::prompt_for_with_previews_and_memories_and_capabilities(
             self.log.state(),
             &self.log.parts.bot_name,
             self.log.parts.bot,
@@ -143,6 +143,7 @@ impl RunRecorder<'_> {
             &self.log.parts.unavailable_mcps,
             Some(self.log.links()),
             &bot_memories,
+            self.log.parts.capabilities,
         )
     }
 

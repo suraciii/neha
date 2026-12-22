@@ -780,6 +780,7 @@ const core = {
   "settings.account.phone.approved": "Phone connected",
   "settings.account.phone.approved.hint": "The phone is signed in and listed under Sessions.",
   "settings.account.phone.cantScan": "Can't scan?",
+  "channels.openChat": "Chat on WeChat or Telegram",
   "settings.account.phone.directCheckFailed":
     "The Space could not be asked whether the device connected. Checking again.",
   "settings.account.phone.directConnected": "Device connected",

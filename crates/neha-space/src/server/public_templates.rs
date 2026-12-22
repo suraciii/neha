@@ -8,11 +8,11 @@
 //! malformed, unknown, cross-Space, disabled, or missing link answers the same
 //! cookie-less 404.
 //!
-//! A plain browser request receives a self-contained English preview page with
-//! inline CSS and script only. Every template field is HTML-escaped. A request
-//! whose `Accept` names `application/vnd.neha.bot-template+json`, or whose
-//! path ends in `/download`, receives the stored canonical `.neha-bot` bytes
-//! as an attachment.
+//! A plain browser request receives a self-contained preview page (English or
+//! Simplified Chinese from `Accept-Language`) with inline CSS and script only.
+//! Every template field is HTML-escaped. A request whose `Accept` names
+//! `application/vnd.neha.bot-template+json`, or whose path ends in `/download`,
+//! receives the stored canonical `.neha-bot` bytes as an attachment.
 
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -20,8 +20,8 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::extract::{Path as PathParams, State};
 use axum::http::header::{
-    ACCEPT, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_SECURITY_POLICY,
-    CONTENT_TYPE, HOST, REFERRER_POLICY, SET_COOKIE,
+    ACCEPT, ACCEPT_LANGUAGE, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH,
+    CONTENT_SECURITY_POLICY, CONTENT_TYPE, HOST, REFERRER_POLICY, SET_COOKIE, VARY,
 };
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
@@ -145,7 +145,167 @@ async fn serve_public_template(
     };
     let canonical_url = format!("{origin}{page_path}");
     let download_path = format!("{page_path}/download");
-    template_page(&template, &canonical_url, &download_path)
+    let locale = page_locale(headers);
+    template_page(&template, &canonical_url, &download_path, locale)
+}
+
+/// Supported languages for the static public template preview chrome.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PageLocale {
+    En,
+    Zh,
+}
+
+/// Chooses English or Simplified Chinese from `Accept-Language`.
+///
+/// The highest-quality explicit `zh` or `en` tag wins; ties keep the browser's
+/// earlier preference, and an absent or unrecognized header defaults to English.
+fn page_locale(headers: &HeaderMap) -> PageLocale {
+    let mut best: Option<(PageLocale, f32)> = None;
+    for raw in headers
+        .get_all(ACCEPT_LANGUAGE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+    {
+        for range in raw.split(',') {
+            let mut parts = range.split(';');
+            let tag = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+            let locale = if tag == "zh" || tag.starts_with("zh-") {
+                PageLocale::Zh
+            } else if tag == "en" || tag.starts_with("en-") {
+                PageLocale::En
+            } else {
+                continue;
+            };
+            let mut quality = 1.0_f32;
+            for parameter in parts {
+                let Some((name, value)) = parameter.split_once('=') else {
+                    continue;
+                };
+                if name.trim().eq_ignore_ascii_case("q") {
+                    quality = value.trim().parse::<f32>().unwrap_or(0.0);
+                }
+            }
+            if !(0.0 < quality && quality <= 1.0) {
+                continue;
+            }
+            if best.is_none_or(|(_, current)| quality > current) {
+                best = Some((locale, quality));
+            }
+        }
+    }
+    best.map_or(PageLocale::En, |(locale, _)| locale)
+}
+
+struct PageCopy {
+    html_lang: &'static str,
+    title_suffix: &'static str,
+    default_description: &'static str,
+    stats_label: &'static str,
+    guidelines: &'static str,
+    starter_prompts: &'static str,
+    skills: &'static str,
+    recommended_plugins: &'static str,
+    setup_notes: &'static str,
+    use_heading: &'static str,
+    copy_import_link: &'static str,
+    download_file: &'static str,
+    noscript_copy: &'static str,
+    import_link_label: &'static str,
+    step_1: &'static str,
+    step_2: &'static str,
+    cli_summary: &'static str,
+    copy_cli: &'static str,
+    copied_link: &'static str,
+    copy_link_fallback: &'static str,
+    copied_cli: &'static str,
+    copy_cli_fallback: &'static str,
+    prompts_heading: &'static str,
+    inside_summary: &'static str,
+    instructions: &'static str,
+    references: &'static str,
+    scripts: &'static str,
+    script_warning: &'static str,
+    empty_inside: &'static str,
+    footnote_1: &'static str,
+    footnote_2: &'static str,
+}
+
+const EN_COPY: PageCopy = PageCopy {
+    html_lang: "en",
+    title_suffix: "Neha Bot template",
+    default_description: "A shareable Bot template for Neha.",
+    stats_label: "Template at a glance",
+    guidelines: "Guidelines",
+    starter_prompts: "Starter prompts",
+    skills: "Skills",
+    recommended_plugins: "Recommended plugins",
+    setup_notes: "Setup notes",
+    use_heading: "Use this template",
+    copy_import_link: "Copy import link",
+    download_file: "Download .neha-bot",
+    noscript_copy: "Select the import link below to copy it.",
+    import_link_label: "Import link",
+    step_1: "Copy the import link above.",
+    step_2: "In Neha, choose New Bot and pick From template, then paste the link to import the template.",
+    cli_summary: "Import from the command line",
+    copy_cli: "Copy command",
+    copied_link: "The import link is copied.",
+    copy_link_fallback: "Copy the import link shown below.",
+    copied_cli: "The command is copied.",
+    copy_cli_fallback: "Select the command to copy it.",
+    prompts_heading: "You can ask it",
+    inside_summary: "What's inside",
+    instructions: "Instructions",
+    references: "References",
+    scripts: "Scripts",
+    script_warning: "Importing this template does not run any script. Review each script before you use it.",
+    empty_inside: "This template carries its name and description only.",
+    footnote_1: "This page is a read-only public snapshot of a shared Bot template. It does not show the original Space, its domain, accounts, other Bots, memory, chats, Files, or Pages.",
+    footnote_2: "The template owner can publish a new snapshot to update this page. Importing the template creates a new Bot and does not run scripts or copy credentials, Allow rules, or Automations.",
+};
+
+const ZH_COPY: PageCopy = PageCopy {
+    html_lang: "zh-CN",
+    title_suffix: "Neha Bot 模板",
+    default_description: "一份可导入 Neha 的 Bot 模板。",
+    stats_label: "模板概览",
+    guidelines: "准则",
+    starter_prompts: "开场白",
+    skills: "技能",
+    recommended_plugins: "推荐插件",
+    setup_notes: "设置说明",
+    use_heading: "使用这份模板",
+    copy_import_link: "复制导入链接",
+    download_file: "下载 .neha-bot",
+    noscript_copy: "请选中下方导入链接手动复制。",
+    import_link_label: "导入链接",
+    step_1: "复制上方导入链接。",
+    step_2: "在 Neha 中点击「新建 Bot → 从模板 → 粘贴链接」，粘贴链接即可创建。",
+    cli_summary: "通过命令行导入",
+    copy_cli: "复制命令",
+    copied_link: "已复制导入链接。",
+    copy_link_fallback: "请选中下方链接手动复制。",
+    copied_cli: "已复制命令。",
+    copy_cli_fallback: "请选中命令手动复制。",
+    prompts_heading: "你可以这样问它",
+    inside_summary: "包含内容",
+    instructions: "指令",
+    references: "参考资料",
+    scripts: "脚本",
+    script_warning: "导入模板不会运行任何脚本，使用前请先检查脚本内容。",
+    empty_inside: "这份模板仅包含名称和简介。",
+    footnote_1: "这是 Bot 模板的只读公开快照，不会展示原 Space、域名、账号、其他 Bot、记忆、聊天记录、文件或页面。",
+    footnote_2: "模板所有者可重新发布快照以更新此页面。导入后会创建一个全新的独立 Bot，不会运行脚本，也不含凭证、允许规则或自动化。",
+};
+
+impl PageLocale {
+    fn copy(self) -> &'static PageCopy {
+        match self {
+            Self::En => &EN_COPY,
+            Self::Zh => &ZH_COPY,
+        }
+    }
 }
 
 /// Whether the request's `Accept` header explicitly asks for the `.neha.bot`
@@ -200,14 +360,20 @@ fn template_download(bytes: Vec<u8>, name: &str) -> Response {
         CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(PUBLIC_TEMPLATE_DOWNLOAD_CSP),
     );
+    headers.insert(VARY, HeaderValue::from_static("Accept"));
     apply_public_headers(headers);
     headers.remove(SET_COOKIE);
     response
 }
 
 /// Builds the self-contained HTML preview response.
-fn template_page(template: &BotTemplate, canonical_url: &str, download_path: &str) -> Response {
-    let html = render_public_template_page(template, canonical_url, download_path);
+fn template_page(
+    template: &BotTemplate,
+    canonical_url: &str,
+    download_path: &str,
+    locale: PageLocale,
+) -> Response {
+    let html = render_public_template_page(template, canonical_url, download_path, locale);
     let mut response = Response::new(Body::from(html));
     *response.status_mut() = StatusCode::OK;
     let headers = response.headers_mut();
@@ -219,6 +385,7 @@ fn template_page(template: &BotTemplate, canonical_url: &str, download_path: &st
         CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(PUBLIC_TEMPLATE_HTML_CSP),
     );
+    headers.insert(VARY, HeaderValue::from_static("Accept, Accept-Language"));
     apply_public_headers(headers);
     headers.remove(SET_COOKIE);
     response
@@ -249,11 +416,13 @@ fn render_public_template_page(
     template: &BotTemplate,
     canonical_url: &str,
     download_path: &str,
+    locale: PageLocale,
 ) -> String {
+    let copy = locale.copy();
     let name = escape_html(&template.name);
     let description = escape_html(&template.description);
     let meta_description = if template.description.trim().is_empty() {
-        "A shareable Bot template for Neha.".to_owned()
+        copy.default_description.to_owned()
     } else {
         description.clone()
     };
@@ -264,13 +433,13 @@ fn render_public_template_page(
     let _ = write!(
         html,
         r#"<!doctype html>
-<html lang="en">
+<html lang="{lang}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex, nofollow, noarchive">
-<title>{name} — Neha Bot template</title>
+<title>{name} — {title_suffix}</title>
 <meta name="description" content="{meta_description}">
 <meta property="og:title" content="{name}">
 <meta property="og:description" content="{meta_description}">
@@ -288,7 +457,9 @@ fn render_public_template_page(
 </div>
 <div class="identity__copy">
 <h1>{name}</h1>
-"#
+"#,
+        lang = copy.html_lang,
+        title_suffix = copy.title_suffix,
     );
     if !template.description.trim().is_empty() {
         let _ = writeln!(html, r#"<p class="description">{description}</p>"#);
@@ -296,44 +467,70 @@ fn render_public_template_page(
     let _ = writeln!(html, "</div>");
     let _ = writeln!(html, "</header>");
 
-    let _ = writeln!(
-        html,
-        r#"<dl class="stats" aria-label="Template at a glance">"#
-    );
-    for (label, count) in [
-        ("Guidelines", template.guidelines.len()),
-        ("Starter prompts", template.starter_prompts.len()),
-        ("Skills", template.skills.len()),
-        ("Recommended plugins", template.recommended_plugins.len()),
-        ("Setup notes", template.setup_notes.len()),
-    ] {
+    let non_zero_stats: Vec<(&str, usize)> = [
+        (copy.guidelines, template.guidelines.len()),
+        (copy.starter_prompts, template.starter_prompts.len()),
+        (copy.skills, template.skills.len()),
+        (copy.recommended_plugins, template.recommended_plugins.len()),
+        (copy.setup_notes, template.setup_notes.len()),
+    ]
+    .into_iter()
+    .filter(|(_, count)| *count > 0)
+    .collect();
+    if !non_zero_stats.is_empty() {
         let _ = writeln!(
             html,
-            r#"<div class="stat"><dt>{label}</dt><dd>{count}</dd></div>"#
+            r#"<dl class="stats" aria-label="{label}">"#,
+            label = copy.stats_label
         );
+        for (label, count) in non_zero_stats {
+            let _ = writeln!(
+                html,
+                r#"<div class="stat"><dt>{label}</dt><dd>{count}</dd></div>"#
+            );
+        }
+        let _ = writeln!(html, "</dl>");
     }
-    let _ = writeln!(html, "</dl>");
 
     let _ = write!(
         html,
         r#"<section class="actions" aria-labelledby="actions-heading">
-<h2 id="actions-heading">Use this template</h2>
+<h2 id="actions-heading">{use_heading}</h2>
 <div class="buttons">
-<button type="button" id="copy-import-link" class="button button--primary" data-copy-url="{canonical}">Copy import link</button>
-<a class="button button--secondary" href="{download_href}" download>Download .neha-bot</a>
+<button type="button" id="copy-import-link" class="button button--primary" data-copy-url="{canonical}" data-copied="{copied_link}" data-copy-failed="{copy_link_fallback}">{copy_import_link}</button>
+<a class="button button--secondary" href="{download_href}" download>{download_file}</a>
 </div>
 <p id="copy-status" class="status" role="status" aria-live="polite"></p>
-<noscript><p class="status">Select the import link below to copy it.</p></noscript>
-<p class="field-label">Import link</p>
+<noscript><p class="status">{noscript_copy}</p></noscript>
+<p class="field-label">{import_link_label}</p>
 <code id="import-link" class="url">{canonical}</code>
 <ol class="steps">
-<li>Copy the import link above.</li>
-<li>In Neha, choose New Bot and pick From template, then paste the link to import the template.</li>
+<li>{step_1}</li>
+<li>{step_2}</li>
 </ol>
-<p class="field-label">Or import from the command line</p>
-<pre class="cli"><code>neha bot import {canonical}</code></pre>
+<details class="cli-fold">
+<summary>{cli_summary}</summary>
+<div class="cli-row">
+<pre class="cli"><code id="cli-command">neha bot import {canonical}</code></pre>
+<button type="button" id="copy-cli-command" class="button button--secondary button--compact" data-copy-text="neha bot import {canonical}" data-copied="{copied_cli}" data-copy-failed="{copy_cli_fallback}">{copy_cli}</button>
+</div>
+<p id="copy-cli-status" class="status" role="status" aria-live="polite"></p>
+</details>
 </section>
-"#
+"#,
+        use_heading = copy.use_heading,
+        copied_link = copy.copied_link,
+        copy_link_fallback = copy.copy_link_fallback,
+        copy_import_link = copy.copy_import_link,
+        download_file = copy.download_file,
+        noscript_copy = copy.noscript_copy,
+        import_link_label = copy.import_link_label,
+        step_1 = copy.step_1,
+        step_2 = copy.step_2,
+        cli_summary = copy.cli_summary,
+        copied_cli = copy.copied_cli,
+        copy_cli_fallback = copy.copy_cli_fallback,
+        copy_cli = copy.copy_cli,
     );
 
     if !template.starter_prompts.is_empty() {
@@ -341,7 +538,11 @@ fn render_public_template_page(
             html,
             r#"<section class="prompts" aria-labelledby="prompts-heading">"#
         );
-        let _ = writeln!(html, r#"<h2 id="prompts-heading">You can ask it</h2>"#);
+        let _ = writeln!(
+            html,
+            r#"<h2 id="prompts-heading">{}</h2>"#,
+            copy.prompts_heading
+        );
         let _ = writeln!(html, r#"<ul class="prompt-list">"#);
         for prompt in &template.starter_prompts {
             let _ = writeln!(html, "<li>{}</li>", escape_html(prompt));
@@ -350,27 +551,29 @@ fn render_public_template_page(
         let _ = writeln!(html, "</section>");
     }
 
-    render_inside(&mut html, template);
+    render_inside(&mut html, template, copy);
 
     let _ = write!(
         html,
         r#"<footer class="footnote">
-<p>This page is a read-only public snapshot of a shared Bot template. It does not show the original Space, its domain, accounts, other Bots, memory, chats, Files, or Pages.</p>
-<p>The template owner can publish a new snapshot to update this page. Importing the template creates a new Bot and does not run scripts or copy credentials, Allow rules, or Automations.</p>
+<p>{footnote_1}</p>
+<p>{footnote_2}</p>
 </footer>
 </main>
 <script>{COPY_SCRIPT}</script>
 </body>
 </html>
-"#
+"#,
+        footnote_1 = copy.footnote_1,
+        footnote_2 = copy.footnote_2,
     );
     html
 }
 
 /// Renders the native `<details>` section that folds every template body.
-fn render_inside(html: &mut String, template: &BotTemplate) {
+fn render_inside(html: &mut String, template: &BotTemplate, copy: &PageCopy) {
     let _ = writeln!(html, r#"<details class="inside">"#);
-    let _ = writeln!(html, "<summary>What's inside</summary>");
+    let _ = writeln!(html, "<summary>{}</summary>", copy.inside_summary);
     let _ = writeln!(html, r#"<div class="inside__content">"#);
 
     let mut rendered_any = false;
@@ -382,7 +585,7 @@ fn render_inside(html: &mut String, template: &BotTemplate) {
         rendered_any = true;
         let instructions = escape_html(instructions);
         let _ = writeln!(html, r#"<section class="inside-section">"#);
-        let _ = writeln!(html, r#"<h3>Instructions</h3>"#);
+        let _ = writeln!(html, "<h3>{}</h3>", copy.instructions);
         let _ = writeln!(html, r#"<div class="prose">{instructions}</div>"#);
         let _ = writeln!(html, "</section>");
     }
@@ -390,7 +593,7 @@ fn render_inside(html: &mut String, template: &BotTemplate) {
     if !template.guidelines.is_empty() {
         rendered_any = true;
         let _ = writeln!(html, r#"<section class="inside-section">"#);
-        let _ = writeln!(html, r#"<h3>Guidelines</h3>"#);
+        let _ = writeln!(html, "<h3>{}</h3>", copy.guidelines);
         let _ = writeln!(html, r#"<ul class="guidelines">"#);
         for guideline in &template.guidelines {
             let guideline = escape_html(guideline);
@@ -403,7 +606,7 @@ fn render_inside(html: &mut String, template: &BotTemplate) {
     if !template.skills.is_empty() {
         rendered_any = true;
         let _ = writeln!(html, r#"<section class="inside-section">"#);
-        let _ = writeln!(html, r#"<h3>Skills</h3>"#);
+        let _ = writeln!(html, "<h3>{}</h3>", copy.skills);
         for skill in &template.skills {
             let skill_name = escape_html(&skill.name);
             let skill_description = escape_html(&skill.description);
@@ -418,7 +621,7 @@ fn render_inside(html: &mut String, template: &BotTemplate) {
                 let _ = writeln!(html, r#"<div class="prose">{body}</div>"#);
             }
             if !skill.references.is_empty() {
-                let _ = writeln!(html, r#"<h5>References</h5>"#);
+                let _ = writeln!(html, "<h5>{}</h5>", copy.references);
                 for reference in &skill.references {
                     let reference_name = escape_html(&reference.name);
                     let reference_content = escape_html(&reference.content);
@@ -433,11 +636,8 @@ fn render_inside(html: &mut String, template: &BotTemplate) {
                 }
             }
             if !skill.scripts.is_empty() {
-                let _ = writeln!(html, r#"<h5>Scripts</h5>"#);
-                let _ = writeln!(
-                    html,
-                    r#"<p class="warning">Importing this template does not run any script. Review each script before you use it.</p>"#
-                );
+                let _ = writeln!(html, "<h5>{}</h5>", copy.scripts);
+                let _ = writeln!(html, r#"<p class="warning">{}</p>"#, copy.script_warning);
                 for script in &skill.scripts {
                     let script_name = escape_html(&script.name);
                     let script_content = escape_html(&script.content);
@@ -459,7 +659,7 @@ fn render_inside(html: &mut String, template: &BotTemplate) {
     if !template.recommended_plugins.is_empty() {
         rendered_any = true;
         let _ = writeln!(html, r#"<section class="inside-section">"#);
-        let _ = writeln!(html, r#"<h3>Recommended plugins</h3>"#);
+        let _ = writeln!(html, "<h3>{}</h3>", copy.recommended_plugins);
         let _ = writeln!(html, r#"<ul class="plugins">"#);
         for plugin in &template.recommended_plugins {
             let plugin_name = escape_html(&plugin.name);
@@ -480,7 +680,7 @@ fn render_inside(html: &mut String, template: &BotTemplate) {
     if !template.setup_notes.is_empty() {
         rendered_any = true;
         let _ = writeln!(html, r#"<section class="inside-section">"#);
-        let _ = writeln!(html, r#"<h3>Setup notes</h3>"#);
+        let _ = writeln!(html, "<h3>{}</h3>", copy.setup_notes);
         let _ = writeln!(html, r#"<ul class="setup-notes">"#);
         for note in &template.setup_notes {
             let note = escape_html(note);
@@ -491,10 +691,7 @@ fn render_inside(html: &mut String, template: &BotTemplate) {
     }
 
     if !rendered_any {
-        let _ = writeln!(
-            html,
-            r#"<p class="prose">This template carries its name and description only.</p>"#
-        );
+        let _ = writeln!(html, r#"<p class="prose">{}</p>"#, copy.empty_inside);
     }
     let _ = writeln!(html, "</div>");
     let _ = writeln!(html, "</details>");
@@ -600,23 +797,28 @@ h1 {
   overflow-wrap: anywhere;
 }
 .stats {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
-  gap: 0.85rem 1rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.75rem;
   margin: 1.75rem 0 0;
   padding: 1rem 0;
   border-top: 1px solid var(--line);
   border-bottom: 1px solid var(--line);
 }
-.stat { min-width: 0; }
+.stat {
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 0.45rem;
+}
 .stat dt {
   color: var(--muted);
-  font-size: 0.8125rem;
+  font-size: 0.875rem;
   margin: 0;
 }
 .stat dd {
-  margin: 0.1rem 0 0;
-  font-size: 1.3rem;
+  margin: 0;
+  font-size: 1rem;
   font-weight: 650;
   line-height: 1.2;
 }
@@ -650,6 +852,12 @@ h2 {
 }
 .button--primary { background: var(--ink); color: var(--paper); }
 .button--secondary { background: transparent; color: var(--ink); }
+.button--compact {
+  min-height: 2.35rem;
+  padding: 0.4rem 0.75rem;
+  font-size: 0.875rem;
+  flex: 0 0 auto;
+}
 .button:focus-visible, summary:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
@@ -680,7 +888,24 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospac
   padding-left: 1.25rem;
 }
 .steps li + li { margin-top: 0.3rem; }
+.cli-fold {
+  margin-top: 1rem;
+}
+.cli-fold > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 0.875rem;
+  padding: 0.25rem 0;
+}
+.cli-row {
+  display: flex;
+  align-items: stretch;
+  gap: 0.5rem;
+  margin-top: 0.45rem;
+}
 .cli {
+  flex: 1 1 auto;
+  min-width: 0;
   margin: 0;
   padding: 0.65rem 0.75rem;
   border-radius: var(--radius);
@@ -787,32 +1012,54 @@ code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospac
 @media (max-width: 30rem) {
   .identity { flex-direction: column; }
   .buttons { flex-direction: column; align-items: stretch; }
+  .cli-row { flex-direction: column; }
+  .button--compact { min-height: 44px; }
 }
 "#;
 
-/// The inline copy-link behavior. It reads the canonical URL from the
-/// HTML-escaped data attribute and reports success or a visible fallback; no
+/// The inline copy behavior for the import link and CLI command. It reads
+/// escaped data attributes and reports success or a visible fallback; no
 /// template field is interpolated into executable code.
 const COPY_SCRIPT: &str = r#"(function () {
-  var button = document.getElementById("copy-import-link");
-  var status = document.getElementById("copy-status");
-  var link = document.getElementById("import-link");
-  if (!button || !link) { return; }
-  var url = button.getAttribute("data-copy-url") || link.textContent || "";
-  function report(message) {
-    if (status) { status.textContent = message; }
-  }
-  button.addEventListener("click", function () {
-    if (!navigator.clipboard || typeof navigator.clipboard.writeText !== "function") {
-      report("Copy the import link shown below.");
-      return;
+  function wire(button, status, value, copied, fallback) {
+    if (!button || !value) { return; }
+    function report(message) {
+      if (status) { status.textContent = message; }
     }
-    navigator.clipboard.writeText(url).then(function () {
-      report("The import link is copied.");
-    }, function () {
-      report("Copy the import link shown below.");
+    button.addEventListener("click", function () {
+      if (!navigator.clipboard || typeof navigator.clipboard.writeText !== "function") {
+        report(fallback);
+        return;
+      }
+      navigator.clipboard.writeText(value).then(function () {
+        report(copied);
+      }, function () {
+        report(fallback);
+      });
     });
-  });
+  }
+  var linkBtn = document.getElementById("copy-import-link");
+  var link = document.getElementById("import-link");
+  if (linkBtn && link) {
+    wire(
+      linkBtn,
+      document.getElementById("copy-status"),
+      linkBtn.getAttribute("data-copy-url") || link.textContent || "",
+      linkBtn.getAttribute("data-copied") || "",
+      linkBtn.getAttribute("data-copy-failed") || ""
+    );
+  }
+  var cliBtn = document.getElementById("copy-cli-command");
+  var cli = document.getElementById("cli-command");
+  if (cliBtn && cli) {
+    wire(
+      cliBtn,
+      document.getElementById("copy-cli-status"),
+      cliBtn.getAttribute("data-copy-text") || cli.textContent || "",
+      cliBtn.getAttribute("data-copied") || "",
+      cliBtn.getAttribute("data-copy-failed") || ""
+    );
+  }
 })();"#;
 
 #[cfg(test)]
@@ -1026,10 +1273,12 @@ mod tests {
         assert_eq!(headers["x-content-type-options"], "nosniff");
         assert_eq!(headers["x-robots-tag"], "noindex, nofollow, noarchive");
         assert_eq!(headers[CACHE_CONTROL], "public, max-age=30");
+        assert_eq!(headers[VARY], "Accept, Accept-Language");
         assert!(headers.get(SET_COOKIE).is_none());
 
         let html = body_string(response).await;
         let canonical = format!("https://pages.example.com/t/{token}");
+        assert!(html.contains(r#"<html lang="en">"#));
         assert!(html.contains("<title>Cart helper — Neha Bot template</title>"));
         assert!(html.contains(r#"<meta name="description" content="Helps with shopping lists.">"#));
         assert!(html.contains(r#"<meta property="og:title" content="Cart helper">"#));
@@ -1051,7 +1300,12 @@ mod tests {
         )));
         assert!(html.contains(&format!("href=\"/t/{token}/download\"")));
         assert!(html.contains("Download .neha-bot"));
-        assert!(html.contains(&format!("<code>neha bot import {canonical}</code>")));
+        assert!(html.contains(r#"<details class="cli-fold">"#));
+        assert!(html.contains("<summary>Import from the command line</summary>"));
+        assert!(html.contains(&format!(
+            r#"<code id="cli-command">neha bot import {canonical}</code>"#
+        )));
+        assert!(html.contains(&format!(r#"data-copy-text="neha bot import {canonical}""#)));
         assert!(html.contains("You can ask it"));
         assert!(html.contains("Plan a week of meals."));
         assert!(html.contains("Compare two prices."));
@@ -1105,7 +1359,9 @@ mod tests {
             r#"<meta property="og:url" content="{scoped_url}">"#
         )));
         assert!(html.contains(&format!(r#"href="{scoped_path}/download""#)));
-        assert!(html.contains(&format!("<code>neha bot import {scoped_url}</code>")));
+        assert!(html.contains(&format!(
+            r#"<code id="cli-command">neha bot import {scoped_url}</code>"#
+        )));
     }
 
     #[tokio::test]
@@ -1141,6 +1397,7 @@ mod tests {
         assert_eq!(headers["x-content-type-options"], "nosniff");
         assert_eq!(headers["x-robots-tag"], "noindex, nofollow, noarchive");
         assert_eq!(headers[CACHE_CONTROL], "public, max-age=30");
+        assert_eq!(headers[VARY], "Accept");
         assert!(headers.get(SET_COOKIE).is_none());
         let served = axum::body::to_bytes(response.into_body(), 256 * 1024)
             .await
@@ -1447,6 +1704,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let html = body_string(response).await;
         assert!(!html.contains("You can ask it"));
+        assert!(!html.contains(r#"<dl class="stats""#));
         assert!(html.contains("<summary>What's inside</summary>"));
         assert!(html.contains("This template carries its name and description only."));
         for section in [
@@ -1464,5 +1722,71 @@ mod tests {
             )
         );
         assert!(!html.contains(r#"<p class="description">"#));
+    }
+
+    #[tokio::test]
+    async fn public_template_omits_zero_stats_and_localizes_from_accept_language() {
+        let (_directory, opened) =
+            public_templates_server(Some("https://pages.example.com"), true).await;
+        let server = opened.server().clone();
+        let mut template = sample_template();
+        template.recommended_plugins.clear();
+        template.setup_notes.clear();
+        let (token, _bytes) = store_template(&server, &template).await;
+        let app = server.router();
+
+        // English omits zero-count stats instead of rendering "0".
+        let response = app
+            .clone()
+            .oneshot(get(
+                &format!("/t/{token}"),
+                "pages.example.com",
+                Some("text/html"),
+            ))
+            .await
+            .unwrap();
+        let en_html = body_string(response).await;
+        assert!(en_html.contains("<dt>Guidelines</dt><dd>1</dd>"));
+        assert!(!en_html.contains("<dt>Recommended plugins</dt>"));
+        assert!(!en_html.contains("<dt>Setup notes</dt>"));
+
+        // Simplified Chinese Accept-Language renders Chinese chrome and Vary header.
+        let mut zh_request = get(
+            &format!("/t/{token}"),
+            "pages.example.com",
+            Some("text/html"),
+        );
+        zh_request.headers_mut().insert(
+            ACCEPT_LANGUAGE,
+            HeaderValue::from_static("zh-CN,zh;q=0.9,en;q=0.8"),
+        );
+        let response = app.clone().oneshot(zh_request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[VARY], "Accept, Accept-Language");
+        let zh_html = body_string(response).await;
+        assert!(zh_html.contains(r#"<html lang="zh-CN">"#));
+        assert!(zh_html.contains("<title>Cart helper — Neha Bot 模板</title>"));
+        assert!(zh_html.contains("复制导入链接"));
+        assert!(zh_html.contains("下载 .neha-bot"));
+        assert!(zh_html.contains("<summary>通过命令行导入</summary>"));
+        assert!(zh_html.contains("你可以这样问它"));
+        assert!(zh_html.contains("<summary>包含内容</summary>"));
+        assert!(!zh_html.contains("<dt>推荐插件</dt>"));
+
+        // Explicit higher-quality English beats Chinese, and invalid q-values
+        // (q=0 or q>1) are ignored.
+        for header in ["zh-CN;q=0.5, en-US;q=0.9", "zh-CN;q=0, en", "zh-CN;q=1.5"] {
+            let mut req = get(
+                &format!("/t/{token}"),
+                "pages.example.com",
+                Some("text/html"),
+            );
+            req.headers_mut()
+                .insert(ACCEPT_LANGUAGE, HeaderValue::from_static(header));
+            let response = app.clone().oneshot(req).await.unwrap();
+            let html = body_string(response).await;
+            assert!(html.contains(r#"<html lang="en">"#), "{header}");
+            assert!(html.contains("Copy import link"), "{header}");
+        }
     }
 }

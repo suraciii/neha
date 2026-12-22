@@ -128,7 +128,10 @@ export function createThisComputer(props: ComputersSectionProps) {
         const listed = props.computers.find(
           (computer) => computer.kind === "local" && computer.id === known,
         );
-        setPairedHere(listed?.paired !== false);
+        // A remote id from a previous sign-in alone cannot establish that
+        // this account paired the machine. Keep a live shell event if the
+        // current list has not caught up yet.
+        if (listed || localSpacePage()) setPairedHere(listed?.paired !== false);
       }
     } catch {
       // An older shell or a failed read leaves the list under its own names.
@@ -187,19 +190,19 @@ export function createThisComputer(props: ComputersSectionProps) {
     },
   );
 
-  // The shell, not the server's `computer_add`, owns the terminal state: only
-  // after the pairing table, the saved Space, and the daemon all succeed does
-  // the shell report Connected. A failed transaction stays retryable.
+  // Shell persistence and a live connection are different events. A daemon
+  // retry belongs to the saved Computer, not a second Add transaction.
   createEffect(
     () => bridge()?.onLocalComputerState,
     (subscribe) => {
       if (!subscribe) return;
       return subscribe((state) => {
-        if (state.phase === "connected") {
+        if (state.phase === "paired" || state.phase === "connected") {
+          const online = state.phase === "connected";
           setPairedHere(true);
-          setConnected(true);
+          setConnected(online);
           setConnectFailed(false);
-          props.onNote("settings.computers.connect.done");
+          props.onNote(online ? "settings.computers.connect.done" : "settings.computers.add.done");
           // The Space's own record decides Online from here on; wait for its
           // refreshed answer so the card never claims a connection it cannot
           // see. The pairing id is read again because it now exists.
@@ -277,10 +280,9 @@ export function createThisComputer(props: ComputersSectionProps) {
         setConnecting(false);
         return;
       }
-      // Approving the code is not Connected: the shell still has to write the
-      // pairing, mark the Space, and start the daemon, then report success.
+      // Only the shell can confirm that it saved the approved pairing.
       const added = await props.onAdd(result.code);
-      if (added === null && !connectedHere()) {
+      if (added === null && !pairedHereNow() && !connectedHere()) {
         setConnectFailed(true);
         setConnecting(false);
       }

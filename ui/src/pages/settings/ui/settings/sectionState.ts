@@ -2,7 +2,6 @@ import { createSignal } from "solid-js";
 import { createAccountSectionState } from "@/shared/account";
 import type {
   Computer,
-  ComputerPairToken,
   CreatedSpaceInvitation,
   DepartureImpact,
   SpaceInvitationKind,
@@ -27,10 +26,6 @@ export function createComputersSectionState() {
   const [computerName, setComputerName] = createSignal("");
   const [computerSharing, setComputerSharing] = createSignal<Computer["sharing"]>("exclusive");
   const [pairingCode, setPairingCode] = createSignal("");
-  // The one-time pairing token the Add page last generated. It lives with the
-  // add drafts so a section switch keeps it visible, and leaving the add flow
-  // clears it so the next visit starts without an old secret on screen.
-  const [pairToken, setPairToken] = createSignal<ComputerPairToken | null>(null);
   const [armedComputerRevoke, setArmedComputerRevoke] = createSignal<string | null>(null);
   const [armedBotGrantRevoke, setArmedBotGrantRevoke] = createSignal<{
     computer: string;
@@ -83,8 +78,6 @@ export function createComputersSectionState() {
     setComputerSharing,
     pairingCode,
     setPairingCode,
-    pairToken,
-    setPairToken,
     armedComputerRevoke,
     setArmedComputerRevoke,
     armedBotGrantRevoke,

@@ -564,8 +564,14 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
         }
         ComputerCommand::Add { code } => {
             let credential = Credential::load()?;
-            let computer: ComputerView =
-                client::command_typed(&credential, CommandCall::ComputerAdd { code }).await?;
+            let computer: ComputerView = client::command_typed(
+                &credential,
+                CommandCall::ComputerAdd {
+                    code,
+                    grant_primary: None,
+                },
+            )
+            .await?;
             let id = computer.id;
             println!("Added Computer {id} ({}).", computer.kind);
             println!("  Working directory: {}", computer.workspace);

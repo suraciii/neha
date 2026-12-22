@@ -1189,7 +1189,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   const groupEvents: GroupEventHost = {
     read: () => ({ groups: chatState.groups, activeGroup: chatState.activeGroup }),
     write: (groups, activeGroup) => updateChat({ groups, ...(activeGroup ? { activeGroup } : {}) }),
-    refreshGroups: () => void refreshGroups(),
+    refreshGroups: () => void refreshGroups({ coalesce: true }),
     forgetGroup,
     backToList,
     accountId: () => account()?.id ?? null,
@@ -1664,6 +1664,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     pendingUnknownUnread.clear();
     scheduler.clearAttentionRefresh();
     scheduler.reset();
+    groups.reset();
+    bots.reset();
+    computers.reset();
     setProviderWriting(false);
     notifications.reset();
     presence.stop();
@@ -1704,6 +1707,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   function dispose(): void {
     presence.stop();
     digestRuntime?.dispose();
+    groups.reset();
+    bots.reset();
     vault.reset();
     runRuntime.dispose();
     commands.onConnectionChange = null;

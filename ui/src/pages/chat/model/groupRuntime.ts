@@ -23,6 +23,7 @@ import {
   mergeGroupApprovals,
 } from "@/shared/lib/chat";
 import { messageFor } from "@/shared/lib/errors";
+import { createRefreshDebounce } from "./refreshDebounce";
 import type { ChatState } from "./store";
 
 export interface GroupDeps {
@@ -50,7 +51,10 @@ export interface GroupDeps {
 }
 
 export interface GroupRuntime {
-  refreshGroups(): Promise<void>;
+  /** Reads the Group roster. A record-driven burst coalesces into one read;
+   * a caller that wants the answer now (a write, a first load, a session
+   * switch) leaves `coalesce` unset and starts the read at once. */
+  refreshGroups(options?: { coalesce?: boolean }): Promise<void>;
   refreshGroupApprovals(group: string): Promise<void>;
   refreshGroupQuestions(group: string): Promise<void>;
   showGroupApproval(card: GroupApproval): void;
@@ -82,12 +86,28 @@ export interface GroupRuntime {
   leaveGroup(group: Group): Promise<string | null>;
   deleteGroup(group: Group): Promise<string | null>;
   reconcileGroupAudience(run: string): void;
+  /** Drops a pending coalesced read and retires the answers still on their
+   * way, so a session switch cannot publish the previous session's Groups. */
+  reset(): void;
 }
 
 export function createGroupRuntime(deps: GroupDeps): GroupRuntime {
-  async function refreshGroups(): Promise<void> {
+  // Each answer belongs to the read that asked for it: a newer read replaces
+  // the state, and an older answer that lands later is dropped.
+  let groupsRefreshGeneration = 0;
+  // The approval and Question reads use a monotonic epoch that reset() never
+  // rewinds, so an answer already on its way when the session ends cannot
+  // match a read of the same Group in the next session.
+  let approvalRefreshEpoch = 0;
+  let questionRefreshEpoch = 0;
+  const approvalRefreshes = new Map<string, number>();
+  const questionRefreshes = new Map<string, number>();
+
+  async function readGroups(): Promise<void> {
+    const generation = ++groupsRefreshGeneration;
     try {
       const groups = await deps.commands.command("group_list");
+      if (generation !== groupsRefreshGeneration) return;
       const sorted = [...groups].sort((left, right) => left.id.localeCompare(right.id));
       const current = deps.chat.activeGroup;
       const refreshed = current ? sorted.find((group) => group.id === current.id) : undefined;
@@ -127,9 +147,19 @@ export function createGroupRuntime(deps: GroupDeps): GroupRuntime {
     }
   }
 
+  const coalescedGroups = createRefreshDebounce(readGroups, () => undefined);
+
+  function refreshGroups(options: { coalesce?: boolean } = {}): Promise<void> {
+    if (options.coalesce === true) return coalescedGroups.schedule();
+    return readGroups();
+  }
+
   async function refreshGroupApprovals(group: string): Promise<void> {
+    const generation = ++approvalRefreshEpoch;
+    approvalRefreshes.set(group, generation);
     try {
       const approvals = await deps.commands.command("approval_list", { chat: group });
+      if (approvalRefreshes.get(group) !== generation) return;
       deps.setChatState((draft) => {
         draft.groupApprovals[group] = mergeGroupApprovals(
           approvals,
@@ -143,7 +173,10 @@ export function createGroupRuntime(deps: GroupDeps): GroupRuntime {
   }
 
   async function refreshGroupQuestions(group: string): Promise<void> {
+    const generation = ++questionRefreshEpoch;
+    questionRefreshes.set(group, generation);
     const questions = await deps.readQuestions(group);
+    if (questionRefreshes.get(group) !== generation) return;
     if (questions) deps.adoptQuestions(questions);
   }
 
@@ -420,6 +453,13 @@ export function createGroupRuntime(deps: GroupDeps): GroupRuntime {
     }
   }
 
+  function reset(): void {
+    groupsRefreshGeneration += 1;
+    approvalRefreshes.clear();
+    questionRefreshes.clear();
+    coalescedGroups.reset();
+  }
+
   return {
     refreshGroups,
     refreshGroupApprovals,
@@ -435,5 +475,6 @@ export function createGroupRuntime(deps: GroupDeps): GroupRuntime {
     leaveGroup,
     deleteGroup,
     reconcileGroupAudience,
+    reset,
   };
 }
