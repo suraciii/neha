@@ -243,13 +243,59 @@ export interface BotTemplateImportPluginsProps {
 }
 
 // The receiving Space's view of the recommended plugins. An installed plugin is
-// enabled by default; an available official plugin is installable by an Admin;
-// an unknown plugin stays visible with the reason the Bot is created without it.
+// enabled by default; an installed plugin the Space turned off stays listed
+// with the note that an Admin must enable it, never as an install choice; an
+// uninstalled official plugin is installable by an Admin; an unknown plugin
+// stays visible with the reason the Bot is created without it.
 export function BotTemplateImportPlugins(props: BotTemplateImportPluginsProps) {
   const selectable = (plugin: BotTemplatePluginStatus) =>
     plugin.state === "installed" || (plugin.state === "available" && plugin.can_install);
+  const disabledInstalled = (plugin: BotTemplatePluginStatus) =>
+    plugin.state === "available" && plugin.installed_plugin != null && !plugin.can_install;
+  const uninstalledAvailable = (plugin: BotTemplatePluginStatus) =>
+    plugin.state === "available" && plugin.installed_plugin == null;
+  const stateLabel = (plugin: BotTemplatePluginStatus) =>
+    disabledInstalled(plugin)
+      ? t("bot.template.plugin.state.disabled")
+      : t(`bot.template.plugin.state.${plugin.state}`);
+  const tone = (plugin: BotTemplatePluginStatus) =>
+    plugin.state === "installed"
+      ? "subtle"
+      : plugin.state === "available" && !disabledInstalled(plugin)
+        ? "accent"
+        : "neutral";
   const unavailableNote = () =>
-    !props.canInstallPlugins && props.plugins.some((plugin) => plugin.state !== "installed");
+    !props.canInstallPlugins &&
+    props.plugins.some((plugin) => plugin.state === "unknown" || uninstalledAvailable(plugin));
+  function pluginContent(plugin: BotTemplatePluginStatus) {
+    return (
+      <span class="bot-template-plugin">
+        <span class="bot-template-plugin__head">
+          <span class="bot-template-plugin__name">
+            {plugin.name.trim() === "" ? plugin.plugin_id : plugin.name}
+          </span>
+          <Badge tone={tone(plugin)}>{stateLabel(plugin)}</Badge>
+        </span>
+        <Show when={plugin.reason.trim() !== ""}>
+          <span class="bot-template-plugin__reason">{plugin.reason}</span>
+        </Show>
+        <Show when={disabledInstalled(plugin)}>
+          <span class="bot-template-plugin__hint" data-plugin-disabled-hint>
+            {t("bot.template.plugin.disabledHint")}
+          </span>
+        </Show>
+        <Show when={uninstalledAvailable(plugin) && plugin.can_install}>
+          <span class="bot-template-plugin__hint">{t("bot.template.plugin.installNote")}</span>
+        </Show>
+        <Show when={uninstalledAvailable(plugin) && !plugin.can_install}>
+          <span class="bot-template-plugin__hint">{t("bot.template.plugin.memberHint")}</span>
+        </Show>
+        <Show when={plugin.state === "unknown"}>
+          <span class="bot-template-plugin__hint">{t("bot.template.plugin.unknownHint")}</span>
+        </Show>
+      </span>
+    );
+  }
   return (
     <Show when={props.plugins.length > 0}>
       <section class="bot-template-section">
@@ -257,51 +303,22 @@ export function BotTemplateImportPlugins(props: BotTemplateImportPluginsProps) {
         <ul class="bot-template-section__list">
           <For each={props.plugins}>
             {(plugin) => (
-              <li class="bot-template-section__item" data-plugin-state={plugin.state}>
-                <Checkbox
-                  class="bot-template-section__check"
-                  name={`import_plugin_${plugin.plugin_id}`}
-                  checked={props.selected.has(plugin.plugin_id)}
-                  disabled={props.disabled || !selectable(plugin)}
-                  onChange={(checked) => props.onToggle(plugin.plugin_id, checked)}
-                >
-                  <span class="bot-template-plugin">
-                    <span class="bot-template-plugin__head">
-                      <span class="bot-template-plugin__name">
-                        {plugin.name.trim() === "" ? plugin.plugin_id : plugin.name}
-                      </span>
-                      <Badge
-                        tone={
-                          plugin.state === "installed"
-                            ? "subtle"
-                            : plugin.state === "available"
-                              ? "accent"
-                              : "neutral"
-                        }
-                      >
-                        {t(`bot.template.plugin.state.${plugin.state}`)}
-                      </Badge>
-                    </span>
-                    <Show when={plugin.reason.trim() !== ""}>
-                      <span class="bot-template-plugin__reason">{plugin.reason}</span>
-                    </Show>
-                    <Show when={plugin.state === "available" && plugin.can_install}>
-                      <span class="bot-template-plugin__hint">
-                        {t("bot.template.plugin.installNote")}
-                      </span>
-                    </Show>
-                    <Show when={plugin.state === "available" && !plugin.can_install}>
-                      <span class="bot-template-plugin__hint">
-                        {t("bot.template.plugin.memberHint")}
-                      </span>
-                    </Show>
-                    <Show when={plugin.state === "unknown"}>
-                      <span class="bot-template-plugin__hint">
-                        {t("bot.template.plugin.unknownHint")}
-                      </span>
-                    </Show>
-                  </span>
-                </Checkbox>
+              <li
+                class="bot-template-section__item"
+                data-plugin-state={plugin.state}
+                data-plugin-id={plugin.plugin_id}
+              >
+                <Show when={!disabledInstalled(plugin)} fallback={pluginContent(plugin)}>
+                  <Checkbox
+                    class="bot-template-section__check"
+                    name={`import_plugin_${plugin.plugin_id}`}
+                    checked={props.selected.has(plugin.plugin_id)}
+                    disabled={props.disabled || !selectable(plugin)}
+                    onChange={(checked) => props.onToggle(plugin.plugin_id, checked)}
+                  >
+                    {pluginContent(plugin)}
+                  </Checkbox>
+                </Show>
               </li>
             )}
           </For>

@@ -195,17 +195,38 @@ function stubUpload(digest = DIGEST) {
   return calls;
 }
 
+function stubUploadRefused(message: string) {
+  const calls: { url: string; method: string }[] = [];
+  globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const method = init?.method ?? "GET";
+    calls.push({ url, method });
+    if (url === "/api/bot-template/files" && method === "POST") {
+      return new Response(JSON.stringify({ code: "invalid_argument", message }), {
+        status: 400,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    throw new Error(`unexpected fetch ${method} ${url}`);
+  }) as unknown as typeof fetch;
+  return calls;
+}
+
 function templateFile(): File {
   return new File([JSON.stringify(templateValue)], "cart.neha-bot", {
     type: "application/vnd.neha.bot-template+json",
   });
 }
 
-async function loadTemplate() {
+function pickTemplateFile(): void {
   click(segmented("From template"));
   const input = document.querySelector<HTMLInputElement>('input[name="bot_template_file"]');
   if (!input) throw new Error("no template file input");
   flush(() => fireEvent.change(input, { target: { files: [templateFile()] } }));
+}
+
+async function loadTemplate() {
+  pickTemplateFile();
   await waitFor(() =>
     expect(document.querySelector<HTMLInputElement>('input[name="bot_template_name"]')?.value).toBe(
       "Cart",
@@ -405,6 +426,14 @@ describe("NewBotForm From template", () => {
           installed_plugin: null,
           can_install: false,
         },
+        {
+          plugin_id: "office-off",
+          name: "Office",
+          reason: "For sheets.",
+          state: "available",
+          installed_plugin: "pl-off",
+          can_install: false,
+        },
       ],
       can_install_plugins: false,
       skills_instructions_only: true,
@@ -438,6 +467,12 @@ describe("NewBotForm From template", () => {
     expect(
       root.querySelector<HTMLInputElement>('input[name="import_plugin_office"]')?.checked,
     ).toBe(true);
+    expect(root.querySelector('input[name="import_plugin_office-off"]')).toBeNull();
+    expect(root.textContent).toContain("Installed, disabled");
+    expect(root.textContent).toContain(
+      "This plugin is installed in this Space but is turned off. A Space Admin needs to enable it before the new Bot can use it.",
+    );
+    expect(root.textContent).toContain("Some plugins are not installed in this Space");
     // No soft warning: Create is ready without any confirmation.
     expect(confirmButton().disabled).toBe(false);
   });
@@ -466,7 +501,7 @@ describe("NewBotForm From template", () => {
     );
   });
 
-  it("disables Create on a hard block and shows the findings", async () => {
+  it("hides raw template content and disables Create when the preview reports a hard block", async () => {
     const preview = previewOf({
       hard_blocked: true,
       warnings: [
@@ -481,12 +516,48 @@ describe("NewBotForm From template", () => {
     const { commands } = commandsWithPreview(preview);
     stubUpload();
     renderForm([localOne], { commands });
-    await loadTemplate();
+    pickTemplateFile();
+    await waitFor(() =>
+      expect(document.querySelector("[data-template-hard-warnings]")?.textContent).toContain(
+        "Credentials found",
+      ),
+    );
 
     const root = document.body;
-    expect(root.textContent).toContain("Credentials found");
     expect(root.textContent).toContain("This template contains credentials");
     expect(root.textContent).toContain("skills[0].scripts[0].content");
+    expect(root.textContent).toContain("sk-[redacted]");
+    // No raw template-derived field renders for a blocked preview.
+    expect(root.textContent).not.toContain("Answer in Chinese.");
+    expect(root.textContent).not.toContain("Keeps a shopping list.");
+    expect(root.textContent).not.toContain("Prefer Taobao.");
+    expect(root.textContent).not.toContain("Compare two headphones.");
+    expect(root.textContent).not.toContain("Connect email.");
+    expect(document.querySelector('input[name="bot_template_name"]')).toBeNull();
+    expect(document.querySelector('input[name="bot_template_description"]')).toBeNull();
+    expect(document.querySelector('input[name="import_plugin_office"]')).toBeNull();
+    expect(document.querySelector('input[name="template_confirm"]')).toBeNull();
+    expect(confirmButton().disabled).toBe(true);
+  });
+
+  it("shows the server refusal and renders no template content when the upload rejects", async () => {
+    const { commands, calls } = commandsWithPreview(previewOf());
+    const uploads = stubUploadRefused("the template carries credentials at instructions");
+    renderForm([localOne], { commands });
+    pickTemplateFile();
+    await waitFor(() =>
+      expect(document.querySelector("[data-template-error]")?.textContent).toBe(
+        "the template carries credentials at instructions",
+      ),
+    );
+    expect(calls).toEqual([]);
+    expect(uploads).toHaveLength(1);
+    const root = document.body;
+    expect(root.textContent).not.toContain("Answer in Chinese.");
+    expect(root.textContent).not.toContain("Keeps a shopping list.");
+    expect(root.textContent).not.toContain("Compare two headphones.");
+    expect(document.querySelector('input[name="bot_template_name"]')).toBeNull();
+    expect(document.querySelector('input[name="import_plugin_office"]')).toBeNull();
     expect(confirmButton().disabled).toBe(true);
   });
 

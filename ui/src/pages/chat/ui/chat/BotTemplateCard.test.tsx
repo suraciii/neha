@@ -49,8 +49,8 @@ afterEach(() => {
 });
 
 describe("BotTemplateCard", () => {
-  it("shows a draft's contents, warnings, and both actions", async () => {
-    const value = reference();
+  it("shows a draft's contents and warnings, and downloads directly without soft warnings", async () => {
+    const value = reference({ summary: summary({ soft_warnings: 0 }) });
     const onViewDetails = vi.fn();
     const onDownload = vi.fn(async () => null);
     const onImport = vi.fn();
@@ -71,7 +71,7 @@ describe("BotTemplateCard", () => {
     expect(card?.textContent).toContain("Instructions · 2 guidelines · 1 skill · 3 starters");
     expect(card?.textContent).toContain("Excluded: personal notes, chats, credentials, 2 plugins");
     expect(card?.textContent).toContain("Includes 2 skill scripts. Review them before running.");
-    expect(card?.textContent).toContain("Check 1 potential personal detail before sharing.");
+    expect(card?.textContent).not.toContain("potential personal detail");
 
     const viewDetails = card?.querySelector<HTMLButtonElement>(".btn--quiet");
     const download = card?.querySelector<HTMLButtonElement>(".btn--primary");
@@ -84,6 +84,27 @@ describe("BotTemplateCard", () => {
     fireEvent.click(download as HTMLButtonElement);
     await waitFor(() => expect(onDownload).toHaveBeenCalledWith(value));
     expect(onImport).not.toHaveBeenCalled();
+  });
+
+  it("opens the review drawer from the primary action when soft warnings exist", () => {
+    const value = reference();
+    const onViewDetails = vi.fn();
+    const onDownload = vi.fn(async () => null);
+    const view = render(() => (
+      <BotTemplateCard
+        card={cardOf(value)}
+        status="draft"
+        onViewDetails={onViewDetails}
+        onDownload={onDownload}
+      />
+    ));
+    const card = view.container.querySelector<HTMLElement>("[data-bot-template-card]");
+    expect(card?.textContent).toContain("Check 1 potential personal detail before sharing.");
+    const primary = card?.querySelector<HTMLButtonElement>(".btn--primary");
+    expect(primary?.textContent).toBe("Download .neha-bot");
+    fireEvent.click(primary as HTMLButtonElement);
+    expect(onViewDetails).toHaveBeenCalledWith(value);
+    expect(onDownload).not.toHaveBeenCalled();
   });
 
   it("shows only View details on a replaced draft and omits zero counts", () => {
@@ -150,7 +171,11 @@ describe("BotTemplateCard", () => {
   it("reports a failed download in place", async () => {
     const onDownload = vi.fn(async () => "The template file is gone.");
     const view = render(() => (
-      <BotTemplateCard card={cardOf(reference())} status="draft" onDownload={onDownload} />
+      <BotTemplateCard
+        card={cardOf(reference({ summary: summary({ soft_warnings: 0 }) }))}
+        status="draft"
+        onDownload={onDownload}
+      />
     ));
     fireEvent.click(view.container.querySelector(".btn--primary") as HTMLButtonElement);
     await waitFor(() =>

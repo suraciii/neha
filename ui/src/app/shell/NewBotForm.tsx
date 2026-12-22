@@ -110,7 +110,9 @@ export default function NewBotForm(props: {
   // template its bytes held, and the preview its Space returned.
   const [loadedTemplate, setLoadedTemplate] = createSignal<{
     digest: string;
-    template: BotTemplate;
+    // Null while the Space's preview reports a hard block or untrusted scan:
+    // no template-derived text renders until the upload and preview pass.
+    template: BotTemplate | null;
     preview: BotTemplatePreviewResult;
   } | null>(null);
   const [templateName, setTemplateName] = createSignal("");
@@ -219,7 +221,7 @@ export default function NewBotForm(props: {
   };
   const templateReady = () => {
     const current = loadedTemplate();
-    if (current === null || templateBusy() || sending()) return false;
+    if (current === null || current.template === null || templateBusy() || sending()) return false;
     if (props.commands === undefined || props.onCreateFromTemplate === undefined) return false;
     if (templateName().trim() === "") return false;
     if (templateHardBlocked()) return false;
@@ -238,6 +240,7 @@ export default function NewBotForm(props: {
     setRefused(null);
     setNameError(null);
     setLoadedTemplate(null);
+    setTemplateName("");
     setTemplateBusy(false);
     setConfirmed(false);
     setSelectedPlugins(new Set<string>());
@@ -290,6 +293,16 @@ export default function NewBotForm(props: {
         return;
       }
       if (current !== uploadGeneration) return;
+      const blocked = checked.hard_blocked || hardTemplateWarnings(checked.warnings).length > 0;
+      if (blocked) {
+        // The scan blocked this template: keep every raw field out of the DOM
+        // and show only the masked findings and blocked state.
+        setLoadedTemplate({ digest, template: null, preview: checked });
+        setTemplateName("");
+        setSelectedPlugins(new Set<string>());
+        setConfirmed(false);
+        return;
+      }
       const parsed = parseBotTemplateBytes(bytes);
       if (parsed === null) {
         setTemplateError(t("bots.new.template.loadFailed"));
@@ -540,66 +553,71 @@ export default function NewBotForm(props: {
         <Show when={current()}>
           {(loaded) => (
             <>
-              <div class="create-bot__template-head">
-                <BotAvatar
-                  name={templateName() || loaded().template.name}
-                  picture={loaded().template.picture}
-                  size="lg"
-                  class="create-bot__template-avatar"
-                />
-                <Field
-                  forId={templateNameId}
-                  label={t("setup.bot.name")}
-                  error={templateName().trim() === "" ? t("bots.new.nameRequired") : undefined}
-                >
-                  <Input
-                    ref={(element) => {
-                      templateNameInput = element;
-                    }}
-                    id={templateNameId}
-                    name="bot_template_name"
-                    type="text"
-                    maxlength={120}
-                    value={templateName()}
-                    disabled={sending() || templateBusy()}
-                    onInput={(event) => setTemplateName(event.currentTarget.value)}
-                  />
-                </Field>
-              </div>
-              <Field forId={templateDescriptionId} label={t("bot.settings.description")}>
-                <Input
-                  id={templateDescriptionId}
-                  name="bot_template_description"
-                  type="text"
-                  value={loaded().template.description}
-                  readonly
-                  disabled={sending() || templateBusy()}
-                />
-              </Field>
-              {computerField(templateComputerId, templateComputerHintId)}
-              <BotTemplateScriptWarning count={loaded().preview.template.skill_scripts} />
-              <Show when={loaded().preview.skills_instructions_only}>
-                <BotTemplateInstructionsOnlyNote />
+              <Show when={templateHardBlocked() ? null : loaded().template}>
+                {(template) => (
+                  <>
+                    <div class="create-bot__template-head">
+                      <BotAvatar
+                        name={templateName() || template().name}
+                        picture={template().picture}
+                        size="lg"
+                        class="create-bot__template-avatar"
+                      />
+                      <Field
+                        forId={templateNameId}
+                        label={t("setup.bot.name")}
+                        error={
+                          templateName().trim() === "" ? t("bots.new.nameRequired") : undefined
+                        }
+                      >
+                        <Input
+                          ref={(element) => {
+                            templateNameInput = element;
+                          }}
+                          id={templateNameId}
+                          name="bot_template_name"
+                          type="text"
+                          maxlength={120}
+                          value={templateName()}
+                          disabled={sending() || templateBusy()}
+                          onInput={(event) => setTemplateName(event.currentTarget.value)}
+                        />
+                      </Field>
+                    </div>
+                    <Field forId={templateDescriptionId} label={t("bot.settings.description")}>
+                      <Input
+                        id={templateDescriptionId}
+                        name="bot_template_description"
+                        type="text"
+                        value={template().description}
+                        readonly
+                        disabled={sending() || templateBusy()}
+                      />
+                    </Field>
+                    {computerField(templateComputerId, templateComputerHintId)}
+                    <BotTemplateScriptWarning count={loaded().preview.template.skill_scripts} />
+                    <Show when={loaded().preview.skills_instructions_only}>
+                      <BotTemplateInstructionsOnlyNote />
+                    </Show>
+                    <BotTemplateSections
+                      template={template()}
+                      disabled={sending() || templateBusy()}
+                    />
+                    <BotTemplateImportPlugins
+                      plugins={loaded().preview.plugins}
+                      canInstallPlugins={loaded().preview.can_install_plugins}
+                      selected={selectedPlugins()}
+                      onToggle={togglePlugin}
+                      disabled={sending() || templateBusy()}
+                    />
+                  </>
+                )}
               </Show>
-              <BotTemplateSections
-                template={loaded().template}
-                disabled={sending() || templateBusy()}
-              />
-              <BotTemplateImportPlugins
-                plugins={loaded().preview.plugins}
-                canInstallPlugins={loaded().preview.can_install_plugins}
-                selected={selectedPlugins()}
-                onToggle={togglePlugin}
-                disabled={sending() || templateBusy()}
-              />
               <BotTemplateWarnings
                 warnings={loaded().preview.warnings}
-                hardBlocked={
-                  loaded().preview.hard_blocked ||
-                  hardTemplateWarnings(loaded().preview.warnings).length > 0
-                }
+                hardBlocked={templateHardBlocked()}
               />
-              <Show when={templateSoftWarnings().length > 0}>
+              <Show when={!templateHardBlocked() && templateSoftWarnings().length > 0}>
                 <Checkbox
                   class="create-bot__template-confirm"
                   name="template_confirm"

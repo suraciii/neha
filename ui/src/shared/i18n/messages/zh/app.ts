@@ -618,9 +618,12 @@ const app: Record<AppKey, string> = {
   "bot.template.drawer.skill.references": "参考资料（{count}）",
   "bot.template.drawer.skill.scripts": "脚本（{count}）",
   "bot.template.drawer.skill.scriptsWarning": "这些脚本只会在你审批后运行。",
+  "bot.template.plugin.disabledHint":
+    "此插件已安装在此 Space，但目前处于关闭状态，需要 Space 管理员启用后新 Bot 才能使用。",
   "bot.template.plugin.installNote": "勾选可安装的插件会为此 Space 安装，并为新 Bot 启用。",
   "bot.template.plugin.memberHint": "需要 Space 管理员安装此插件，你仍可先创建 Bot。",
   "bot.template.plugin.state.available": "可安装",
+  "bot.template.plugin.state.disabled": "已安装，已停用",
   "bot.template.plugin.state.installed": "已安装",
   "bot.template.plugin.state.unknown": "无法获取",
   "bot.template.plugin.unavailableNote":

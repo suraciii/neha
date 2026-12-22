@@ -637,11 +637,14 @@ const app = {
   "bot.template.drawer.skill.references": "References ({count})",
   "bot.template.drawer.skill.scripts": "Scripts ({count})",
   "bot.template.drawer.skill.scriptsWarning": "These scripts run only after you approve them.",
+  "bot.template.plugin.disabledHint":
+    "This plugin is installed in this Space but is turned off. A Space Admin needs to enable it before the new Bot can use it.",
   "bot.template.plugin.installNote":
     "Choosing an available plugin installs it for the Space and enables it for the new Bot.",
   "bot.template.plugin.memberHint":
     "A Space Admin needs to install this plugin. You can still create the Bot.",
   "bot.template.plugin.state.available": "Available to install",
+  "bot.template.plugin.state.disabled": "Installed, disabled",
   "bot.template.plugin.state.installed": "Installed",
   "bot.template.plugin.state.unknown": "Not available",
   "bot.template.plugin.unavailableNote":

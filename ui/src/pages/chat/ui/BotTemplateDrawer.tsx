@@ -10,16 +10,18 @@ import {
   type BotTemplateCardReference,
   type BotTemplateImportResult,
   type BotTemplatePreviewResult,
+  botTemplateExport,
   botTemplateImport,
   buildEditedBotTemplate,
   countTemplateScripts,
   downloadBotTemplateBytes,
-  downloadBotTemplateFile,
   hardTemplateWarnings,
   parseBotTemplateBytes,
   previewBotTemplate,
+  saveBotTemplateFile,
   serializeBotTemplate,
   softTemplateWarnings,
+  type TemplateSecretHit,
   templateErrorText,
   uploadBotTemplateBytes,
 } from "../model/botTemplate";
@@ -86,7 +88,10 @@ export default function BotTemplateDrawer(props: BotTemplateDrawerProps) {
   const [selectedPlugins, setSelectedPlugins] = createSignal<ReadonlySet<string>>(
     new Set<string>(),
   );
-  const [confirmed, setConfirmed] = createSignal(false);
+  const [warnings, setWarnings] = createSignal<TemplateSecretHit[]>([]);
+  const [rawBlocked, setRawBlocked] = createSignal(false);
+  const [revision, setRevision] = createSignal(0);
+  const [confirmedRevision, setConfirmedRevision] = createSignal<number | null>(null);
   const [working, setWorking] = createSignal(false);
   const [actionError, setActionError] = createSignal<string | null>(null);
   const [downloadedName, setDownloadedName] = createSignal<string | null>(null);
@@ -111,9 +116,12 @@ export default function BotTemplateDrawer(props: BotTemplateDrawerProps) {
       setLoadError(null);
       setTemplate(null);
       setPreview(null);
+      setWarnings([]);
+      setRawBlocked(false);
+      setRevision(0);
+      setConfirmedRevision(null);
       setActionError(null);
       setDownloadedName(null);
-      setConfirmed(false);
       setWorking(false);
       setExcludedGuidelines(new Set<number>());
       setExcludedSkills(new Set<number>());
@@ -133,6 +141,18 @@ export default function BotTemplateDrawer(props: BotTemplateDrawerProps) {
             return;
           }
           setPreview(checked);
+          setWarnings(checked.warnings);
+          const blocked = checked.hard_blocked || hardTemplateWarnings(checked.warnings).length > 0;
+          setRawBlocked(blocked);
+          if (blocked) {
+            // A hard-blocked scan hides every raw template field; only the
+            // masked findings stay visible.
+            setTemplate(null);
+            setName("");
+            setDescription("");
+            setSelectedPlugins(new Set<string>());
+            return;
+          }
           setTemplate(parsed);
           setName(parsed.name);
           setDescription(parsed.description);
@@ -153,10 +173,23 @@ export default function BotTemplateDrawer(props: BotTemplateDrawerProps) {
     },
   );
 
-  const warnings = () => preview()?.warnings ?? [];
-  const hardBlocked = () =>
-    preview()?.hard_blocked === true || hardTemplateWarnings(warnings()).length > 0;
+  const hardBlocked = () => rawBlocked() || hardTemplateWarnings(warnings()).length > 0;
+  // Raw template contents render only after an unblocked preview loaded. A
+  // hard-blocked preview keeps them out of the DOM and shows the masked
+  // findings and blocked state alone.
+  const visibleTemplate = () => (rawBlocked() ? null : template());
   const softWarnings = () => softTemplateWarnings(warnings());
+
+  // Any edit invalidates the scan and any earlier confirmation: the download
+  // flow uploads and exports again so the Space's scan is authoritative for the
+  // exact template the User sees now.
+  function markEdited(): void {
+    setRevision((value) => value + 1);
+    setConfirmedRevision(null);
+    setActionError(null);
+    setDownloadedName(null);
+    if (mode() === "draft") setWarnings([]);
+  }
   const instructionsOnly = () => preview()?.skills_instructions_only === true;
   const scripts = () => {
     const checked = preview();
@@ -175,11 +208,11 @@ export default function BotTemplateDrawer(props: BotTemplateDrawerProps) {
   const nameMissing = () => name().trim() === "";
 
   const canSubmit = () => {
-    if (loading() || working() || template() === null) return false;
+    if (loading() || working() || rawBlocked() || template() === null) return false;
     if (mode() === "import" && preview() === null) return false;
     if (nameMissing()) return false;
     if (hardBlocked()) return false;
-    if (softWarnings().length > 0 && !confirmed()) return false;
+    if (softWarnings().length > 0 && confirmedRevision() !== revision()) return false;
     if (mode() === "import" && unavailableComputer()) return false;
     return true;
   };
@@ -212,12 +245,34 @@ export default function BotTemplateDrawer(props: BotTemplateDrawerProps) {
   async function runDownload(): Promise<void> {
     const current = editedTemplate();
     if (current === null || working()) return;
+    const attemptRevision = revision();
     setWorking(true);
     setActionError(null);
     setDownloadedName(null);
     try {
+      // The Space validates and scans the upload; the export answer's warnings
+      // are the authoritative scan for this exact revision.
       const uploaded = await uploadBotTemplateBytes(serializeBotTemplate(current));
-      const exported = await downloadBotTemplateFile(props.commands, props.bot, uploaded.file);
+      const exported = await botTemplateExport(props.commands, {
+        bot: props.bot,
+        file: uploaded.file,
+      });
+      if (attemptRevision !== revision()) return;
+      setWarnings(exported.warnings);
+      if (hardTemplateWarnings(exported.warnings).length > 0) {
+        setActionError(t("bot.template.warnings.hardBlocked"));
+        return;
+      }
+      if (
+        softTemplateWarnings(exported.warnings).length > 0 &&
+        confirmedRevision() !== attemptRevision
+      ) {
+        // Show the new findings and wait for confirmation of this revision;
+        // nothing downloads on this press.
+        return;
+      }
+      const bytes = await downloadBotTemplateBytes(exported.file);
+      saveBotTemplateFile(exported.file_name, bytes);
       setDownloadedName(exported.file_name);
     } catch (reason) {
       setActionError(templateErrorText(reason));
@@ -267,7 +322,7 @@ export default function BotTemplateDrawer(props: BotTemplateDrawerProps) {
     <DialogShell
       title={title()}
       closeLabel={t("common.close")}
-      size="xl"
+      size="lg"
       class="bot-template-drawer"
       bodyClass="bot-template-drawer__body"
       busy={working()}
@@ -293,7 +348,10 @@ export default function BotTemplateDrawer(props: BotTemplateDrawerProps) {
           </p>
         )}
       </Show>
-      <Show when={template()}>
+      <Show when={rawBlocked()}>
+        <BotTemplateWarnings warnings={warnings()} hardBlocked={true} />
+      </Show>
+      <Show when={visibleTemplate()}>
         {(current) => (
           <>
             <Show when={mode() === "draft"}>
@@ -311,7 +369,10 @@ export default function BotTemplateDrawer(props: BotTemplateDrawerProps) {
                 maxlength={120}
                 value={name()}
                 disabled={working()}
-                onInput={(event) => setName(event.currentTarget.value)}
+                onInput={(event) => {
+                  setName(event.currentTarget.value);
+                  markEdited();
+                }}
               />
             </Field>
             <Field forId={descriptionId} label={t("bot.settings.description")}>
@@ -324,7 +385,10 @@ export default function BotTemplateDrawer(props: BotTemplateDrawerProps) {
                 readonly={mode() === "import"}
                 disabled={working()}
                 onInput={(event) => {
-                  if (mode() === "draft") setDescription(event.currentTarget.value);
+                  if (mode() === "draft") {
+                    setDescription(event.currentTarget.value);
+                    markEdited();
+                  }
                 }}
               />
             </Field>
@@ -364,13 +428,18 @@ export default function BotTemplateDrawer(props: BotTemplateDrawerProps) {
               excludedSkills={excludedSkills()}
               onToggleGuideline={
                 mode() === "draft"
-                  ? (index, checked) =>
-                      setExcludedGuidelines((set) => toggleKey(set, index, checked))
+                  ? (index, checked) => {
+                      setExcludedGuidelines((set) => toggleKey(set, index, checked));
+                      markEdited();
+                    }
                   : undefined
               }
               onToggleSkill={
                 mode() === "draft"
-                  ? (index, checked) => setExcludedSkills((set) => toggleKey(set, index, checked))
+                  ? (index, checked) => {
+                      setExcludedSkills((set) => toggleKey(set, index, checked));
+                      markEdited();
+                    }
                   : undefined
               }
               disabled={working()}
@@ -379,9 +448,10 @@ export default function BotTemplateDrawer(props: BotTemplateDrawerProps) {
               <BotTemplateRecommendedPlugins
                 plugins={current().recommended_plugins ?? []}
                 excluded={excludedPlugins()}
-                onToggle={(pluginId, checked) =>
-                  setExcludedPlugins((set) => toggleKey(set, pluginId, checked))
-                }
+                onToggle={(pluginId, checked) => {
+                  setExcludedPlugins((set) => toggleKey(set, pluginId, checked));
+                  markEdited();
+                }}
                 disabled={working()}
               />
             </Show>
@@ -391,9 +461,10 @@ export default function BotTemplateDrawer(props: BotTemplateDrawerProps) {
                   plugins={checked().plugins}
                   canInstallPlugins={checked().can_install_plugins}
                   selected={selectedPlugins()}
-                  onToggle={(pluginId, checked) =>
-                    setSelectedPlugins((set) => toggleSelected(set, pluginId, checked))
-                  }
+                  onToggle={(pluginId, checked) => {
+                    setSelectedPlugins((set) => toggleSelected(set, pluginId, checked));
+                    markEdited();
+                  }}
                   disabled={working()}
                 />
               )}
@@ -403,9 +474,9 @@ export default function BotTemplateDrawer(props: BotTemplateDrawerProps) {
               <Checkbox
                 class="bot-template-drawer__confirm"
                 name="template_confirm"
-                checked={confirmed()}
+                checked={confirmedRevision() === revision()}
                 disabled={working()}
-                onChange={(checked) => setConfirmed(checked)}
+                onChange={(checked) => setConfirmedRevision(checked ? revision() : null)}
               >
                 <span>{t("bot.template.warnings.confirm")}</span>
               </Checkbox>

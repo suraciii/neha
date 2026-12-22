@@ -8,9 +8,8 @@
 //! `bot-templates/` prefix, so no File route can read one by an arbitrary
 //! digest and the upload is not a general blob store.
 //!
-//! Uploading writes shared state, so a frozen Space or a Member who left is
-//! refused before the body is read. Downloading only reads, so it requires a
-//! current Member and nothing more.
+//! Uploading writes shared state, so a Member who left is refused before the
+//! body is read. Downloading requires the same current Member check.
 
 use std::sync::Arc;
 
@@ -56,7 +55,7 @@ pub(super) async fn upload_bot_template(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let context = server.command_context();
-    commands::admit_write_gate(&context, account.id, true, true).await?;
+    commands::admit_write_gate(&context, account.id, true).await?;
     let bytes = match body {
         Ok(bytes) => bytes,
         Err(BytesRejection::FailedToBufferBody(FailedToBufferBody::LengthLimitError(_))) => {
@@ -125,7 +124,7 @@ pub(super) async fn download_bot_template(
     PathParams(digest): PathParams<String>,
 ) -> Result<Response, ApiError> {
     let context = server.command_context();
-    commands::admit_write_gate(&context, account.id, false, true).await?;
+    commands::admit_write_gate(&context, account.id, true).await?;
     if !is_sha256(&digest) {
         return Err(ApiError::not_found("no such template file"));
     }
@@ -372,13 +371,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn template_uploads_enforce_the_size_cap_and_the_write_gate() {
+    async fn template_uploads_enforce_the_size_cap() {
         let (_directory, running) = running().await;
         let owner = sign_in(&running, "Owner").await;
         let url = running.url();
 
         let payload = template_bytes("Gate Cart", Vec::new());
-        let digest = neha::blob::digest(&payload);
         let uploaded = client()
             .post(format!("{url}/api/bot-template/files"))
             .bearer_auth(&owner)
@@ -402,27 +400,6 @@ mod tests {
             body["message"].as_str().unwrap().contains("2 MiB"),
             "{body}"
         );
-
-        // A pending legacy import freezes writes; an uploaded template still
-        // downloads because reads stay available.
-        running.test_fields().secrets.mark_legacy_import_pending();
-        let frozen = client()
-            .post(format!("{url}/api/bot-template/files"))
-            .bearer_auth(&owner)
-            .body(template_bytes("Frozen Cart", Vec::new()))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(frozen.status(), ClientStatus::SERVICE_UNAVAILABLE);
-        let still = client()
-            .get(format!("{url}/api/bot-template/files/{digest}"))
-            .bearer_auth(&owner)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(still.status(), ClientStatus::OK);
-        assert_eq!(still.headers()[CONTENT_TYPE], BOT_TEMPLATE_MEDIA_TYPE);
-        assert_eq!(still.bytes().await.unwrap().as_ref(), payload.as_slice());
 
         running.shutdown().await;
     }

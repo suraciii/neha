@@ -226,6 +226,10 @@ export default function ChatPage(props: ChatPageProps) {
     reference: BotTemplateCardReference,
     botId: string,
   ): Promise<string | null> {
+    if (reference.summary.soft_warnings > 0) {
+      setTemplateDrawer({ reference, bot: botId });
+      return null;
+    }
     try {
       await downloadBotTemplateFile(commands, botId, reference.file);
       return null;

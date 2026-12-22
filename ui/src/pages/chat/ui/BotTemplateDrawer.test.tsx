@@ -5,6 +5,7 @@ import type { Commands, Computer } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import type {
   BotTemplateCardReference,
+  BotTemplateExportResult,
   BotTemplateImportResult,
   BotTemplatePreviewResult,
   TemplateSecretHit,
@@ -114,13 +115,8 @@ interface FetchPlan {
   bytes?: Uint8Array;
   preview?: BotTemplatePreviewResult;
   uploadFile?: string;
-  exportResult?: {
-    file: string;
-    file_name: string;
-    name: string;
-    size: number;
-    warnings: [];
-  };
+  uploadError?: { status: number; code: string; message: string };
+  exportResult?: BotTemplateExportResult;
   exportBytes?: Uint8Array;
   importResult?: BotTemplateImportResult;
 }
@@ -132,6 +128,15 @@ function installFetch(plan: FetchPlan = {}) {
     const method = init?.method ?? "GET";
     calls.push({ url, method, body: init?.body, headers: init?.headers });
     if (method === "POST" && url === "/api/bot-template/files") {
+      if (plan.uploadError) {
+        return new Response(
+          JSON.stringify({ code: plan.uploadError.code, message: plan.uploadError.message }),
+          {
+            status: plan.uploadError.status,
+            headers: { "content-type": "application/json" },
+          },
+        );
+      }
       const body = init?.body as Uint8Array;
       return new Response(
         JSON.stringify({ file: plan.uploadFile ?? UPLOAD_DIGEST, size: body.byteLength }),
@@ -279,6 +284,17 @@ async function waitForLoaded(view: { baseElement: HTMLElement }) {
   );
 }
 
+async function waitForDrawerSettled(view: { baseElement: HTMLElement }) {
+  await waitFor(() => expect(document.querySelector(".bot-template-drawer")).not.toBeNull());
+  await waitFor(() =>
+    expect(view.baseElement.querySelector(".bot-template-drawer__status")).toBeNull(),
+  );
+}
+
+function confirmCheckbox(view: { baseElement: HTMLElement }): HTMLInputElement | null {
+  return view.baseElement.querySelector<HTMLInputElement>('input[name="template_confirm"]');
+}
+
 function primaryButton(): HTMLButtonElement {
   const button = document.querySelector<HTMLButtonElement>(
     ".bot-template-drawer .dialog__foot .btn--primary",
@@ -297,11 +313,19 @@ function softWarning(): TemplateSecretHit {
 }
 
 describe("BotTemplateDrawer in draft mode", () => {
-  it("loads the template, edits it, gates download on soft warnings, and downloads the re-exported file", async () => {
-    const commands = commandsFor({ preview: previewOf({ warnings: [softWarning()] }) });
+  const exportResult: BotTemplateExportResult = {
+    file: EXPORT_DIGEST,
+    file_name: "Cart.neha-bot",
+    name: "Cart Copy",
+    size: 22,
+    warnings: [softWarning()],
+  };
+
+  it("loads, edits, then downloads after confirming the export scan's soft warnings", async () => {
+    const commands = commandsFor({ exportResult });
     const { view, calls } = mountDrawer({
       commands: commands.commands,
-      plan: { preview: previewOf({ warnings: [softWarning()] }) },
+      plan: { exportResult },
     });
     await waitForLoaded(view);
 
@@ -309,9 +333,7 @@ describe("BotTemplateDrawer in draft mode", () => {
     expect(view.baseElement.textContent).toContain("Uncheck anything that should not be shared.");
     expect(view.baseElement.textContent).toContain("Answer in Chinese.");
     expect(view.baseElement.textContent).toContain("This template includes skill scripts.");
-    expect(view.baseElement.textContent).toContain("Possible personal details");
-    expect(view.baseElement.textContent).toContain("guidelines[0]");
-    expect(view.baseElement.textContent).toContain("a***@example.com");
+    expect(view.baseElement.textContent).not.toContain("Possible personal details");
     const name = view.baseElement.querySelector<HTMLInputElement>('input[name="template_name"]');
     const description = view.baseElement.querySelector<HTMLInputElement>(
       'input[name="template_description"]',
@@ -329,9 +351,7 @@ describe("BotTemplateDrawer in draft mode", () => {
       view.baseElement.querySelector<HTMLInputElement>('input[name="template_plugin_office"]')
         ?.checked,
     ).toBe(true);
-
-    // A soft warning needs confirmation before the primary action enables.
-    expect(primaryButton().disabled).toBe(true);
+    expect(primaryButton().disabled).toBe(false);
     expect(primaryButton().textContent).toBe("Download .neha-bot");
 
     typeInto(name, "Cart Copy");
@@ -343,15 +363,24 @@ describe("BotTemplateDrawer in draft mode", () => {
       view.baseElement.querySelector<HTMLInputElement>('input[name="template_guideline_1"]')
         ?.checked,
     ).toBe(false);
-    expect(primaryButton().disabled).toBe(true);
+    expect(confirmCheckbox(view)).toBeNull();
 
-    click(view.baseElement.querySelector('input[name="template_confirm"]'));
-    await waitFor(() => expect(primaryButton().disabled).toBe(false));
-
+    // The first press uploads and exports; the export answer's soft warning is
+    // authoritative for this revision and blocks the download until confirmed.
     click(primaryButton());
-    await waitFor(() => expect(view.baseElement.textContent).toContain("Downloaded Cart.neha-bot"));
+    await waitFor(() =>
+      expect(view.baseElement.textContent).toContain("Possible personal details"),
+    );
+    expect(view.baseElement.textContent).toContain("guidelines[0]");
+    expect(view.baseElement.textContent).toContain("a***@example.com");
+    expect(confirmCheckbox(view)?.checked).toBe(false);
+    expect(primaryButton().disabled).toBe(true);
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(anchorClicks).toEqual([]);
+    expect(calls.some((call) => call.url === `/api/bot-template/files/${EXPORT_DIGEST}`)).toBe(
+      false,
+    );
 
-    // The uploaded bytes hold the edits and omit every unchecked item.
     const upload = calls.find((call) => call.method === "POST");
     expect(upload?.url).toBe("/api/bot-template/files");
     const uploaded = JSON.parse(new TextDecoder().decode(upload?.body as Uint8Array)) as Record<
@@ -370,7 +399,6 @@ describe("BotTemplateDrawer in draft mode", () => {
     });
     expect(uploaded.skills).toBeUndefined();
     expect(uploaded.recommended_plugins).toBeUndefined();
-
     expect(commands.calls.map((call) => call.name)).toEqual([
       "bot_template_preview",
       "bot_template_export",
@@ -380,6 +408,15 @@ describe("BotTemplateDrawer in draft mode", () => {
       raw: false,
       file: UPLOAD_DIGEST,
     });
+
+    // Confirming the unchanged revision reruns the upload and export, then
+    // downloads the file the export returned.
+    click(confirmCheckbox(view));
+    await waitFor(() => expect(primaryButton().disabled).toBe(false));
+    click(primaryButton());
+    await waitFor(() => expect(view.baseElement.textContent).toContain("Downloaded Cart.neha-bot"));
+    expect(commands.calls.filter((call) => call.name === "bot_template_export")).toHaveLength(2);
+    expect(calls.filter((call) => call.method === "POST")).toHaveLength(2);
     expect(calls.some((call) => call.url === `/api/bot-template/files/${EXPORT_DIGEST}`)).toBe(
       true,
     );
@@ -387,7 +424,108 @@ describe("BotTemplateDrawer in draft mode", () => {
     expect(anchorClicks).toEqual([{ href: "blob:template", download: "Cart.neha-bot" }]);
   });
 
-  it("blocks download when the Space reports a hard block", async () => {
+  it("downloads directly after an edit when the export scan reports no soft warnings", async () => {
+    const exportResult: BotTemplateExportResult = {
+      file: EXPORT_DIGEST,
+      file_name: "Cart.neha-bot",
+      name: "Cart",
+      size: 22,
+      warnings: [],
+    };
+    const commands = commandsFor({ exportResult });
+    const { view } = mountDrawer({
+      commands: commands.commands,
+      plan: { exportResult },
+    });
+    await waitForLoaded(view);
+    typeInto(view.baseElement.querySelector('input[name="template_description"]'), "Clean cart.");
+    click(primaryButton());
+    await waitFor(() =>
+      expect(anchorClicks).toEqual([{ href: "blob:template", download: "Cart.neha-bot" }]),
+    );
+    expect(confirmCheckbox(view)).toBeNull();
+    expect(commands.calls.filter((call) => call.name === "bot_template_export")).toHaveLength(1);
+  });
+
+  it("confirms initial preview warnings, and an edit clears the confirmation and rescans", async () => {
+    const preview = previewOf({ warnings: [softWarning()] });
+    const commands = commandsFor({ preview, exportResult });
+    const { view, calls } = mountDrawer({
+      commands: commands.commands,
+      plan: { preview, exportResult },
+    });
+    await waitForLoaded(view);
+    expect(view.baseElement.textContent).toContain("Possible personal details");
+    expect(confirmCheckbox(view)?.checked).toBe(false);
+    expect(primaryButton().disabled).toBe(true);
+
+    click(confirmCheckbox(view));
+    await waitFor(() => expect(primaryButton().disabled).toBe(false));
+    click(primaryButton());
+    await waitFor(() => expect(anchorClicks).toHaveLength(1));
+    expect(commands.calls.filter((call) => call.name === "bot_template_export")).toHaveLength(1);
+    const downloads = () =>
+      calls.filter((call) => call.url === `/api/bot-template/files/${EXPORT_DIGEST}`).length;
+    expect(downloads()).toBe(1);
+
+    // An edit invalidates the stale findings and the earlier confirmation.
+    typeInto(
+      view.baseElement.querySelector('input[name="template_description"]'),
+      "Clean cart again.",
+    );
+    await waitFor(() =>
+      expect(view.baseElement.textContent).not.toContain("Possible personal details"),
+    );
+    expect(confirmCheckbox(view)).toBeNull();
+    expect(primaryButton().disabled).toBe(false);
+
+    // The next press rescans the edited template and needs a fresh confirm.
+    click(primaryButton());
+    await waitFor(() =>
+      expect(view.baseElement.textContent).toContain("Possible personal details"),
+    );
+    expect(confirmCheckbox(view)?.checked).toBe(false);
+    expect(primaryButton().disabled).toBe(true);
+    expect(commands.calls.filter((call) => call.name === "bot_template_export")).toHaveLength(2);
+    expect(downloads()).toBe(1);
+    expect(anchorClicks).toHaveLength(1);
+
+    click(confirmCheckbox(view));
+    await waitFor(() => expect(primaryButton().disabled).toBe(false));
+    click(primaryButton());
+    await waitFor(() => expect(anchorClicks).toHaveLength(2));
+    expect(commands.calls.filter((call) => call.name === "bot_template_export")).toHaveLength(3);
+  });
+
+  it("shows the upload refusal and downloads nothing when an edit hard-blocks the template", async () => {
+    const uploadError = {
+      status: 400,
+      code: "invalid_argument",
+      message: "the template carries credentials at description",
+    };
+    const commands = commandsFor({});
+    const { view, calls } = mountDrawer({
+      commands: commands.commands,
+      plan: { uploadError },
+    });
+    await waitForLoaded(view);
+    typeInto(
+      view.baseElement.querySelector('input[name="template_description"]'),
+      "Email me at a@example.com",
+    );
+    click(primaryButton());
+    await waitFor(() =>
+      expect(
+        view.baseElement.querySelector<HTMLElement>("[data-template-action-error]")?.textContent,
+      ).toBe(uploadError.message),
+    );
+    expect(calls.filter((call) => call.method === "POST")).toHaveLength(1);
+    expect(commands.calls.some((call) => call.name === "bot_template_export")).toBe(false);
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(anchorClicks).toEqual([]);
+  });
+
+  it("hides raw template contents and disables download when the preview reports a hard block", async () => {
     const hardPreview = previewOf({
       hard_blocked: true,
       warnings: [
@@ -404,10 +542,20 @@ describe("BotTemplateDrawer in draft mode", () => {
       commands: commands.commands,
       plan: { preview: hardPreview },
     });
-    await waitForLoaded(view);
-    expect(view.baseElement.textContent).toContain("Credentials found");
+    await waitForDrawerSettled(view);
+    await waitFor(() => expect(view.baseElement.textContent).toContain("Credentials found"));
     expect(view.baseElement.textContent).toContain("This template contains credentials");
+    expect(view.baseElement.textContent).toContain("instructions");
     expect(view.baseElement.textContent).toContain("sk-[redacted]");
+    // Raw template-derived text never renders for a blocked preview.
+    expect(view.baseElement.textContent).not.toContain("Answer in Chinese.");
+    expect(view.baseElement.textContent).not.toContain("Keeps a shopping list.");
+    expect(view.baseElement.textContent).not.toContain("Prefer Taobao.");
+    expect(view.baseElement.textContent).not.toContain("Compare two headphones.");
+    expect(view.baseElement.textContent).not.toContain("Connect email.");
+    expect(view.baseElement.querySelector('input[name="template_name"]')).toBeNull();
+    expect(view.baseElement.querySelector('input[name="template_description"]')).toBeNull();
+    expect(view.baseElement.querySelector('input[name="template_confirm"]')).toBeNull();
     expect(primaryButton().disabled).toBe(true);
     click(primaryButton());
     expect(calls.filter((call) => call.method === "POST")).toEqual([]);
@@ -554,6 +702,72 @@ describe("BotTemplateDrawer in import mode", () => {
       name: "Cart",
       plugins: [],
     });
+  });
+
+  const disabledInstalled = {
+    plugin_id: "office-off",
+    name: "Office",
+    reason: "For sheets.",
+    state: "available" as const,
+    installed_plugin: "pl-disabled",
+    can_install: false,
+  };
+
+  it("shows a disabled installed plugin with the enable note and no install choice for an Admin", async () => {
+    const preview = previewOf({
+      plugins: [disabledInstalled],
+      can_install_plugins: true,
+    });
+    const commands = commandsFor({ preview });
+    const onImported = vi.fn();
+    const { view } = mountDrawer({
+      reference: referenceOf({ mode: "import" }),
+      commands: commands.commands,
+      plan: { preview },
+      onImported,
+    });
+    await waitForLoaded(view);
+    const root = view.baseElement;
+    expect(root.querySelector('input[name="import_plugin_office-off"]')).toBeNull();
+    expect(root.textContent).toContain("Installed, disabled");
+    expect(root.textContent).toContain(
+      "This plugin is installed in this Space but is turned off. A Space Admin needs to enable it before the new Bot can use it.",
+    );
+    expect(root.textContent).not.toContain("A Space Admin needs to install this plugin");
+    expect(root.textContent).not.toContain("Choosing an available plugin installs it");
+    expect(root.textContent).not.toContain("Some plugins are not installed");
+    expect(primaryButton().disabled).toBe(false);
+
+    click(primaryButton());
+    await waitFor(() => expect(onImported).toHaveBeenCalled());
+    expect(commands.calls.find((call) => call.name === "bot_template_import")?.args).toEqual({
+      file: FILE_DIGEST,
+      name: "Cart",
+      plugins: [],
+    });
+  });
+
+  it("keeps the disabled enable note for a Member without the admin-install hint", async () => {
+    const preview = previewOf({
+      plugins: [disabledInstalled],
+      can_install_plugins: false,
+    });
+    const commands = commandsFor({ preview });
+    const { view } = mountDrawer({
+      reference: referenceOf({ mode: "import" }),
+      commands: commands.commands,
+      plan: { preview },
+    });
+    await waitForLoaded(view);
+    const root = view.baseElement;
+    expect(root.querySelector('input[name="import_plugin_office-off"]')).toBeNull();
+    expect(root.textContent).toContain("Installed, disabled");
+    expect(root.textContent).toContain(
+      "This plugin is installed in this Space but is turned off. A Space Admin needs to enable it before the new Bot can use it.",
+    );
+    expect(root.textContent).not.toContain("A Space Admin needs to install this plugin");
+    expect(root.textContent).not.toContain("Some plugins are not installed");
+    expect(primaryButton().disabled).toBe(false);
   });
 
   it("keeps a member's available plugin disabled with the Admin hint", async () => {

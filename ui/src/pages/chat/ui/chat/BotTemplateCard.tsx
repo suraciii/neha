@@ -1,11 +1,11 @@
 import { createSignal, Show } from "solid-js";
+import { BotAvatar } from "@/entities/bot";
 import type { Card } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Badge from "@/shared/ui/Badge";
-import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
+import { CardPlaceholder } from "@/shared/ui/CardPlaceholder";
 import Icon from "@/shared/ui/Icon";
-import { CardPlaceholder } from "@/shared/ui/PageViewer";
 import { type BotTemplateCardReference, botTemplateCardReference } from "../../model/botTemplate";
 import "./BotTemplateCard.css";
 
@@ -94,6 +94,19 @@ export default function BotTemplateCard(props: BotTemplateCardProps) {
       });
   }
 
+  // A draft whose scan reported soft warnings is downloaded only after the
+  // review drawer confirms them for the current contents; the primary press
+  // opens that drawer instead of exporting the card's digest directly.
+  function onPrimaryAction(): void {
+    const current = reference();
+    if (!current) return;
+    if (current.summary.soft_warnings > 0) {
+      props.onViewDetails?.(current);
+      return;
+    }
+    download();
+  }
+
   return (
     <Show when={reference()} fallback={<CardPlaceholder kind={props.card.kind} />}>
       {(parsed) => (
@@ -157,7 +170,7 @@ export default function BotTemplateCard(props: BotTemplateCardProps) {
                 icon="download"
                 loading={downloading()}
                 disabled={downloading()}
-                onClick={download}
+                onClick={onPrimaryAction}
               >
                 {t("bot.template.card.download")}
               </Button>
