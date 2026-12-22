@@ -101,6 +101,7 @@ export default function BoardLibrary(props: BoardLibraryProps) {
     point: { x: number; y: number } | null;
   } | null>(null);
   const [confirmFile, setConfirmFile] = createSignal<FileSummary | null>(null);
+  const [exportingPage, setExportingPage] = createSignal<string | null>(null);
   const pageOverlay = createBoardPageOverlay(() => props.board.board);
 
   let fileInput: HTMLInputElement | undefined;
@@ -108,6 +109,7 @@ export default function BoardLibrary(props: BoardLibraryProps) {
   let generation = 0;
   let uploadGeneration = 0;
   let deleteGeneration = 0;
+  let exportGeneration = 0;
   // Pin writes in flight, by the Board they name: a switch to another Board
   // reads its own pins while the previous Board's write is still on its way.
   const pinWrites = new Map<string, number>();
@@ -121,6 +123,7 @@ export default function BoardLibrary(props: BoardLibraryProps) {
     generation += 1;
     uploadGeneration += 1;
     deleteGeneration += 1;
+    exportGeneration += 1;
   });
 
   const writable = () => canPostBoard(props.board, props.account) && !props.board.archived;
@@ -300,6 +303,8 @@ export default function BoardLibrary(props: BoardLibraryProps) {
         setDeletingFile(null);
         setPageMenu(null);
         setConfirmFile(null);
+        setExportingPage(null);
+        exportGeneration += 1;
       }
       void load(board, commands);
     },
@@ -542,11 +547,13 @@ export default function BoardLibrary(props: BoardLibraryProps) {
         id: "export",
         label: t("page.export.download"),
         icon: "download",
+        disabled: exportingPage() !== null,
         onSelect: () => void exportPage(page),
       },
       {
         id: "pin",
-        label: t(pinned ? "boards.library.unpin" : "boards.library.pin", { name: page.title }),
+        label: t(pinned ? "bot.library.unpinShort" : "bot.library.pinShort"),
+        ariaLabel: t(pinned ? "boards.library.unpin" : "boards.library.pin", { name: page.title }),
         icon: "pin",
         onSelect: () => void togglePin("page", page.id, page.title, anchor),
       },
@@ -556,13 +563,20 @@ export default function BoardLibrary(props: BoardLibraryProps) {
   // The Page's current HTML as an attachment; a refusal shows in the Library's
   // own error banner instead of disappearing.
   async function exportPage(page: PageSummary): Promise<void> {
+    if (exportingPage() !== null) return;
     const board = props.board.board;
+    const op = ++exportGeneration;
     setActionError(null);
+    setExportingPage(page.id);
     try {
       await downloadPageHtml(page.id, page.current_version, page.title);
     } catch {
-      if (!disposed && props.board.board === board) {
+      if (!disposed && op === exportGeneration && props.board.board === board) {
         setActionError(t("page.export.download.failed"));
+      }
+    } finally {
+      if (!disposed && op === exportGeneration && props.board.board === board) {
+        setExportingPage(null);
       }
     }
   }
@@ -605,7 +619,10 @@ export default function BoardLibrary(props: BoardLibraryProps) {
           type="button"
           aria-label={t("boards.library.page", { name: page.title })}
           aria-keyshortcuts="ContextMenu Shift+F10"
-          onClick={(event) => pageOverlay.open(page.id, event.currentTarget)}
+          onClick={(event) => {
+            setPageMenu(null);
+            pageOverlay.open(page.id, event.currentTarget);
+          }}
           onContextMenu={(event) => {
             const root = event.currentTarget;
             if (shouldYieldToNativeContextMenu(event)) return;
@@ -645,7 +662,8 @@ export default function BoardLibrary(props: BoardLibraryProps) {
       const canRemove = canDeleteBoardFile(props.board, props.account, file);
       return {
         pin: {
-          label: t(pinned ? "boards.library.unpin" : "boards.library.pin", { name: file.name }),
+          label: t(pinned ? "bot.library.unpinShort" : "bot.library.pinShort"),
+          ariaLabel: t(pinned ? "boards.library.unpin" : "boards.library.pin", { name: file.name }),
           onToggle: () => {
             const focused = document.activeElement;
             void togglePin(
@@ -659,6 +677,7 @@ export default function BoardLibrary(props: BoardLibraryProps) {
         remove: canRemove
           ? {
               label: t("boards.library.remove"),
+              ariaLabel: t("boards.library.removeFile", { name: file.name }),
               disabled: deletingFile() !== null,
               onSelect: () => setConfirmFile(file),
             }
@@ -951,6 +970,7 @@ export default function BoardLibrary(props: BoardLibraryProps) {
               </Show>
               <MenuItem
                 label={action.label}
+                ariaLabel={action.ariaLabel}
                 icon={action.icon}
                 danger={action.danger}
                 disabled={action.disabled}

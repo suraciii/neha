@@ -35,6 +35,7 @@ export default function FileMenu(props: FileMenuProps) {
             </Show>
             <MenuItem
               label={action.label}
+              ariaLabel={action.ariaLabel}
               icon={action.icon}
               danger={action.danger}
               disabled={action.disabled}

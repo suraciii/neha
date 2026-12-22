@@ -14,6 +14,7 @@ export type FileMenuActionId =
 export interface FileMenuAction {
   id: FileMenuActionId;
   label: string;
+  ariaLabel?: string;
   icon: IconName;
   danger?: boolean;
   disabled?: boolean;
@@ -37,9 +38,9 @@ export interface FileMenuOptions {
   open?: (() => void) | null;
   save?: (() => void) | null;
   download?: (() => void) | null;
-  locate?: { label: string; onSelect: () => void } | null;
-  pin?: { label: string; disabled?: boolean; onToggle: () => void } | null;
-  remove?: { label: string; disabled?: boolean; onSelect: () => void } | null;
+  locate?: { label: string; ariaLabel?: string; onSelect: () => void } | null;
+  pin?: { label: string; ariaLabel?: string; disabled?: boolean; onToggle: () => void } | null;
+  remove?: { label: string; ariaLabel?: string; disabled?: boolean; onSelect: () => void } | null;
 }
 
 // The File actions in menu order: Preview, Open and Save as (desktop) or
@@ -49,7 +50,8 @@ export function fileMenuActions(options: FileMenuOptions): FileMenuAction[] {
   if (options.preview) {
     actions.push({
       id: "preview",
-      label: t(options.preview.kind === "pdf" ? "chat.file.viewPdf" : "chat.file.view", {
+      label: t("chat.file.previewShort"),
+      ariaLabel: t(options.preview.kind === "pdf" ? "chat.file.viewPdf" : "chat.file.view", {
         name: options.name,
       }),
       icon: "eye",
@@ -61,6 +63,7 @@ export function fileMenuActions(options: FileMenuOptions): FileMenuAction[] {
       actions.push({
         id: "open",
         label: t("file.open"),
+        ariaLabel: t("file.openNamed", { name: options.name }),
         icon: "external",
         disabled: options.busy,
         onSelect: options.open,
@@ -70,6 +73,7 @@ export function fileMenuActions(options: FileMenuOptions): FileMenuAction[] {
       actions.push({
         id: "save",
         label: t("file.saveAs"),
+        ariaLabel: t("file.saveAsNamed", { name: options.name }),
         icon: "download",
         disabled: options.busy,
         onSelect: options.save,
@@ -79,6 +83,7 @@ export function fileMenuActions(options: FileMenuOptions): FileMenuAction[] {
     actions.push({
       id: "download",
       label: t("chat.file.downloadShort"),
+      ariaLabel: t("chat.file.download", { name: options.name }),
       icon: "download",
       onSelect: options.download,
     });
@@ -87,6 +92,7 @@ export function fileMenuActions(options: FileMenuOptions): FileMenuAction[] {
     actions.push({
       id: "locate",
       label: options.locate.label,
+      ariaLabel: options.locate.ariaLabel,
       icon: "message",
       onSelect: options.locate.onSelect,
     });
@@ -95,6 +101,7 @@ export function fileMenuActions(options: FileMenuOptions): FileMenuAction[] {
     actions.push({
       id: "pin",
       label: options.pin.label,
+      ariaLabel: options.pin.ariaLabel,
       icon: "pin",
       disabled: options.pin.disabled,
       onSelect: options.pin.onToggle,
@@ -104,6 +111,7 @@ export function fileMenuActions(options: FileMenuOptions): FileMenuAction[] {
     actions.push({
       id: "remove",
       label: options.remove.label,
+      ariaLabel: options.remove.ariaLabel,
       icon: "trash",
       danger: true,
       separatorBefore: true,
@@ -133,14 +141,35 @@ export function fileKeepsNativeMenu(
   return !desktop && isSafeRasterImage(mediaType);
 }
 
-// A custom menu replaces the native one only when the browser's image menu is
-// not in charge and the File still has at least two meaningful actions.
+const NATIVE_IMAGE_TARGET =
+  "img, .file-card__preview, .file-card-row__preview, [data-native-image-menu]";
+
+// Whether a pointer or keyboard target sits on the browser's rendered image
+// itself rather than on a surrounding row's filename or text controls.
+export function targetKeepsNativeImageMenu(
+  target: EventTarget | null,
+  mediaType: string | null | undefined,
+  desktop: boolean,
+): boolean {
+  if (!fileKeepsNativeMenu(mediaType, desktop)) return false;
+  const element =
+    target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+  return element !== null && element.closest(NATIVE_IMAGE_TARGET) !== null;
+}
+
+// A custom menu replaces the native one only when it has at least two
+// meaningful actions and, when called for a whole-image card, the browser's
+// image menu is not in charge.
 export function fileMenuAvailable(input: {
   mediaType: string | null | undefined;
   desktop: boolean;
   actionCount: number;
+  imageSurfaceOnly?: boolean;
 }): boolean {
-  return !fileKeepsNativeMenu(input.mediaType, input.desktop) && input.actionCount >= 2;
+  if (input.actionCount < 2) return false;
+  return input.imageSurfaceOnly === true
+    ? !fileKeepsNativeMenu(input.mediaType, input.desktop)
+    : true;
 }
 
 // Hands the browser the File's own download route, the same URL the visible

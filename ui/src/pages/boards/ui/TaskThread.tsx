@@ -47,7 +47,7 @@ import { CardPlaceholder } from "@/shared/ui/CardPlaceholder";
 import EmptyState from "@/shared/ui/EmptyState";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
-import Markdown from "@/shared/ui/Markdown";
+import Markdown, { markdownToClipboard } from "@/shared/ui/Markdown";
 import { LoadingState } from "@/shared/ui/Spinner";
 import {
   ACTION_CARD_KIND,
@@ -70,7 +70,7 @@ import "./TaskThread.css";
 // The Task discussion's only added affordance: a light copy control for one
 // Message's text. It is not a context menu and never changes the Thread's
 // structure, Cards, or Files.
-function TaskMessageCopy(props: { text: string }) {
+function TaskMessageCopy(props: { text: string; markdown?: boolean }) {
   const feedback = createCopyFeedback();
   const label = () => {
     switch (feedback.state()) {
@@ -92,6 +92,14 @@ function TaskMessageCopy(props: { text: string }) {
         return "copy";
     }
   };
+  const copy = () => {
+    if (props.markdown) {
+      const rendered = markdownToClipboard(props.text);
+      void feedback.copyRich(rendered.html, rendered.plain);
+    } else {
+      void feedback.copy(props.text);
+    }
+  };
   return (
     <>
       <IconButton
@@ -100,7 +108,7 @@ function TaskMessageCopy(props: { text: string }) {
         size="sm"
         label={label()}
         data-state={feedback.state()}
-        onClick={() => void feedback.copy(props.text)}
+        onClick={copy}
       />
       <span class="sr-only" role="status" aria-live="polite">
         {feedback.state() === "copied"
@@ -1333,7 +1341,10 @@ export default function TaskThread(props: TaskThreadProps) {
                           <span class="task-dialog__author">{authorName(message)}</span>
                           <span class="task-dialog__time">{dateTimeLabel(message.at)}</span>
                           <Show when={message.text.trim() !== ""}>
-                            <TaskMessageCopy text={message.text} />
+                            <TaskMessageCopy
+                              text={message.text}
+                              markdown={message.author.kind === "bot"}
+                            />
                           </Show>
                         </header>
                         <Show

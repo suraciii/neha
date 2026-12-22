@@ -821,6 +821,7 @@ export default function Roster(props: RosterProps) {
             event.stopPropagation();
             return;
           }
+          if (rowMenu() !== null) closeRowMenu(false);
           activate();
         },
         onMouseDown: (event: MouseEvent & { currentTarget: HTMLButtonElement }) => {
@@ -913,12 +914,21 @@ export default function Roster(props: RosterProps) {
       ) ?? null
     );
   };
-  // A Board removed by another client while its row menu is open closes the
-  // menu instead of leaving a dead anchor and a stranded `rowMenu`.
+  // A Bot, Group, or Board removed by another client while its row menu is
+  // open closes the menu instead of leaving a dead anchor and stranded state.
   createEffect(
-    () => rowMenu()?.kind === "board" && boardMenuBoard() === null,
+    () => {
+      const menu = rowMenu();
+      if (menu === null) return false;
+      if (menu.kind === "board") return boardMenuBoard() === null;
+      if (menu.kind === "bot") return !props.bots.some((bot) => bot.id === menu.id);
+      return !(props.groups ?? []).some((group) => group.id === menu.id);
+    },
     (orphaned) => {
-      if (orphaned) closeRowMenu(false);
+      if (orphaned) {
+        setRowMenu(null);
+        setRowMenuError(null);
+      }
     },
   );
 
@@ -1735,7 +1745,10 @@ export default function Roster(props: RosterProps) {
               activeBoardId={props.activeBoardId}
               account={props.account}
               attention={props.attention}
-              onBoard={props.onBoard}
+              onBoard={(board) => {
+                if (rowMenu() !== null) closeRowMenu(false);
+                props.onBoard?.(board);
+              }}
               onBoardRequests={props.onBoardRequests}
               showArchived={showArchivedBoards()}
               onShowArchived={setShowArchivedBoards}
