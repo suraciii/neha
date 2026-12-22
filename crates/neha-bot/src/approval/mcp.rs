@@ -145,12 +145,12 @@ const READ_VERBS: [&str; 23] = [
 
 /// The write verbs that are also ordinary objects of a read.
 ///
-/// `get_draft` and `list_labels` read; `draft_reply` and `label_message`
-/// write. Only a name whose first verb is a read and whose remaining write
-/// verbs are these objects is read.
-const MAIL_OBJECT_VERBS: [&str; 11] = [
-    "draft", "drafts", "flag", "flags", "label", "labels", "spam", "star", "stars", "trash",
-    "trashed",
+/// `get_draft`, `list_labels`, and `get_commit` read; `draft_reply`,
+/// `label_message`, and `commit_changes` write. Only a name whose first verb
+/// is a read and whose remaining write verbs are these objects is read.
+const READ_OBJECT_VERBS: [&str; 13] = [
+    "commit", "commits", "draft", "drafts", "flag", "flags", "label", "labels", "spam", "star",
+    "stars", "trash", "trashed",
 ];
 
 /// Returns whether a server's tool reads without changing anything.
@@ -177,13 +177,13 @@ pub fn mcp_tool_is_read_only(
     if composite {
         return false;
     }
-    // A read verb may take a mail object that is also a write verb.
+    // A read verb may take an object whose name is also a write verb.
     if let Some(first) = tokens.first()
         && READ_VERBS.contains(&first.as_str())
         && tokens[1..]
             .iter()
             .filter(|token| WRITE_VERBS.contains(&token.as_str()))
-            .all(|token| MAIL_OBJECT_VERBS.contains(&token.as_str()))
+            .all(|token| READ_OBJECT_VERBS.contains(&token.as_str()))
     {
         return true;
     }

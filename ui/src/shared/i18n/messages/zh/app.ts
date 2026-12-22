@@ -1464,7 +1464,8 @@ const app: Record<AppKey, string> = {
   "package.keywords.excalidraw": "流程图 画图 白板 手绘 草图 示意图 图表",
   "package.keywords.fastmail": "邮箱 邮件 收件箱 发信 回复 草稿 审阅",
   "package.keywords.gmail": "邮箱 邮件 收件箱 发信 回复 草稿 总结",
-  "package.keywords.github": "GitHub 代码托管 仓库 议题 问题 拉取请求 合并请求 代码评审 分支",
+  "package.keywords.github":
+    "GitHub 代码托管 仓库 议题 问题 拉取请求 合并请求 代码评审 分支 持续集成 检查 提交 提交记录",
   "package.keywords.linear": "任务 项目 问题 计划 进度 管理",
   "package.keywords.notion": "笔记 文档 表格 页面 数据库 知识库",
   "package.keywords.office":

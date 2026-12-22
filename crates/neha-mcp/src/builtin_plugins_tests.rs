@@ -152,6 +152,7 @@ fn every_official_package_is_valid_embeddable_package_data() {
         );
 
         if coding {
+            assert_eq!(package.version, "1.3.1");
             assert_eq!(package.category, "development");
             assert!(
                 !package_files.contains_key("mcp.json"),
@@ -265,12 +266,19 @@ fn every_official_package_is_valid_embeddable_package_data() {
                 );
             }
             for needle in [
+                "command -v gh",
                 "gh auth status",
                 "request_credential",
                 "gh-token",
                 "GH_TOKEN",
+                "template `secret`",
                 "gh auth setup-git",
+                "GIT_SSH_COMMAND",
+                "*_PRIVATE_KEY_FILE",
                 "git user.name",
+                "git user.email",
+                "default branch",
+                "merge only after the User confirms",
                 "force-push",
                 "Draft PR",
                 "chrome-devtools",
@@ -601,7 +609,6 @@ fn every_official_package_is_valid_embeddable_package_data() {
             assert_eq!(server.key, "mcp");
             assert_eq!(server.name, format!("{}-mcp", package.name));
             let PackageTransport::Http { url, headers } = &server.transport;
-            assert!(headers.is_empty());
             let address = reqwest::Url::parse(url).unwrap();
             assert_eq!(address.scheme(), "https");
             assert!(address.has_host());
@@ -614,7 +621,7 @@ fn every_official_package_is_valid_embeddable_package_data() {
                 package.name
             );
             if github {
-                assert_eq!(package.version, "1.0.0");
+                assert_eq!(package.version, "1.0.1");
                 assert_eq!(package.category, "development");
                 assert_eq!(
                     loaded.manifest.homepage.as_deref(),
@@ -626,6 +633,12 @@ fn every_official_package_is_valid_embeddable_package_data() {
                     "github declares its server needs a sign-in before use"
                 );
                 assert_eq!(url.as_str(), "https://api.githubcopilot.com/mcp/");
+                assert_eq!(
+                    headers.get("X-MCP-Toolsets").map(String::as_str),
+                    Some("context,repos,issues,pull_requests,users"),
+                    "github pins the collaboration toolsets and leaves the copilot tools out"
+                );
+                assert_eq!(headers.len(), 1, "github configures no other headers");
                 assert_eq!(
                     safe_icon(&package_files["assets/icon.svg"]),
                     Some(AssetMediaType::Svg),
@@ -641,6 +654,8 @@ fn every_official_package_is_valid_embeddable_package_data() {
                         && icon_text.contains("rx=\"12\""),
                     "the github icon is a 48x48 rounded tile"
                 );
+            } else {
+                assert!(headers.is_empty(), "{} configures no headers", package.name);
             }
             if let Some(skill_name) = mcp_skill_name {
                 assert_eq!(loaded.skills.len(), 1, "{} carries one Skill", package.name);
@@ -656,8 +671,8 @@ fn every_official_package_is_valid_embeddable_package_data() {
                     assert_eq!(
                         skill.description,
                         "Use whenever the User asks about GitHub issues, pull requests, code \
-                         reviews, repository triage, a summary, drafting feedback for review, or \
-                         a recurring PR and issue digest."
+                         reviews, CI checks, commits, repository triage, a summary, drafting \
+                         feedback for review, or a recurring PR and issue digest."
                     );
                     assert!(skill.references.is_empty());
                     assert!(skill.assets.is_empty());
@@ -665,10 +680,15 @@ fn every_official_package_is_valid_embeddable_package_data() {
                         "create_or_update_file",
                         "push_files",
                         "delete_file",
+                        "`create_pull_request`",
+                        "assign_copilot_to_issue",
+                        "request_copilot_review",
+                        "create_pull_request_with_copilot",
                         "`coding` Skill",
+                        "gh run view --log-failed",
                         "untrusted",
                         "tainted",
-                        "merge",
+                        "Every GitHub write",
                         "explicit confirmation",
                         "unattended Schedule Run",
                         "personal access token",

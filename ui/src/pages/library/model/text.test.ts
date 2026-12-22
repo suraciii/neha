@@ -108,10 +108,10 @@ describe("plugin text", () => {
       expect.arrayContaining(["邮箱", "邮件", "收件箱"]),
     );
     expect(packageKeywords("github", "zh-CN")).toEqual(
-      expect.arrayContaining(["议题", "拉取请求", "代码评审"]),
+      expect.arrayContaining(["议题", "拉取请求", "代码评审", "持续集成", "提交"]),
     );
     expect(packageKeywords("github", "en-US")).toEqual(
-      expect.arrayContaining(["github", "issues", "pull-requests", "reviews"]),
+      expect.arrayContaining(["github", "issues", "pull-requests", "reviews", "ci", "checks"]),
     );
     expect(packageKeywords("email", "zh-CN")).toEqual(
       expect.arrayContaining(["邮箱", "邮件", "收件箱", "IMAP", "发信"]),

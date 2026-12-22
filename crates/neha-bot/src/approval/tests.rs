@@ -582,6 +582,28 @@ fn an_email_write_tool_name_is_a_write_even_when_the_server_claims_read_only() {
 }
 
 #[test]
+fn a_commit_read_tool_name_is_read_while_commit_actions_are_writes() {
+    // `commit` and `commits` are also objects of a read: a history viewer
+    // reads, while a tool whose action commits is still a write.
+    for name in [
+        "get_commit",
+        "list_commits",
+        "get_commits",
+        "get_commit_diff",
+    ] {
+        assert!(mcp_tool_is_read_only(name, None, false), "{name}");
+        assert!(mcp_tool_is_read_only(name, Some(true), false), "{name}");
+    }
+    for name in ["commit", "commit_changes", "create_commit"] {
+        assert!(!mcp_tool_is_read_only(name, None, false), "{name}");
+        assert!(
+            !mcp_tool_is_read_only(name, Some(true), false),
+            "{name} is mislabelled read-only"
+        );
+    }
+}
+
+#[test]
 fn an_allow_rule_never_makes_an_ambiguous_form_ask() {
     let allow_shell = |prefix: &str| RuleView {
         effect: RuleEffect::Allow,

@@ -1525,7 +1525,7 @@ const app = {
   "package.keywords.fastmail": "email mail inbox reply draft send",
   "package.keywords.gmail": "email mail inbox reply draft summarize",
   "package.keywords.github":
-    "github git issue issues pull-request pull-requests review reviews repository repositories code",
+    "github git issue issues pull-request pull-requests review reviews repository repositories code checks ci commit commits",
   "package.keywords.linear": "task tasks project issue issues planning progress",
   "package.keywords.notion": "notes note docs document wiki database table",
   "package.keywords.office":

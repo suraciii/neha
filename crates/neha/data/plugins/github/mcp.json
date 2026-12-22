@@ -3,7 +3,10 @@
   "mcpServers": {
     "mcp": {
       "type": "streamable-http",
-      "url": "https://api.githubcopilot.com/mcp/"
+      "url": "https://api.githubcopilot.com/mcp/",
+      "headers": {
+        "X-MCP-Toolsets": "context,repos,issues,pull_requests,users"
+      }
     }
   }
 }

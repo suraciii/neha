@@ -239,7 +239,7 @@ static PACKAGES: LazyLock<[BuiltinPackage; 12]> = LazyLock::new(|| {
         ),
         package(
             "coding",
-            "1.3.0",
+            "1.3.1",
             "Drive coding agents (dsh, pi, Claude Code, Codex, Antigravity, OpenCode) to read, change, and verify software, and install or configure them on your Computer.",
             "development",
             &[
@@ -296,7 +296,7 @@ static PACKAGES: LazyLock<[BuiltinPackage; 12]> = LazyLock::new(|| {
         ),
         package(
             "github",
-            "1.0.0",
+            "1.0.1",
             "Inspect GitHub issues, pull requests, code reviews, and repositories from Neha.",
             "development",
             &[

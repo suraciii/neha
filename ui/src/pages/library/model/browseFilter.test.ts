@@ -124,6 +124,7 @@ describe("Discover filtering", () => {
       ["github", "议题"],
       ["github", "拉取请求"],
       ["github", "代码评审"],
+      ["github", "持续集成"],
       ["notion", "表格"],
     ] as const) {
       expect(
