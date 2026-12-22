@@ -17,7 +17,9 @@ pub fn spawn(server: Arc<SpaceServer>, mut cursor: Seq) -> JoinHandle<()> {
         && (server
             .plane
             .flag_enabled(neha::flags::FeatureFlag::ChannelWeixin)
-            || server.channels.kind_enabled(ChannelKind::Telegram));
+            || server
+                .plane
+                .flag_enabled(neha::flags::FeatureFlag::ChannelTelegram));
     if !any_channel_enabled {
         return tokio::spawn(async {});
     }

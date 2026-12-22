@@ -34,7 +34,6 @@ use neha_space::channel::offline::{OfflineBackend, OfflineSpace};
 use neha_space::channel::{
     ChannelCallback, ChannelInbound, InboundFile, POLLER_LEASE_US, STATUS_ACTIVE, STATUS_PAUSED,
     STATUS_REAUTH_REQUIRED, now_micros, reconcile_interval, secret_name_for,
-    telegram_enabled_from_env,
 };
 use neha_space::home::Home;
 
@@ -197,13 +196,13 @@ fn poll_task_matches(task: &PollTask, generation: i64, pod_id: &str) -> bool {
 }
 
 fn kind_enabled(hosting: &DeploymentRuntime, kind: ChannelKind) -> bool {
-    match kind {
-        ChannelKind::Weixin => hosting.feature_flags.is_enabled(
-            neha::flags::FeatureFlag::ChannelWeixin,
-            neha::flags::LabsOverride::default(),
-        ),
-        ChannelKind::Telegram => telegram_enabled_from_env(),
-    }
+    let flag = match kind {
+        ChannelKind::Weixin => neha::flags::FeatureFlag::ChannelWeixin,
+        ChannelKind::Telegram => neha::flags::FeatureFlag::ChannelTelegram,
+    };
+    hosting
+        .feature_flags
+        .is_enabled(flag, neha::flags::LabsOverride::default())
 }
 
 /// The deployment-wide reconciliation state.

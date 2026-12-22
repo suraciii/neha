@@ -2086,6 +2086,40 @@ async fn local_app_actions_require_the_computer_owner_at_approval_and_dispatch()
         ));
     }
     describe("local", owner);
+    // Without the `local_app_control` experimental feature enabled, even the
+    // Local Computer's owner is refused at approval and dispatch.
+    assert!(matches!(
+        recorder
+            .approve(1, &call, Id::new(), &[], false)
+            .await
+            .unwrap(),
+        neha_loop::Authorization::Refuse(ref reason)
+            if reason == neha::computer::LOCAL_APP_CONTROL_REFUSAL
+    ));
+    let refused_action = runtime
+        .execute(neha_loop::tools::action("app_windows", "{}").unwrap())
+        .await;
+    assert_eq!(refused_action.status, neha_computer::ActionStatus::Failed);
+    assert_eq!(
+        refused_action.output.text,
+        neha::computer::LOCAL_APP_CONTROL_REFUSAL
+    );
+
+    let mut owner_account = account(false);
+    owner_account.id = owner;
+    crate::commands::feature_flags::labs_set_command(
+        &space.context(),
+        &owner_account,
+        Id::new(),
+        "enable-local-app-control".into(),
+        neha::surface::LabsSet {
+            key: "local_app_control".to_owned(),
+            enabled: Some(true),
+        },
+    )
+    .await
+    .unwrap();
+
     assert!(matches!(
         recorder
             .approve(1, &call, Id::new(), &[], false)

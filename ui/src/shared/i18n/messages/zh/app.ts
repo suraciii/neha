@@ -2837,6 +2837,11 @@ const app: Record<AppKey, string> = {
   "settings.labs.space.note": "对当前 Space 的所有成员生效，功能可能随时调整或下线。",
   "settings.labs.space.singleNote": "对当前 Space 生效，功能可能随时调整或下线。",
   "settings.labs.title": "实验性功能",
+  "settings.labs.localAppControl.title": "本地应用控制",
+  "settings.labs.localAppControl.description": "允许 Bot 在已配对的本地电脑上查看并操作桌面应用。",
+  "settings.labs.voiceRealtime.title": "实时语音对话",
+  "settings.labs.voiceRealtime.description":
+    "在私聊中与 Bot 连续语音对话。不同设备下的音频与回声处理效果可能不同。",
   "settings.sections": "设置分区",
   "settings.solo.computers": "电脑",
   "settings.solo.usage": "用量",

@@ -3342,6 +3342,15 @@ async fn local_app_type_secret_requires_one_time_review_even_with_lasting_app_co
         .await
         .unwrap();
     wait_online(&mut socket, computer).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::LabsSet(neha::surface::LabsSet {
+            key: "local_app_control".to_owned(),
+            enabled: Some(true),
+        }),
+    )
+    .await;
 
     let created = command(&mut socket, Id::new(), add_bot("Desktop", Some(computer))).await;
     let bot = id_of(&created["bot"]["id"]);

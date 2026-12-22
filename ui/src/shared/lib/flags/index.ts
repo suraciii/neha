@@ -11,11 +11,20 @@ export interface LabCopyEntry {
 }
 
 /**
- * Production copy map for user-facing experimental features. Starts empty so
- * zero registered Labs produces zero UI chrome; each Labs feature adds its
- * own localized title/description entry here when introduced.
+ * Production copy map for user-facing experimental features. Each Labs feature
+ * registers its localized title and description keys here so unknown flags
+ * never leak raw snake_case identifiers in Settings.
  */
-export const LAB_COPY: Readonly<Record<string, LabCopyEntry>> = {};
+export const LAB_COPY: Readonly<Record<string, LabCopyEntry>> = {
+  voice_realtime: {
+    title: "settings.labs.voiceRealtime.title",
+    description: "settings.labs.voiceRealtime.description",
+  },
+  local_app_control: {
+    title: "settings.labs.localAppControl.title",
+    description: "settings.labs.localAppControl.description",
+  },
+};
 
 /**
  * Returns whether a feature flag is explicitly enabled in the resolved map.

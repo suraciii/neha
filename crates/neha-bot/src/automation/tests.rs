@@ -501,7 +501,12 @@ impl crate::ports::BotLinksPort for TestLinks {
         false
     }
 
-    fn offers_apps(&self, _computer: &neha_record::state::ComputerView, _acting: Id) -> bool {
+    fn offers_apps(
+        &self,
+        _state: &neha_record::state::State,
+        _computer: &neha_record::state::ComputerView,
+        _acting: Id,
+    ) -> bool {
         false
     }
 

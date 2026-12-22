@@ -630,8 +630,17 @@ impl BotLinksPort for CommandPlane {
         self.links.offers_screen(computer, kind)
     }
 
-    fn offers_apps(&self, computer: &neha_record::state::ComputerView, acting: Id) -> bool {
+    fn offers_apps(
+        &self,
+        state: &neha_record::state::State,
+        computer: &neha_record::state::ComputerView,
+        acting: Id,
+    ) -> bool {
+        let flag = neha::flags::FeatureFlag::LocalAppControl;
         self.links.offers_apps(computer, acting)
+            && self
+                .effective_flags()
+                .is_enabled(flag, state.labs_override_for(acting, flag.as_key()))
     }
 
     fn supports_local_control(&self, computer: Id) -> bool {
@@ -813,8 +822,16 @@ impl BotLinksPort for crate::computer_link::ComputerLinks {
         ComputerLinks::offers_screen(self, computer, kind)
     }
 
-    fn offers_apps(&self, computer: &neha_record::state::ComputerView, acting: Id) -> bool {
-        ComputerLinks::offers_apps(self, computer, acting)
+    fn offers_apps(
+        &self,
+        _state: &neha_record::state::State,
+        _computer: &neha_record::state::ComputerView,
+        _acting: Id,
+    ) -> bool {
+        // Raw ComputerLinks has no feature-flag view; production Runs go
+        // through `CommandPlane` so `FeatureFlag::LocalAppControl` is always
+        // enforced. Fail closed here if ever called directly.
+        false
     }
 
     fn supports_local_control(&self, computer: Id) -> bool {

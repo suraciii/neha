@@ -284,7 +284,16 @@ pub trait BotLinksPort: Send + Sync {
     /// Returns whether a Computer offers screen tools of the given kind.
     fn offers_screen(&self, computer: Id, kind: &str) -> bool;
     /// Returns whether a Computer offers app control to the acting User.
-    fn offers_apps(&self, computer: &neha_record::state::ComputerView, acting: Id) -> bool;
+    ///
+    /// Receives the already-borrowed Space [`neha_record::state::State`] so
+    /// implementations can check user-scoped Labs overrides without re-entering
+    /// the state lock.
+    fn offers_apps(
+        &self,
+        state: &neha_record::state::State,
+        computer: &neha_record::state::ComputerView,
+        acting: Id,
+    ) -> bool;
     /// Returns whether a Local Computer supports local screen control.
     fn supports_local_control(&self, computer: Id) -> bool;
     /// Returns whether the Computer's daemon accepts target-based app scrolls.

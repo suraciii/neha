@@ -477,7 +477,8 @@ async fn resume_run_inner(
         };
         let deployment_oauth_clients =
             super::execution::deployment_oauth_clients_for_run(plane, run.bot, run.acting).await?;
-        let screens_for_run = screens_offered(state, &pending, links);
+        let bot_links: &dyn neha_bot::ports::BotLinksPort = deps.plane.links.as_ref();
+        let screens_for_run = screens_offered(state, &pending, bot_links);
         let mut offered = offered_tools(
             state,
             store,
@@ -492,7 +493,7 @@ async fn resume_run_inner(
             screens_for_run,
             Some(run.chat),
             Some(run.id),
-            Some(links),
+            Some(bot_links),
             super::execution::existing_run_token(plane, run.id).as_deref(),
         )
         .await;
@@ -574,10 +575,11 @@ async fn resume_run_inner(
     };
     let deployment_oauth_clients =
         super::execution::deployment_oauth_clients_for_run(plane, run.bot, run.acting).await?;
+    let bot_links: &dyn neha_bot::ports::BotLinksPort = deps.plane.links.as_ref();
     let screens_for_run = pending
         .as_ref()
         .map_or(neha_bot::run::ScreenOffer::None, |pending| {
-            screens_offered(state, pending, links)
+            screens_offered(state, pending, bot_links)
         });
     let mut recovered_offered = offered_tools(
         state,
@@ -593,7 +595,7 @@ async fn resume_run_inner(
         screens_for_run,
         Some(run.chat),
         Some(run.id),
-        Some(links),
+        Some(bot_links),
         super::execution::existing_run_token(plane, run.id).as_deref(),
     )
     .await;

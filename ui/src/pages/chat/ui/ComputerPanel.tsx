@@ -83,6 +83,8 @@ interface ComputerPanelProps {
   // The Computer paired to this desktop shell, null in a browser, and undefined
   // only while the shell's one-shot read is pending.
   localComputerId?: string | null;
+  // Whether the user opted into the `local_app_control` experimental feature.
+  localAppControlEnabled?: boolean;
   // Opens the Chat's existing screen surface. The Local connection is read-only.
   onWatch: () => void;
   // Opens the Run in the page's one Run details reader.
@@ -1105,7 +1107,13 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                     </Show>
                   </dl>
 
-                  <Show when={target.home && target.computer.kind === "local"}>
+                  <Show
+                    when={
+                      props.localAppControlEnabled === true &&
+                      target.home &&
+                      target.computer.kind === "local"
+                    }
+                  >
                     <section class="computer__apps" aria-labelledby="computer-apps-title">
                       <h3 class="computer__section" id="computer-apps-title">
                         {t("computer.appControl.title")}

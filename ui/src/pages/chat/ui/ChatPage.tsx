@@ -2,6 +2,7 @@ import { createEffect, createSignal, For, Show } from "solid-js";
 import type { RunActivity } from "@/shared/api";
 import { localComputerId as readLocalComputerId } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
+import { isFeatureEnabled } from "@/shared/lib/flags";
 import Button from "@/shared/ui/Button";
 import EmptyState from "@/shared/ui/EmptyState";
 import { computerCanControl } from "../model/computer";
@@ -615,6 +616,7 @@ export default function ChatPage(props: ChatPageProps) {
                 conversationId={pane.id}
                 soloLocal={soloLocal()}
                 publicPagesEnabled={props.shell.publicPagesEnabled()}
+                featureFlags={props.shell.featureFlags?.()}
                 conversationLoaded={retiring() || chat.conversationLoaded}
                 hasEarlierMessages={!retiring() && chat.hasEarlierMessages}
                 detachedMessageIds={
@@ -890,6 +892,10 @@ export default function ChatPage(props: ChatPageProps) {
               conversationId={chat.activeChat?.id ?? null}
               background={chat.activeChat?.background}
               localComputerId={localComputerId()}
+              localAppControlEnabled={isFeatureEnabled(
+                props.shell.featureFlags?.() ?? {},
+                "local_app_control",
+              )}
               status={chatStatus()}
               activity={shownActivity() ?? (chatStatus() === "waiting" ? activity() : null)}
               screenOpen={!leavingChat() && screenOpen()}

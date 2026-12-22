@@ -204,6 +204,11 @@ pub(super) async fn session(
     let chat = query.chat;
     {
         let context = server.command_context();
+        crate::commands::feature_flags::require_flag(
+            &context,
+            neha::flags::FeatureFlag::VoiceRealtime,
+            &account,
+        )?;
         crate::commands::admit_write_gate(&context, account.id, true).await?;
     }
     let (bot, bot_name) = voice_chat(&server, account.id, chat)?;
@@ -1008,34 +1013,48 @@ async fn serve(
     // client is told the session is ready; if the directory cannot be read,
     // refusing is safer than starting without the wait.
     let state_unavailable = !conversation.hydrate_record_state();
+    // Re-check after subscribing to `server.events` so a `labs_set` disable
+    // that landed between the HTTP upgrade check and subscription cannot slip
+    // past and open a session.
+    let feature_disabled = !conversation.voice_realtime_enabled();
     // The greeting names the Models, so the client can tell a streaming
     // setup from a turn-based one. A missing Model ends the socket here,
     // before any microphone prompt on the client.
     let missing = match (
+        feature_disabled,
         state_unavailable,
         conversation.stt.is_none(),
         conversation.tts.is_none(),
     ) {
-        (true, _, _) => Some((
+        (true, _, _, _) => Some((
+            "feature_disabled",
+            "This experimental feature is not enabled.",
+        )),
+        (false, true, _, _) => Some((
             "internal",
             "The conversation state is unavailable. Try again in a moment.",
         )),
-        (false, true, _) => Some((
+        (false, false, true, _) => Some((
             "no_model",
             "No speech-to-text Model is connected yet. Add one in Settings → Models.",
         )),
-        (false, false, true) => Some((
+        (false, false, false, true) => Some((
             "no_tts",
             "No speech synthesis Model is connected yet. Add one in Settings → Models.",
         )),
-        (false, false, false) => None,
+        (false, false, false, false) => None,
     };
     if let Some((code, message)) = missing {
+        let close_reason = match code {
+            "feature_disabled" => "this experimental feature is not enabled",
+            "internal" => "the conversation state is unavailable",
+            _ => "the voice conversation has no Model to use",
+        };
         let _ = out.send(error_frame(code, message)).await;
         let _ = out
             .send(Message::Close(Some(CloseFrame {
                 code: NORMAL_CLOSE,
-                reason: "the voice conversation has no Model to use".into(),
+                reason: close_reason.into(),
             })))
             .await;
         log_refused(&server, chat, bot, code, started);
@@ -1139,11 +1158,15 @@ async fn run_loop(
                 }
             }
             _ = liveness.tick() => {
-                if !conversation
-                    .server
-                    .session_is_live_with_source(conversation.account.id, &conversation.credential)
-                    .await
-                    .unwrap_or(false)
+                if !conversation.voice_realtime_enabled()
+                    || !conversation
+                        .server
+                        .session_is_live_with_source(
+                            conversation.account.id,
+                            &conversation.credential,
+                        )
+                        .await
+                        .unwrap_or(false)
                 {
                     break;
                 }
@@ -1168,6 +1191,11 @@ async fn run_loop(
             },
             event = run_events.recv() => match event {
                 Ok(event) => {
+                    if event.kind == EventKind::LabsFlagSet
+                        && !conversation.voice_realtime_enabled()
+                    {
+                        break;
+                    }
                     #[cfg(any(test, feature = "test-support"))]
                     if record_events_held_for_test(conversation.chat) {
                         held_record_events.push_back(event);
@@ -1180,11 +1208,14 @@ async fn run_loop(
                     conversation.on_record_event(event).await;
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                    // A bounded 256-event bus can drop an ApprovalRequested
-                    // or RunFinished while the loop is backpressured. Drop
-                    // the stale local bookkeeping and rebuild it from the
+                    // A bounded 256-event bus can drop an ApprovalRequested,
+                    // LabsFlagSet, or RunFinished while the loop is
+                    // backpressured. Close if the experimental feature was
+                    // turned off, or rebuild local bookkeeping from the
                     // projected state before another transcript is handled.
-                    if !conversation.resync_record_state().await {
+                    if !conversation.voice_realtime_enabled()
+                        || !conversation.resync_record_state().await
+                    {
                         break;
                     }
                 }
@@ -1447,6 +1478,18 @@ impl Conversation {
             self.send(text_frame(frame)).await;
         }
         self.force_state("waiting", None).await;
+    }
+
+    /// Returns whether the `voice_realtime` experimental feature is still
+    /// enabled for this session's Account.
+    fn voice_realtime_enabled(&self) -> bool {
+        let context = self.server.command_context();
+        crate::commands::feature_flags::evaluate_flag(
+            &context,
+            neha::flags::FeatureFlag::VoiceRealtime,
+            &self.account,
+        )
+        .enabled
     }
 
     /// Rebuilds the safety state after the internal event bus dropped

@@ -1303,6 +1303,7 @@ export default function App() {
     return {
       soloLocal,
       publicPagesEnabled,
+      featureFlags: () => shellState.featureFlags,
       session: { account },
       workspace: {
         state: () => shellState.workspace,

@@ -1270,6 +1270,10 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               state={sections.computers}
               shown={shown() === "computers"}
               soloLocal={soloLocal()}
+              localAppControlEnabled={
+                props.state.labs?.some((lab) => lab.key === "local_app_control" && lab.enabled) ??
+                false
+              }
               account={props.state.account}
               mobile={props.mobile}
               onHead={setComputersHead}

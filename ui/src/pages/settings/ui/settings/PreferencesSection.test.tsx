@@ -284,8 +284,24 @@ describe("PreferencesSection", () => {
     expect(view.queryByRole("button", { name: "Edit" })).toBeNull();
   });
 
+  it("hides the default voice conversation mode until voice_realtime is enabled", () => {
+    const view = renderSection();
+    expect(view.queryByRole("group", { name: "Default voice conversation mode" })).toBeNull();
+    expect(view.getByRole("switch", { name: "Tidy spoken dictation automatically" })).toBeTruthy();
+  });
+
   it("remembers the default voice conversation mode on this device", () => {
-    const first = renderSection();
+    const voiceLab = {
+      key: "voice_realtime",
+      scope: "user" as const,
+      enabled: true,
+      base_enabled: false,
+      override_enabled: true,
+      can_edit: true,
+      locked_off: false,
+      reason: "labs_opt_in" as const,
+    };
+    const first = renderSection({ labs: [voiceLab] });
     const group = first.getByRole("group", { name: "Default voice conversation mode" });
     const handsFree = within(group).getByRole<HTMLButtonElement>("button", { name: "Hands-free" });
     const hold = within(group).getByRole<HTMLButtonElement>("button", { name: "Hold to talk" });
@@ -298,7 +314,7 @@ describe("PreferencesSection", () => {
     expect(localStorage.getItem("neha.voice.session.mode")).toBe("push_to_talk");
     first.unmount();
 
-    const second = renderSection();
+    const second = renderSection({ labs: [voiceLab] });
     const again = second.getByRole("group", { name: "Default voice conversation mode" });
     const stillHold = within(again).getByRole<HTMLButtonElement>("button", {
       name: "Hold to talk",

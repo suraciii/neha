@@ -182,8 +182,11 @@ does not change the Bot's Record or its Model.
 
 ## Talk to a Bot
 
-Real-time voice conversation is available in a one-to-one Chat when the Space
-advertises it. It is not offered in Groups or Board Task threads.
+Real-time voice conversation is an experimental feature (`voice_realtime`, off
+by default). Turn on **Real-time voice conversation** under **Settings →
+Preferences → Experimental features** (or run `neha feature enable
+voice_realtime`) first. Once enabled, it is available in one-to-one Chats when
+the Space advertises it. It is not offered in Groups or Board Task threads.
 
 1. Open a Chat, leave the composer empty, and select the voice button at the
    right of the composer. The composer is replaced by the Voice Dock while the

@@ -119,6 +119,7 @@ function mount(
     draft?: string;
     voiceSessionSupported?: boolean;
     voiceInputSupported?: boolean;
+    featureFlags?: Record<string, boolean>;
     busy?: boolean;
     chat?: Chat | null;
     group?: Group | null;
@@ -134,6 +135,9 @@ function mount(
   const [group] = createSignal<Group | null>(options.group ?? null);
   const [busy, setBusy] = createSignal(options.busy ?? false);
   const [retiring, setRetiring] = createSignal(false);
+  const [featureFlags, setFeatureFlags] = createSignal<Record<string, boolean>>(
+    options.featureFlags ?? { voice_realtime: true },
+  );
   const edits = { count: 0 };
   const onOpenModelsSettings = options.onOpenModelsSettings ?? vi.fn();
   const onOpenPersonalModelsSettings = vi.fn();
@@ -219,6 +223,7 @@ function mount(
         onOpenModelsSettings={onOpenModelsSettings}
         onOpenPersonalModelsSettings={onOpenPersonalModelsSettings}
         commands={commands}
+        featureFlags={featureFlags()}
         retiring={retiring()}
         modelBlockedPlaceholder={options.modelBlockedPlaceholder}
         identity={identity}
@@ -235,6 +240,7 @@ function mount(
     setChat,
     setBusy,
     setRetiring,
+    setFeatureFlags,
     onOpenModelsSettings,
   };
 }
@@ -485,5 +491,20 @@ describe("the composer's voice conversation entry", () => {
     flush(() => screen.setRetiring(true));
     expect(session.hangUp).toHaveBeenCalled();
     await waitFor(() => expect(query(screen.container, ".voice-dock")).toBeNull());
+  });
+
+  it("hides the voice conversation entry when voice_realtime is off while keeping dictation", () => {
+    const screen = mount({ featureFlags: {} });
+    expect(query(screen.container, ".composer__voice")).toBeNull();
+    expect(query(screen.container, ".composer__mic")).not.toBeNull();
+  });
+
+  it("hangs up an active voice conversation when voice_realtime turns off", async () => {
+    const screen = mount({ featureFlags: { voice_realtime: true } });
+    const { session } = await openDock(screen.container);
+    flush(() => screen.setFeatureFlags({ voice_realtime: false }));
+    expect(session.hangUp).toHaveBeenCalled();
+    await waitFor(() => expect(query(screen.container, ".voice-dock")).toBeNull());
+    expect(query(screen.container, ".composer__voice")).toBeNull();
   });
 });

@@ -3132,12 +3132,17 @@ fn features_section_and_env_precedence_resolve_deterministically() {
     let (_dir, home) = home_with(
         "[features]\n\
          channel_weixin = false\n\
+         channel_telegram = false\n\
          test_wip = \"on\"\n\
          test_user_lab = \"force_off\"\n",
     );
     let config = load_without_env(&home).unwrap();
     assert_eq!(
         config.features.rules.get(&FeatureFlag::ChannelWeixin),
+        Some(&FlagRule::DefaultOff)
+    );
+    assert_eq!(
+        config.features.rules.get(&FeatureFlag::ChannelTelegram),
         Some(&FlagRule::DefaultOff)
     );
     assert_eq!(

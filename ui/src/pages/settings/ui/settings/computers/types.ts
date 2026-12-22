@@ -81,6 +81,8 @@ export interface ComputersSectionProps extends SectionProps {
   state: ComputersSectionState;
   /** A personal Local Space names its own machine simply Computers. */
   soloLocal?: boolean;
+  /** Whether the user opted into the `local_app_control` experimental feature. */
+  localAppControlEnabled?: boolean;
   /** A narrow viewport draws the page head in the dialog, not in the pane. */
   mobile?: boolean;
   /** A section page that is not its list names the phone's head. */

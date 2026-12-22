@@ -97,20 +97,6 @@ pub fn now_micros() -> i64 {
     neha::time::Timestamp::now().as_microseconds()
 }
 
-/// Returns whether the operator allows the Telegram channel.
-///
-/// The default is on; an operator disables Telegram with
-/// `NEHA_CHANNEL_TELEGRAM_ENABLED=0`. WeChat is governed by
-/// [`neha::flags::FeatureFlag::ChannelWeixin`].
-pub fn telegram_enabled_from_env() -> bool {
-    match std::env::var("NEHA_CHANNEL_TELEGRAM_ENABLED") {
-        Ok(value) => !matches!(
-            value.trim().to_ascii_lowercase().as_str(),
-            "0" | "false" | "off" | "no"
-        ),
-        Err(_) => true,
-    }
-}
 /// One external media item a poller forwards to the Space.
 ///
 /// The Space downloads the bytes itself: the poller holds no File store, and

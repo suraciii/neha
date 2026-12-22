@@ -752,7 +752,6 @@ pub(crate) async fn finish_run(
     let secrets: &Secrets = &plane.secrets;
     let model: &dyn BotModelPort = deps.model.as_ref();
     let _events: &tokio::sync::broadcast::Sender<Event> = &plane.events;
-    let links: &ComputerLinks = &plane.links;
 
     let prerequisite_evidence =
         neha_bot::run::load_prerequisite_evidence(store, state, pending.run).await;
@@ -772,6 +771,7 @@ pub(crate) async fn finish_run(
     let solo_local = plane.solo_local();
     // The tools and skills one run offers are read once: the estimate reads
     // the prompt they shape, and the run itself uses the same offer.
+    let bot_links: &dyn neha_bot::ports::BotLinksPort = deps.plane.links.as_ref();
     let mut offered = offered_tools(
         state,
         store,
@@ -783,10 +783,10 @@ pub(crate) async fn finish_run(
         pending.acting,
         instructions_only,
         solo_local,
-        screens_offered(state, &pending, links),
+        screens_offered(state, &pending, bot_links),
         Some(pending.chat.id()),
         Some(pending.run),
-        Some(links),
+        Some(bot_links),
         None,
     )
     .await;
