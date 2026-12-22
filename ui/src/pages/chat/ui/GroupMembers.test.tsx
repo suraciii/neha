@@ -779,13 +779,23 @@ describe("GroupMembers", () => {
     expect(menu?.textContent).toContain(
       t("grants.roleMenu.everyoneNote", { role: t("group.role.post") }),
     );
-    const read = within(menu!).getByRole("menuitem", {
+    const read = within(menu!).getByRole("menuitemradio", {
       name: new RegExp(`^${t("group.role.read")}`),
     });
     expect(read.querySelector("svg use")?.getAttribute("href")).toBe("/sprite.svg#i-check");
-    const manage = within(menu!).getByRole("menuitem", {
+    const post = within(menu!).getByRole("menuitemradio", {
+      name: new RegExp(`^${t("group.role.post")}`),
+    });
+    const manage = within(menu!).getByRole("menuitemradio", {
       name: new RegExp(`^${t("group.role.manage")}`),
     });
+    const radios = within(menu!).getAllByRole("menuitemradio");
+    expect(radios).toHaveLength(3);
+    expect(radios.filter((radio) => radio.getAttribute("aria-checked") === "true")).toHaveLength(1);
+    expect(read.getAttribute("aria-checked")).toBe("true");
+    expect(post.getAttribute("aria-checked")).toBe("false");
+    expect(manage.getAttribute("aria-checked")).toBe("false");
+    expect(within(menu!).getByRole("menuitem", { name: t("grants.roleMenu.remove") })).toBeTruthy();
     flush(() => fireEvent.click(manage));
     await waitFor(() =>
       expect(onChangeGrant).toHaveBeenCalledWith({ kind: "user", id: "u2" }, "manage"),
@@ -803,6 +813,41 @@ describe("GroupMembers", () => {
         t("grants.remove.stillEveryone", { name: "Grace", role: t("group.role.post") }),
       ),
     );
+  });
+
+  it("marks every role option unchecked without a personal Grant and keeps removal a menuitem", async () => {
+    const group: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Design",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "manage" },
+        { member: { kind: "user", id: "u2" } },
+      ],
+      status: "idle",
+      active_runs: [],
+    } as Group;
+    renderLiveMembers(group, { users: [users[0]!, grace] });
+    const row = [...document.querySelectorAll<HTMLElement>(".group-members__row")].find((known) =>
+      known.textContent?.includes("Grace"),
+    );
+    if (!row) throw new Error("no Grace row");
+    flush(() =>
+      fireEvent.click(
+        within(row).getByRole("button", {
+          name: t("group.members.roleFor", { name: "Grace" }),
+        }),
+      ),
+    );
+    const menu = await waitFor(() => document.querySelector<HTMLElement>("[role='menu']"));
+    if (!menu) throw new Error("no role menu");
+    const radios = within(menu).getAllByRole("menuitemradio");
+    expect(radios).toHaveLength(3);
+    expect(radios.every((radio) => radio.getAttribute("aria-checked") === "false")).toBe(true);
+    const remove = within(menu).getByRole("menuitem", { name: t("grants.roleMenu.remove") });
+    expect(remove.getAttribute("role")).toBe("menuitem");
+    expect(remove.hasAttribute("aria-checked")).toBe(false);
   });
 
   it("warns when removing the last source and limits Owner and self removal", async () => {
@@ -871,7 +916,7 @@ describe("GroupMembers", () => {
         known.textContent?.includes("Linus"),
       )!;
     const linusTrigger = within(linusRow()).getByRole<HTMLButtonElement>("button", {
-      name: t("group.members.roleFor", { name: "Linus" }),
+      name: t("group.members.roleFor", { name: t("grants.you", { name: "Linus" }) }),
     });
     await waitFor(() => expect(linusTrigger.disabled).toBe(false));
     flush(() => fireEvent.click(linusTrigger));
@@ -891,7 +936,8 @@ describe("GroupMembers", () => {
     });
     const selfTrigger = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
       (button) =>
-        button.getAttribute("aria-label") === t("group.members.roleFor", { name: "Linus" }),
+        button.getAttribute("aria-label") ===
+        t("group.members.roleFor", { name: t("grants.you", { name: "Linus" }) }),
     );
     if (!selfTrigger) throw new Error("no self role trigger");
     flush(() => fireEvent.click(selfTrigger));
@@ -901,6 +947,58 @@ describe("GroupMembers", () => {
         name: t("grants.roleMenu.remove"),
       }),
     ).toBeNull();
+  });
+
+  it("marks the manager's own row and controls with (you) while other rows stay plain", async () => {
+    const group: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Design",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "manage" },
+        { member: { kind: "user", id: "u2" }, role: "read" },
+        { member: { kind: "user", id: "u3" }, role: "manage" },
+      ],
+      status: "idle",
+      active_runs: [],
+    } as Group;
+    const viewer: Account = { id: "u3", display_name: "Linus", is_admin: true, role: "member" };
+    renderLiveMembers(group, { viewer, users: [users[0]!, grace, linus] });
+    const selfName = t("grants.you", { name: "Linus" });
+    const selfRow = [...document.querySelectorAll<HTMLElement>(".group-members__row")].find(
+      (known) => known.textContent?.includes("Linus"),
+    );
+    if (!selfRow) throw new Error("no self row");
+    expect(selfRow.textContent).toContain(selfName);
+    const selfTrigger = within(selfRow).getByRole<HTMLButtonElement>("button", {
+      name: t("group.members.roleFor", { name: selfName }),
+    });
+    expect(
+      selfRow.querySelector(
+        `button[aria-label="${t("group.members.revokeUser", { name: selfName })}"]`,
+      ),
+    ).toBeTruthy();
+    const graceRow = [...document.querySelectorAll<HTMLElement>(".group-members__row")].find(
+      (known) => known.textContent?.includes("Grace"),
+    );
+    if (!graceRow) throw new Error("no Grace row");
+    expect(
+      within(graceRow).getByRole("button", {
+        name: t("group.members.roleFor", { name: "Grace" }),
+      }),
+    ).toBeTruthy();
+
+    flush(() => fireEvent.click(selfTrigger));
+    const menu = await waitFor(() => document.querySelector<HTMLElement>("[role='menu']"));
+    expect(menu?.textContent).toContain(selfName);
+    const remove = within(menu!).getByRole("menuitem", { name: t("grants.roleMenu.remove") });
+    flush(() => fireEvent.click(remove));
+    await waitFor(() =>
+      expect(selfRow.querySelector(".inline-confirm")?.textContent).toContain(
+        t("grants.remove.loses", { name: selfName, container: t("grants.container.group") }),
+      ),
+    );
   });
 
   it("previews the target and Post before adding, then lets a new human change role", async () => {
@@ -1001,7 +1099,7 @@ describe("GroupMembers", () => {
     await waitFor(() => expect(trigger.disabled).toBe(false));
     flush(() => fireEvent.click(trigger));
     const manage = await waitFor(() =>
-      within(document.body).getByRole("menuitem", {
+      within(document.body).getByRole("menuitemradio", {
         name: new RegExp(`^${t("group.role.manage")}`),
       }),
     );
@@ -1319,7 +1417,7 @@ describe("GroupMembers", () => {
     });
     flush(() => fireEvent.click(trigger));
     const manage = await waitFor(() =>
-      within(document.body).getByRole("menuitem", {
+      within(document.body).getByRole("menuitemradio", {
         name: new RegExp(`^${t("group.role.manage")}`),
       }),
     );
@@ -1372,7 +1470,7 @@ describe("GroupMembers", () => {
     before.focus();
     flush(() => fireEvent.click(before));
     const manage = await waitFor(() =>
-      within(document.body).getByRole("menuitem", {
+      within(document.body).getByRole("menuitemradio", {
         name: new RegExp(`^${t("group.role.manage")}`),
       }),
     );
@@ -1449,6 +1547,70 @@ describe("GroupMembers", () => {
     view.unmount();
   });
 
+  it("returns focus to the remaining Bot subscription select after revoking a Bot", async () => {
+    const scout = botOf("bot-1", "Scout");
+    const helper = botOf("bot-2", "Helper");
+    const initial: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Design",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "manage" },
+        {
+          member: { kind: "bot", id: "bot-1" },
+          role: "post",
+          added_by: "u1",
+          subscription: "mentions",
+        },
+        {
+          member: { kind: "bot", id: "bot-2" },
+          role: "post",
+          added_by: "u1",
+          subscription: "mentions",
+        },
+      ],
+      status: "idle",
+      active_runs: [],
+    } as Group;
+    const { setGroup, onChangeGrant } = renderLiveMembers(initial, {
+      users: [users[0]!],
+      bots: [scout, helper],
+      onChangeGrant: async (principal, role) => {
+        if (principal.kind === "bot" && principal.id === "bot-1" && role === null) {
+          setGroup((known) => ({
+            ...known,
+            members: known.members.filter(
+              (member) => !(member.member.kind === "bot" && member.member.id === "bot-1"),
+            ),
+          }));
+        }
+        return null;
+      },
+    });
+    const scoutRow = [...document.querySelectorAll<HTMLElement>(".group-members__row")].find(
+      (known) => known.textContent?.includes("Scout"),
+    );
+    if (!scoutRow) throw new Error("no Scout row");
+    const revoke = within(scoutRow).getByRole<HTMLButtonElement>("button", {
+      name: t("group.members.revokeBot", { name: "Scout" }),
+    });
+    flush(() => fireEvent.click(revoke));
+    const confirm = await waitFor(() => {
+      const button = scoutRow.querySelector<HTMLButtonElement>(".inline-confirm .btn--danger");
+      if (!button) throw new Error("no Bot revocation confirmation");
+      return button;
+    });
+    flush(() => fireEvent.click(confirm));
+    await waitFor(() =>
+      expect(onChangeGrant).toHaveBeenCalledWith({ kind: "bot", id: "bot-1" }, null),
+    );
+    const remaining = within(document.body).getByRole<HTMLSelectElement>("combobox", {
+      name: t("group.members.subscriptionFor", { name: "Helper" }),
+    });
+    await waitFor(() => expect(document.activeElement).toBe(remaining));
+  });
+
   it("does not pull focus back when a subscription or role change is refused", async () => {
     const subscription = deferred<string | null>();
     const role = deferred<string | null>();
@@ -1509,7 +1671,7 @@ describe("GroupMembers", () => {
     trigger.focus();
     flush(() => fireEvent.click(trigger));
     const manage = await waitFor(() =>
-      within(document.body).getByRole("menuitem", {
+      within(document.body).getByRole("menuitemradio", {
         name: new RegExp(`^${t("group.role.manage")}`),
       }),
     );

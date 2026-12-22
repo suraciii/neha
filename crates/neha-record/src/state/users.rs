@@ -289,6 +289,15 @@ where
         state.remove_chat_runs(&chat);
     }
 
+    // Named access survives in other Members' Bots unless the departure
+    // explicitly removes it. Update only the Bots that name this User so an
+    // unrelated Bot is not touched by the replay.
+    state.update_bots_where(
+        |_, bot| bot.access.named().contains(&user),
+        |_, bot| {
+            bot.access = bot.access.clone().normalized(|known| known != user);
+        },
+    );
     state.remove_user(&user);
     state.retain_user_order(|known| *known != user);
     state.retain_notification_mutes(|(owner, _), _| *owner != user);

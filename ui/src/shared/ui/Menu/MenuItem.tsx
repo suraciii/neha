@@ -16,6 +16,8 @@ export interface MenuItemProps {
   icon?: IconName;
   /** A trailing mark, such as the one an external link carries. */
   iconEnd?: IconName;
+  /** Marks a single-choice menu option and carries the current choice. */
+  checked?: boolean;
   /** A trailing count, such as the invitations waiting for the Account. */
   count?: number;
   danger?: boolean;
@@ -63,23 +65,62 @@ export default function MenuItem(props: MenuItemProps) {
     ["action-menu__item", props.danger ? "action-menu__item--danger" : "", props.class ?? ""]
       .filter(Boolean)
       .join(" ");
+  const role = () => (props.checked === undefined ? "menuitem" : "menuitemradio");
+  const ariaChecked = () =>
+    props.checked === undefined ? undefined : props.checked ? "true" : "false";
 
   return (
     <Show
       when={props.href !== undefined}
       fallback={
-        <button
+        <>
+          {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: the item is a menuitem or menuitemradio, and only the radio carries aria-checked. */}
+          <button
+            {...dataAttrs(props)}
+            class={className()}
+            type="button"
+            role={role()}
+            aria-checked={ariaChecked()}
+            aria-label={props.ariaLabel}
+            aria-current={props.ariaCurrent}
+            aria-keyshortcuts={props.ariaKeyshortcuts}
+            aria-disabled={props.ariaDisabled ? "true" : undefined}
+            disabled={props.disabled}
+            onClick={() => {
+              if (props.disabled || props.ariaDisabled) return;
+              menu.choose(() => props.onSelect?.());
+            }}
+          >
+            <MenuItemContent
+              label={props.label}
+              hint={props.hint}
+              icon={props.icon}
+              count={props.count}
+              iconEnd={props.iconEnd}
+            />
+          </button>
+        </>
+      }
+    >
+      <>
+        {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: the item is a menuitem or menuitemradio, and only the radio carries aria-checked. */}
+        <a
           {...dataAttrs(props)}
           class={className()}
-          type="button"
-          role="menuitem"
+          role={role()}
+          aria-checked={ariaChecked()}
+          href={props.href}
+          target={props.target}
+          rel={props.rel}
           aria-label={props.ariaLabel}
           aria-current={props.ariaCurrent}
           aria-keyshortcuts={props.ariaKeyshortcuts}
-          aria-disabled={props.ariaDisabled ? "true" : undefined}
-          disabled={props.disabled}
-          onClick={() => {
-            if (props.disabled || props.ariaDisabled) return;
+          aria-disabled={props.disabled || props.ariaDisabled ? "true" : undefined}
+          onClick={(event) => {
+            if (props.disabled || props.ariaDisabled) {
+              event.preventDefault();
+              return;
+            }
             menu.choose(() => props.onSelect?.());
           }}
         >
@@ -90,36 +131,8 @@ export default function MenuItem(props: MenuItemProps) {
             count={props.count}
             iconEnd={props.iconEnd}
           />
-        </button>
-      }
-    >
-      <a
-        {...dataAttrs(props)}
-        class={className()}
-        role="menuitem"
-        href={props.href}
-        target={props.target}
-        rel={props.rel}
-        aria-label={props.ariaLabel}
-        aria-current={props.ariaCurrent}
-        aria-keyshortcuts={props.ariaKeyshortcuts}
-        aria-disabled={props.disabled || props.ariaDisabled ? "true" : undefined}
-        onClick={(event) => {
-          if (props.disabled || props.ariaDisabled) {
-            event.preventDefault();
-            return;
-          }
-          menu.choose(() => props.onSelect?.());
-        }}
-      >
-        <MenuItemContent
-          label={props.label}
-          hint={props.hint}
-          icon={props.icon}
-          count={props.count}
-          iconEnd={props.iconEnd}
-        />
-      </a>
+        </a>
+      </>
     </Show>
   );
 }

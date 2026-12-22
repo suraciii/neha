@@ -1,13 +1,14 @@
 import { createEffect, createSignal, createUniqueId, Show } from "solid-js";
 import { t } from "@/shared/i18n";
+import { openShortcutLayer } from "@/shared/lib/interaction";
 import Button, { type ButtonSize, type ButtonVariant } from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import "./InlineConfirm.css";
 
 // A destructive action stays on its row until the User confirms it. The first
 // press only arms the action; Cancel and Escape put the keyboard back without
-// writing. The component never registers a shortcut layer: the surface that
-// owns it already does.
+// writing. While armed it owns the top Escape layer, so a press from anywhere
+// in the dialog cancels this confirmation before the surface underneath.
 export default function InlineConfirm(props: {
   armed: boolean;
   label: string;
@@ -33,6 +34,7 @@ export default function InlineConfirm(props: {
 }) {
   const [working, setWorking] = createSignal(false);
   const hintId = createUniqueId();
+  const detailId = createUniqueId();
   let trigger: HTMLButtonElement | undefined;
   let cancelButton: HTMLButtonElement | undefined;
   let confirmButton: HTMLButtonElement | undefined;
@@ -60,24 +62,26 @@ export default function InlineConfirm(props: {
     () => props.armed,
     (armed) => {
       if (!armed) return;
-      const onEscape = (event: KeyboardEvent) => {
-        if (event.key !== "Escape" || !group?.contains(event.target as Node)) return;
-        if (working() || submitting) {
-          event.preventDefault();
-          event.stopImmediatePropagation();
-          return;
-        }
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        cancel();
+      let release = () => {};
+      const layer = {
+        id: "inline-confirm",
+        close: () => {
+          if (working() || submitting || props.working) {
+            // closeShortcutLayer pops before it asks. Keep this confirmation
+            // above the dialog until its write settles.
+            release = openShortcutLayer(layer);
+            return;
+          }
+          cancel();
+        },
       };
-      document.addEventListener("keydown", onEscape, true);
-      return () => document.removeEventListener("keydown", onEscape, true);
+      release = openShortcutLayer(layer);
+      return () => release();
     },
   );
 
   function cancel() {
-    if (working() || submitting) return;
+    if (working() || submitting || props.working) return;
     ownerDialog ??= group?.closest<HTMLElement>(".dialog") ?? null;
     props.onCancel();
     afterRender(() => {
@@ -85,6 +89,8 @@ export default function InlineConfirm(props: {
       else focusFallback();
     });
   }
+
+  const describedBy = () => (props.detail ? `${hintId} ${detailId}` : hintId);
 
   function focusFallback() {
     const dialog = ownerDialog?.isConnected ? ownerDialog : null;
@@ -109,12 +115,17 @@ export default function InlineConfirm(props: {
       setWorking(false);
       afterRender(() => {
         const active = document.activeElement;
+        const dialogClose = ownerDialog?.querySelector<HTMLElement>(".dialog__close");
         const ownsFocus =
           active === null ||
           active === document.body ||
           active === confirmButton ||
           active === cancelButton ||
-          active === trigger;
+          active === trigger ||
+          // Removing the confirmed row can make the dialog's focus trap land
+          // on Close before this callback runs. An explicit fallback still
+          // owns that restoration; the shared default remains Close.
+          (!props.armed && props.fallback !== undefined && active === dialogClose);
         if (!ownsFocus) return;
         if (props.armed) {
           if (cancelButton?.isConnected) cancelButton.focus();
@@ -164,14 +175,18 @@ export default function InlineConfirm(props: {
           {props.hint}
         </legend>
         <Show when={props.detail}>
-          {(detail) => <p class="inline-confirm__detail">{detail()}</p>}
+          {(detail) => (
+            <p class="inline-confirm__detail" id={detailId}>
+              {detail()}
+            </p>
+          )}
         </Show>
         <div class="inline-confirm__actions">
           <Button
             ref={(element) => {
               cancelButton = element;
             }}
-            ariaDescribedBy={hintId}
+            ariaDescribedBy={describedBy()}
             disabled={working() || props.working}
             onClick={cancel}
           >
@@ -182,7 +197,7 @@ export default function InlineConfirm(props: {
               confirmButton = element;
             }}
             variant={props.tone === "neutral" ? "primary" : "danger"}
-            ariaDescribedBy={hintId}
+            ariaDescribedBy={describedBy()}
             ariaBusy={working() || props.working || undefined}
             disabled={working() || props.working || props.disabled}
             onClick={() => void confirm()}

@@ -805,6 +805,8 @@ const core = {
     "This signs out every client in every Space, including this one.",
   "settings.account.signOut.lockedOut":
     "Set a password or passkey under Password & sign-in before signing out this client.",
+  "settings.account.signOut.lockedOutUnknown":
+    "This Account’s password or passkey could not be confirmed yet. Reopen this page or try again before signing out this client.",
   "settings.account.signOut.others": "Sign out other sessions",
   "settings.account.signOut.others.confirm": "Sign out others",
   "settings.account.signOut.others.done": "Signed out {count} other sessions",

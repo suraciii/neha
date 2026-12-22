@@ -10,6 +10,7 @@ import {
   type ComputerPairToken,
   type ComputerSshCreate,
   type CreatedSpaceInvitation,
+  type DepartureImpact,
   type DeploymentConfig,
   ProtocolError,
   type Rule,
@@ -542,6 +543,49 @@ describe("Space Settings requests", () => {
 
     expect(command).toHaveBeenCalledWith("user_set_role", { user: "u2", role: "admin" });
     expect(api.spaceMembers).toHaveBeenCalledOnce();
+  });
+
+  it("keeps impact preview failures inline without clearing another operation's error", async () => {
+    const impact: DepartureImpact = {
+      owned_bots: 0,
+      shared_bots: 0,
+      affected_other_standing_work: 0,
+      shared_pages_to_archive: 0,
+      private_pages_deleted: 0,
+      groups_needing_successor: 0,
+      open_tasks_to_cancel: 0,
+    };
+    const pending = deferred<DepartureImpact>();
+    vi.spyOn(api, "memberRemoveImpact").mockReturnValueOnce(pending.promise);
+    vi.spyOn(api, "leaveImpact").mockRejectedValue(new Error("preview refused"));
+    const previousError = new Error("an earlier write failed");
+    const { settings, state, setState } = harness();
+    setState((draft) => {
+      draft.manageError = previousError;
+    });
+
+    const removing = settings.memberRemoveImpact("u2");
+    await Promise.resolve();
+    expect(state.managing).toBe(true);
+    expect(state.manageError).toBe(previousError);
+    pending.resolve(impact);
+    expect(await removing).toEqual(impact);
+    expect(state.managing).toBe(false);
+    expect(state.manageError).toBe(previousError);
+
+    expect(await settings.leaveImpact()).toBeNull();
+    expect(state.managing).toBe(false);
+    expect(state.manageError).toBe(previousError);
+  });
+
+  it("still publishes an actual removal write failure", async () => {
+    const refusal = new ApiError(403, "forbidden", "only an Admin removes a Member");
+    vi.spyOn(api, "removeMember").mockRejectedValue(refusal);
+    const { settings, state } = harness();
+
+    expect(await settings.removeMember("u2")).toBe(false);
+    expect(state.managing).toBe(false);
+    expect(state.manageError).toBe(refusal);
   });
 
   it("treats cleanup_pending as a successful removal and refreshes", async () => {

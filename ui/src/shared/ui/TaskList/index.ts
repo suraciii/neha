@@ -1,2 +1,6 @@
-export { BoardTaskFilter, default as BoardTaskLanes } from "./BoardLanes";
+export {
+  BoardTaskFilter,
+  default as BoardTaskLanes,
+  focusTaskFilterAfterClear,
+} from "./BoardLanes";
 export { default } from "./TaskList";

@@ -18,6 +18,7 @@ import BoardTaskLanes, {
   type BoardTaskAttachment,
   BoardTaskFilter,
   type BoardTaskSource,
+  focusTaskFilterAfterClear,
 } from "./BoardLanes";
 
 const path = "shared/ui/TaskList/BoardLanes.css";
@@ -195,6 +196,34 @@ describe("BoardLanes stylesheet", () => {
     expect(compactCard.get("border-radius")).toBe("0");
     expect(compactCard.get("background")).toBe("transparent");
     expect(compactCard.get("min-height")).toBe("var(--h-ctl-lg)");
+    const forcedColors: AtRule[] = [];
+    stacked.walkAtRules("media", (media) => {
+      if (media.params.trim() === "(forced-colors: none)") forcedColors.push(media);
+    });
+    expect(forcedColors).toHaveLength(1);
+    const [forcedColorsMedia] = forcedColors;
+    if (!forcedColorsMedia) throw new Error("missing forced-colors focus scope");
+    const compactFocus = rulesIn(forcedColorsMedia).find((rule) =>
+      rule.selectors.includes(
+        '.board-lanes__lane[data-lane="done"] .board-lanes__card:focus-visible',
+      ),
+    );
+    if (!compactFocus) throw new Error("missing compact completed-row focus ring");
+    expect(compactFocus.selectors).toContain(
+      ".board-lanes__canceled .board-lanes__card:focus-visible",
+    );
+    const compactRing = declarationsOf(compactFocus);
+    expect(compactRing.get("--focus-ring")).toMatch(
+      /^inset 0 0 0 1px var\(--ink\),\s*inset 0 0 0 4px var\(--ink-hover\)$/,
+    );
+    // The shared focus rule still owns the paint; only its token is inset for
+    // the clipped compact rows, and forced-colors keeps the native outline.
+    expect(compactRing.has("box-shadow")).toBe(false);
+    expect(
+      declarationsOf(ruleFor(rulesIn(sheet.root), ".board-lanes__card:focus-visible")).get(
+        "box-shadow",
+      ),
+    ).toBe("var(--focus-ring)");
     // The executor column takes its natural width (capped at half the row)
     // instead of collapsing to a single character.
     expect(compactCard.get("grid-template-columns")).toBe("minmax(0, 1fr) fit-content(50%)");
@@ -328,8 +357,20 @@ function Harness(props: HarnessProps) {
   const [filter, setFilter] = createSignal<TaskFilter>(props.initialFilter ?? noTaskFilter());
   const [filtersOpen, setFiltersOpen] = createSignal(props.filtersOpen ?? false);
   const rows = () => (typeof props.tasks === "function" ? props.tasks() : props.tasks);
+  let filterTrigger: HTMLButtonElement | undefined;
+  let filterPanel: HTMLDivElement | undefined;
+  const focusAfterFilterCleared = () => focusTaskFilterAfterClear(filterPanel, filterTrigger);
   return (
     <div>
+      <button
+        type="button"
+        data-test-filter-trigger
+        ref={(element) => {
+          filterTrigger = element;
+        }}
+      >
+        Filter Tasks
+      </button>
       <BoardTaskFilter
         tasks={rows()}
         bots={props.bots ?? []}
@@ -337,6 +378,10 @@ function Harness(props: HarnessProps) {
         open={filtersOpen()}
         onOpenChange={setFiltersOpen}
         onFilterChange={setFilter}
+        onFilterCleared={focusAfterFilterCleared}
+        panelRef={(element) => {
+          filterPanel = element;
+        }}
       />
       <div data-test-scroll style={{ "overflow-y": "auto" }}>
         <BoardTaskLanes
@@ -345,6 +390,7 @@ function Harness(props: HarnessProps) {
           bots={props.bots ?? []}
           filter={filter()}
           onFilterChange={setFilter}
+          onFilterCleared={focusAfterFilterCleared}
           requestEntries={props.requestEntries}
           dependentsByTask={props.dependentsByTask}
           sourceOf={props.sourceOf}
@@ -368,6 +414,7 @@ function cardsIn(container: ParentNode, lane: string): string[] {
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
   flush(() => setLocale("en-US"));
 });
@@ -742,6 +789,9 @@ describe("BoardTaskLanes cards", () => {
       expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(2),
     );
     expect(view.container.querySelector(".task-filter__open")).toBeNull();
+    expect(document.activeElement).toBe(
+      view.container.querySelector(".board-lanes__filter-panel .chip"),
+    );
 
     // Clearing from the summary itself works without opening the panel.
     const filtered = render(() => (
@@ -757,6 +807,23 @@ describe("BoardTaskLanes cards", () => {
       expect(filtered.container.querySelectorAll(".board-lanes__card")).toHaveLength(2),
     );
     expect(filtered.container.querySelector(".task-filter")).toBeNull();
+    expect(document.activeElement).toBe(
+      filtered.container.querySelector("[data-test-filter-trigger]"),
+    );
+
+    // The empty-result clear uses the same page-owned focus return.
+    const noMatch = render(() => (
+      <Harness tasks={rows} initialFilter={{ tags: [], assignee: "bot-gone" }} />
+    ));
+    const emptyClear = noMatch.container.querySelector<HTMLButtonElement>(".empty-state button");
+    if (!emptyClear) throw new Error("no empty-result clear");
+    flush(() => fireEvent.click(emptyClear));
+    await waitFor(() =>
+      expect(noMatch.container.querySelectorAll(".board-lanes__card")).toHaveLength(2),
+    );
+    expect(document.activeElement).toBe(
+      noMatch.container.querySelector("[data-test-filter-trigger]"),
+    );
   });
 });
 
@@ -845,28 +912,102 @@ describe("BoardTaskLanes stacked jump", () => {
     );
   }
 
-  it("lists the groups with counts, scrolls on jump, and follows manual scroll without a stale highlight", async () => {
+  interface FrameHarness {
+    flush: () => void;
+    pending: () => number;
+  }
+
+  function installFrames(): FrameHarness {
+    let nextId = 0;
+    const callbacks = new Map<number, FrameRequestCallback>();
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      callbacks.set(++nextId, callback);
+      return nextId;
+    });
+    vi.stubGlobal("cancelAnimationFrame", (id: number) => callbacks.delete(id));
+    return {
+      flush: () => {
+        const current = [...callbacks.values()];
+        callbacks.clear();
+        for (const callback of current) callback(0);
+      },
+      pending: () => callbacks.size,
+    };
+  }
+
+  function installScrollIntoView() {
+    const original = HTMLElement.prototype.scrollIntoView;
+    const mock = vi.fn();
+    HTMLElement.prototype.scrollIntoView = mock;
+    return {
+      mock,
+      restore: () => {
+        if (original === undefined) {
+          delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+        } else {
+          HTMLElement.prototype.scrollIntoView = original;
+        }
+      },
+    };
+  }
+
+  function installScrollMetrics(scroller: HTMLElement): void {
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 400 });
+    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 1000 });
+  }
+
+  const stackedRows = () => [
+    task("attention-1", "blocked"),
+    task("doing-1", "claimed"),
+    task("todo-1", "ready"),
+    task("done-1", "completed"),
+  ];
+
+  function currentLane(container: ParentNode): string | null {
+    return (
+      container
+        .querySelector(".board-lanes__lane-title.is-current")
+        ?.closest<HTMLElement>("[data-lane]")?.dataset.lane ?? null
+    );
+  }
+
+  function jumpControl(container: ParentNode): HTMLButtonElement {
+    const control = container.querySelector<HTMLButtonElement>(".board-lanes__jump-control");
+    if (!control) throw new Error("no jump control");
+    return control;
+  }
+
+  async function openJumpMenu(container: ParentNode): Promise<HTMLButtonElement> {
+    const trigger = jumpControl(container);
+    trigger.focus();
+    flush(() => fireEvent.click(trigger));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    return trigger;
+  }
+
+  function chooseJump(lane: string): void {
+    const item = document.querySelector<HTMLButtonElement>(`[data-lane-jump="${lane}"]`);
+    if (!item) throw new Error(`no ${lane} jump row`);
+    flush(() => fireEvent.click(item));
+  }
+
+  function dispatchScroll(container: ParentNode): void {
+    container.querySelector("[data-test-scroll]")?.dispatchEvent(new Event("scroll"));
+  }
+
+  it("lists the groups with counts and follows manual scroll without a stale highlight", async () => {
     const originalMatch = window.matchMedia;
     Object.defineProperty(window, "matchMedia", {
       configurable: true,
       writable: true,
       value: narrowMatchMedia(false),
     });
-    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
-    const scrollIntoView = vi.fn();
-    HTMLElement.prototype.scrollIntoView = scrollIntoView;
     const layout: LayoutState = { width: 700, boxes: defaultBoxes() };
     const restoreLayout = installLayout(layout);
     try {
-      const rows = [
-        task("attention-1", "blocked"),
-        task("doing-1", "claimed"),
-        task("todo-1", "ready"),
-        task("done-1", "completed"),
-      ];
       const view = render(() => (
         <div data-test-page>
-          <Harness tasks={rows} />
+          <Harness tasks={stackedRows()} />
         </div>
       ));
       await waitFor(() =>
@@ -951,12 +1092,9 @@ describe("BoardTaskLanes stacked jump", () => {
         }
       });
 
-      // The jump menu lists every group with its Task count and marks the
-      // current one.
-      const trigger = view.container.querySelector<HTMLButtonElement>(".board-lanes__jump-control");
-      if (!trigger) throw new Error("no jump control");
-      flush(() => fireEvent.click(trigger));
-      await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+      // The menu names every group with its Task count and marks the current
+      // one, but choosing a row is covered by the smooth-jump tests below.
+      const trigger = await openJumpMenu(view.container);
       const items = [...document.querySelectorAll<HTMLButtonElement>("[data-lane-jump]")];
       expect(items.map((item) => item.dataset.laneJump)).toEqual([
         "attention",
@@ -972,56 +1110,431 @@ describe("BoardTaskLanes stacked jump", () => {
       ]);
       expect(items[0]?.getAttribute("aria-current")).toBe("page");
       expect(items[0]?.querySelector('use[href$="i-check"]')).toBeTruthy();
-      const done = items.find((item) => item.dataset.laneJump === "done");
-      if (!done) throw new Error("no Completed jump row");
-      flush(() => fireEvent.click(done));
-      expect(scrollIntoView).toHaveBeenCalledWith({
-        block: "start",
-        behavior: "smooth",
-      });
-      await waitFor(() =>
-        expect(
-          view.container.querySelector('[data-lane="done"] .board-lanes__lane-title.is-current'),
-        ).toBeTruthy(),
-      );
-      view.unmount();
-
-      // Reduced motion jumps without smooth scrolling.
+      expect(trigger.isConnected).toBe(true);
+    } finally {
+      restoreLayout();
       Object.defineProperty(window, "matchMedia", {
         configurable: true,
         writable: true,
-        value: narrowMatchMedia(true),
+        value: originalMatch,
       });
-      scrollIntoView.mockClear();
-      layout.boxes = defaultBoxes();
-      const reduced = render(() => (
-        <div data-test-page>
-          <Harness tasks={rows} />
-        </div>
-      ));
+    }
+  });
+
+  it("keeps the trigger focused through intermediate smooth scroll, then focuses the stable target", async () => {
+    const originalMatch = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: narrowMatchMedia(false),
+    });
+    const frames = installFrames();
+    const scrolling = installScrollIntoView();
+    const layout: LayoutState = { width: 700, boxes: defaultBoxes() };
+    const restoreLayout = installLayout(layout);
+    try {
+      const view = render(() => <Harness tasks={stackedRows()} />);
+      frames.flush();
+      flush();
+      await waitFor(() => expect(currentLane(view.container)).toBe("attention"));
+      const scroller = view.container.querySelector<HTMLElement>("[data-test-scroll]");
+      if (!scroller) throw new Error("no test scroller");
+      installScrollMetrics(scroller);
+
+      const trigger = await openJumpMenu(view.container);
+      frames.flush();
+      chooseJump("done");
+      expect(scrolling.mock).toHaveBeenCalledWith({ block: "start", behavior: "smooth" });
+      expect(currentLane(view.container)).toBe("attention");
+      expect(document.activeElement).toBe(trigger);
+      expect(view.container.querySelectorAll(".board-lanes__jump-control")).toHaveLength(1);
+
+      // The browser is between groups: geometry and sticky shifts advance, but
+      // the trigger that opened the menu must stay mounted and focused.
+      layout.boxes = {
+        attention: { top: -180, bottom: 10 },
+        doing: { top: 22, bottom: 170 },
+        todo: { top: 182, bottom: 350 },
+        done: { top: 362, bottom: 520 },
+      };
+      dispatchScroll(view.container);
+      frames.flush();
+      flush();
+      expect(currentLane(view.container)).toBe("attention");
+      expect(document.activeElement).toBe(trigger);
+      expect(view.container.querySelectorAll(".board-lanes__jump-control")).toHaveLength(1);
+
+      // One stable frame is not enough: the final scroll event can precede the
+      // last animation frame. The pending measurement supplies the next frame.
+      layout.boxes = {
+        attention: { top: -900, bottom: -22 },
+        doing: { top: -10, bottom: 160 },
+        todo: { top: 180, bottom: 390 },
+        done: { top: 0, bottom: 170 },
+      };
+      dispatchScroll(view.container);
+      frames.flush();
+      flush();
+      expect(currentLane(view.container)).toBe("attention");
+      expect(document.activeElement).toBe(trigger);
+      frames.flush();
+      flush();
+      await waitFor(() => expect(currentLane(view.container)).toBe("done"));
       await waitFor(() =>
-        expect(reduced.container.querySelector(".board-lanes__jump-control")).toBeTruthy(),
-      );
-      flush(() =>
-        fireEvent.click(
-          reduced.container.querySelector<HTMLButtonElement>(".board-lanes__jump-control")!,
+        expect(document.activeElement).toBe(
+          view.container.querySelector('[data-lane="done"] .board-lanes__jump-control'),
         ),
       );
-      await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
-      const doneReduced = document.querySelector<HTMLButtonElement>('[data-lane-jump="done"]');
-      if (!doneReduced) throw new Error("no Completed jump row");
-      flush(() => fireEvent.click(doneReduced));
-      expect(scrollIntoView).toHaveBeenCalledWith({
-        block: "start",
-        behavior: "auto",
-      });
     } finally {
       restoreLayout();
-      if (originalScrollIntoView === undefined) {
-        delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView;
-      } else {
-        HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
-      }
+      scrolling.restore();
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: originalMatch,
+      });
+    }
+  });
+
+  it("lets a newer jump replace the pending token before the older target settles", async () => {
+    const originalMatch = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: narrowMatchMedia(false),
+    });
+    const frames = installFrames();
+    const scrolling = installScrollIntoView();
+    const layout: LayoutState = { width: 700, boxes: defaultBoxes() };
+    const restoreLayout = installLayout(layout);
+    try {
+      const view = render(() => <Harness tasks={stackedRows()} />);
+      frames.flush();
+      flush();
+      await waitFor(() => expect(currentLane(view.container)).toBe("attention"));
+      const scroller = view.container.querySelector<HTMLElement>("[data-test-scroll]");
+      if (!scroller) throw new Error("no test scroller");
+      installScrollMetrics(scroller);
+
+      await openJumpMenu(view.container);
+      frames.flush();
+      chooseJump("doing");
+      layout.boxes = {
+        attention: { top: -180, bottom: 10 },
+        doing: { top: 0, bottom: 170 },
+        todo: { top: 182, bottom: 350 },
+        done: { top: 362, bottom: 520 },
+      };
+      dispatchScroll(view.container);
+      frames.flush();
+      flush();
+      expect(currentLane(view.container)).toBe("attention");
+
+      // Keyboard/menu activation can choose again without a pointer press. The
+      // second token wins; a frame left over from the first cannot commit it.
+      await openJumpMenu(view.container);
+      chooseJump("done");
+      frames.flush();
+      flush();
+      expect(currentLane(view.container)).toBe("attention");
+      expect(document.activeElement).toBe(jumpControl(view.container));
+
+      layout.boxes = {
+        attention: { top: -900, bottom: -22 },
+        doing: { top: -10, bottom: 160 },
+        todo: { top: 180, bottom: 390 },
+        done: { top: 0, bottom: 170 },
+      };
+      dispatchScroll(view.container);
+      frames.flush();
+      frames.flush();
+      flush();
+      await waitFor(() => expect(currentLane(view.container)).toBe("done"));
+      await waitFor(() =>
+        expect(document.activeElement).toBe(
+          view.container.querySelector('[data-lane="done"] .board-lanes__jump-control'),
+        ),
+      );
+    } finally {
+      restoreLayout();
+      scrolling.restore();
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: originalMatch,
+      });
+    }
+  });
+
+  it("cancels a smooth jump for wheel input and does not steal an outside pointer focus", async () => {
+    const originalMatch = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: narrowMatchMedia(false),
+    });
+    const frames = installFrames();
+    const scrolling = installScrollIntoView();
+    const layout: LayoutState = { width: 700, boxes: defaultBoxes() };
+    const restoreLayout = installLayout(layout);
+    const outside = document.createElement("button");
+    outside.textContent = "Outside";
+    document.body.append(outside);
+    try {
+      const view = render(() => <Harness tasks={stackedRows()} />);
+      frames.flush();
+      flush();
+      await waitFor(() => expect(currentLane(view.container)).toBe("attention"));
+      const scroller = view.container.querySelector<HTMLElement>("[data-test-scroll]");
+      if (!scroller) throw new Error("no test scroller");
+      installScrollMetrics(scroller);
+      Object.defineProperty(scroller, "scrollTo", { configurable: true, value: vi.fn() });
+
+      await openJumpMenu(view.container);
+      frames.flush();
+      chooseJump("done");
+      layout.boxes = {
+        attention: { top: -180, bottom: 10 },
+        doing: { top: 22, bottom: 170 },
+        todo: { top: 182, bottom: 350 },
+        done: { top: 362, bottom: 520 },
+      };
+      dispatchScroll(view.container);
+      frames.flush();
+      flush();
+      flush(() => fireEvent.wheel(document));
+      expect(currentLane(view.container)).toBe("doing");
+      await waitFor(() =>
+        expect(document.activeElement).toBe(
+          view.container.querySelector('[data-lane="doing"] .board-lanes__jump-control'),
+        ),
+      );
+
+      await openJumpMenu(view.container);
+      chooseJump("done");
+      outside.focus();
+      flush(() => fireEvent.pointerDown(document));
+      expect(currentLane(view.container)).toBe("doing");
+      expect(document.activeElement).toBe(outside);
+    } finally {
+      outside.remove();
+      restoreLayout();
+      scrolling.restore();
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: originalMatch,
+      });
+    }
+  });
+
+  it("commits and focuses the target immediately for reduced motion", async () => {
+    const originalMatch = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: narrowMatchMedia(true),
+    });
+    const scrolling = installScrollIntoView();
+    const layout: LayoutState = { width: 700, boxes: defaultBoxes() };
+    const restoreLayout = installLayout(layout);
+    try {
+      const view = render(() => <Harness tasks={stackedRows()} />);
+      await waitFor(() => expect(currentLane(view.container)).toBe("attention"));
+      await openJumpMenu(view.container);
+      chooseJump("done");
+      expect(scrolling.mock).toHaveBeenCalledWith({ block: "start", behavior: "auto" });
+      await waitFor(() => expect(currentLane(view.container)).toBe("done"));
+      await waitFor(() =>
+        expect(document.activeElement).toBe(
+          view.container.querySelector('[data-lane="done"] .board-lanes__jump-control'),
+        ),
+      );
+    } finally {
+      restoreLayout();
+      scrolling.restore();
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: originalMatch,
+      });
+    }
+  });
+
+  it("commits the last target at scroll end even when its heading cannot reach the top", async () => {
+    const originalMatch = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: narrowMatchMedia(false),
+    });
+    const frames = installFrames();
+    const scrolling = installScrollIntoView();
+    const layout: LayoutState = { width: 700, boxes: defaultBoxes() };
+    const restoreLayout = installLayout(layout);
+    try {
+      const view = render(() => <Harness tasks={stackedRows()} />);
+      frames.flush();
+      flush();
+      await waitFor(() => expect(currentLane(view.container)).toBe("attention"));
+      const scroller = view.container.querySelector<HTMLElement>("[data-test-scroll]");
+      if (!scroller) throw new Error("no test scroller");
+      installScrollMetrics(scroller);
+      scroller.scrollTop = 600;
+      layout.boxes = {
+        attention: { top: -900, bottom: -22 },
+        doing: { top: -10, bottom: 160 },
+        todo: { top: 180, bottom: 390 },
+        done: { top: 403, bottom: 600 },
+      };
+      await openJumpMenu(view.container);
+      frames.flush();
+      chooseJump("done");
+      dispatchScroll(view.container);
+      frames.flush();
+      flush();
+      await waitFor(() => expect(currentLane(view.container)).toBe("done"));
+      await waitFor(() =>
+        expect(document.activeElement).toBe(
+          view.container.querySelector('[data-lane="done"] .board-lanes__jump-control'),
+        ),
+      );
+    } finally {
+      restoreLayout();
+      scrolling.restore();
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: originalMatch,
+      });
+    }
+  });
+
+  it("drops a pending jump when its target group becomes empty", async () => {
+    const originalMatch = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: narrowMatchMedia(false),
+    });
+    const frames = installFrames();
+    const scrolling = installScrollIntoView();
+    const layout: LayoutState = { width: 700, boxes: defaultBoxes() };
+    const restoreLayout = installLayout(layout);
+    try {
+      const [rows, setRows] = createSignal(stackedRows());
+      const view = render(() => <Harness tasks={rows} />);
+      frames.flush();
+      flush();
+      await waitFor(() => expect(currentLane(view.container)).toBe("attention"));
+      const scroller = view.container.querySelector<HTMLElement>("[data-test-scroll]");
+      if (!scroller) throw new Error("no test scroller");
+      installScrollMetrics(scroller);
+      await openJumpMenu(view.container);
+      frames.flush();
+      chooseJump("done");
+
+      flush(() => setRows(stackedRows().slice(0, 3)));
+      frames.flush();
+      flush();
+      expect(view.container.querySelector('[data-lane="done"]')).toBeNull();
+      expect(currentLane(view.container)).toBe("attention");
+      expect(document.activeElement).toBe(jumpControl(view.container));
+
+      layout.boxes = {
+        attention: { top: -180, bottom: 10 },
+        doing: { top: 22, bottom: 170 },
+        todo: { top: 182, bottom: 350 },
+      };
+      dispatchScroll(view.container);
+      frames.flush();
+      flush();
+      expect(currentLane(view.container)).toBe("doing");
+    } finally {
+      restoreLayout();
+      scrolling.restore();
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: originalMatch,
+      });
+    }
+  });
+
+  it("returns focus to the list when a pending jump loses its narrow layout", async () => {
+    const originalMatch = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: narrowMatchMedia(false),
+    });
+    const frames = installFrames();
+    const scrolling = installScrollIntoView();
+    const layout: LayoutState = { width: 700, boxes: defaultBoxes() };
+    const restoreLayout = installLayout(layout);
+    try {
+      const view = render(() => <Harness tasks={stackedRows()} />);
+      frames.flush();
+      flush();
+      await waitFor(() => expect(currentLane(view.container)).toBe("attention"));
+      await openJumpMenu(view.container);
+      frames.flush();
+      chooseJump("done");
+      layout.width = 900;
+      window.dispatchEvent(new Event("resize"));
+      frames.flush();
+      flush();
+      expect(view.container.querySelector(".board-lanes__jump-control")).toBeNull();
+      await waitFor(() =>
+        expect(document.activeElement).toBe(view.container.querySelector(".board-lanes")),
+      );
+    } finally {
+      restoreLayout();
+      scrolling.restore();
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: originalMatch,
+      });
+    }
+  });
+
+  it("cancels the pending frame and listeners when the lanes unmount", async () => {
+    const originalMatch = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: narrowMatchMedia(false),
+    });
+    const frames = installFrames();
+    const scrolling = installScrollIntoView();
+    const layout: LayoutState = { width: 700, boxes: defaultBoxes() };
+    const restoreLayout = installLayout(layout);
+    const outside = document.createElement("button");
+    outside.textContent = "Outside";
+    document.body.append(outside);
+    try {
+      const view = render(() => <Harness tasks={stackedRows()} />);
+      frames.flush();
+      flush();
+      await waitFor(() => expect(currentLane(view.container)).toBe("attention"));
+      await openJumpMenu(view.container);
+      frames.flush();
+      chooseJump("done");
+      expect(frames.pending()).toBe(1);
+      outside.focus();
+      view.unmount();
+      expect(frames.pending()).toBe(0);
+      fireEvent.wheel(document);
+      fireEvent.pointerDown(document);
+      dispatchScroll(document);
+      window.dispatchEvent(new Event("resize"));
+      frames.flush();
+      expect(document.activeElement).toBe(outside);
+    } finally {
+      outside.remove();
+      restoreLayout();
+      scrolling.restore();
       Object.defineProperty(window, "matchMedia", {
         configurable: true,
         writable: true,

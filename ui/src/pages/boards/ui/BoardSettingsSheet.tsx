@@ -154,6 +154,7 @@ function BoardRoleMenu(props: {
             <MenuItem
               label={roleLabel(option.role)}
               hint={t(`boards.grants.roleHint.${option.role}`)}
+              checked={option.checked}
               iconEnd={option.checked ? "check" : undefined}
               ariaDisabled={option.locked}
               data-board-role-option={option.role}

@@ -2064,6 +2064,27 @@ impl BotAccess {
             Self::OwnerOnly | Self::Everyone => &[],
         }
     }
+
+    /// Drops named Users who are no longer in the Space's roster.
+    ///
+    /// Replay and reads of older projection rows use this to keep a departed
+    /// User's identifier out of the access view. The remaining Users keep their
+    /// recorded order, and a list with nobody left becomes owner-only. Event
+    /// validation is unchanged: this normalizes projected state, not wire data.
+    #[must_use]
+    pub fn normalized(self, is_member: impl Fn(Id) -> bool) -> Self {
+        match self {
+            Self::Named { mut users } => {
+                users.retain(|user| is_member(*user));
+                if users.is_empty() {
+                    Self::OwnerOnly
+                } else {
+                    Self::Named { users }
+                }
+            }
+            other => other,
+        }
+    }
 }
 
 /// The data of `neha.bot.access.changed`.

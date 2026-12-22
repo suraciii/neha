@@ -360,10 +360,12 @@ describe("Settings Members and Invitations", () => {
 
     // Another Admin revokes the invitation this page created while leaving a
     // different one pending; the event makes this client read People again.
+    button(view, "Done").focus();
     space.invitations = [pendingInvitation("inv8")];
     record("neha.invitation.changed", {});
     await waitFor(() => expect(view.baseElement.querySelector(".invite__link")).toBeNull());
     expect(panelText(view, "Members")).toContain("Invitation link 01");
+    await waitFor(() => expect(document.activeElement).toBe(button(view, "Invite member")));
   });
 
   it("warns that a Local Space's link reaches only nearby devices", async () => {
@@ -387,6 +389,7 @@ describe("Settings Members and Invitations", () => {
     expect(space.invitations[0]?.status).toBe("revoked");
     expect(button(view, "Invite member")).toBeTruthy();
     expect(() => button(view, "Done")).toThrow();
+    await waitFor(() => expect(document.activeElement).toBe(button(view, "Invite member")));
   });
 
   it("shows each pending invitation's expiry and revokes only the named one", async () => {
@@ -412,7 +415,21 @@ describe("Settings Members and Invitations", () => {
     // number while the used-up row leaves the page.
     await waitFor(() => expect(userRow(view, "Invitation link 02")).toBeTruthy());
     expect(space.invitations.find((known) => known.id === "inv7")?.status).toBe("revoked");
-    await waitFor(() => expect(document.activeElement).toBe(element(view, ".dialog__close")));
+    await waitFor(() => expect(document.activeElement).toBe(button(view, "Revoke")));
+  });
+
+  it("keeps Escape on an armed confirmation when focus is outside it", async () => {
+    const view = await openSettings("Members");
+    chooseRole(view, "Linus", "Make Admin");
+    await waitFor(() => expect(button(view, "Confirm change")).toBeTruthy());
+    const outside = settingsSection(view, "Models");
+    outside.focus();
+
+    fireEvent.keyDown(outside, { key: "Escape" });
+
+    await waitFor(() => expect(() => button(view, "Confirm change")).toThrow());
+    expect(element(view, ".settings")).toBeTruthy();
+    expect(space.roleChanges).toHaveLength(0);
   });
 
   it("changes a Member's role and lists the answer", async () => {
@@ -452,6 +469,11 @@ describe("Settings Members and Invitations", () => {
     expect(() => button(view, "Make Admin")).toThrow();
     await waitFor(() =>
       expect(element(view, ".dialog__note").textContent).toBe("Space transferred"),
+    );
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        element(view, ".settings-members__head .panel__subtitle"),
+      ),
     );
     // The Admins still invite right inside Members; switching sections clears
     // the previous section's note.
@@ -697,6 +719,8 @@ describe("Settings Members and Invitations", () => {
     expect(() => button(view, "Confirm remove")).toThrow();
     expect(remove).not.toHaveBeenCalled();
     expect(preview).toHaveBeenCalledTimes(1);
+    expect(within(view.baseElement).getAllByRole("alert")).toHaveLength(1);
+    expect(view.baseElement.querySelector(".dialog__error")).toBeNull();
 
     press(view, "Try again");
     await waitFor(() => expect(button(view, "Confirm remove")).toBeTruthy());
@@ -704,6 +728,7 @@ describe("Settings Members and Invitations", () => {
     press(view, "Cancel");
     await waitFor(() => expect(() => button(view, "Confirm remove")).toThrow());
     expect(remove).not.toHaveBeenCalled();
+    expect(view.baseElement.querySelector(".dialog__error")).toBeNull();
   });
 
   it("treats a cleanup-pending removal as done and does not offer it again", async () => {
@@ -740,6 +765,7 @@ describe("Settings Members and Invitations", () => {
 
     // The roster read lags behind the departure; the row must not offer removal again.
     const row = userRow(view, "Linus");
+    expect(row.textContent).toContain("Left · Cleaning up");
     flush(() => fireEvent.click(within(row).getByRole("button", { name: "Manage Linus" })));
     expect(
       within(view.baseElement).queryByRole("menuitem", { name: "Remove from Space Linus" }),

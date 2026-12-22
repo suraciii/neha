@@ -289,6 +289,43 @@ describe("InvitationsSection", () => {
     await waitFor(() => expect(onNote).toHaveBeenCalledWith("settings.people.revoke.done"));
   });
 
+  it("moves focus to the next revoke trigger, then the invitation entry after the last", async () => {
+    const second: SpaceInvitation = { ...invitation, id: "i2", label: "Team" };
+    const [invitations, setInvitations] = createSignal<SpaceInvitation[]>([invitation, second]);
+    const onRevokeInvitation = vi.fn(async (id: string) => {
+      setInvitations((current) => current.filter((known) => known.id !== id));
+      return true;
+    });
+    const view = render(() => (
+      <InvitationsSection
+        shown
+        state={createInvitationsSectionState()}
+        invitations={invitations()}
+        status="ready"
+        busy={false}
+        onRefresh={async () => {}}
+        onInvite={async () => null}
+        onRevokeInvitation={onRevokeInvitation}
+        onNote={() => {}}
+      />
+    ));
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Revoke Grace" })));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Confirm revoke" })));
+    await waitFor(() => expect(view.queryByRole("button", { name: "Revoke Grace" })).toBeNull());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: "Revoke Team" })),
+    );
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Revoke Team" })));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Confirm revoke" })));
+    await waitFor(() => expect(view.queryByRole("button", { name: "Revoke Team" })).toBeNull());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: "Invite member" })),
+    );
+    expect(onRevokeInvitation.mock.calls).toEqual([["i1"], ["i2"]]);
+  });
+
   it("shows the one-time link and QR from the live answer, then clears both with Done", async () => {
     const created = submittedAnswer();
     const onInvite = vi.fn(async () => created);
@@ -365,12 +402,15 @@ describe("InvitationsSection", () => {
     await waitFor(() => expect(view.queryByText(created.url ?? "")).toBeNull());
     expect(view.queryByRole("img", { name: "Invitation QR code" })).toBeNull();
     expect(view.getByRole("button", { name: "Invite member" })).toBeTruthy();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: "Invite member" })),
+    );
   });
 
-  it("folds the answer when another client revokes or uses the link", () => {
+  it("returns focus to the invitation entry when an external update folds the focused answer", async () => {
     const [invitations, setInvitations] = createSignal<SpaceInvitation[]>([invitation]);
     const state = createInvitationsSectionState();
-    state.setCreated(submittedAnswer());
+    flush(() => state.setCreated(submittedAnswer()));
     const view = render(() => (
       <InvitationsSection
         shown
@@ -386,8 +426,71 @@ describe("InvitationsSection", () => {
     ));
 
     expect(view.getByText(/one-time-secret/)).toBeTruthy();
+    view.getByRole("button", { name: "Done" }).focus();
     flush(() => setInvitations([]));
     expect(view.queryByText(/one-time-secret/)).toBeNull();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: "Invite member" })),
+    );
+  });
+
+  it("restores focus from the result content but never steals it from elsewhere", async () => {
+    const [invitations, setInvitations] = createSignal<SpaceInvitation[]>([invitation]);
+    const state = createInvitationsSectionState();
+    const view = render(() => (
+      <InvitationsSection
+        shown
+        state={state}
+        invitations={invitations()}
+        status="ready"
+        busy={false}
+        onRefresh={async () => {}}
+        onInvite={async () => null}
+        onRevokeInvitation={async () => true}
+        onNote={() => {}}
+      />
+    ));
+    flush(() => state.setCreated(submittedAnswer()));
+    const link = view.container.querySelector<HTMLElement>(".invite__link");
+    expect(link).toBeTruthy();
+    link?.focus();
+    flush(() => setInvitations([]));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: "Invite member" })),
+    );
+
+    flush(() => setInvitations([invitation]));
+    flush(() => state.setCreated(submittedAnswer()));
+    const outside = document.createElement("button");
+    document.body.appendChild(outside);
+    outside.focus();
+    flush(() => setInvitations([]));
+    expect(view.queryByText(/one-time-secret/)).toBeNull();
+    expect(document.activeElement).toBe(outside);
+    outside.remove();
+  });
+
+  it("disables the note while an invitation write owns the form", () => {
+    const [busy, setBusy] = createSignal(false);
+    const view = render(() => (
+      <InvitationsSection
+        shown
+        state={createInvitationsSectionState()}
+        invitations={[]}
+        status="ready"
+        busy={busy()}
+        onRefresh={async () => {}}
+        onInvite={async () => null}
+        onRevokeInvitation={async () => true}
+        onNote={() => {}}
+      />
+    ));
+    openForm(view);
+    const note = view.getByRole("textbox", { name: "Note (optional)" }) as HTMLInputElement;
+    expect(note.disabled).toBe(false);
+
+    flush(() => setBusy(true));
+    expect(note.disabled).toBe(true);
   });
 
   it("keeps a create answer without a URL on the form as a note", async () => {
@@ -548,7 +651,7 @@ describe("InvitationsSection", () => {
     openForm(view);
 
     expect(view.getByText("English Team")).toBeTruthy();
-    expect(view.getByText("They join this Space as a Member.")).toBeTruthy();
+    expect(view.getByText("The invitee joins this Space as a Member.")).toBeTruthy();
     expect(view.container.querySelector(".settings-invites__space")).toBeTruthy();
   });
 

@@ -233,6 +233,36 @@ describe("a shared Bot", () => {
 describe("who may use a Bot", () => {
   useView();
 
+  it("refreshes an open sharing editor when a named Member leaves", async () => {
+    ordinaryBot();
+    space.bot.access = { kind: "named", users: ["u2", "u3"] };
+    const view = await openChat();
+    await openBotPanel(view);
+    await openBotTab(view, "share");
+    await waitFor(() =>
+      expect(element(view, "[data-bot-access-pick]").textContent).toContain("Grace, Linus"),
+    );
+    expect(saveAccessButton(view).disabled).toBe(true);
+
+    space.users = space.users.filter((known) => known.id !== "u3");
+    record("neha.user.removed", { user: "u3" });
+
+    await waitFor(() =>
+      expect(element(view, "[data-bot-access-pick]").textContent).not.toContain("Linus"),
+    );
+    expect(element(view, "[data-bot-access-pick]").textContent).toContain("Grace");
+    // The Bot still carries the departed id until the Space cleans it up, but
+    // the open page has read the current Users and must not invent a save.
+    expect(space.bot.access).toEqual({ kind: "named", users: ["u2", "u3"] });
+    expect(saveAccessButton(view).disabled).toBe(true);
+    flush(() => fireEvent.click(element(view, "[data-bot-access-pick]")));
+    await waitFor(() =>
+      expect(document.querySelector('input[name="access_user_u2"]')).toBeTruthy(),
+    );
+    expect(document.querySelector('input[name="access_user_u3"]')).toBeNull();
+    expect(space.sharings).toEqual([]);
+  });
+
   it("states the same machine risk for an SSH Home Computer", async () => {
     ordinaryBot();
     const previous = {

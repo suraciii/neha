@@ -286,6 +286,69 @@ async fn private_board_canvas_is_revisioned_and_archive_is_read_only_even_for_it
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn archived_board_refuses_grant_additions_and_role_changes_but_allows_revocation() {
+    let (mut fixture, _outsider) = group_fixture(&["Scout"], Vec::new()).await;
+    let reader = fixture.owner_id;
+    let bot = fixture.bots[0];
+    let board = id(&command(&mut fixture.member, create(vec![reader], vec![])).await["board"]);
+    command(
+        &mut fixture.member,
+        CommandCall::BoardArchive {
+            board,
+            archived: true,
+        },
+    )
+    .await;
+    for (principal, role) in [
+        (GroupPrincipal::Bot { id: bot }, GroupRole::Post),
+        (GroupPrincipal::User { id: reader }, GroupRole::Manage),
+    ] {
+        let refused = try_command(
+            &mut fixture.member,
+            CommandCall::BoardGrantSet {
+                board,
+                principal,
+                role,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.0, ErrorCode::Conflict);
+    }
+    let shown = command(&mut fixture.member, CommandCall::BoardShow { board }).await;
+    let grants = shown["members"].as_array().unwrap();
+    let reader_grant = grants
+        .iter()
+        .find(|grant| grant["member"]["id"] == json!(reader))
+        .expect("the reader Grant is still listed");
+    assert_eq!(reader_grant["role"], json!("post"));
+    assert!(
+        !grants
+            .iter()
+            .any(|grant| grant["member"]["id"] == json!(bot))
+    );
+
+    command(
+        &mut fixture.member,
+        CommandCall::BoardGrantRevoke {
+            board,
+            principal: GroupPrincipal::User { id: reader },
+        },
+    )
+    .await;
+    let shown = command(&mut fixture.member, CommandCall::BoardShow { board }).await;
+    assert!(
+        !shown["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|grant| grant["member"]["id"] == json!(reader))
+    );
+    assert!(try_command(&mut fixture.owner, read(board)).await.is_err());
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_public_board_needs_both_user_post_and_bot_access_to_write_memory() {
     let (mut fixture, mut outsider) = group_fixture(&["Scout"], Vec::new()).await;
     let bot = fixture.bots[0];

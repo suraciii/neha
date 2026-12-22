@@ -2751,7 +2751,10 @@ fn list_bots(state: &State, plane: &CommandPlane, acting: Id) -> Vec<Value> {
                 "computer_online": online,
                 "model": bot.model.or_else(|| state.default_model().map(|model| model.id)),
                 "thinking": bot.thinking,
-                "access": bot.access,
+                "access": bot
+                    .access
+                    .clone()
+                    .normalized(|user| state.users.contains_key(&user)),
                 "instructions": bot.instructions,
                 "skills": skills,
                 "mcp_servers": mcps,
@@ -3130,5 +3133,65 @@ mod tests {
             list_capabilities(&State::default(), acting, None)["available_plugins"],
             json!([])
         );
+    }
+
+    #[tokio::test]
+    async fn management_bot_list_hides_departed_named_users() {
+        let space = crate::commands::fixtures::TestSpace::open().await;
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        space
+            .record(
+                Id::new(),
+                "management-bot-list",
+                vec![
+                    neha::record::EventDraft::new(
+                        neha::record::EventKind::UserJoined,
+                        neha::record::Author::User(owner),
+                        json!({"display_name": "Owner", "is_admin": true}),
+                    ),
+                    neha::record::EventDraft::new(
+                        neha::record::EventKind::ComputerCreated,
+                        neha::record::Author::User(owner),
+                        json!({
+                            "computer": computer,
+                            "owner": owner,
+                            "kind": "hosted",
+                            "workspace": "/tmp/management-bot-list",
+                            "name": "Management Computer",
+                            "sharing": "shared",
+                        }),
+                    ),
+                    neha::record::EventDraft::new(
+                        neha::record::EventKind::BotCreated,
+                        neha::record::Author::User(owner),
+                        json!({
+                            "bot": bot,
+                            "owner": owner,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": Id::new(),
+                        }),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        let departed = Id::new();
+        {
+            // An older projection row can still name a Member who has left.
+            let mut state = space.plane.state.write().unwrap();
+            state.bots.get_mut(&bot).unwrap().access = neha::record::BotAccess::Named {
+                users: vec![departed],
+            };
+        }
+
+        let state = space.plane.state.read().unwrap();
+        let listed = list_bots(&state, &space.plane, owner);
+
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0]["access"], json!({"kind": "owner_only"}));
+        assert!(!listed[0].to_string().contains(&departed.to_string()));
     }
 }

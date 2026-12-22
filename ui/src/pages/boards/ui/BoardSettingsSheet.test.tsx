@@ -7,6 +7,7 @@ import type { Account, BoardView, Bot, Commands, Computer, User } from "@/shared
 import { api, ProtocolError } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { dateTimeLabel } from "@/shared/lib/format";
+import { closeShortcutLayer } from "@/shared/lib/interaction";
 import { botUsageOf } from "@/test/fakeSpace";
 import BoardSettingsSheet from "./BoardSettingsSheet";
 
@@ -291,7 +292,7 @@ describe("BoardSettingsSheet", () => {
     await waitFor(() => expect(role.disabled).toBe(false));
     flush(() => fireEvent.click(role));
     const management = await waitFor(() =>
-      within(document.body).getByRole("menuitem", {
+      within(document.body).getByRole("menuitemradio", {
         name: new RegExp(`^${t("group.role.manage")}`),
       }),
     );
@@ -360,14 +361,24 @@ describe("BoardSettingsSheet", () => {
     expect(menu?.textContent).toContain(
       t("grants.roleMenu.everyoneNote", { role: t("group.role.post") }),
     );
-    const read = within(menu!).getByRole("menuitem", {
+    const read = within(menu!).getByRole("menuitemradio", {
       name: new RegExp(`^${t("group.role.read")}`),
     });
-    const manage = within(menu!).getByRole("menuitem", {
+    const post = within(menu!).getByRole("menuitemradio", {
+      name: new RegExp(`^${t("group.role.post")}`),
+    });
+    const manage = within(menu!).getByRole("menuitemradio", {
       name: new RegExp(`^${t("group.role.manage")}`),
     });
     expect(read.querySelector("svg use")?.getAttribute("href")).toBe("/sprite.svg#i-check");
     expect(manage.querySelector("svg use")).toBeNull();
+    const radios = within(menu!).getAllByRole("menuitemradio");
+    expect(radios).toHaveLength(3);
+    expect(radios.filter((radio) => radio.getAttribute("aria-checked") === "true")).toHaveLength(1);
+    expect(read.getAttribute("aria-checked")).toBe("true");
+    expect(post.getAttribute("aria-checked")).toBe("false");
+    expect(manage.getAttribute("aria-checked")).toBe("false");
+    expect(within(menu!).getByRole("menuitem", { name: t("grants.roleMenu.remove") })).toBeTruthy();
 
     flush(() => fireEvent.click(manage));
     await waitFor(() =>
@@ -377,6 +388,35 @@ describe("BoardSettingsSheet", () => {
         role: "manage",
       }),
     );
+  });
+
+  it("marks every role option unchecked without a personal Grant and keeps removal a menuitem", async () => {
+    renderSheet(
+      boardOf({
+        everyone: "read",
+        members: [{ member: { kind: "user", id: "u2" } }],
+      }),
+      { initialTab: "share", users: [grace] },
+    );
+    const row = [...document.querySelectorAll<HTMLElement>(".board-settings__grant")].find(
+      (known) => known.textContent?.includes("Grace"),
+    );
+    if (!row) throw new Error("no Grace row");
+    flush(() =>
+      fireEvent.click(
+        within(row).getByRole("button", {
+          name: t("boards.grants.roleFor", { name: "Grace" }),
+        }),
+      ),
+    );
+    const menu = await waitFor(() => document.querySelector<HTMLElement>("[role='menu']"));
+    if (!menu) throw new Error("no role menu");
+    const radios = within(menu).getAllByRole("menuitemradio");
+    expect(radios).toHaveLength(3);
+    expect(radios.every((radio) => radio.getAttribute("aria-checked") === "false")).toBe(true);
+    const remove = within(menu).getByRole("menuitem", { name: t("grants.roleMenu.remove") });
+    expect(remove.getAttribute("role")).toBe("menuitem");
+    expect(remove.hasAttribute("aria-checked")).toBe(false);
   });
 
   it("confirms removal with the remaining Everyone role, or that access is lost", async () => {
@@ -672,7 +712,7 @@ describe("BoardSettingsSheet", () => {
     before.focus();
     flush(() => fireEvent.click(before));
     const manage = await waitFor(() =>
-      within(document.body).getByRole("menuitem", {
+      within(document.body).getByRole("menuitemradio", {
         name: new RegExp(`^${t("group.role.manage")}`),
       }),
     );
@@ -1260,7 +1300,7 @@ describe("BoardSettingsSheet", () => {
     await openRemoval();
     const cancelButton = row.querySelector<HTMLButtonElement>(".inline-confirm button")!;
     await waitFor(() => expect(document.activeElement).toBe(cancelButton));
-    flush(() => fireEvent.keyDown(cancelButton, { key: "Escape" }));
+    expect(closeShortcutLayer()).toBe(true);
     await waitFor(() => expect(row.querySelector(".inline-confirm")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(trigger));
   });
@@ -1295,7 +1335,7 @@ describe("BoardSettingsSheet", () => {
     });
     flush(() => fireEvent.click(trigger));
     const manage = await waitFor(() =>
-      within(document.body).getByRole("menuitem", {
+      within(document.body).getByRole("menuitemradio", {
         name: new RegExp(`^${t("group.role.manage")}`),
       }),
     );
@@ -1335,7 +1375,7 @@ describe("BoardSettingsSheet", () => {
     trigger.focus();
     flush(() => fireEvent.click(trigger));
     const manage = await waitFor(() =>
-      within(document.body).getByRole("menuitem", {
+      within(document.body).getByRole("menuitemradio", {
         name: new RegExp(`^${t("group.role.manage")}`),
       }),
     );

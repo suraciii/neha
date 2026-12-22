@@ -375,6 +375,36 @@ describe("Settings Account", () => {
     expect(view.baseElement.querySelector(".dialog__note")).toBeNull();
   });
 
+  it("moves the keyboard to the next session after a real refresh of the list", async () => {
+    space.sessions = [
+      ...space.sessions,
+      {
+        id: "tablet-1",
+        kind: "browser",
+        name: "tablet",
+        current: false,
+        createdAt: SESSION_SIGNED_IN - 2_000_000,
+        lastSeen: SESSION_LAST_SEEN - 2_000_000,
+      },
+    ];
+    const view = await openAccount();
+    const release = space.holdCommand("session_list");
+
+    fireEvent.click(screen.getByRole("button", { name: "Session actions for laptop" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Sign out laptop" }));
+    await waitFor(() => expect(sessionsPanel(view).textContent).toContain("Loading sessions…"));
+    expect(document.activeElement).toBe(element(view, "#settings-account-sessions"));
+
+    release();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(sessionsPanel(view)).getByRole("button", { name: "Session actions for tablet" }),
+      ),
+    );
+    expect(space.sessionRevokes).toEqual(["s1"]);
+    expect(within(sessionsPanel(view)).getByRole("status").textContent).toBe("Signed out laptop");
+  });
+
   it("keeps a session and explains when its sign-out is refused", async () => {
     space.refuse.session_revoke = new ApiError(500, "internal", "could not end the session");
     const view = await openAccount();

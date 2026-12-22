@@ -280,6 +280,14 @@ fn viewed_bot(
     owner_memory_counts: &HashMap<Id, u32>,
 ) -> Result<Value, ApiError> {
     let mut value = serde_json::to_value(bot).map_err(json_error)?;
+    // Existing projection rows are not rebuilt when this rule lands. Hide any
+    // departed named Users in both the owner's and a shared reader's view.
+    value["access"] = serde_json::to_value(
+        bot.access
+            .clone()
+            .normalized(|user| state.users.contains_key(&user)),
+    )
+    .map_err(json_error)?;
     value["usage"] = serde_json::to_value(usage).map_err(json_error)?;
     value["viewer_chat"] = json!(state.chat_with(bot.id, viewer).map(|chat| chat.id));
     value["primary"] = json!(viewer == bot.owner && primary == Some(bot.id));
@@ -1079,13 +1087,20 @@ pub(crate) async fn bot_move(
     let mut moved = bot_view;
     moved.usage = bot_usage_for_caller(context, account.id, moved.id).await?;
     moved.computer = computer;
-    let visible_folder = {
+    let (visible_folder, access) = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        workspace_folder_visible(&state, computer)
+        (
+            workspace_folder_visible(&state, computer),
+            moved
+                .access
+                .clone()
+                .normalized(|user| state.users.contains_key(&user)),
+        )
     };
+    moved.access = access;
     let mut result = json!({
         "bot": moved,
         "from": viewed_computer(
@@ -2012,6 +2027,10 @@ pub(crate) async fn bot_sharing(
     fingerprint: String,
     arguments: BotSharing,
 ) -> Result<Outcome, ApiError> {
+    // Member departure holds this same lock across its roster removal. Keep
+    // the named-Member check and the access append on one side of that removal;
+    // roles is first in the command plane's lock order.
+    let _roles = context.locks.roles().await;
     if let Some(outcome) = replay_owned(context.store, command_id, &fingerprint, account).await? {
         return Ok(outcome);
     }
@@ -2942,6 +2961,10 @@ fn plan_update(
     }
     bot.usage = usage;
     bot.granted_computers = state.granted_computers(bot.id);
+    bot.access = bot
+        .access
+        .clone()
+        .normalized(|user| state.users.contains_key(&user));
     let visible_folder = workspace_folder_visible(state, bot.computer);
     let mut result = serde_json::to_value(bot).map_err(json_error)?;
     result["user"] = json!(account);
@@ -4346,6 +4369,272 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(shared.result["access"], json!({"kind": "everyone"}));
+    }
+
+    #[tokio::test]
+    async fn bot_sharing_serializes_with_member_removal_and_reads_hide_legacy_departed_users() {
+        let (space, owner, computer, _, _) = primary_space(true).await;
+        let computer = computer.expect("the existing Space Computer");
+        let context = space.context();
+        ensure_primary_bot(&context, &owner)
+            .await
+            .unwrap()
+            .expect("the owner has a Primary Bot");
+        let shared = create_named_bot(&space, &owner, computer, "Shared", "race-shared").await;
+        let shared: Id = serde_json::from_value(shared.result["bot"]["id"].clone()).unwrap();
+        let last = create_named_bot(&space, &owner, computer, "Last", "race-last").await;
+        let last: Id = serde_json::from_value(last.result["bot"]["id"].clone()).unwrap();
+        let departing = Id::new();
+        let survivor = Account {
+            id: Id::new(),
+            display_name: "Bo".to_owned(),
+            is_admin: false,
+            role: neha::role::Role::Member,
+        };
+        space
+            .record(
+                Id::new(),
+                "race-members",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(departing),
+                        json!({"display_name": "Leaving", "is_admin": false}),
+                    ),
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(survivor.id),
+                        json!({"display_name": "Bo", "is_admin": false}),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+
+        let command = Id::new();
+        let fingerprint = "race-initial-share".to_owned();
+        // Hold the next lock so the share pauses after taking roles. Checking
+        // roles here is deterministic and does not depend on SQLite's first poll.
+        let _approvals = context.locks.approvals().await;
+        let mut initial = Box::pin(crate::commands::command_root(bot_sharing(
+            &context,
+            &owner,
+            command,
+            fingerprint.clone(),
+            BotSharing {
+                bot: shared,
+                access: BotAccess::Named {
+                    users: vec![survivor.id, owner.id, departing, survivor.id],
+                },
+            },
+        )));
+        assert!(
+            futures_util::poll!(&mut initial).is_pending(),
+            "the held approvals lock pauses the share"
+        );
+        let mut roles = Box::pin(context.locks.roles());
+        assert!(
+            futures_util::poll!(&mut roles).is_pending(),
+            "the share already holds roles before it waits for approvals"
+        );
+        drop(roles);
+        drop(_approvals);
+        let initial = initial.await.unwrap();
+        let mut expected_users = vec![departing, survivor.id];
+        expected_users.sort_by_key(|user| user.to_string());
+        assert_eq!(initial.result["access"]["users"], json!(expected_users));
+        let replayed = bot_sharing(
+            &context,
+            &owner,
+            command,
+            fingerprint,
+            BotSharing {
+                bot: shared,
+                access: BotAccess::Named {
+                    users: vec![survivor.id, owner.id, departing, survivor.id],
+                },
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(replayed.result, initial.result, "a retry keeps its receipt");
+        assert!(
+            replayed.events.is_empty(),
+            "a retry appends no second share"
+        );
+        bot_sharing(
+            &context,
+            &owner,
+            Id::new(),
+            "race-last-share".to_owned(),
+            BotSharing {
+                bot: last,
+                access: BotAccess::Named {
+                    users: vec![departing],
+                },
+            },
+        )
+        .await
+        .unwrap();
+
+        // Hold the exact lock member_leave takes across UserRemoved. The share
+        // must wait here, then recheck the roster after the departure commits.
+        let _roles = context.locks.roles().await;
+        let mut waiting = Box::pin(crate::commands::command_root(bot_sharing(
+            &context,
+            &owner,
+            Id::new(),
+            "race-after-leave".to_owned(),
+            BotSharing {
+                bot: shared,
+                access: BotAccess::Named {
+                    users: vec![departing, survivor.id],
+                },
+            },
+        )));
+        assert!(
+            futures_util::poll!(&mut waiting).is_pending(),
+            "sharing cannot read the roster while departure holds roles"
+        );
+        space
+            .record(
+                Id::new(),
+                "race-member-leaves",
+                vec![EventDraft::new(
+                    EventKind::UserRemoved,
+                    Author::User(departing),
+                    json!({"user": departing, "owner": owner.id}),
+                )],
+                json!({}),
+            )
+            .await;
+        drop(_roles);
+        let error = waiting
+            .await
+            .err()
+            .expect("the departed User cannot be added");
+        assert_eq!(error.code(), ErrorCode::InvalidArgument);
+        assert!(error.message().contains(&departing.to_string()));
+        {
+            let state = space.plane.state.read().unwrap();
+            assert_eq!(
+                state.bots[&shared].access,
+                BotAccess::Named {
+                    users: vec![survivor.id]
+                }
+            );
+            assert_eq!(state.bots[&last].access, BotAccess::OwnerOnly);
+        }
+
+        // Simulate projection rows written before UserRemoved cleaned Named
+        // access. No migration rebuilds them, so every read must normalize.
+        {
+            let mut state = space.plane.state.write().unwrap();
+            state.bots.get_mut(&shared).unwrap().access = BotAccess::Named {
+                users: vec![departing, survivor.id],
+            };
+            state.bots.get_mut(&last).unwrap().access = BotAccess::Named {
+                users: vec![departing],
+            };
+        }
+        let listed = bot_list(&context, &owner).await.unwrap();
+        let owner_entry = |bot: Id| {
+            listed
+                .result
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|entry| entry["id"] == json!(bot))
+                .expect("the owner lists the Bot")
+                .clone()
+        };
+        assert_eq!(
+            owner_entry(shared)["access"],
+            json!({"kind": "named", "users": [survivor.id]})
+        );
+        assert_eq!(owner_entry(last)["access"], json!({"kind": "owner_only"}));
+        let shown = bot_show(&context, &owner, shared).await.unwrap();
+        assert_eq!(
+            shown.result["bot"]["access"],
+            json!({"kind": "named", "users": [survivor.id]})
+        );
+        let survivor_list = bot_list(&context, &survivor).await.unwrap();
+        assert_eq!(survivor_list.result.as_array().unwrap().len(), 1);
+        assert_eq!(survivor_list.result[0]["id"], json!(shared));
+        assert_eq!(
+            survivor_list.result[0]["access"],
+            json!({"kind": "named", "users": [survivor.id]})
+        );
+        let survivor_shown = bot_show(&context, &survivor, shared).await.unwrap();
+        assert_eq!(
+            survivor_shown.result["bot"]["access"],
+            json!({"kind": "named", "users": [survivor.id]})
+        );
+        assert!(
+            bot_show(&context, &survivor, last)
+                .await
+                .is_err_and(|error| error.code() == ErrorCode::NotFound)
+        );
+        let updated = bot_update(
+            &context,
+            &owner,
+            Id::new(),
+            "legacy-access-update".to_owned(),
+            BotUpdate {
+                name: Some("Renamed".to_owned()),
+                ..empty_update(shared)
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            updated.result["access"],
+            json!({"kind": "named", "users": [survivor.id]})
+        );
+        let target = Id::new();
+        space
+            .record(
+                Id::new(),
+                "legacy-move-target",
+                vec![EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner.id),
+                    json!({
+                        "computer": target,
+                        "owner": owner.id,
+                        "kind": "hosted",
+                        "workspace": space
+                            .home
+                            .root()
+                            .join("legacy-move-target")
+                            .to_string_lossy()
+                            .into_owned(),
+                        "name": "Move Target",
+                        "sharing": "shared",
+                        "space": true,
+                    }),
+                )],
+                json!({}),
+            )
+            .await;
+        let moved = bot_move(
+            &context,
+            &owner,
+            Id::new(),
+            "legacy-access-move".to_owned(),
+            last,
+            target,
+        )
+        .await
+        .unwrap();
+        assert_eq!(moved.result["bot"]["access"], json!({"kind": "owner_only"}));
+        assert!(
+            space.plane.state.read().unwrap().bots[&shared]
+                .access
+                .named()
+                .contains(&departing),
+            "the read normalization does not pretend to migrate the projection"
+        );
     }
 
     #[tokio::test]

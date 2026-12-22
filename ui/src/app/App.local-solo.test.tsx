@@ -598,7 +598,7 @@ describe("a personal Local Deployment's Settings and sign-out", () => {
     expect(maybeButton(view, "Sign out this client")).toBeNull();
     expect(maybeButton(view, "Sign out everywhere")).toBeNull();
     expect(view.baseElement.textContent).toContain(
-      "Set a password or passkey under Password & sign-in before signing out this client.",
+      "This Account’s password or passkey could not be confirmed yet. Reopen this page or try again before signing out this client.",
     );
     // The read is still in flight; opening the pane must not start a second one.
     expect(hostMe).toHaveBeenCalledOnce();

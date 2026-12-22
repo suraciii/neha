@@ -131,6 +131,7 @@ function GroupRoleMenu(props: {
             <MenuItem
               label={roleLabel(option.role)}
               hint={t(`group.members.roleHint.${option.role}`)}
+              checked={option.checked}
               iconEnd={option.checked ? "check" : undefined}
               ariaDisabled={option.busy}
               data-group-role-option={option.role}
@@ -176,6 +177,10 @@ export default function GroupMembers(props: GroupMembersProps) {
 
   const userName = (id: string) =>
     props.users.find((known) => known.id === id)?.display_name ?? t("group.member");
+  // The reader's own row names them so its role and removal controls say who
+  // they act on when read aloud.
+  const memberName = (id: string) =>
+    id === props.account.id ? t("grants.you", { name: userName(id) }) : userName(id);
   const botOf = (id: string) => props.bots.find((known) => known.id === id);
   // A Bot the viewer cannot see has no name of its own. Number the unlisted
   // members in record order so each label differs without an identifier.
@@ -370,7 +375,7 @@ export default function GroupMembers(props: GroupMembersProps) {
       if (own?.isConnected && !(own as HTMLButtonElement).disabled) return own;
     }
     const groups = [
-      "[data-group-role]:not([hidden]), .group-members__remove:not([hidden])",
+      "[data-group-role]:not([hidden]), .group-members__role-select:not([hidden]), .group-members__remove:not([hidden])",
       ".group-members__add select, .group-members__add button, .group-members__make-public, .dialog__close",
     ];
     for (const selector of groups) {
@@ -420,13 +425,14 @@ export default function GroupMembers(props: GroupMembersProps) {
   function memberRow(known: Group["members"][number]) {
     const id = () => known.member.id;
     const key = () => `user:${id()}`;
+    const name = () => memberName(id());
     const personal = () => known.role ?? null;
     const effective = () => effectiveRole(personal(), props.group.everyone);
     return (
       <div class="group-members__row" data-member-row={key()}>
         <Avatar name={userName(id())} small />
         <span class="group-members__name">
-          <span>{userName(id())}</span>
+          <span>{name()}</span>
           <Show when={followsEveryone(personal(), props.group.everyone)}>
             <span class="group-members__note">
               {t("grants.source.everyone", {
@@ -438,7 +444,7 @@ export default function GroupMembers(props: GroupMembersProps) {
         </span>
         <Show when={canManage()} fallback={<Badge>{roleLabel(effective()) || "—"}</Badge>}>
           <GroupRoleMenu
-            name={userName(id())}
+            name={name()}
             container={props.group.name}
             personal={personal()}
             effective={effective()}
@@ -452,9 +458,9 @@ export default function GroupMembers(props: GroupMembersProps) {
             <InlineConfirm
               armed={revokeArmed() === key()}
               label={t("grants.roleMenu.remove")}
-              ariaLabel={t("group.members.revokeUser", { name: userName(id()) })}
+              ariaLabel={t("group.members.revokeUser", { name: name() })}
               confirmLabel={t("grants.roleMenu.remove")}
-              hint={removalHint(userName(id()), props.group.everyone)}
+              hint={removalHint(name(), props.group.everyone)}
               hiddenTrigger
               disabled={busy()}
               working={busy()}

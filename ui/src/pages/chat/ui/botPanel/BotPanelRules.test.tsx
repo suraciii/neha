@@ -53,7 +53,7 @@ function renderPanel(options: PanelOptions = {}) {
       onDescription={async () => true}
       onInstructions={async () => true}
       onPicture={async () => true}
-      onAccess={() => {}}
+      onAccess={() => true}
       onResponseMode={async () => true}
       onManagePlugins={() => {}}
       onRequestDelete={() => {}}

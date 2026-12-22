@@ -52,6 +52,11 @@ const identity: HostMe = {
   has_passkey: false,
 };
 
+const LOCKED_OUT_COPY =
+  "Set a password or passkey under Password & sign-in before signing out this client.";
+const LOCKED_OUT_UNKNOWN_COPY =
+  "This Account’s password or passkey could not be confirmed yet. Reopen this page or try again before signing out this client.";
+
 type SectionProps = Parameters<typeof AccountSection>[0];
 
 function renderSection(
@@ -95,6 +100,14 @@ function renderSection(
 // Lets the microtask chains a settled answer starts run before a test reads the view.
 async function settle() {
   for (let turn = 0; turn < 4; turn += 1) await Promise.resolve();
+  flush();
+}
+
+async function nextAnimationFrame(): Promise<void> {
+  await new Promise<void>((resolve) => {
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => resolve());
+    else setTimeout(resolve, 0);
+  });
   flush();
 }
 
@@ -920,16 +933,15 @@ describe("AccountSection sign-out self-lockout guard", () => {
     await waitFor(() => expect(read).toHaveBeenCalledOnce());
     expect(view.queryByRole("button", { name: "Sign out this client" })).toBeNull();
     expect(view.queryByRole("button", { name: "Sign out everywhere" })).toBeNull();
-    expect(
-      view.getByText(
-        "Set a password or passkey under Password & sign-in before signing out this client.",
-      ),
-    ).toBeTruthy();
+    expect(view.getByText(LOCKED_OUT_UNKNOWN_COPY)).toBeTruthy();
+    expect(view.queryByText(LOCKED_OUT_COPY)).toBeNull();
 
     rejectMe(new ApiError(500, "internal", "read failed"));
     await settle();
     expect(view.queryByRole("button", { name: "Sign out this client" })).toBeNull();
     expect(view.queryByRole("button", { name: "Sign out everywhere" })).toBeNull();
+    expect(view.getByText(LOCKED_OUT_UNKNOWN_COPY)).toBeTruthy();
+    expect(view.queryByText(LOCKED_OUT_COPY)).toBeNull();
     expect(read).toHaveBeenCalledOnce();
   });
 
@@ -945,11 +957,71 @@ describe("AccountSection sign-out self-lockout guard", () => {
     expect(hostMe).not.toHaveBeenCalled();
     expect(view.queryByRole("button", { name: "Sign out this client" })).toBeNull();
     expect(view.queryByRole("button", { name: "Sign out everywhere" })).toBeNull();
+    expect(view.getByText(LOCKED_OUT_UNKNOWN_COPY)).toBeTruthy();
+    expect(view.queryByText(LOCKED_OUT_COPY)).toBeNull();
+  });
+
+  it("separates an unconfirmed identity from an Account with no password or passkey", () => {
+    installDesktopBridge();
+    const sessions = sessionFixtures();
+    const unknown = renderSection(soloLocalDeployment, {
+      soloLocal: true,
+      hostIdentity: {
+        ...identity,
+        has_password: undefined as unknown as boolean,
+        has_passkey: false,
+      },
+      sessions,
+      sessionsStatus: "ready",
+    });
+    expect(unknown.getByText(LOCKED_OUT_UNKNOWN_COPY)).toBeTruthy();
+    expect(unknown.queryByText(LOCKED_OUT_COPY)).toBeNull();
+    expect(unknown.queryByRole("button", { name: "Sign out this client" })).toBeNull();
+    flush(() => setLocale("zh-CN"));
     expect(
-      view.getByText(
-        "Set a password or passkey under Password & sign-in before signing out this client.",
+      unknown.getByText(
+        "暂时无法确认此账号是否有密码或通行密钥。请重新打开此页或稍后重试，再退出本机登录。",
       ),
     ).toBeTruthy();
+    expect(
+      unknown.queryByText("先在下方“密码与登录方式”设置密码或通行密钥后，才可退出本机登录。"),
+    ).toBeNull();
+    unknown.unmount();
+    flush(() => setLocale("en-US"));
+
+    const absent = renderSection(soloLocalDeployment, {
+      soloLocal: true,
+      hostIdentity: { ...identity, has_password: false, has_passkey: false },
+      sessions,
+      sessionsStatus: "ready",
+    });
+    expect(absent.getByText(LOCKED_OUT_COPY)).toBeTruthy();
+    expect(absent.queryByText(LOCKED_OUT_UNKNOWN_COPY)).toBeNull();
+    flush(() => setLocale("zh-CN"));
+    expect(
+      absent.getByText("先在下方“密码与登录方式”设置密码或通行密钥后，才可退出本机登录。"),
+    ).toBeTruthy();
+    expect(
+      absent.queryByText(
+        "暂时无法确认此账号是否有密码或通行密钥。请重新打开此页或稍后重试，再退出本机登录。",
+      ),
+    ).toBeNull();
+    absent.unmount();
+    flush(() => setLocale("en-US"));
+
+    // A confirmed factor restores the exits even if the shell's coarse lockout
+    // boolean has not caught up.
+    const present = renderSection(soloLocalDeployment, {
+      soloLocal: true,
+      hostIdentity: { ...identity, has_password: true },
+      lockedOutIfSignedOut: true,
+      sessions,
+      sessionsStatus: "ready",
+    });
+    expect(present.getByRole("button", { name: "Sign out this client" })).toBeTruthy();
+    expect(present.getByRole("button", { name: "Sign out everywhere" })).toBeTruthy();
+    expect(present.queryByText(LOCKED_OUT_COPY)).toBeNull();
+    expect(present.queryByText(LOCKED_OUT_UNKNOWN_COPY)).toBeNull();
   });
 
   it("retries an unknown identity when the pane shows again, but not a known one", async () => {
@@ -1082,15 +1154,10 @@ describe("AccountSection sign-out self-lockout guard", () => {
       sessionsStatus: "ready",
     });
 
-    await waitFor(() =>
-      expect(view.queryByRole("button", { name: "Sign out this client" })).toBeNull(),
-    );
+    await waitFor(() => expect(view.getByText(LOCKED_OUT_COPY)).toBeTruthy());
+    expect(view.queryByText(LOCKED_OUT_UNKNOWN_COPY)).toBeNull();
+    expect(view.queryByRole("button", { name: "Sign out this client" })).toBeNull();
     expect(view.queryByRole("button", { name: "Sign out everywhere" })).toBeNull();
-    expect(
-      view.getByText(
-        "Set a password or passkey under Password & sign-in before signing out this client.",
-      ),
-    ).toBeTruthy();
     // Ending the other sessions is still safe and stays available.
     expect(view.getByRole("button", { name: "Sign out other sessions" })).toBeTruthy();
     expect(view.getByRole("button", { name: "Session actions for laptop" })).toBeTruthy();
@@ -1244,17 +1311,29 @@ describe("AccountSection sessions", () => {
     surface?: "console" | "local-space";
     soloLocal?: boolean;
     sessionError?: string | null;
-    onRevokeSession?: (session: string) => Promise<boolean>;
+    onRevokeSession?: (
+      session: string,
+      controls: {
+        setSessions: (sessions: Session[]) => void;
+        setStatus: (status: SessionsStatus) => void;
+      },
+    ) => Promise<boolean>;
     onRevokeOtherSessions?: () => Promise<boolean>;
   }) {
     const [sessions, setSessions] = createSignal(options.sessions);
     const [status, setStatus] = createSignal<SessionsStatus>(options.sessionsStatus ?? "ready");
+    const customRevoke = options.onRevokeSession;
     const onRevokeSession = vi.fn(
-      options.onRevokeSession ??
-        (async (session: string) => {
-          setSessions((known) => known.filter((row) => row.id !== session));
-          return true;
-        }),
+      customRevoke
+        ? (session: string) =>
+            customRevoke(session, {
+              setSessions: (next) => setSessions(next),
+              setStatus,
+            })
+        : async (session: string) => {
+            setSessions((known) => known.filter((row) => row.id !== session));
+            return true;
+          },
     );
     const onRevokeOtherSessions = vi.fn(
       options.onRevokeOtherSessions ??
@@ -1675,6 +1754,9 @@ describe("AccountSection sessions", () => {
     expect(onNote).toHaveBeenCalledWith(null);
     expect(onNote).not.toHaveBeenCalledWith("settings.account.session.signOut.done");
     expect(within(sessionsGroup(view)).queryByRole("status")).toBeNull();
+    expect(document.activeElement).toBe(
+      within(sessionsGroup(view)).getByRole("heading", { level: 3, name: "Sessions" }),
+    );
   });
 
   it("requires confirmation to sign out two other sessions and keeps the current one", async () => {
@@ -1921,6 +2003,187 @@ describe("AccountSection sessions", () => {
     expect(local.getByRole("heading", { level: 4, name: "Current session" })).toBeTruthy();
     expect(local.getByRole("button", { name: "Session actions for laptop" })).toBeTruthy();
     expect(local.getByRole("button", { name: "Sign out other sessions" })).toBeTruthy();
+  });
+
+  it("keeps the keyboard on the Sessions heading while reloading, then moves it to the next client", async () => {
+    const rows = [
+      currentFixture(),
+      otherSession("other-1", 0, { name: "laptop", kind: "cli" }),
+      otherSession("other-2", 1, { name: "Work desktop", kind: "desktop" }),
+      otherSession("other-3", 2, { name: "tablet", kind: "browser" }),
+    ];
+    let finish!: (revoked: boolean) => void;
+    const rendered = renderSessions({
+      sessions: rows,
+      onRevokeSession: (id, controls) => {
+        controls.setStatus("loading");
+        controls.setSessions(rows.filter((row) => row.id !== id));
+        return new Promise<boolean>((resolve) => {
+          finish = resolve;
+        });
+      },
+    });
+    const { view } = rendered;
+    const group = sessionsGroup(view);
+    const row = within(group)
+      .getByRole("button", { name: "Session actions for Work desktop" })
+      .closest<HTMLElement>("[data-session-id]");
+    expect(row?.dataset.sessionId).toBe("other-2");
+
+    flush(() =>
+      fireEvent.click(
+        within(group).getByRole("button", { name: "Session actions for Work desktop" }),
+      ),
+    );
+    const item = await screen.findByRole("menuitem", { name: "Sign out Work desktop" });
+    flush(() => fireEvent.click(item));
+
+    await waitFor(() =>
+      expect(within(sessionsGroup(view)).getByText("Loading sessions…")).toBeTruthy(),
+    );
+    expect(document.activeElement).toBe(
+      within(sessionsGroup(view)).getByRole("heading", { level: 3, name: "Sessions" }),
+    );
+
+    finish(true);
+    flush(() => rendered.setStatus("ready"));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(sessionsGroup(view)).getByRole("button", { name: "Session actions for tablet" }),
+      ),
+    );
+    expect(within(sessionsGroup(view)).getByRole("status").textContent).toBe(
+      "Signed out Work desktop",
+    );
+  });
+
+  it("lands on the Other sessions heading when the last other session signs out", async () => {
+    const rows = [currentFixture(), otherSession("other-1", 0, { name: "laptop", kind: "cli" })];
+    let finish!: (revoked: boolean) => void;
+    const rendered = renderSessions({
+      sessions: rows,
+      onRevokeSession: (id, controls) => {
+        controls.setStatus("loading");
+        controls.setSessions(rows.filter((row) => row.id !== id));
+        return new Promise<boolean>((resolve) => {
+          finish = resolve;
+        });
+      },
+    });
+    const { view } = rendered;
+    flush(() =>
+      fireEvent.click(
+        within(sessionsGroup(view)).getByRole("button", { name: "Session actions for laptop" }),
+      ),
+    );
+    const item = await screen.findByRole("menuitem", { name: "Sign out laptop" });
+    flush(() => fireEvent.click(item));
+
+    finish(true);
+    flush(() => rendered.setStatus("ready"));
+    await waitFor(() => {
+      const heading = view.container.querySelector<HTMLElement>("#settings-account-other-sessions");
+      expect(heading?.getAttribute("tabindex")).toBe("-1");
+      expect(document.activeElement).toBe(heading);
+    });
+  });
+
+  it("falls back to the Sessions heading when the list has no session left to focus", async () => {
+    const rows = [otherSession("only", 0, { name: "laptop", kind: "cli" })];
+    const rendered = renderSessions({
+      sessions: rows,
+      onRevokeSession: async (id, controls) => {
+        controls.setStatus("loading");
+        controls.setSessions(rows.filter((row) => row.id !== id));
+        controls.setStatus("ready");
+        return true;
+      },
+    });
+    const { view } = rendered;
+    flush(() =>
+      fireEvent.click(
+        within(sessionsGroup(view)).getByRole("button", { name: "Session actions for laptop" }),
+      ),
+    );
+    const item = await screen.findByRole("menuitem", { name: "Sign out laptop" });
+    flush(() => fireEvent.click(item));
+
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(sessionsGroup(view)).getByRole("heading", { level: 3, name: "Sessions" }),
+      ),
+    );
+    expect(within(sessionsGroup(view)).getByText("No other sessions.")).toBeTruthy();
+  });
+
+  it("moves focus to Try again when the refresh after a sign-out fails", async () => {
+    const rows = [currentFixture(), otherSession("other-1", 0, { name: "laptop", kind: "cli" })];
+    const rendered = renderSessions({
+      sessions: rows,
+      onRevokeSession: async (_id, controls) => {
+        controls.setStatus("loading");
+        controls.setStatus("error");
+        return true;
+      },
+    });
+    const { view } = rendered;
+    const group = sessionsGroup(view);
+    flush(() =>
+      fireEvent.click(within(group).getByRole("button", { name: "Session actions for laptop" })),
+    );
+    const item = await screen.findByRole("menuitem", { name: "Sign out laptop" });
+    flush(() => fireEvent.click(item));
+
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(sessionsGroup(view)).getByRole("button", { name: "Try again" }),
+      ),
+    );
+    expect(within(sessionsGroup(view)).getByRole("alert").textContent).toContain(
+      "Sessions could not be read.",
+    );
+    expect(within(sessionsGroup(view)).queryByRole("status")).toBeNull();
+  });
+
+  it("does not steal focus the User moved while a sign-out refresh is loading", async () => {
+    const rows = [
+      currentFixture(),
+      otherSession("other-1", 0, { name: "laptop", kind: "cli" }),
+      otherSession("other-2", 1, { name: "tablet", kind: "browser" }),
+    ];
+    let finish!: (revoked: boolean) => void;
+    const rendered = renderSessions({
+      sessions: rows,
+      onRevokeSession: (id, controls) => {
+        controls.setStatus("loading");
+        controls.setSessions(rows.filter((row) => row.id !== id));
+        return new Promise<boolean>((resolve) => {
+          finish = resolve;
+        });
+      },
+    });
+    const { view } = rendered;
+    flush(() =>
+      fireEvent.click(
+        within(sessionsGroup(view)).getByRole("button", { name: "Session actions for laptop" }),
+      ),
+    );
+    const item = await screen.findByRole("menuitem", { name: "Sign out laptop" });
+    flush(() => fireEvent.click(item));
+
+    const signOutClient = within(sessionsGroup(view)).getByRole("button", {
+      name: "Sign out this client",
+    }) as HTMLButtonElement;
+    signOutClient.focus();
+    finish(true);
+    flush(() => rendered.setStatus("ready"));
+    await waitFor(() =>
+      expect(
+        within(sessionsGroup(view)).getByRole("button", { name: "Session actions for tablet" }),
+      ).toBeTruthy(),
+    );
+    await nextAnimationFrame();
+    expect(document.activeElement).toBe(signOutClient);
   });
 });
 

@@ -2,12 +2,25 @@ import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush, Show } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import {
+  closeShortcutLayer,
+  forgetShortcutLayers,
+  openShortcutLayer,
+} from "@/shared/lib/interaction";
 import InlineConfirm from "./InlineConfirm";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  forgetShortcutLayers();
+});
 
 function harness(
-  options: { initiallyArmed?: boolean; confirm?: () => Promise<void>; ariaLabel?: string } = {},
+  options: {
+    initiallyArmed?: boolean;
+    confirm?: () => Promise<void>;
+    ariaLabel?: string;
+    detail?: string;
+  } = {},
 ) {
   const [armed, setArmed] = createSignal(options.initiallyArmed ?? false);
   const onConfirm = vi.fn(options.confirm ?? (async () => {}));
@@ -18,6 +31,7 @@ function harness(
       ariaLabel={options.ariaLabel}
       confirmLabel="Confirm remove"
       hint="This cannot be undone."
+      detail={options.detail}
       onArm={() => setArmed(true)}
       onCancel={() => setArmed(false)}
       onConfirm={onConfirm}
@@ -59,17 +73,44 @@ describe("InlineConfirm", () => {
     expect(view.onConfirm).not.toHaveBeenCalled();
   });
 
-  it("handles Escape locally without reaching the dialog", async () => {
+  it("describes both buttons with the hint and the impact detail", () => {
+    const view = harness({ detail: "2 Tasks will be canceled.\n\nThis cannot be undone." });
+    fireEvent.click(view.getByRole("button", { name: "Remove" }));
+    flush();
+    const detail = view.getByText(/2 Tasks will be canceled/);
+
+    for (const name of ["Cancel", "Confirm remove"]) {
+      const describedBy = view.getByRole("button", { name }).getAttribute("aria-describedby");
+      expect(describedBy?.split(" ")).toHaveLength(2);
+      const hint = document.getElementById(describedBy?.split(" ")[0] ?? "");
+      const description = document.getElementById(describedBy?.split(" ")[1] ?? "");
+      expect(hint?.textContent).toBe("This cannot be undone.");
+      expect(description).toBe(detail);
+    }
+  });
+
+  it("cancels from the top Escape layer without reaching the surface underneath", async () => {
+    const underneath = vi.fn();
+    const release = openShortcutLayer({ id: "settings", close: underneath });
     const view = harness();
     fireEvent.click(view.getByRole("button", { name: "Remove" }));
     flush();
-    const parent = vi.fn();
-    view.container.addEventListener("keydown", parent);
-    fireEvent.keyDown(view.getByRole("button", { name: "Cancel" }), { key: "Escape" });
+    const outside = document.createElement("button");
+    document.body.appendChild(outside);
+    outside.focus();
 
-    expect(parent).not.toHaveBeenCalled();
+    expect(closeShortcutLayer()).toBe(true);
     expect(view.onConfirm).not.toHaveBeenCalled();
+    expect(underneath).not.toHaveBeenCalled();
     await waitFor(() => expect(view.getByRole("button", { name: "Remove" })).toBeTruthy());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: "Remove" })),
+    );
+
+    expect(closeShortcutLayer()).toBe(true);
+    expect(underneath).toHaveBeenCalledOnce();
+    release();
+    outside.remove();
   });
 
   it("confirms once and prevents a repeated submit while working", async () => {
@@ -98,11 +139,8 @@ describe("InlineConfirm", () => {
     fireEvent.click(view.getByRole("button", { name: "Remove" }));
     flush();
     const confirm = view.getByRole("button", { name: "Confirm remove" });
-    const parent = vi.fn();
-    view.container.addEventListener("keydown", parent);
     fireEvent.click(confirm);
-    fireEvent.keyDown(confirm, { key: "Escape" });
-    expect(parent).not.toHaveBeenCalled();
+    expect(closeShortcutLayer()).toBe(true);
     expect(view.getByRole("button", { name: "Confirm remove" })).toBeTruthy();
 
     const outside = document.createElement("button");
@@ -112,6 +150,33 @@ describe("InlineConfirm", () => {
     await waitFor(() => expect(view.onConfirm).toHaveBeenCalledTimes(1));
     expect(document.activeElement).toBe(outside);
     outside.remove();
+  });
+
+  it("removes its Escape layer as soon as the confirmation disarms", () => {
+    const underneath = vi.fn();
+    const release = openShortcutLayer({ id: "settings", close: underneath });
+    const view = harness();
+    fireEvent.click(view.getByRole("button", { name: "Remove" }));
+    flush();
+
+    view.setArmed(false);
+    flush();
+    expect(closeShortcutLayer()).toBe(true);
+    expect(underneath).toHaveBeenCalledOnce();
+    release();
+  });
+
+  it("removes its Escape layer when the confirmation unmounts", () => {
+    const underneath = vi.fn();
+    const release = openShortcutLayer({ id: "settings", close: underneath });
+    const view = harness();
+    fireEvent.click(view.getByRole("button", { name: "Remove" }));
+    flush();
+
+    view.unmount();
+    expect(closeShortcutLayer()).toBe(true);
+    expect(underneath).toHaveBeenCalledOnce();
+    release();
   });
 
   it("does not steal focus when a pane reopens already armed", () => {
@@ -154,6 +219,50 @@ describe("InlineConfirm", () => {
 
     await waitFor(() =>
       expect(document.activeElement).toBe(view.getByRole("button", { name: "Close" })),
+    );
+  });
+
+  it("uses an explicit fallback when the dialog trap focuses Close after the row disappears", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const [armed, setArmed] = createSignal(false);
+    const [shown, setShown] = createSignal(true);
+    const view = render(() => (
+      <div class="dialog">
+        <button class="dialog__close" type="button">
+          Close
+        </button>
+        <button id="stable-fallback" type="button">
+          Invite member
+        </button>
+        <Show when={shown()}>
+          <InlineConfirm
+            armed={armed()}
+            label="Remove"
+            confirmLabel="Confirm remove"
+            hint="This cannot be undone."
+            fallback={() => document.getElementById("stable-fallback")}
+            onArm={() => setArmed(true)}
+            onCancel={() => setArmed(false)}
+            onConfirm={async () => {
+              await gate;
+              setShown(false);
+              setArmed(false);
+            }}
+          />
+        </Show>
+      </div>
+    ));
+    fireEvent.click(view.getByRole("button", { name: "Remove" }));
+    flush();
+    fireEvent.click(view.getByRole("button", { name: "Confirm remove" }));
+    view.getByRole("button", { name: "Close" }).focus();
+    release();
+
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: "Invite member" })),
     );
   });
 

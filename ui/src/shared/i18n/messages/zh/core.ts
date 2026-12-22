@@ -744,6 +744,8 @@ const core: Record<CoreKey, string> = {
   "settings.account.signOut.client": "退出当前会话",
   "settings.account.signOut.lockedOut":
     "先在下方“密码与登录方式”设置密码或通行密钥后，才可退出本机登录。",
+  "settings.account.signOut.lockedOutUnknown":
+    "暂时无法确认此账号是否有密码或通行密钥。请重新打开此页或稍后重试，再退出本机登录。",
   "settings.account.signOut.everywhere": "退出所有会话",
   "settings.account.signOut.everywhere.armed": "全部退出",
   "settings.account.signOut.everywhere.hint": "退出所有 Space 的登录，包括当前会话？",
