@@ -133,8 +133,9 @@ pub(super) fn apply_added<S: StateAccess>(
     } else {
         neha::usage::ProviderScope::Space
     };
-    // Absence is the legacy shape: a reader that predates the field infers
-    // discovery from it, and the writer keeps it absent for compatibility.
+    // The writer records `discovery_mode` on every Provider add. A record
+    // stored before the field existed reads as `None`; readers keep that
+    // legacy-absence fallback while current writes carry the field.
     let discovery_mode = data.discovery_mode;
     state.insert_provider(
         data.provider,

@@ -428,7 +428,7 @@ impl Task {
     /// started earlier.
     async fn check_admitted(&self, step: Step) -> Result<(), Failure> {
         let context = self.server.command_context();
-        crate::commands::admit_write_gate(&context, self.plan.owner, true, true)
+        crate::commands::admit_write_gate(&context, self.plan.owner, true)
             .await
             .map_err(|error| Failure::plain(step, error.message().to_owned()))
     }
@@ -1017,7 +1017,7 @@ pub(super) async fn computer_ssh_upgrade(
     // The job changes a host for minutes; a Member who already left must not
     // start it.
     let context = server.command_context();
-    crate::commands::admit_write_gate(&context, account.id, true, true).await?;
+    crate::commands::admit_write_gate(&context, account.id, true).await?;
     let computer: Id = computer
         .parse()
         .map_err(|_| ApiError::not_found("no such Computer"))?;

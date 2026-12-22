@@ -121,7 +121,7 @@ async fn serve(
     context.management_held = true;
     // Every write below passes the same first-layer admission as the command
     // surface; the dispatched action already checked the acting Member.
-    crate::commands::admit_write_gate(&context, log.acting, true, false).await?;
+    crate::commands::admit_write_gate(&context, log.acting, false).await?;
     let call_for_steps = call.clone();
     let (result, queued) = match call {
         SpaceManagementCall::CreateBot(arguments) => {
@@ -1214,7 +1214,7 @@ async fn serve_add_ssh_computer(
     check_authority(log)?;
     let mut context = plane.context(action);
     context.management_held = true;
-    crate::commands::admit_write_gate(&context, log.acting, true, false).await?;
+    crate::commands::admit_write_gate(&context, log.acting, false).await?;
     let _approvals = plane.locks.approvals().await;
 
     let (pin_now, digest_now) = ssh_approval_pin(plane, log.run, action).await?;

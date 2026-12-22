@@ -1546,15 +1546,15 @@ impl Recorder for RunRecorder<'_> {
             return Ok(ToolOutput::full(answer));
         }
         // A fresh memory write appends the Bot's own record entry, so it
-        // crosses the same write gate as any other Space mutation. `list` is a
-        // read and does not. This path does not pass `action_started`, so the
-        // gate owns the member check too.
+        // crosses the same admission gate as any other Space mutation; `list`
+        // is a read and needs no admission. This path does not pass
+        // `action_started`, so the gate owns the member check too.
         if matches!(
             request,
             MemoryCall::Remember { .. } | MemoryCall::Forget { .. }
         ) {
             self.log
-                .admit_write(true, true)
+                .admit_write(true)
                 .await
                 .map_err(|error| LoopError::Record(error.to_string()))?;
         }

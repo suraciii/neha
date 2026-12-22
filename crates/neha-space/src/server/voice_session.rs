@@ -204,7 +204,7 @@ pub(super) async fn session(
     let chat = query.chat;
     {
         let context = server.command_context();
-        crate::commands::admit_write_gate(&context, account.id, false, true).await?;
+        crate::commands::admit_write_gate(&context, account.id, true).await?;
     }
     let (bot, bot_name) = voice_chat(&server, account.id, chat)?;
     // One conversation per Account per Chat. The slot is held until the

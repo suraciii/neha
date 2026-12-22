@@ -219,7 +219,7 @@ async fn remove_account_inner(
     // The departure itself is a write. Its subject has already left, so this
     // checks the Space-wide write freeze only; a refusal is retried by the
     // hosting layer like any other failed cleanup.
-    super::admit_write_gate(&context, account.id, true, false).await?;
+    super::admit_write_gate(&context, account.id, false).await?;
     // Take the role lock for the whole disposal. A concurrent transfer would
     // otherwise make the captured Owner stale and the final UserRemoved
     // unreplayable, or let this cleanup dispose the new Owner's resources.

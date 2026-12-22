@@ -565,7 +565,6 @@ impl BotHost for HostReset {
     fn admit_write<'a>(
         &'a self,
         _acting: Id,
-        _write: bool,
         _check_member: bool,
     ) -> BoxFuture<'a, Result<(), crate::error::BotError>> {
         Box::pin(async { Ok(()) })

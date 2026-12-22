@@ -2891,7 +2891,7 @@ async fn write_bot_tasks(
     // The dispatched action already checked the acting Member; this adds the
     // Space-wide write freeze before any Task or Message is recorded.
     let context = plane.context(Id::new());
-    super::admit_write_gate(&context, acting, true, false).await?;
+    super::admit_write_gate(&context, acting, false).await?;
 
     let (command, fingerprint) = match mode {
         BotTaskWriteMode::Single => {
@@ -3344,7 +3344,7 @@ pub(crate) async fn settle_from_bot(
     // The dispatched action already checked the acting Member; this adds the
     // Space-wide write freeze before the Task's state is recorded.
     let context = plane.context(Id::new());
-    super::admit_write_gate(&context, acting, true, false).await?;
+    super::admit_write_gate(&context, acting, false).await?;
     let result = json!({"task": task_id, "state": target});
     let command = Id::new();
     // The Run settles its Task explicitly, so the child lanes it spawned must

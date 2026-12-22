@@ -353,7 +353,7 @@ pub(super) async fn transcribe(
 ) -> Result<Json<Value>, ApiError> {
     {
         let context = server.command_context();
-        crate::commands::admit_write_gate(&context, account.id, false, true).await?;
+        crate::commands::admit_write_gate(&context, account.id, true).await?;
     }
     let voice_lock = server.voice_lock(account.id);
     let Ok(_in_flight) = voice_lock.try_lock() else {
@@ -493,7 +493,7 @@ pub(super) async fn speech(
 ) -> Result<Response, ApiError> {
     {
         let context = server.command_context();
-        crate::commands::admit_write_gate(&context, account.id, false, true).await?;
+        crate::commands::admit_write_gate(&context, account.id, true).await?;
     }
     let speech_lock = server.speech_lock(account.id);
     let Ok(_in_flight) = speech_lock.try_lock() else {

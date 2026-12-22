@@ -428,11 +428,10 @@ pub trait BotHost: Send + Sync {
         &'a self,
         account: Id,
     ) -> BoxFuture<'a, Result<bool, crate::error::BotError>>;
-    /// Admits one Bot-originated write.
+    /// Admits one Bot-originated write by its acting Member.
     fn admit_write<'a>(
         &'a self,
         acting: Id,
-        write: bool,
         check_member: bool,
     ) -> BoxFuture<'a, Result<(), crate::error::BotError>>;
     /// Claims the ready Board Tasks one Container settlement unlocks.

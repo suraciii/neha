@@ -345,7 +345,7 @@ pub(super) async fn computer_pair(
     // write gate as the command surface: an inactive owner refuses the ticket
     // before anything is recorded.
     let context = server.command_context();
-    crate::commands::admit_write_gate(&context, owner, true, true).await?;
+    crate::commands::admit_write_gate(&context, owner, true).await?;
 
     let account = server
         .identity

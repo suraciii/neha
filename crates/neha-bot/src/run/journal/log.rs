@@ -105,14 +105,8 @@ impl<'a> RunLog<'a> {
     }
 
     /// Admits one Bot-originated write through the host's write gate.
-    pub async fn admit_write(
-        &self,
-        write: bool,
-        check_member: bool,
-    ) -> Result<(), crate::error::BotError> {
-        self.host()
-            .admit_write(self.acting, write, check_member)
-            .await
+    pub async fn admit_write(&self, check_member: bool) -> Result<(), crate::error::BotError> {
+        self.host().admit_write(self.acting, check_member).await
     }
 
     /// Where a picture an action made is stored for the record to name.
@@ -680,9 +674,9 @@ impl<'a> RunLog<'a> {
     /// Writes the notes one silent turn found, in the scope the conversation
     /// decides, and merges the notes each one replaces.
     pub async fn write_flushed_notes(&self, notes: Vec<FlushedNote>) {
-        if self.admit_write(true, true).await.is_err() {
-            // A frozen Space or an inactive member must not get silent
-            // compaction notes; the compaction itself may still finish.
+        if self.admit_write(true).await.is_err() {
+            // An inactive member must not get silent compaction notes; the
+            // compaction itself may still finish.
             return;
         }
         for note in notes {

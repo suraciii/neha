@@ -306,7 +306,7 @@ async fn handle_socket(
     // Member who left refuses it the same way a command is refused; the
     // connection itself stays open.
     let context = server.command_context();
-    match commands::admit_write_gate(&context, account.id, true, true).await {
+    match commands::admit_write_gate(&context, account.id, true).await {
         Ok(()) => match commands::ensure_primary_bot(&context, &account).await {
             Ok(Some(_)) => {}
             Ok(None) => {}
