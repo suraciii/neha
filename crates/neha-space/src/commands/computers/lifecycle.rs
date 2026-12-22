@@ -1105,12 +1105,10 @@ async fn computer_delete_with_space(
         vec![secret_write],
     )
     .await?;
-    if appended.existing {
-        context.links.clear_metadata(computer);
-        finish_hosted_delete(context, computer, deleted_archive).await;
-        return recorded_outcome(context.store, command_id).await;
-    }
-    context.links.clear_metadata(computer);
+    // The append committed the deletion. Withdraw transport authority before
+    // either replay or first-run result handling, so a process that died
+    // between the append and this point still revokes its P2P peers when the
+    // command is retried (both steps are idempotent).
     crate::server::direct::note_revoked_computer(computer);
     if let Err(error) = context
         .store
@@ -1124,6 +1122,12 @@ async fn computer_delete_with_space(
             "a deleted Computer could not stamp its direct peers"
         );
     }
+    if appended.existing {
+        context.links.clear_metadata(computer);
+        finish_hosted_delete(context, computer, deleted_archive).await;
+        return recorded_outcome(context.store, command_id).await;
+    }
+    context.links.clear_metadata(computer);
     if kind == "hosted" {
         finish_hosted_delete(context, computer, deleted_archive).await;
     }
