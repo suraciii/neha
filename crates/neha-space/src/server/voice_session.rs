@@ -112,6 +112,41 @@ pub(crate) fn set_working_delay_for_test(delay: Duration) {
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(delay);
 }
 
+#[cfg(any(test, feature = "test-support"))]
+static HOLD_RECORD_EVENTS_FOR_TEST: StdMutex<Option<Id>> = StdMutex::new(None);
+#[cfg(any(test, feature = "test-support"))]
+static HELD_RECORD_EVENTS_FOR_TEST: StdMutex<usize> = StdMutex::new(0);
+
+/// Holds the Run record events of one Chat's conversation before they are
+/// applied locally, so a test can put projected state ahead of the event
+/// queue and exercise the decision-time synchronization. `None` releases.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn set_record_events_hold_for_test(chat: Option<Id>) {
+    *HOLD_RECORD_EVENTS_FOR_TEST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = chat;
+    if chat.is_some() {
+        *HELD_RECORD_EVENTS_FOR_TEST
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = 0;
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn record_events_held_for_test(chat: Id) -> bool {
+    *HOLD_RECORD_EVENTS_FOR_TEST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        == Some(chat)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn held_record_events_for_test() -> usize {
+    *HELD_RECORD_EVENTS_FOR_TEST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// The most sentences synthesized at once.
 const MAX_SYNTHESIZING: usize = 3;
 
@@ -1044,9 +1079,22 @@ async fn run_loop(
     let mut working = Box::pin(tokio::time::sleep(far_ahead));
     let mut finalize = Box::pin(tokio::time::sleep(far_ahead));
     let (mut working_armed, mut finalize_armed) = (false, false);
+    #[cfg(any(test, feature = "test-support"))]
+    let mut held_record_events: VecDeque<Event> = VecDeque::new();
     loop {
         if conversation.server.is_closed() {
             break;
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        if !held_record_events.is_empty()
+            && !record_events_held_for_test(conversation.chat)
+            && let Some(event) = held_record_events.pop_front()
+        {
+            *HELD_RECORD_EVENTS_FOR_TEST
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = held_record_events.len();
+            conversation.on_record_event(event).await;
+            continue;
         }
         sync_timer(
             &mut working,
@@ -1100,7 +1148,18 @@ async fn run_loop(
                 Some(Ok(_)) => {}
             },
             event = run_events.recv() => match event {
-                Ok(event) => conversation.on_record_event(event).await,
+                Ok(event) => {
+                    #[cfg(any(test, feature = "test-support"))]
+                    if record_events_held_for_test(conversation.chat) {
+                        held_record_events.push_back(event);
+                        *HELD_RECORD_EVENTS_FOR_TEST
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                            held_record_events.len();
+                        continue;
+                    }
+                    conversation.on_record_event(event).await;
+                }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                     // A bounded 256-event bus can drop an ApprovalRequested
                     // or RunFinished while the loop is backpressured. Drop
@@ -1327,6 +1386,14 @@ impl Conversation {
         }
     }
 
+    /// Acknowledges an utterance whose transcription produced no words. The
+    /// client uses this to release its next-utterance gate even though there
+    /// is no transcript to show or send.
+    async fn acknowledge_empty_transcript(&mut self) {
+        self.send(text_frame(json!({ "type": "transcript_empty" })))
+            .await;
+    }
+
     /// Restores the Chat's active Runs and screen waits before the socket
     /// says it is ready. A reconnect during an Approval, Vault request,
     /// takeover, or Question must not look like an empty Chat and send a new
@@ -1375,7 +1442,22 @@ impl Conversation {
         let previous_speaker = self.speak_run;
         let previous = std::mem::replace(&mut self.runs, runs);
         self.speak_run = self.choose_speaker(previous_speaker);
+        if previous_speaker.is_some() && previous_speaker != self.speak_run {
+            // The speaker ended while the bus was lagging; finish the
+            // sentence it had already streamed, then give the next Run a
+            // fresh splitter.
+            self.flush_sentences();
+            self.splitter.reset();
+        }
         let ended = previous.keys().any(|run| !self.runs.contains_key(run));
+        let ended_speaker = previous_speaker.filter(|run| !self.runs.contains_key(run));
+        let ended_outcome = match ended_speaker {
+            Some(run) => self
+                .terminal_run_status(run)
+                .await
+                .filter(|status| *status != RunStatus::Cancelled),
+            None => None,
+        };
         self.working_tool = None;
         self.waiting = WaitSet::default();
         for (waiting, summary) in waits {
@@ -1395,20 +1477,40 @@ impl Conversation {
         } else if had_wait && self.state == Some("waiting") {
             if !self.runs_hold() {
                 if self.run_outcome.is_none() {
-                    self.run_outcome = Some(RunStatus::Succeeded);
+                    self.run_outcome = ended_outcome;
                 }
-                self.settle().await;
+                if self.run_outcome.is_some() {
+                    self.settle().await;
+                } else {
+                    self.set_state("listening", None).await;
+                }
             } else {
                 self.set_state("thinking", None).await;
             }
         }
         if ended && !self.runs_hold() && self.waiting.is_empty() {
             if self.run_outcome.is_none() {
-                self.run_outcome = Some(RunStatus::Succeeded);
+                self.run_outcome = ended_outcome;
             }
-            self.settle().await;
+            if self.run_outcome.is_some() {
+                self.settle().await;
+            } else {
+                self.set_state("listening", None).await;
+            }
         }
         true
+    }
+
+    /// Looks up a Run that left Hot state while the record-event bus was
+    /// lagging, so its real terminal status is not replaced with a guessed
+    /// success. Missing history is reported as unknown, never success.
+    async fn terminal_run_status(&self, run: Id) -> Option<RunStatus> {
+        let batch = self.server.store.runs_by_ids(vec![run]).await.ok()?;
+        batch
+            .runs
+            .into_iter()
+            .find(|snapshot| snapshot.run.id == run)
+            .map(|snapshot| snapshot.run.status)
     }
 
     /// Keeps the current speaking Run when it is still active and eligible;
@@ -1428,6 +1530,48 @@ impl Conversation {
             .map(|(run, _)| *run)
     }
 
+    /// Merges authoritative waits and active Runs into the local safety
+    /// bookkeeping before a transcript or barge-in decision. The record event
+    /// that reports a wait may still be queued behind this decision in the
+    /// loop; the projected state is already current. Existing local waits are
+    /// kept fail-closed and resolve through their own events.
+    fn sync_safety_state(&mut self) -> Option<Vec<Value>> {
+        let Some((runs, waits)) = read_chat_state(&self.server, self.chat) else {
+            return None;
+        };
+        let previous_speaker = self.speak_run;
+        for (run, track) in runs {
+            let entry = self
+                .runs
+                .entry(run)
+                .or_insert_with(|| RunTrack::new(track.quiet, track.eligible));
+            entry.quiet = track.quiet;
+            entry.eligible = track.eligible;
+        }
+        let speaker_valid = self.speak_run.is_some_and(|run| {
+            self.runs
+                .get(&run)
+                .is_some_and(|track| track.eligible && !track.quiet)
+        });
+        if !speaker_valid {
+            self.speak_run = self.choose_speaker(None);
+        }
+        if previous_speaker.is_some() && previous_speaker != self.speak_run {
+            self.flush_sentences();
+            self.splitter.reset();
+        }
+        let mut frames = Vec::new();
+        for (waiting, summary) in waits {
+            let key = waiting_run(&waiting);
+            let is_new = !self.waiting.entries.contains_key(&key);
+            self.waiting.insert(waiting, summary);
+            if is_new && let Some(entry) = self.waiting.entries.get(&key) {
+                frames.push(entry.frame());
+            }
+        }
+        Some(frames)
+    }
+
     /// Whether any tracked Run still belongs to the conversation's visible
     /// lane. Quiet Watcher checks never hold the turn open.
     fn runs_hold(&self) -> bool {
@@ -1443,6 +1587,16 @@ impl Conversation {
 
     /// Sends one error frame, logging only its category.
     async fn error(&self, code: &str, message: &str) {
+        self.error_with_scope(code, message, false).await;
+    }
+
+    /// Reports an error that ends the current utterance's transcription; the
+    /// client may release its next-utterance gate on it.
+    async fn utterance_error(&self, code: &str, message: &str) {
+        self.error_with_scope(code, message, true).await;
+    }
+
+    async fn error_with_scope(&self, code: &str, message: &str, utterance: bool) {
         tracing::warn!(
             target: "neha::voice",
             event = "voice.session.error",
@@ -1451,7 +1605,38 @@ impl Conversation {
             code,
             "the voice conversation reported an error"
         );
-        self.send(error_frame(code, message)).await;
+        if utterance {
+            self.send(text_frame(json!({
+                "type": "error",
+                "code": code,
+                "message": message,
+                "utterance": true,
+            })))
+            .await;
+        } else {
+            self.send(error_frame(code, message)).await;
+        }
+    }
+
+    /// Refuses a new `start` while the previous utterance's transcription is
+    /// still pending. The client aborts only the local utterance it just
+    /// opened; the original gate opens on its own final/error/empty frame.
+    async fn refuse_start(&self, message: &str) {
+        tracing::warn!(
+            target: "neha::voice",
+            event = "voice.session.error",
+            chat_id = %self.chat,
+            bot_id = %self.bot,
+            code = "bad_request",
+            "the voice conversation refused a start while transcribing"
+        );
+        self.send(text_frame(json!({
+            "type": "error",
+            "code": "bad_request",
+            "message": message,
+            "start_refused": true,
+        })))
+        .await;
     }
 
     /// Tells one synthesis failure, when it is one to tell.
@@ -1506,6 +1691,17 @@ impl Conversation {
             "start" => self.on_start(frame.mode).await,
             "stop" => self.on_stop().await,
             "barge_in" => {
+                let Some(synced) = self.sync_safety_state() else {
+                    self.error(
+                        "internal",
+                        "the conversation state is unavailable; try again in a moment",
+                    )
+                    .await;
+                    return;
+                };
+                for frame in synced {
+                    self.send(text_frame(frame)).await;
+                }
                 self.on_barge_in();
                 self.stop_pending().await;
                 // A wait the screen answers stays a wait; otherwise the
@@ -1550,7 +1746,7 @@ impl Conversation {
     /// Refuses the rest of an utterance and goes back to listening.
     async fn reject_audio(&mut self, message: &'static str) {
         self.cancel_utterance();
-        self.error("bad_request", message).await;
+        self.utterance_error("bad_request", message).await;
         self.settle_listening().await;
     }
 
@@ -1563,11 +1759,8 @@ impl Conversation {
         // this guard keeps a racing client from silently losing the first
         // utterance.
         if self.transcription_pending() {
-            self.error(
-                "bad_request",
-                "the previous utterance is still being transcribed",
-            )
-            .await;
+            self.refuse_start("the previous utterance is still being transcribed")
+                .await;
             return;
         }
         self.cancel_utterance();
@@ -1610,6 +1803,7 @@ impl Conversation {
         } else if self.utterance.pcm.len() < MIN_UTTERANCE_BYTES {
             // Nothing worth a Provider's while: no Message, no ledger row.
             self.cancel_utterance();
+            self.acknowledge_empty_transcript().await;
             self.settle_listening().await;
         } else if let Some(session) = &self.stt_session {
             session.commit();
@@ -1744,7 +1938,7 @@ impl Conversation {
                     chat_id = %self.chat,
                     "a voice utterance was refused by quota"
                 );
-                self.error("quota", &detail).await;
+                self.utterance_error("quota", &detail).await;
                 false
             }
         }
@@ -1777,7 +1971,7 @@ impl Conversation {
         self.finalizing = false;
         self.stt_session = None;
         self.cancel_utterance();
-        self.error(
+        self.utterance_error(
             "stt_failed",
             "the speech-to-text Provider did not answer; try again",
         )
@@ -1953,6 +2147,7 @@ impl Conversation {
         let text = text.trim().to_owned();
         if text.is_empty() {
             self.utterance.reset();
+            self.acknowledge_empty_transcript().await;
             self.settle_listening().await;
             return;
         }
@@ -2058,7 +2253,7 @@ impl Conversation {
                 } else {
                     "stt_failed"
                 };
-                self.error(
+                self.utterance_error(
                     code,
                     "the speech-to-text Provider did not answer; try again",
                 )
@@ -2081,6 +2276,7 @@ impl Conversation {
         if text.is_empty() {
             // A successful answer with no words: nothing to send.
             self.utterance.reset();
+            self.acknowledge_empty_transcript().await;
             self.settle_listening().await;
             return;
         }
@@ -2123,6 +2319,20 @@ impl Conversation {
         ))
         .await;
         self.utterance.reset();
+        // The ApprovalRequested/QuestionRequested record event may still be
+        // queued behind this transcript event; the projected state already
+        // knows the wait, so merge it before deciding to send anything.
+        let Some(synced) = self.sync_safety_state() else {
+            self.error(
+                "internal",
+                "the conversation state is unavailable; try again in a moment",
+            )
+            .await;
+            return;
+        };
+        for frame in synced {
+            self.send(text_frame(frame)).await;
+        }
         if self.waiting.is_empty() {
             self.dispatch_message(text.to_owned()).await;
             return;

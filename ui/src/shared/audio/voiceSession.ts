@@ -165,10 +165,11 @@ export const VOICE_SESSION_CAPTURE_RATE = 16000;
 export const VOICE_SESSION_PLAYBACK_RATE = 24000;
 export const VOICE_SESSION_HANDSHAKE_TIMEOUT_MS = 10_000;
 export const VOICE_SESSION_PING_INTERVAL_MS = 25_000;
-// The user's closed utterance should answer with a final transcript, an error,
-// or a Run state well within this; the timeout releases the next-utterance gate
-// if a short or empty transcription produces no frame at all.
-export const VOICE_SESSION_FINAL_TIMEOUT_MS = 10_000;
+// The server answers a closed utterance with a final transcript, an empty
+// acknowledgment, or an utterance-scoped STT error. Its HTTP transcription
+// attempt is bounded at 120 s; this slightly longer safety window only
+// releases the next-utterance gate if every answer frame is lost.
+export const VOICE_SESSION_FINAL_TIMEOUT_MS = 130_000;
 // A `barge_in` is answered with a listening/waiting state frame; this safety
 // window stops stale frames from being ignored forever if that ack is lost.
 export const VOICE_SESSION_BARGE_ACK_TIMEOUT_MS = 3_000;
@@ -948,7 +949,6 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     const kind = asWaitKind(frame.kind);
     if (kind === null) return;
     const summary = typeof frame.summary === "string" ? frame.summary : "";
-    clearAwaitingFinal();
     deferredListening = false;
     waiting = { kind, summary };
     callbacks.onWaiting?.(waiting);
@@ -961,7 +961,6 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
     const detail =
       typeof frame.detail === "string" && frame.detail !== "" ? frame.detail : undefined;
     if (state === "listening" || state === "waiting") clearBargePending();
-    if (state !== "listening") clearAwaitingFinal();
     if (state !== "waiting" && waiting !== null) {
       waiting = null;
       callbacks.onWaiting?.(null);
@@ -1024,7 +1023,6 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
   }
 
   function handleDone(): void {
-    clearAwaitingFinal();
     if (waiting !== null) {
       waiting = null;
       callbacks.onWaiting?.(null);
@@ -1049,8 +1047,22 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
   }
 
   function handleErrorFrame(frame: Record<string, unknown>): void {
-    clearAwaitingFinal();
     const code = typeof frame.code === "string" ? frame.code : "internal";
+    // Only an error that ended the utterance's own transcription releases the
+    // next-utterance gate; a TTS/run error from other work must not let a new
+    // start overtake the still-running transcription.
+    if (frame.utterance === true || code === "stt_failed") clearAwaitingFinal();
+    if (frame.start_refused === true) {
+      // The previous utterance is still transcribing; drop only the local
+      // utterance this rejected start had opened and re-arm the original
+      // gate until its final, empty acknowledgment, or utterance error.
+      utteranceActive = false;
+      utteranceHadSpeech = false;
+      speechFrames = 0;
+      silenceFrames = 0;
+      prebuffer = [];
+      armAwaitingFinal();
+    }
     const message = typeof frame.message === "string" ? frame.message : undefined;
     const next = failureFromServerCode(code, message);
     if (next.kind === "no-model" || next.kind === "no-tts") {
@@ -1137,6 +1149,11 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
       case "final_transcript":
         clearAwaitingFinal();
         handleTranscript("final", frame.text);
+        break;
+      case "transcript_empty":
+        // The utterance ended without words; there is no transcript to show,
+        // but the next utterance may start.
+        clearAwaitingFinal();
         break;
       case "speaking":
         handleSpeaking(frame);

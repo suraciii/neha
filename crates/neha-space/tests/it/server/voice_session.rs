@@ -1492,6 +1492,7 @@ async fn a_new_start_waits_for_the_previous_transcript() {
         .await;
     let (error, _) = voice.until("error").await;
     assert_eq!(error["code"], json!("bad_request"), "{error}");
+    assert_eq!(error["start_refused"], json!(true), "{error}");
 
     // The held first utterance still completes once its Provider answers.
     release.notify_one();
@@ -1501,6 +1502,93 @@ async fn a_new_start_waits_for_the_previous_transcript() {
     let messages = chat_messages(&mut local.socket, local.chat).await;
     assert_eq!(user_messages(&messages).len(), 1, "{messages:?}");
 
+    voice.close().await;
+    shutdown_local(running, local).await;
+    drop(directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_transcription_is_acknowledged_without_a_message() {
+    let (directory, running, _invite) = running().await;
+    let (mut local, upstream) =
+        local_fixture(&running, vec![text("A reply nobody asked for.")]).await;
+    upstream.set_transcript("");
+    let (mut voice, _) = open_voice(&running, &local.token, local.chat).await;
+
+    voice.say(600).await;
+    let (empty, _) = voice.until("transcript_empty").await;
+    assert_eq!(empty["type"], json!("transcript_empty"), "{empty}");
+    voice.send(json!({ "type": "ping" })).await;
+    voice.until("pong").await;
+    let messages = chat_messages(&mut local.socket, local.chat).await;
+    assert!(
+        user_messages(&messages).is_empty(),
+        "an empty transcription sends no Message: {messages:?}"
+    );
+
+    voice.close().await;
+    shutdown_local(running, local).await;
+    drop(directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_queued_approval_event_does_not_race_the_transcript() {
+    let (directory, running, _invite) = running().await;
+    let (mut local, _upstream) = local_fixture(
+        &running,
+        vec![
+            tool("shell", json!({"command": "pwd"})),
+            text("All done now."),
+        ],
+    )
+    .await;
+    let (mut voice, _) = open_voice(&running, &local.token, local.chat).await;
+    neha_space::test_support::server::hold_voice_record_events_for_test(Some(local.chat));
+
+    // A second real Run asks for an Approval while its record events are
+    // still held out of the voice loop.
+    submit(
+        &mut local.socket,
+        local.chat,
+        "Please check the directory.",
+        None,
+    )
+    .await;
+    let deadline = wait_deadline();
+    loop {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the Approval never reached projected state"
+        );
+        if !approvals_in(&mut local.socket, None).await.is_empty()
+            && neha_space::test_support::server::held_voice_record_events_for_test() > 0
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // The voice transcript's final is handled while the wait event is still
+    // queued. The decision-time projected-state merge must see the Approval
+    // and send no Message, even though local wait bookkeeping was empty.
+    voice.say(600).await;
+    let (transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("hello from the recording"));
+    let (waiting, _) = voice.until("waiting").await;
+    assert_eq!(waiting["kind"], json!("approval"), "{waiting}");
+    let messages = chat_messages(&mut local.socket, local.chat).await;
+    assert_eq!(user_messages(&messages).len(), 1, "{messages:?}");
+    assert_eq!(approvals_in(&mut local.socket, None).await.len(), 1);
+
+    neha_space::test_support::server::hold_voice_record_events_for_test(None);
+    let deadline = wait_deadline();
+    while neha_space::test_support::server::held_voice_record_events_for_test() > 0 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the held record events never drained"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     voice.close().await;
     shutdown_local(running, local).await;
     drop(directory);

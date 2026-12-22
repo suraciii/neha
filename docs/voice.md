@@ -209,7 +209,8 @@ The Dock stays on **Speaking** until the browser has finished playing the
 reply, even when the Space has already sent every sentence. After you finish an
 utterance, the next one can begin once its transcript has arrived (or the
 attempt failed or timed out), so speaking again quickly does not lose the
-words still being transcribed. Only the Chat's spoken reply is read aloud;
+words still being transcribed. An utterance that produces no words simply
+returns the Dock to listening. Only the Chat's spoken reply is read aloud;
 quiet background checks and Subagent work stay silent.
 
 When a Run waits for an Approval, a credential, or a takeover, the Dock only

@@ -2394,6 +2394,17 @@ pub mod test_support {
         super::voice_session::set_working_delay_for_test(delay)
     }
 
+    /// Holds one Chat's voice Run events before local application so a test
+    /// can put projected state ahead of the event queue; `None` releases.
+    pub fn hold_voice_record_events_for_test(chat: Option<neha::id::Id>) {
+        super::voice_session::set_record_events_hold_for_test(chat)
+    }
+
+    /// The number of voice Run events currently held by the test hook.
+    pub fn held_voice_record_events_for_test() -> usize {
+        super::voice_session::held_record_events_for_test()
+    }
+
     /// Installs a pause after a process frame's last awaited preparation and
     /// before its final check; returns (reached, release).
     pub fn pause_process_dispatch_for_test(run: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {

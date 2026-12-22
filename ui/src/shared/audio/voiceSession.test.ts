@@ -956,6 +956,71 @@ describe("voice session capture and playback", () => {
     env.session.hangUp();
   });
 
+  it("releases the awaiting-final gate on an empty transcript acknowledgment", async () => {
+    const env = setup({ mode: "push_to_talk" });
+    await open(env, { mode: "push_to_talk" });
+    const starts = () => env.transport.jsonFrames().filter((frame) => frame.type === "start");
+    env.session.pressStart();
+    emitCapture(0.2, pcmFrame(1));
+    env.session.pressEnd();
+    env.session.pressStart();
+    expect(starts()).toHaveLength(1);
+
+    env.transport.message({ type: "transcript_empty" });
+    env.session.pressStart();
+    expect(starts()).toHaveLength(2);
+    env.session.hangUp();
+  });
+
+  it("keeps the next utterance gated through unrelated states, waits, and TTS errors", async () => {
+    const env = setup({ mode: "push_to_talk" });
+    await open(env, { mode: "push_to_talk" });
+    const starts = () => env.transport.jsonFrames().filter((frame) => frame.type === "start");
+    env.session.pressStart();
+    emitCapture(0.2, pcmFrame(1));
+    env.session.pressEnd();
+    env.transport.message({ type: "waiting", kind: "approval", summary: "A card waits." });
+    env.transport.message({ type: "state", state: "waiting" });
+    env.transport.message({ type: "done" });
+    env.transport.message({ type: "error", code: "tts_failed", message: "A sentence failed." });
+    env.transport.message({ type: "error", code: "run_failed", message: "Another Run failed." });
+    env.session.pressStart();
+    expect(starts()).toHaveLength(1);
+
+    env.transport.message({ type: "error", code: "stt_failed", message: "The utterance failed." });
+    env.session.pressStart();
+    expect(starts()).toHaveLength(2);
+    env.session.hangUp();
+  });
+
+  it("drops a rejected local start without opening the original final gate", async () => {
+    vi.useFakeTimers();
+    const env = setup({ mode: "push_to_talk" });
+    await open(env, { mode: "push_to_talk" });
+    const starts = () => env.transport.jsonFrames().filter((frame) => frame.type === "start");
+    env.session.pressStart();
+    emitCapture(0.2, pcmFrame(1));
+    env.session.pressEnd();
+    await vi.advanceTimersByTimeAsync(VOICE_SESSION_FINAL_TIMEOUT_MS + 1);
+    env.session.pressStart();
+    expect(starts()).toHaveLength(2);
+    emitCapture(0.2, pcmFrame(2));
+
+    env.transport.message({
+      type: "error",
+      code: "bad_request",
+      message: "the previous utterance is still being transcribed",
+      start_refused: true,
+    });
+    env.session.pressStart();
+    expect(starts()).toHaveLength(2);
+
+    env.transport.message({ type: "final_transcript", text: "the first utterance" });
+    env.session.pressStart();
+    expect(starts()).toHaveLength(3);
+    env.session.hangUp();
+  });
+
   it("releases the awaiting-final gate at the exported safety timeout", async () => {
     vi.useFakeTimers();
     const env = setup({ mode: "push_to_talk" });
