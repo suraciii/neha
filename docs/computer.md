@@ -8,7 +8,7 @@ This guide pairs the machine that runs the Space through its local ticket, and a
 
 ## What you need
 
-- A machine with the Neha CLI. [Building and verification](building.md) covers the build. The examples use `target/debug/neha`.
+- A machine with the `neha` CLI installed ([Install Neha](install.md)).
 - `bubblewrap` on a Linux machine that runs a process-local Hosted Computer. The Local Computer needs no sandbox package: after your consent it runs commands and file tools natively as your own user. A containerized Hosted Space uses its worker containers instead. [Building and verification](building.md#a-computer-sandbox) covers the install.
 - A Space the machine can reach: `http://127.0.0.1:7337` when the Space runs on the same machine, or the Space's public `https://` origin when it runs elsewhere.
 - A CLI signed in to the Space for commands such as `computer list`, `computer create`, and `bot create`, and for the HTTP fallback that asks for a ticket; pairing from a startup ticket file needs no sign-in. [Quick start](quickstart.md#join-as-the-space-owner-from-the-cli) covers `neha join`.
@@ -24,7 +24,7 @@ Pair this PC: neha computer pair
 Run it in another terminal:
 
 ```bash
-target/debug/neha computer pair
+neha computer pair
 ```
 
 No pairing code is entered. The command reads the startup ticket the Space wrote under this machine's Neha configuration directory, or, when there is none, asks the Space for one with the signed-in CLI. It then asks for confirmation:
@@ -43,7 +43,7 @@ Next: run `neha computer service install --space http://127.0.0.1:7337` (or `neh
 The command writes the machine's configuration and stops. Its `Next:` line is static text chosen by platform, with the Space URL filled in: on Linux it names `neha computer service install --space <url>` (or `neha computer service restart` if already installed) and `neha computer run --space <url>`; on macOS and Windows it names `neha computer run --space <url>`. Start the daemon, which connects out to the Space:
 
 ```bash
-target/debug/neha computer run
+neha computer run
 ```
 
 Keep that terminal open. The Space shows the Computer as online while the daemon runs, and the run prints the working directory root it serves.
@@ -66,7 +66,7 @@ Each Space's ticket sits at `$XDG_CONFIG_HOME/neha/spaces/<space-key>/local-comp
 
 The Computer belongs to the User the ticket names: the Space Owner for a startup ticket, or the signed-in User who asked for one.
 
-Update a Space before the machines paired to it: a Space accepts only the current Computer channel version 27, so a newer daemon connects only after the Space update.
+Update a Space before the machines paired to it: keep the Space and its paired Local Computer daemons on the same release so the daemon reconnects cleanly.
 
 Run `neha computer pair` again if the ticket expired or was used, and restart the Space first if it wrote the old one. Pass `--yes` to skip the confirmation, `--space <url>` to name the Space address, and `--ticket-file <path>` to name another ticket file. A local ticket names this machine's Space, and the fallback calls only the Space that saved the CLI session. Pairing this machine with the same Space again resumes its recorded default Local Computer, so the Bots already on it keep their Home; any other paired machine keeps its own entry.
 
@@ -205,7 +205,7 @@ A signed-in CLI can mint the same token with `neha computer pair-token`; add `--
 The same view keeps the two-way code flow behind **Use an 8-character pairing code**. On the target machine, name the Space:
 
 ```bash
-target/debug/neha computer pair --space https://neha.example.com
+neha computer pair --space https://neha.example.com
 ```
 
 The command shows the Space and, after confirmation, a pairing code:
@@ -226,7 +226,7 @@ The Computer belongs to the User who entered the code. The code is shown as `XXX
 The same code flow serves a containerized Hosted Space on this machine. A Space in a container or behind Caddy is reached through its proxy, so the request does not arrive from loopback and the Space's local-ticket route refuses it. Pass `--pairing-code` to choose the code flow even though the URL looks local:
 
 ```bash
-target/debug/neha computer pair --space https://localhost --pairing-code
+neha computer pair --space https://localhost --pairing-code
 ```
 
 Use the flag for `https://*.localhost` and `http://127.0.0.1:<port>` too when they front a containerized Space; it changes no trust, because the Space still asks a signed-in User to approve the printed code. [Run a Space in containers](container.md) covers the deployment.
@@ -236,7 +236,7 @@ This path prints the same `Next:` line as [Pair the machine](#pair-the-machine),
 Run `neha computer pair --space <origin>` again if the code expired, or approve a fresh code from another client. A used or expired code answers no poll.
 
 
-The machine keeps its pairings in one protected configuration file, `~/.config/neha/computer.json`, with mode 0600. `$XDG_CONFIG_HOME/neha` replaces that directory when `XDG_CONFIG_HOME` is set, and `NEHA_COMPUTER_HOME` replaces both. Version 2 of the file holds one entry for each Space, with the Space's stable key, URL, Computer id, token, and working directory root; an older single-Space file is read and upgraded on the next write without moving that Space's working directory. A new pairing defaults the Local Space's root to `~/.neha/local` and any other Space's root to `~/.neha/<space-slug>` (Windows `%USERPROFILE%\.neha\local` and `%USERPROFILE%\.neha\<space-slug>`); pass `--workspace <directory>` to `computer pair` to choose another. A pairing saved before this change keeps the root it recorded, including an older `~/.neha/computer-workspaces/<slug>`, `~/Neha/computer-workspaces/<slug>`, or version 1 `~/.neha/workspaces` root. Two Spaces may not share a working directory root or nest one inside the other, and no root may be inside the configuration directory; pairing and `computer run` refuse such a layout.
+The machine keeps its pairings in one protected configuration file, `~/.config/neha/computer.json`, with mode 0600. `$XDG_CONFIG_HOME/neha` replaces that directory when `XDG_CONFIG_HOME` is set, and `NEHA_COMPUTER_HOME` replaces both. The file holds one entry per paired Space (its stable key, URL, Computer id, token, and working directory root). A new pairing defaults the Local Space's root to `~/.neha/local` and any other Space's root to `~/.neha/<space-slug>` (Windows `%USERPROFILE%\.neha\local` and `%USERPROFILE%\.neha\<space-slug>`); pass `--workspace <directory>` to `computer pair` to choose another. Two Spaces may not share a working directory root or nest one inside the other, and no root may be inside the configuration directory; pairing and `computer run` refuse such a layout.
 
 ## Revoke a machine
 
@@ -257,7 +257,7 @@ Re-pairing this machine's recorded default Local Computer resumes it, so its Bot
 List the Computers you own:
 
 ```bash
-target/debug/neha computer list
+neha computer list
 ```
 
 Each line gives one Computer's id, name, kind, sharing, state, and working directory. The kind is `local` for a paired machine and `hosted` for one the Space runs; the sharing is `shared` when any of the owner's Bots may use the Computer and `exclusive` when it is limited to one Bot:
@@ -275,8 +275,8 @@ Put your Local Computer's id from the list above in `COMPUTER_ID`, and create a 
 
 ```bash
 COMPUTER_ID="<the id of your Local Computer>"
-target/debug/neha bot create Runner --computer "$COMPUTER_ID"
-RUNNER_ID=$(target/debug/neha bot list | awk '$2 == "Runner" {print $1; exit}')
+neha bot create Runner --computer "$COMPUTER_ID"
+RUNNER_ID=$(neha bot list | awk '$2 == "Runner" {print $1; exit}')
 ```
 
 `--computer` takes `local`, `hosted`, or a Computer id:
@@ -287,16 +287,16 @@ RUNNER_ID=$(target/debug/neha bot list | awk '$2 == "Runner" {print $1; exit}')
 | `hosted` | A new exclusive Hosted Computer for this Bot |
 | A Computer id | The Computer with that id that the owner owns; a shared Computer takes another Bot, and an exclusive one that already has a Bot is refused |
 
-A Local Computer's working directory column shows the path the Space knows for it; it can be empty for a Computer paired by an older version until its daemon connects and reports the root. `neha bot show` prints the Bot's own folder as `Working directory:` (`<workspace>/<bot-folder>`) when the Computer records a root; a Hosted Computer's is `$NEHA_HOME/spaces/<space_id>/workspaces/<computer-id>/<bot-folder>`, and a Bot created before readable folder names keeps `<bot-id>`. The root that `neha computer run` prints as `Working directory:` is the one its actions use on a Local Computer.
+A Local Computer's working directory column shows the path the Space knows for it. `neha bot show` prints the Bot's own folder as `Working directory:` (`<workspace>/<bot-folder>`) when the Computer records a root; a Hosted Computer's is `$NEHA_HOME/spaces/<space_id>/workspaces/<computer-id>/<bot-folder>`. The root that `neha computer run` prints as `Working directory:` is the one its actions use on a Local Computer.
 
 Without `--computer`, a new Bot starts on its owner's Default Computer. `--computer hosted` creates a new exclusive Hosted Computer for this Bot. `--computer local` names your paired Local Computer, and a Computer id names any Computer you own.
 
-New Bots on a Local or Hosted Computer get a folder inside its working directory, named from the Bot's name when the Bot is created and locked against renaming and moving. A name conflict or a reserved name adds a four-character short ID suffix. A Bot created before readable folder names keeps `<bot-id>`. There is no per-Bot working folder; a Local Computer has one working directory, set in **Settings → Personal Computers** or with `neha computer update <computer-id> --workspace <path>`. [Working directory](#working-directory) covers validation, the layout, and what happens when the folder is missing.
+Each Bot on a Local or Hosted Computer gets a folder inside the Computer's working directory, named from the Bot's name when the Bot is created and locked against renaming and moving. A name conflict or reserved name adds a four-character short ID suffix. A Local Computer has one working directory root, set in **Settings → Personal Computers** or with `neha computer update <computer-id> --workspace <path>`. [Working directory](#working-directory) covers validation, the layout, and what happens when the folder is missing.
 
 Ask the Bot to work and check where the work ran:
 
 ```bash
-target/debug/neha chat send --bot "$RUNNER_ID" "pwd; echo hi > a.txt"
+neha chat send --bot "$RUNNER_ID" "pwd; echo hi > a.txt"
 ```
 
 The first action on this Local Computer follows its execution policy. A new machine starts at Ask once, so the Bot waits once until you answer; choose **Only {Bot}** to allow that Bot there, or **Allow all Bots on {Computer}** to set the machine's policy to Run directly. A desktop Local Space asks on that first action in Chat instead of at startup. A Bot moved to another Local Computer follows that machine's policy in turn. [Approvals](approvals.md) covers the card and the commands.
@@ -310,8 +310,8 @@ A Local Space and a desktop deployment run a Hosted Computer inside the Space pr
 The owner creates more Hosted Computers with `neha computer create`:
 
 ```bash
-target/debug/neha computer create --name staging
-target/debug/neha computer create --name team --shared
+neha computer create --name staging
+neha computer create --name team --shared
 ```
 
 A new Hosted Computer is exclusive unless `--shared` says otherwise, so it accepts one Bot; `--exclusive` names that default explicitly. `neha computer update <computer-id> --shared` makes an exclusive Computer shared, and `--exclusive` keeps it to one Bot; the change to exclusive is refused while more than one Bot uses it. In **Settings → Personal Computers**, the menu of a Hosted Computer you created offers **Share with my Bots** while it is exclusive, and **Make exclusive (one Bot only)** while it is shared and holds at most one Bot. The Default Computer stays shared, and a Local Computer is always shared.
@@ -332,7 +332,7 @@ A Hosted Computer keeps its working directory in the Space's home, and each Bot 
 $NEHA_HOME/spaces/<space_id>/workspaces/<computer-id>/<bot-folder>
 ```
 
-New Bots get a folder named from their name at creation, locked against renaming and moving; a Bot created before readable folder names keeps `<bot-id>`. The Space creates that folder when the Bot first works there. A Space restart keeps the root and the folders, and no command is needed. A process-local Hosted Computer is not an independent image: the system directories are the machine's and read-only, so a system package cannot be installed.
+Each Bot gets a folder named from its name at creation, locked against renaming and moving. The Space creates that folder when the Bot first works there. A Space restart keeps the root and the folders, and no command is needed. A process-local Hosted Computer is not an independent image: the system directories are the machine's and read-only, so a system package cannot be installed.
 
 A worker-backed Hosted Computer uses the worker image's operating system. It carries `curl`, `git`, `jq`, `unzip`, `file`, `sqlite3`, `rg`, `pdftotext` and `pdftoppm` with `poppler-data`, `python3` with python-docx, python-pptx 1.0.2, openpyxl, pypdf, reportlab, Pillow, and matplotlib, `pandoc`, LibreOffice `soffice` (headless Writer, Impress, and Calc), `uv`, `node` with `npm` and `pnpm`, `himalaya`, `gh` (the GitHub CLI), and `fonts-noto-cjk` with the TrueType `WenQuanYi Zen Hei` font. The working directory is writable and the system is not, so a package the image does not install cannot be installed either. A worker-backed Hosted Computer has a Screen and a browser of its own, which its User can watch and take control of ([Screen](screen.md)); a process-local one has neither. The browser also exposes a semantic channel inside the Worker container over an inherited private DevTools pipe (fd 3/4, no TCP port) for the Bot's browser tools: it navigates http(s) pages, reads bounded text snapshots with control refs, and acts on them while you can still watch and take control of the same visible browser; a Vault secret fill is permitted only on the HTTPS origin captured by the latest snapshot, not bound to the saved entry's login site. While you watch, the Chat's Screen panel names the Bot's current screen action and offers a workbench for the Computer's Processes and the Chat's Files; [Screen](screen.md) covers both. A Vault entry reaches a Bot's shell and skill scripts on a Hosted Computer, and the file tools receive no Vault value.
 
@@ -375,10 +375,10 @@ Open the Computer in **Settings → Personal Computers** to rename it, change it
 The CLI creates and changes the same Computer:
 
 ```bash
-target/debug/neha computer ssh probe ada@example.com
-target/debug/neha computer ssh add ada@example.com --name prod --workspace /srv/app
-target/debug/neha computer ssh update <computer-id> --read-only on
-target/debug/neha computer delete <computer-id>
+neha computer ssh probe ada@example.com
+neha computer ssh add ada@example.com --name prod --workspace /srv/app
+neha computer ssh update <computer-id> --read-only on
+neha computer delete <computer-id>
 ```
 
 `neha computer ssh probe` checks a host without recording it, and prints the host key fingerprint and the sign-in methods. `neha computer ssh add` records the Computer only after it tests the host key and the credential.
@@ -396,7 +396,7 @@ An SSH Computer runs its actions over SSH with no Neha installed on the host. Up
 Run the upgrade in the CLI:
 
 ```bash
-target/debug/neha computer ssh upgrade <computer-id>
+neha computer ssh upgrade <computer-id>
 ```
 
 The command prints its plan and asks for confirmation; pass `--yes` for a script. Without a terminal and without `--yes` it refuses and says so. The Space runs the upgrade as a background job, and the CLI prints each step as it starts:
@@ -429,7 +429,7 @@ Generate one long random token and share it with the Space. Keep it out of shell
 
 ```bash
 export NEHA_SUPERVISOR_TOKEN="$(openssl rand -hex 32)"
-target/debug/neha supervisor
+neha supervisor
 ```
 
 The command prints two lines; a desktop launcher parses both:
@@ -452,7 +452,7 @@ export NEHA_WORKER_SUPERVISOR_URL=http://127.0.0.1:8787
 export NEHA_WORKER_SUPERVISOR_TOKEN="$NEHA_SUPERVISOR_TOKEN"
 export NEHA_BOT_SPACE_URL=http://host.docker.internal:8790
 export NEHA_BOT_HOST=localhost
-target/debug/neha serve
+neha serve
 ```
 
 `neha serve` prints `Neha is listening on http://127.0.0.1:<space_port>`. Register that port once, after the Space is listening:
@@ -502,7 +502,7 @@ Stop the Supervisor with Ctrl-C or `SIGTERM`; it stops both listeners and remove
 
 ## The Local Computer's working directory
 
-On a Local Computer, each Space serves its own working directory root from the machine. A new Local Space pairing uses `~/.neha/local` (`%USERPROFILE%\.neha\local` on Windows), and any other Space paired for the first time uses `~/.neha/<space-slug>`. A pairing saved before this change keeps the root it recorded, including `~/.neha/computer-workspaces/<slug>` (Windows `~/Neha/computer-workspaces/<slug>`) and the version 1 `~/.neha/workspaces` root. `--workspace` on `computer pair` chooses another root for that one Space. A Local Computer's working directory is that root; set it in **Settings → Personal Computers** or with `neha computer update <computer-id> --workspace <path>`.
+On a Local Computer, each Space serves its own working directory root from the machine. A new Local Space pairing uses `~/.neha/local` (`%USERPROFILE%\.neha\local` on Windows), and any other Space paired for the first time uses `~/.neha/<space-slug>`. Pass `--workspace` to `computer pair` to choose another root for that Space. A Local Computer's working directory is that root; change it in **Settings → Personal Computers** or with `neha computer update <computer-id> --workspace <path>`.
 
 A Local Computer's working directory has the same shape as a Hosted Computer's:
 
@@ -512,7 +512,7 @@ A Local Computer's working directory has the same shape as a Hosted Computer's:
 └── shared/           Files several Bots on this Computer share
 ```
 
-Each Bot works in its own `<bot-folder>` inside the root, named from the Bot's name when the Bot is created. The name keeps letters, digits, `_`, and `-`, folds other characters into `-`, and is capped in length; a clash with another Bot's folder, `shared`, or a reserved system name adds the Bot's four-character short ID. The folder name is locked at creation and does not change when the Bot is renamed or moved. A Bot created before readable folder names keeps its earlier `<bot-id>` folder. The `shared/` folder appears when a Hosted Computer is shared or a Local Computer holds more than one Bot, and every Bot's prompt names `../shared` on that Computer.
+Each Bot works in its own `<bot-folder>` inside the root, named from the Bot's name when the Bot is created. The name keeps letters, digits, `_`, and `-`, folds other characters into `-`, and is capped in length; a clash with another Bot's folder, `shared`, or a reserved system name adds the Bot's four-character short ID. The folder name is locked at creation and does not change when the Bot is renamed or moved. The `shared/` folder appears when a Hosted Computer is shared or a Local Computer holds more than one Bot, and every Bot's prompt names `../shared` on that Computer.
 
 The working directory is created when you set it; the Bot's folder is created before the Bot's first action there. Every action of the Bot starts in its own folder, or in the directory `neha chat send --cwd` names for that Run. A relative path in an action names a file inside that directory, and `pwd` prints it. The `Working directory:` line from `neha computer run` names the root the daemon actually serves.
 
@@ -529,7 +529,7 @@ A Bot delivers finished work as a File (`neha chat send --file`) or a Page (`neh
 A Local Computer has one working directory, a single root on the machine. In a personal Local Space (one Member), Settings is one flat list without Personal or Space headings, so **Personal Computers** is a top-level entry; a multi-member Local Space and a Hosted Deployment keep the Personal and Space groups. Change the working directory in **Settings → Personal Computers** by typing a path or, in the desktop app, choosing a folder; the web client takes a typed path. In the desktop app, when the Computer is this machine's paired Local Computer, the **Working directory** row also shows **Open** beside **Change**; **Open** opens the saved folder in the file manager. A browser and another machine show no **Open** action, and a failed open leaves **The folder could not be opened. Open it from your file manager instead.** on the row. An offline Local Computer cannot change it until it reconnects. From the CLI, use:
 
 ```bash
-target/debug/neha computer update "$COMPUTER_ID" --workspace /data/project
+neha computer update "$COMPUTER_ID" --workspace /data/project
 ```
 
 The path must be absolute for the Computer's path style, without `..`, and must not be a drive or filesystem root, a malformed or device path, one of Neha's configuration directories (`NEHA_COMPUTER_HOME`, `~/.config/neha`, or `%LOCALAPPDATA%\Neha\computer`), the Space's data directory (`NEHA_HOME`), or another paired Space's working directory. The Local Computer validates the path on the machine and refuses a directory nested with another Space's working directory. A Local Computer update takes `--workspace` and needs no `--shared` or `--exclusive` flag; an SSH Computer keeps its own remote default directory and uses `neha computer ssh update`.
@@ -555,8 +555,8 @@ An SSH Computer has a two-tier policy instead: **Ask every time** (the default) 
 A machine that has not been allowed starts at Ask once, so its first action asks once; **Only {Bot}** on that card lets that Bot use the machine, **Allow all Bots on {Computer}** records the owner's consent for every Bot (setting the policy to Run directly), and the policy control on the Computer's page in **Settings → Personal Computers** changes it later. On a desktop Local Space there is no startup dialog: the confirmation appears in the Chat where the Bot first reaches the machine, and the owner can change the working directory there too. **Settings → Approvals** lists each machine's policy with an inline selector and a link to that page. A machine paired to a Hosted Space also starts at Ask once; pairing a Local Computer from a remote Space does not change its policy, so a new or upgraded Space never gains silent access to the machine. Change the policy on the Computer's page, or from the CLI:
 
 ```bash
-target/debug/neha computer policy <computer-id> allow
-target/debug/neha computer policy <computer-id> ask-every
+neha computer policy <computer-id> allow
+neha computer policy <computer-id> ask-every
 ```
 
 ### What still protects the machine
@@ -835,10 +835,10 @@ A Bot lives on one Home Computer. You can also let one of your own Bots use anot
 List the Computers you own and pick the two ends:
 
 ```bash
-target/debug/neha computer list
+neha computer list
 BOT_ID="<the Bot that should reach the other machine>"
 LAPTOP_ID="<the Local Computer>"
-target/debug/neha computer grant "$LAPTOP_ID" "$BOT_ID"
+neha computer grant "$LAPTOP_ID" "$BOT_ID"
 ```
 
 In the app, open the Bot's settings, expand **Advanced settings**, and choose **Computer & permissions**: **Granted computers** lists each machine you let it use, with that machine's kind and status. Under **Add computer**, choose another Local or SSH Computer, then choose **Grant access**; the remove action revokes one and stops the background processes the Bot kept on that Computer.
@@ -852,7 +852,7 @@ Open a machine in **Settings → Personal Computers** to see the Bots that run t
 Ask the Bot to work on the second machine by naming it:
 
 ```bash
-target/debug/neha chat send --bot "$BOT_ID" "Read ~/Desktop/Q4.xlsx on my laptop and summarize it here"
+neha chat send --bot "$BOT_ID" "Read ~/Desktop/Q4.xlsx on my laptop and summarize it here"
 ```
 
 The Bot sees both Computers in its prompt and can pass `computer` (a name or id) to `shell`, `read_file`, `write_file`, `list_files`, and `run_skill_script`. `list_computers` reports each Computer's connection state, and `transfer_file` copies a file of at most 16 MiB between them. Omitting `computer` runs on the Home Computer, so a prompt that names no machine changes nothing.
@@ -861,12 +861,12 @@ The two filesystems stay separate. Reading or writing a path names the Computer 
 
 The Bot overview's **Activity** tab lists the Home Computer and each granted Computer separately. It marks the Computer used by the Run's latest action. Only the Home Computer can open a Screen from this Chat. Activity rows and Approval cards name the machine when an action is not on the Home Computer, and a lasting approval says which machine it covers.
 
-`neha computer grant` names a Local or SSH Computer in this version; a Hosted Computer is refused with that explanation. A granted Local Computer that is offline answers with a readable error before the Chat shows an approval card. The grant never blocks a message and is never woken just because a run started.
+`neha computer grant` names a Local or SSH Computer; a Hosted Computer is refused with that explanation. A granted Local Computer that is offline answers with a readable error before the Chat shows an approval card. The grant never blocks a message and is never woken just because a run started.
 
 Each Computer keeps its own approval rules, and a Local or SSH Computer also keeps its own execution policy. To make the second machine ask before each execution or write while the Bot keeps its Home:
 
 ```bash
-target/debug/neha computer policy "$LAPTOP_ID" ask-every
+neha computer policy "$LAPTOP_ID" ask-every
 ```
 
 A Hosted Computer serves no execution policy, so the command applies to a Local or SSH Computer.
@@ -878,9 +878,9 @@ A granted Local Computer follows the same execution policy as a Home Local Compu
 Move a Bot between any Computers you own: Local, Hosted, and SSH, in any direction. The target is another Computer, so its id is not the `COMPUTER_ID` you created the Bot with:
 
 ```bash
-BOT_ID=$(target/debug/neha bot list | awk '$2 == "Runner" {print $1; exit}')
+BOT_ID=$(neha bot list | awk '$2 == "Runner" {print $1; exit}')
 COMPUTER_ID="<the id of the other Computer>"
-target/debug/neha bot move "$BOT_ID" --computer "$COMPUTER_ID"
+neha bot move "$BOT_ID" --computer "$COMPUTER_ID"
 ```
 
 An exclusive target accepts one Bot, so a move to it is refused when it already holds another Bot; make it shared first or choose another Computer. The target's own policy then governs the Bot's actions there.
@@ -906,9 +906,9 @@ A Bot's `process_start` tool can keep a background process alive after its Run e
 List the background processes you may see:
 
 ```bash
-target/debug/neha computer process list
-target/debug/neha computer process list --computer "$COMPUTER_ID" --chat "$CHAT_ID"
-target/debug/neha computer process list --chat "$CHAT_ID" --thread "$THREAD_ID"
+neha computer process list
+neha computer process list --computer "$COMPUTER_ID" --chat "$CHAT_ID"
+neha computer process list --chat "$CHAT_ID" --thread "$THREAD_ID"
 ```
 
 Each line gives the session id, the Computer's and Bot's short ids (their last eight characters), the status, the label or command, the exit code, and what you may do with it. A running process shows `exit -`, and an exited one shows `exit -` when its exit code was not recorded. The last field is `inspect, stop`, `inspect`, `stop`, or `-`. A redacted row shows `[redacted]` in place of the label or command and names no Chat, command, or working directory.
@@ -918,8 +918,8 @@ Each line gives the session id, the Computer's and Bot's short ids (their last e
 Read one background process's output:
 
 ```bash
-target/debug/neha computer process show "$COMPUTER_ID" "$SESSION_ID"
-target/debug/neha computer process show "$COMPUTER_ID" "$SESSION_ID" --stream
+neha computer process show "$COMPUTER_ID" "$SESSION_ID"
+neha computer process show "$COMPUTER_ID" "$SESSION_ID" --stream
 ```
 
 `show` prints the logical lines of a terminal screen exactly; soft-wrapped rows are joined, and trailing blank rows are dropped. Without `--screen` or `--stream` it reads the process's shape first: a process that runs a terminal shows its screen, and one that runs over pipes shows its output stream. `--screen` on a process that runs over pipes is refused, and the refusal names `--stream`.
@@ -929,7 +929,7 @@ target/debug/neha computer process show "$COMPUTER_ID" "$SESSION_ID" --stream
 Stop a background process:
 
 ```bash
-target/debug/neha computer process stop "$COMPUTER_ID" "$SESSION_ID"
+neha computer process stop "$COMPUTER_ID" "$SESSION_ID"
 ```
 
 A successful stop prints `Stop requested for <session-id>.`. The User who authorized the process, the Computer's owner, and the Bot's owner after the User's Bot access was withdrawn may stop it. A background process that already exited reports the same success. A caller without that authority gets the Space's refusal, and `neha` exits 2. `neha computer list` prints full Computer ids, and `process list` prints the session ids to pass to `show` and `stop`.
@@ -946,7 +946,7 @@ A worker-backed Hosted Computer wakes when a Computer tool, Hosted Watcher check
 
 On a worker-backed deployment, open a Hosted Computer in **Settings → Personal Computers** to rename, wake, stop, or set its screen size; `neha computer update <computer-id> --screen-geometry standard|hd` sets the same size from the CLI. The screen size is **Standard** (1280×800) or **HD** (1920×1080) and applies to every Bot desktop on that Computer, including the worker-backed Default Computer; a process-local Hosted Computer has no Screen and offers no size control. A change resizes the running desktops, and each Bot takes a fresh screenshot before its next screen action. The Computer must be awake: the Space records the new size only after the Computer confirms it applied it, and a refused or unanswered change keeps the previous size and reconnects the Computer so it restates that size before actions resume. Wake an offline Computer before changing its size. Choose a Bot there to open its Chat and Screen. You can delete a Hosted Computer only after its Bots move off, and the Default Computer is never deleted. The Operator sets `NEHA_DESKTOPS_PER_USER` and `NEHA_DESKTOPS_PER_SPACE` as defaults; an Admin may override both quotas in Settings → Space → Space Computers. An Admin also reads every Hosted Computer and can force-stop its Worker from that section. A force stop ends the Runs working on that Computer (they are recorded cancelled) and releases its screens before the Worker stops, so the stop is not undone by their demand; it changes nothing else. [Run a Space in containers](container.md#hosted-computers) covers the settings.
 
-A daemon that does not declare the optional `supports_app_scroll_target` capability is sent coordinate-only app scrolls and the Space refuses a target-based scroll with an update message; newer daemons accept both. The channel speaks version 27, and a Space accepts only that version: a daemon speaking another channel version is refused at handshake with an update message, so update both to the same release and restart `neha computer run`. Version 27 adds owner-editable Computer MCP servers; it also carries the current Local application tools (`app_windows`, `app_observe`, `app_act`), Hosted browser semantic tools, Computer-local MCP servers, online working-directory changes, chunked file appending (`write_file(..., append: true)`), unified control input, screen-size frames, and background process sessions.
+A Space requires paired Local Computer daemons and Worker images to match its release; a daemon from another release is refused at handshake with an update message, so update both to the same release and restart `neha computer run`.
 A background process survives the Run that started it and the channel it started on. While the daemon holds no channel, the process keeps running and its exit or silence wake waits in the daemon's bounded event buffer. On reconnect the Computer sends a synchronization frame first: metadata and read cursors for every background session it still holds, never their output. The Space then catches up the buffered notices, and a Session the Computer no longer lists is treated as ended. A Restart of the daemon itself ends its background sessions: a new daemon process gets a new identity, so stale session ids can never collide with the old ones.
 
 `neha chat send` waits up to 180 seconds for the run to end. If the run is still queued, the command stops with `the run did not end within 180s`, and the Message and its run stay in the record.

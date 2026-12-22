@@ -86,9 +86,8 @@ A Space uses these object layouts in both a local `blobs` directory and its S3 p
 | `derived/vision/` | A rebuildable normalized Vision image | Rebuilt in place; may be evicted without touching the record. |
 | `derived/page-preview/<requester-id>-<sha256>.png` | One requester's rendered Page preview | First writer wins; scoped to the requester and Page version content, never shared between members. |
 | `public-pages/<token-hash>.html` | A published public snapshot of the current Page version, named by the SHA-256 of its public token | A named object, at most 2 MiB. Enabling or saving the Page replaces it; revoking or deleting the Page removes it. |
-| `public-templates/<token-hash>.json` | A published public snapshot of one Bot template, named by the SHA-256 of its public token | A named object, at most 2 MiB. Publishing or updating replaces it; revoking or deleting the Bot removes it. |
 
-A public snapshot is never content-addressed and never reachable through the content keys. A public Page's raw token lives only in the link and in the Space's sealed secret (`page-public-link:<page>`), and a public Bot template link stores its raw token in the sealed secret `bot-template-public-link:<bot>`. The record, events, logs, and stored command results carry only the token hash; the owner reads the link itself back on request.
+A public snapshot is never content-addressed and never reachable through the content keys. Its raw token lives only in the link and in the Space's sealed secrets (`page-public-link:<page>`); the record, events, logs, and command results carry only the token hash.
 
 ## Streaming uploads and downloads
 
@@ -98,9 +97,7 @@ Every File upload uses `POST /api/chats/<chat>/files?name=...&media_type=...` wi
 
 Attachments keep the validated recorded media type and use `Content-Disposition: attachment`. Inline reads (`?inline=1`) are limited to the image, audio, and PDF allowlist. Every inline status (`200`, `206`, `304`, and `416`) sends the canonical allowlisted `Content-Type`, `X-Content-Type-Options: nosniff`, and a no-script CSP. Non-PDF inline responses use `default-src 'none'; sandbox`. PDFs use `default-src 'none'; object-src 'self'; frame-ancestors 'self'; script-src 'none'` with `X-Frame-Options: SAMEORIGIN`, allowing the same-origin iframe preview without enabling scripts. HTML and SVG stay attachments.
 
-The public Page route does not presign: `GET /p/<token>` (Standalone SingleOrigin) or `GET /p/<space_id>/<token>` (multi-Space Subdomain or Cluster) on the configured public origin validates the token, hashes it, reads `public-pages/<token-hash>.html` directly, and answers with a strong sandbox CSP (`sandbox allow-scripts`), `noindex`/`nofollow`/`noarchive`, `no-referrer`, `nosniff`, and no session. It touches neither the database nor cookies, and the public origin serves no other path than public snapshot routes (the Space API returns `404` there). The signed-in Space origin never serves `/p`.
-
-The public Bot template route follows the same rules under `/t/<token>` or `/t/<space_id>/<token>`, with `/download` for the `.neha-bot` file: it reads `public-templates/<token-hash>.json` directly without a session, cookie, or database query, and answers a read-only HTML preview or the stored bytes under a strict CSP with no `Set-Cookie`.
+The public Page route does not presign: `GET /p/<token>` (Standalone SingleOrigin) or `GET /p/<space_id>/<token>` (multi-Space Subdomain or Cluster) on the configured public origin validates the token, hashes it, reads `public-pages/<token-hash>.html` directly, and answers with a strong sandbox CSP (`sandbox allow-scripts`), `noindex`/`nofollow`/`noarchive`, `no-referrer`, `nosniff`, and no session. It touches neither the database nor cookies, and no other path on that origin is served (the Space API returns `404` there). The signed-in Space origin never serves `/p`.
 
 ### Public Page origin
 
@@ -112,13 +109,13 @@ origin = "https://pages.example.com"
 allow_public_page_links = true
 ```
 
-or set `NEHA_PUBLIC_PAGES_ORIGIN` and `NEHA_ALLOW_PUBLIC_PAGE_LINKS` (`true`/`false`/`1`/`0`). `origin` must be an `https://` origin (an `http://` loopback origin is accepted for tests) with no path, query, fragment, or credentials. Setting an origin makes `allow_public_page_links` default to true unless the switch is set false. A Local deployment never serves public Pages or public Bot template links even if both are set, and its exports stay offline. The public origin must differ from the Space's own public origin, the deployment root domain, and — in a multi-Space deployment — every `<address>.<domain>` Space host, so the anonymous `/p/...` and `/t/...` routes can never share cookies with signed-in routes or the Console; startup refuses an origin that collides. The TLS proxy for the public origin must forward that Host to the deployment listener (or the Gateway in a Cluster) and must not expose Space API or session paths on it.
+or set `NEHA_PUBLIC_PAGES_ORIGIN` and `NEHA_ALLOW_PUBLIC_PAGE_LINKS` (`true`/`false`/`1`/`0`). `origin` must be an `https://` origin (an `http://` loopback origin is accepted for tests) with no path, query, fragment, or credentials. Setting an origin makes `allow_public_page_links` default to true unless the switch is set false. A Local deployment never serves public Pages even if both are set, and its exports stay offline. The public origin must differ from the Space's own public origin, the deployment root domain, and — in a multi-Space deployment — every `<address>.<domain>` Space host, so the anonymous `/p/...` route can never share cookies with signed-in routes or the Console; startup refuses an origin that collides. The TLS proxy for the public origin must forward that Host to the deployment listener (or the Gateway in a Cluster) and must not expose Space API or session paths on it.
 
 The print route lives on the Space's signed-in origin, not the public origin. `GET /api/pages/<id>/print` checks Page access and returns the Page HTML with the controlled print trigger under a CSP that adds `allow-modals`, so the viewer prints the whole Page without its own controls.
 
-A Standalone SingleOrigin deployment keeps the `/p/<token>` link. A multi-Space Subdomain deployment and every Cluster deployment (including a Single-Space Cluster) use `/p/<space_id>/<token>` with the immutable Space id; a public Bot template link uses the same shape under `/t/<token>` or `/t/<space_id>/<token>`. The Hosting router and the Cluster Gateway resolve that id through the existing `host_spaces` directory, so no cross-database token index is needed. In a Cluster, set `NEHA_GATEWAY_PUBLIC_PAGES_ORIGIN` on every Gateway that may route a public Page or Bot template link (the Edge and any Pool Gateway), or set the shared `NEHA_PUBLIC_PAGES_ORIGIN` on every Host, Space, and Gateway process; the Gateway falls back to the shared variable when its own is unset. The proxy for the public origin must forward the Host to the deployment listener and must never expose Space API, Console, or session paths on it.
+A Standalone SingleOrigin deployment keeps the `/p/<token>` link. A multi-Space Subdomain deployment and every Cluster deployment (including a Single-Space Cluster) use `/p/<space_id>/<token>` with the immutable Space id; the Hosting router and the Cluster Gateway resolve that id through the deployment's Space directory, so no cross-database token index is needed. In a Cluster, set `NEHA_GATEWAY_PUBLIC_PAGES_ORIGIN` on every Gateway that may route a public Page (the Edge and any Pool Gateway), or set the shared `NEHA_PUBLIC_PAGES_ORIGIN` on every Host, Space, and Gateway process; the Gateway falls back to the shared variable when its own is unset. The proxy for the public origin must forward the Host to the deployment listener and must never expose Space API, Console, or session paths on it.
 
-When a Space is deleted, its purge removes the whole Space prefix, including any `public-pages/`, `public-templates/`, and derived objects.
+When a Space is deleted, its purge removes the whole Space prefix, including any `public-pages/` and derived objects.
 
 ## Store a whole deployment
 
@@ -242,14 +239,7 @@ one `tar.gz` object under the Space's derived prefix:
 <prefix>/spaces/<space-id>/workspaces/<computer-id>/gen-<generation>-<nonce>.tar.gz
 ```
 
-The generation increments for each archive of that Computer and the 12-hex-digit nonce (the random trailing bits of a fresh UUIDv7) makes every attempt's object key unique, so an orphan deletion can never remove a newer generation or a re-created Computer that happens to reuse a generation number. The Space records
-the object key, SHA-256, and byte size in `computer_workspace_archives` in the
-Space database, so back up and restore the database and object store together.
-Archive objects use the same bucket, region, endpoint, prefix, credentials,
-and SSE-KMS key as File objects. Moving the store or changing the prefix moves
-or invalidates archive objects with the Files. The ledger's `last_awake_at`
-and `unassigned_since` drive archive eligibility; [Cluster operations](cluster.md#archive-silent-working-directories)
-covers stop handling, failure backoff, and restore retries.
+The generation increments for each archive of that Computer and the 12-hex-digit nonce makes every attempt's object key unique, so an orphan deletion can never remove a newer generation or a re-created Computer. The Space tracks the archive object key, SHA-256 digest, and byte size in the Space database, so back up and restore the database and object store together. Archive objects use the same bucket, region, endpoint, prefix, credentials, and SSE-KMS key as File objects. Moving the store or changing the prefix moves or invalidates archive objects with the Files. [Cluster operations](cluster.md#archive-silent-working-directories) covers idle thresholds, failure backoff, and restore retries.
 
 An archive attempt records its pending `object_key` (a nonce key) in the ledger
 before any transfer Job starts, clearing the previous generation's SHA-256 and
@@ -293,16 +283,7 @@ new owner created after that snapshot; an object without a usable
 `LastModified` is skipped and a LIST failure skips the whole round. Space
 Purge still removes the whole Space prefix.
 
-The archive ledger joins `space_next_wakeups`: an `archiving` or `restoring`
-row keeps a 60-second resume deadline even while archiving is disabled
-(`NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS=0` or `NEHA_WORKER_ALWAYS_ON=1`), so an
-in-flight transfer is never abandoned; an `active` row contributes a deadline
-only while archiving is enabled, and an `archived` row contributes nothing.
-When the store opens with archiving enabled, the Space refreshes the ledger
-deadline, restoring an active deadline left unwritten by a migration into a
-target older than schema 45 or a disabled period; in-flight resume deadlines
-are maintained by every ledger mutation, Space passivation and projection
-rebuild even while archiving is disabled.
+In-flight archive or restore transfers keep a 60-second resume deadline even if archiving is later disabled (`NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS=0` or `NEHA_WORKER_ALWAYS_ON=1`), so an in-progress transfer is never abandoned. Idle archive deadlines are refreshed automatically whenever a Space opens with archiving enabled.
 
 Bucket versioning keeps deleted objects as noncurrent versions until a
 lifecycle rule expires them, so account for those copies when sizing the
@@ -344,7 +325,7 @@ A Cluster deployment requires a valid KEK before it starts; see [Seal the Space 
 NEHA_DATABASE_URL=postgres://neha:secret@db.example.com/neha \
 NEHA_DEPLOYMENT_MODE=standalone \
 NEHA_HOME=/var/lib/neha \
-./target/debug/neha serve
+neha serve
 ```
 
 The first start creates the full PostgreSQL baseline schema. It does not replay SQLite migrations. Every Space table carries `space_id`; Hosting tables use a `host_` prefix when they share the database.
@@ -406,8 +387,8 @@ Set these variables for the migration:
 | `NEHA_PG_RUNTIME_ROLE` | Name of the runtime role. |
 | `NEHA_KEK` or `NEHA_KEK_FILE` | Target deployment KEK, when the target uses one. |
 | `NEHA_SOURCE_KEK` or `NEHA_SOURCE_KEK_FILE` | Source envelope KEK when it differs from the target KEK. |
-| `NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` | Days before a silent Hosted Computer's working directory is archived; default `0` disables archiving, and `0` through `3650` is accepted. `migrate-db` reads it to include active archive deadlines in `space_next_wakeups` for a target at the fixed Space schema 45 baseline (`min_reader_version >= 45`; both `58/58` and expanded `57/57` targets already qualify). |
-| `NEHA_WORKER_ALWAYS_ON` | `1` disables new archive candidates for the migration too: active rows get no wakeup, but in-flight `archiving`/`restoring` rows keep their 60-second resume deadline. |
+| `NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` | Days before a silent Hosted Computer's working directory is archived; default `0` disables archiving (`0` through `3650` accepted). |
+| `NEHA_WORKER_ALWAYS_ON` | Set to `1` to keep Workers running and disable idle archiving (in-flight archive or restore transfers still resume cleanly). |
 
 `NEHA_SOURCE_KEK` defaults to `NEHA_KEK`. Set only the source override when you rotate the KEK. Do not put either key on the command line.
 
@@ -422,7 +403,7 @@ Set these variables for the migration:
    NEHA_PG_INIT_DATABASE_URL=postgres://owner:secret@db/neha \
    NEHA_DATABASE_URL=postgres://runtime:secret@db/neha \
    NEHA_PG_RUNTIME_ROLE=neha_runtime \
-   ./target/debug/neha migrate-db --data /var/lib/neha --dry-run
+   neha migrate-db --data /var/lib/neha --dry-run
    ```
 
 5. Run the migration without `--dry-run`.
@@ -431,13 +412,11 @@ Set these variables for the migration:
 
 A single Space uses its Home directly. A multi-Space deployment uses the Hosting root: the command migrates `host/host.db` and every `spaces/<id>/db/neha.sqlite3`. The Host and each Space commit independently. If a later Space fails, earlier transactions remain complete; fix the cause and rerun with `--resume`.
 
-For a single Space, the command also writes the source `meta.space_scope` to `state/postgres-space-id`. The first PostgreSQL start then reuses the migrated identity instead of generating a different one.
+For a single Space, the command also records the migrated Space identity in `state/postgres-space-id` so the first PostgreSQL start reuses it instead of generating a new one.
 
-`neha migrate-db` accepts a stopped SQLite Space source at schema 57 or 58 on a PostgreSQL Space `58/58` or expanded `57/57` target (and a SQLite Host source at schema 15, 16, or 17 on a Host `17/17` target, or expanded `16/16` / `15/15` when no confirmed Host Authenticator is present). Certified schema 57 and 58 sources — including pruned Spaces (`meta.floor_seq > 0`) — copy rows directly without full genesis replay, verify sorted SHA-256 checksums across canonical tables and `events`, and rebuild `space_next_wakeups` through bounded wakeup hydration from Automations, queued Automation Runs, pending expiries, and the working directory archive ledger.
+`neha migrate-db` copies each Space's database records directly into the target PostgreSQL database, verifies sorted SHA-256 checksums across the copied tables, and rebuilds background wakeup schedules for Automations, pending expiries, and working directory archiving.
 
-Because the archive wakeup gate is fixed at Space schema 45 (`min_reader_version >= 45`), both `58/58` and expanded `57/57` targets accept working directory archiving enabled (`NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` greater than `0` and `NEHA_WORKER_ALWAYS_ON` not `1`) and source ledger rows in `active`, `archiving`, or `restoring` state. An active archive row contributes `min(last_awake_at + NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS, unassigned_since)` only while archiving is enabled; an in-flight `archiving` or `restoring` row contributes a 60-second resume deadline from the migration time even when archiving is disabled or always-on; an `archived` row contributes nothing; a Space with no due work has no row. The first Space open after a disabled period refreshes the ledger deadline. A Host schema 15, 16, or 17 source copies `host_spaces.compute_pool` after validation, starts missing Host schema 16 plugin or OAuth tables empty, and leaves missing Host schema 17 invitation landing columns `NULL`.
-
-The target must be empty on the first run. `--resume` deletes (through the schema owner connection, without needing any runtime-role `events` delete bypass) and recopies the source Space identifiers and all Host tables inside their transactions. It refuses unknown target Spaces and refuses a target that has lease rows (or any legacy `space_snapshots` rows), because that target has already served. Do not start the target until every Space has migrated.
+The target must be empty on the first run. `--resume` clears and recopies migrated Spaces and Host records cleanly, and refuses a target that has already served live traffic. Do not start the target deployment until every Space has migrated.
 
 ### Master keys
 
@@ -471,9 +450,9 @@ With S3 File storage, archived working directory objects under `workspaces/` are
 
 Use `pg_dump` for a logical backup or the provider's native snapshot tool for a consistent physical backup. Include the deployment key-encryption key for every KEK-enabled Space, including Standalone. Without it, the restored Vault and auxiliary-secret ciphertext cannot be opened.
 
-A Hosted Computer keeps its working directory at `workspaces/<computer-id>` in the Space home. Every Bot assigned to the Computer works in its own folder inside that root, `workspaces/<computer-id>/<bot-folder>`; the folder name is locked at Bot creation from its name (a Bot created before readable folder names keeps `<bot-id>`), and a shared Computer keeps a `shared/` folder beside them. One backup copies the root and with it every Bot's files.
+A Hosted Computer keeps its working directory at `workspaces/<computer-id>` in the Space home. Every Bot assigned to the Computer works in its own folder inside that root, `workspaces/<computer-id>/<bot-folder>`, and a shared Computer keeps a `shared/` folder beside them. One backup copies the root and with it every Bot's files.
 
-A Local Computer is not part of a Space backup. Its pairing in `~/.config/neha/computer.json` and its Bots' folders under each Space's working directory sit on the machine, so back them up there. A new pairing defaults the Local Space to `~/.neha/local` and another Space to `~/.neha/<space-slug>` (Windows `%USERPROFILE%\.neha\local` and `%USERPROFILE%\.neha\<space-slug>`); a saved pairing keeps the root it recorded, such as `~/.neha/computer-workspaces/<slug>` or the version 1 `~/.neha/workspaces`.
+A Local Computer is not part of a Space backup. Its pairing in `~/.config/neha/computer.json` and its Bots' folders under each Space's working directory (`~/.neha/local` or `~/.neha/<space-slug>`, or `%USERPROFILE%\.neha\…` on Windows) sit on the machine, so back them up there.
 
 | Store | What to copy |
 | --- | --- |
@@ -513,34 +492,14 @@ A record without its objects loses the bytes of every File. Objects without the 
 
 ## Event retention and command receipt TTL
 
-Each live Space runs a bounded background maintenance loop that keeps both `events` and `commands` bounded:
+Each live Space runs bounded background maintenance so event logs and command receipts do not grow without limit:
 
-- **`events` retention (`NEHA_EVENT_RETENTION_DAYS`)**: defaults to `7` days (valid range `0..=3650`; setting `0` disables `events` pruning). When active, Neha retains the wider of `NEHA_EVENT_RETENTION_DAYS` and the latest `20,000` events behind `last_seq`, and never prunes past `projection_seq`. Each pass commits `meta.floor_seq` first and then deletes rows `<= floor_seq` in bounded 5,000-row transactions (`neha_prune_space_events` on PostgreSQL). A WebSocket subscriber requesting a cursor `< floor_seq` receives `cursor_expired` (or a tail snapshot for legacy clients without the `cursor_expiry` capability) so it resyncs from snapshot instead of skipping pruned events.
-- **`commands` receipt TTL (7 days)**: idempotent command replays read only the `commands` receipt (`last_seq` and `result`) and never re-scan `events`. Settled receipts older than 7 days are pruned in bounded 5,000-row transactions while always preserving in-flight claims (`result IS NULL`), unsettled `running`/`queued` placeholders, and receipts referenced by active (`queued`/`running`/`waiting`) Runs. Legacy pre-schema-48 receipts (`created_at = 0`) are only swept once their `last_seq <= meta.floor_seq`.
-- **O(1) Run actions and bounded hot state (schema 49)**: `proj_run_actions` is the single source of truth for Run Actions (including `screenshot_generation` for active Runs, cleared on `RunFinished`); once `min_reader_version >= 49`, `proj_runs.actions_json` stores `"[]"` instead of rewriting a quadratic JSON array on every step. Message reply/handoff/delivery cursor reads use `proj_messages.bot_id` (`proj_message_cursors` remains dual-written across schema 48/49 rolling upgrades). Standing Work hourly admission checks query `proj_standing_firings` (`proj_standing_firings_admitted`) and unfired quiet Watcher runs in SQL instead of holding `standing_admissions` in memory, and finishing a `Waiting` Run expires its pending Approvals in the same commit.
-- **SQL-backed large collections and 0-row hot eviction (schema 50)**: `tasks`, `approvals`, `page_acls`, `memories`, `vault_requests`, and `vault_uses` are evicted to 0 rows in hot `State` and served directly from their authoritative SQL tables (`proj_tasks` with the `proj_tasks_group_thread`, `proj_tasks_bound`, and `proj_tasks_assignee` indexes, `proj_approvals`, `proj_pages`, and the `memories`, `vault_requests`, and `vault_uses` tables). Wait expiry tracking (`WakeupState`) and active-Run Vault grants (`vault_run_grants`) stay bounded in memory without hydrating full collection history on cold open. Across schema 49/50 rolling upgrades, `memories`, `vault_requests`, and `vault_uses` dual-write to `space_entities` until `min_reader_version >= 50` and reconcile automatically on failover if a schema 49 writer lagged ahead of `meta.v50_tables_seq`.
-- **Canonical core runtime entity tables and `proj_message_cursors` Phase B retirement (schema 51)**: the 7 core runtime entity kinds (`bot`, `computer`, `computer_grant`, `chat`, `group`, `board`, `standing_work`) are promoted out of `space_entities` into 9 canonical relational tables (`bots`, `computers`, `computer_grants`, `chats`, `groups`, `group_members`, `boards`, `board_grants`, `standing_works`) hydrated directly into Hot `State` and queried directly by cold Space reads (`departure_impact_direct`, push Bot name resolution). Across schema 49/50 -> 51 rolling upgrades, those 7 kinds dual-write to `space_entities` until `min_reader_version >= 51`, reconcile automatically on failover against `meta.v51_tables_seq`, and drain in bounded 5,000-row batches on `migrate-schema --contract`. The retired `proj_message_cursors` table stops being read or written in schema 51 (dropped on SQLite upgrade and dropped on PostgreSQL `--contract` once N-1 schema 50 Pods exit).
-- **Canonical config, consent, preference, and active-run tables (schema 52)**: all remaining 31 entity kinds are promoted out of `space_entities` into 18 canonical relational tables (`space_settings`, `space_users`, `providers`, `models`, `approval_rules`, `skills`, `mcps`, `plugins`, `vault_entries`, `user_preferences`, `notification_mutes`, `first_use_consents`, `script_run_consents`, `owner_computer_consents`, `screen_generations`, `screen_moves`, `active_runs`, `active_run_entries`) plus three additive columns on `proj_questions` (`call_index`, `answer_app_context_seq`, `answer_app_context_json`). Cold offline directory reads (`read_directory_direct`, `read_roster_watermark`) read directly from `space_users` and `space_settings`. Once contracted at schema 52 (`min_reader_version >= 52`), `space_entities` receives zero live reads and zero live writes.
-- **`space_entities` retirement and pure canonical hydration (schema 53)**: the legacy `space_entities` KV table, dual-write materializer, and v50–v52 failover reconciliation bridges are removed. Hot Space state (`SpaceDirectoryCache`) hydrates exclusively from canonical relational tables. SQLite upgrades backfill any pre-v52 `space_entities` rows into the v50/v51/v52 canonical tables and then drop `space_entities`; PostgreSQL clusters must contract to Space `52/52` before expanding to schema 53, where `--expand` preserves `space_entities` with forced RLS for live schema 52 Pods and `--contract` drops `space_entities` once every schema 52 Pod exits.
-- **Canonical table renames and `runs.actions_json` removal (schema 54)**: the 14 remaining `proj_*` tables are physically renamed to their clean canonical names (`messages`, `threads`, `files`, `file_scopes`, `runs`, `run_actions`, `approvals`, `questions`, `pages`, `page_versions`, `compactions`, `tasks`, `standing_firings`, `group_bot_activity`), `messages_fts` replaces `proj_messages_fts` on SQLite, and the legacy `runs.actions_json` column is dropped (`run_actions` is the sole store for Run Actions). SQLite upgrades rename the 14 tables, drop legacy `proj_*` indexes, rebuild `messages_fts`, and drop `runs.actions_json` in place. PostgreSQL `migrate-schema --expand` creates the 14 clean tables (PK-only during Phase 1), installs forward mirror triggers and temporary delete capture, keyset-backfills existing `proj_*` rows in 5,000-row per-Space transactions, builds all 56 clean table indexes (53 B-tree and 3 `pg_trgm` GIN) concurrently (`CONCURRENTLY`), and attaches reverse mirror triggers (`runs -> proj_runs` supplying `'[]'` for `actions_json`) so N (schema 54) and N-1/N-2 (schema 52/53) Pods coexist with zero downtime; `migrate-schema --contract` drops reverse triggers, all 14 `proj_*` tables, and all mirror functions once every N-1 Pod exits.
-- **Ordered Message Files (schema 55)**: `messages.files_json` stores the ordered File ids of a Message so one Message can carry up to ten Files; `messages.file_id` remains the first File for older readers, and rows without `files_json` fall back to that single id. The column is nullable and additive: SQLite upgrades add it on open, PostgreSQL `--expand` adds it with `ADD COLUMN IF NOT EXISTS`, and N-1 schema 54 Pods keep reading the same rows.
-- **Public Page links projection (schema 56)**: `page_public_links` stores one active public-link token digest per published Page (with a unique `page_public_links_token` index per Space). The table is additive and starts empty on upgrade from schema 55.
-- **Persistent Run finish times, Bot/handoff/FileScope indexes, and strict purge guard (schema 57)**: `runs.finished_at` persists terminal Run completion timestamps directly on `runs` so Run history and detail reads retain `finished_at` even after `events` retention pruning removes older `RunFinished` rows; existing terminal Runs are backfilled from unpruned `events` in bounded 5,000-row batches on SQLite upgrade and on PostgreSQL `--expand` / `--contract` (and reads `COALESCE` to `events` while N-1 schema 56 writers are active). Three portable secondary indexes (`messages_bot_chat`, `messages_handoff_chat`, `file_scopes_author_chat`, built with `CREATE INDEX CONCURRENTLY` on PostgreSQL) eliminate full-table scans on Bot-affected Group lookups. Offline `migrate-db --resume` and rollback cleanup delete Space rows through the owner connection, allowing PostgreSQL `--contract` (and fresh schema 57 baselines) to remove the `neha.migration_resume` GUC bypass from `neha_purge_space_events*` so the runtime role can only purge a `draining` Space.
-- **Per-User Library pins (schema 58)**: `library_pins` stores each User's pinned Files and Pages per Bot or Board Library scope (`(space_id, user_id, scope_id, item_kind, item_id, pinned_at)` on PostgreSQL, capped at 50 pins per User and scope). The table is additive and starts empty on upgrade from schema 57.
-- **Attention digest watermarks (schema 63)**: `digest_watermarks` stores each User's acknowledged Attention Digest cursor (`user_id`, `seen_seq`, `seen_at`; PostgreSQL adds the `space_id` key and row-level security) so the "seen" state survives a restart or Pod failover. The table is additive, starts empty on upgrade (the first digest falls back to the process baseline), and is removed when the User leaves the Space. Shared Board outcomes use the existing `tasks` rows and conversation Grants; no Event is added.
-- **Paired direct-access P2P peers (schema 64)**: `p2p_peers` stores the paired direct-access peer endpoints of a Space: endpoint id, Client or Computer kind, owning User, optional session or Computer binding, device name, and creation and revocation times. It is an auxiliary table written and read directly beside the record, not projected from Events, and starts empty on upgrade. Offline migration copies it; Space transfer strips it.
-- **Public Bot template links and starter prompts (schema 65)**: `bot_template_links` stores one row per Bot for its public Bot template link: the active token digest, publish and update times, event sequence, and a revocation tombstone (`revoked_at`) that clears the digest. The nullable additive `bots.starter_prompts_json` column stores up to three starter prompts and reads as empty for older rows. SQLite upgrades add both on open and PostgreSQL `--expand` installs both, so schema 64 readers keep working. Offline migration copies both, and a schema 64 source's missing table and column start empty; Space transfer strips `bot_template_links`.
-- **Batch-scoped cold snapshots for B/C tables (M1.2)**: Hot `SpaceDirectoryCache` (`State`) keeps only Class A configuration, roster, and routing entities, active Runs, and pending or active-Run Questions. Messages, Files and File scopes, Group Threads, Pages and versions, Page ACLs, Tasks, Approvals, Memories, Vault requests and uses, Compactions, Standing Work firings, terminal Runs, and historical Questions are not resident in Hot state: the reducer reads and writes them through a batch-scoped cold snapshot, and each commit writes their canonical SQL rows in the same transaction. `RunFinished` moves the terminal Run into the cold snapshot, closes its pending Questions, and evicts those Questions (and any other non-pending Question of that Run) from Hot state in the reducer. A `Change::Evict` removes a key from Hot state without emitting a SQL delete; no post-commit cold-history eviction pass remains.
+- **Event retention (`NEHA_EVENT_RETENTION_DAYS`)**: defaults to `7` days (valid range `0` through `3650`; set `0` to disable pruning). When enabled, Neha retains both the configured window and at least the latest `20,000` events, pruning older records in bounded batches. Reconnecting clients whose cursor has been pruned resync automatically from a fresh snapshot.
+- **Command receipt TTL (7 days)**: settled idempotency receipts older than 7 days are pruned in bounded batches while active Runs and in-flight claims are always preserved.
 
 ## Verify database integrity offline
 
-Hot startup checks `events` boundaries in O(1) against the primary-key index (no full-table `COUNT(*)` scan). When a projection cursor lags `last_seq` at or above `meta.floor_seq`, startup hydrates the projected state and replays only the tail incrementally (`projection_seq + 1 ..= last_seq`) on both SQLite and PostgreSQL. Once `meta.floor_seq > 0` (after event pruning), startup refuses any `seq=0` rebuild and fails closed rather than clearing authoritative tables.
-
-PostgreSQL requires Space schema 56 or newer and treats canonical tables as authoritative: when any projection trust marker is missing, malformed, incompatible, or otherwise untrusted, runtime startup fails closed with a corrupt-record error instead of clearing projection tables or replaying history from `seq=0`. SQLite keeps the `seq=0` rebuild for Spaces created before schema 56 and for interrupted rebuilds: it deletes rows in bounded 5,000-row transactions, keeps Hot state to active Runs and pending or active-Run Questions between replay batches, and checkpoints `meta.rebuild_cursor` so an interrupted rebuild resumes cleanly. `neha migrate-db` also rebuilds target projections from `seq=0` in its offline migration transaction when the source cannot be certified.
-
-Projection writes keep `hot_state_manifest_version = "32"` everywhere (append markers, export and import manifests, rebuilds, and offline migration writes) so rolling N / N-1 upgrades stay compatible. Reads accept canonical decimal markers from `"32"` upward (`MIN_COMPATIBLE_MANIFEST_VERSION`) and reject older, malformed, leading-zero, or missing markers; `min_reader_version` and schema versions remain the hard compatibility gates. Export archives always carry manifest version `"32"`, and an import accepts a compatible forward manifest before writing `"32"`.
-
-To run a full offline event-continuity (`COUNT(*)`, `MIN(seq)`, `MAX(seq)` over `(floor_seq + 1)..=last_seq`) and projection check without modifying the database:
+To check database continuity and integrity offline without modifying any data:
 
 ```bash
 # Single SQLite Home or Hosting root

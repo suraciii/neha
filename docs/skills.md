@@ -53,8 +53,8 @@ neha skill remove <skill>
 A skill kept for the Space reaches a Bot only when the owner enables it. A skill kept for a Bot reaches it the same way.
 
 ```bash
-target/debug/neha bot skill enable <bot-id> <skill-id>
-target/debug/neha bot skill disable <bot-id> <skill-id>
+neha bot skill enable <bot-id> <skill-id>
+neha bot skill disable <bot-id> <skill-id>
 ```
 
 Removing a skill takes it away from every Bot that enabled it.

@@ -485,6 +485,60 @@ def test_anti_code_cache_rules_and_strict_terms() -> None:
         assert "file exceeds budget" in exempt_fail.stdout
 
 
+def test_product_doc_hygiene() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_fixture(root)
+        write(
+            root,
+            "README.md",
+            "# Neha\n\n"
+            "```bash\ntarget/debug/neha serve\n```\n\n"
+            "Available in this version with `SCHEMA_VERSION = 64`.\n",
+        )
+        write(
+            root,
+            "docs/guide.md",
+            "# Guide\n\n"
+            "Run `target/debug/neha serve` for the first public preview.\n\n"
+            "This build writes Space schema 58 and protocol version 43 over channel v27.\n\n"
+            "It updates `proj_runs` and `space_entities` and uses 中文 in prose, while `同意` in code is allowed.\n",
+        )
+        strict = run(root, "--strict", "--all")
+        assert strict.returncode == 1, strict.stdout
+        assert "README.md:4: developer build path 'target/debug/neha'" in strict.stdout
+        assert "README.md:7: transient or release-delta phrasing" in strict.stdout
+        assert "README.md:7: internal schema/protocol/channel version" in strict.stdout
+        assert "docs/guide.md:3: developer build path 'target/debug/neha'" in strict.stdout
+        assert "docs/guide.md:3: transient or release-delta phrasing" in strict.stdout
+        assert "docs/guide.md:5: internal schema/protocol/channel version" in strict.stdout
+        assert "docs/guide.md:7: internal storage table/column" in strict.stdout
+        assert "write active prose in product docs in English" in strict.stdout
+
+        write(
+            root,
+            "README.md",
+            "# Neha\n\n"
+            "Run `neha serve`. Page versions 1 through 3 remain readable.\n",
+        )
+        write(
+            root,
+            "docs/guide.md",
+            "# Guide\n\n"
+            "Run `neha serve` on PostgreSQL 17 with TLS 1.3. Reply with `同意` in WeChat.\n\n"
+            "The literal flag message ``in this build`` is code, and fenced output stays literal:\n\n"
+            "```text\n你好\n```\n",
+        )
+        write(
+            root,
+            "docs/AGENTS.md",
+            "# Product documentation rules\n\n"
+            "Do not use `target/debug/neha` or `in this build` in guides.\n",
+        )
+        clean = run(root, "--strict", "--all")
+        assert clean.returncode == 0, clean.stdout + clean.stderr
+
+
 def main() -> int:
     tests = (
         test_clean,
@@ -506,6 +560,7 @@ def main() -> int:
         test_fenced_and_inline_code_is_not_prose,
         test_tracked_corpus_excludes_untracked_files,
         test_anti_code_cache_rules_and_strict_terms,
+        test_product_doc_hygiene,
     )
     for test in tests:
         test()

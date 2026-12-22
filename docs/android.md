@@ -4,19 +4,22 @@ Neha for Android is the browser client in an app shell. It connects to a Space
 you already run or join, and the Space serves every page, so the client and its
 record stay the Space's. The app holds no copy of the record.
 
+![Neha on mobile showing an interactive shopping Card and a one-tap email reply Card](assets/mobile-cards.webp)
+
+![Neha on mobile showing the Bot roster and a Q2 Plan Board](assets/mobile-workspace.webp)
+
 ## Install
 
 The app is an APK, not a Play Store listing. Install the signed APK from a
-release in the repository's [GitHub Releases](https://github.com/suraciii/neha/releases).
-A Stable release publishes `Neha-<version>-release.apk`; the first preview is a
-Beta, so download the Beta release until the first Stable is published. The
-same release publishes `android-latest.json`, the manifest the in-app updater
-reads: the version, the Android `versionCode`, the minimum SDK, the APK name,
-its size, and its SHA-256 digest. Alternatively, download the
-`neha-android-apk` artifact from the latest successful **Nightly installer**
-workflow run in Actions. Android asks you to allow installs from that source
-the first time. A nightly artifact is a signed release when the repository
-holds the signing secrets, and a debug preview otherwise.
+release in the repository's [GitHub Releases](https://github.com/suraciii/neha/releases)
+(`Neha-<version>-release.apk`). The same release publishes `android-latest.json`,
+the manifest the in-app updater reads: the version, the Android `versionCode`,
+the minimum SDK, the APK name, its size, and its SHA-256 digest. Alternatively,
+download the `neha-android-apk` artifact from the latest successful
+**Nightly installer** workflow run in Actions. Android asks you to allow
+installs from that source the first time. A nightly artifact is a signed
+release when the repository holds the signing secrets, and a debug preview
+otherwise.
 
 The app needs Android 8.0 (API 26) or later with a current Android System
 WebView. The repository builds it with Platform 37 and Build-Tools 36.0.0.
@@ -72,9 +75,8 @@ relays carry a short-lived bootstrap ticket, and a completed pair receives a
 remain on the saved grant, it asks the computer over its direct connection,
 saves a new 30-day grant, and switches to it in place. A failed renewal does
 not interrupt the open Space; the app tries again the next time it connects.
-This version has no relay-token field and does not join a static-`token`
-relay, which has no grant to renew; use a `signed_ticket` relay for direct
-access away from home.
+Use a `signed_ticket` relay for direct access away from home; static-`token`
+relays have no grant to renew.
 
 A direct Space is saved under its own name and reconnects when you open it. The
 Space page still runs in the plain, bridge-free WebView: it never receives the

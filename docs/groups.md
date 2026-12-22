@@ -2,6 +2,8 @@
 
 A Group is a shared stream for several Users and Bots. Every member reads the same complete history and can use every Bot member. A Bot acts for the User whose request it is working on.
 
+![Product Group conversation with a structured Research Card inside the open Thread](assets/team-group.webp)
+
 This guide follows [Share a Space with other people](users.md), so the Space, its Users, and its Bots already exist. The domain specs are [Messaging](../specs/messaging/README.md), [CLI](../specs/client/cli.md), and [Client](../specs/client/README.md).
 
 ## Create a Group
@@ -11,11 +13,11 @@ In the browser, choose **New Group** below the Chats in the roster. Name the Gro
 From the CLI, create a Group with the same members:
 
 ```bash
-target/debug/neha group create "Project room" --description "Release planning" --user Grace --bot "$BOT_ID"
-target/debug/neha group list
-target/debug/neha group show "$GROUP_ID"
-target/debug/neha group edit "$GROUP_ID" --description "Release planning and rollout"
-target/debug/neha group edit "$GROUP_ID" --name "Launch room"
+neha group create "Project room" --description "Release planning" --user Grace --bot "$BOT_ID"
+neha group list
+neha group show "$GROUP_ID"
+neha group edit "$GROUP_ID" --description "Release planning and rollout"
+neha group edit "$GROUP_ID" --name "Launch room"
 ```
 
 Set `GROUP_ID` to the created Group's id. The creator becomes the Group Owner. A Group holds at most ten Bots.
@@ -37,10 +39,10 @@ The Group header's members control opens **Group members**. The sheet names the 
 From the CLI, add or remove one member at a time:
 
 ```bash
-target/debug/neha group member add "$GROUP_ID" --user Linus
-target/debug/neha group member add "$GROUP_ID" --bot "$SECOND_BOT_ID"
-target/debug/neha group member remove "$GROUP_ID" --user Linus
-target/debug/neha group member remove "$GROUP_ID" --bot "$SECOND_BOT_ID"
+neha group member add "$GROUP_ID" --user Linus
+neha group member add "$GROUP_ID" --bot "$SECOND_BOT_ID"
+neha group member remove "$GROUP_ID" --user Linus
+neha group member remove "$GROUP_ID" --bot "$SECOND_BOT_ID"
 ```
 
 Set `SECOND_BOT_ID` to another Bot that every User member can use.
@@ -76,8 +78,8 @@ Search also matches Group names. Open the Group from a result to read the comple
 `neha group read` prints the Group's Threads from the CLI, and `--thread` prints one Thread's Messages:
 
 ```bash
-target/debug/neha group read "$GROUP_ID"
-target/debug/neha group read "$GROUP_ID" --thread "$THREAD_ID" --limit 20
+neha group read "$GROUP_ID"
+neha group read "$GROUP_ID" --thread "$THREAD_ID" --limit 20
 ```
 
 A Bot in the Group pulls the same record with its run token, without a sign-in: `neha board read` prints the Group's metadata, Canvas, and Library summary, `neha task list` and `neha task get <task> --tail <n>` read its Tasks and their Threads, and `neha thread read <thread> --tail <n>` reads one Thread. Each command only reads the Container the token is bound to; adding `--json` prints the answer for a script.
@@ -91,8 +93,8 @@ The Canvas names its revision and last writer. A save always sends the revision 
 From the CLI:
 
 ```bash
-target/debug/neha group canvas read "$GROUP_ID"
-target/debug/neha group canvas write "$GROUP_ID" --file plan.md
+neha group canvas read "$GROUP_ID"
+neha group canvas write "$GROUP_ID" --file plan.md
 ```
 
 `neha group canvas write` reads the current revision first unless `--expected-revision` names one. Bots in the Group read the Canvas on demand and can edit it with the same revision guard; a Subagent can read it but never edit it.
@@ -138,7 +140,7 @@ Removing a member stops that member's queued and working Runs in the Group and e
 The Group Owner removes a User with the members control or:
 
 ```bash
-target/debug/neha group member remove "$GROUP_ID" --user Linus
+neha group member remove "$GROUP_ID" --user Linus
 ```
 
 ## Leave or delete a Group
@@ -152,10 +154,10 @@ The Group Owner can delete the Group from its header or with `neha group delete 
 `neha chat send --group` sends to a Group. Repeat `--bot` for explicit Bot addresses, use `--user` to notify a User, or use `--all-bots` to address every Bot. `--reply-to` supplies a Reply within that Group.
 
 ```bash
-target/debug/neha chat send --group "$GROUP_ID" --bot "$BOT_ID" "Review the launch plan."
-target/debug/neha chat send --group "$GROUP_ID" --all-bots "What should we check next?"
-target/debug/neha chat send --group "$GROUP_ID" --user Grace --bot "$BOT_ID" "Grace, ask Scout to review this."
-target/debug/neha chat send --group "$GROUP_ID" --reply-to "$MESSAGE_ID" "Please continue."
+neha chat send --group "$GROUP_ID" --bot "$BOT_ID" "Review the launch plan."
+neha chat send --group "$GROUP_ID" --all-bots "What should we check next?"
+neha chat send --group "$GROUP_ID" --user Grace --bot "$BOT_ID" "Grace, ask Scout to review this."
+neha chat send --group "$GROUP_ID" --reply-to "$MESSAGE_ID" "Please continue."
 ```
 
 Set `MESSAGE_ID` to the Group Message you want to reply to.

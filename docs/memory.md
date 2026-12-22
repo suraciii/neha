@@ -90,9 +90,9 @@ The Memory section also has an add form. The owner adds an `owner` entry; anothe
 The Bot's owner and a User allowed to use the Bot read its memory from the CLI. Copy the Bot's id from `neha bot list` into `BOT_ID`, then list its memory:
 
 ```bash
-target/debug/neha bot list
+neha bot list
 BOT_ID="<the Bot's id>"
-target/debug/neha bot memory "$BOT_ID"
+neha bot memory "$BOT_ID"
 ```
 
 Each entry prints its id, kind, scope, author, source, size, and content. The owner also sees every entry the owner does not read, with metadata only. The command prints the current scope's used size and its limit. With no entry, it says to ask the Bot in a Chat to remember something.
@@ -101,8 +101,8 @@ Add an entry, or replace one the listing prints. Use `--kind rule` for a Guideli
 
 ```bash
 ENTRY_ID="<the entry's id>"
-target/debug/neha bot memory add "$BOT_ID" --kind rule "Keep the deploy notes current."
-target/debug/neha bot memory edit "$BOT_ID" "$ENTRY_ID" "Keep the deploy notes and the launch log current."
+neha bot memory add "$BOT_ID" --kind rule "Keep the deploy notes current."
+neha bot memory edit "$BOT_ID" "$ENTRY_ID" "Keep the deploy notes and the launch log current."
 ```
 
 `--group <group>` writes a Group entry when the User may post there and the Bot is a member. Without it, the owner writes an `owner` entry and another User writes a `user` entry for their Chat.
@@ -110,7 +110,7 @@ target/debug/neha bot memory edit "$BOT_ID" "$ENTRY_ID" "Keep the deploy notes a
 Remove an entry by the id the listing prints:
 
 ```bash
-target/debug/neha bot memory remove "$BOT_ID" "$ENTRY_ID"
+neha bot memory remove "$BOT_ID" "$ENTRY_ID"
 ```
 
 The owner can remove any entry. The command refuses an entry the User running it cannot clear.
