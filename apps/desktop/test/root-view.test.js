@@ -224,6 +224,7 @@ async function bootShell(
     process: {
       // The shell reads pairing tables through the CLI; CI has no Rust build.
       env: {
+        NEHA_DESKTOP_FLAVOR: "stable",
         NEHA_DESKTOP_HOME: home,
         NEHA_COMPUTER_HOME: path.join(home, "cli"),
         NEHA_BIN: FAKE_CLI,

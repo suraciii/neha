@@ -263,11 +263,12 @@ function formatComputerStatus(status, locale) {
   return status;
 }
 
-const MESSAGES = Object.freeze({
-  "en-US": Object.freeze({
-    openNeha: "Open Neha",
-    quitNeha: "Quit Neha",
-    trayTooltip: (/** @type {string} */ status) => `Neha — Local Computer: ${status}`,
+/** @param {string} appName */
+function buildEnglishMessages(appName) {
+  return Object.freeze({
+    openNeha: `Open ${appName}`,
+    quitNeha: `Quit ${appName}`,
+    trayTooltip: (/** @type {string} */ status) => `${appName} — Local Computer: ${status}`,
     localComputerStatus: (/** @type {string} */ status) => `Local Computer: ${status}`,
     remoteAccessOff: "Remote Access: Off",
     remoteAccessOn: (/** @type {number} */ port) => `Remote Access: On (127.0.0.1:${port})`,
@@ -275,12 +276,12 @@ const MESSAGES = Object.freeze({
     remoteAccessSettings: "Remote Access Settings…",
     connectPhone: "Connect Phone…",
     turnOffRemoteAccess: "Turn Off Remote Access",
-    menuAbout: "About Neha",
+    menuAbout: `About ${appName}`,
     menuSettings: "Settings",
     menuQuitOnClose: "Quit when window closes",
     menuOpenLogsFolder: "Open Logs Folder",
     menuServices: "Services",
-    menuHide: "Hide Neha",
+    menuHide: `Hide ${appName}`,
     menuHideOthers: "Hide Others",
     menuShowAll: "Show All",
     menuSpaces: "Spaces",
@@ -317,11 +318,11 @@ const MESSAGES = Object.freeze({
     cancel: "Cancel",
     ok: "OK",
     open: "Open",
-    updateFailedTitle: "Neha update failed",
+    updateFailedTitle: `${appName} update failed`,
     updateFailedMessage: "The update could not be completed. Try again.",
     releaseNotesFailedTitle: "Release notes could not be opened",
     releaseNotesFailedMessage: "Release notes could not be opened. Try again.",
-    updateUpToDate: "Neha is up to date.",
+    updateUpToDate: `${appName} is up to date.`,
     updateViewReleases: "View Releases",
     updateUnsupportedDetail: "Official Neha releases are available on GitHub.",
     updateUnsupportedMessage: (/** @type {string} */ reason, /** @type {string} */ fallback) => {
@@ -334,27 +335,26 @@ const MESSAGES = Object.freeze({
       }
       return fallback ?? "";
     },
-    updateBetaAvailable: (/** @type {string} */ version) => `Neha v${version} is available (Beta).`,
+    updateBetaAvailable: (/** @type {string} */ version) =>
+      `${appName} v${version} is available (Beta).`,
     updateBetaDetail:
       "Beta builds download only after you choose. Back up the data first: neha deployment backup.",
     updateDownloadNow: "Download Update",
-    updateRestartConfirm: (/** @type {string} */ version) => `Restart Neha to install v${version}?`,
+    updateRestartConfirm: (/** @type {string} */ version) =>
+      `Restart ${appName} to install v${version}?`,
     updateRestartAction: "Restart to Update",
     updateStopDetail: "The Local Space and Local Computer will stop temporarily.",
     updateStopDetailRemote:
       "The Local Space and Local Computer will stop temporarily. The current remote viewing or control session will disconnect.",
-    quitFailedTitle: "Neha did not quit",
-    quitFailedMessage:
-      "Neha could not stop the Local Space or Local Computer. Quit again to retry.",
-    keepRunningNoticeTitle: "Neha is still running",
-    keepRunningNoticeBody:
-      "Neha keeps this computer online in the background. Quit from the menu bar or tray to take it offline.",
+    quitFailedTitle: `${appName} did not quit`,
+    quitFailedMessage: `${appName} could not stop the Local Space or Local Computer. Quit again to retry.`,
+    keepRunningNoticeTitle: `${appName} is still running`,
+    keepRunningNoticeBody: `${appName} keeps this computer online in the background. Quit from the menu bar or tray to take it offline.`,
     portInUseWarning: (/** @type {number} */ port) =>
       `Port ${port} is already in use. Choose another port or stop the program using it, then try again.`,
     portConflictMessage: (/** @type {number} */ port) =>
       `Port ${port} is already in use. Remote Access needs this port.`,
-    portConflictDetail:
-      "Another program is listening on this port. Stop it, choose a different port in Remote Access settings, or turn Remote Access off. Neha will not switch ports on its own.",
+    portConflictDetail: `Another program is listening on this port. Stop it, choose a different port in Remote Access settings, or turn Remote Access off. ${appName} will not switch ports on its own.`,
     portConflictOpenSettings: "Open Remote Access settings",
     portConflictDismiss: "Not now",
     pairConnect: "Add this computer",
@@ -364,10 +364,10 @@ const MESSAGES = Object.freeze({
         `Space: ${origin}`,
         `Working directory: ${workspace}`,
         "",
-        "Neha will run a Local Computer here. Bots in this Space can use this machine only when you allow them.",
-        "You can take it offline at any time by quitting Neha.",
+        `${appName} will run a Local Computer here. Bots in this Space can use this machine only when you allow them.`,
+        `You can take it offline at any time by quitting ${appName}.`,
       ].join("\n"),
-    startFailureTitle: "Neha could not start",
+    startFailureTitle: `${appName} could not start`,
     startFailureDefault: "The Local Space could not start. Try again.",
     openInBrowserStartFailed: "The Local Space could not start.",
     openInBrowserNotRunning: "The Local Space is not running on this computer.",
@@ -375,11 +375,10 @@ const MESSAGES = Object.freeze({
     browserOpenFailed: "The browser could not be opened.",
     logsLabel: (/** @type {string} */ file) => `Logs: ${file}`,
     loadFailedTitle: "This page could not open",
-    loadFailedMessage:
-      "Neha could not load this page. Check that the Space is running or reachable, then try again.",
-    windowRootTitle: "Console — Neha",
-    linkConfirmTitle: "Open invitation in Neha",
-    linkConfirmMessage: "Open this invitation in Neha?",
+    loadFailedMessage: `${appName} could not load this page. Check that the Space is running or reachable, then try again.`,
+    windowRootTitle: `Console — ${appName}`,
+    linkConfirmTitle: `Open invitation in ${appName}`,
+    linkConfirmMessage: `Open this invitation in ${appName}?`,
     linkConfirmDetail: (/** @type {string} */ origin) =>
       `From ${origin}. The desktop app will use the account signed in there.`,
     linkFailedTitle: "Invitation could not open",
@@ -396,11 +395,15 @@ const MESSAGES = Object.freeze({
       bot ? `${bot} requested screen takeover` : "Screen takeover requested",
     monitorWaitDefault: (/** @type {string} */ bot) =>
       bot ? `${bot} is waiting for you` : "Waiting for you",
-  }),
-  "zh-CN": Object.freeze({
-    openNeha: "打开 Neha",
-    quitNeha: "退出 Neha",
-    trayTooltip: (/** @type {string} */ status) => `Neha — 本地电脑：${status}`,
+  });
+}
+
+/** @param {string} appName */
+function buildChineseMessages(appName) {
+  return Object.freeze({
+    openNeha: `打开 ${appName}`,
+    quitNeha: `退出 ${appName}`,
+    trayTooltip: (/** @type {string} */ status) => `${appName} — 本地电脑：${status}`,
     localComputerStatus: (/** @type {string} */ status) => `本地电脑：${status}`,
     remoteAccessOff: "远程访问：未开启",
     remoteAccessOn: (/** @type {number} */ port) => `远程访问：已开启 (127.0.0.1:${port})`,
@@ -408,12 +411,12 @@ const MESSAGES = Object.freeze({
     remoteAccessSettings: "远程访问设置…",
     connectPhone: "连接手机…",
     turnOffRemoteAccess: "关闭远程访问",
-    menuAbout: "关于 Neha",
+    menuAbout: `关于 ${appName}`,
     menuSettings: "设置",
     menuQuitOnClose: "关闭窗口时退出",
     menuOpenLogsFolder: "打开日志文件夹",
     menuServices: "服务",
-    menuHide: "隐藏 Neha",
+    menuHide: `隐藏 ${appName}`,
     menuHideOthers: "隐藏其他",
     menuShowAll: "全部显示",
     menuSpaces: "Space",
@@ -448,11 +451,11 @@ const MESSAGES = Object.freeze({
     cancel: "取消",
     ok: "好",
     open: "打开",
-    updateFailedTitle: "Neha 更新失败",
+    updateFailedTitle: `${appName} 更新失败`,
     updateFailedMessage: "更新未能完成。请重试。",
     releaseNotesFailedTitle: "无法打开更新日志",
     releaseNotesFailedMessage: "无法打开更新日志。请重试。",
-    updateUpToDate: "Neha 已是最新版本。",
+    updateUpToDate: `${appName} 已是最新版本。`,
     updateViewReleases: "查看发布页",
     updateUnsupportedDetail: "Neha 的正式版本发布在 GitHub 上。",
     updateUnsupportedMessage: (/** @type {string} */ reason, /** @type {string} */ fallback) => {
@@ -461,23 +464,23 @@ const MESSAGES = Object.freeze({
       if (reason === "nightly") return "这是测试版，无法使用自动更新。";
       return fallback ?? "";
     },
-    updateBetaAvailable: (/** @type {string} */ version) => `Neha v${version} 已可用（Beta）。`,
+    updateBetaAvailable: (/** @type {string} */ version) =>
+      `${appName} v${version} 已可用（Beta）。`,
     updateBetaDetail: "Beta 版本只会在你选择后下载。请先备份数据：neha deployment backup。",
     updateDownloadNow: "下载更新",
-    updateRestartConfirm: (/** @type {string} */ version) => `重启 Neha 以安装 v${version}？`,
+    updateRestartConfirm: (/** @type {string} */ version) => `重启 ${appName} 以安装 v${version}？`,
     updateRestartAction: "重启并更新",
     updateStopDetail: "本地 Space 和本地电脑将临时停止。",
     updateStopDetailRemote: "本地 Space 和本地电脑将临时停止。当前的远程查看或控制会话将断开。",
-    quitFailedTitle: "Neha 没有退出",
-    quitFailedMessage: "Neha 无法停止本地 Space 或本地电脑。请再次退出以重试。",
-    keepRunningNoticeTitle: "Neha 仍在运行",
-    keepRunningNoticeBody: "Neha 仍在后台保持这台电脑在线；彻底离线请从菜单栏或托盘退出。",
+    quitFailedTitle: `${appName} 没有退出`,
+    quitFailedMessage: `${appName} 无法停止本地 Space 或本地电脑。请再次退出以重试。`,
+    keepRunningNoticeTitle: `${appName} 仍在运行`,
+    keepRunningNoticeBody: `${appName} 仍在后台保持这台电脑在线；彻底离线请从菜单栏或托盘退出。`,
     portInUseWarning: (/** @type {number} */ port) =>
       `端口 ${port} 已被占用。请选择其他端口或停止占用该端口的程序，然后重试。`,
     portConflictMessage: (/** @type {number} */ port) =>
       `端口 ${port} 已被占用。远程访问需要这个端口。`,
-    portConflictDetail:
-      "另一个程序正在监听这个端口。请停止该程序、在远程访问设置中选择其他端口，或关闭远程访问。Neha 不会自行切换端口。",
+    portConflictDetail: `另一个程序正在监听这个端口。请停止该程序、在远程访问设置中选择其他端口，或关闭远程访问。${appName} 不会自行切换端口。`,
     portConflictOpenSettings: "打开远程访问设置",
     portConflictDismiss: "暂不",
     pairConnect: "添加这台电脑",
@@ -487,10 +490,10 @@ const MESSAGES = Object.freeze({
         `Space: ${origin}`,
         `工作目录：${workspace}`,
         "",
-        "Neha 将在此运行本地电脑。只有在你允许时，这个 Space 中的 Bot 才能使用这台电脑。",
-        "你可以随时退出 Neha，使这台电脑离线。",
+        `${appName} 将在此运行本地电脑。只有在你允许时，这个 Space 中的 Bot 才能使用这台电脑。`,
+        `你可以随时退出 ${appName}，使这台电脑离线。`,
       ].join("\n"),
-    startFailureTitle: "Neha 无法启动",
+    startFailureTitle: `${appName} 无法启动`,
     startFailureDefault: "本地 Space 无法启动。请重试。",
     openInBrowserStartFailed: "本地 Space 无法启动。",
     openInBrowserNotRunning: "本地 Space 未在这台电脑上运行。",
@@ -498,10 +501,10 @@ const MESSAGES = Object.freeze({
     browserOpenFailed: "无法打开浏览器。",
     logsLabel: (/** @type {string} */ file) => `日志：${file}`,
     loadFailedTitle: "无法打开此页面",
-    loadFailedMessage: "Neha 无法加载此页面。请确认 Space 正在运行或可以连接，然后重试。",
-    windowRootTitle: "控制台 — Neha",
-    linkConfirmTitle: "在 Neha 中打开邀请",
-    linkConfirmMessage: "在 Neha 中打开这个邀请？",
+    loadFailedMessage: `${appName} 无法加载此页面。请确认 Space 正在运行或可以连接，然后重试。`,
+    windowRootTitle: `控制台 — ${appName}`,
+    linkConfirmTitle: `在 ${appName} 中打开邀请`,
+    linkConfirmMessage: `在 ${appName} 中打开这个邀请？`,
     linkConfirmDetail: (/** @type {string} */ origin) =>
       `来自 ${origin}。桌面端会使用该部署中已登录的账号。`,
     linkFailedTitle: "无法打开邀请",
@@ -518,16 +521,39 @@ const MESSAGES = Object.freeze({
       bot ? `${bot} 请求接管屏幕` : "有待处理屏幕接管请求",
     monitorWaitDefault: (/** @type {string} */ bot) =>
       bot ? `${bot} 正在等你回复` : "有待处理事项",
-  }),
+  });
+}
+
+const DEFAULT_APP_NAME = "Neha";
+const MESSAGES = Object.freeze({
+  "en-US": buildEnglishMessages(DEFAULT_APP_NAME),
+  "zh-CN": buildChineseMessages(DEFAULT_APP_NAME),
 });
 
+/** @typedef {(typeof MESSAGES)[keyof typeof MESSAGES]} MessageTable */
+/** @type {Map<string, MessageTable>} */
+const BRANDED_MESSAGES = new Map();
+
 /**
- * Returns the localized native shell message table for `locale`.
+ * Returns the localized native shell message table for `locale` and optional
+ * product `appName` (defaults to `"Neha"`).
  *
  * @param {unknown} locale
+ * @param {string} [appName]
+ * @returns {MessageTable}
  */
-function messages(locale) {
-  return MESSAGES[normalizeLocale(locale)];
+function messages(locale, appName = DEFAULT_APP_NAME) {
+  const normalized = normalizeLocale(locale);
+  const brand =
+    typeof appName === "string" && appName.trim() !== "" ? appName.trim() : DEFAULT_APP_NAME;
+  if (brand === DEFAULT_APP_NAME) return MESSAGES[normalized];
+  const cacheKey = `${normalized}\0${brand}`;
+  const cached = BRANDED_MESSAGES.get(cacheKey);
+  if (cached !== undefined) return cached;
+  const created =
+    normalized === "zh-CN" ? buildChineseMessages(brand) : buildEnglishMessages(brand);
+  BRANDED_MESSAGES.set(cacheKey, created);
+  return created;
 }
 
 module.exports = {

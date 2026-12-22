@@ -572,3 +572,91 @@ test("enforces fail-closed macOS signing credential gating and verifies full ext
     assert.ok(expected.includes(name), `missing expected macOS resource: ${name}`);
   }
 });
+
+test("supports side-by-side dev flavor packaging for macOS and refuses publishing dev builds", (t) => {
+  assert.deepEqual(mac.parseArgs(["--arch", "arm64", "--flavor", "dev"], "x64"), {
+    arch: "arm64",
+    publish: "never",
+    flavor: "dev",
+  });
+  assert.throws(() => mac.parseArgs(["--flavor", "canary"], "arm64"), /unknown --flavor/);
+  assert.throws(() => mac.parseArgs(["--flavor", "   "], "arm64"), /--flavor requires a value/);
+
+  assert.deepEqual(mac.releaseAssetNames("2026.12.1-preview", "arm64", "dev"), [
+    "Neha-Dev-2026.12.1-preview-mac-arm64.dmg",
+    "Neha-Dev-2026.12.1-preview-mac-arm64.zip",
+    "Neha-Dev-2026.12.1-preview-mac-arm64.zip.blockmap",
+  ]);
+  // Dev builds opt out of auto-update manifests (`publish: null`), so neither
+  // latest-mac.yml nor app-update.yml is expected.
+  assert.deepEqual(mac.packageAssetNames("2026.12.1-preview", "arm64", "dev"), [
+    "Neha-Dev-2026.12.1-preview-mac-arm64.dmg",
+    "Neha-Dev-2026.12.1-preview-mac-arm64.zip",
+    "Neha-Dev-2026.12.1-preview-mac-arm64.zip.blockmap",
+  ]);
+  assert.equal(mac.expectedMacResources("dev").includes("app-update.yml"), false);
+  assert.equal(mac.expectedMacResources("stable").includes("app-update.yml"), true);
+
+  const devManifest = [
+    "version: 2026.12.1-preview",
+    "files:",
+    "  - url: Neha-Dev-2026.12.1-preview-mac-arm64.zip",
+    "path: Neha-Dev-2026.12.1-preview-mac-arm64.zip",
+  ].join("\n");
+  assert.doesNotThrow(() =>
+    mac.assertMacUpdateManifest(devManifest, "2026.12.1-preview", "arm64", "dev"),
+  );
+  assert.throws(() =>
+    mac.assertMacUpdateManifest(devManifest, "2026.12.1-preview", "arm64", "stable"),
+  );
+
+  // Dev builds must never be published to the official release feed.
+  assert.throws(
+    () =>
+      mac.assertPublishable(
+        "always",
+        { signed: true, notarize: true },
+        "2026.12.1",
+        "2026.12.1",
+        {},
+        "dev",
+      ),
+    /dev builds cannot be published/,
+  );
+
+  // cleanAppDirectories isolates stable and dev artifacts in both directions.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "neha-mac-dev-dist-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, "Neha-Dev-0.1.0-mac-arm64.dmg"), "dev");
+  fs.writeFileSync(path.join(dir, "Neha-0.1.0-mac-arm64.dmg"), "stable");
+  fs.writeFileSync(path.join(dir, "latest-mac.yml"), "stable-manifest");
+  mac.cleanAppDirectories(dir, "arm64", "dev");
+  assert.deepEqual(fs.readdirSync(dir).sort(), ["Neha-0.1.0-mac-arm64.dmg", "latest-mac.yml"]);
+
+  fs.writeFileSync(path.join(dir, "Neha-Dev-0.1.0-mac-arm64.dmg"), "dev");
+  mac.cleanAppDirectories(dir, "arm64", "stable");
+  assert.deepEqual(fs.readdirSync(dir), ["Neha-Dev-0.1.0-mac-arm64.dmg"]);
+
+  // writeFlavorConfig writes a valid dev config and cleans up its temp directory completely.
+  const written = library.writeFlavorConfig(
+    path.join(__dirname, ".."),
+    library.identityForFlavor("dev"),
+  );
+  try {
+    const parsed = JSON.parse(fs.readFileSync(written.path, "utf8"));
+    assert.equal(parsed.appId, "ai.neha.desktop.dev");
+    assert.equal(parsed.productName, "Neha Dev");
+    assert.equal(parsed.publish, null);
+    assert.equal(parsed.mac.icon, "build/dev/icon.icns");
+    assert.equal(parsed.dmg.title, "Neha Dev ${version}");
+    assert.match(parsed.mac.extendInfo.NSScreenCaptureUsageDescription, /^Neha Dev uses /);
+    assert.ok(
+      parsed.mac.extraResources.some(
+        (entry) => entry.from === "build/dev/trayTemplate.png" && entry.to === "trayTemplate.png",
+      ),
+    );
+  } finally {
+    written.cleanup();
+  }
+  assert.equal(fs.existsSync(path.dirname(written.path)), false);
+});

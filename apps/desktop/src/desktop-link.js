@@ -38,7 +38,8 @@ module.exports = function createDesktopLink({ ctx, electron, lib }) {
     } catch {
       return null;
     }
-    if (link.protocol !== "neha:" || link.hostname !== "join") return null;
+    const expectedProtocol = `${ctx.DEEP_LINK_SCHEME ?? "neha"}:`;
+    if (link.protocol !== expectedProtocol || link.hostname !== "join") return null;
     if (link.pathname !== "" && link.pathname !== "/") return null;
     if (link.username !== "" || link.password !== "") return null;
     const code = link.searchParams.get("code") ?? "";
@@ -64,7 +65,7 @@ module.exports = function createDesktopLink({ ctx, electron, lib }) {
     const dialog = electron.dialog;
     // Without a way to ask, the shell does not spend the code.
     if (!dialog?.showMessageBox) return false;
-    const copy = desktopMessages(ctx.effectiveLocale?.());
+    const copy = desktopMessages(ctx.effectiveLocale?.(), ctx.appIdentity?.productName);
     /** @type {import("electron").MessageBoxOptions} */
     const options = {
       type: "question",
@@ -93,7 +94,7 @@ module.exports = function createDesktopLink({ ctx, electron, lib }) {
   async function reportFailure(origin) {
     const dialog = electron.dialog;
     if (!dialog?.showMessageBox) return;
-    const copy = desktopMessages(ctx.effectiveLocale?.());
+    const copy = desktopMessages(ctx.effectiveLocale?.(), ctx.appIdentity?.productName);
     /** @type {import("electron").MessageBoxOptions} */
     const options = {
       type: "error",

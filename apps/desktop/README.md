@@ -31,9 +31,25 @@ Environment:
 - `NEHA_BIN` — the `neha` sidecar to run.
 - `NEHA_UI_DIR` — the built client directory.
 - `NEHA_HOME` — the Space data directory; defaults to `<userData>/space`.
-- `NEHA_DESKTOP_HOME` — the app's user-data directory, useful in tests.
-- `NEHA_WORKSPACE_BASE` — the directory new Workspaces are placed under; defaults to `~/.neha`.
+- `NEHA_DESKTOP_HOME` — the app's user-data directory, applied before logging and the single-instance lock.
+- `NEHA_DESKTOP_FLAVOR` — `dev` (default for unpackaged source runs) or `stable`.
+- `NEHA_WORKSPACE_BASE` — the directory new Workspaces are placed under; defaults to `~/.neha` for `Neha` and `~/.neha-dev` for `Neha Dev`.
 - `NEHA_DESKTOP_CAPTURE` — write a screenshot of the loaded page and quit.
+
+### Side-by-side `Neha Dev`
+
+Unpackaged `pnpm start` runs automatically use the **`Neha Dev`** identity
+(`ai.neha.desktop.dev`, `<appData>/Neha Dev`, `~/.neha-dev`, `neha-dev://`,
+cobalt-blue dev icon, automatic updates disabled), so running from source never
+shares a single-instance lock or migrates an installed **`Neha`** profile.
+
+To build a side-by-side installable **`Neha Dev`** package alongside **`Neha`**,
+pass `--flavor dev` (or set `NEHA_DESKTOP_FLAVOR=dev`):
+
+```sh
+pnpm package:mac -- --flavor dev
+pnpm package:win -- --flavor dev
+```
 
 ## Your Spaces
 

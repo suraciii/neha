@@ -1,4 +1,108 @@
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import appIdentity from "../src/app-identity.js";
+
+const { identityForFlavor, resolvePackageFlavor } = appIdentity;
+
+export { identityForFlavor, resolvePackageFlavor };
+
+const FLAVOR_ICON_FILES = new Set([
+  "build/icon.png",
+  "build/icon.ico",
+  "build/icon.icns",
+  "build/trayTemplate.png",
+  "build/trayTemplate@2x.png",
+]);
+
+function rewriteExtraResources(entries, iconDir) {
+  if (!Array.isArray(entries)) return entries;
+  return entries.map((entry) => {
+    if (entry && typeof entry === "object" && FLAVOR_ICON_FILES.has(entry.from)) {
+      return { ...entry, from: `${iconDir}/${path.posix.basename(entry.from)}` };
+    }
+    return entry;
+  });
+}
+
+/**
+ * Produces an electron-builder configuration derived from `package.json`'s
+ * `build` object for the requested desktop identity (`stable` or `dev`).
+ *
+ * A `dev` build gets its own `appId`, `productName`, URL scheme, icons,
+ * artifact names, and `extraMetadata.nehaFlavor = "dev"` so it installs and
+ * runs side-by-side with the daily-driver `Neha` app without sharing locks,
+ * `userData`, OS permissions, or update feeds.
+ */
+export function flavorBuilderConfig(baseBuild, identity) {
+  const cloned = structuredClone(baseBuild);
+  if (!identity?.isDev) return cloned;
+  cloned.appId = identity.appId;
+  cloned.productName = identity.productName;
+  // `publish: null` is electron-builder's explicit opt-out sentinel so dev
+  // packages never auto-detect GitHub from git metadata or emit update manifests.
+  cloned.publish = null;
+  cloned.extraMetadata = {
+    ...(cloned.extraMetadata ?? {}),
+    nehaFlavor: identity.id,
+  };
+  cloned.protocols = [
+    {
+      name: identity.productName,
+      schemes: [identity.deepLinkScheme],
+    },
+  ];
+  cloned.extraResources = rewriteExtraResources(cloned.extraResources, identity.iconDir);
+  if (cloned.win) {
+    cloned.win.icon = `${identity.iconDir}/icon.ico`;
+    cloned.win.extraResources = rewriteExtraResources(cloned.win.extraResources, identity.iconDir);
+  }
+  if (cloned.nsis) {
+    cloned.nsis.artifactName = `${identity.artifactPrefix}-Setup-\${version}.\${ext}`;
+  }
+  if (cloned.mac) {
+    cloned.mac.icon = `${identity.iconDir}/icon.icns`;
+    cloned.mac.artifactName = `${identity.artifactPrefix}-\${version}-mac-\${arch}.\${ext}`;
+    cloned.mac.extraResources = rewriteExtraResources(cloned.mac.extraResources, identity.iconDir);
+    if (cloned.mac.extendInfo && typeof cloned.mac.extendInfo === "object") {
+      for (const key of [
+        "NSMicrophoneUsageDescription",
+        "NSScreenCaptureUsageDescription",
+        "NSAccessibilityUsageDescription",
+      ]) {
+        if (typeof cloned.mac.extendInfo[key] === "string") {
+          cloned.mac.extendInfo[key] = cloned.mac.extendInfo[key].replace(
+            /^Neha\b/,
+            identity.productName,
+          );
+        }
+      }
+    }
+  }
+  if (cloned.dmg) {
+    cloned.dmg.title = `${identity.productName} \${version}`;
+    cloned.dmg.artifactName = `${identity.artifactPrefix}-\${version}-mac-\${arch}.\${ext}`;
+  }
+  return cloned;
+}
+
+/**
+ * Writes a temporary electron-builder JSON config for a non-stable flavor
+ * outside the repository and returns its path plus an idempotent cleanup hook.
+ */
+export function writeFlavorConfig(desktopDir, identity) {
+  const pkg = JSON.parse(fs.readFileSync(path.join(desktopDir, "package.json"), "utf8"));
+  const config = flavorBuilderConfig(pkg.build, identity);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "neha-desktop-builder-"));
+  const file = path.join(dir, `electron-builder-${identity.id}.json`);
+  fs.writeFileSync(file, `${JSON.stringify(config, null, 2)}\n`, "utf8");
+  return {
+    path: file,
+    cleanup() {
+      fs.rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
 
 // Release versions are CalVer YYYY.M.N or YYYY.M.N-beta.K with no leading zero
 // in any component.

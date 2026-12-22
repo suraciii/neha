@@ -428,6 +428,13 @@ function loadMain(t, options = {}) {
       // intercept the daemon spawn still need those reads, which must not
       // depend on a locally built Rust binary.
       env: {
+        // Most lifecycle tests assert the production `Neha` shell surface;
+        // pass `flavor: undefined` or `"dev"` to exercise the unpackaged Dev default.
+        ...(options.flavor === undefined && !Object.hasOwn(options, "flavor")
+          ? { NEHA_DESKTOP_FLAVOR: "stable" }
+          : options.flavor
+            ? { NEHA_DESKTOP_FLAVOR: options.flavor }
+            : {}),
         NEHA_DESKTOP_HOME: home,
         NEHA_BIN: path.join(__dirname, "fake-neha.js"),
         NEHA_UI_DIR: FAKE_UI_DIR,

@@ -41,6 +41,7 @@ function connectPhoneItem(copy, remoteAccess, onClick) {
 /**
  * @typedef {{
  *   platform: string,
+ *   appName?: string,
  *   locale?: unknown,
  *   quitOnClose?: boolean,
  *   driverState?: "installing" | "installed" | "unavailable" | null,
@@ -68,6 +69,7 @@ function connectPhoneItem(copy, remoteAccess, onClick) {
 /** @param {MenuTemplateOptions} options @returns {import("electron").MenuItemConstructorOptions[]} */
 function buildMenuTemplate({
   platform,
+  appName = "Neha",
   locale = "en-US",
   quitOnClose = false,
   driverState,
@@ -94,7 +96,8 @@ function buildMenuTemplate({
   onQuitOnClose,
 }) {
   const activeLocale = normalizeLocale(locale);
-  const copy = messages(activeLocale);
+  const brand = typeof appName === "string" && appName.trim() !== "" ? appName.trim() : "Neha";
+  const copy = messages(activeLocale, brand);
   const resolvedDriverLabels = driverLabels ?? copy.driverLabels;
   /** @type {import("electron").MenuItemConstructorOptions[]} */
   const settings = driverState
@@ -176,7 +179,7 @@ function buildMenuTemplate({
   if (platform === "darwin") {
     return [
       {
-        label: "Neha",
+        label: brand,
         submenu: [
           { label: copy.menuAbout, role: "about" },
           ...settings,
@@ -226,7 +229,7 @@ function buildMenuTemplate({
 
   return [
     {
-      label: "Neha",
+      label: brand,
       submenu: [
         {
           label: copy.menuSpacesEllipsis,

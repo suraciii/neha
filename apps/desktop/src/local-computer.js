@@ -198,6 +198,11 @@ function pairingEnv(overrides) {
   delete env.NEHA_RELAY_TOKEN;
   // The desktop-hosted sign-in channels belong to the Local Space child only.
   delete env.NEHA_DESKTOP_LOCAL_AUTH;
+  // A parent Bot shell's run credentials must never redirect pairing commands.
+  delete env.NEHA_BOT_TOKEN;
+  delete env.NEHA_SPACE_URL;
+  delete env.NEHA_CHAT;
+  delete env.NEHA_BOT_HOST;
   return env;
 }
 
