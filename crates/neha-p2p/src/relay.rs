@@ -7,10 +7,11 @@
 //!
 //! * `off` — open relay (loopback development or an operator-chosen open host);
 //! * `token` — one or more static bearer tokens, compared in constant time;
-//! * `signed_ticket` — a short-lived [`AdminBootstrapTicket`] signed by one of
-//!   the configured Space keys. A ticket nonce is bound to the endpoint that
-//!   first presented it: the same endpoint may reconnect with it until expiry,
-//!   while any other endpoint is rejected until the ticket expires.
+//! * `signed_ticket` — a short-lived [`AdminBootstrapTicket`] from a connect
+//!   code or a long-lived [`crate::codec::PeerGrant`] issued by a completed
+//!   pair, both signed by a configured Space key. A credential nonce is bound
+//!   to the endpoint that first presented it: the same endpoint may reconnect
+//!   until expiry, while any other endpoint is rejected.
 //!
 //! Relay protocol v3 is always required, and the relay advertises its canonical
 //! URLs so client handshake signatures are bound to the dialed URL. TLS is
@@ -40,7 +41,7 @@ use serde::Deserialize;
 use subtle::ConstantTimeEq as _;
 use thiserror::Error;
 
-use crate::codec::AdminBootstrapTicket;
+use crate::codec::{AdminBootstrapTicket, PEER_GRANT_PREFIX, PeerGrant};
 
 /// The only relay protocol version Neha accepts and advertises.
 pub const RELAY_PROTOCOL_VERSION_V3: &str = "iroh-relay-v3";
@@ -216,30 +217,53 @@ impl NehaRelayAccess {
             RelayAuth::SignedTicket { trusted_issuers } => {
                 self.prune_nonces(now);
                 let Some(token) = token else {
-                    return deny("missing bootstrap ticket");
+                    return deny("missing signed relay credential");
                 };
-                let Ok(ticket) = AdminBootstrapTicket::decode_token(token) else {
-                    return deny("invalid bootstrap ticket");
+                // A connect-code bootstrap ticket is short-lived; a grant from
+                // a completed pair is long-lived. Both are signed by a trusted
+                // Space key, and their distinct domain/prefix means a bootstrap
+                // ticket can never be upgraded into a grant.
+                let signed = if token.starts_with(PEER_GRANT_PREFIX) {
+                    match PeerGrant::decode_token(token) {
+                        Ok(grant) => {
+                            if !trusted_issuers.contains(&grant.space_pk) {
+                                return deny("untrusted peer grant issuer");
+                            }
+                            if grant.verify(now, &grant.space_pk).is_err() {
+                                return deny("peer grant rejected");
+                            }
+                            (grant.space_pk, grant.nonce, grant.exp)
+                        }
+                        Err(_) => return deny("invalid peer grant"),
+                    }
+                } else {
+                    match AdminBootstrapTicket::decode_token(token) {
+                        Ok(ticket) => {
+                            if !trusted_issuers.contains(&ticket.space_pk) {
+                                return deny("untrusted bootstrap ticket issuer");
+                            }
+                            if ticket.verify(now, &ticket.space_pk).is_err() {
+                                return deny("bootstrap ticket rejected");
+                            }
+                            (ticket.space_pk, ticket.nonce, ticket.exp)
+                        }
+                        Err(_) => return deny("invalid bootstrap ticket"),
+                    }
                 };
-                if !trusted_issuers.contains(&ticket.space_pk) {
-                    return deny("untrusted bootstrap ticket issuer");
-                }
-                if ticket.verify(now, &ticket.space_pk).is_err() {
-                    return deny("bootstrap ticket rejected");
-                }
+                let _ = signed.0;
                 let mut nonces = self
                     .nonces
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                match nonces.get(&ticket.nonce) {
+                match nonces.get(&signed.1) {
                     Some(used) if used.endpoint == endpoint => Access::Allow,
-                    Some(_) => deny("bootstrap ticket was already used by another endpoint"),
+                    Some(_) => deny("signed relay credential was already used by another endpoint"),
                     None => {
                         nonces.insert(
-                            ticket.nonce,
+                            signed.1,
                             TicketUse {
                                 endpoint,
-                                exp: ticket.exp,
+                                exp: signed.2,
                             },
                         );
                         Access::Allow
@@ -896,6 +920,41 @@ mod tests {
         // Expired tickets are denied and their nonces are pruned.
         assert!(matches!(
             access.authorize(Some(&token), first, ticket.exp),
+            Access::Deny { .. }
+        ));
+        assert_eq!(access.tracked_nonces(), 0);
+    }
+
+    #[test]
+    fn signed_ticket_accepts_a_long_lived_peer_grant_beyond_bootstrap_ttl() {
+        let space = P2pIdentity::from_bytes([5_u8; 32]);
+        let access = NehaRelayAccess::signed_ticket([space.endpoint_id()]);
+        let now = unix_now_secs();
+        let grant = PeerGrant::issue(&space.secret_key(), now);
+        let token = grant.encode_token();
+        let first = endpoint(7);
+        let second = endpoint(8);
+        assert_eq!(access.authorize(Some(&token), first, now), Access::Allow);
+        // Past the ten-minute bootstrap window the same grant still admits
+        // the same endpoint; that is what keeps a paired relay client alive.
+        assert_eq!(
+            access.authorize(Some(&token), first, now + 601),
+            Access::Allow
+        );
+        assert!(matches!(
+            access.authorize(Some(&token), second, now + 602),
+            Access::Deny { .. }
+        ));
+        // A grant from an untrusted Space is denied.
+        let foreign = P2pIdentity::from_bytes([6_u8; 32]);
+        let foreign_grant = PeerGrant::issue(&foreign.secret_key(), now);
+        assert!(matches!(
+            access.authorize(Some(&foreign_grant.encode_token()), first, now),
+            Access::Deny { .. }
+        ));
+        // After the grant expiry the endpoint is denied and its nonce pruned.
+        assert!(matches!(
+            access.authorize(Some(&token), first, grant.exp),
             Access::Deny { .. }
         ));
         assert_eq!(access.tracked_nonces(), 0);

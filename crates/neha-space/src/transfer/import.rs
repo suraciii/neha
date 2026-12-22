@@ -3,7 +3,7 @@
 //! The destination always receives a brand-new `space_id`; no archive is ever
 //! merged into an existing Space. Secrets, Vault ciphertext, master keys,
 //! events, commands, Host tables, and runtime state are never imported: only
-//! the 44 whitelisted business tables, referenced content/Plugin blobs, and
+//! the 43 whitelisted business tables, referenced content/Plugin blobs, and
 //! the non-secret record markers travel through this module.
 //!
 //! The archive is consumed with the strict streaming reader in

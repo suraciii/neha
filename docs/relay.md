@@ -349,12 +349,17 @@ The relay speaks iroh relay protocol v3 only and supports three access modes:
   own access control.
 - `token` — static bearer tokens from `access.tokens` or `access.token_file`;
   compare them in constant time and never log them. A Space started with
-  `--direct-relay-token-file` uses the same token.
-- `signed_ticket` — admit endpoints that present a short-lived 10-minute
-  bootstrap ticket signed by one of `access.trusted_space_keys` (Space endpoint
-  ids). The same endpoint may reconnect with the same ticket until it expires;
-  another endpoint is refused. This is the recommended mode for a Local Space
-  that does not share a static token.
+  `--direct-relay-token-file` uses the same token. Its pairing response sends
+  that token to a successful peer over the encrypted stream, so the paired
+  target keeps working; an unpaired machine must obtain the token itself
+  (`NEHA_DIRECT_RELAY_TOKEN`) before it can reach a relay-only Space.
+- `signed_ticket` — admit endpoints that present a credential signed by one of
+  `access.trusted_space_keys` (Space endpoint ids). A connect code carries a
+  10-minute bootstrap ticket for the first pair; the Space's pairing response
+  gives the new peer a 30-day grant from the same signing key. The relay binds
+  each credential nonce to the first endpoint, so the same endpoint may
+  reconnect until expiry while another endpoint is refused. This is the
+  recommended mode for a Local Space that does not share a static token.
 
 Serve TLS from `[tls]` (`cert_path`/`key_path`, with the full chain in the
 certificate file) and advertise `https://` origins in `relay_urls`. A private

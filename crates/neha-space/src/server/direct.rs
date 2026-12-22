@@ -5,11 +5,59 @@
 //! The P2P listener itself lives in the deployment runtime; this module owns
 //! the persisted authority and the revocation stamps that listener observes.
 
+use std::collections::HashSet;
+use std::sync::{Mutex, OnceLock};
+
 use super::{ApiError, SpaceServer, identity_error};
 use crate::commands::store_error;
 use neha::id::Id;
 use neha::time::Timestamp;
 use neha_record::store::{P2pPeer, P2pPeerKind};
+
+/// Peers whose authority was withdrawn in this process. The transport runtime
+/// consults this ledger as well as `p2p_peers`, so a failed database stamp
+/// still cannot leave a revoked Session or Computer on the P2P transport.
+static REVOKED_SESSIONS: OnceLock<Mutex<HashSet<Id>>> = OnceLock::new();
+static REVOKED_COMPUTERS: OnceLock<Mutex<HashSet<Id>>> = OnceLock::new();
+
+fn revoked_sessions() -> &'static Mutex<HashSet<Id>> {
+    REVOKED_SESSIONS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn revoked_computers() -> &'static Mutex<HashSet<Id>> {
+    REVOKED_COMPUTERS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+/// Records that one Session's transport authority is withdrawn.
+pub(crate) fn note_revoked_session(session: Id) {
+    if let Ok(mut sessions) = revoked_sessions().lock() {
+        sessions.insert(session);
+    }
+}
+
+/// Records that one Computer's transport authority is withdrawn.
+pub(crate) fn note_revoked_computer(computer: Id) {
+    if let Ok(mut computers) = revoked_computers().lock() {
+        computers.insert(computer);
+    }
+}
+
+/// Returns whether a peer row has been withdrawn in this process.
+fn peer_is_withdrawn(peer: &P2pPeer) -> bool {
+    let session_withdrawn = peer.session_id.is_some_and(|session| {
+        revoked_sessions()
+            .lock()
+            .map(|sessions| sessions.contains(&session))
+            .unwrap_or(true)
+    });
+    let computer_withdrawn = peer.computer_id.is_some_and(|computer| {
+        revoked_computers()
+            .lock()
+            .map(|computers| computers.contains(&computer))
+            .unwrap_or(true)
+    });
+    session_withdrawn || computer_withdrawn
+}
 
 /// The maximum length of a device label written beside a peer.
 const MAX_DEVICE_NAME_CHARS: usize = 256;
@@ -32,9 +80,18 @@ impl SpaceServer {
             .map(|account| account.id))
     }
 
-    /// Returns every active direct peer, ordered by pairing time.
+    /// Returns every active direct peer, ordered by pairing time, excluding
+    /// authorities this process already withdrew even when the database
+    /// stamp of that withdrawal failed and must be retried by the caller.
     pub async fn direct_active_peers(&self) -> Result<Vec<P2pPeer>, ApiError> {
-        self.store.active_p2p_peers().await.map_err(store_error)
+        Ok(self
+            .store
+            .active_p2p_peers()
+            .await
+            .map_err(store_error)?
+            .into_iter()
+            .filter(|peer| !peer_is_withdrawn(peer))
+            .collect())
     }
 
     /// Records a paired Client device and binds it to the Session it received.
@@ -203,18 +260,55 @@ impl SpaceServer {
     }
 
     /// Stamps every active Client peer bound to one Session as revoked.
-    pub(crate) async fn revoke_p2p_peers_for_session(&self, session: Id) {
-        if let Err(error) = self
-            .store
+    ///
+    /// The in-process ledger is updated before the database write; the P2P
+    /// listener filters and disconnects on that ledger even if the store write
+    /// fails, and the caller sees the error so it can retry the stamp.
+    pub(crate) async fn revoke_p2p_peers_for_session(&self, session: Id) -> Result<(), ApiError> {
+        note_revoked_session(session);
+        self.store
             .revoke_p2p_peers_for_session(session, Timestamp::now())
             .await
-        {
-            tracing::warn!(
-                target: "neha::p2p",
-                event = "p2p.peers.revoke_session.failed",
-                error_message = neha::diagnostics::scrub_error(&error.to_string()).as_str(),
-                "a revoked Session could not stamp its direct peers"
-            );
+            .map_err(store_error)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn peer(session: Option<Id>, computer: Option<Id>) -> P2pPeer {
+        P2pPeer {
+            peer_endpoint_id: "endpoint".to_owned(),
+            kind: if computer.is_some() {
+                P2pPeerKind::Computer
+            } else {
+                P2pPeerKind::Client
+            },
+            owner_user_id: Id::new(),
+            session_id: session,
+            computer_id: computer,
+            device_name: "Test device".to_owned(),
+            created_at: Timestamp::now(),
+            revoked_at: None,
         }
+    }
+
+    #[test]
+    fn a_revoked_session_or_computer_is_withdrawn_before_the_database_stamp() {
+        let session = Id::new();
+        let computer = Id::new();
+        let client = peer(Some(session), None);
+        let remote = peer(None, Some(computer));
+        assert!(!peer_is_withdrawn(&client));
+        assert!(!peer_is_withdrawn(&remote));
+
+        note_revoked_session(session);
+        assert!(peer_is_withdrawn(&client));
+        assert!(!peer_is_withdrawn(&remote));
+
+        note_revoked_computer(computer);
+        assert!(peer_is_withdrawn(&remote));
     }
 }

@@ -55,6 +55,7 @@ pub(crate) async fn computer_revoke(
             "the Computer's channel did not stop; try revoking it again",
         ));
     }
+    crate::server::direct::note_revoked_computer(computer);
     if let Err(error) = context
         .store
         .revoke_p2p_peers_for_computer(computer, neha::time::Timestamp::now())
@@ -1107,6 +1108,7 @@ async fn computer_delete_with_space(
         return recorded_outcome(context.store, command_id).await;
     }
     context.links.clear_metadata(computer);
+    crate::server::direct::note_revoked_computer(computer);
     if let Err(error) = context
         .store
         .revoke_p2p_peers_for_computer(computer, neha::time::Timestamp::now())

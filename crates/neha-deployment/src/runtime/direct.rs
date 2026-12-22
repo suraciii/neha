@@ -19,7 +19,9 @@ use neha_host::control_plane::direct::{
 };
 use neha_host::store::HostAccount;
 use neha_host::types::HostingError;
-use neha_p2p::codec::{AdminBootstrapTicket, ConnectCodeOptions, ConnectCodeV1, verify_pair_token};
+use neha_p2p::codec::{
+    AdminBootstrapTicket, ConnectCodeOptions, ConnectCodeV1, PeerGrant, verify_pair_token,
+};
 use neha_p2p::hints::filter_hints_current;
 use neha_p2p::{
     ALPN_COMPUTER, ALPN_HTTP, ALPN_PAIR, AdmissionGate, EndpointId, EndpointOptions, P2pIdentity,
@@ -184,6 +186,15 @@ fn release_reservation(shared: &Shared, token: &[u8; 32], peer: EndpointId) {
     }
 }
 
+/// Whether an admitted peer kind may use one non-pair ALPN.
+fn admits_alpn(alpn: &[u8], kind: P2pPeerKind) -> bool {
+    match alpn {
+        ALPN_HTTP => kind == P2pPeerKind::Client,
+        ALPN_COMPUTER => kind == P2pPeerKind::Computer,
+        _ => false,
+    }
+}
+
 impl DirectRuntime {
     /// Starts the direct endpoint for one Local single-Space deployment.
     pub async fn start(
@@ -248,7 +259,7 @@ impl DirectRuntime {
             let auth_token = if let Some(token) = &options.relay_token {
                 Some(token.clone())
             } else {
-                Some(AdminBootstrapTicket::issue(&identity.secret_key(), now).encode_token())
+                Some(PeerGrant::issue(&identity.secret_key(), now).encode_token())
             };
             relays.push(relay_entry(relay, options.qad_port, auth_token));
             if let Some(pin) = options.ca_sha256 {
@@ -281,22 +292,12 @@ impl DirectRuntime {
         let admission = AdmissionGate::new(move |alpn, peer| {
             let key = *peer.as_bytes();
             match alpn {
-                ALPN_HTTP => {
-                    admission_shared
-                        .access
-                        .read()
-                        .ok()
-                        .and_then(|access| access.get(&key).copied())
-                        == Some(P2pPeerKind::Client)
-                }
-                ALPN_COMPUTER => {
-                    admission_shared
-                        .access
-                        .read()
-                        .ok()
-                        .and_then(|access| access.get(&key).copied())
-                        == Some(P2pPeerKind::Computer)
-                }
+                ALPN_HTTP | ALPN_COMPUTER => admission_shared
+                    .access
+                    .read()
+                    .ok()
+                    .and_then(|access| access.get(&key).copied())
+                    .is_some_and(|kind| admits_alpn(alpn, kind)),
                 ALPN_PAIR => {
                     let Ok(mut windows) = admission_shared.windows.lock() else {
                         return false;
@@ -468,6 +469,20 @@ impl DirectRuntime {
             return Err("only the Space Owner can pair a device with direct access".to_owned());
         }
         let now = unix_now();
+        // Refresh the LAN/Tailscale hints before minting a new code so a DHCP
+        // or Wi-Fi change is reflected without restarting the Space.
+        if let Some(server) = self.server.lock().ok().and_then(|slot| slot.clone()) {
+            let hints: Vec<SocketAddr> = filter_hints_current(server.addr())
+                .await
+                .ip_addrs()
+                .copied()
+                .collect();
+            if let Ok(mut slot) = self.shared.info.write()
+                && let Some(info) = slot.as_mut()
+            {
+                info.hints = hints;
+            }
+        }
         let info = self
             .shared
             .info
@@ -534,6 +549,47 @@ impl DirectAccess for DirectRuntime {
     }
 }
 
+enum WindowReservation {
+    Proceed { owner_account: Id },
+    Cached(Option<Vec<u8>>),
+    Refuse(&'static str),
+}
+
+/// Reserves one pairing window for one EndpointId and frame.
+///
+/// The production pair handler and its tests share this transition, so the
+/// single-use, idempotent-retry and device-kind rules have one implementation.
+fn reserve_window(
+    shared: &Shared,
+    token: &[u8; 32],
+    peer: EndpointId,
+    frame_hash: [u8; 32],
+    kind: DirectPairKind,
+    now: u64,
+) -> WindowReservation {
+    let Ok(mut windows) = shared.windows.lock() else {
+        return WindowReservation::Refuse("the direct pairing window is unavailable");
+    };
+    windows.retain(|_, window| window.expires_at > now);
+    let Some(window) = windows.get_mut(token) else {
+        return WindowReservation::Refuse("the pairing code is not valid or has expired");
+    };
+    if window.kind != kind {
+        return WindowReservation::Refuse("the pairing code is for a different device kind");
+    }
+    if let Some(used_by) = window.used_by {
+        if used_by == peer && window.frame_hash == Some(frame_hash) {
+            return WindowReservation::Cached(window.response.clone());
+        }
+        return WindowReservation::Refuse("this pairing code was already used");
+    }
+    window.used_by = Some(peer);
+    window.frame_hash = Some(frame_hash);
+    WindowReservation::Proceed {
+        owner_account: window.owner_account,
+    }
+}
+
 async fn handle_pair(
     hosting: Weak<DeploymentRuntime>,
     identity: P2pIdentity,
@@ -570,30 +626,15 @@ async fn handle_pair(
     };
     let frame_hash: [u8; 32] = Sha256::digest(&frame).into();
 
-    let owner_account = {
-        let Ok(mut windows) = shared.windows.lock() else {
-            return Ok(error_frame("the direct pairing window is unavailable"));
-        };
-        windows.retain(|_, window| window.expires_at > now);
-        let Some(window) = windows.get_mut(&code.token) else {
-            return Ok(error_frame("the pairing code is not valid or has expired"));
-        };
-        if window.kind != kind {
+    let owner_account = match reserve_window(&shared, &code.token, peer, frame_hash, kind, now) {
+        WindowReservation::Proceed { owner_account } => owner_account,
+        WindowReservation::Cached(Some(response)) => return Ok(response),
+        WindowReservation::Cached(None) => {
             return Ok(error_frame(
-                "the pairing code is for a different device kind",
+                "pairing is still being completed; retry in a moment",
             ));
         }
-        if let Some(used_by) = window.used_by {
-            if used_by == peer && window.frame_hash == Some(frame_hash) {
-                return Ok(window.response.clone().unwrap_or_else(|| {
-                    error_frame("pairing is still being completed; retry in a moment")
-                }));
-            }
-            return Ok(error_frame("this pairing code was already used"));
-        }
-        window.used_by = Some(peer);
-        window.frame_hash = Some(frame_hash);
-        window.owner_account
+        WindowReservation::Refuse(message) => return Ok(error_frame(message)),
     };
 
     let result = complete_pair(
@@ -738,7 +779,7 @@ fn direct_json(
 ) -> serde_json::Value {
     let relay_token = if info.relay_url.is_some() {
         if info.signed_ticket_relay {
-            Some(AdminBootstrapTicket::issue(&identity.secret_key(), now).encode_token())
+            Some(PeerGrant::issue(&identity.secret_key(), now).encode_token())
         } else {
             info.relay_static_token.clone()
         }
@@ -798,5 +839,184 @@ async fn refresh_access(
             }
         }
         tokio::time::sleep(REFRESH).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use neha_space::config::Storage;
+
+    fn peer(seed: u8) -> EndpointId {
+        P2pIdentity::from_bytes([seed; 32]).endpoint_id()
+    }
+
+    fn shared_with_window(
+        kind: DirectPairKind,
+        expires_at: u64,
+        owner_account: Id,
+    ) -> (Shared, [u8; 32]) {
+        let token = [7_u8; 32];
+        let shared = Shared {
+            windows: Mutex::new(HashMap::from([(
+                token,
+                Window {
+                    kind,
+                    owner_account,
+                    expires_at,
+                    used_by: None,
+                    frame_hash: None,
+                    response: None,
+                },
+            )])),
+            access: RwLock::new(HashMap::new()),
+            info: RwLock::new(None),
+        };
+        (shared, token)
+    }
+
+    #[test]
+    fn a_client_and_a_computer_cannot_use_each_others_alpn() {
+        assert!(admits_alpn(ALPN_HTTP, P2pPeerKind::Client));
+        assert!(!admits_alpn(ALPN_HTTP, P2pPeerKind::Computer));
+        assert!(admits_alpn(ALPN_COMPUTER, P2pPeerKind::Computer));
+        assert!(!admits_alpn(ALPN_COMPUTER, P2pPeerKind::Client));
+        assert!(!admits_alpn(ALPN_PAIR, P2pPeerKind::Client));
+        assert!(!admits_alpn(b"other", P2pPeerKind::Computer));
+    }
+
+    #[test]
+    fn a_window_binds_the_first_endpoint_and_replays_only_the_same_frame() {
+        let owner = Id::new();
+        let (shared, token) = shared_with_window(DirectPairKind::Client, 1_000, owner);
+        let first = peer(1);
+        let second = peer(2);
+        let hash = [3_u8; 32];
+        let other_hash = [4_u8; 32];
+
+        assert!(matches!(
+            reserve_window(&shared, &token, first, hash, DirectPairKind::Client, 900),
+            WindowReservation::Proceed { owner_account } if owner_account == owner
+        ));
+        // The same endpoint and frame wait for the first completion instead of
+        // starting a second pair; once cached, the same retry gets the answer.
+        assert!(matches!(
+            reserve_window(&shared, &token, first, hash, DirectPairKind::Client, 900),
+            WindowReservation::Cached(None)
+        ));
+        if let Ok(mut windows) = shared.windows.lock()
+            && let Some(window) = windows.get_mut(&token)
+        {
+            window.response = Some(b"paired".to_vec());
+        }
+        assert!(matches!(
+            reserve_window(&shared, &token, first, hash, DirectPairKind::Client, 900),
+            WindowReservation::Cached(Some(response)) if response == b"paired"
+        ));
+        // A different endpoint, or the same endpoint with a different frame,
+        // can never redeem the code.
+        assert!(matches!(
+            reserve_window(&shared, &token, second, hash, DirectPairKind::Client, 900),
+            WindowReservation::Refuse(_)
+        ));
+        assert!(matches!(
+            reserve_window(
+                &shared,
+                &token,
+                first,
+                other_hash,
+                DirectPairKind::Client,
+                900
+            ),
+            WindowReservation::Refuse(_)
+        ));
+    }
+
+    #[test]
+    fn a_window_refuses_wrong_kind_missing_and_expired_codes() {
+        let owner = Id::new();
+        let (shared, token) = shared_with_window(DirectPairKind::Computer, 1_000, owner);
+        let first = peer(1);
+        let hash = [3_u8; 32];
+        // A Client request cannot consume a Computer window and leaves it
+        // unused for the Computer it names.
+        assert!(matches!(
+            reserve_window(&shared, &token, first, hash, DirectPairKind::Client, 900),
+            WindowReservation::Refuse(message) if message.contains("different device kind")
+        ));
+        assert!(matches!(
+            reserve_window(&shared, &token, first, hash, DirectPairKind::Computer, 900),
+            WindowReservation::Proceed { .. }
+        ));
+        // Expired and missing codes never reserve.
+        let (expired, token) = shared_with_window(DirectPairKind::Client, 900, owner);
+        assert!(matches!(
+            reserve_window(&expired, &token, first, hash, DirectPairKind::Client, 900),
+            WindowReservation::Refuse(message) if message.contains("expired")
+        ));
+        assert!(matches!(
+            reserve_window(&shared, &[9_u8; 32], first, hash, DirectPairKind::Client, 900),
+            WindowReservation::Refuse(message) if message.contains("expired")
+        ));
+    }
+
+    #[tokio::test]
+    async fn production_direct_codes_are_minted_only_for_the_space_owner() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = neha_host::store::HostStore::open(directory.path())
+            .await
+            .unwrap();
+        let hosting = super::super::Hosting::for_test(
+            neha_host::Config {
+                root: directory.path().to_path_buf(),
+                storage: Storage::Local,
+                domain: "localhost".to_owned(),
+                origin: "http://localhost".to_owned(),
+                external_origin: None,
+                ui: None,
+                multi_space: false,
+                worker_config: None,
+                mailer: None,
+            },
+            store,
+        );
+        let owner = hosting
+            .cp
+            .store
+            .create_account("owner@example.com", "Owner", "unused", true, 1)
+            .await
+            .unwrap();
+        let space = hosting
+            .cp
+            .store
+            .insert_space(Id::new(), "direct-owner-test", "Direct", owner.id)
+            .await
+            .unwrap();
+        hosting.cp.store.activate_space(space.id).await.unwrap();
+        let runtime = DirectRuntime::start(&hosting, DirectOptions::lan())
+            .await
+            .expect("direct runtime starts in the Local test deployment");
+        let minted = hosting
+            .cp
+            .direct_pair_code(owner.id, DirectPairKind::Client)
+            .await
+            .expect("the Space Owner may mint a direct code");
+        assert!(minted.code.starts_with("neha-connect/1:"));
+        assert_eq!(minted.expires_in, CODE_TTL_SECS);
+        let stranger = hosting
+            .cp
+            .store
+            .create_account("other@example.com", "Other", "unused", true, 1)
+            .await
+            .unwrap();
+        assert!(
+            hosting
+                .cp
+                .direct_pair_code(stranger.id, DirectPairKind::Client)
+                .await
+                .is_err(),
+            "an account that owns no Space cannot mint a direct code"
+        );
+        runtime.shutdown().await;
     }
 }

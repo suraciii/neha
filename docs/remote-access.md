@@ -66,8 +66,8 @@ neha serve --direct \
 ```
 
 The token file and CA pin are optional; without a token the Space uses a
-short-lived signed bootstrap ticket and the relay must trust the Space's
-endpoint key. `NEHA_DIRECT_RELAY` and `NEHA_DIRECT_RELAY_TOKEN` are the environment equivalents for the relay URL and static token. The Space's LAN and Tailscale hints remain in the
+short-lived signed bootstrap ticket for the first pair and then a 30-day
+grant, and the relay must trust the Space's endpoint key. `NEHA_DIRECT_RELAY` and `NEHA_DIRECT_RELAY_TOKEN` are the environment equivalents for the relay URL and static token. The Space's LAN and Tailscale hints remain in the
 connect code, so a relay outage does not interrupt a direct LAN session. The
 relay binary, configuration, TLS certificate, and deployment steps are in
 [Run a Neha Relay](relay.md#self-hosted-p2p-relay).

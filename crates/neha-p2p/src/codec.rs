@@ -75,6 +75,12 @@ const FLAGS_KNOWN: u8 = FLAG_COMPUTER_PAIR
 pub const TICKET_DOMAIN: &[u8] = b"neha-p2p-bootstrap-v1";
 /// Maximum lifetime of a bootstrap ticket.
 pub const TICKET_TTL_SECS: u64 = 600;
+/// Prefix of a long-lived relay peer grant token.
+pub const PEER_GRANT_PREFIX: &str = "neha-grant/1:";
+/// How long a paired peer grant remains valid.
+pub const PEER_GRANT_TTL_SECS: u64 = 30 * 24 * 60 * 60;
+/// Domain separator for a relay peer grant signature.
+const PEER_GRANT_DOMAIN: &[u8] = b"neha-p2p-relay-grant-v1";
 /// Bytes of the random nonce in a bootstrap ticket.
 pub const TICKET_NONCE_BYTES: usize = 16;
 
@@ -361,6 +367,139 @@ impl AdminBootstrapTicket {
             return Err(ConnectCodeError::TicketTokenLength);
         }
         Self::decode_standalone(&bytes)
+    }
+}
+
+/// A long-lived relay grant for a peer that already paired with the Space.
+///
+/// A connect code carries only a ten-minute bootstrap ticket. The pairing
+/// response gives the new peer a grant signed by the same Space key with a
+/// month-long lifetime, so a relay reconnect or restart does not require a
+/// fresh pairing while the Space key itself remains the trust root.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PeerGrant {
+    /// The Space key that signed the grant.
+    pub space_pk: EndpointId,
+    /// Absolute expiry in Unix seconds.
+    pub exp: u64,
+    /// Random nonce bound to this grant.
+    pub nonce: [u8; TICKET_NONCE_BYTES],
+    /// Ed25519 signature over [`Self::signing_bytes`].
+    pub sig: Signature,
+}
+
+impl fmt::Debug for PeerGrant {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PeerGrant")
+            .field("space_pk", &self.space_pk.fmt_short().to_string())
+            .field("exp", &self.exp)
+            .field("nonce", &"<redacted>")
+            .field("sig", &"<redacted>")
+            .finish()
+    }
+}
+
+impl PeerGrant {
+    /// Generates a fresh 16-byte nonce.
+    #[must_use]
+    pub fn random_nonce() -> [u8; TICKET_NONCE_BYTES] {
+        rand::rng().random()
+    }
+
+    /// Issues a grant that expires in [`PEER_GRANT_TTL_SECS`] seconds.
+    #[must_use]
+    pub fn issue(space_key: &SecretKey, now_secs: u64) -> Self {
+        let exp = now_secs.saturating_add(PEER_GRANT_TTL_SECS);
+        Self::issue_until(space_key, exp, rand::rng().random())
+    }
+
+    /// Issues a grant with an explicit expiry and nonce.
+    #[must_use]
+    pub fn issue_until(space_key: &SecretKey, exp: u64, nonce: [u8; TICKET_NONCE_BYTES]) -> Self {
+        let space_pk = space_key.public();
+        let sig = space_key.sign(&Self::signing_bytes(&space_pk, exp, &nonce));
+        Self {
+            space_pk,
+            exp,
+            nonce,
+            sig,
+        }
+    }
+
+    /// The exact bytes covered by the Ed25519 signature.
+    #[must_use]
+    pub fn signing_bytes(
+        space_pk: &EndpointId,
+        exp: u64,
+        nonce: &[u8; TICKET_NONCE_BYTES],
+    ) -> Vec<u8> {
+        let mut out = Vec::with_capacity(PEER_GRANT_DOMAIN.len() + 32 + 8 + TICKET_NONCE_BYTES);
+        out.extend_from_slice(PEER_GRANT_DOMAIN);
+        out.extend_from_slice(space_pk.as_bytes());
+        out.extend_from_slice(&exp.to_be_bytes());
+        out.extend_from_slice(nonce);
+        out
+    }
+
+    /// Verifies the issuer, expiry window and signature.
+    pub fn verify(
+        &self,
+        now_secs: u64,
+        expected_space: &EndpointId,
+    ) -> Result<(), ConnectCodeError> {
+        if &self.space_pk != expected_space {
+            return Err(ConnectCodeError::TicketUntrustedIssuer);
+        }
+        if now_secs >= self.exp {
+            return Err(ConnectCodeError::TicketExpired);
+        }
+        if self.exp > now_secs.saturating_add(PEER_GRANT_TTL_SECS) {
+            return Err(ConnectCodeError::TicketTtlExceeded);
+        }
+        let message = Self::signing_bytes(&self.space_pk, self.exp, &self.nonce);
+        self.space_pk
+            .verify(&message, &self.sig)
+            .map_err(|_| ConnectCodeError::TicketBadSignature)
+    }
+
+    /// Encodes the prefixed base64url token handed to a relay.
+    #[must_use]
+    pub fn encode_token(&self) -> String {
+        let mut out = [0_u8; STANDALONE_TICKET_BYTES];
+        out[..32].copy_from_slice(self.space_pk.as_bytes());
+        out[32..40].copy_from_slice(&self.exp.to_be_bytes());
+        out[40..56].copy_from_slice(&self.nonce);
+        out[56..].copy_from_slice(&self.sig.to_bytes());
+        format!("{PEER_GRANT_PREFIX}{}", URL_SAFE_NO_PAD.encode(out))
+    }
+
+    /// Parses a token produced by [`Self::encode_token`].
+    pub fn decode_token(token: &str) -> Result<Self, ConnectCodeError> {
+        let Some(encoded) = token.strip_prefix(PEER_GRANT_PREFIX) else {
+            return Err(ConnectCodeError::TicketTokenBase64);
+        };
+        let bytes = URL_SAFE_NO_PAD
+            .decode(encoded)
+            .map_err(|_| ConnectCodeError::TicketTokenBase64)?;
+        if bytes.len() != STANDALONE_TICKET_BYTES {
+            return Err(ConnectCodeError::TicketTokenLength);
+        }
+        let space_pk = parse_endpoint_id(&bytes[..32])?;
+        let exp = u64::from_be_bytes(
+            bytes[32..40]
+                .try_into()
+                .map_err(|_| ConnectCodeError::TicketMalformed)?,
+        );
+        let nonce: [u8; TICKET_NONCE_BYTES] = bytes[40..56]
+            .try_into()
+            .map_err(|_| ConnectCodeError::TicketMalformed)?;
+        let sig = parse_signature(&bytes[56..])?;
+        Ok(Self {
+            space_pk,
+            exp,
+            nonce,
+            sig,
+        })
     }
 }
 
@@ -1064,6 +1203,49 @@ mod tests {
         assert_eq!(
             AdminBootstrapTicket::decode_standalone(&standalone).unwrap(),
             ticket
+        );
+    }
+    #[test]
+    fn peer_grant_is_long_lived_and_distinct_from_a_bootstrap_ticket() {
+        let space = P2pIdentity::from_bytes([4_u8; 32]);
+        let now = 1_800_000_000_u64;
+        let grant = PeerGrant::issue(&space.secret_key(), now);
+        assert_eq!(grant.exp, now + PEER_GRANT_TTL_SECS);
+        grant.verify(now + 1, &space.endpoint_id()).unwrap();
+        grant
+            .verify(now + PEER_GRANT_TTL_SECS - 1, &space.endpoint_id())
+            .unwrap();
+        assert_eq!(
+            grant.verify(now + PEER_GRANT_TTL_SECS, &space.endpoint_id()),
+            Err(ConnectCodeError::TicketExpired)
+        );
+        let other = P2pIdentity::from_bytes([9_u8; 32]);
+        assert_eq!(
+            grant.verify(now, &other.endpoint_id()),
+            Err(ConnectCodeError::TicketUntrustedIssuer)
+        );
+        let too_long = PeerGrant::issue_until(
+            &space.secret_key(),
+            now + PEER_GRANT_TTL_SECS + 1,
+            PeerGrant::random_nonce(),
+        );
+        assert_eq!(
+            too_long.verify(now, &space.endpoint_id()),
+            Err(ConnectCodeError::TicketTtlExceeded)
+        );
+
+        let token = grant.encode_token();
+        assert!(token.starts_with(PEER_GRANT_PREFIX));
+        assert_eq!(PeerGrant::decode_token(&token).unwrap(), grant);
+        // A bootstrap ticket can never be read as a grant and vice versa.
+        let bootstrap = AdminBootstrapTicket::issue(&space.secret_key(), now);
+        assert_eq!(
+            PeerGrant::decode_token(&bootstrap.encode_token()).err(),
+            Some(ConnectCodeError::TicketTokenBase64)
+        );
+        assert_eq!(
+            AdminBootstrapTicket::decode_token(&token).err(),
+            Some(ConnectCodeError::TicketTokenBase64)
         );
     }
 }

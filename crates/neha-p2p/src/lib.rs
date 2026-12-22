@@ -40,7 +40,8 @@ pub const ALPN_COMPUTER: &[u8] = b"neha-computer/1";
 
 pub use bridge::PeerTransport;
 pub use codec::{
-    AdminBootstrapTicket, ConnectCodeError, ConnectCodeOptions, ConnectCodeV1, verify_pair_token,
+    AdminBootstrapTicket, ConnectCodeError, ConnectCodeOptions, ConnectCodeV1, PeerGrant,
+    verify_pair_token,
 };
 pub use identity::{IdentityError, P2pIdentity, slug16_of};
 pub use iroh::{EndpointAddr, EndpointId, RelayUrl, TransportAddr};
