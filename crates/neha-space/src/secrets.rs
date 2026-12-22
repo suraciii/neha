@@ -4,18 +4,16 @@
 //! master key. Local and unenveloped Standalone deployments use a 0600 file the
 //! Space creates on first use. A Standalone
 //! or Cluster deployment can seal that per-Space key in the database under a
-//! deployment KEK. Auxiliary ciphertext lives in the database; legacy files are
-//! imported once and removed after a successful import.
+//! deployment KEK. Auxiliary ciphertext lives in the database.
 
 use std::fs;
 use std::future::Future;
 use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -49,11 +47,6 @@ pub struct Secrets {
     /// The stable per-Space identity authenticated by every auxiliary secret.
     space_scope: String,
     store: Arc<dyn neha_record_sql::store::RecordBackend>,
-    /// Set when the one-time legacy import did not commit.
-    legacy_import_pending: AtomicBool,
-    /// Legacy paths consulted before generating a replacement secret.
-    legacy_vapid_path: PathBuf,
-    legacy_workers_root: PathBuf,
     /// One single-flight gate per MCP credential slot a refresh may rewrite.
     ///
     /// A gate is process-local: two callers in one process coalesce into one
@@ -119,7 +112,7 @@ impl Secrets {
         } else {
             Self::load_master_key(home, store.as_ref()).await?
         };
-        Self::from_key(home, store, space_scope, key)
+        Self::from_key(store, space_scope, key)
     }
 
     async fn load_master_key(
@@ -136,7 +129,6 @@ impl Secrets {
     }
 
     fn from_key(
-        home: &Home,
         store: Arc<dyn neha_record_sql::store::RecordBackend>,
         space_scope: String,
         key: [u8; KEY_BYTES],
@@ -149,9 +141,6 @@ impl Secrets {
             key,
             space_scope,
             store,
-            legacy_import_pending: AtomicBool::new(false),
-            legacy_vapid_path: home.root().join("secrets").join("vapid.key"),
-            legacy_workers_root: home.root().join("state").join("workers"),
             mcp_refresh_gates: std::sync::Mutex::new(std::collections::BTreeMap::new()),
         })
     }
@@ -159,12 +148,11 @@ impl Secrets {
     /// Builds a secret store with an explicit master key for AAD contracts.
     #[cfg(all(test, feature = "test-support"))]
     pub(crate) fn with_key_for_test(
-        home: &Home,
         store: Arc<dyn neha_record_sql::store::RecordBackend>,
         space_scope: String,
         key: [u8; KEY_BYTES],
     ) -> Result<Self, SecretsError> {
-        Self::from_key(home, store, space_scope, key)
+        Self::from_key(store, space_scope, key)
     }
 
     /// Opens a secret store for a test that owns its Home.
@@ -173,37 +161,6 @@ impl Secrets {
         let store = Arc::new(Store::open(home).await?);
         let scope = store.space_scope().to_owned();
         Self::load_with_kek(home, store, scope, DeploymentMode::Local, None).await
-    }
-
-    /// Blocks replacement secrets after a failed legacy import.
-    pub fn mark_legacy_import_pending(&self) {
-        self.legacy_import_pending.store(true, Ordering::SeqCst);
-    }
-
-    /// Returns whether a failed legacy import is still pending.
-    #[must_use]
-    pub fn legacy_import_pending(&self) -> bool {
-        self.legacy_import_pending.load(Ordering::SeqCst)
-    }
-
-    fn ensure_secrets_ready(&self) -> Result<(), SecretsError> {
-        if self.legacy_import_pending() {
-            return Err(SecretsError::LegacyImportPending(
-                "space_secrets".to_owned(),
-            ));
-        }
-        Ok(())
-    }
-
-    async fn ensure_legacy_import_ready(&self, legacy_path: &Path) -> Result<(), SecretsError> {
-        let pending = self.legacy_import_pending()
-            || (legacy_path.exists() && !self.store.legacy_import_done().await?);
-        if pending {
-            return Err(SecretsError::LegacyImportPending(
-                legacy_path.to_string_lossy().into_owned(),
-            ));
-        }
-        Ok(())
     }
 
     /// Returns a fingerprint of an identity command's payload that only this
@@ -228,7 +185,6 @@ impl Secrets {
         provider: Id,
         api_key: &str,
     ) -> Result<SecretWrite, SecretsError> {
-        self.ensure_secrets_ready()?;
         let name = provider_name(provider);
         let ciphertext = self.seal_named(&name, api_key.as_bytes())?;
         Ok(SecretWrite::Upsert { name, ciphertext })
@@ -236,7 +192,6 @@ impl Secrets {
 
     /// Builds an atomic [`SecretWrite`] that deletes one Provider's API key.
     pub fn delete_provider_key_write(&self, provider: Id) -> Result<SecretWrite, SecretsError> {
-        self.ensure_secrets_ready()?;
         Ok(SecretWrite::Delete {
             name: provider_name(provider),
         })
@@ -254,7 +209,6 @@ impl Secrets {
         user: Option<Id>,
         credential: &str,
     ) -> Result<Vec<SecretWrite>, SecretsError> {
-        self.ensure_secrets_ready()?;
         let name = mcp_name(server, user);
         let ciphertext = self.seal_named(&name, credential.as_bytes())?;
         Ok(vec![
@@ -276,7 +230,6 @@ impl Secrets {
         user: Option<Id>,
         credential: &StoredMcpCredential,
     ) -> Result<Vec<SecretWrite>, SecretsError> {
-        self.ensure_secrets_ready()?;
         let name = mcp_oauth_token_name(server, user);
         let ciphertext = self.seal_named(&name, credential.encode().as_bytes())?;
         Ok(vec![
@@ -297,7 +250,6 @@ impl Secrets {
         &self,
         server: Id,
     ) -> Result<SecretWrite, SecretsError> {
-        self.ensure_secrets_ready()?;
         Ok(SecretWrite::DeletePrefix {
             prefix: format!("mcp:{server}:oauth-token-"),
         })
@@ -309,7 +261,6 @@ impl Secrets {
         server: Id,
         user: Option<Id>,
     ) -> Result<Vec<SecretWrite>, SecretsError> {
-        self.ensure_secrets_ready()?;
         Ok(vec![
             SecretWrite::Delete {
                 name: mcp_name(server, user),
@@ -322,7 +273,6 @@ impl Secrets {
 
     /// Builds an atomic [`SecretWrite`] that deletes every credential slot of one MCP server.
     pub fn delete_mcp_server_write(&self, server: Id) -> Result<SecretWrite, SecretsError> {
-        self.ensure_secrets_ready()?;
         Ok(SecretWrite::DeletePrefix {
             prefix: format!("mcp:{server}:"),
         })
@@ -340,7 +290,6 @@ impl Secrets {
         auth_method: OAuthTokenAuthMethod,
         client_secret: &str,
     ) -> Result<SecretWrite, SecretsError> {
-        self.ensure_secrets_ready()?;
         let name = mcp_oauth_client_name(server);
         let value = OAuthClientSecret {
             v: 1,
@@ -354,7 +303,6 @@ impl Secrets {
 
     /// Builds an atomic [`SecretWrite`] that deletes one server's OAuth client secret.
     pub fn delete_mcp_oauth_client_write(&self, server: Id) -> Result<SecretWrite, SecretsError> {
-        self.ensure_secrets_ready()?;
         Ok(SecretWrite::Delete {
             name: mcp_oauth_client_name(server),
         })
@@ -362,7 +310,6 @@ impl Secrets {
 
     /// Builds an atomic [`SecretWrite`] that deletes one Hosted Computer's Worker token.
     pub fn delete_worker_token_write(&self, computer: Id) -> Result<SecretWrite, SecretsError> {
-        self.ensure_secrets_ready()?;
         Ok(SecretWrite::Delete {
             name: worker_name(computer),
         })
@@ -375,7 +322,6 @@ impl Secrets {
         provider: Id,
         api_key: &str,
     ) -> Result<(), SecretsError> {
-        self.ensure_secrets_ready()?;
         let name = provider_name(provider);
         let sealed = self.seal_named(&name, api_key.as_bytes())?;
         self.store.put_secret(name, sealed).await?;
@@ -385,10 +331,6 @@ impl Secrets {
     /// Removes a Provider key that no command recorded.
     #[cfg(any(test, feature = "test-support"))]
     pub async fn discard_provider_key(&self, provider: Id) {
-        if let Err(error) = self.ensure_secrets_ready() {
-            tracing::warn!(target: "neha::secrets", error = %error, "Provider key removal is frozen");
-            return;
-        }
         if let Err(error) = self.store.delete_secret(provider_name(provider)).await {
             tracing::warn!(
                 target: "neha::secrets",
@@ -401,7 +343,6 @@ impl Secrets {
 
     /// Opens a Provider's API key.
     pub async fn provider_key(&self, provider: Id) -> Result<String, SecretsError> {
-        self.ensure_secrets_ready()?;
         let name = provider_name(provider);
         let sealed = self
             .store
@@ -423,7 +364,6 @@ impl Secrets {
         user: Option<Id>,
         credential: &str,
     ) -> Result<(), SecretsError> {
-        self.ensure_secrets_ready()?;
         let name = mcp_name(server, user);
         let sealed = self.seal_named(&name, credential.as_bytes())?;
         self.store.put_secret(name, sealed).await?;
@@ -440,7 +380,6 @@ impl Secrets {
     /// hiding a credential it could not delete would leave a secret behind.
     #[cfg(any(test, feature = "test-support"))]
     pub async fn discard_mcp_server(&self, server: Id) -> Result<(), SecretsError> {
-        self.ensure_secrets_ready()?;
         self.store.delete_secrets(format!("mcp:{server}:")).await?;
         Ok(())
     }
@@ -448,10 +387,6 @@ impl Secrets {
     /// Removes one MCP server's credential for the Space or one User.
     #[cfg(any(test, feature = "test-support"))]
     pub async fn discard_mcp_credential(&self, server: Id, user: Option<Id>) {
-        if let Err(error) = self.ensure_secrets_ready() {
-            tracing::warn!(target: "neha::secrets", error = %error, "MCP credential removal is frozen");
-            return;
-        }
         if let Err(error) = self.remove_mcp_credential(server, user).await {
             tracing::warn!(
                 target: "neha::secrets",
@@ -469,7 +404,6 @@ impl Secrets {
         server: Id,
         user: Option<Id>,
     ) -> Result<(), SecretsError> {
-        self.ensure_secrets_ready()?;
         self.store.delete_secret(mcp_name(server, user)).await?;
         self.store
             .delete_secret(mcp_oauth_token_name(server, user))
@@ -483,7 +417,6 @@ impl Secrets {
         server: Id,
         user: Option<Id>,
     ) -> Result<Option<String>, SecretsError> {
-        self.ensure_secrets_ready()?;
         let name = mcp_name(server, user);
         let Some(sealed) = self.store.secret(&name).await? else {
             return Ok(None);
@@ -500,7 +433,6 @@ impl Secrets {
         server: Id,
         user: Option<Id>,
     ) -> Result<bool, SecretsError> {
-        self.ensure_secrets_ready()?;
         if self.store.secret(&mcp_name(server, user)).await?.is_some() {
             return Ok(true);
         }
@@ -537,7 +469,6 @@ impl Secrets {
         server: Id,
         user: Option<Id>,
     ) -> Result<Option<(StoredMcpCredential, Vec<u8>)>, SecretsError> {
-        self.ensure_secrets_ready()?;
         // A static token wins when both rows somehow exist: the manual attach
         // that wrote it also removed the OAuth row, and a stale OAuth row must
         // not override the credential a person most recently supplied.
@@ -571,7 +502,6 @@ impl Secrets {
         expected: &[u8],
         credential: &StoredMcpCredential,
     ) -> Result<bool, SecretsError> {
-        self.ensure_secrets_ready()?;
         let name = mcp_credential_name(credential, server, user);
         let sealed = self.seal_named(&name, credential.encode().as_bytes())?;
         Ok(self.store.replace_secret(&name, expected, sealed).await?)
@@ -584,7 +514,6 @@ impl Secrets {
         server: Id,
         value: &str,
     ) -> Result<(), SecretsError> {
-        self.ensure_secrets_ready()?;
         let name = mcp_oauth_client_name(server);
         let sealed = self.seal_named(&name, value.as_bytes())?;
         self.store.put_secret(name, sealed).await?;
@@ -599,7 +528,6 @@ impl Secrets {
         user: Option<Id>,
         value: &str,
     ) -> Result<(), SecretsError> {
-        self.ensure_secrets_ready()?;
         let name = mcp_oauth_token_name(server, user);
         let sealed = self.seal_named(&name, value.as_bytes())?;
         self.store.put_secret(name, sealed).await?;
@@ -614,7 +542,6 @@ impl Secrets {
         user: Option<Id>,
         credential: &StoredMcpCredential,
     ) -> Result<(), SecretsError> {
-        self.ensure_secrets_ready()?;
         let name = mcp_credential_name(credential, server, user);
         let sealed = self.seal_named(&name, credential.encode().as_bytes())?;
         self.store.put_secret(name, sealed).await?;
@@ -629,7 +556,6 @@ impl Secrets {
         &self,
         server: Id,
     ) -> Result<Option<OAuthClientSecret>, SecretsError> {
-        self.ensure_secrets_ready()?;
         let name = mcp_oauth_client_name(server);
         let Some(sealed) = self.store.secret(&name).await? else {
             return Ok(None);
@@ -648,7 +574,6 @@ impl Secrets {
         auth_method: OAuthTokenAuthMethod,
         client_secret: &str,
     ) -> Result<(), SecretsError> {
-        self.ensure_secrets_ready()?;
         let name = mcp_oauth_client_name(server);
         let value = OAuthClientSecret {
             v: 1,
@@ -736,7 +661,6 @@ impl Secrets {
         &self,
         names: &[String],
     ) -> Result<std::collections::HashMap<String, Result<String, SecretsError>>, SecretsError> {
-        self.ensure_secrets_ready()?;
         let rows = self.store.secrets_for(names).await?;
         let mut opened = std::collections::HashMap::with_capacity(rows.len());
         for (name, sealed) in rows {
@@ -754,7 +678,6 @@ impl Secrets {
         name: &str,
         value: &[u8],
     ) -> Result<Vec<u8>, SecretsError> {
-        self.ensure_secrets_ready()?;
         self.seal_named(name, value)
     }
 
@@ -769,7 +692,6 @@ impl Secrets {
         name: &str,
         value: &[u8],
     ) -> Result<(), SecretsError> {
-        self.ensure_secrets_ready()?;
         let ciphertext = self.seal_named_secret(name, value)?;
         self.store.put_secret(name.to_owned(), ciphertext).await?;
         Ok(())
@@ -778,7 +700,6 @@ impl Secrets {
     /// Removes one named auxiliary secret. An absent row is already clean, so
     /// a repeated cleanup of a stopped process is safe.
     pub(crate) async fn delete_named_secret(&self, name: &str) -> Result<(), SecretsError> {
-        self.ensure_secrets_ready()?;
         self.store.delete_secret(name.to_owned()).await?;
         Ok(())
     }
@@ -788,7 +709,6 @@ impl Secrets {
         &self,
         name: &str,
     ) -> Result<Option<String>, SecretsError> {
-        self.ensure_secrets_ready()?;
         let Some(sealed) = self.store.secret(name).await? else {
             return Ok(None);
         };
@@ -806,8 +726,6 @@ impl Secrets {
     /// A missing key is the only case that writes a new one, so rotation never
     /// silently invalidates every browser subscription.
     pub async fn vapid_private_key(&self) -> Result<[u8; VAPID_BYTES], SecretsError> {
-        self.ensure_legacy_import_ready(&self.legacy_vapid_path)
-            .await?;
         let name = "vapid".to_owned();
         let mut key = [0_u8; VAPID_BYTES];
         loop {
@@ -826,10 +744,6 @@ impl Secrets {
 
     /// Returns the one token a Worker keeps, creating it on first use.
     pub async fn worker_token(&self, computer: Id) -> Result<String, SecretsError> {
-        self.ensure_legacy_import_ready(
-            &self.legacy_workers_root.join(format!("{computer}.token")),
-        )
-        .await?;
         let name = worker_name(computer);
         let candidate = self.seal_named(&name, crate::identity::ticket::secret().as_bytes())?;
         let sealed = self.store.get_or_create_secret(name, candidate).await?;
@@ -843,7 +757,6 @@ impl Secrets {
         computer: Id,
         secret: &SshSecret,
     ) -> Result<SecretWrite, SecretsError> {
-        self.ensure_secrets_ready()?;
         let name = ssh_credential_name(computer);
         let value = Zeroizing::new(serde_json::to_vec(secret).map_err(|_| SecretsError::Encrypt)?);
         let ciphertext = self.seal_named(&name, value.as_slice())?;
@@ -855,7 +768,6 @@ impl Secrets {
         &self,
         computer: Id,
     ) -> Result<SecretWrite, SecretsError> {
-        self.ensure_secrets_ready()?;
         Ok(SecretWrite::Delete {
             name: ssh_credential_name(computer),
         })
@@ -869,7 +781,6 @@ impl Secrets {
         &self,
         computer: Id,
     ) -> Result<Option<SshSecret>, SecretsError> {
-        self.ensure_secrets_ready()?;
         let name = ssh_credential_name(computer);
         let Some(sealed) = self.store.secret(&name).await? else {
             return Ok(None);
@@ -942,23 +853,6 @@ impl Secrets {
         self.open_with_aad(sealed, &secret_aad(&self.space_scope, name))
     }
 
-    /// Opens a pre-v33 auxiliary file, which used no associated data.
-    pub(crate) fn open_legacy(&self, sealed: &[u8]) -> Result<Vec<u8>, SecretsError> {
-        self.open_with_aad(sealed, &[])
-    }
-
-    /// Seals a pre-v33 test fixture with the former empty associated data.
-    #[cfg(feature = "test-support")]
-    pub fn seal_legacy_for_test(&self, plaintext: &[u8]) -> Result<Vec<u8>, SecretsError> {
-        self.seal(plaintext)
-    }
-
-    /// Seals a value only this Space can read back.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn seal(&self, plaintext: &[u8]) -> Result<Vec<u8>, SecretsError> {
-        self.seal_with_aad(plaintext, &[])
-    }
-
     fn seal_with_aad(&self, plaintext: &[u8], aad: &[u8]) -> Result<Vec<u8>, SecretsError> {
         crypto::seal(&self.key, plaintext, aad).map_err(|error| match error {
             crypto::CryptoError::Key => SecretsError::Key,
@@ -993,7 +887,7 @@ async fn load_enveloped_master_key(
     let master_key = if let Some(key) = existing_master_key(home)? {
         key
     } else {
-        if store.has_encrypted_rows().await? || crate::legacy::has_sealed_files(home)? {
+        if store.has_encrypted_rows().await? {
             return Err(SecretsError::MissingMasterKey);
         }
         let mut key = [0_u8; KEY_BYTES];
@@ -1088,7 +982,7 @@ pub async fn open_secret_read_only_with_kek(
     let Some(sealed) = store.secret(name).await? else {
         return Ok(None);
     };
-    let secrets = Secrets::from_key(home, store, scope, key)?;
+    let secrets = Secrets::from_key(store, scope, key)?;
     let plain = secrets.open_named(name, &sealed)?;
     String::from_utf8(plain)
         .map(Some)
@@ -1526,11 +1420,6 @@ pub enum SecretsError {
     /// Encrypted rows exist but their master key is absent.
     #[error("the Space has encrypted values but no master key")]
     MissingMasterKey,
-    /// A legacy file still owns this secret until its import is repaired.
-    #[error(
-        "cannot generate a replacement while {0} awaits legacy import; repair or remove the legacy file"
-    )]
-    LegacyImportPending(String),
     /// The database cannot store or return the credential.
     #[error("cannot use the credential database: {0}")]
     Database(#[from] neha_record_sql::store::StoreError),

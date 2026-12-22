@@ -297,7 +297,6 @@ fn main() {
         neha::surface::SkillAdd,
         neha::surface::SkillAddScript,
         neha::surface::SkillUpdate,
-        neha::surface::ModelSpec,
         neha::surface::ModelOverrides,
         neha::surface::ModelFieldSources,
         neha::surface::ThinkingOverride,

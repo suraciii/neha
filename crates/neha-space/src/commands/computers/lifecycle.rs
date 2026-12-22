@@ -655,18 +655,11 @@ async fn stop_computer_runs(
     if runs.is_empty() {
         return Ok(Vec::new());
     }
-    // The cancelled ends and the commands they settle commit together, so a
-    // retry of this stop reads one end rather than a half-stopped set.
+    // The cancelled ends commit together, so a retry of this stop reads one
+    // end rather than a half-stopped set.
     let mut drafts = Vec::new();
-    let mut confirmations = Vec::new();
     for run in &runs {
-        let (mut ended, confirmation) = stop_end_events(context, run).await?;
-        confirmations.extend(maybe_settle_legacy_command(
-            run.settles_command,
-            run.command,
-            confirmation,
-        ));
-        drafts.append(&mut ended);
+        drafts.extend(stop_end_events(context, run).await?);
     }
     let mut identity = Vec::new();
     for run in &runs {
@@ -683,13 +676,13 @@ async fn stop_computer_runs(
         ],
     );
     let stopped = runs.iter().map(|run| run.id).collect::<Vec<_>>();
-    let appended = append_confirming(
+    let appended = append(
         context.store,
         command,
         format!("computer-force-stop-runs:{computer}"),
         drafts,
         Some(json!({"computer": computer, "runs": stopped})),
-        confirmations,
+        None,
     )
     .await?;
     let mut bots = runs.iter().map(|run| run.bot).collect::<Vec<_>>();

@@ -440,14 +440,6 @@ async fn a_restart_answers_an_interrupted_run() {
             "I could not continue after the interruption: step 1 has no recorded reply."
         );
     }
-    let recorded = running
-        .test_fields()
-        .store
-        .command(command)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(recorded.result.unwrap()["status"], "failed");
     running.shutdown().await;
 }
 
@@ -516,7 +508,6 @@ async fn a_restart_notifies_about_the_run_it_fails() {
         .append(AppendRequest::new(command, "seed", drafts))
         .await
         .unwrap();
-    store.close().await.unwrap();
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -545,22 +536,20 @@ async fn a_restart_notifies_about_the_run_it_fails() {
         String::from_utf8_lossy(&request).to_lowercase()
     });
 
-    let state = home.root().join("state");
-    std::fs::create_dir_all(&state).unwrap();
-    std::fs::write(
-        state.join("push.json"),
-        serde_json::json!({
-            "subscriptions": [{
-                "endpoint": format!("http://{address}/push"),
-                "p256dh": P256DH,
-                "auth": AUTH,
-                "account": user,
-                "session": registered,
-            }],
-        })
-        .to_string(),
-    )
-    .unwrap();
+    // A push registration belongs to a Control Plane Session; this projected
+    // fixture names one directly and never writes a Space-local Session row.
+    store
+        .save_push_subscriptions(vec![neha_record_sql::store::StoredPushSubscription {
+            endpoint: format!("http://{address}/push"),
+            account_id: user.to_string(),
+            session_id: Some(registered.to_string()),
+            p256dh: P256DH.to_owned(),
+            auth: AUTH.to_owned(),
+            created_at: 1,
+        }])
+        .await
+        .unwrap();
+    store.close().await.unwrap();
 
     let running = crate::start(home, 0).await.unwrap();
     neha_space::test_support::server::register_test_session(
@@ -1876,12 +1865,11 @@ async fn a_queued_run_uses_the_default_it_sees_at_start() {
             name: None,
             selected_models: Vec::new(),
             enabled_models: Vec::new(),
-            declarations: Vec::new(),
             metadata_vendor: None,
             protocol: ProviderProtocol::ChatCompletions,
             base_url: "http://127.0.0.1:1/v1".to_owned(),
             api_key: "sk-test".to_owned(),
-            models: vec![model_spec("alpha", false, true, Vec::new())],
+            declarations: vec![model_spec("alpha", false, true, Vec::new())],
             default_model: Some("alpha".to_owned()),
             thinking: None,
             vendor: None,
@@ -2017,12 +2005,11 @@ async fn a_started_run_keeps_its_provider_snapshot_after_a_removal() {
             name: None,
             selected_models: Vec::new(),
             enabled_models: Vec::new(),
-            declarations: Vec::new(),
             metadata_vendor: None,
             protocol: ProviderProtocol::ChatCompletions,
             base_url: format!("http://{addr}/v1"),
             api_key: "sk-test".to_owned(),
-            models: vec![model_spec("alpha", false, true, Vec::new())],
+            declarations: vec![model_spec("alpha", false, true, Vec::new())],
             default_model: Some("alpha".to_owned()),
             thinking: None,
             vendor: None,

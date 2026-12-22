@@ -112,10 +112,6 @@ async fn seed_space(root: &Path, id: Id) -> Seed {
     .execute(&mut database)
     .await
     .unwrap();
-    sqlx::query("INSERT OR IGNORE INTO meta (key, value) VALUES ('legacy_import_done', '1')")
-        .execute(&mut database)
-        .await
-        .unwrap();
     database.close().await.unwrap();
     drop(secrets);
     Arc::try_unwrap(store)

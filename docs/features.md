@@ -20,7 +20,6 @@ NEHA_FEATURE_CHANNEL_WEIXIN=force_off
 
 - `true` or `false` sets the deployment default (`1`/`0`/`yes`/`no`/`on`/`off` are also accepted).
 - `force_off` locks a flag off at the Deployment boundary; no User or Space override can turn it back on.
-- `NEHA_CHANNEL_WEIXIN_ENABLED` stays supported as a legacy alias for `channel_weixin`.
 - Unknown flag keys warn and are ignored when `NEHA_ENV=production` (the default), and fail startup when `NEHA_ENV=development`.
 
 ## Experimental features in Settings

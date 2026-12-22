@@ -216,15 +216,6 @@ impl MockK8s {
             .push_back(resource.to_owned());
     }
 
-    /// Makes the next patch of one resource fail with a backend error.
-    pub fn fail_next_patch(&self, resource: &str) {
-        self.state
-            .lock()
-            .expect("mock Kubernetes state")
-            .patch_failures
-            .push_back(resource.to_owned());
-    }
-
     /// Rejects watch requests for one resource with `status`; lists still work.
     pub fn reject_watch_requests(&self, resource: &str, status: u16) {
         self.state

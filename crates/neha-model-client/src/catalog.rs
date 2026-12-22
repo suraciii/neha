@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use flate2::read::GzDecoder;
 use neha::catalog::CatalogConfig;
 use neha::model::{SpeechRole, speech_role_for_name};
-use neha::surface::{ModelSpec, ProviderProtocol, Thinking, ThinkingApi, ThinkingLevel};
+use neha::surface::{ProviderProtocol, Thinking, ThinkingApi, ThinkingLevel};
 use neha::usage::{ModelPricing, TierPricing, usd_f64_to_micro_usd};
 use neha_net::net::SecurityPolicy;
 use reqwest::StatusCode;
@@ -810,32 +810,6 @@ impl CatalogProvider {
         self.protocol().is_some()
             && self.base_url().is_some()
             && self.default_model_name().is_some()
-    }
-
-    /// Returns the provider's Models as the Space declares them.
-    ///
-    /// The thinking mapping follows the protocol the Space will speak to the
-    /// Provider, which an Admin's override may change from the vendor's own.
-    #[must_use]
-    pub fn models_for_space(&self, protocol: ProviderProtocol) -> Vec<ModelSpec> {
-        self.models
-            .values()
-            .map(|model| {
-                let thinking = model.thinking_for(protocol);
-                ModelSpec {
-                    name: model.id.clone(),
-                    context_limit: model.context_limit,
-                    max_output: model.max_output,
-                    reads_images: model.reads_images,
-                    // A Model whose options name no value this build can send
-                    // is not offered as a thinking Model.
-                    thinks: thinking.as_ref().is_some_and(Thinking::is_thinking),
-                    tools: model.tool_call,
-                    thinking,
-                    thinking_levels: Vec::new(),
-                }
-            })
-            .collect()
     }
 
     /// Returns the Model a fresh connection should use.

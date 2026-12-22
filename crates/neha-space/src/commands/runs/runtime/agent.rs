@@ -26,7 +26,7 @@ async fn handoff_to_bot(
     };
     // A Handoff writes a Message, so it admits like every other write.
     // The dispatched action already checked the acting Member.
-    log.admit_write(true, false)
+    log.admit_write(false)
         .await
         .map_err(|error| LoopError::Record(error.to_string()))?;
     let runtime = log.plane.runtime.clone();

@@ -83,8 +83,8 @@ async fn edit(
         return Ok(ToolOutput::full(answer));
     }
     // This call records a save but never passes `action_started`, so it owns
-    // both first-layer checks: the acting Member and the write freeze.
-    log.admit_write(true, true)
+    // the acting Member check.
+    log.admit_write(true)
         .await
         .map_err(|error| LoopError::Record(error.to_string()))?;
     // The command surface takes the same Group lock, so a client's save and

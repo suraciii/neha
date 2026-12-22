@@ -21,7 +21,6 @@ impl ContractFixture for SqliteFixture {
         let identity = Arc::new(Identity::open(&home).await.unwrap());
         ContractStores {
             _directory: directory,
-            home,
             store,
             identity,
         }

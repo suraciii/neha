@@ -32,7 +32,7 @@ use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::task::JoinHandle;
 
 use crate::presence::NoticeKind;
-use crate::secrets::{Secrets, SecretsError};
+use crate::secrets::Secrets;
 use neha_record::state::{ContainerKind, HasGrants, SharedState, State, StateAccess};
 use neha_record_sql::store::ProjectedStore;
 #[cfg(test)]
@@ -278,9 +278,6 @@ pub(crate) struct Push {
     subscriptions_loaded: AtomicBool,
     /// Whether both the stored subscription set and the VAPID key have been loaded.
     loaded: AtomicBool,
-    /// A pending legacy import keeps push off until the operator repairs the
-    /// legacy files and the Space restarts.
-    legacy_pending: bool,
     /// The VAPID signing key and public key, loaded with the subscription set.
     vapid: Mutex<Option<VapidKey>>,
     /// The VAPID contact URI: the public origin, or a local placeholder.
@@ -347,15 +344,6 @@ impl Push {
         contact: String,
         client: Arc<OnceLock<Arc<reqwest::Client>>>,
     ) -> Arc<Self> {
-        let legacy_pending = secrets.legacy_import_pending();
-        if legacy_pending {
-            tracing::warn!(
-                target: "neha::push",
-                event = "push.disabled",
-                reason = "legacy_import_pending",
-                "web push is disabled; repair or remove secrets/vapid.key and the other legacy files"
-            );
-        }
         let push = Self {
             database,
             secrets,
@@ -363,7 +351,6 @@ impl Push {
             loading: tokio::sync::Mutex::new(()),
             subscriptions_loaded: AtomicBool::new(false),
             loaded: AtomicBool::new(false),
-            legacy_pending,
             vapid: Mutex::new(None),
             contact,
             client,
@@ -380,11 +367,11 @@ impl Push {
     /// Loads only the stored subscription rows, deferring VAPID key generation
     /// until push status, subscription writes, or an actual delivery needs it.
     async fn ensure_subscriptions_loaded(&self) {
-        if self.legacy_pending || self.subscriptions_loaded.load(Ordering::Acquire) {
+        if self.subscriptions_loaded.load(Ordering::Acquire) {
             return;
         }
         let _loading = self.loading.lock().await;
-        if self.legacy_pending || self.subscriptions_loaded.load(Ordering::Acquire) {
+        if self.subscriptions_loaded.load(Ordering::Acquire) {
             return;
         }
         let store = match self.load_subscriptions().await {
@@ -411,11 +398,11 @@ impl Push {
     /// table on the same database are retried, and the load is single-flight
     /// so concurrent requests cannot install two different snapshots.
     async fn ensure_loaded(&self) {
-        if self.legacy_pending || self.loaded.load(Ordering::Acquire) {
+        if self.loaded.load(Ordering::Acquire) {
             return;
         }
         let _loading = self.loading.lock().await;
-        if self.legacy_pending || self.loaded.load(Ordering::Acquire) {
+        if self.loaded.load(Ordering::Acquire) {
             return;
         }
         let loaded_store = if !self.subscriptions_loaded.load(Ordering::Acquire) {
@@ -450,23 +437,13 @@ impl Push {
                 }
             },
             Err(error) => {
-                if matches!(error, SecretsError::LegacyImportPending(_)) {
-                    tracing::warn!(
-                        target: "neha::push",
-                        event = "push.disabled",
-                        reason = "legacy_import_pending",
-                        error = %error,
-                        "repair or remove the legacy VAPID key"
-                    );
-                } else {
-                    tracing::warn!(
-                        target: "neha::push",
-                        event = "push.disabled",
-                        reason = "vapid_key",
-                        error_kind = "secrets",
-                        "web push stays unavailable until a later load succeeds"
-                    );
-                }
+                tracing::warn!(
+                    target: "neha::push",
+                    event = "push.disabled",
+                    reason = "vapid_key",
+                    error = %error,
+                    "web push stays unavailable until a later load succeeds"
+                );
                 return;
             }
         };
@@ -532,9 +509,6 @@ impl Push {
     /// database is reachable again.
     pub(crate) async fn status(&self) -> Option<Status> {
         self.ensure_loaded().await;
-        if self.legacy_pending {
-            return None;
-        }
         let key = self
             .vapid
             .lock()
@@ -689,14 +663,14 @@ impl Push {
     }
 
     fn subscriptions_writable(&self) -> Result<(), SubscribeError> {
-        if self.legacy_pending || !self.subscriptions_loaded.load(Ordering::Acquire) {
+        if !self.subscriptions_loaded.load(Ordering::Acquire) {
             return Err(SubscribeError::Store);
         }
         Ok(())
     }
 
     fn writable(&self) -> Result<(), SubscribeError> {
-        if self.legacy_pending || !self.loaded.load(Ordering::Acquire) {
+        if !self.loaded.load(Ordering::Acquire) {
             return Err(SubscribeError::Store);
         }
         Ok(())
@@ -834,7 +808,7 @@ impl Push {
         suppressed: bool,
     ) -> Readiness {
         self.ensure_loaded().await;
-        if self.legacy_pending || !self.loaded.load(Ordering::Acquire) {
+        if !self.loaded.load(Ordering::Acquire) {
             return Readiness::Muted;
         }
         let store = self.store.lock().await;

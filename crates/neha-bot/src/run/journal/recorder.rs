@@ -1066,8 +1066,7 @@ impl Recorder for RunRecorder<'_> {
             || self
                 .mcp
                 .mcp_tool(&call.tool)
-                .is_some_and(|tool| tool.computer.is_some())
-            || neha_record::state::approvals::is_legacy_computer_mcp_card(&approval);
+                .is_some_and(|tool| tool.computer.is_some());
         if computer_mcp {
             let Some(tool) = self
                 .mcp
@@ -1547,15 +1546,15 @@ impl Recorder for RunRecorder<'_> {
             return Ok(ToolOutput::full(answer));
         }
         // A fresh memory write appends the Bot's own record entry, so it
-        // crosses the same write gate as any other Space mutation. `list` is a
-        // read and does not. This path does not pass `action_started`, so the
-        // gate owns the member check too.
+        // crosses the same admission gate as any other Space mutation; `list`
+        // is a read and needs no admission. This path does not pass
+        // `action_started`, so the gate owns the member check too.
         if matches!(
             request,
             MemoryCall::Remember { .. } | MemoryCall::Forget { .. }
         ) {
             self.log
-                .admit_write(true, true)
+                .admit_write(true)
                 .await
                 .map_err(|error| LoopError::Record(error.to_string()))?;
         }
@@ -1940,7 +1939,7 @@ impl Recorder for RunRecorder<'_> {
         // never writes a second event. The Space rebuilds the schemas from the
         // catalog, so a resumed Run reads the tools it had before the wait.
         // The catalog resolves both MCP model names and built-in canonical
-        // names, so an old `load_mcp_tools` answer restores the same way.
+        // names.
         if let Some(answer) = self.recorded_answer(step, call)? {
             // A replayed on-demand Computer MCP load must start the server
             // again so its schemas rebuild; a missing name only costs the

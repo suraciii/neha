@@ -367,10 +367,16 @@ test("a pre-PR5 Space lazily bootstraps, signs in via an independent root view, 
   fs.writeFileSync(
     path.join(computerDir, "computer.json"),
     JSON.stringify({
-      space_url: SPACE,
-      computer: "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
-      token: "never expose this",
-      workspace: path.join(shell.home, "workspace-cli"),
+      version: 2,
+      spaces: [
+        {
+          space_key: SPACE,
+          space_url: SPACE,
+          computer: "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+          token: "never expose this",
+          workspace: path.join(shell.home, "workspace-cli"),
+        },
+      ],
     }),
   );
   const rootList = await shell.ipc.get("desktop:spaces-list")({ sender: rootView.webContents });
@@ -406,10 +412,16 @@ test("a pre-PR5 Space lazily bootstraps, signs in via an independent root view, 
   fs.writeFileSync(
     path.join(desktopComputerDir, "computer.json"),
     JSON.stringify({
-      space_url: SPACE,
-      computer: "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a61",
-      token: "desktop token",
-      workspace: path.join(shell.home, "workspace-desktop"),
+      version: 2,
+      spaces: [
+        {
+          space_key: SPACE,
+          space_url: SPACE,
+          computer: "0192a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a61",
+          token: "desktop token",
+          workspace: path.join(shell.home, "workspace-desktop"),
+        },
+      ],
     }),
   );
   assert.equal(

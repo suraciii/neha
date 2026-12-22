@@ -1,42 +1,4 @@
-//! MCP tool read-only classification and legacy Computer MCP card derivation.
-
-use neha_record::state::ApprovalView;
-
-use crate::error::BotError;
-
-use super::DerivedRule;
-
-/// The server-scoped rule a legacy Computer MCP card makes.
-///
-/// Before Computer MCP cards carried their synthetic server id, their summary
-/// was `computer:<server>: <tool>` and `server` was absent. Falling through
-/// to the built-in derivation would write a serverless Allow for a same-named
-/// built-in tool (for example `app_act` or `browser_act`), so such a card
-/// either resolves its exact synthetic server here or fails safely without
-/// writing a rule.
-pub(super) fn legacy_computer_mcp_derived(
-    view: &ApprovalView,
-) -> Result<Option<DerivedRule>, BotError> {
-    if !neha_record::state::approvals::is_legacy_computer_mcp_card(view) {
-        return Ok(None);
-    }
-    let Some(server) = neha_record::state::approvals::legacy_computer_mcp_server(view) else {
-        return Err(BotError::invalid_argument(
-            "this approval was recorded before Computer MCP rules named their server; allow it once and try again",
-        ));
-    };
-    Ok(Some(DerivedRule {
-        tool: view.tool.clone(),
-        command_prefix: None,
-        path_prefix: None,
-        server: Some(neha::computer::computer_mcp_server_id(
-            view.computer,
-            server,
-        )),
-        skill: None,
-        script: None,
-    }))
-}
+//! MCP tool read-only classification.
 
 /// The verbs that name an action changing something outside the reader.
 const WRITE_VERBS: [&str; 94] = [

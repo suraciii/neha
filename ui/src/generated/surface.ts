@@ -2239,48 +2239,6 @@ vendor: string,
 model: string, } | { "kind": "discovered" } | { "kind": "fallback" } | { "kind": "legacy" };
 
 /**
- * A Model as the Admin declares it.
- */
-export type ModelSpec = {
-/**
- * The model name the provider expects.
- */
-name: string,
-/**
- * The context window in tokens.
- */
-context_limit: number,
-/**
- * The largest output in tokens.
- */
-max_output: number,
-/**
- * Whether the Model reads images.
- */
-reads_images: boolean,
-/**
- * Whether the Model can think before it answers.
- */
-thinks?: boolean,
-/**
- * Whether the Model can call tools.
- */
-tools?: boolean,
-/**
- * The value each thinking level sends to the Provider API.
- *
- * An absent mapping keeps the legacy `thinking_levels` reading below.
- */
-thinking?: Thinking | null,
-/**
- * The thinking levels the Model supports; empty means every level.
- *
- * This is the field a client written before `thinking` sends; the Space
- * materializes it against its protocol's default values.
- */
-thinking_levels?: Array<ThinkingLevel>, };
-
-/**
  * The built-in directory and configured indexes, with the packages they offer.
  *
  * When enabled, the built-in directory comes first, followed by the configured
@@ -2902,15 +2860,8 @@ base_url: string,
  */
 api_key: string,
 /**
- * The Models this Provider offers, empty only when discovery is asked.
- *
- * A client written before sparse declarations existed sends this list and
- * every value in it is read as the Admin's explicit choice.
- */
-models: Array<ModelSpec>,
-/**
- * The Models a current client declares, with only the fields the Admin
- * states. It is mutually exclusive with `models` and `discover`.
+ * The Models the client declares, with only the fields the Admin states.
+ * It is mutually exclusive with `discover`.
  */
 declarations?: Array<ModelDeclaration>,
 /**

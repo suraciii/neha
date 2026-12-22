@@ -30,7 +30,6 @@ use super::RawEventPage;
 use super::archive::{self, WorkspaceArchiveRow};
 use super::background;
 #[cfg(any(test, feature = "test-support"))]
-use super::legacy_marker_fails_for_test;
 #[cfg(any(test, feature = "test-support"))]
 use super::read::{HistoryRequest, HistorySnapshot};
 use super::read::{ReadRequest, ReadResponse};
@@ -42,8 +41,8 @@ use super::{
     AppendPlanner, AppendRequest, AppendResult, CommandRecord, EventPage, MemberQuotaWrite,
     PlannedAppend, Projection, QuotaPolicyWrite, ReadBackend, ReasoningSummary, RecordBackend,
     Routing, RoutingIds, StoreError, StoreReader, StoredChannelConnection, StoredPushSubscription,
-    StoredReasoning, StoredRunMetadata, StoredSecret, StoredVaultValue, append, auxiliary, billing,
-    channel, projection_metadata, reads,
+    StoredReasoning, StoredRunMetadata, StoredVaultValue, append, auxiliary, billing, channel,
+    projection_metadata, reads,
 };
 use neha_record::state::cold_read::{ColdReadBatch, ColdReadError, ColdReadRequest};
 
@@ -519,21 +518,6 @@ impl RecordBackend for SqliteStore {
     }
     fn runtime_projection_rebuild_supported(&self) -> bool {
         true
-    }
-
-    fn legacy_import_done(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
-        Box::pin(async move {
-            (async move {
-                #[cfg(any(test, feature = "test-support"))]
-                if legacy_marker_fails_for_test(&self.database_path) {
-                    return Err(corrupt("legacy import marker read failed for a test"));
-                }
-                let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-                auxiliary::legacy_import_done(&mut read.exec()).await
-            })
-            .await
-            .map_err(StoreError::from)
-        })
     }
 
     fn background_processes_ready(&self) -> BoxFuture<'_, Result<bool, StoreError>> {

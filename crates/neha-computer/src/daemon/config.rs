@@ -19,9 +19,7 @@ pub struct Config {
     ///
     /// A Local Space reached through its own browser hostname keeps
     /// `http://neha-<hash>.localhost` without the port that changes at every
-    /// start; every other Space keeps its whole origin. A version 1 pairing
-    /// predates the key, so a missing one is derived from `space_url` on read.
-    #[serde(default)]
+    /// start; every other Space keeps its whole origin.
     pub space_key: String,
     /// The Space's base URL.
     pub space_url: String,

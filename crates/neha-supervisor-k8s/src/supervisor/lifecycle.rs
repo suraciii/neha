@@ -178,7 +178,7 @@ impl Supervisor {
     }
 
     /// Promotes each acquired generation only after a fresh Reflector resync,
-    /// then runs the legacy scan and periodic reconciliation while it is live.
+    /// then runs periodic reconciliation while it is live.
     async fn run_leader_work(self: Arc<Self>) {
         let mut last_generation = 0_u64;
         loop {
@@ -222,11 +222,10 @@ impl Supervisor {
         }
     }
 
-    /// Runs the per-Leader-generation legacy scan and periodic label reconciliation.
+    /// Runs periodic label reconciliation for one Leader generation.
     async fn run_leader_cycle(&self, token: &tokio_util::sync::CancellationToken) {
         let mut ticker = tokio::time::interval(Duration::from_secs(RECONCILE_INTERVAL_SECS));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut legacy_done = false;
         loop {
             if token.is_cancelled() {
                 return;
@@ -234,30 +233,6 @@ impl Supervisor {
             tokio::select! {
                 _ = token.cancelled() => return,
                 _ = ticker.tick() => {}
-            }
-            if !legacy_done {
-                let started = tokio::time::Instant::now();
-                match self.reconcile_legacy_once().await {
-                    Ok(()) => {
-                        legacy_done = true;
-                        tracing::info!(
-                            target: "neha::supervisor",
-                            event = "supervisor.legacy_scan_completed",
-                            elapsed_ms = started.elapsed().as_millis(),
-                            "the new Leader completed its legacy reconciliation scan"
-                        );
-                    }
-                    Err(Error::NotLeader) => return,
-                    Err(error) => {
-                        tracing::warn!(
-                            target: "neha::supervisor",
-                            event = "supervisor.legacy_scan_failed",
-                            error = %error,
-                            "the legacy reconciliation scan failed; retrying on the next cycle"
-                        );
-                        continue;
-                    }
-                }
             }
             if let Err(error) = self.reconcile_namespace().await {
                 if matches!(error, Error::NotLeader) {
@@ -287,11 +262,10 @@ impl Supervisor {
 
     /// Starts the single-replica reconciliation loop.
     ///
-    /// Without Leader election this loop first runs the full legacy scan and
-    /// retries it on each period until it succeeds, then reconciles the labeled
-    /// intents and tombstones. With Leader election enabled it returns
-    /// immediately: the promotion work in [`Self::start_leader`] owns the legacy
-    /// scan and reconciliation for each Leader generation.
+    /// Without Leader election this loop reconciles the labeled intents and
+    /// tombstones on each period. With Leader election enabled it returns
+    /// immediately: the promotion work in [`Self::start_leader`] owns
+    /// reconciliation for each Leader generation.
     pub fn spawn_reconciliation(self: Arc<Self>) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
             if self.leader_election_enabled() {
@@ -299,30 +273,8 @@ impl Supervisor {
             }
             let mut ticker = tokio::time::interval(Duration::from_secs(RECONCILE_INTERVAL_SECS));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            let mut legacy_done = false;
             loop {
                 ticker.tick().await;
-                if !legacy_done {
-                    match self.reconcile_legacy_once().await {
-                        Ok(()) => {
-                            legacy_done = true;
-                            tracing::info!(
-                                target: "neha::supervisor",
-                                event = "supervisor.legacy_scan_completed",
-                                "the single-replica Supervisor completed its legacy reconciliation scan"
-                            );
-                        }
-                        Err(Error::NotLeader) => continue,
-                        Err(error) => {
-                            tracing::warn!(
-                                target: "neha::supervisor",
-                                event = "supervisor.legacy_scan_failed",
-                                %error,
-                                "the legacy reconciliation scan failed; retrying on the next cycle"
-                            );
-                        }
-                    }
-                }
                 if let Err(error) = self.reconcile_namespace().await {
                     if matches!(error, Error::NotLeader) {
                         continue;

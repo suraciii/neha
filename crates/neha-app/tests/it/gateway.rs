@@ -654,21 +654,21 @@ async fn a_real_cluster_space_use_handshake_crosses_the_gateway() {
     transaction.commit().await.unwrap();
 
     let cli_home = directory.path().join("cli-home");
+    std::fs::create_dir_all(&cli_home).unwrap();
     let credential = cli_home.join("credential.json");
-    let state = cli_home.join("credential.json.deployment");
-    std::fs::create_dir_all(state.join("spaces")).unwrap();
     std::fs::write(
-        state.join("host.json"),
+        &credential,
         serde_json::to_vec(&serde_json::json!({
+            "version": 1,
+            "kind": "host",
             "url": root,
             "token": host_token,
             "account": account,
+            "spaces": [],
         }))
         .unwrap(),
     )
     .unwrap();
-    std::fs::write(state.join("spaces/saved.json"), "{}").unwrap();
-    std::fs::write(state.join("current-space"), "saved").unwrap();
     let output = Command::new(BIN)
         .args(["space", "use", "home"])
         .env("NEHA_CREDENTIAL", &credential)

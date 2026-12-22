@@ -1184,21 +1184,6 @@ pub async fn read_projection_snapshot(
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(ReadResponse::Approvals(approvals))
         }
-        ReadRequest::LegacyComputerMcpApprovals => {
-            let mut q = exec.sql();
-            q.push("SELECT card_json FROM approvals")
-                .push(" WHERE ")
-                .where_space()
-                .push("decided = 1 AND summary LIKE 'computer:%'")
-                .push(" ORDER BY seq ASC");
-            let approvals = exec
-                .fetch_all(q)
-                .await?
-                .into_iter()
-                .map(|row| decode_approval_card(&row.col_str(0)?))
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(ReadResponse::Approvals(approvals))
-        }
         ReadRequest::ApprovalForAction { run, action } => {
             let mut q = exec.sql();
             q.push("SELECT card_json FROM approvals")

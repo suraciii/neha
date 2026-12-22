@@ -2,8 +2,8 @@ use super::{
     BotComputer, BotCreate, BotPicture, BotPictureColour, BotUpdate, CatCoatsId, CatEarsId,
     ClientFrame, CommandCall, GrokbotGaze, GrokbotShape, GummyMaterial, McpAdd, MessageSend,
     PixelGuildCompanion, PixelGuildVariant, ProcessSessionInspect, ProcessSessionList,
-    ProcessSessionStop, ProviderAdd, ProviderProtocol, ServerFrame, Thinking, ThinkingApi,
-    ThinkingLevel, VaultSecret, VaultSet, VaultSubmission, VaultUpdate, parse_client_frame,
+    ProcessSessionStop, ProviderProtocol, ServerFrame, Thinking, ThinkingApi, ThinkingLevel,
+    VaultSecret, VaultSet, VaultSubmission, VaultUpdate, parse_client_frame,
 };
 use crate::id::Id;
 
@@ -624,20 +624,6 @@ fn provider_protocols_and_thinking_levels_round_trip() {
         );
     }
 
-    let old: ProviderAdd = serde_json::from_value(serde_json::json!({
-        "protocol": "chat_completions",
-        "base_url": "http://127.0.0.1:9000/v1",
-        "api_key": "secret",
-        "models": [{
-            "name": "test-model",
-            "context_limit": 128000,
-            "max_output": 8192,
-            "reads_images": false
-        }]
-    }))
-    .unwrap();
-    assert!(!old.models[0].thinks);
-    assert_eq!(old.thinking, None);
     let old_bot: BotCreate = serde_json::from_value(serde_json::json!({"name": "Scout"})).unwrap();
     assert_eq!(old_bot.thinking, None);
 }

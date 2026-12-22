@@ -41,7 +41,7 @@ use super::{
     MemberQuotaWrite, PlannedAppend, Projection, QuotaPolicyWrite, ReadBackend, ReasoningSummary,
     RecordBackend, Routing, RoutingIds, StoreError, StoreReader, StoredChannelConnection,
     StoredChannelDeliveredCard, StoredChannelMissedNotice, StoredPushSubscription, StoredReasoning,
-    StoredRunMetadata, StoredSecret, StoredVaultValue, WakeupContext, projected, read, sqlite,
+    StoredRunMetadata, StoredVaultValue, WakeupContext, projected, read, sqlite,
 };
 use neha_record::state::cold_read;
 
@@ -371,18 +371,6 @@ impl Store {
             .refuse_next_append_before_commit_for_test(prefix.into());
     }
 
-    /// Makes the legacy import marker read fail for one test database.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn fail_legacy_import_done_for_test(path: &Path) {
-        super::fail_legacy_import_done_for_test(path);
-    }
-
-    /// Restores legacy import marker reads after a test failure injection.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn reset_legacy_import_done_for_test(path: &Path) {
-        super::reset_legacy_import_done_for_test(path);
-    }
-
     /// Stops the writer and closes the record.
     pub async fn close(self) -> Result<(), StoreError> {
         self.backend.close().await
@@ -639,9 +627,6 @@ impl RecordBackend for Store {
     }
     fn has_encrypted_rows(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         self.backend.has_encrypted_rows()
-    }
-    fn legacy_import_done(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
-        self.backend.legacy_import_done()
     }
     fn get_or_create_secret(
         &self,
@@ -1148,13 +1133,6 @@ impl RecordBackend for Store {
     fn fail_next_push_subscription_save_for_test(&self) {
         self.backend.fail_next_push_subscription_save_for_test()
     }
-    fn import_legacy_state(
-        &self,
-        secrets: Vec<StoredSecret>,
-        subscriptions: Vec<StoredPushSubscription>,
-    ) -> BoxFuture<'_, Result<(), StoreError>> {
-        self.backend.import_legacy_state(secrets, subscriptions)
-    }
     fn refuse_next_append_matching_for_test(&self, prefix: String) {
         self.backend.refuse_next_append_matching_for_test(prefix)
     }
@@ -1173,12 +1151,6 @@ impl RecordBackend for Store {
     }
     fn projection_metadata(&self) -> BoxFuture<'_, Result<ProjectionMetadata, StoreError>> {
         self.backend.projection_metadata()
-    }
-    fn set_legacy_computer_mcp_rules_repaired_seq(
-        &self,
-        seq: Seq,
-    ) -> BoxFuture<'_, Result<(), StoreError>> {
-        self.backend.set_legacy_computer_mcp_rules_repaired_seq(seq)
     }
     fn runtime_projection_rebuild_supported(&self) -> bool {
         self.backend.runtime_projection_rebuild_supported()

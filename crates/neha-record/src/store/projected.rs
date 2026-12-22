@@ -33,7 +33,7 @@ use super::{
     ProjectionMetadata, QuotaPolicyWrite, ReadBackend, ReasoningSummary, RecordBackend, Routing,
     RoutingIds, RunCostTotals, StoreError, StoreReader, StoredChannelConnection,
     StoredChannelDeliveredCard, StoredChannelMissedNotice, StoredMemberQuota,
-    StoredPushSubscription, StoredQuotaPolicy, StoredReasoning, StoredRunMetadata, StoredSecret,
+    StoredPushSubscription, StoredQuotaPolicy, StoredReasoning, StoredRunMetadata,
     StoredVaultValue, TaskCreatedOrigin, UsageRecordRow, WakeupBaseProvider, WakeupContext, read,
 };
 
@@ -82,10 +82,6 @@ struct ProjectedStoreInner {
     write_lock: Arc<tokio::sync::Mutex<()>>,
     state: SharedState,
     cache: Arc<Mutex<ProjectionCache>>,
-    /// Watermark captured during [`ProjectedStore::open`] from its single
-    /// `projection_metadata()` read so Space startup can check it without a
-    /// second O(Hot State) query.
-    legacy_computer_mcp_rules_repaired_seq: Mutex<Option<Seq>>,
     publisher: RwLock<Option<Arc<dyn EventPublisher>>>,
     commit_reactor: RwLock<Option<CommitReactor>>,
     commit_observers: Mutex<Vec<CommitObserver>>,
@@ -115,18 +111,11 @@ impl ProjectedStore {
     /// authoritative (PostgreSQL) fail closed.
     pub async fn open(record: Arc<dyn RecordBackend>) -> Result<Arc<Self>, StoreError> {
         let metadata = record.projection_metadata().await?;
-        let repaired_seq = metadata.legacy_computer_mcp_rules_repaired_seq;
         let projected = match metadata.trust_and_hydrate(record.build_schema_version()) {
             HydratedProjectionTrust::Fresh => {
                 let wakeup = WakeupState::from_state(&State::default(), &ColdStore::complete())
                     .map_err(StoreError::Corrupt)?;
-                Self::from_state_and_wakeup(
-                    record,
-                    State::default(),
-                    Seq::ZERO,
-                    wakeup,
-                    repaired_seq,
-                )?
+                Self::from_state_and_wakeup(record, State::default(), Seq::ZERO, wakeup)?
             }
             HydratedProjectionTrust::Trusted(state) => {
                 let state = *state;
@@ -135,7 +124,7 @@ impl ProjectedStore {
                 let wakeup_data = record.reader().wakeup_hydration(wakeup_request).await?;
                 let wakeup = WakeupState::from_hot_and_projections(&state, &wakeup_data)
                     .map_err(StoreError::Corrupt)?;
-                Self::from_state_and_wakeup(record, state, metadata.last_seq, wakeup, repaired_seq)?
+                Self::from_state_and_wakeup(record, state, metadata.last_seq, wakeup)?
             }
             HydratedProjectionTrust::CatchUp { state, from_seq } => {
                 tracing::info!(
@@ -151,7 +140,7 @@ impl ProjectedStore {
                 let wakeup_data = record.reader().wakeup_hydration(wakeup_request).await?;
                 let wakeup = WakeupState::from_hot_and_projections(&state, &wakeup_data)
                     .map_err(StoreError::Corrupt)?;
-                Self::from_state_and_wakeup(record, state, seq, wakeup, repaired_seq)?
+                Self::from_state_and_wakeup(record, state, seq, wakeup)?
             }
             HydratedProjectionTrust::Rebuild(reason) => {
                 if !record.runtime_projection_rebuild_supported() {
@@ -175,7 +164,7 @@ impl ProjectedStore {
                 let wakeup_data = record.reader().wakeup_hydration(wakeup_request).await?;
                 let wakeup = WakeupState::from_hot_and_projections(&state, &wakeup_data)
                     .map_err(StoreError::Corrupt)?;
-                Self::from_state_and_wakeup(record, state, seq, wakeup, repaired_seq)?
+                Self::from_state_and_wakeup(record, state, seq, wakeup)?
             }
             HydratedProjectionTrust::Corrupt(reason) => {
                 tracing::error!(
@@ -207,7 +196,7 @@ impl ProjectedStore {
     ) -> Result<Arc<Self>, StoreError> {
         let wakeup =
             WakeupState::from_state(&state, &ColdStore::complete()).map_err(StoreError::Corrupt)?;
-        Self::from_state_and_wakeup(record, state, seq, wakeup, None)
+        Self::from_state_and_wakeup(record, state, seq, wakeup)
     }
 
     fn from_state_and_wakeup(
@@ -215,7 +204,6 @@ impl ProjectedStore {
         state: State,
         seq: Seq,
         wakeup: WakeupState,
-        legacy_computer_mcp_rules_repaired_seq: Option<Seq>,
     ) -> Result<Arc<Self>, StoreError> {
         let wakeup_record = Arc::clone(&record);
         let write_lock = Arc::new(tokio::sync::Mutex::new(()));
@@ -230,9 +218,6 @@ impl ProjectedStore {
                     wakeup_dirty: false,
                     valid: true,
                 })),
-                legacy_computer_mcp_rules_repaired_seq: Mutex::new(
-                    legacy_computer_mcp_rules_repaired_seq,
-                ),
                 state: SharedState::new(state, Arc::clone(&fatal)),
                 publisher: RwLock::new(None),
                 commit_reactor: RwLock::new(None),
@@ -612,37 +597,6 @@ impl ProjectedStore {
     #[must_use]
     pub fn seq(&self) -> Seq {
         self.inner.cache.lock().expect("projection cache").seq
-    }
-
-    /// Returns the legacy Computer MCP rule-repair watermark captured during
-    /// [`ProjectedStore::open`] (or recorded via
-    /// [`Self::set_legacy_computer_mcp_rules_repaired_seq`]) without issuing
-    /// another `projection_metadata()` query.
-    #[must_use]
-    pub fn legacy_computer_mcp_rules_repaired_seq(&self) -> Option<Seq> {
-        *self
-            .inner
-            .legacy_computer_mcp_rules_repaired_seq
-            .lock()
-            .expect("legacy repair watermark lock")
-    }
-
-    /// Persists the one-time watermark of a completed legacy Computer MCP
-    /// serverless-rule repair pass and updates the in-memory copy.
-    pub async fn set_legacy_computer_mcp_rules_repaired_seq(
-        &self,
-        seq: Seq,
-    ) -> Result<(), StoreError> {
-        self.inner
-            .record
-            .set_legacy_computer_mcp_rules_repaired_seq(seq)
-            .await?;
-        *self
-            .inner
-            .legacy_computer_mcp_rules_repaired_seq
-            .lock()
-            .expect("legacy repair watermark lock") = Some(seq);
-        Ok(())
     }
 
     /// Returns a snapshot of the small wakeup cache for equivalence tests.
@@ -1398,9 +1352,6 @@ impl RecordBackend for ProjectedStore {
     fn has_encrypted_rows(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         self.inner.record.has_encrypted_rows()
     }
-    fn legacy_import_done(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
-        self.inner.record.legacy_import_done()
-    }
     fn get_or_create_secret(
         &self,
         name: String,
@@ -1956,15 +1907,6 @@ impl RecordBackend for ProjectedStore {
             .record
             .fail_next_push_subscription_save_for_test()
     }
-    fn import_legacy_state(
-        &self,
-        secrets: Vec<StoredSecret>,
-        subscriptions: Vec<StoredPushSubscription>,
-    ) -> BoxFuture<'_, Result<(), StoreError>> {
-        self.inner
-            .record
-            .import_legacy_state(secrets, subscriptions)
-    }
     fn refuse_next_append_matching_for_test(&self, _prefix: String) {
         self.inner
             .record
@@ -1985,12 +1927,6 @@ impl RecordBackend for ProjectedStore {
     }
     fn projection_metadata(&self) -> BoxFuture<'_, Result<ProjectionMetadata, StoreError>> {
         self.inner.record.projection_metadata()
-    }
-    fn set_legacy_computer_mcp_rules_repaired_seq(
-        &self,
-        seq: Seq,
-    ) -> BoxFuture<'_, Result<(), StoreError>> {
-        Box::pin(self.set_legacy_computer_mcp_rules_repaired_seq(seq))
     }
     fn runtime_projection_rebuild_supported(&self) -> bool {
         self.inner.record.runtime_projection_rebuild_supported()

@@ -185,7 +185,7 @@ pub(crate) async fn apply_invitation_landing(
     context.management_held = true;
     // A closed or frozen Space, or an inactive inviter that raced the read
     // above, skips the Grant; the member has still joined safely.
-    if crate::commands::admit_write_gate(&context, inviter.id, true, false)
+    if crate::commands::admit_write_gate(&context, inviter.id, false)
         .await
         .is_err()
     {

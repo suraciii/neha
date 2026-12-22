@@ -342,10 +342,10 @@ pub(super) async fn computer_pair(
         })?;
 
     // Pairing writes a Computer and its credential, so it crosses the same
-    // write gate as the command surface: a pending legacy import or an
-    // inactive owner refuses the ticket before anything is recorded.
+    // write gate as the command surface: an inactive owner refuses the ticket
+    // before anything is recorded.
     let context = server.command_context();
-    crate::commands::admit_write_gate(&context, owner, true, true).await?;
+    crate::commands::admit_write_gate(&context, owner, true).await?;
 
     let account = server
         .identity

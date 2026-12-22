@@ -557,9 +557,9 @@ async fn record_paired_computer(
 ) -> Result<Id, ApiError> {
     let context = server.command_context();
     // Pairing writes a Computer and its credential, so it crosses the same
-    // write gate as the command surface: a pending legacy import or an
-    // inactive owner refuses the token before anything is recorded.
-    crate::commands::admit_write_gate(&context, owner, true, true).await?;
+    // write gate as the command surface: an inactive owner refuses the token
+    // before anything is recorded.
+    crate::commands::admit_write_gate(&context, owner, true).await?;
     let account = server
         .identity
         .account_by_id(owner)

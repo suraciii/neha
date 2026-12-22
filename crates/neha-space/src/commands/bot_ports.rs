@@ -123,10 +123,6 @@ impl BotBlobPort for CommandPlane {
 }
 
 impl BotSecrets for Secrets {
-    fn legacy_import_pending(&self) -> bool {
-        Secrets::legacy_import_pending(self)
-    }
-
     fn put_named_secret<'a>(
         &'a self,
         name: &'a str,
@@ -311,14 +307,13 @@ impl BotHost for WeakPlaneHost {
     fn admit_write<'a>(
         &'a self,
         acting: Id,
-        write: bool,
         check_member: bool,
     ) -> BoxFuture<'a, Result<(), BotError>> {
         Box::pin(async move {
             let Some(plane) = self.0.upgrade() else {
                 return Err(BotError::unavailable("the Space is closed"));
             };
-            BotHost::admit_write(plane.as_ref(), acting, write, check_member).await
+            BotHost::admit_write(plane.as_ref(), acting, check_member).await
         })
     }
 
@@ -455,12 +450,11 @@ impl BotHost for CommandPlane {
     fn admit_write<'a>(
         &'a self,
         acting: Id,
-        write: bool,
         check_member: bool,
     ) -> BoxFuture<'a, Result<(), BotError>> {
         Box::pin(async move {
             let context = self.context(Id::new());
-            crate::commands::admit_write_gate(&context, acting, write, check_member)
+            crate::commands::admit_write_gate(&context, acting, check_member)
                 .await
                 .map_err(bot_error)
         })

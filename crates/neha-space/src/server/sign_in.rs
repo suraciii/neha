@@ -408,7 +408,7 @@ pub(super) async fn mcp_sign_in_callback(
     // cannot retry it, and the command line reads a failed sign-in instead of
     // waiting for its time to expire.
     let context = server.command_context();
-    if let Err(error) = commands::admit_write_gate(&context, pending.account, true, true).await {
+    if let Err(error) = commands::admit_write_gate(&context, pending.account, true).await {
         tracing::warn!(
             target: "neha::signin",
             event = "mcp.signin.refused",

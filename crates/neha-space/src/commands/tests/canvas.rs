@@ -369,52 +369,6 @@ fn a_group_list_stays_bounded_with_full_canvases() {
 }
 
 #[tokio::test]
-async fn a_pending_legacy_import_refuses_a_canvas_edit_but_keeps_reads() {
-    let space = canvas_space().await;
-    let log = log(&space);
-    space.space.plane.secrets.mark_legacy_import_pending();
-
-    // A read records nothing, so the freeze leaves it available.
-    neha_bot::run::canvas::answer(
-        &log,
-        1,
-        &call("call-1", "canvas_read"),
-        &MemoryCall::CanvasRead,
-    )
-    .await
-    .expect("a Canvas read stays available while the import is pending");
-
-    let seq = space.last_seq().await;
-    let refused = neha_bot::run::canvas::answer(
-        &log,
-        2,
-        &call("call-2", "canvas_edit"),
-        &edit(0, None, "# Goals"),
-    )
-    .await;
-    match refused {
-        Err(error) => assert!(
-            error
-                .to_string()
-                .contains("legacy secret import is pending"),
-            "the edit is refused by the write freeze: {error}"
-        ),
-        Ok(output) => panic!("the edit must be refused, got {}", output.text),
-    }
-    assert_eq!(
-        space.last_seq().await,
-        seq,
-        "a refused edit records nothing"
-    );
-    assert!(
-        space.space.plane.state.read().unwrap().groups[&space.group]
-            .canvas
-            .is_none(),
-        "a refused edit leaves no Canvas"
-    );
-}
-
-#[tokio::test]
 async fn a_canvas_edit_is_refused_when_the_acting_member_left() {
     let space =
         canvas_space_with(TestSpace::open_with_authority(Arc::new(InactiveMemberAuthority)).await);

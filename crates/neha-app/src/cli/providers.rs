@@ -397,7 +397,6 @@ pub(super) async fn provider(command: ProviderCommand) -> Result<()> {
                     protocol,
                     base_url: base_url.clone(),
                     api_key,
-                    models: Vec::new(),
                     default_model,
                     selected_models: select,
                     enabled_models: enable_models,

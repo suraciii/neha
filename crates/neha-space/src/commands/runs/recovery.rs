@@ -317,19 +317,16 @@ async fn start_pending_computer_mcp_group(
 }
 
 /// Records the synthetic Computer MCP server and tool one resumable approval
-/// card names, including a legacy card whose summary still resolves a server.
+/// card names.
 fn note_resumed_computer_approval(
     approval: &neha_record::state::ApprovalView,
     exact_servers: &mut Vec<Id>,
     needed_tools: &mut Vec<(Id, String)>,
 ) {
-    let server = if let Some(server) = approval.server {
-        neha::computer::is_computer_mcp_server(server).then_some(server)
-    } else {
-        neha_record::state::approvals::legacy_computer_mcp_server(approval)
-            .map(|name| neha::computer::computer_mcp_server_id(approval.computer, name))
-    };
-    let Some(server) = server else {
+    let Some(server) = approval
+        .server
+        .filter(|server| neha::computer::is_computer_mcp_server(*server))
+    else {
         return;
     };
     push_unique(exact_servers, server);

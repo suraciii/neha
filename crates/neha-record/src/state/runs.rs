@@ -1505,10 +1505,8 @@ impl State {
                 | neha::tool::LIST_CREDENTIALS
                 | neha::tool::ASK_USER
                 | neha::tool::REQUEST_TAKEOVER
-                // A meta tool that only loads tool schemas from the Space,
-                // under its current name or the legacy one a record keeps.
+                // A meta tool that only loads tool schemas from the Space.
                 | neha::tool::LOAD_TOOLS
-                | neha::tool::LEGACY_LOAD_MCP_TOOLS
                 // Reading a process adds no observable change; a ProcessEvent
                 // Run's watch renewal must be able to stay silent.
                 | neha::tool::PROCESS_READ

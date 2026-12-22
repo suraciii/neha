@@ -282,7 +282,6 @@ async fn command_frames_confirm_work_and_replay_without_side_effects() {
             protocol: ProviderProtocol::ChatCompletions,
             base_url: "http://127.0.0.1:1/v1".to_owned(),
             api_key: "sk-test".to_owned(),
-            models: Vec::new(),
             default_model: Some("m1".to_owned()),
             thinking: None,
             vendor: None,

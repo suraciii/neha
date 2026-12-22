@@ -1300,15 +1300,10 @@ pub(super) async fn task_cancel(
         // before anything is written.
         let chain = resolve_claim(context.store, context.state, &binding_task).await?;
         let result = json!({"task": task_id, "state": TaskState::Canceled});
-        let (mut drafts, confirmation) = if let Some(run) = &active {
-            let (drafts, confirmation) =
-                crate::commands::runs::stop_end_events(context, run).await?;
-            (
-                drafts,
-                Some((run.settles_command, run.command, confirmation)),
-            )
+        let mut drafts = if let Some(run) = &active {
+            crate::commands::runs::stop_end_events(context, run).await?
         } else {
-            (Vec::new(), None)
+            Vec::new()
         };
         // Cancel always ends the Task's claim, even when the bound Run already
         // ended and has no end left to write: its live children and the delivery
@@ -1371,15 +1366,7 @@ pub(super) async fn task_cancel(
             fingerprint,
             drafts,
             Some(result.clone()),
-            confirmation
-                .map(|(settles_command, command, confirmation)| {
-                    crate::commands::maybe_settle_legacy_command(
-                        settles_command,
-                        command,
-                        confirmation,
-                    )
-                })
-                .unwrap_or(None),
+            None,
         )
         .await?;
         if appended.existing {
@@ -1932,7 +1919,6 @@ async fn stop_board_and_append(
         runs
     };
     let mut drafts = Vec::new();
-    let mut confirmations = Vec::new();
     // Explicitly transition every Claimed/Blocked Task before cancelling its
     // active Runs so the commit reactor never treats a cancelled deferred
     // Subagent as zero remaining children of a succeeded parent Run.
@@ -1952,23 +1938,17 @@ async fn stop_board_and_append(
         ));
     }
     for run in &runs {
-        let (ended, confirmation) = super::stop_end_events(context, run).await?;
-        drafts.extend(ended);
-        confirmations.extend(super::maybe_settle_legacy_command(
-            run.settles_command,
-            run.command,
-            confirmation,
-        ));
+        drafts.extend(super::stop_end_events(context, run).await?);
     }
     drafts.extend(changes);
     let result = json!({"board": board, "user": account.id});
-    let appended = super::append_confirming(
+    let appended = super::append(
         context.store,
         command_id,
         fingerprint,
         drafts,
         Some(result.clone()),
-        confirmations,
+        None,
     )
     .await?;
     if appended.existing {
@@ -2911,7 +2891,7 @@ async fn write_bot_tasks(
     // The dispatched action already checked the acting Member; this adds the
     // Space-wide write freeze before any Task or Message is recorded.
     let context = plane.context(Id::new());
-    super::admit_write_gate(&context, acting, true, false).await?;
+    super::admit_write_gate(&context, acting, false).await?;
 
     let (command, fingerprint) = match mode {
         BotTaskWriteMode::Single => {
@@ -3364,7 +3344,7 @@ pub(crate) async fn settle_from_bot(
     // The dispatched action already checked the acting Member; this adds the
     // Space-wide write freeze before the Task's state is recorded.
     let context = plane.context(Id::new());
-    super::admit_write_gate(&context, acting, true, false).await?;
+    super::admit_write_gate(&context, acting, false).await?;
     let result = json!({"task": task_id, "state": target});
     let command = Id::new();
     // The Run settles its Task explicitly, so the child lanes it spawned must

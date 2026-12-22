@@ -499,17 +499,6 @@ pub enum InboundClaim {
     Finalized,
 }
 
-/// One sealed auxiliary secret as the database stores it.
-#[derive(Clone, Debug)]
-pub struct StoredSecret {
-    /// The stable secret name.
-    pub name: String,
-    /// AES-256-GCM `nonce || ciphertext || tag`.
-    pub ciphertext: Vec<u8>,
-    /// When the row was last written, in Unix microseconds.
-    pub updated_at: i64,
-}
-
 impl AppendRequest {
     /// Builds a request.
     #[must_use]
@@ -1009,7 +998,6 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         ciphertext: Vec<u8>,
     ) -> BoxFuture<'_, Result<Vec<u8>, StoreError>>;
     fn has_encrypted_rows(&self) -> BoxFuture<'_, Result<bool, StoreError>>;
-    fn legacy_import_done(&self) -> BoxFuture<'_, Result<bool, StoreError>>;
     fn get_or_create_secret(
         &self,
         name: String,
@@ -1458,11 +1446,6 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         subscriptions: Vec<StoredPushSubscription>,
     ) -> BoxFuture<'_, Result<(), StoreError>>;
     fn fail_next_push_subscription_save_for_test(&self) {}
-    fn import_legacy_state(
-        &self,
-        secrets: Vec<StoredSecret>,
-        subscriptions: Vec<StoredPushSubscription>,
-    ) -> BoxFuture<'_, Result<(), StoreError>>;
     fn refuse_next_append_matching_for_test(&self, _prefix: String) {}
     fn append(&self, request: AppendRequest) -> BoxFuture<'_, Result<AppendResult, StoreError>>;
     fn append_planned(
@@ -1472,15 +1455,6 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
     ) -> BoxFuture<'_, Result<PlannedAppend, StoreError>>;
     fn last_seq(&self) -> BoxFuture<'_, Result<Seq, StoreError>>;
     fn projection_metadata(&self) -> BoxFuture<'_, Result<ProjectionMetadata, StoreError>>;
-    /// Persists the one-time watermark of a completed legacy Computer MCP
-    /// serverless-rule repair pass in the existing `meta` table.
-    ///
-    /// Space startup runs that pass after [`ProjectedStore::open`] using the
-    /// watermark captured during open from `projection_metadata()`.
-    fn set_legacy_computer_mcp_rules_repaired_seq(
-        &self,
-        seq: Seq,
-    ) -> BoxFuture<'_, Result<(), StoreError>>;
     /// Whether runtime open may rebuild projections from `seq0` when the
     /// projection trust markers are untrusted.
     ///
@@ -2570,9 +2544,6 @@ impl RecordBackend for Arc<dyn RecordBackend> {
     fn has_encrypted_rows(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         (**self).has_encrypted_rows()
     }
-    fn legacy_import_done(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
-        (**self).legacy_import_done()
-    }
     fn get_or_create_secret(
         &self,
         name: String,
@@ -3056,13 +3027,6 @@ impl RecordBackend for Arc<dyn RecordBackend> {
     fn fail_next_push_subscription_save_for_test(&self) {
         (**self).fail_next_push_subscription_save_for_test()
     }
-    fn import_legacy_state(
-        &self,
-        secrets: Vec<StoredSecret>,
-        subscriptions: Vec<StoredPushSubscription>,
-    ) -> BoxFuture<'_, Result<(), StoreError>> {
-        (**self).import_legacy_state(secrets, subscriptions)
-    }
     fn refuse_next_append_matching_for_test(&self, _prefix: String) {
         (**self).refuse_next_append_matching_for_test(_prefix)
     }
@@ -3081,12 +3045,6 @@ impl RecordBackend for Arc<dyn RecordBackend> {
     }
     fn projection_metadata(&self) -> BoxFuture<'_, Result<ProjectionMetadata, StoreError>> {
         (**self).projection_metadata()
-    }
-    fn set_legacy_computer_mcp_rules_repaired_seq(
-        &self,
-        seq: Seq,
-    ) -> BoxFuture<'_, Result<(), StoreError>> {
-        (**self).set_legacy_computer_mcp_rules_repaired_seq(seq)
     }
     fn runtime_projection_rebuild_supported(&self) -> bool {
         (**self).runtime_projection_rebuild_supported()

@@ -211,11 +211,11 @@ impl Supervisor {
     /// Writes one intent annotation and keeps `neha.has-intent=1` in step.
     ///
     /// Without an annotation change this synchronizes the label with the
-    /// annotations that are already present (used for N-1 PVCs and stray
-    /// labels). Setting any intent adds the label; clearing the last remaining
-    /// intent removes it in the same patch. The annotation write and the label
-    /// are one resourceVersion-guarded merge patch, so no crash can leave an
-    /// intent invisible to the periodic label query.
+    /// annotations that are already present, repairing a label that drifted
+    /// from the recorded intents. Setting any intent adds the label; clearing
+    /// the last remaining intent removes it in the same patch. The annotation
+    /// write and the label are one resourceVersion-guarded merge patch, so no
+    /// crash can leave an intent invisible to the periodic label query.
     ///
     /// Clearing an intent with `expected_value` only removes that annotation
     /// when its current value still equals the exact timestamp this operation

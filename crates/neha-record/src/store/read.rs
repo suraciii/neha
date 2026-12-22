@@ -939,18 +939,6 @@ impl StoreReader {
             .approvals()
     }
 
-    /// Reads decided approvals whose summary has the legacy Computer MCP
-    /// shape, oldest first. The caller checks the card's `server` is absent;
-    /// this is one query regardless of how many rules the Space holds.
-    pub async fn legacy_computer_mcp_approvals(
-        &self,
-    ) -> Result<Vec<crate::state::ApprovalView>, StoreError> {
-        self.backend
-            .projection_read(ReadRequest::LegacyComputerMcpApprovals)
-            .await?
-            .approvals()
-    }
-
     /// Reads every Approval belonging to `run`, ordered by `seq ASC`.
     pub async fn approvals_for_run(
         &self,
@@ -1789,10 +1777,6 @@ pub enum ReadRequest {
         chat: Option<Id>,
         with_expiry_only: bool,
     },
-    /// Decided Allow approvals whose summary has the legacy Computer MCP
-    /// `computer:<server>: <tool>` shape. The `approvals` table is never
-    /// pruned, so this one query guards legacy rule repair on open.
-    LegacyComputerMcpApprovals,
     ApprovalsForRun {
         run: Id,
     },

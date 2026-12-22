@@ -580,7 +580,6 @@ async fn add_speech_models_as(
             protocol: ProviderProtocol::ChatCompletions,
             base_url: base_url.to_owned(),
             api_key: "sk-voice-test".to_owned(),
-            models: Vec::new(),
             default_model: None,
             thinking: None,
             vendor: None,

@@ -3,7 +3,6 @@ use std::sync::Arc;
 use neha::id::Id;
 use tempfile::tempdir;
 
-use crate::home::Home;
 use crate::identity::Identity;
 use neha_record_sql::postgres::{test_pool_shared, test_pool_shared_space};
 use neha_record_sql::store::postgres::PostgresStore;
@@ -16,7 +15,6 @@ pub(super) struct PostgresFixture;
 impl PostgresFixture {
     async fn open_in_pool(pool: &Arc<sqlx::PgPool>) -> ContractStores {
         let directory = tempdir().unwrap();
-        let home = Home::open(directory.path().join("space")).unwrap();
         let space_id = Id::new();
         let record: Arc<dyn RecordBackend> = Arc::new(
             PostgresStore::open((**pool).clone(), space_id)
@@ -35,7 +33,6 @@ impl PostgresFixture {
         );
         ContractStores {
             _directory: directory,
-            home,
             store,
             identity,
         }

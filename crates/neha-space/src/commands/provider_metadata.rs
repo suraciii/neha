@@ -13,9 +13,8 @@ use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind};
 use neha::surface::{
     MAX_FRAME_BYTES, ModelDeclaration, ModelFieldSources, ModelOverrideField, ModelOverrides,
-    ModelSet, ModelSetEnabled, ModelSource, ModelSpec, ProviderAdd, ProviderConnect,
-    ProviderDiscoveryMode, ProviderPreview, ProviderProtocol, ProviderTest, Thinking,
-    ThinkingLevel, ThinkingOverride,
+    ModelSet, ModelSetEnabled, ModelSource, ProviderAdd, ProviderConnect, ProviderDiscoveryMode,
+    ProviderPreview, ProviderProtocol, ProviderTest, Thinking, ThinkingLevel, ThinkingOverride,
 };
 use neha::usage::{ModelPricing, ProviderScope};
 use serde_json::{Value, json};
@@ -38,8 +37,8 @@ use super::providers::{
     try_load_deployment_catalog, with_primary_bot_offer,
 };
 use super::{
-    CommandContext, Outcome, alternate_provider_add_fingerprint, append, append_request, existing,
-    existing_compatible, existing_outcome, json_error, recorded_outcome, store_error,
+    CommandContext, Outcome, append, append_request, existing, existing_outcome, json_error,
+    recorded_outcome, store_error,
 };
 use neha_bot::run::provider_protocol;
 
@@ -94,9 +93,6 @@ struct ProviderPlan {
     vendor: Option<String>,
     metadata_vendor: Option<String>,
     discovery_mode: ProviderDiscoveryMode,
-    /// A legacy `models` list keeps the field absent, so an older reader sees
-    /// the shape it published; refresh infers discovery from the absence.
-    legacy_compat: bool,
     models: Vec<ResolvedModel>,
     default_model: Option<String>,
     suggested_base_url: Option<String>,
@@ -120,7 +116,6 @@ struct CustomPlan {
     api_key: String,
     metadata_vendor: Option<String>,
     declarations: Vec<ModelDeclaration>,
-    legacy_models: Vec<ModelSpec>,
     discover: bool,
     selected_models: Vec<String>,
     enabled_models: Vec<String>,
@@ -158,28 +153,13 @@ pub(super) async fn provider_add(
         .filter(|name| !name.is_empty())
         .map(checked_provider_name)
         .transpose()?;
-    let alternate = alternate_provider_add_fingerprint(&arguments)?;
-    if let Some(record) = existing_compatible(
-        context.store,
-        command_id,
-        &fingerprint,
-        alternate.as_deref(),
-    )
-    .await?
-    {
+    if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
         check_provider_replay_owner(&record, account, owner)?;
         return existing_outcome(context.store, command_id, record).await;
     }
     let outcome = {
         let _provider_write = context.locks.provider_writes().await;
-        if let Some(record) = existing_compatible(
-            context.store,
-            command_id,
-            &fingerprint,
-            alternate.as_deref(),
-        )
-        .await?
-        {
+        if let Some(record) = existing(context.store, command_id, &fingerprint).await? {
             check_provider_replay_owner(&record, account, owner)?;
             return existing_outcome(context.store, command_id, record).await;
         }
@@ -209,7 +189,6 @@ pub(super) async fn provider_add(
                     api_key: arguments.api_key.clone(),
                     metadata_vendor: arguments.metadata_vendor,
                     declarations: arguments.declarations,
-                    legacy_models: arguments.models,
                     discover: arguments.discover,
                     selected_models: arguments.selected_models,
                     enabled_models: arguments.enabled_models,
@@ -373,15 +352,10 @@ fn validate_add(arguments: &ProviderAdd) -> Result<(), ApiError> {
             "a Personal Provider cannot set the Space's default Model or thinking level",
         ));
     }
-    let named = !arguments.models.is_empty() || !arguments.declarations.is_empty();
+    let named = !arguments.declarations.is_empty();
     if arguments.discover && named {
         return Err(ApiError::invalid_argument(
             "a Provider either names its Models or discovers them, not both",
-        ));
-    }
-    if !arguments.models.is_empty() && !arguments.declarations.is_empty() {
-        return Err(ApiError::invalid_argument(
-            "a Provider declares its Models once, not in two lists",
         ));
     }
     if arguments.vendor.is_some() && (named || arguments.discover) {
@@ -679,7 +653,6 @@ fn apply_enabled_models(
 fn resolve_default_model(
     models: &[ResolvedModel],
     requested: Option<String>,
-    legacy_compat: bool,
     vendor: Option<&str>,
 ) -> Result<Option<String>, ApiError> {
     match requested {
@@ -696,11 +669,6 @@ fn resolve_default_model(
                     ));
                 }
                 Ok(Some(name))
-            } else if legacy_compat {
-                // An older client always sent a name, often a stale one. Keep
-                // it usable by choosing the same way a fresh connection does;
-                // a current client's missing name is a mistake worth naming.
-                Ok(Some(choose_default(models, vendor)?))
             } else {
                 Err(ApiError::invalid_argument(
                     "the default Model is not declared",
@@ -843,7 +811,7 @@ async fn vendor_plan(
         }
         chosen
     } else {
-        resolve_default_model(&models, input.default_model, false, Some(vendor))?
+        resolve_default_model(&models, input.default_model, Some(vendor))?
     };
 
     Ok(ProviderPlan {
@@ -852,7 +820,6 @@ async fn vendor_plan(
         vendor: Some(vendor.to_owned()),
         metadata_vendor,
         discovery_mode,
-        legacy_compat: false,
         models,
         default_model,
         suggested_base_url,
@@ -885,8 +852,6 @@ async fn custom_plan(
         context.catalog.catalog().await.ok()
     };
 
-    let legacy_compat =
-        !input.discover && input.declarations.is_empty() && !input.legacy_models.is_empty();
     let (declarations, discovered, discovery_mode, suggested_base_url) = if input.discover {
         let (discovered, suggested) = discover_for_plan(
             &input.base_url,
@@ -935,23 +900,6 @@ async fn custom_plan(
         )
     } else if !input.declarations.is_empty() {
         (input.declarations, None, ProviderDiscoveryMode::Named, None)
-    } else if !input.legacy_models.is_empty() {
-        (
-            input
-                .legacy_models
-                .iter()
-                .map(|model| ModelDeclaration {
-                    name: model.name.clone(),
-                    overrides: legacy_overrides(model, input.protocol),
-                })
-                .collect(),
-            None,
-            // An older client's Provider refreshed by listing the endpoint;
-            // keep that behavior so its manual declaration becomes overrides
-            // on top of what the endpoint reports.
-            ProviderDiscoveryMode::Discover,
-            None,
-        )
     } else {
         return Err(ApiError::invalid_argument(
             "a Provider needs at least one Model",
@@ -1000,7 +948,6 @@ async fn custom_plan(
     let default_model = resolve_default_model(
         &models,
         input.default_model,
-        legacy_compat,
         input.metadata_vendor.as_deref(),
     )?;
 
@@ -1010,36 +957,10 @@ async fn custom_plan(
         vendor: None,
         metadata_vendor: input.metadata_vendor,
         discovery_mode,
-        legacy_compat,
         models,
         default_model,
         suggested_base_url,
     })
-}
-
-fn legacy_overrides(model: &ModelSpec, protocol: ProviderProtocol) -> ModelOverrides {
-    let thinking = if let Some(mapping) = &model.thinking {
-        Some(ThinkingOverride::Mapping(mapping.clone()))
-    } else if model.thinks {
-        let defaults = Thinking::defaults(protocol);
-        let mapping = if model.thinking_levels.is_empty() {
-            defaults
-        } else {
-            defaults.restrict(&model.thinking_levels)
-        };
-        Some(ThinkingOverride::Mapping(mapping))
-    } else {
-        Some(ThinkingOverride::Disabled)
-    };
-    ModelOverrides {
-        context_limit: Some(model.context_limit),
-        max_output: Some(model.max_output),
-        reads_images: Some(model.reads_images),
-        tools: Some(model.tools),
-        thinking,
-        pricing: None,
-        enabled: None,
-    }
 }
 
 /// Chooses the default Model from a Provider's usable Models.
@@ -1182,7 +1103,7 @@ async fn record_provider(
         "thinking": thinking,
         "vendor": plan.vendor,
         "metadata_vendor": plan.metadata_vendor,
-        "discovery_mode": (!plan.legacy_compat).then_some(plan.discovery_mode),
+        "discovery_mode": plan.discovery_mode,
     });
     if let Some(owner) = owner {
         data["owner"] = json!(owner);
@@ -2729,7 +2650,6 @@ pub(super) async fn provider_preview(
                 api_key: preview.api_key.unwrap_or_default(),
                 metadata_vendor: preview.metadata_vendor,
                 declarations: preview.models,
-                legacy_models: Vec::new(),
                 discover: preview.discover,
                 selected_models: Vec::new(),
                 enabled_models: Vec::new(),

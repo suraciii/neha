@@ -1,4 +1,4 @@
-//! Periodic reconciliation of legacy resources, intents, purges, and transfers.
+//! Periodic reconciliation of intents, purges, and transfers.
 //!
 //! Reconciliation is idempotent and driven from observed Kubernetes state: it
 //! clears expired intents, finishes pending Space purges, removes stale transfer
@@ -45,99 +45,6 @@ use super::{
 };
 
 impl Supervisor {
-    /// Reconciles N-1 leftovers that predate the intent and purge labels.
-    ///
-    /// The Leader runs this once when it starts (and after every takeover).
-    /// It locates unlabeled intent PVCs and uncleaned tombstones, fixes their
-    /// labels, and cleans the leftover resources. Every later
-    /// [`Self::reconcile_namespace`] pass queries only the two label selectors
-    /// and makes no per-object request for healthy PVCs or cleaned tombstones.
-    pub async fn reconcile_legacy_once(&self) -> Result<(), Error> {
-        self.run_live(Box::pin(self.reconcile_legacy_once_live()))
-            .await
-    }
-
-    async fn reconcile_legacy_once_live(&self) -> Result<(), Error> {
-        self.assert_live()?;
-        let mut failures = Vec::new();
-        let pvcs = self
-            .pvcs
-            .list(&ListParams::default().labels(&format!("{WORKER_LABEL}=1")))
-            .await
-            .map_err(backend_error)?
-            .items;
-        for pvc in pvcs {
-            self.assert_live()?;
-            let space_id = pvc_space(&pvc);
-            let _guard = self.lock_space(space_id.as_deref()).await;
-            if let Err(error) = self.reconcile_pvc_intents(&pvc).await {
-                if matches!(error, Error::NotLeader) {
-                    return Err(error);
-                }
-                tracing::warn!(
-                    %error,
-                    space = %space_id.unwrap_or_default(),
-                    resource = %pvc.name_any(),
-                    "cannot reconcile a legacy Worker intent"
-                );
-                failures.push(format!("PersistentVolumeClaim/{}: {error}", pvc.name_any()));
-            }
-        }
-
-        let config_maps = self
-            .config_maps
-            .list(&ListParams::default().labels(SPACE_LABEL))
-            .await
-            .map_err(backend_error)?
-            .items;
-        for config_map in config_maps {
-            self.assert_live()?;
-            let Some(space_id) = resource_space(config_map.meta()) else {
-                continue;
-            };
-            let purged = config_map
-                .data
-                .as_ref()
-                .and_then(|data| data.get(PURGED_DATA_KEY))
-                .is_some_and(|value| value == "true");
-            let cleaned = config_map
-                .data
-                .as_ref()
-                .and_then(|data| data.get(PURGED_CLEANED_DATA_KEY))
-                .is_some_and(|value| value == "true");
-            if !purged || cleaned {
-                continue;
-            }
-            let _guard = self.lock_space(Some(&space_id)).await;
-            if let Err(error) = self.reconcile_purged_space(&config_map, &space_id).await {
-                if matches!(error, Error::NotLeader) {
-                    return Err(error);
-                }
-                tracing::warn!(
-                    %error,
-                    space = %space_id,
-                    resource = %config_map.name_any(),
-                    "cannot reconcile a legacy Space tombstone"
-                );
-                failures.push(format!("ConfigMap/{}: {error}", config_map.name_any()));
-            }
-        }
-        if failures.is_empty() {
-            Ok(())
-        } else {
-            let summary = failures
-                .iter()
-                .take(3)
-                .cloned()
-                .collect::<Vec<_>>()
-                .join("; ");
-            Err(Error::Kubernetes(format!(
-                "legacy reconciliation left {} resource(s) unresolved: {summary}",
-                failures.len()
-            )))
-        }
-    }
-
     /// Reconciles the labeled intent PVCs and pending purge tombstones.
     pub async fn reconcile_namespace(&self) -> Result<(), Error> {
         self.run_live(Box::pin(self.reconcile_namespace_live()))

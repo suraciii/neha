@@ -2134,9 +2134,7 @@ async fn send_message(
     let mut files = Vec::new();
     if !inbound.files.is_empty() {
         let context = server.command_context();
-        if let Err(error) =
-            crate::commands::admit_write_gate(&context, account.id, true, true).await
-        {
+        if let Err(error) = crate::commands::admit_write_gate(&context, account.id, true).await {
             reply(
                 server,
                 connection,

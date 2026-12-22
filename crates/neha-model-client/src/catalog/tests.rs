@@ -21,7 +21,7 @@ use super::{
     thinking_mapping,
 };
 use neha::model::SpeechRole;
-use neha::surface::{ModelSpec, ProviderProtocol, Thinking, ThinkingApi, ThinkingLevel};
+use neha::surface::{ProviderProtocol, Thinking, ThinkingApi, ThinkingLevel};
 
 fn home() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
@@ -504,80 +504,6 @@ fn search_models_never_returns_speech_models() {
         !catalog
             .search_models("gpt-4o", ProviderProtocol::OpenAiResponses, 10)
             .is_empty()
-    );
-}
-
-#[test]
-fn models_for_space_carries_the_declared_capabilities() {
-    let catalog = catalog_from(
-        r#"{
-                "vendor": {
-                    "id": "vendor",
-                    "name": "Vendor",
-                    "npm": "@ai-sdk/openai",
-                    "env": ["VENDOR_API_KEY"],
-                    "models": {
-                        "one": {
-                            "id": "one",
-                            "name": "One",
-                            "modalities": {"input": ["text", "image"]},
-                            "reasoning": true,
-                            "tool_call": true,
-                            "reasoning_options": [
-                                {"type": "effort", "values": ["high", "low"]}
-                            ],
-                            "limit": {"context": 200000, "output": 32000}
-                        },
-                        "two": {"id": "two", "name": "Two"}
-                    }
-                }
-            }"#,
-    );
-
-    let models = catalog
-        .provider("vendor")
-        .unwrap()
-        .models_for_space(ProviderProtocol::ChatCompletions);
-
-    assert_eq!(
-        models,
-        vec![
-            ModelSpec {
-                name: "one".to_owned(),
-                context_limit: 200_000,
-                max_output: 32_000,
-                reads_images: true,
-                thinks: true,
-                tools: true,
-                thinking: Some(Thinking {
-                    levels: vec![
-                        neha::surface::ThinkingOption {
-                            level: ThinkingLevel::Off,
-                            api: None,
-                        },
-                        neha::surface::ThinkingOption {
-                            level: ThinkingLevel::Low,
-                            api: Some(ThinkingApi::Text("low".to_owned())),
-                        },
-                        neha::surface::ThinkingOption {
-                            level: ThinkingLevel::High,
-                            api: Some(ThinkingApi::Text("high".to_owned())),
-                        },
-                    ],
-                }),
-                thinking_levels: Vec::new(),
-            },
-            ModelSpec {
-                name: "two".to_owned(),
-                context_limit: 128_000,
-                max_output: 8_192,
-                reads_images: false,
-                thinks: false,
-                tools: false,
-                thinking: None,
-                thinking_levels: Vec::new(),
-            },
-        ]
     );
 }
 

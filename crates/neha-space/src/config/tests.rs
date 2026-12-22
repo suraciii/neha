@@ -3115,8 +3115,8 @@ fn features_section_and_env_precedence_resolve_deterministically() {
         Some(&FlagRule::ForceOff)
     );
 
-    // Deployment precedence: root config.toml < host/config.toml < legacy alias
-    // < NEHA_FEATURES < NEHA_FEATURE_<KEY>.
+    // Deployment precedence: root config.toml < host/config.toml < NEHA_FEATURES
+    // < NEHA_FEATURE_<KEY>.
     let root = tempfile::tempdir().unwrap();
     std::fs::write(
         root.path().join("config.toml"),
@@ -3135,7 +3135,8 @@ fn features_section_and_env_precedence_resolve_deterministically() {
     assert!(seed.is_enabled(FeatureFlag::ChannelWeixin, LabsOverride::default()));
     assert!(seed.is_enabled(FeatureFlag::TestWip, LabsOverride::default()));
 
-    // Legacy NEHA_CHANNEL_WEIXIN_ENABLED=0 beats host/config.toml.
+    // The retired NEHA_CHANNEL_WEIXIN_ENABLED spelling no longer overrides the
+    // deployment configuration.
     let seed = super::deployment_feature_seed_with_env(
         root.path(),
         os_entries(&[("NEHA_CHANNEL_WEIXIN_ENABLED", "0")]),
@@ -3143,16 +3144,13 @@ fn features_section_and_env_precedence_resolve_deterministically() {
     )
     .unwrap();
     let eval = seed.evaluate(FeatureFlag::ChannelWeixin, LabsOverride::default());
-    assert!(!eval.enabled);
+    assert!(eval.enabled);
     assert_eq!(eval.reason, FlagReason::ConfigSeed);
 
-    // NEHA_FEATURES beats legacy alias, and `!key` sets ForceOff (KillSwitch).
+    // `!key` in NEHA_FEATURES sets ForceOff (KillSwitch).
     let seed = super::deployment_feature_seed_with_env(
         root.path(),
-        os_entries(&[
-            ("NEHA_CHANNEL_WEIXIN_ENABLED", "0"),
-            ("NEHA_FEATURES", "channel_weixin,!test_user_lab"),
-        ]),
+        os_entries(&[("NEHA_FEATURES", "channel_weixin,!test_user_lab")]),
         true,
     )
     .unwrap();
@@ -3273,25 +3271,6 @@ fn features_reject_malformed_conflicting_and_strict_unknown_keys() {
         .unwrap();
         assert!(unrelated.rules.is_empty());
     }
-
-    // Empty/whitespace legacy env var is treated as unset so it never overrides
-    // an explicit TOML `channel_weixin = false`.
-    let root_off = tempfile::tempdir().unwrap();
-    std::fs::write(
-        root_off.path().join("config.toml"),
-        "[features]\nchannel_weixin = false\n",
-    )
-    .unwrap();
-    let empty_legacy = super::deployment_feature_seed_with_env(
-        root_off.path(),
-        os_entries(&[("NEHA_CHANNEL_WEIXIN_ENABLED", "   ")]),
-        true,
-    )
-    .unwrap();
-    assert!(!empty_legacy.is_enabled(
-        neha::flags::FeatureFlag::ChannelWeixin,
-        neha::flags::LabsOverride::default()
-    ));
 
     // Conflicting mixed-case NEHA_FEATURE_<KEY> entries fail closed instead of
     // depending on OS environment iteration order.
