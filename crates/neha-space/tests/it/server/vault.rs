@@ -1328,7 +1328,9 @@ async fn a_refused_delete_credential_keeps_reaching_later_actions() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_credential_removed_from_settings_stops_reaching_a_waiting_runs_next_action() {
     let (_dir, running, invite) = running().await;
-    let value = "sk-removed-while-waiting-77";
+    // Use a non-vendor-prefixed secret so the second action isolates Vault
+    // entry removal from the global high-confidence vendor-key fallback.
+    let value = "vault-removed-while-waiting-77";
     let mut local = local_bot(
         &running,
         &invite,

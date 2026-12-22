@@ -1203,22 +1203,10 @@ fn classify_credential(text: &str, span: &Range<usize>) -> TemplateSecretRule {
     if text[..span.start].ends_with("://") {
         return TemplateSecretRule::InlineCredentialUrl;
     }
-    if is_vendor_key_text(matched) {
+    if crate::redact::is_api_key(matched) {
         return TemplateSecretRule::ApiKey;
     }
     TemplateSecretRule::CredentialToken
-}
-
-/// Whether a matched credential begins with a recognized vendor key prefix.
-fn is_vendor_key_text(text: &str) -> bool {
-    text.starts_with("sk-")
-        || text.starts_with("glpat-")
-        || text.starts_with("ghp_")
-        || text.starts_with("gho_")
-        || text.starts_with("ghs_")
-        || text.starts_with("github_pat_")
-        || text.starts_with("xox")
-        || text.starts_with("AKIA")
 }
 
 /// The shortest Anthropic key body after `sk-ant-` that counts as a key.
