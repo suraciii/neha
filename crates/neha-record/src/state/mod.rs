@@ -50,6 +50,18 @@ pub fn primary_bot_restore_command(user: Id) -> Id {
 pub trait Projection: Send {
     /// Applies one event, or reports why it does not fit.
     fn apply(&mut self, event: &Event) -> Result<(), String>;
+
+    /// Applies events in order as one batch, or reports why they do not fit.
+    ///
+    /// The default applies them one at a time. A projection that can reduce a
+    /// whole page over one overlay overrides this to avoid building per-event
+    /// state; a rejected batch must leave the projection unchanged.
+    fn apply_batch(&mut self, events: &[Event]) -> Result<(), String> {
+        for event in events {
+            self.apply(event)?;
+        }
+        Ok(())
+    }
 }
 
 /// The Runs one cascade event removes, as a predicate the SQL writers apply

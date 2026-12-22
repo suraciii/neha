@@ -964,25 +964,15 @@ impl PostgresStore {
 
         let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
         if marked_seq < last {
-            crate::projection::writer::write_marker(&mut tx.exec(), last).await?;
-            crate::projection::writer::write_used_bot_workspace_dirs(
-                &mut tx.exec(),
-                &state.used_bot_workspace_dirs,
-            )
-            .await?;
-            crate::projection::writer::write_used_bot_workspace_dirs_by_computer(
-                &mut tx.exec(),
-                &state.used_bot_workspace_dirs_by_computer,
-            )
-            .await?;
-            crate::projection::writer::write_used_bot_workspace_dir_owners_by_computer(
-                &mut tx.exec(),
-                &state.used_bot_workspace_dir_owners_by_computer,
-            )
-            .await?;
-            crate::projection::writer::write_used_bot_workspace_dirs_complete_seq(
+            let workspace_dirs = crate::projection::writer::WorkspaceDirs {
+                directories: Some(&state.used_bot_workspace_dirs),
+                by_computer: Some(&state.used_bot_workspace_dirs_by_computer),
+                owners_by_computer: Some(&state.used_bot_workspace_dir_owners_by_computer),
+            };
+            crate::projection::writer::write_marker_with_workspace_dirs(
                 &mut tx.exec(),
                 last,
+                &workspace_dirs,
             )
             .await?;
         }
@@ -2004,9 +1994,7 @@ pub async fn load_projection(pool: &PgPool, space_id: Id) -> Result<(ReplayState
         }
         let next_cursor = page.next;
         let events = page.into_events_until(cursor, last)?;
-        for event in &events {
-            state.apply(event).map_err(SqlError::Corrupt)?;
-        }
+        state.apply_batch(&events).map_err(SqlError::Corrupt)?;
         cursor = next_cursor;
     }
     if cursor != last {
@@ -2038,9 +2026,7 @@ pub async fn read_projection_with_cursor(
     let mut cursor = Seq::ZERO;
     loop {
         let page = reads::read_events_from(&mut tx.exec(), cursor, PAGE_SIZE).await?;
-        for event in &page.events {
-            state.apply(event).map_err(SqlError::Corrupt)?;
-        }
+        state.apply_batch(&page.events).map_err(SqlError::Corrupt)?;
         if page.next <= cursor {
             break;
         }

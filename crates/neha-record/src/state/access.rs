@@ -1100,6 +1100,7 @@ macro_rules! define_state_access {
             pub base: &'a State,
             current_seq: Seq,
             checkpoint: Option<Box<OverlayState<'a>>>,
+            event_checkpoints: bool,
             $($field: super::overlay::OverlayMap<'a, $key, $value, $kind>,)*
             $($bfield: super::overlay::OverlayBTreeMap<'a, $bkey, $bvalue, $bkind>,)*
             $($vfield: super::overlay::OverlayVec<'a, $vvalue, $vkind>,)*
@@ -1121,7 +1122,17 @@ macro_rules! define_state_access {
                     $($cfield: super::overlay::OverlayScalar::default(),)*
                     current_seq: Seq::ZERO,
                     checkpoint: None,
+                    event_checkpoints: true,
                 }
+            }
+
+            /// Selects whether each event clones a checkpoint for
+            /// [`StateAccess::rollback_event`]. Defaults to `true`; a caller
+            /// that discards the whole overlay on rejection passes `false`.
+            #[must_use]
+            pub fn with_event_checkpoints(mut self, enabled: bool) -> Self {
+                self.event_checkpoints = enabled;
+                self
             }
 
             #[allow(dead_code)]
@@ -1446,7 +1457,11 @@ impl StateAccess for State {
 
 impl StateAccess for OverlayState<'_> {
     fn begin_event(&mut self, seq: Seq) {
-        self.checkpoint = Some(Box::new(self.clone()));
+        if self.event_checkpoints {
+            #[cfg(test)]
+            super::overlay::probes::record_checkpoint();
+            self.checkpoint = Some(Box::new(self.clone()));
+        }
         self.current_seq = seq;
     }
 

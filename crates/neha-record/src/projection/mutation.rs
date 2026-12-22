@@ -361,6 +361,128 @@ impl ProjectionMutation {
         )
     }
 
+    /// Returns the projection table this mutation writes.
+    ///
+    /// A pure variant match: the writer buckets a batch by this table without
+    /// building a row key or inspecting a payload.
+    pub const fn table(&self) -> ProjectionTable {
+        match self {
+            Self::MessageUpsert(_)
+            | Self::MessageDelete(_)
+            | Self::MessageScopeDelete { .. }
+            | Self::MessageCompaction { .. } => ProjectionTable::Messages,
+            Self::GroupThreadsDelete { .. }
+            | Self::ThreadUpsert(_)
+            | Self::ThreadDelete(_)
+            | Self::RefreshThreadRunStatus { .. } => ProjectionTable::Threads,
+            Self::FileUpsert(_) | Self::FileDelete(_) => ProjectionTable::Files,
+            Self::FileScopeUpsert(_) | Self::FileScopeDelete { .. } => ProjectionTable::FileScopes,
+            Self::RunUpsert(_)
+            | Self::RunDelete { .. }
+            | Self::RunScopeDelete { .. }
+            | Self::ResolveRunThread { .. } => ProjectionTable::Runs,
+            Self::RunActionsReconcile { .. }
+            | Self::RunClearScreenshotGenerations { .. }
+            | Self::ActionUpsert(_) => ProjectionTable::Actions,
+            Self::ApprovalBotDelete { .. }
+            | Self::ApprovalScopeDelete { .. }
+            | Self::ApprovalUpsert(_)
+            | Self::ApprovalDelete(_) => ProjectionTable::Approvals,
+            Self::QuestionScopeDelete { .. }
+            | Self::QuestionUpsert(_)
+            | Self::QuestionDelete(_) => ProjectionTable::Questions,
+            Self::PageUpsert(_) | Self::PageDelete(_) | Self::PageBotDelete { .. } => {
+                ProjectionTable::Pages
+            }
+            Self::PageVersionsDelete(_) | Self::PageVersionUpsert(_) => {
+                ProjectionTable::PageVersions
+            }
+            Self::PagePublicLinkUpsert(_)
+            | Self::PagePublicLinkDelete(_)
+            | Self::PagePublicLinkRevoke { .. } => ProjectionTable::PagePublicLinks,
+            Self::BotTemplateLinkUpsert { .. }
+            | Self::BotTemplateLinkRevoke { .. }
+            | Self::BotTemplateLinkDelete(_) => ProjectionTable::BotTemplateLinks,
+            Self::CompactionBotDelete { .. }
+            | Self::CompactionScopeDelete { .. }
+            | Self::CompactionUpsert(_)
+            | Self::CompactionDelete { .. } => ProjectionTable::Compactions,
+            Self::TaskUpsert(_) | Self::TaskDelete(_) | Self::TaskScopeDelete { .. } => {
+                ProjectionTable::Tasks
+            }
+            Self::StandingFiringUpsert(_) => ProjectionTable::StandingFirings,
+            Self::GroupBotActivityUpsert(_) => ProjectionTable::GroupBotActivity,
+            Self::MemoryUpsert(_) | Self::MemoryDelete(_) | Self::MemoryBotDelete { .. } => {
+                ProjectionTable::Memories
+            }
+            Self::VaultRequestUpsert(_)
+            | Self::VaultRequestDelete(_)
+            | Self::VaultRequestBotDelete { .. }
+            | Self::VaultRequestScopeDelete { .. } => ProjectionTable::VaultRequests,
+            Self::VaultUseUpsert(_) => ProjectionTable::VaultUses,
+            Self::BotUpsert(_) | Self::BotDelete(_) => ProjectionTable::Bots,
+            Self::ComputerUpsert(_) | Self::ComputerDelete(_) => ProjectionTable::Computers,
+            Self::ComputerGrantUpsert(_) | Self::ComputerGrantDelete { .. } => {
+                ProjectionTable::ComputerGrants
+            }
+            Self::ChatUpsert(_) | Self::ChatDelete(_) => ProjectionTable::Chats,
+            Self::GroupUpsert(_) | Self::GroupDelete(_) => ProjectionTable::Groups,
+            Self::GroupMemberUpsert(_) | Self::GroupMembersDelete { .. } => {
+                ProjectionTable::GroupMembers
+            }
+            Self::BoardUpsert(_) | Self::BoardDelete(_) => ProjectionTable::Boards,
+            Self::BoardGrantUpsert(_) | Self::BoardGrantsDelete { .. } => {
+                ProjectionTable::BoardGrants
+            }
+            Self::StandingWorkUpsert(_) | Self::StandingWorkDelete(_) => {
+                ProjectionTable::StandingWorks
+            }
+            Self::SpaceSettingsUpsert(_) => ProjectionTable::SpaceSettings,
+            Self::SpaceUserUpsert(_) | Self::SpaceUserDelete(_) => ProjectionTable::SpaceUsers,
+            Self::ProviderUpsert(_) | Self::ProviderDelete(_) => ProjectionTable::Providers,
+            Self::ModelUpsert(_) | Self::ModelDelete(_) => ProjectionTable::Models,
+            Self::ApprovalRuleUpsert(_) | Self::ApprovalRuleDelete(_) => {
+                ProjectionTable::ApprovalRules
+            }
+            Self::SkillUpsert(_) | Self::SkillDelete(_) => ProjectionTable::Skills,
+            Self::McpUpsert(_) | Self::McpDelete(_) => ProjectionTable::Mcps,
+            Self::PluginUpsert(_) | Self::PluginDelete(_) => ProjectionTable::Plugins,
+            Self::VaultEntryUpsert(_) | Self::VaultEntryDelete(_) => ProjectionTable::VaultEntries,
+            Self::UserPreferenceUpsert(_) | Self::UserPreferenceDelete(_) => {
+                ProjectionTable::UserPreferences
+            }
+            Self::NotificationMuteUpsert(_) | Self::NotificationMuteDelete { .. } => {
+                ProjectionTable::NotificationMutes
+            }
+            Self::ApprovalExceptionUpsert(_) | Self::ApprovalExceptionDelete { .. } => {
+                ProjectionTable::ApprovalExceptions
+            }
+            Self::LabsOverrideUpsert(_) | Self::LabsOverrideDelete { .. } => {
+                ProjectionTable::LabsOverrides
+            }
+            Self::FirstUseConsentUpsert(_) | Self::FirstUseConsentDelete { .. } => {
+                ProjectionTable::FirstUseConsents
+            }
+            Self::ScriptRunConsentUpsert(_) | Self::ScriptRunConsentDelete { .. } => {
+                ProjectionTable::ScriptRunConsents
+            }
+            Self::OwnerComputerConsentUpsert(_) | Self::OwnerComputerConsentDelete { .. } => {
+                ProjectionTable::OwnerComputerConsents
+            }
+            Self::ScreenGenerationUpsert(_) | Self::ScreenGenerationDelete { .. } => {
+                ProjectionTable::ScreenGenerations
+            }
+            Self::ScreenMoveUpsert(_) | Self::ScreenMoveDelete(_) => ProjectionTable::ScreenMoves,
+            Self::ActiveRunUpsert(_)
+            | Self::ActiveRunDelete(_)
+            | Self::ActiveRunScopeDelete { .. } => ProjectionTable::ActiveRuns,
+            Self::ActiveRunEntryUpsert(_)
+            | Self::ActiveRunEntryDelete { .. }
+            | Self::ActiveRunEntriesDelete { .. }
+            | Self::ActiveRunEntriesScopeDelete { .. } => ProjectionTable::ActiveRunEntries,
+        }
+    }
+
     pub fn key(&self) -> ProjectionRowKey {
         match self {
             Self::MessageUpsert(row) => row.key(),

@@ -2883,6 +2883,76 @@ async fn an_online_busy_bot_keeps_its_queued_standing_work_run() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_ordinary_run_finishing_wakes_a_queued_standing_work_run() {
+    let mut fixture = fixture(vec![
+        tool(
+            "automation_create",
+            json!({
+                "name": "slot release",
+                "when": schedule_every(300),
+                "prompt": "run after the slot"
+            }),
+        ),
+        text("created"),
+        hold("long run"),
+        text("standing done"),
+    ])
+    .await;
+    let (_created, work, _) = create_work(&mut fixture).await;
+    let long_run = send(
+        &mut fixture.local.socket,
+        fixture.local.chat,
+        "start a long run",
+    )
+    .await;
+    fixture
+        .wait_for("the long run", || {
+            fixture
+                .state()
+                .runs
+                .get(&long_run)
+                .is_some_and(|run| run.status == RunStatus::Running)
+        })
+        .await;
+    fixture.clock.advance(Duration::from_secs(300));
+    fixture
+        .wait_for("the queued Standing Work run", || {
+            fixture
+                .state()
+                .runs
+                .values()
+                .any(|run| run.standing_work == Some(work) && run.status == RunStatus::Queued)
+        })
+        .await;
+    let queued = fixture
+        .state()
+        .runs
+        .values()
+        .find(|run| run.standing_work == Some(work) && run.status == RunStatus::Queued)
+        .unwrap()
+        .id;
+
+    // Letting the ordinary Run end releases the slot; the Standing watcher
+    // must let the queued Standing Work Run start on the same Bot.
+    fixture.gates[0].open();
+    fixture
+        .wait_for_full("the queued Standing Work run", |state| {
+            state
+                .run_record(queued)
+                .is_some_and(|run| run.status == RunStatus::Succeeded)
+        })
+        .await;
+    fixture
+        .wait_for_full("the ordinary run", |state| {
+            state
+                .run_record(long_run)
+                .is_some_and(|run| run.status == RunStatus::Succeeded)
+        })
+        .await;
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_busy_in_process_hosted_bot_keeps_its_queued_standing_work_run() {
     let mut fixture = fixture(vec![
         tool(

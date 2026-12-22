@@ -39,19 +39,50 @@ pub enum ProjectionValue {
     NullInteger,
 }
 
-impl ProjectionValue {
-    fn from_json(value: Value, integer: bool) -> Self {
-        match value {
-            Value::Null if integer => Self::NullInteger,
-            Value::Null => Self::Null,
-            Value::Bool(value) => Self::Integer(i64::from(value)),
-            Value::Number(value) => Self::Integer(
-                value
-                    .as_i64()
-                    .expect("projection numbers fit SQLite and PostgreSQL BIGINT"),
-            ),
-            Value::String(value) => Self::Text(value),
-            _ => panic!("projection JSON columns must be encoded before row binding"),
+/// Converts one typed projection column directly to its portable scalar.
+///
+/// Rows implement [`ProjectionRow::values`] and [`ProjectionRow::key`] through
+/// this trait, so binding a row never builds an intermediate JSON tree.
+pub(crate) trait ToProjectionValue {
+    fn to_projection_value(&self) -> ProjectionValue;
+}
+
+impl ToProjectionValue for String {
+    fn to_projection_value(&self) -> ProjectionValue {
+        ProjectionValue::Text(self.clone())
+    }
+}
+
+impl ToProjectionValue for Option<String> {
+    fn to_projection_value(&self) -> ProjectionValue {
+        match self {
+            Some(value) => ProjectionValue::Text(value.clone()),
+            None => ProjectionValue::Null,
+        }
+    }
+}
+
+impl ToProjectionValue for i64 {
+    fn to_projection_value(&self) -> ProjectionValue {
+        ProjectionValue::Integer(*self)
+    }
+}
+
+impl ToProjectionValue for Option<i64> {
+    fn to_projection_value(&self) -> ProjectionValue {
+        match self {
+            Some(value) => ProjectionValue::Integer(*value),
+            None => ProjectionValue::NullInteger,
+        }
+    }
+}
+
+fn projection_key(value: ProjectionValue) -> ProjectionKey {
+    match value {
+        ProjectionValue::Text(value) => ProjectionKey::Text(value),
+        ProjectionValue::Integer(value) => ProjectionKey::Integer(value),
+        ProjectionValue::Null | ProjectionValue::NullInteger => {
+            panic!("projection primary keys are not nullable")
         }
     }
 }
@@ -560,56 +591,43 @@ fn take_chats(
 pub trait ProjectionRow: Send + Sync {
     fn table(&self) -> ProjectionTable;
     fn columns(&self) -> &'static [&'static str];
-    fn json_value(&self) -> Value;
     fn key(&self) -> ProjectionRowKey;
     fn mutation(&self) -> ProjectionMutation;
-    fn values(&self) -> Vec<ProjectionValue> {
-        let value = self.json_value();
-        let object = value.as_object().expect("projection row is an object");
-        let columns = self.columns();
-        assert_eq!(object.len(), columns.len());
-        columns
-            .iter()
-            .map(|column| {
-                ProjectionValue::from_json(
-                    object
-                        .get(*column)
-                        .unwrap_or_else(|| panic!("missing projection column {column}"))
-                        .clone(),
-                    self.table().is_integer_column(column),
-                )
-            })
-            .collect()
-    }
+    fn values(&self) -> Vec<ProjectionValue>;
+}
+
+/// Resolves one row field for a macro column entry. An entry may name a field
+/// differently from its SQL column (`tainted as taint_code`); the column list
+/// still carries the SQL name.
+macro_rules! projection_field_value {
+    ($row:expr, $column:ident) => {
+        $crate::projection::ToProjectionValue::to_projection_value(&$row.$column)
+    };
+    ($row:expr, $column:ident as $field:ident) => {
+        $crate::projection::ToProjectionValue::to_projection_value(&$row.$field)
+    };
 }
 
 macro_rules! projection_row {
-    ($row:ident, $table:ident, $variant:ident, [$($column:ident),+ $(,)?]) => {
+    ($row:ident, $table:ident, $variant:ident, [$($column:ident $(as $field:ident)?),+ $(,)?]) => {
         impl ProjectionRow for $row {
             fn table(&self) -> ProjectionTable { ProjectionTable::$table }
             fn columns(&self) -> &'static [&'static str] { &[$(stringify!($column)),+] }
-            fn json_value(&self) -> Value {
-                serde_json::to_value(self).expect("projection rows serialize")
-            }
-
             fn key(&self) -> ProjectionRowKey {
-                let value = self.json_value();
-                let object = value.as_object().expect("projection row is an object");
                 ProjectionRowKey {
                     table: ProjectionTable::$table,
                     parts: ProjectionTable::$table.primary_key().iter().map(|column| {
-                          match ProjectionValue::from_json(
-                              object.get(*column).expect("primary key column").clone(),
-                              ProjectionTable::$table.is_integer_column(column),
-                          ) {
-                            ProjectionValue::Text(value) => ProjectionKey::Text(value),
-                            ProjectionValue::Integer(value) => ProjectionKey::Integer(value),
-                            ProjectionValue::Null | ProjectionValue::NullInteger => {
-                                panic!("projection primary keys are not nullable")
-                            }
-                        }
+                        let value = match *column {
+                            $(stringify!($column) => projection_field_value!(self, $column $(as $field)?),)+
+                            _ => panic!("primary key column"),
+                        };
+                        $crate::projection::projection_key(value)
                     }).collect(),
                 }
+            }
+
+            fn values(&self) -> Vec<ProjectionValue> {
+                vec![$(projection_field_value!(self, $column $(as $field)?)),+]
             }
 
             fn mutation(&self) -> ProjectionMutation {
@@ -663,6 +681,8 @@ pub fn folded(value: &str) -> String {
 mod cold_rows;
 mod hot_rows;
 mod mutation;
+#[cfg(test)]
+mod tests;
 
 pub use cold_rows::{
     ActionRow, ApprovalRow, BotTemplateLinkProjectionRow, CompactionRow, FileRow, FileScopeRow,

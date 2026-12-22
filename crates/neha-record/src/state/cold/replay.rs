@@ -232,11 +232,37 @@ impl ReplayState {
 
     /// Applies one event through the reducer to both halves.
     pub fn apply(&mut self, event: &neha::record::Event) -> Result<(), String> {
-        let mut overlay = OverlayState::new(&self.hot);
-        apply_event(&mut overlay, &mut self.cold, event)?;
-        overlay.into_delta().apply_to(&mut self.hot);
-        self.cold.flush_writes();
-        self.cold.set_watermark(event.seq);
+        self.apply_batch(std::slice::from_ref(event))
+    }
+
+    /// Applies events in order over one Hot overlay and one cold store.
+    ///
+    /// A rejected event leaves both halves unchanged: the overlay is dropped
+    /// and the cold store falls back to its pre-batch value. Event checkpoints
+    /// stay off because the batch itself is the unit of rejection, so replay
+    /// builds one overlay per page instead of sixty containers per event.
+    pub fn apply_batch(&mut self, events: &[neha::record::Event]) -> Result<(), String> {
+        let Some(last) = events.last() else {
+            return Ok(());
+        };
+        let mut overlay = OverlayState::new(&self.hot).with_event_checkpoints(false);
+        // A cheap handle shares the snapshot Arc; dropping it before the
+        // successful flush lets the batch mutate the snapshot in place.
+        let backup = self.cold.clone();
+        let mut cold =
+            std::mem::replace(&mut self.cold, ColdStore::complete()).with_event_checkpoints(false);
+        for event in events {
+            if let Err(error) = apply_event(&mut overlay, &mut cold, event) {
+                self.cold = backup;
+                return Err(error);
+            }
+        }
+        let delta = overlay.into_delta();
+        drop(backup);
+        cold.flush_writes();
+        cold.set_watermark(last.seq);
+        delta.apply_to(&mut self.hot);
+        self.cold = cold;
         Ok(())
     }
 
@@ -637,5 +663,9 @@ impl std::ops::DerefMut for ReplayState {
 impl Projection for ReplayState {
     fn apply(&mut self, event: &neha::record::Event) -> Result<(), String> {
         Self::apply(self, event)
+    }
+
+    fn apply_batch(&mut self, events: &[neha::record::Event]) -> Result<(), String> {
+        Self::apply_batch(self, events)
     }
 }

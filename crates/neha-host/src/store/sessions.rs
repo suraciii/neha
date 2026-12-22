@@ -1,6 +1,9 @@
 //! Unified SQLite + PostgreSQL storage for Host Sessions, handoffs, and
 //! Space Session credentials.
 
+use std::collections::{HashMap, VecDeque};
+use std::time::{Duration, Instant};
+
 use neha::id::Id;
 use neha::time::Timestamp;
 use neha_sql::db::{DbExec, DbRow, batch_chunks};
@@ -10,6 +13,62 @@ use super::{
     Handoff, HostAccount, HostError, HostSession, HostStore, SESSION_AGE_TTL_SECS,
     SESSION_IDLE_TTL_SECS, SessionRevocation, SpaceSession, hash_token, random_token,
 };
+
+/// How long one remembered Session touch suppresses the next `last_seen`
+/// update.
+const TOUCH_REFRESH: Duration = Duration::from_secs(60);
+
+/// The largest number of Sessions the in-memory touch memo holds.
+const TOUCH_CACHE_LIMIT: usize = 16_384;
+
+/// Bounded in-memory memo of Host Sessions touched within the last minute.
+///
+/// `touch_session` updates `last_seen` at most once a minute per Session, but
+/// every request used to open a write transaction to run that no-op UPDATE.
+/// Remembering the last successful touch lets repeat requests return without
+/// a transaction. The memo is only an optimization: every liveness and
+/// revocation check still reads the database.
+#[derive(Default)]
+pub(super) struct TouchCache {
+    entries: HashMap<Id, Instant>,
+    order: VecDeque<Id>,
+}
+
+impl TouchCache {
+    /// Whether `session` was touched less than one refresh interval ago.
+    fn is_fresh(&self, session: Id, now: Instant) -> bool {
+        self.entries
+            .get(&session)
+            .is_some_and(|at| now.saturating_duration_since(*at) < TOUCH_REFRESH)
+    }
+
+    /// Records one completed touch, evicting oldest entries when full.
+    fn record(&mut self, session: Id, now: Instant) {
+        if self.entries.contains_key(&session) {
+            self.entries.insert(session, now);
+            return;
+        }
+        while self.entries.len() >= TOUCH_CACHE_LIMIT {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+        self.entries.insert(session, now);
+        self.order.push_back(session);
+    }
+
+    /// Drops every remembered touch for the Sessions a revoke or delete ended.
+    fn forget(&mut self, sessions: &[Id]) {
+        if sessions.is_empty() {
+            return;
+        }
+        for session in sessions {
+            self.entries.remove(session);
+        }
+        self.order.retain(|session| !sessions.contains(session));
+    }
+}
 
 /// Returns the cutoffs a live host session is newer than.
 pub(crate) fn liveness_cutoffs(now: i64) -> (i64, i64) {
@@ -141,6 +200,15 @@ async fn sqlite_table_exists(exec: &mut DbExec<'_>, name: &str) -> Result<bool, 
 }
 
 impl HostStore {
+    /// Forgets remembered touches for the Sessions a write just revoked or
+    /// deleted, so a later touch of one of those IDs reads the database again.
+    pub(crate) fn forget_touched_sessions(&self, sessions: &[Id]) {
+        self.touch_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .forget(sessions);
+    }
+
     /// Stores one host session only if the Account's password and expected
     /// address did not change.
     pub async fn create_session_checked(
@@ -422,6 +490,9 @@ impl HostStore {
             })
         };
         tx.commit().await?;
+        if let Some(revoked) = &revoked {
+            self.forget_touched_sessions(&revoked.sessions);
+        }
         Ok(revoked)
     }
 
@@ -456,12 +527,24 @@ impl HostStore {
             })
         };
         tx.commit().await?;
+        if let Some(revoked) = &revoked {
+            self.forget_touched_sessions(&revoked.sessions);
+        }
         Ok(revoked)
     }
 
     /// Records use of one live host session, at most once a minute.
     pub async fn touch_session(&self, session: Id) -> Result<(), HostError> {
         let now = Timestamp::now().as_microseconds();
+        let touch = Instant::now();
+        if self
+            .touch_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_fresh(session, touch)
+        {
+            return Ok(());
+        }
         let mut tx = self.begin_write().await?;
         {
             let mut exec = tx.exec();
@@ -475,13 +558,17 @@ impl HostStore {
             exec.execute(q).await?;
         }
         tx.commit().await?;
+        self.touch_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .record(session, touch);
         Ok(())
     }
 
     /// Ends every host session of one account.
     pub async fn revoke_all(&self, account: Id) -> Result<(), HostError> {
         let mut tx = self.begin_write().await?;
-        {
+        let sessions = {
             let mut exec = tx.exec();
             let mut check = exec.sql();
             check
@@ -495,10 +582,12 @@ impl HostStore {
             del.push("DELETE FROM host_sessions WHERE account_id = ")
                 .bind(account)
                 .push(" RETURNING id");
-            let (removed_ids, _) = extract_session_ids(exec.fetch_all(del).await?)?;
+            let (removed_ids, sessions) = extract_session_ids(exec.fetch_all(del).await?)?;
             delete_space_sessions_for_hosts(&mut exec, &removed_ids).await?;
-        }
+            sessions
+        };
         tx.commit().await?;
+        self.forget_touched_sessions(&sessions);
         Ok(())
     }
 
@@ -570,6 +659,9 @@ impl HostStore {
             })
         };
         tx.commit().await?;
+        if let Some(revoked) = &revoked {
+            self.forget_touched_sessions(&revoked.sessions);
+        }
         Ok(revoked)
     }
 
@@ -970,5 +1062,41 @@ impl HostStore {
         }
         tx.commit().await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn touch_cache_throttles_a_session_for_one_minute_and_forgets_it() {
+        let mut cache = TouchCache::default();
+        let session = Id::new();
+        let now = Instant::now();
+        assert!(!cache.is_fresh(session, now));
+        cache.record(session, now);
+        assert!(cache.is_fresh(session, now + Duration::from_secs(59)));
+        assert!(!cache.is_fresh(session, now + Duration::from_secs(60)));
+        cache.forget(&[session]);
+        assert!(!cache.is_fresh(session, now + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn touch_cache_evicts_the_oldest_entry_at_its_bound() {
+        let mut cache = TouchCache::default();
+        let now = Instant::now();
+        let first = Id::new();
+        cache.record(first, now);
+        for _ in 1..TOUCH_CACHE_LIMIT {
+            cache.record(Id::new(), now);
+        }
+        assert_eq!(cache.entries.len(), TOUCH_CACHE_LIMIT);
+        let newest = Id::new();
+        cache.record(newest, now);
+        assert_eq!(cache.entries.len(), TOUCH_CACHE_LIMIT);
+        assert_eq!(cache.order.len(), TOUCH_CACHE_LIMIT);
+        assert!(!cache.is_fresh(first, now + Duration::from_secs(1)));
+        assert!(cache.is_fresh(newest, now + Duration::from_secs(1)));
     }
 }

@@ -33,8 +33,90 @@ fn ensure_scoped(exec: &DbExec<'_>) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub async fn write_marker(exec: &mut DbExec<'_>, seq: Seq) -> Result<(), StoreError> {
+/// The Bot folder maps a commit changed, persisted beside the marker.
+///
+/// A routine commit changes none of them: the maps are written on the first
+/// commit after a Space opens or its lease is taken over, and whenever a Bot
+/// or Computer change can move a reserved folder.
+#[derive(Default)]
+pub struct WorkspaceDirs<'a> {
+    pub directories: Option<&'a BTreeSet<String>>,
+    pub by_computer: Option<&'a BTreeMap<Id, BTreeSet<String>>>,
+    pub owners_by_computer: Option<&'a BTreeMap<Id, BTreeMap<String, Id>>>,
+}
+
+struct EncodedWorkspaceDirs {
+    directories: Option<String>,
+    by_computer: Option<String>,
+    owners_by_computer: Option<String>,
+}
+
+fn encode_workspace_dirs(
+    workspace_dirs: &WorkspaceDirs<'_>,
+) -> Result<EncodedWorkspaceDirs, StoreError> {
+    let directories = workspace_dirs
+        .directories
+        .map(|directories| {
+            serde_json::to_string(directories)
+                .map_err(|_| StoreError::Corrupt("used Bot folders are not encodable".to_owned()))
+        })
+        .transpose()?;
+    let by_computer = workspace_dirs
+        .by_computer
+        .map(|directories| {
+            serde_json::to_string(directories).map_err(|_| {
+                StoreError::Corrupt("used Bot folders by Computer are not encodable".to_owned())
+            })
+        })
+        .transpose()?;
+    let owners_by_computer = workspace_dirs
+        .owners_by_computer
+        .map(|owners| {
+            serde_json::to_string(owners).map_err(|_| {
+                StoreError::Corrupt("used Bot folder owners are not encodable".to_owned())
+            })
+        })
+        .transpose()?;
+    Ok(EncodedWorkspaceDirs {
+        directories,
+        by_computer,
+        owners_by_computer,
+    })
+}
+
+fn push_workspace_dir_rows<'a>(q: &mut Sql<'a>, encoded: &'a EncodedWorkspaceDirs) {
+    for (key, value) in [
+        ("used_bot_workspace_dirs", encoded.directories.as_deref()),
+        (
+            "used_bot_workspace_dirs_by_computer",
+            encoded.by_computer.as_deref(),
+        ),
+        (
+            "used_bot_workspace_dir_owners_by_computer",
+            encoded.owners_by_computer.as_deref(),
+        ),
+    ] {
+        if let Some(value) = value {
+            q.push(", (")
+                .bind_space_col()
+                .push("'")
+                .push(key)
+                .push("', ")
+                .bind(value)
+                .push(")");
+        }
+    }
+}
+
+/// Writes the projection trust marker, the folder-map completeness cursor, and
+/// any folder maps this commit changed in one multi-row `meta` upsert.
+pub async fn write_marker_with_workspace_dirs(
+    exec: &mut DbExec<'_>,
+    seq: Seq,
+    workspace_dirs: &WorkspaceDirs<'_>,
+) -> Result<(), StoreError> {
     ensure_scoped(exec)?;
+    let encoded = encode_workspace_dirs(workspace_dirs)?;
     let seq_text = seq.as_i64().to_string();
     let authority_text = MAX_AUTHORITY_KIND_VERSION.to_string();
     let mut q = exec.sql();
@@ -52,94 +134,34 @@ pub async fn write_marker(exec: &mut DbExec<'_>, seq: Seq) -> Result<(), StoreEr
         .bind_space_col()
         .push("'max_authority_kind_version', ")
         .bind(authority_text.as_str())
-        .push(")")
-        .on_conflict(&["key"])
-        .push(" DO UPDATE SET value = excluded.value");
-    exec.execute(q).await?;
-    Ok(())
-}
-
-/// Writes the Bot folder names ever reserved in this Space beside the
-/// projection marker. It uses the existing `meta` key-value table, so the
-/// tombstone needs no SQL migration and survives a cold open.
-pub async fn write_used_bot_workspace_dirs(
-    exec: &mut DbExec<'_>,
-    directories: &std::collections::BTreeSet<String>,
-) -> Result<(), StoreError> {
-    ensure_scoped(exec)?;
-    let value = serde_json::to_string(directories)
-        .map_err(|_| StoreError::Corrupt("used Bot folders are not encodable".to_owned()))?;
-    let mut q = exec.sql();
-    q.push("INSERT INTO meta (")
-        .push_space_col()
-        .push("key, value) VALUES (")
+        .push("), (")
         .bind_space_col()
-        .push("'used_bot_workspace_dirs', ")
-        .bind(value.as_str())
-        .push(")")
-        .on_conflict(&["key"])
+        .push("'used_bot_workspace_dirs_complete_seq', ")
+        .bind(seq_text.as_str())
+        .push(")");
+    push_workspace_dir_rows(&mut q, &encoded);
+    q.on_conflict(&["key"])
         .push(" DO UPDATE SET value = excluded.value");
     exec.execute(q).await?;
     Ok(())
 }
 
-/// Writes the Bot folder names reserved per Computer beside the projection
-/// marker. The flat list above stays for older readers; this map keeps folder
-/// names isolated to one Computer's Workspace without a SQL migration.
-pub async fn write_used_bot_workspace_dirs_by_computer(
-    exec: &mut DbExec<'_>,
-    directories: &BTreeMap<Id, BTreeSet<String>>,
-) -> Result<(), StoreError> {
-    ensure_scoped(exec)?;
-    let value = serde_json::to_string(directories).map_err(|_| {
-        StoreError::Corrupt("used Bot folders by Computer are not encodable".to_owned())
-    })?;
-    let mut q = exec.sql();
-    q.push("INSERT INTO meta (")
-        .push_space_col()
-        .push("key, value) VALUES (")
-        .bind_space_col()
-        .push("'used_bot_workspace_dirs_by_computer', ")
-        .bind(value.as_str())
-        .push(")")
-        .on_conflict(&["key"])
-        .push(" DO UPDATE SET value = excluded.value");
-    exec.execute(q).await?;
-    Ok(())
+/// Writes the projection trust marker and advances the folder-map completeness
+/// cursor without touching the maps themselves.
+pub async fn write_marker(exec: &mut DbExec<'_>, seq: Seq) -> Result<(), StoreError> {
+    write_marker_with_workspace_dirs(exec, seq, &WorkspaceDirs::default()).await
 }
 
-/// Writes which Bot last reserved each folder per Computer beside the folder
-/// maps. A move or deletion keeps the owner so the same Bot can return while
-/// another Bot cannot inherit the folder.
-pub async fn write_used_bot_workspace_dir_owners_by_computer(
-    exec: &mut DbExec<'_>,
-    owners: &BTreeMap<Id, BTreeMap<String, Id>>,
-) -> Result<(), StoreError> {
-    ensure_scoped(exec)?;
-    let value = serde_json::to_string(owners)
-        .map_err(|_| StoreError::Corrupt("used Bot folder owners are not encodable".to_owned()))?;
-    let mut q = exec.sql();
-    q.push("INSERT INTO meta (")
-        .push_space_col()
-        .push("key, value) VALUES (")
-        .bind_space_col()
-        .push("'used_bot_workspace_dir_owners_by_computer', ")
-        .bind(value.as_str())
-        .push(")")
-        .on_conflict(&["key"])
-        .push(" DO UPDATE SET value = excluded.value");
-    exec.execute(q).await?;
-    Ok(())
-}
-
-/// Writes the cursor at which the per-Computer folder map and owner history
-/// were last complete. N-1 writers do not advance this key, so a missing or
-/// lagging value lets the next hydration conservatively reserve flat names.
-pub async fn write_used_bot_workspace_dirs_complete_seq(
+/// Writes a rebuild checkpoint's folder maps (when the batch changed them) and
+/// its completeness cursor in one multi-row `meta` upsert, leaving the
+/// projection trust marker absent until the rebuild finalizes.
+pub async fn write_workspace_dirs_checkpoint(
     exec: &mut DbExec<'_>,
     seq: Seq,
+    workspace_dirs: &WorkspaceDirs<'_>,
 ) -> Result<(), StoreError> {
     ensure_scoped(exec)?;
+    let encoded = encode_workspace_dirs(workspace_dirs)?;
     let seq_text = seq.as_i64().to_string();
     let mut q = exec.sql();
     q.push("INSERT INTO meta (")
@@ -148,8 +170,9 @@ pub async fn write_used_bot_workspace_dirs_complete_seq(
         .bind_space_col()
         .push("'used_bot_workspace_dirs_complete_seq', ")
         .bind(seq_text.as_str())
-        .push(")")
-        .on_conflict(&["key"])
+        .push(")");
+    push_workspace_dir_rows(&mut q, &encoded);
+    q.on_conflict(&["key"])
         .push(" DO UPDATE SET value = excluded.value");
     exec.execute(q).await?;
     Ok(())
@@ -484,35 +507,44 @@ pub async fn write_projections(
             collect_run_scope_threads(exec, scope, &mut thread_refreshes).await?;
         }
     }
+    // One pass buckets every mutation by phase and table. Deletes run child-
+    // first in catalog order; upserts follow in catalog order, each keeping
+    // the batch's mutation order inside its table.
+    let mut deletes = BTreeMap::<ProjectionTable, Vec<&ProjectionMutation>>::new();
+    let mut upserts = BTreeMap::<ProjectionTable, Vec<ProjectionRowData<'_>>>::new();
+    for mutation in mutations {
+        if mutation.is_delete() {
+            deletes.entry(mutation.table()).or_default().push(mutation);
+        } else if let Some(row) = mutation.row() {
+            upserts
+                .entry(row.table())
+                .or_default()
+                .push(ProjectionRowData::new(row));
+        }
+    }
     for child_first in [true, false] {
         for table in ProjectionTable::ALL {
             if table.child_first() != child_first {
                 continue;
             }
-            for mutation in mutations {
-                if mutation.key().table != table || !mutation.is_delete() {
-                    continue;
+            if let Some(bucket) = deletes.get(&table) {
+                for mutation in bucket {
+                    delete_one(exec, mutation).await?;
                 }
-                delete_one(exec, mutation).await?;
             }
         }
     }
 
     for table in ProjectionTable::ALL {
-        let rows = mutations
-            .iter()
-            .filter_map(|mutation| mutation.row().filter(|row| row.table() == table))
-            .map(ProjectionRowData::new)
-            .collect::<Vec<_>>();
-        if rows.is_empty() {
+        let Some(rows) = upserts.get(&table) else {
             continue;
-        }
+        };
         if table == ProjectionTable::Messages
             && let Some(conn) = exec.sqlite_conn_mut()
         {
             // RETURNING gives the exact FTS rowid mapping; multi-row
             // RETURNING order is not a portable contract.
-            for data in &rows {
+            for data in rows {
                 upsert_sqlite_message(conn, data).await?;
             }
             continue;

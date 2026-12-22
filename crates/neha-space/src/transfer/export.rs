@@ -22,6 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 #[cfg(feature = "postgres")]
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(feature = "postgres")]
@@ -89,12 +90,17 @@ struct SpooledExport {
 pub(crate) struct ExportGuard {
     staging: PathBuf,
     partial: PathBuf,
+    cleaned: AtomicBool,
 }
 
 impl ExportGuard {
     fn new(staging: PathBuf) -> Self {
         let partial = staging.join("archive.partial");
-        Self { staging, partial }
+        Self {
+            staging,
+            partial,
+            cleaned: AtomicBool::new(false),
+        }
     }
 
     fn spool_path(&self, table: &str) -> PathBuf {
@@ -103,6 +109,26 @@ impl ExportGuard {
 
     fn partial_path(&self) -> &Path {
         &self.partial
+    }
+
+    /// Removes the staging directory on the blocking pool and waits for it.
+    ///
+    /// Idempotent across the explicit cleanup and the [`Drop`] fallback.
+    pub(crate) async fn cleanup(&self) {
+        let Some(staging) = self.take_cleanup() else {
+            return;
+        };
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = std::fs::remove_dir_all(staging);
+        })
+        .await;
+    }
+
+    fn take_cleanup(&self) -> Option<PathBuf> {
+        if self.cleaned.swap(true, Ordering::AcqRel) {
+            return None;
+        }
+        Some(self.staging.clone())
     }
 }
 
@@ -136,7 +162,19 @@ impl PreparedExport {
 
 impl Drop for ExportGuard {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.staging);
+        let Some(staging) = self.take_cleanup() else {
+            return;
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) => {
+                handle.spawn_blocking(move || {
+                    let _ = std::fs::remove_dir_all(staging);
+                });
+            }
+            Err(_) => {
+                let _ = std::fs::remove_dir_all(staging);
+            }
+        }
     }
 }
 
@@ -1436,21 +1474,30 @@ async fn write_archive(
         guard,
     } = prepared;
     let partial = guard.partial_path().to_path_buf();
-    let file = create_new_export_file(&partial).await.map_err(|error| {
-        TransferError::InvalidDestination(format!("cannot create {}: {error}", partial.display()))
-    })?;
-    let (buffered, summary) =
-        write_archive_body(&meta, spooled, &blobs, tokio::io::BufWriter::new(file)).await?;
-    let file = buffered.into_inner();
-    file.sync_all().await?;
-    drop(file);
-    // Re-check immediately before the atomic replace: a directory, symlink,
-    // or other non-regular destination is refused; an existing regular file
-    // is atomically replaced by the rename.
-    validate_export_destination(to)?;
-    tokio::fs::rename(&partial, to).await?;
-    drop(guard);
-    Ok(summary)
+    let result = async {
+        let file = create_new_export_file(&partial).await.map_err(|error| {
+            TransferError::InvalidDestination(format!(
+                "cannot create {}: {error}",
+                partial.display()
+            ))
+        })?;
+        let (buffered, summary) =
+            write_archive_body(&meta, spooled, &blobs, tokio::io::BufWriter::new(file)).await?;
+        let file = buffered.into_inner();
+        file.sync_all().await?;
+        drop(file);
+        // Re-check immediately before the atomic replace: a directory, symlink,
+        // or other non-regular destination is refused; an existing regular file
+        // is atomically replaced by the rename.
+        validate_export_destination(to)?;
+        tokio::fs::rename(&partial, to).await?;
+        Ok::<_, TransferError>(summary)
+    }
+    .await;
+    // Finish the removal before returning so a completed or failed export
+    // leaves no staging directory behind, whichever path ran.
+    guard.cleanup().await;
+    result
 }
 
 fn sqlite_row_to_map(
@@ -2146,6 +2193,29 @@ mod tests {
     use serde_json::json;
     use std::io::Read as _;
     use tempfile::TempDir;
+
+    #[test]
+    fn export_guard_drop_outside_a_runtime_removes_the_staging_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let staging = dir.path().join(".export-staging-test");
+        create_private_staging_dir(&staging).unwrap();
+        std::fs::write(staging.join("messages.spool"), b"spool").unwrap();
+        drop(ExportGuard::new(staging.clone()));
+        assert!(!staging.exists());
+    }
+
+    #[tokio::test]
+    async fn export_guard_cleanup_awaits_removal_and_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let staging = dir.path().join(".export-staging-test");
+        create_private_staging_dir(&staging).unwrap();
+        std::fs::write(staging.join("messages.spool"), b"spool").unwrap();
+        let guard = ExportGuard::new(staging.clone());
+        guard.cleanup().await;
+        assert!(!staging.exists());
+        guard.cleanup().await;
+        assert!(!staging.exists());
+    }
 
     struct SqliteFixture {
         _dir: TempDir,

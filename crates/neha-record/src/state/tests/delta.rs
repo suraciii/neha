@@ -2968,3 +2968,43 @@ fn evict_removes_hot_keys_and_carries_the_final_value_for_projection() {
     assert!(!applied.runs.contains_key(&run));
     assert!(!applied.questions.contains_key(&question));
 }
+
+#[test]
+fn event_checkpoints_are_optional_but_remain_the_default_contract() {
+    let base = State::default();
+    probes::reset();
+    let mut overlay = OverlayState::new(&base).with_event_checkpoints(false);
+    overlay.begin_event(seq(4));
+    assert_eq!(
+        probes::checkpoint_calls(),
+        0,
+        "a caller that discards the overlay pays no per-event checkpoint clone"
+    );
+    overlay.set_standing_work_paused(true);
+    overlay.commit_event();
+    assert!(overlay.standing_work_paused());
+
+    probes::reset();
+    let mut rollback = OverlayState::new(&base);
+    rollback.begin_event(seq(4));
+    assert_eq!(probes::checkpoint_calls(), 1);
+    rollback.set_standing_work_paused(true);
+    rollback.rollback_event();
+    assert!(
+        !rollback.standing_work_paused(),
+        "the default checkpoint still rolls a rejected event back"
+    );
+    rollback.commit_event();
+
+    probes::reset();
+    let mut cold = crate::state::ColdStore::complete().with_event_checkpoints(false);
+    cold.begin_event(seq(4));
+    cold.commit_event();
+    assert_eq!(probes::checkpoint_calls(), 0);
+
+    probes::reset();
+    let mut cold = crate::state::ColdStore::complete();
+    cold.begin_event(seq(4));
+    assert_eq!(probes::checkpoint_calls(), 1);
+    cold.commit_event();
+}

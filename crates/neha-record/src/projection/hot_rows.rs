@@ -6,10 +6,9 @@ use std::collections::BTreeMap;
 use neha::id::Id;
 use neha::seq::Seq;
 use serde::Serialize;
-use serde_json::Value;
 
 use super::{
-    ProjectionKey, ProjectionMaterializeError, ProjectionMutation, ProjectionRow, ProjectionRowKey,
+    ProjectionMaterializeError, ProjectionMutation, ProjectionRow, ProjectionRowKey,
     ProjectionTable, ProjectionValue, encode_json, encode_sorted_json, scalar_str,
 };
 

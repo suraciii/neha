@@ -1,5 +1,6 @@
 //! SQLite and PostgreSQL integration tests for the projected store.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -18,6 +19,14 @@ use crate::store::{ContinuationWrite, Store, StoreError, VaultValueWrite};
 
 fn sqlite_db_path(directory: &Path) -> PathBuf {
     directory.join("space.db")
+}
+
+async fn meta_value(pool: &sqlx::SqlitePool, key: &str) -> Option<String> {
+    sqlx::query_scalar("SELECT value FROM meta WHERE key = ?")
+        .bind(key)
+        .fetch_optional(pool)
+        .await
+        .unwrap()
 }
 
 async fn sqlite_store() -> (tempfile::TempDir, Arc<Store>, Arc<ProjectedStore>) {
@@ -3082,4 +3091,308 @@ async fn approval_exceptions_follow_incremental_appends_cascades_and_a_rebuild()
         stored.sort();
         assert_eq!(stored, vec![(owner, "builtin:payments".to_owned())]);
     }
+}
+
+#[tokio::test]
+async fn routine_commits_advance_the_folder_map_cursor_without_rewriting_the_maps() {
+    let (directory, _record, projected) = sqlite_store().await;
+    let (owner, computer, target, bot, chat, message) = (
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+        Id::new(),
+    );
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "maps:setup".to_owned(),
+            vec![
+                joined(owner, "Ada"),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({"computer": computer, "owner": owner, "kind": "local",
+                           "workspace": "/tmp/one", "name": "One", "sharing": "shared"}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({"computer": target, "owner": owner, "kind": "local",
+                           "workspace": "/tmp/two", "name": "Two", "sharing": "shared"}),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({"bot": bot, "owner": owner, "name": "Scout", "computer": computer,
+                           "chat": chat, "workspace_dir": "Scout"}),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    let setup_seq = projected.last_seq().await.unwrap();
+    let url = format!("sqlite://{}", sqlite_db_path(directory.path()).display());
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect(&url)
+        .await
+        .unwrap();
+    assert_eq!(
+        meta_value(&pool, "used_bot_workspace_dirs_complete_seq").await,
+        Some(setup_seq.as_i64().to_string()),
+        "the first commit after open writes and advances the folder-map cursor"
+    );
+    let setup_flat: Vec<String> = serde_json::from_str(
+        &meta_value(&pool, "used_bot_workspace_dirs")
+            .await
+            .expect("the first commit writes the flat folder list with the marker"),
+    )
+    .unwrap();
+    assert_eq!(setup_flat, vec!["scout".to_owned()]);
+    let setup_maps: BTreeMap<Id, BTreeSet<String>> = serde_json::from_str(
+        &meta_value(&pool, "used_bot_workspace_dirs_by_computer")
+            .await
+            .expect("the first commit writes the per-Computer folder map with the marker"),
+    )
+    .unwrap();
+    assert!(
+        setup_maps
+            .get(&computer)
+            .is_some_and(|directories| directories.contains("scout"))
+    );
+    let setup_owners: BTreeMap<Id, BTreeMap<String, Id>> = serde_json::from_str(
+        &meta_value(&pool, "used_bot_workspace_dir_owners_by_computer")
+            .await
+            .expect("the first commit writes the folder owner map with the marker"),
+    )
+    .unwrap();
+    assert_eq!(
+        setup_owners
+            .get(&computer)
+            .and_then(|owners| owners.get("scout")),
+        Some(&bot)
+    );
+    // Replace the maps with parseable sentinels: a routine commit must leave
+    // them alone while still advancing the cursor.
+    for (key, value) in [
+        ("used_bot_workspace_dirs", r#"["sentinel"]"#),
+        ("used_bot_workspace_dirs_by_computer", "{}"),
+        ("used_bot_workspace_dir_owners_by_computer", "{}"),
+    ] {
+        sqlx::query("UPDATE meta SET value = ? WHERE key = ?")
+            .bind(value)
+            .bind(key)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "maps:routine".to_owned(),
+            vec![EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                json!({"message": message, "chat": chat, "text": "hello"}),
+            )],
+        ))
+        .await
+        .unwrap();
+    let routine_seq = projected.last_seq().await.unwrap();
+    assert_eq!(
+        meta_value(&pool, "used_bot_workspace_dirs_complete_seq").await,
+        Some(routine_seq.as_i64().to_string()),
+        "a routine commit still advances the completeness cursor"
+    );
+    assert_eq!(
+        meta_value(&pool, "used_bot_workspace_dirs")
+            .await
+            .as_deref(),
+        Some(r#"["sentinel"]"#),
+        "a routine commit does not rewrite the flat folder list"
+    );
+    assert_eq!(
+        meta_value(&pool, "used_bot_workspace_dirs_by_computer")
+            .await
+            .as_deref(),
+        Some("{}"),
+        "a routine commit does not rewrite the per-Computer folder map"
+    );
+    assert_eq!(
+        meta_value(&pool, "used_bot_workspace_dir_owners_by_computer")
+            .await
+            .as_deref(),
+        Some("{}"),
+        "a routine commit does not rewrite the folder owner map"
+    );
+
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "maps:move".to_owned(),
+            vec![EventDraft::new(
+                EventKind::BotMoved,
+                Author::User(owner),
+                json!({"bot": bot, "from": computer, "to": target}),
+            )],
+        ))
+        .await
+        .unwrap();
+    let moved_seq = projected.last_seq().await.unwrap();
+    assert_eq!(
+        meta_value(&pool, "used_bot_workspace_dirs_complete_seq").await,
+        Some(moved_seq.as_i64().to_string())
+    );
+    let flat: Vec<String> = serde_json::from_str(
+        &meta_value(&pool, "used_bot_workspace_dirs")
+            .await
+            .expect("the Bot move writes the flat folder list"),
+    )
+    .unwrap();
+    assert_eq!(flat, vec!["scout".to_owned()]);
+    let by_computer: BTreeMap<Id, BTreeSet<String>> = serde_json::from_str(
+        &meta_value(&pool, "used_bot_workspace_dirs_by_computer")
+            .await
+            .expect("the Bot move writes the per-Computer folder map"),
+    )
+    .unwrap();
+    for side in [computer, target] {
+        assert!(
+            by_computer
+                .get(&side)
+                .is_some_and(|directories| directories.contains("scout")),
+            "the Bot move reserves its folder on both Computers"
+        );
+    }
+    let owners: BTreeMap<Id, BTreeMap<String, Id>> = serde_json::from_str(
+        &meta_value(&pool, "used_bot_workspace_dir_owners_by_computer")
+            .await
+            .expect("the Bot move writes the folder owner map"),
+    )
+    .unwrap();
+    assert_eq!(
+        owners.get(&computer).and_then(|owners| owners.get("scout")),
+        Some(&bot)
+    );
+    assert_eq!(
+        owners.get(&target).and_then(|owners| owners.get("scout")),
+        Some(&bot)
+    );
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn the_first_commit_after_open_repairs_legacy_folder_maps() {
+    let (directory, record, projected) = sqlite_store().await;
+    let (owner, computer, bot, chat, message) =
+        (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "legacy-maps:setup".to_owned(),
+            vec![
+                joined(owner, "Ada"),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({"computer": computer, "owner": owner, "kind": "local",
+                           "workspace": "/tmp/space", "name": "Laptop", "sharing": "shared"}),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({"bot": bot, "owner": owner, "name": "Scout", "computer": computer,
+                           "chat": chat, "workspace_dir": "Scout"}),
+                ),
+                EventDraft::new(
+                    EventKind::ChatCreated,
+                    Author::User(owner),
+                    json!({"chat": chat, "owner": owner, "bot": bot}),
+                ),
+            ],
+        ))
+        .await
+        .unwrap();
+    let url = format!("sqlite://{}", sqlite_db_path(directory.path()).display());
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect(&url)
+        .await
+        .unwrap();
+    // An N-1 writer only maintained the flat list: its per-Computer maps and
+    // their completeness cursor do not exist.
+    sqlx::query(
+        "DELETE FROM meta WHERE key IN ('used_bot_workspace_dirs_by_computer', \
+         'used_bot_workspace_dir_owners_by_computer', 'used_bot_workspace_dirs_complete_seq')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    drop(projected);
+    drop(record);
+
+    let db = sqlite_db_path(directory.path());
+    let record = Arc::new(Store::open(&db).await.unwrap());
+    let reopened = ProjectedStore::open(record).await.unwrap();
+    assert_eq!(
+        meta_value(&pool, "used_bot_workspace_dirs_by_computer").await,
+        None,
+        "opening a Space does not write; the first commit repairs the maps"
+    );
+    reopened
+        .append(AppendRequest::new(
+            Id::new(),
+            "legacy-maps:routine".to_owned(),
+            vec![EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                json!({"message": message, "chat": chat, "text": "hello"}),
+            )],
+        ))
+        .await
+        .unwrap();
+    let repaired_seq = reopened.last_seq().await.unwrap();
+    assert_eq!(
+        meta_value(&pool, "used_bot_workspace_dirs_complete_seq").await,
+        Some(repaired_seq.as_i64().to_string()),
+        "the first commit after takeover advances the completeness cursor"
+    );
+    let by_computer: BTreeMap<Id, BTreeSet<String>> = serde_json::from_str(
+        &meta_value(&pool, "used_bot_workspace_dirs_by_computer")
+            .await
+            .expect("the first commit after open repairs the per-Computer folder map"),
+    )
+    .unwrap();
+    assert!(
+        by_computer
+            .get(&computer)
+            .is_some_and(|directories| directories.contains("scout")),
+        "the legacy flat folder expands onto the existing Computer"
+    );
+    let owners: BTreeMap<Id, BTreeMap<String, Id>> = serde_json::from_str(
+        &meta_value(&pool, "used_bot_workspace_dir_owners_by_computer")
+            .await
+            .expect("the first commit after open repairs the folder owner map"),
+    )
+    .unwrap();
+    assert_eq!(
+        owners.get(&computer).and_then(|owners| owners.get("scout")),
+        Some(&bot),
+        "the live Bot stays the owner of its expanded folder"
+    );
+    let flat: Vec<String> = serde_json::from_str(
+        &meta_value(&pool, "used_bot_workspace_dirs")
+            .await
+            .expect("the first commit after open writes the flat folder list"),
+    )
+    .unwrap();
+    assert_eq!(flat, vec!["scout".to_owned()]);
+    pool.close().await;
 }

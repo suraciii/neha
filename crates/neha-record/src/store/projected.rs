@@ -89,6 +89,11 @@ struct ProjectedStoreInner {
     in_flight: Mutex<Vec<JoinHandle<()>>>,
     published_seq: Mutex<Seq>,
     closed: AtomicBool,
+    /// Whether a commit has already written the Bot folder maps since this
+    /// store opened. A new Pod may follow an N-1 writer that only updated the
+    /// flat list, so the first commit repairs the maps and every later one
+    /// touches them only when the batch can move a reserved folder.
+    workspace_dirs_repaired_since_open: AtomicBool,
     #[cfg(any(test, feature = "test-support"))]
     fail_after_apply: AtomicBool,
     #[cfg(any(test, feature = "test-support"))]
@@ -226,6 +231,7 @@ impl ProjectedStore {
                 in_flight: Mutex::new(Vec::new()),
                 published_seq: Mutex::new(seq),
                 closed: AtomicBool::new(false),
+                workspace_dirs_repaired_since_open: AtomicBool::new(false),
                 #[cfg(any(test, feature = "test-support"))]
                 fail_after_apply: AtomicBool::new(false),
                 #[cfg(any(test, feature = "test-support"))]
@@ -1169,6 +1175,9 @@ impl ProjectedStoreInner {
                     cold_read_request,
                 ))
             };
+        let repair_workspace_dirs = !self
+            .workspace_dirs_repaired_since_open
+            .load(Ordering::SeqCst);
         let state = self.state.clone();
         let cache = Arc::clone(&self.cache);
         let appended = self
@@ -1201,13 +1210,14 @@ impl ProjectedStoreInner {
                         })?;
                         cache.wakeup_dirty = false;
                     }
-                    CommitPlan::build_with_cold_read(
+                    CommitPlan::build_live_with_cold_read(
                         &state,
                         expected_seq,
                         events.to_vec(),
                         &cache.wakeup,
                         now,
                         cold_read_batch,
+                        repair_workspace_dirs,
                     )
                     .map_err(|error| StoreError::ProjectionRejected(error.to_string()))
                 }),
@@ -1262,6 +1272,8 @@ impl ProjectedStoreInner {
             self.fail_fatal(&error.to_string());
             return Err(error);
         }
+        self.workspace_dirs_repaired_since_open
+            .store(true, Ordering::SeqCst);
         let observers = self
             .commit_observers
             .lock()

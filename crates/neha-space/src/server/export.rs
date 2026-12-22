@@ -167,9 +167,11 @@ pub(super) async fn export_space(
                     Ok(Ok(()))
                 };
                 // The writer task has already exited and dropped its guard
-                // clone; drop our guard and permit now so the staging dir is
-                // removed before the HTTP response finishes.
-                state.guard.take();
+                // clone; remove the staging dir and release the permit now so
+                // nothing is left behind before the HTTP response finishes.
+                if let Some(guard) = state.guard.take() {
+                    guard.cleanup().await;
+                }
                 state.permit.take();
                 match writer_result {
                     Ok(Ok(())) => None,
@@ -208,8 +210,11 @@ pub(super) async fn export_space(
                 state.done = true;
                 if let Some(handle) = state.writer_task.take() {
                     handle.abort();
+                    let _ = handle.await;
                 }
-                state.guard.take();
+                if let Some(guard) = state.guard.take() {
+                    guard.cleanup().await;
+                }
                 state.permit.take();
                 Some((Err(error), state))
             }
