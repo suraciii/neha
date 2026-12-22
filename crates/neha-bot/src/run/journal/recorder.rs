@@ -663,10 +663,14 @@ impl Recorder for RunRecorder<'_> {
         }
         // Presenting a navigation-only action bar or declarative view Card
         // changes nothing and asks nobody; the Space still validates and
-        // redacts its input when the call runs.
+        // redacts its input when the call runs. The Bot template tools are
+        // Record operations the Space guards itself: inspect reads only the
+        // owner's whitelisted source and stage writes only a draft Card, so
+        // neither asks an approval.
         if call.server.is_none()
             && (neha_loop::tools::is_present_action(&call.tool)
-                || neha_loop::tools::is_present_card(&call.tool))
+                || neha_loop::tools::is_present_card(&call.tool)
+                || neha_loop::tools::is_bot_template(&call.tool))
         {
             return Ok(neha_loop::Authorization::Allow(
                 neha_loop::Dispatched::default(),

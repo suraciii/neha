@@ -572,6 +572,56 @@ pub async fn channel_disconnect(credential: &Credential, kind: &str) -> Result<(
     Ok(())
 }
 
+/// Uploads one `.neha-bot` template file and returns its content digest.
+///
+/// The Space checks the size and stores the bytes under their SHA-256; the
+/// commands that validate, preview, or import the template name that digest.
+pub async fn upload_bot_template(credential: &Credential, bytes: &[u8]) -> Result<String> {
+    let url = credential.url.trim_end_matches('/');
+    let response = space_http_client(url)?
+        .post(format!("{url}/api/bot-template/files"))
+        .bearer_auth(&credential.token)
+        .header(
+            reqwest::header::CONTENT_TYPE,
+            "application/vnd.neha.bot-template+json",
+        )
+        .body(bytes.to_vec())
+        .send()
+        .await
+        .context(space_unreachable(credential))?;
+    let answer: Value = accepted_session(response)
+        .await?
+        .json()
+        .await
+        .context("the Space's template upload answer is not JSON")?;
+    answer
+        .get("file")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .context("the Space did not name the uploaded template file")
+}
+
+/// Downloads one stored `.neha-bot` template file by its digest.
+pub async fn download_bot_template(credential: &Credential, digest: &str) -> Result<Vec<u8>> {
+    if !neha::file::is_sha256(digest) {
+        bail!("the template file identifier is not a SHA-256 digest");
+    }
+    let url = credential.url.trim_end_matches('/');
+    let response = space_http_client(url)?
+        .get(format!("{url}/api/bot-template/files/{digest}"))
+        .bearer_auth(&credential.token)
+        .send()
+        .await
+        .context(space_unreachable(credential))?;
+    let response = accepted_session(response).await?;
+    let bytes = response
+        .bytes()
+        .await
+        .context("the Space's template file answer was cut short")?;
+
+    Ok(bytes.to_vec())
+}
+
 /// Accepts a pairing answer without reflecting the Space's own text.
 ///
 /// A pairing request carries the machine's token and poll secret, and the CLI
@@ -1982,6 +2032,118 @@ fn hello_capabilities() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::{BotSession, hello_capabilities, write_private};
+
+    #[tokio::test]
+    async fn template_file_helpers_upload_and_download_over_the_space_routes() {
+        use std::sync::{Arc, Mutex};
+
+        use axum::Router;
+        use axum::extract::{Path as AxumPath, State};
+        use axum::http::{HeaderMap, StatusCode};
+        use axum::routing::{get, post};
+
+        #[derive(Clone)]
+        struct Fixture {
+            token: String,
+            uploaded: Arc<Mutex<Option<Vec<u8>>>>,
+        }
+
+        fn expect_bearer(headers: &HeaderMap, token: &str) {
+            let expected = format!("Bearer {token}");
+            assert_eq!(
+                headers
+                    .get(reqwest::header::AUTHORIZATION)
+                    .and_then(|value| value.to_str().ok()),
+                Some(expected.as_str())
+            );
+        }
+
+        async fn upload(
+            State(fixture): State<Fixture>,
+            headers: HeaderMap,
+            body: axum::body::Bytes,
+        ) -> axum::Json<serde_json::Value> {
+            expect_bearer(&headers, &fixture.token);
+            *fixture.uploaded.lock().unwrap() = Some(body.to_vec());
+            axum::Json(serde_json::json!({
+                "file": neha::blob::digest(&body),
+                "size": body.len(),
+            }))
+        }
+
+        async fn download(
+            State(fixture): State<Fixture>,
+            headers: HeaderMap,
+            AxumPath(digest): AxumPath<String>,
+        ) -> Result<Vec<u8>, (StatusCode, axum::Json<serde_json::Value>)> {
+            expect_bearer(&headers, &fixture.token);
+            let stored = fixture.uploaded.lock().unwrap().clone();
+            match stored {
+                Some(bytes) if neha::blob::digest(&bytes) == digest => Ok(bytes),
+                _ => Err((
+                    StatusCode::NOT_FOUND,
+                    axum::Json(serde_json::json!({
+                        "code": "not_found",
+                        "message": "no such template file",
+                    })),
+                )),
+            }
+        }
+
+        let fixture = Fixture {
+            token: "test-token".to_owned(),
+            uploaded: Arc::new(Mutex::new(None)),
+        };
+        let app = Router::new()
+            .route("/api/bot-template/files", post(upload))
+            .route("/api/bot-template/files/{digest}", get(download))
+            .with_state(fixture.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let credential = super::Credential {
+            url: format!("http://{address}"),
+            token: fixture.token.clone(),
+            account: super::SignedIn {
+                id: neha::id::Id::new(),
+                display_name: "Ada".to_owned(),
+                is_admin: true,
+                role: None,
+            },
+            space_id: None,
+            address: None,
+        };
+
+        let payload = b"{\"format\":\"neha-bot-template\",\"version\":1}";
+        let digest = super::upload_bot_template(&credential, payload)
+            .await
+            .unwrap();
+        assert_eq!(digest, neha::blob::digest(payload));
+        assert_eq!(
+            super::download_bot_template(&credential, &digest)
+                .await
+                .unwrap(),
+            payload
+        );
+
+        let missing = "00".repeat(32);
+        let error = super::download_bot_template(&credential, &missing)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("the Space refused (not_found): no such template file"),
+            "{error}"
+        );
+        let error = super::download_bot_template(&credential, "../x")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("SHA-256"), "{error}");
+        task.abort();
+    }
 
     #[test]
     fn a_channel_patch_body_serializes_only_the_named_settings() {

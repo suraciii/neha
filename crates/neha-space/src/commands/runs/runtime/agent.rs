@@ -410,6 +410,28 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                     };
                     Ok(self.present_view_card(plane, log, action, arguments).await)
                 }
+                SpaceCall::BotTemplateInspect => {
+                    let Some(log) = self.log.as_ref() else {
+                        return Ok(ActionResult::failed(
+                            "the Space template run is gone".to_owned(),
+                        ));
+                    };
+                    Ok(self.bot_template_inspect(log).await)
+                }
+                SpaceCall::BotTemplateStage {
+                    template,
+                    excluded_notes,
+                    excluded_plugins,
+                } => {
+                    let Some(log) = self.log.as_ref() else {
+                        return Ok(ActionResult::failed(
+                            "the Space template run is gone".to_owned(),
+                        ));
+                    };
+                    Ok(self
+                        .bot_template_stage(log, action, template, excluded_notes, excluded_plugins)
+                        .await)
+                }
                 // Asking the User to take control records nothing here: the
                 // run ends standing aside and the wait is recorded once, with
                 // the step's other results, by the loop's end.

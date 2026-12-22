@@ -1274,6 +1274,73 @@ pub async fn read_projection_snapshot(
             }
             Ok(ReadResponse::Memories(memories))
         }
+        ReadRequest::BotMemoriesWhere {
+            bot,
+            active_only,
+            kind,
+            scope,
+        } => {
+            let batch = read_batch_rows()?;
+            let mut memories = Vec::new();
+            let mut after: Option<i64> = None;
+            loop {
+                let mut q = exec.sql();
+                q.push("SELECT ")
+                    .push(MEMORY_COLUMNS)
+                    .push(" FROM memories")
+                    .indexed_by(if active_only {
+                        "memories_bot_active_seq"
+                    } else {
+                        "memories_bot_seq"
+                    })
+                    .push(" WHERE ")
+                    .where_space()
+                    .push("bot_id = ")
+                    .bind(bot);
+                if active_only {
+                    q.push(" AND superseded = 0");
+                }
+                if let Some(kind) = kind {
+                    q.push(" AND kind = ").bind(kind.as_str());
+                }
+                if let Some(scope) = scope {
+                    q.push(" AND scope = ").bind(scope.as_str());
+                }
+                if let Some(after) = after {
+                    q.push(" AND seq > ").bind(after);
+                }
+                q.push(" ORDER BY seq ASC LIMIT ").bind(batch);
+                let rows = exec.fetch_all(q).await?;
+                let count = rows.len();
+                for row in &rows {
+                    memories.push(MemoryRow::from_db_row(row)?.into_view()?);
+                }
+                if let Some(last) = rows.last() {
+                    after = Some(last.get_i64("seq")?);
+                }
+                if count < READ_BATCH_ROWS {
+                    break;
+                }
+            }
+            Ok(ReadResponse::Memories(memories))
+        }
+        ReadRequest::BotMemoryCount {
+            bot,
+            active_only,
+            kind,
+        } => {
+            let mut q = exec.sql();
+            q.push("SELECT COUNT(*) FROM memories WHERE ")
+                .where_space()
+                .push("bot_id = ")
+                .bind(bot)
+                .push(" AND kind = ")
+                .bind(kind.as_str());
+            if active_only {
+                q.push(" AND superseded = 0");
+            }
+            Ok(ReadResponse::MemoryCount(total(exec.fetch_i64(q).await?)?))
+        }
         ReadRequest::Memory { memory } => {
             let mut q = exec.sql();
             q.push("SELECT ")

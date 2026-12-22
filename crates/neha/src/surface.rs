@@ -532,6 +532,12 @@ pub enum CommandCall {
         /// The Bot.
         bot: Id,
     },
+    /// Exports one Bot as a `.neha-bot` template file.
+    BotTemplateExport(BotTemplateExport),
+    /// Previews one `.neha-bot` template against this Space without writing.
+    BotTemplatePreview(BotTemplatePreview),
+    /// Creates a Bot from one `.neha-bot` template.
+    BotTemplateImport(BotTemplateImport),
     /// Lists the caller's Chats.
     ChatList,
     /// Lists the caller's Chats and Groups.
@@ -3148,6 +3154,58 @@ pub struct BotSharing {
     pub bot: Id,
     /// Who else may use it.
     pub access: BotAccess,
+}
+
+/// The parameters of `bot_template_export`.
+///
+/// The caller names the Bot whose template it exports. With `raw` the Space
+/// builds the template from the Bot's current curated fields; with `file` it
+/// exports the stored template with that digest; with neither it exports the
+/// owner's newest `bot_template` Draft Card. `raw` and `file` cannot be
+/// combined.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields)]
+pub struct BotTemplateExport {
+    /// The Bot whose template is exported.
+    pub bot: Id,
+    /// Builds the template from the Bot's current curated fields.
+    #[serde(default)]
+    pub raw: bool,
+    /// The digest of a stored template to export instead of the source draft.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+}
+
+/// The parameters of `bot_template_preview`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields)]
+pub struct BotTemplatePreview {
+    /// The digest of the stored `.neha-bot` template to preview.
+    pub file: String,
+}
+
+/// The parameters of `bot_template_import`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields)]
+pub struct BotTemplateImport {
+    /// The digest of the stored `.neha-bot` template to import.
+    pub file: String,
+    /// The name for the new Bot; absent uses the template's own name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The Computer the new Bot works on; absent offers the default Computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer: Option<Id>,
+    /// The recommended plugin identifiers to enable for the new Bot.
+    ///
+    /// Absent enables every recommended plugin the Space already has
+    /// installed. An explicit empty list enables none, so a person who
+    /// unchecks every plugin keeps the Space from enabling any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugins: Option<Vec<String>>,
 }
 
 /// The Computer a `bot_create` asks for.

@@ -1,9 +1,10 @@
 use super::{
-    BotComputer, BotCreate, BotPicture, BotPictureColour, BotUpdate, CatCoatsId, CatEarsId,
-    ClientFrame, CommandCall, GrokbotGaze, GrokbotShape, GummyMaterial, McpAdd, MessageSend,
-    PixelGuildCompanion, PixelGuildVariant, ProcessSessionInspect, ProcessSessionList,
-    ProcessSessionStop, ProviderProtocol, ServerFrame, Thinking, ThinkingApi, ThinkingLevel,
-    VaultSecret, VaultSet, VaultSubmission, VaultUpdate, parse_client_frame,
+    BotComputer, BotCreate, BotPicture, BotPictureColour, BotTemplateExport, BotTemplateImport,
+    BotTemplatePreview, BotUpdate, CatCoatsId, CatEarsId, ClientFrame, CommandCall, GrokbotGaze,
+    GrokbotShape, GummyMaterial, McpAdd, MessageSend, PixelGuildCompanion, PixelGuildVariant,
+    ProcessSessionInspect, ProcessSessionList, ProcessSessionStop, ProviderProtocol, ServerFrame,
+    Thinking, ThinkingApi, ThinkingLevel, VaultSecret, VaultSet, VaultSubmission, VaultUpdate,
+    parse_client_frame,
 };
 use crate::id::Id;
 
@@ -207,6 +208,153 @@ fn bot_create_keeps_its_old_shape_without_a_computer() {
         "{\"name\":\"bot_create\",\"args\":{\"name\":\"Scout\",\"computer\":\"mainframe\"}}",
     );
     assert!(unknown.is_err(), "an unknown choice is refused");
+}
+
+#[test]
+fn bot_template_commands_round_trip_their_strict_payloads() {
+    let bot = Id::new();
+    let computer = Id::new();
+    // `bot_template_export` defaults to the stored draft with no file named.
+    let export = CommandCall::BotTemplateExport(BotTemplateExport {
+        bot,
+        raw: false,
+        file: None,
+    });
+    assert_eq!(
+        serde_json::from_value::<CommandCall>(serde_json::json!({
+            "name": "bot_template_export",
+            "args": {"bot": bot},
+        }))
+        .unwrap(),
+        export
+    );
+    let text = serde_json::to_string(&export).unwrap();
+    assert!(text.contains("\"name\":\"bot_template_export\""), "{text}");
+    assert!(text.contains("\"raw\":false"), "{text}");
+    assert!(!text.contains("\"file\""), "an absent file is omitted");
+    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), export);
+    // Raw export and stored-file export round-trip.
+    for file in [None, Some("a".repeat(64))] {
+        let command = CommandCall::BotTemplateExport(BotTemplateExport {
+            bot,
+            raw: true,
+            file: file.clone(),
+        });
+        let text = serde_json::to_string(&command).unwrap();
+        assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), command);
+        if let Some(file) = file {
+            assert!(text.contains(&file), "{text}");
+        }
+    }
+
+    let preview = CommandCall::BotTemplatePreview(BotTemplatePreview {
+        file: "b".repeat(64),
+    });
+    let text = serde_json::to_string(&preview).unwrap();
+    assert!(text.contains("\"name\":\"bot_template_preview\""), "{text}");
+    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), preview);
+
+    let import = CommandCall::BotTemplateImport(BotTemplateImport {
+        file: "c".repeat(64),
+        name: Some("Cart".to_owned()),
+        computer: Some(computer),
+        plugins: Some(vec!["office".to_owned()]),
+    });
+    let text = serde_json::to_string(&import).unwrap();
+    assert!(text.contains("\"name\":\"bot_template_import\""), "{text}");
+    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), import);
+    assert_eq!(
+        serde_json::from_value::<CommandCall>(serde_json::json!({
+            "name": "bot_template_import",
+            "args": {"file": "c".repeat(64)},
+        }))
+        .unwrap(),
+        CommandCall::BotTemplateImport(BotTemplateImport {
+            file: "c".repeat(64),
+            name: None,
+            computer: None,
+            plugins: None,
+        })
+    );
+    let minimal = serde_json::to_string(&CommandCall::BotTemplateImport(BotTemplateImport {
+        file: "c".repeat(64),
+        name: None,
+        computer: None,
+        plugins: None,
+    }))
+    .unwrap();
+    let minimal: serde_json::Value = serde_json::from_str(&minimal).unwrap();
+    let args = minimal["args"].as_object().expect("the import args object");
+    assert_eq!(
+        args.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["file"],
+        "absent optional fields are omitted"
+    );
+    // An explicit empty selection stays distinct from no selection at all:
+    // an empty list enables every plugin off, while an absent one uses the
+    // Space's default of enabling installed recommended plugins.
+    let empty_plugins: CommandCall = serde_json::from_value(serde_json::json!({
+        "name": "bot_template_import",
+        "args": {"file": "c".repeat(64), "plugins": []},
+    }))
+    .unwrap();
+    assert_eq!(
+        empty_plugins,
+        CommandCall::BotTemplateImport(BotTemplateImport {
+            file: "c".repeat(64),
+            name: None,
+            computer: None,
+            plugins: Some(Vec::new()),
+        })
+    );
+    let round_trip = serde_json::to_string(&empty_plugins).unwrap();
+    assert!(round_trip.contains("\"plugins\":[]"), "{round_trip}");
+    assert_eq!(
+        serde_json::from_str::<CommandCall>(&round_trip).unwrap(),
+        empty_plugins
+    );
+    assert_ne!(
+        empty_plugins,
+        CommandCall::BotTemplateImport(BotTemplateImport {
+            file: "c".repeat(64),
+            name: None,
+            computer: None,
+            plugins: None,
+        })
+    );
+
+    // Unknown fields and wrong types are refused, never ignored.
+    for (name, args) in [
+        (
+            "bot_template_export",
+            serde_json::json!({"bot": bot, "url": "https://x"}),
+        ),
+        (
+            "bot_template_preview",
+            serde_json::json!({"file": "x", "extra": true}),
+        ),
+        (
+            "bot_template_import",
+            serde_json::json!({"file": "x", "raw": true}),
+        ),
+        (
+            "bot_template_import",
+            serde_json::json!({"file": "x", "plugins": "office"}),
+        ),
+        (
+            "bot_template_export",
+            serde_json::json!({"bot": "not-an-id"}),
+        ),
+    ] {
+        assert!(
+            serde_json::from_value::<CommandCall>(serde_json::json!({
+                "name": name,
+                "args": args,
+            }))
+            .is_err(),
+            "{name} {args}"
+        );
+    }
 }
 
 #[test]

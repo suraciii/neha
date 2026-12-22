@@ -733,6 +733,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   });
   const {
     createBot,
+    importBotTemplate,
+    openImportedBot,
     refreshBots,
     deleteBot,
     saveBotDescription,
@@ -1830,6 +1832,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     connectVendor,
     connectProvider,
     createBot,
+    importBotTemplate,
+    openImportedBot,
     deleteBot,
     createGroup,
     updateGroupDetails,

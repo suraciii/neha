@@ -30,11 +30,16 @@ use serde_json::json;
 
 use crate::model::ToolSpec;
 
+mod bot_template;
 mod browser;
 mod present_action;
 mod present_card;
 mod space_management;
 
+pub use bot_template::{
+    BOT_TEMPLATE_INSPECT, BOT_TEMPLATE_STAGE, BotTemplateToolCall, bot_template_inspect_spec,
+    bot_template_specs, bot_template_stage_spec, parse_bot_template_tool,
+};
 pub use browser::MAX_BROWSER_ACTIONS;
 pub use present_action::{PRESENT_ACTION, present_action_spec};
 pub use present_card::{PRESENT_CARD, present_card_spec};
@@ -187,7 +192,7 @@ pub fn browser_specs() -> Vec<ToolSpec> {
 /// every Bot has. The retired application tool names live in
 /// [`LEGACY_APP_NAMES`] and are included by [`is_builtin`] for historical
 /// replay without taking slots in this current vocabulary.
-pub const NAMES: [&str; 80] = [
+pub const NAMES: [&str; 82] = [
     SHELL,
     READ_FILE,
     WRITE_FILE,
@@ -268,6 +273,8 @@ pub const NAMES: [&str; 80] = [
     LIST_COMPUTERS,
     TRANSFER_FILE,
     PRESENT_ACTION,
+    BOT_TEMPLATE_INSPECT,
+    BOT_TEMPLATE_STAGE,
 ];
 
 /// Whether a built-in name is a Board Task operation.
@@ -350,6 +357,16 @@ pub fn is_present_action(name: &str) -> bool {
 #[must_use]
 pub fn is_present_card(name: &str) -> bool {
     name == PRESENT_CARD
+}
+
+/// Returns whether a tool is one of the on-demand Bot template curation tools.
+///
+/// Both are Record operations the Space serves: they ask no approval, reach no
+/// Computer, and are offered only to an attended, untainted Run in the
+/// owner's 1:1 Chat with a non-Primary Bot.
+#[must_use]
+pub fn is_bot_template(name: &str) -> bool {
+    matches!(name, BOT_TEMPLATE_INSPECT | BOT_TEMPLATE_STAGE)
 }
 
 /// Returns whether a tool is a credential tool, which runs no Computer action.
@@ -2347,6 +2364,17 @@ pub enum SpaceCall {
     PresentAction(ActionCardInput),
     /// Presents a declarative presentational Card in the conversation.
     PresentCard(ViewCardInput),
+    /// Reads the whitelisted Bot template source for the acting owner.
+    BotTemplateInspect,
+    /// Validates, scans, and stages a Bot template draft Card.
+    BotTemplateStage {
+        /// The `BotTemplate` object the Bot assembled.
+        template: serde_json::Value,
+        /// How many note entries stayed out of the template.
+        excluded_notes: u32,
+        /// How many installed Space plugins stayed out of the template.
+        excluded_plugins: u32,
+    },
 }
 
 /// One step inside a `screen_act` batch.
@@ -2829,6 +2857,22 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
             .map(|input| Call::Space(SpaceCall::PresentAction(input))),
         PRESENT_CARD => {
             present_card::parse(arguments).map(|input| Call::Space(SpaceCall::PresentCard(input)))
+        }
+        BOT_TEMPLATE_INSPECT | BOT_TEMPLATE_STAGE => {
+            parse_bot_template_tool(name, arguments).map(|call| {
+                Call::Space(match call {
+                    BotTemplateToolCall::Inspect => SpaceCall::BotTemplateInspect,
+                    BotTemplateToolCall::Stage {
+                        template,
+                        excluded_notes,
+                        excluded_plugins,
+                    } => SpaceCall::BotTemplateStage {
+                        template,
+                        excluded_notes,
+                        excluded_plugins,
+                    },
+                })
+            })
         }
         TRANSFER_FILE => {
             let arguments: TransferFileArguments =
@@ -4329,25 +4373,25 @@ mod tests {
 
     use super::{
         APP_NAMES, ASK_USER, AUTOMATION_CREATE, AUTOMATION_DELETE, AUTOMATION_LIST,
-        AUTOMATION_PAUSE, AUTOMATION_RUN, AUTOMATION_UPDATE, BROWSER_NAMES, CANVAS_EDIT,
-        CANVAS_READ, CREDENTIAL_NAMES, Call, CanvasEditCall, DEFAULT_GROUP_MESSAGES,
-        DEFAULT_GROUP_THREADS, DELETE_CREDENTIAL, GROUP_READ, GROUP_SEARCH, GroupReadCall,
-        GroupSearchCall, HANDOFF_TO_BOT, HistoryAuthor, LIST_COMPUTERS, LIST_CREDENTIALS,
-        LIST_FILES, LOAD_TOOLS, ListedCredential, LoadToolsCall, MAX_BROWSER_ACTIONS,
-        MAX_GROUP_CANVAS_BYTES, MAX_GROUP_MATCHES, MAX_GROUP_MESSAGES, MAX_GROUP_THREADS,
-        MAX_PROCESS_INPUT_BYTES, MAX_PROCESS_LABEL_CHARS, MAX_PROCESS_WAIT_MS,
+        AUTOMATION_PAUSE, AUTOMATION_RUN, AUTOMATION_UPDATE, BOT_TEMPLATE_INSPECT,
+        BOT_TEMPLATE_STAGE, BROWSER_NAMES, CANVAS_EDIT, CANVAS_READ, CREDENTIAL_NAMES, Call,
+        CanvasEditCall, DEFAULT_GROUP_MESSAGES, DEFAULT_GROUP_THREADS, DELETE_CREDENTIAL,
+        GROUP_READ, GROUP_SEARCH, GroupReadCall, GroupSearchCall, HANDOFF_TO_BOT, HistoryAuthor,
+        LIST_COMPUTERS, LIST_CREDENTIALS, LIST_FILES, LOAD_TOOLS, ListedCredential, LoadToolsCall,
+        MAX_BROWSER_ACTIONS, MAX_GROUP_CANVAS_BYTES, MAX_GROUP_MATCHES, MAX_GROUP_MESSAGES,
+        MAX_GROUP_THREADS, MAX_PROCESS_INPUT_BYTES, MAX_PROCESS_LABEL_CHARS, MAX_PROCESS_WAIT_MS,
         MAX_PROCESS_WATCH_IDLE_SECS, MAX_WAIT_MS, MIN_PROCESS_WATCH_IDLE_SECS, MemoryCall, NAMES,
         PROCESS_LIST, PROCESS_NAMES, PROCESS_READ, PROCESS_START, PROCESS_STOP, PROCESS_WRITE,
         PlanCall, PlanEntry, PlanState, READ_FILE, READ_HISTORY, RECORD_NAMES, REQUEST_CREDENTIAL,
         REQUEST_TAKEOVER, RUN_SKILL_SCRIPT, ReadHistoryCall, SCREEN_ACT, SCREEN_NAMES, SCREENSHOT,
         SEARCH_HISTORY, SHELL, SKILL, ScreenBatch, SearchHistoryCall, SpaceCall, StandingWorkCall,
         TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_PLAN, TASK_RELEASE, TRANSFER_FILE, VaultCall,
-        WRITE_FILE, action, automation_specs, granted_output, is_automation, is_builtin,
-        is_computer, is_credential, is_load_tools, is_memory, is_plan, is_present_action,
-        is_present_card, is_question, is_screen, is_space_management, is_takeover, list_output,
-        load_tools_spec, multi_computer_specs, observes_screen, observes_screen_result, parse,
-        plan_output, present_action_spec, request_output, screen_specs, space_management_specs,
-        specs, takeover_spec, vault,
+        WRITE_FILE, action, automation_specs, bot_template_specs, granted_output, is_automation,
+        is_bot_template, is_builtin, is_computer, is_credential, is_load_tools, is_memory, is_plan,
+        is_present_action, is_present_card, is_question, is_screen, is_space_management,
+        is_takeover, list_output, load_tools_spec, multi_computer_specs, observes_screen,
+        observes_screen_result, parse, plan_output, present_action_spec, request_output,
+        screen_specs, space_management_specs, specs, takeover_spec, vault,
     };
 
     #[test]
@@ -4361,7 +4405,17 @@ mod tests {
         declared.extend(std::iter::once(load_tools_spec()).map(|spec| spec.name));
         declared.extend(multi_computer_specs().into_iter().map(|spec| spec.name));
         declared.extend(std::iter::once(present_action_spec()).map(|spec| spec.name));
+        declared.extend(bot_template_specs().into_iter().map(|spec| spec.name));
         assert_eq!(declared, NAMES, "every built-in tool has a schema");
+        // The Bot template tools are offered only to an eligible Run, never
+        // in the default vocabulary every Bot receives.
+        for spec in bot_template_specs() {
+            assert!(
+                !specs().iter().any(|offered| offered.name == spec.name),
+                "{} stays out of the default tool list",
+                spec.name
+            );
+        }
 
         for name in NAMES {
             assert!(is_builtin(name), "{name} is a built-in tool");
@@ -4403,6 +4457,7 @@ mod tests {
                 is_space_management(name),
                 is_present_action(name),
                 is_present_card(name),
+                is_bot_template(name),
                 is_load_tools(name),
                 matches!(
                     name,
@@ -4665,6 +4720,36 @@ mod tests {
         assert!(!is_credential(""), "an empty name is not a credential tool");
         assert!(is_question(ASK_USER));
         assert!(!is_computer(ASK_USER));
+        assert!(is_bot_template(BOT_TEMPLATE_INSPECT));
+        assert!(is_bot_template(BOT_TEMPLATE_STAGE));
+        assert!(!is_bot_template(super::PRESENT_CARD));
+    }
+
+    #[test]
+    fn bot_template_tools_parse_into_their_space_calls() {
+        assert_eq!(
+            parse(BOT_TEMPLATE_INSPECT, "{}").unwrap(),
+            Call::Space(SpaceCall::BotTemplateInspect)
+        );
+        let template = serde_json::json!({"format": "neha-bot-template", "version": 1});
+        assert_eq!(
+            parse(
+                BOT_TEMPLATE_STAGE,
+                &serde_json::json!({
+                    "template": template,
+                    "excluded_notes": 4,
+                    "excluded_plugins": 2,
+                })
+                .to_string()
+            )
+            .unwrap(),
+            Call::Space(SpaceCall::BotTemplateStage {
+                template,
+                excluded_notes: 4,
+                excluded_plugins: 2,
+            })
+        );
+        assert!(parse(BOT_TEMPLATE_STAGE, "{}").is_err());
     }
 
     #[test]
@@ -4700,6 +4785,7 @@ mod tests {
             }
         }
         assert_arrays_define_items(&present.name, &present.parameters);
+        let bot_templates = bot_template_specs();
         for target in [
             ShellTarget::Posix,
             ShellTarget::PowerShell,
@@ -4713,6 +4799,7 @@ mod tests {
                 .chain(super::browser_specs().iter())
                 .chain(space_management_specs().iter())
                 .chain(super::automation_specs().iter())
+                .chain(bot_templates.iter())
             {
                 assert_eq!(
                     spec.parameters["additionalProperties"], false,
@@ -5596,10 +5683,20 @@ mod tests {
     fn the_renamed_tools_have_no_old_aliases() {
         assert_eq!(
             NAMES.len(),
-            80,
-            "the built-in vocabulary plus space_list_members, space_create_invite, present_action, present_card, library_search, and task_plan leaves 80 built-in slots after delete_credential is retired"
+            82,
+            "the built-in vocabulary plus space_list_members, space_create_invite, \
+             present_action, present_card, library_search, task_plan, bot_template_inspect, \
+             and bot_template_stage leaves 82 built-in slots after delete_credential is retired"
         );
         let declared: Vec<_> = specs().into_iter().chain(automation_specs()).collect();
+        for name in [BOT_TEMPLATE_INSPECT, BOT_TEMPLATE_STAGE] {
+            assert!(is_builtin(name), "{name} is a built-in tool");
+            assert!(is_bot_template(name), "{name} is a Bot template tool");
+            assert!(
+                !specs().iter().any(|spec| spec.name == name),
+                "{name} is offered only to an eligible Run"
+            );
+        }
         for name in super::AUTOMATION_NAMES {
             assert!(
                 declared.iter().any(|spec| spec.name == name),

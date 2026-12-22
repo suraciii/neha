@@ -59,6 +59,11 @@ pub const DOC: Guide = Guide {
             description: "Operate a Local Computer's apps and windows with app_windows, app_observe, and app_act, following the disruption levels and error recovery.",
             body: include_str!("guides/computer-use.md"),
         },
+        GuideReference {
+            name: "template",
+            description: "Curate a clean Bot template with bot_template_inspect and bot_template_stage, and review its secret scan.",
+            body: include_str!("guides/template.md"),
+        },
     ],
 };
 
@@ -219,7 +224,13 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            ["computers", "collaboration", "primary-bot", "computer-use"]
+            [
+                "computers",
+                "collaboration",
+                "primary-bot",
+                "computer-use",
+                "template"
+            ]
         );
         let mut seen = HashSet::new();
         for reference in DOC.references {
@@ -266,6 +277,7 @@ mod tests {
             ("collaboration", 5120),
             ("primary-bot", 6144),
             ("computer-use", 4096),
+            ("template", 6144),
         ] {
             let reference = get_reference(&DOC, name).expect("a named reference");
             assert!(
@@ -313,7 +325,8 @@ mod tests {
                 "computers",
                 "collaboration",
                 "primary-bot",
-                "computer-use"
+                "computer-use",
+                "template"
             ]
         );
     }
@@ -366,6 +379,35 @@ mod tests {
                 reference.name
             );
         }
+    }
+
+    #[test]
+    fn the_template_reference_names_its_tools_format_and_scan_rules() {
+        let reference = get_reference(&DOC, "template").expect("the template reference");
+        let body = reference
+            .body
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        for needle in [
+            "bot_template_inspect",
+            "bot_template_stage",
+            "neha-bot-template",
+            "hard-blocked",
+            "Soft warnings",
+            "recommended_plugins",
+            "starter_prompts",
+            "View details",
+        ] {
+            assert!(
+                body.contains(needle),
+                "the template reference names {needle}"
+            );
+        }
+        assert!(
+            body.contains("never reads notes, user, group, or Board memory"),
+            "the reference states what inspect never reads"
+        );
     }
 
     #[test]

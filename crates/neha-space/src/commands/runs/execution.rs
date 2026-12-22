@@ -1335,6 +1335,12 @@ pub(crate) async fn offered_tools(
                 && !neha_loop::tools::CANVAS_NAMES.contains(&tool.name.as_str())
         });
     }
+    // The Bot template curation tools are offered only to a non-Primary Bot's
+    // owner in its own 1:1 Chat on a human-attended, untainted Run. The gate
+    // reads Hot state and fails closed; the execution handlers re-check it.
+    if super::runtime::bot_template::bot_template_tools_open(state, bot, acting, chat, run) {
+        offered.tools.extend(neha_loop::tools::bot_template_specs());
+    }
     offered
 }
 

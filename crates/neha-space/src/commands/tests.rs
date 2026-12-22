@@ -10,6 +10,8 @@ mod bot_approval_tests;
 mod bot_error;
 mod bot_process_tests;
 mod bot_run_tests;
+mod bot_template;
+mod bot_template_import;
 mod canvas;
 mod computer_grants;
 mod computer_pairing;

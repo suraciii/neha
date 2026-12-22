@@ -35,6 +35,7 @@ use crate::plugins::{
 };
 use neha_blob::blobs::{Blobs, BlobsError};
 use neha_record::state::State;
+use neha_record_sql::store::SecretWrite;
 
 use super::{
     CommandContext, Outcome, append, append_with_secrets, json_error, recorded_outcome,
@@ -1938,8 +1939,68 @@ pub(super) async fn install_read(
     // `approvals` is innermost: its holders never acquire `library` or `roles`.
     let _decisions = context.locks.approvals().await;
 
-    let plan = plan_install(context, &prepared, expected_installed_digest.as_deref())?;
-    let published = publish_package(context, &prepared, &plan).await?;
+    let planned = plan_package_install(
+        context,
+        account,
+        &prepared,
+        expected_installed_digest.as_deref(),
+    )
+    .await?;
+    #[cfg(feature = "test-support")]
+    rule_cleanup_pause::before_append(command_id).await;
+
+    let appended = append_with_secrets(
+        context.store,
+        command_id,
+        fingerprint,
+        planned.drafts,
+        Some(planned.result.clone()),
+        planned.secret_writes,
+    )
+    .await?;
+    if appended.existing {
+        return recorded_outcome(context.store, command_id).await;
+    }
+    context.mcp_tools.invalidate();
+
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result: planned.result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
+}
+
+/// What one package install records, planned under the caller's `library` and
+/// `approvals` locks.
+struct PlannedInstall {
+    /// The MCP servers the install created or kept.
+    servers: Vec<Id>,
+    /// The skills the install created or kept in the Space's library.
+    skills: Vec<Id>,
+    /// The install's event drafts in record order.
+    drafts: Vec<EventDraft>,
+    /// The credentials that leave atomically with servers the install removes.
+    secret_writes: Vec<SecretWrite>,
+    /// The answer the interactive install command records.
+    result: Value,
+}
+
+/// Plans and publishes one prepared package without appending anything.
+///
+/// The caller holds `roles`, `library`, and `approvals` in the global lock
+/// order, so the plan, the File store writes, and the rule snapshot all see
+/// one state. The returned drafts, credential removals, and answer are the
+/// exact events the interactive install appends; an import folds the same
+/// drafts into its own atomic append and writes no separate receipt.
+async fn plan_package_install(
+    context: &CommandContext<'_>,
+    account: &Account,
+    prepared: &PreparedInstall,
+    expected_installed_digest: Option<&str>,
+) -> Result<PlannedInstall, ApiError> {
+    let plan = plan_install(context, prepared, expected_installed_digest)?;
+    let published = publish_package(context, prepared, &plan).await?;
     let mcp_outgoing_drafts_declared = !prepared.package.mcp_outgoing_drafts.is_empty()
         || prepared.package.mcp_outgoing_drafts_forced;
     let components = component_events(&plan, &published, account.id, mcp_outgoing_drafts_declared)?;
@@ -1960,29 +2021,78 @@ pub(super) async fn install_read(
             .map_err(|_| ApiError::internal("state lock"))?;
         rule_removals(&state, &components, account.id)
     };
-    #[cfg(feature = "test-support")]
-    rule_cleanup_pause::before_append(command_id).await;
+    let servers = components.server_ids.clone();
+    let skills = components.skill_ids.clone();
+    let (drafts, result) = install_record(prepared, &plan, &components, rule_drafts, account.id);
 
-    let (drafts, result) = install_record(&prepared, &plan, &components, rule_drafts, account.id);
-    let appended = append_with_secrets(
-        context.store,
-        command_id,
-        fingerprint,
+    Ok(PlannedInstall {
+        servers,
+        skills,
         drafts,
-        Some(result.clone()),
         secret_writes,
-    )
-    .await?;
-    if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
-    }
-    context.mcp_tools.invalidate();
-
-    Ok(Outcome {
-        committed: appended.events.last().map(|event| event.seq),
         result,
-        queued: Vec::new(),
-        events: appended.events,
+    })
+}
+
+/// One built-in official package read and checked for a standard install.
+///
+/// Reading runs before the import takes its locks, exactly as an interactive
+/// install reads before locking; the package comes from the enabled built-in
+/// official directory and never from the network.
+pub(super) struct OfficialInstall {
+    /// The package, read and checked against this Neha version.
+    prepared: PreparedInstall,
+}
+
+/// Reads and validates one built-in official package the import may install.
+///
+/// The package name must be one the built-in official directory offers and
+/// the caller must still administer the Space. A package that already passed
+/// these checks is installed under the import's locks by [`install_official`].
+pub(super) async fn read_official_install(
+    context: &CommandContext<'_>,
+    account: &Account,
+    name: &str,
+) -> Result<OfficialInstall, ApiError> {
+    require_still_administers(context, account, "only the Admin installs a package")?;
+    let read = read_index_package(context, crate::builtin_plugins::OFFICIAL, name, None).await?;
+    require_still_administers(context, account, "only the Admin installs a package")?;
+    let prepared = prepare_install(read, None)?;
+    Ok(OfficialInstall { prepared })
+}
+
+/// What one standard official install contributes to its caller's append.
+pub(super) struct InstalledOfficial {
+    /// The MCP servers the install created or kept.
+    pub(super) servers: Vec<Id>,
+    /// The skills the install created or kept in the Space's library.
+    pub(super) skills: Vec<Id>,
+    /// The install's event drafts, in record order: rule removals, the
+    /// package event, component events, and any skipped report.
+    pub(super) drafts: Vec<EventDraft>,
+    /// The credentials that leave atomically with removed servers.
+    pub(super) secret_writes: Vec<SecretWrite>,
+}
+
+/// Plans and publishes one read official package under the caller's locks.
+///
+/// The caller holds `roles`, `library`, and `approvals` (and may hold
+/// `computer_assignments` after them) and appends the returned drafts in its
+/// own atomic command: nothing here appends, records a receipt, or invalidates
+/// the MCP tool cache. A caller that became a non-Admin while waiting is
+/// refused before any byte is written.
+pub(super) async fn install_official(
+    context: &CommandContext<'_>,
+    account: &Account,
+    install: &OfficialInstall,
+) -> Result<InstalledOfficial, ApiError> {
+    require_still_administers(context, account, "only the Admin installs a package")?;
+    let planned = plan_package_install(context, account, &install.prepared, None).await?;
+    Ok(InstalledOfficial {
+        servers: planned.servers,
+        skills: planned.skills,
+        drafts: planned.drafts,
+        secret_writes: planned.secret_writes,
     })
 }
 

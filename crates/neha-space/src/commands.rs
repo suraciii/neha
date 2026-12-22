@@ -82,6 +82,8 @@ pub(crate) mod attention;
 pub(crate) mod authority;
 mod billing;
 mod board;
+mod bot_template;
+mod bot_template_import;
 pub(crate) mod bots;
 pub(crate) use board::{DeliveryDecision, claim_cascade_drafts, resolve_claim};
 pub(crate) mod bot_ports;
@@ -823,6 +825,24 @@ async fn execute_inner(
         }
         CommandCall::BotList => bot_list(context, account).await,
         CommandCall::BotShow { bot } => bot_show(context, account, bot).await,
+        CommandCall::BotTemplateExport(arguments) => {
+            bot_template::bot_template_export(context, account, command_id, fingerprint, arguments)
+                .await
+        }
+        CommandCall::BotTemplatePreview(arguments) => {
+            bot_template::bot_template_preview(context, account, command_id, fingerprint, arguments)
+                .await
+        }
+        CommandCall::BotTemplateImport(arguments) => {
+            bot_template_import::bot_template_import(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                arguments,
+            )
+            .await
+        }
         CommandCall::ChatList => chat_list(context, account).await,
         CommandCall::ConversationList => conversation_list(context, account).await,
         CommandCall::GroupCreate(arguments) => {

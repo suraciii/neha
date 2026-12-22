@@ -349,6 +349,12 @@ export default function App() {
   const [boardReturn, setBoardReturn] = createSignal<((created: string | null) => void) | null>(
     null,
   );
+  // A Share as template click navigates to the Bot's Chat and leaves one
+  // request; the Chat page decides whether to send it or show a quiet hint.
+  const [templateShareRequest, setTemplateShareRequest] = createSignal<{
+    bot: string;
+    chat: string;
+  } | null>(null);
   // The Group whose settings sheet is open, read once when the row menu opens
   // it so the sheet's fields start from that Group.
   const [groupSettings, setGroupSettings] = createSignal<Group | null>(null);
@@ -678,6 +684,21 @@ export default function App() {
     );
   }
 
+  // Share as template opens the Bot's 1:1 Chat and asks it to curate a clean
+  // template. The Chat page sends the prompt only when nothing is running or
+  // drafted; otherwise a quiet hint above the composer leaves the user's work
+  // untouched.
+  function shareAsTemplate(bot: Bot): void {
+    const account = shellState.account;
+    if (account === null || bot.owner !== account.id || bot.primary === true) return;
+    const opened = openBotChat(bot, { replace: true });
+    chatRuntime.closeBotPage();
+    void opened.then(() => {
+      const chat = chatState.chats.find((known) => known.bot === bot.id);
+      if (chat) setTemplateShareRequest({ bot: bot.id, chat: chat.id });
+    });
+  }
+
   // One projection feeds the roster entry, the waiting sheet, and the Primary
   // Bot's digest card, so all three render the same counts for the same data.
   const attentionGroups = createMemo<AttentionGroups>(() => {
@@ -750,6 +771,7 @@ export default function App() {
     restoreScreen,
     resetRoute: () => {
       navigation.invalidate();
+      setTemplateShareRequest(null);
       clearGroupMembersRequest();
       clearBoardFocus();
       clearPendingPluginFocus();
@@ -1348,6 +1370,9 @@ export default function App() {
         onGroupSettings: (group) => setGroupSettings(group),
         groupMembersRequest,
         clearGroupMembersRequest,
+        templateSharePrompt: templateShareRequest,
+        clearTemplateSharePrompt: () => setTemplateShareRequest(null),
+        onTemplateImported: (result) => chatRuntime.openImportedBot(result),
       },
     };
   };
@@ -1488,6 +1513,10 @@ export default function App() {
                               description,
                               newBotModel(),
                             )
+                          }
+                          commands={commands}
+                          onCreateFromTemplate={(file, name, computer, plugins) =>
+                            chatRuntime.importBotTemplate({ file, name, computer, plugins })
                           }
                           onDetails={(bot) => void openBotDetails(bot)}
                           onDelete={requestDelete}
@@ -1784,6 +1813,7 @@ export default function App() {
                                   onAccess={(access) => updateBotAccess(access)}
                                   onResponseMode={(mode) => setResponseMode(mode)}
                                   onManagePlugins={() => openPluginsTab("added")}
+                                  onShareAsTemplate={shareAsTemplate}
                                   onOpenChannels={() => {
                                     openSettings();
                                     chooseSettingsSection("channels");

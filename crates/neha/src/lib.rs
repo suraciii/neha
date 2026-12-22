@@ -41,6 +41,7 @@ pub mod seq;
 pub mod space_backend;
 pub mod ssh;
 pub mod surface;
+pub mod template;
 pub mod time;
 pub mod tool;
 pub mod usage;

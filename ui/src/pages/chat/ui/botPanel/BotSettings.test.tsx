@@ -39,6 +39,7 @@ interface Options {
   onAccess?: (access: BotAccess) => boolean | Promise<boolean>;
   onOpenComputerSettings?: (computer: string) => void;
   onResponseMode?: (mode: ResponseMode) => Promise<boolean>;
+  onShareAsTemplate?: (bot: Bot) => void;
   standingSupported?: boolean;
 }
 
@@ -82,6 +83,7 @@ function renderPanel(options: Options = {}) {
       onManagePlugins={() => {}}
       onOpenComputerSettings={options.onOpenComputerSettings}
       onRequestDelete={options.onRequestDelete ?? (() => {})}
+      onShareAsTemplate={options.onShareAsTemplate}
       onModel={answer}
       onGrantAdd={() => {}}
       onGrantRemove={() => {}}
@@ -715,6 +717,72 @@ describe("the Bot settings home", () => {
     expect(labels).not.toContain("Delete Bot");
     expect(labels).not.toContain("Set as Primary Bot");
     expect(labels).not.toContain("Primary Bot");
+  });
+
+  it("offers Share as template below Who can use it to the owner", () => {
+    const onShareAsTemplate = vi.fn();
+    const view = renderPanel({ onShareAsTemplate });
+    const share = view.container.querySelector<HTMLButtonElement>("[data-bot-share-template]");
+    if (!share) throw new Error("no Share as template row");
+    expect(share.textContent).toContain("Share as template");
+    expect(share.textContent).toContain(
+      "Create a clean, static copy others can import as a new Bot.",
+    );
+    const access = view.container.querySelector('[data-bot-tab="share"]');
+    if (!access) throw new Error("no Who can use it row");
+    expect(access.compareDocumentPosition(share) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    flush(() => fireEvent.click(share));
+    expect(onShareAsTemplate).toHaveBeenCalledWith(space.bot);
+  });
+
+  it("hides Share as template for the Primary Bot and for a reader who is not the owner", () => {
+    const onShareAsTemplate = vi.fn();
+    const primary = renderPanel({
+      bot: { ...space.bot, primary: true },
+      onShareAsTemplate,
+    });
+    expect(primary.container.querySelector("[data-bot-share-template]")).toBeNull();
+    cleanup();
+
+    const shared = renderPanel({
+      bot: { ...space.bot, owner: "u2" },
+      onShareAsTemplate,
+    });
+    expect(shared.container.querySelector("[data-bot-share-template]")).toBeNull();
+    expect(shared.container.querySelector("[data-bot-more]")).toBeNull();
+  });
+
+  it("puts Share as template in the more menu before Delete and keeps it off the Primary Bot", async () => {
+    const onShareAsTemplate = vi.fn();
+    const view = renderPanel({ onShareAsTemplate });
+    const trigger = view.container.querySelector<HTMLButtonElement>("[data-bot-more] button");
+    flush(() => fireEvent.click(trigger as HTMLButtonElement));
+    await waitFor(() =>
+      expect(view.baseElement.querySelectorAll('[role="menuitem"]').length).toBeGreaterThan(0),
+    );
+    const items = [...view.baseElement.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+    const labels = items.map((item) => item.textContent);
+    expect(labels).toContain("Share as template");
+    expect(labels.indexOf("Share as template")).toBeLessThan(labels.indexOf("Delete Bot"));
+    const share = items.find((item) => item.textContent === "Share as template");
+    flush(() => fireEvent.click(share as HTMLButtonElement));
+    expect(onShareAsTemplate).toHaveBeenCalledWith(space.bot);
+    cleanup();
+
+    const primary = renderPanel({
+      bot: { ...space.bot, primary: true },
+      onShareAsTemplate,
+    });
+    const primaryTrigger =
+      primary.container.querySelector<HTMLButtonElement>("[data-bot-more] button");
+    flush(() => fireEvent.click(primaryTrigger as HTMLButtonElement));
+    await waitFor(() =>
+      expect(primary.baseElement.querySelectorAll('[role="menuitem"]').length).toBeGreaterThan(0),
+    );
+    const primaryLabels = [...primary.baseElement.querySelectorAll('[role="menuitem"]')].map(
+      (item) => item.textContent,
+    );
+    expect(primaryLabels).not.toContain("Share as template");
   });
 
   it("offers to take back an earlier share on the Primary Bot in one press", async () => {

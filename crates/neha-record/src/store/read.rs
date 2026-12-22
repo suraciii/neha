@@ -1033,6 +1033,46 @@ impl StoreReader {
             .memories()
     }
 
+    /// Reads the active Memory entries that match a kind and scope filter.
+    ///
+    /// A caller that is only allowed to see owner-scope Guidelines passes
+    /// `Some(MemoryKind::Rule)` and `Some(MemoryScope::Owner)` so the store
+    /// never returns a Note or another scope's text to the process at all.
+    pub async fn bot_memories_where(
+        &self,
+        bot: Id,
+        active_only: bool,
+        kind: Option<neha::memory::MemoryKind>,
+        scope: Option<neha::memory::MemoryScope>,
+    ) -> Result<Vec<crate::state::MemoryView>, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::BotMemoriesWhere {
+                bot,
+                active_only,
+                kind,
+                scope,
+            })
+            .await?
+            .memories()
+    }
+
+    /// Counts one Bot's active Memory entries of one kind without reading text.
+    pub async fn bot_memory_count(
+        &self,
+        bot: Id,
+        active_only: bool,
+        kind: neha::memory::MemoryKind,
+    ) -> Result<u64, StoreError> {
+        self.backend
+            .projection_read(ReadRequest::BotMemoryCount {
+                bot,
+                active_only,
+                kind,
+            })
+            .await?
+            .memory_count()
+    }
+
     /// Counts each Bot's active Owner-scoped Memory entries for `owner`.
     ///
     /// One grouped read answers every Bot the User owns, so a Bot list never
@@ -1797,6 +1837,17 @@ pub enum ReadRequest {
         bot: Id,
         active_only: bool,
     },
+    BotMemoriesWhere {
+        bot: Id,
+        active_only: bool,
+        kind: Option<neha::memory::MemoryKind>,
+        scope: Option<neha::memory::MemoryScope>,
+    },
+    BotMemoryCount {
+        bot: Id,
+        active_only: bool,
+        kind: neha::memory::MemoryKind,
+    },
     OwnerMemoryCounts {
         owner: Id,
     },
@@ -1903,6 +1954,7 @@ pub enum ReadResponse {
     Approvals(Vec<crate::state::ApprovalView>),
     ApprovalsByRun(HashMap<Id, crate::state::ApprovalView>),
     Memories(Vec<crate::state::MemoryView>),
+    MemoryCount(u64),
     Memory(Box<Option<crate::state::MemoryView>>),
     OwnerMemoryCounts(HashMap<Id, u32>),
     VaultRequest(Box<Option<crate::state::VaultRequestView>>),
@@ -2361,6 +2413,13 @@ impl ReadResponse {
         match self {
             Self::Memories(memories) => Ok(memories),
             _ => Err(Self::wrong_response("Memories")),
+        }
+    }
+
+    pub fn memory_count(self) -> Result<u64, StoreError> {
+        match self {
+            Self::MemoryCount(count) => Ok(count),
+            _ => Err(Self::wrong_response("MemoryCount")),
         }
     }
 

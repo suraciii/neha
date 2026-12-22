@@ -120,7 +120,8 @@ pub use page::{
 #[path = "record/data/card.rs"]
 mod card;
 pub use card::{
-    ACTION_CARD_KIND, ActionCardInput, ActionTarget, BoardOpen, GroupOpen, INVITATION_CARD_KIND,
+    ACTION_CARD_KIND, ActionCardInput, ActionTarget, BOT_TEMPLATE_CARD_KIND, BoardOpen,
+    BotTemplateCardMode, BotTemplateCardReference, GroupOpen, INVITATION_CARD_KIND,
     InvitationCardReference, MAX_ACTION_DESCRIPTION_CHARS, MAX_ACTION_LABEL_CHARS,
     MAX_ACTION_PLUGIN_CHARS, MAX_INVITATION_LABEL_CHARS, MAX_LANDING_TITLE_CHARS, PluginsTab,
     SettingsSection,
@@ -3140,6 +3141,22 @@ impl CardData {
                 ));
             };
             ViewCardInput::from_json_value(input)?;
+        } else if self.kind == BOT_TEMPLATE_CARD_KIND {
+            if self.file.is_some()
+                || self.result.is_some()
+                || self.csp.is_some()
+                || self.question.is_some()
+            {
+                return Err(EventDataError::Data(
+                    "a bot_template Card carries only its input".to_owned(),
+                ));
+            }
+            let Some(input) = &self.input else {
+                return Err(EventDataError::Data(
+                    "a bot_template Card must carry its input".to_owned(),
+                ));
+            };
+            BotTemplateCardReference::from_json_value(input)?;
         } else if self.kind == PAGE_CARD_KIND {
             if self.file.is_some() || self.result.is_some() || self.csp.is_some() {
                 return Err(EventDataError::Data(

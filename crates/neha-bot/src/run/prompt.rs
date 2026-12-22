@@ -2584,6 +2584,11 @@ pub struct GuideScene {
     pub ssh: bool,
     /// Whether this Run is offered screen or Local application tools.
     pub screen_tools: bool,
+    /// Whether the Run works the acting User's own 1:1 Chat with this Bot.
+    ///
+    /// Only that private Chat may prepare a Bot template, so the template
+    /// reference is advertised there and nowhere else.
+    pub owner_chat: bool,
 }
 
 /// Reads the run's context to decide which guides its index may advertise.
@@ -2609,6 +2614,12 @@ pub fn guide_scene(
             .and_then(|home| state.computers.get(&home))
             .is_some_and(|computer| computer.kind == "ssh"),
         screen_tools,
+        owner_chat: chat.is_some_and(|chat| {
+            state
+                .chats
+                .get(&chat)
+                .is_some_and(|chat| chat.owner == acting && chat.bot == bot)
+        }),
     }
 }
 
@@ -2664,6 +2675,11 @@ fn reference_visible(
         // Desktop operation guidance is shown only to a Run offered screen or
         // Local application tools.
         ("neha:doc", "computer-use") => scene.screen_tools && !scene.subagent,
+        // Only a non-Primary Bot's owner in its own 1:1 Chat may package a
+        // template; a Subagent or a Group run never sees the guide.
+        ("neha:doc", "template") => {
+            scene.owner_chat && !scene.threaded && !scene.manages_space && !scene.subagent
+        }
         _ => false,
     }
 }
@@ -3126,6 +3142,7 @@ mod tests {
                 subagent: false,
                 ssh: false,
                 screen_tools: false,
+                owner_chat: false,
             }),
             vec!["neha:doc"]
         );
@@ -3136,6 +3153,7 @@ mod tests {
                 subagent: false,
                 ssh: false,
                 screen_tools: false,
+                owner_chat: false,
             }),
             vec!["neha:doc"]
         );
@@ -3146,6 +3164,7 @@ mod tests {
                 subagent: false,
                 ssh: false,
                 screen_tools: false,
+                owner_chat: false,
             }),
             vec!["neha:doc"]
         );
@@ -3158,6 +3177,7 @@ mod tests {
                 subagent: true,
                 ssh: false,
                 screen_tools: false,
+                owner_chat: false,
             }),
             vec!["neha:doc"]
         );
@@ -3169,6 +3189,7 @@ mod tests {
                 subagent: false,
                 ssh: true,
                 screen_tools: false,
+                owner_chat: false,
             }),
             vec!["neha:doc"]
         );
@@ -3180,6 +3201,7 @@ mod tests {
                 subagent: true,
                 ssh: true,
                 screen_tools: false,
+                owner_chat: false,
             })
             .is_empty()
         );
@@ -3199,6 +3221,7 @@ mod tests {
             subagent,
             ssh,
             screen_tools: false,
+            owner_chat: false,
         };
         assert_eq!(
             refs(scene(false, false, false, false)),
@@ -3236,6 +3259,7 @@ mod tests {
             subagent: false,
             ssh: false,
             screen_tools: true,
+            owner_chat: false,
         };
         assert_eq!(
             refs(with_screen),
@@ -3250,8 +3274,71 @@ mod tests {
                 subagent: true,
                 ssh: false,
                 screen_tools: true,
+                owner_chat: false,
             })
             .contains(&"computer-use")
+        );
+    }
+
+    #[test]
+    fn the_template_reference_is_visible_only_in_an_owners_private_chat() {
+        let refs = |scene: GuideScene| {
+            visible_references(scene, &neha::guides::DOC)
+                .into_iter()
+                .map(|reference| reference.name)
+                .collect::<Vec<_>>()
+        };
+        let owner_chat = GuideScene {
+            threaded: false,
+            manages_space: false,
+            subagent: false,
+            ssh: false,
+            screen_tools: false,
+            owner_chat: true,
+        };
+        assert!(
+            refs(owner_chat).contains(&"template"),
+            "a non-Primary Bot's own 1:1 Chat sees the template reference"
+        );
+        // The Primary Bot manages the Space and never prepares templates.
+        let primary = GuideScene {
+            manages_space: true,
+            ..owner_chat
+        };
+        assert!(!refs(primary).contains(&"template"));
+        // A Subagent never prepares a template, even in an owner Chat.
+        let subagent = GuideScene {
+            subagent: true,
+            ..owner_chat
+        };
+        assert!(!refs(subagent).contains(&"template"));
+        // A Group, Board, or unknown container is not an owner Chat.
+        for not_owner_chat in [
+            GuideScene {
+                threaded: true,
+                ..owner_chat
+            },
+            GuideScene {
+                owner_chat: false,
+                ..owner_chat
+            },
+        ] {
+            assert!(!refs(not_owner_chat).contains(&"template"));
+        }
+        // The scene builder derives the private-Chat flag from the record.
+        let fixture = fixture(false, false);
+        let scene = guide_scene(
+            fixture.state.hot(),
+            fixture.bot,
+            fixture.owner,
+            Some(fixture.run),
+            Some(fixture.chat),
+            false,
+        );
+        assert!(scene.owner_chat, "the fixture Chat belongs to the owner");
+        assert!(
+            scene.manages_space,
+            "the fixture Bot is its owner's only Bot, so it is Primary"
         );
     }
 
@@ -4093,6 +4180,28 @@ mod tests {
             "type",
             "type_secret",
             "wait",
+            // BotTemplate fields, scan-rule fragments, and the `template`
+            // reference name used by the template guide.
+            "template",
+            "null",
+            "1",
+            "format",
+            "version",
+            "description",
+            "picture",
+            "instructions",
+            "guidelines",
+            "starter_prompts",
+            "skills",
+            "recommended_plugins",
+            "plugin_id",
+            "reason",
+            "setup_notes",
+            "excluded_notes",
+            "excluded_plugins",
+            "ghp_",
+            "gho_",
+            "github_pat_",
         ];
         let mut texts = Vec::new();
         for guide in neha::guides::GUIDES {

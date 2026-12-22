@@ -1,0 +1,151 @@
+@layer pages {
+  .bot-template-card {
+    display: grid;
+    gap: var(--gap-item);
+    width: min(100%, 460px);
+    max-width: 100%;
+    min-width: 0;
+    padding: var(--sp-4);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+  }
+
+  .bot-template-card__head {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--gap-item);
+    min-width: 0;
+  }
+
+  .bot-template-card__head .bav {
+    flex: none;
+  }
+
+  .bot-template-card__identity {
+    display: grid;
+    flex: 1;
+    gap: var(--gap-detail);
+    min-width: 0;
+  }
+
+  .bot-template-card__title-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
+  .bot-template-card__name {
+    margin: 0;
+    min-width: 0;
+    color: var(--ink);
+    font-size: var(--text-lg);
+    font-weight: 600;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+
+  .bot-template-card__description {
+    display: -webkit-box;
+    margin: 0;
+    overflow: hidden;
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+  }
+
+  .bot-template-card__summary {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+
+  .bot-template-card__excluded {
+    margin: 0;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+
+  .bot-template-card__warning {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--gap-cluster);
+    margin: 0;
+    color: var(--attention);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+
+  .bot-template-card__warning .icon {
+    flex: none;
+    margin-top: var(--sp-1);
+  }
+
+  .bot-template-card__actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--gap-cluster);
+    margin-top: var(--gap-detail);
+  }
+
+  .bot-template-card__error {
+    margin: 0;
+    color: var(--danger);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+
+  /* A replaced draft stays readable but steps back: no main action and quieter
+     ink than the draft that took its place. */
+  .bot-template-card--replaced .bot-template-card__name {
+    color: var(--ink-3);
+  }
+
+  .bot-template-card--replaced .bot-template-card__description {
+    color: var(--ink-3);
+  }
+
+  .bot-template-card--replaced .bot-template-card__summary,
+  .bot-template-card--replaced .bot-template-card__excluded {
+    color: var(--ink-4);
+  }
+
+  @media (max-width: 560px) {
+    .bot-template-card {
+      width: 100%;
+      padding: var(--sp-3);
+    }
+
+    .bot-template-card__actions .btn {
+      flex: 1 1 auto;
+    }
+  }
+}
+
+/* The Card shares the standalone content elevation; it keeps the primitives
+   layer the other Chat cards use. */
+@layer primitives {
+  .bot-template-card {
+    border-radius: var(--r-xl);
+    background: var(--card-surface);
+    box-shadow: var(--elev-card);
+  }
+
+  @media (forced-colors: active) {
+    .bot-template-card {
+      outline: 1px solid CanvasText;
+    }
+  }
+}

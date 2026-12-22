@@ -12,7 +12,9 @@ use neha::record::{
     Author, BotAccess, ComputerSharing, EventDraft, EventKind, FULL_ACCESS_CONSENT_VERSION,
     PageArchived,
 };
-use neha::surface::{BotComputer, BotCreate, BotPicture, BotSharing, BotUpdate, GummyMaterial};
+use neha::surface::{
+    BotComputer, BotCreate, BotPicture, BotSharing, BotUpdate, GummyMaterial, ThinkingLevel,
+};
 use rand::RngExt as _;
 use serde_json::{Value, json};
 
@@ -22,7 +24,8 @@ use crate::identity::Account;
 use crate::seam::DeploymentModelCatalog;
 use neha_bot::run::check_thinking_capability;
 use neha_record::state::{
-    BotUsage, BotView, ModelView, State, primary_bot_offer_command, primary_bot_restore_command,
+    BotUsage, BotView, ComputerView, ModelView, State, primary_bot_offer_command,
+    primary_bot_restore_command,
 };
 
 use crate::commands::{
@@ -388,42 +391,156 @@ fn bot_picture_for_create(picture: Option<BotPicture>) -> BotPicture {
     picture.unwrap_or_else(random_bot_picture)
 }
 
-pub(crate) async fn bot_create(
-    context: &CommandContext<'_>,
-    account: &Account,
-    command_id: Id,
-    fingerprint: String,
-    arguments: BotCreate,
-) -> Result<Outcome, ApiError> {
-    let name = arguments.name.trim().to_owned();
+/// The checked fields a new Bot records.
+pub(super) struct BotCreateFields {
+    /// Its trimmed, non-empty name.
+    pub(super) name: String,
+    /// Its chosen picture, when the caller named one.
+    pub(super) picture: Option<BotPicture>,
+    /// The lasting instructions it starts with.
+    pub(super) instructions: Option<String>,
+    /// The one-line description it starts with.
+    pub(super) description: Option<String>,
+}
+
+/// Checks the name, picture, instructions, and description of a new Bot.
+///
+/// Every create path runs these checks before it reads the record, so a
+/// refused argument and a retried command answer before anything is written.
+pub(super) fn check_bot_create_fields(
+    name: &str,
+    picture: Option<BotPicture>,
+    instructions: Option<String>,
+    description: Option<String>,
+) -> Result<BotCreateFields, ApiError> {
+    let name = name.trim().to_owned();
     if name.is_empty() {
         return Err(ApiError::invalid_argument("a Bot needs a name"));
     }
-    if let Some(picture) = arguments.picture {
+    if let Some(picture) = picture {
         picture.validate().map_err(ApiError::invalid_argument)?;
     }
-    let instructions = check_instructions(arguments.instructions)?;
-    let description = crate::commands::check_description(arguments.description, false)?;
-    // A recorded create answers only its creator: its result names the Bot,
-    // the Chat, and the Computer, so another account that knows the command
-    // id and parameters must not read it.
-    if let Some(outcome) =
-        replay_owned_bot_create(context.store, command_id, &fingerprint, account).await?
-    {
-        return Ok(outcome);
+    let instructions = check_instructions(instructions)?;
+    let description = crate::commands::check_description(description, false)?;
+    Ok(BotCreateFields {
+        name,
+        picture,
+        instructions,
+        description,
+    })
+}
+
+/// What a new Bot asks for before its Computer, folder, and drafts are planned.
+pub(super) struct BotCreatePlanInput {
+    /// Its checked fields.
+    pub(super) fields: BotCreateFields,
+    /// The Computer the caller named, or the offered default.
+    pub(super) computer: Option<BotComputer>,
+    /// The Model it asks for; absent uses the Space default.
+    pub(super) model: Option<Id>,
+    /// The thinking level it asks for; absent uses the Space default.
+    pub(super) thinking: Option<ThinkingLevel>,
+}
+
+/// The work outside the record one Bot creation leaves behind.
+#[derive(Clone)]
+pub(super) struct BotCreateEffects {
+    /// The Computer the Bot was assigned to.
+    computer: Id,
+    /// Whether the creation made its Computer.
+    computer_created: bool,
+    /// Whether that Computer runs Hosted.
+    assigned_hosted: bool,
+    /// Whether that Computer is a non-default Hosted Computer.
+    assigned_non_default_hosted: bool,
+    /// The process-local Workspace the creation made, when any.
+    created_workspace: Option<std::path::PathBuf>,
+}
+
+impl BotCreateEffects {
+    /// Discards a Computer and Workspace this creation made when the append
+    /// fails or another task recorded the command first.
+    pub(super) fn rollback(&self, context: &CommandContext<'_>) {
+        if self.computer_created {
+            discard_hosted_workspace(context, self.computer);
+        }
+        if let Some(workspace) = &self.created_workspace {
+            let _ = std::fs::remove_dir_all(workspace);
+        }
     }
-    // A new Bot's inherited default Model and thinking level are checked
-    // below. The approvals lock is the one a default Model change and a
-    // Provider refresh take, so the answer stays true through the event; the
-    // assignment lock then keeps two creates from making the same Space
-    // Computer twice. Nothing takes the assignment lock before this one.
-    let _decisions = context.locks.approvals().await;
-    let _assignment = context.locks.computer_assignments().await;
-    if let Some(outcome) =
-        replay_owned_bot_create(context.store, command_id, &fingerprint, account).await?
-    {
-        return Ok(outcome);
+
+    /// Notes the Computer assignment once the record holds the creation.
+    pub(super) async fn note_assigned(&self, context: &CommandContext<'_>) {
+        note_bot_assigned(
+            context,
+            self.computer,
+            self.assigned_hosted,
+            self.assigned_non_default_hosted,
+        )
+        .await;
     }
+}
+
+/// A planned Bot creation: identities, record drafts, and rollback work.
+pub(super) struct BotCreatePlan {
+    /// The new Bot.
+    pub(super) bot: Id,
+    /// Its owner 1:1 Chat.
+    pub(super) chat: Id,
+    /// Its assigned Computer.
+    pub(super) computer: Id,
+    /// The Computer as the result shows it.
+    pub(super) computer_view: ComputerView,
+    /// Its trimmed name.
+    pub(super) name: String,
+    /// Its checked instructions.
+    pub(super) instructions: Option<String>,
+    /// Its checked description.
+    pub(super) description: Option<String>,
+    /// The picture it records.
+    pub(super) picture: BotPicture,
+    /// The Model it records, when named.
+    pub(super) model: Option<Id>,
+    /// The thinking level it records, when named.
+    pub(super) thinking: Option<ThinkingLevel>,
+    /// The named Model's display name, when one was named.
+    pub(super) created_model_name: Option<String>,
+    /// Its locked workspace folder.
+    pub(super) workspace_dir: String,
+    /// Whether the owner reads the folder name.
+    pub(super) visible_workspace_dir: bool,
+    /// The creation events in record order: the Computer's creation when one
+    /// is made, then the Bot and its Chat.
+    pub(super) drafts: Vec<EventDraft>,
+    /// The cleanup and assignment work outside the record.
+    pub(super) effects: BotCreateEffects,
+}
+
+/// Plans one Bot creation under the caller's `approvals` and
+/// `computer_assignments` locks.
+///
+/// The plan names the Bot, validates its Model and thinking level, picks or
+/// creates its Computer, locks its workspace folder, and builds the
+/// `BotCreated` and `ChatCreated` drafts without appending them. A caller
+/// folds the drafts into its own single append; [`BotCreateEffects::rollback`]
+/// discards a Computer or Workspace the plan made when that append fails.
+pub(super) async fn plan_bot_create(
+    context: &CommandContext<'_>,
+    account: &Account,
+    input: BotCreatePlanInput,
+) -> Result<BotCreatePlan, ApiError> {
+    let BotCreatePlanInput {
+        fields:
+            BotCreateFields {
+                name,
+                picture: chosen_picture,
+                instructions,
+                description,
+            },
+        computer: requested_computer,
+        model,
+        thinking,
+    } = input;
     let deployment = load_deployment_catalog(context.delegated_models()).await;
     let policy = context.store.quota_policy().await.unwrap_or_default();
     let created_model_name = {
@@ -431,7 +548,7 @@ pub(crate) async fn bot_create(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let selected_view = if let Some(selected) = arguments.model {
+        let selected_view = if let Some(selected) = model {
             Some(resolve_selectable_model(
                 &state,
                 deployment.as_ref(),
@@ -443,7 +560,7 @@ pub(crate) async fn bot_create(
         } else {
             None
         };
-        if let Some(level) = arguments.thinking {
+        if let Some(level) = thinking {
             let effective_view = selected_view.as_ref().or_else(|| {
                 effective_space_default_model_id(&state, &policy, deployment.as_ref())
                     .and_then(|id| lookup_model_view(&state, deployment.as_ref(), id))
@@ -461,7 +578,7 @@ pub(crate) async fn bot_create(
     // joins the offered Computer: a Space Computer when one can be provided,
     // otherwise the caller's paired Local Computer (or an Owner's local
     // default when the Space runs on their machine).
-    let (computer, computer_view, created_computer, created_workspace) = match arguments.computer {
+    let (computer, computer_view, created_computer, created_workspace) = match requested_computer {
         Some(BotComputer::Local) => {
             let view = local_computer(context.state, account.id)?.ok_or_else(|| {
                 ApiError::invalid_argument(
@@ -582,8 +699,8 @@ pub(crate) async fn bot_create(
     if let Some(draft) = created_computer {
         drafts.push(draft);
     }
-    let picture = bot_picture_for_create(arguments.picture);
-    let mut bot_created = json!({"bot": bot, "owner": account.id, "name": name, "computer": computer, "chat": chat, "thinking": arguments.thinking, "model": arguments.model, "picture": picture, "response_mode": "mentions", "manage_bots": false, "instructions": instructions, "workspace_dir": workspace_dir});
+    let picture = bot_picture_for_create(chosen_picture);
+    let mut bot_created = json!({"bot": bot, "owner": account.id, "name": name, "computer": computer, "chat": chat, "thinking": thinking, "model": model, "picture": picture, "response_mode": "mentions", "manage_bots": false, "instructions": instructions, "workspace_dir": workspace_dir});
     if let Some(description) = &description {
         bot_created["description"] = json!(description);
     }
@@ -597,44 +714,114 @@ pub(crate) async fn bot_create(
         Author::User(account.id),
         json!({"chat": chat, "owner": account.id, "bot": bot}),
     ));
+    Ok(BotCreatePlan {
+        bot,
+        chat,
+        computer,
+        computer_view,
+        name,
+        instructions,
+        description,
+        picture,
+        model,
+        thinking,
+        created_model_name,
+        workspace_dir,
+        visible_workspace_dir,
+        drafts,
+        effects: BotCreateEffects {
+            computer,
+            computer_created,
+            assigned_hosted,
+            assigned_non_default_hosted,
+            created_workspace,
+        },
+    })
+}
+
+pub(crate) async fn bot_create(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    arguments: BotCreate,
+) -> Result<Outcome, ApiError> {
+    let fields = check_bot_create_fields(
+        &arguments.name,
+        arguments.picture,
+        arguments.instructions,
+        arguments.description,
+    )?;
+    // A recorded create answers only its creator: its result names the Bot,
+    // the Chat, and the Computer, so another account that knows the command
+    // id and parameters must not read it.
+    if let Some(outcome) =
+        replay_owned_bot_create(context.store, command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
+    }
+    // A new Bot's inherited default Model and thinking level are checked
+    // below. The approvals lock is the one a default Model change and a
+    // Provider refresh take, so the answer stays true through the event; the
+    // assignment lock then keeps two creates from making the same Space
+    // Computer twice. Nothing takes the assignment lock before this one.
+    let _decisions = context.locks.approvals().await;
+    let _assignment = context.locks.computer_assignments().await;
+    if let Some(outcome) =
+        replay_owned_bot_create(context.store, command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
+    }
+    let plan = plan_bot_create(
+        context,
+        account,
+        BotCreatePlanInput {
+            fields,
+            computer: arguments.computer,
+            model: arguments.model,
+            thinking: arguments.thinking,
+        },
+    )
+    .await?;
+    let effects = plan.effects.clone();
     let mut created = json!({
-            "id": bot,
+            "id": plan.bot,
             "owner": account.id,
             "access": {"kind": "owner_only"},
             "manage_bots": false,
-            "name": name,
-            "instructions": instructions,
-            "computer": computer,
-            "chat": chat,
-            "viewer_chat": chat,
+            "name": plan.name,
+            "instructions": plan.instructions,
+            "computer": plan.computer,
+            "chat": plan.chat,
+            "viewer_chat": plan.chat,
             "full_access": false,
             "grants": Vec::<String>::new(),
-            "thinking": arguments.thinking,
-            "model": arguments.model,
-            "picture": picture,
+            "thinking": plan.thinking,
+            "model": plan.model,
+            "picture": plan.picture,
             "response_mode": "mentions",
             "usage": neha_record::state::BotUsage::default(),
     });
-    if visible_workspace_dir {
-        created["workspace_dir"] = json!(workspace_dir);
+    if plan.visible_workspace_dir {
+        created["workspace_dir"] = json!(plan.workspace_dir);
     }
-    if let Some(description) = &description {
+    if let Some(description) = &plan.description {
         created["description"] = json!(description);
     }
-    if let Some(name) = &created_model_name {
+    if let Some(name) = &plan.created_model_name {
         created["model_name"] = json!(name);
     }
     let result = json!({
         "bot": created,
-        "computer": computer_view,
-        "chat": {"id": chat, "owner": account.id, "bot": bot},
+        "computer": plan.computer_view,
+        "chat": {"id": plan.chat, "owner": account.id, "bot": plan.bot},
         "user": account.id,
     });
     let appended = match append(
         context.store,
         command_id,
         fingerprint.clone(),
-        drafts,
+        plan.drafts,
         Some(result.clone()),
         None,
     )
@@ -642,33 +829,17 @@ pub(crate) async fn bot_create(
     {
         Ok(appended) => appended,
         Err(error) => {
-            if computer_created {
-                discard_hosted_workspace(context, computer);
-            }
-            if let Some(workspace) = &created_workspace {
-                let _ = std::fs::remove_dir_all(workspace);
-            }
+            effects.rollback(context);
             return Err(error);
         }
     };
     if appended.existing {
-        if computer_created {
-            discard_hosted_workspace(context, computer);
-        }
-        if let Some(workspace) = &created_workspace {
-            let _ = std::fs::remove_dir_all(workspace);
-        }
+        effects.rollback(context);
         return replay_owned_bot_create(context.store, command_id, &fingerprint, account)
             .await?
             .ok_or_else(|| ApiError::internal("the recorded Bot create vanished"));
     }
-    note_bot_assigned(
-        context,
-        computer,
-        assigned_hosted,
-        assigned_non_default_hosted,
-    )
-    .await;
+    effects.note_assigned(context).await;
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
         result,

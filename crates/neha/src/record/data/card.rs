@@ -1,22 +1,29 @@
-//! Structured Card inputs: invitation Cards and navigation-only action Cards.
+//! Structured Card inputs: invitation, action, and Bot template Cards.
 //!
-//! Both kinds carry a single strict JSON object in [`CardData::input`]. An
+//! Each kind carries a single strict JSON object in [`CardData::input`]. An
 //! invitation Card names Host metadata and a landing target but never a token
 //! or URL; an action Card names one typed navigation target, a short label,
-//! and an optional description. Unknown fields are refused so a credential can
-//! never be smuggled into either Card.
+//! and an optional description; a Bot template Card names the digest and
+//! summary of one stored `.neha-bot` file and never carries the file's texts
+//! or a credential. Unknown fields are refused so a credential can never be
+//! smuggled into any Card.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
+use ts_rs::TS;
 
 use crate::id::Id;
 use crate::record::EventDataError;
+use crate::template::{BotTemplateSummary, validate_template_file_reference};
 
 /// The kind of Card that shows one Space invitation.
 pub const INVITATION_CARD_KIND: &str = "invitation";
 
 /// The kind of Card that shows one navigation-only action bar.
 pub const ACTION_CARD_KIND: &str = "action";
+
+/// The kind of Card that offers one Bot template for download or import.
+pub const BOT_TEMPLATE_CARD_KIND: &str = "bot_template";
 
 /// The longest landing title an invitation Card carries, in characters.
 pub const MAX_LANDING_TITLE_CHARS: usize = 120;
@@ -142,6 +149,90 @@ impl TryFrom<Value> for InvitationCardReference {
         };
         reference.validate()?;
         Ok(reference)
+    }
+}
+
+/// How a `bot_template` Card's template is meant to be used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum BotTemplateCardMode {
+    /// A draft the owner curated in a Chat and may still adjust.
+    Draft,
+    /// A template file another person sent for this owner to import.
+    Import,
+}
+
+/// The input of a `bot_template` Card.
+///
+/// The Card names the digest and summary of one stored `.neha-bot` file. It
+/// never carries the file bodies, a token, a URL, or a credential: the client
+/// reads the bytes through the template file download, and the Space checks
+/// them again on export and import.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[ts(export_to = "record.ts")]
+pub struct BotTemplateCardReference {
+    /// Whether the Card is a creator's draft or an incoming import.
+    pub mode: BotTemplateCardMode,
+    /// The bounded identity and counts the Card displays.
+    pub summary: BotTemplateSummary,
+    /// The lowercase hex SHA-256 of the canonical `.neha-bot` bytes.
+    pub file: String,
+    /// The canonical `.neha-bot` size in bytes.
+    pub size: u64,
+    /// How many of the Bot's personal notes were left out of the template.
+    #[serde(default)]
+    pub excluded_notes: u32,
+    /// How many installed plugins were left out of the template.
+    #[serde(default)]
+    pub excluded_plugins: u32,
+}
+
+impl BotTemplateCardReference {
+    /// Parses the strict JSON input of a `bot_template` Card.
+    pub fn from_json_value(value: &Value) -> Result<Self, EventDataError> {
+        reject_card_nulls(value, "a Bot template Card input")?;
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            mode: BotTemplateCardMode,
+            summary: BotTemplateSummary,
+            file: String,
+            size: u64,
+            #[serde(default)]
+            excluded_notes: u32,
+            #[serde(default)]
+            excluded_plugins: u32,
+        }
+        let raw: Raw = serde_json::from_value(value.clone()).map_err(|error| {
+            EventDataError::Data(format!(
+                "a Bot template Card's input names only its template fields: {error}"
+            ))
+        })?;
+        let reference = Self {
+            mode: raw.mode,
+            summary: raw.summary,
+            file: raw.file,
+            size: raw.size,
+            excluded_notes: raw.excluded_notes,
+            excluded_plugins: raw.excluded_plugins,
+        };
+        reference.validate()?;
+        Ok(reference)
+    }
+
+    /// Checks the file digest, byte size, and summary the Card carries.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        self.summary.validate()?;
+        validate_template_file_reference(&self.file, self.size)?;
+        Ok(())
+    }
+}
+
+impl<'de> Deserialize<'de> for BotTemplateCardReference {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        Self::from_json_value(&value).map_err(serde::de::Error::custom)
     }
 }
 
@@ -1126,5 +1217,197 @@ mod tests {
             panic!("expected a Message");
         };
         assert!(data.card.expect("the Card").validate().is_ok());
+    }
+
+    fn bot_template_summary_json() -> Value {
+        serde_json::json!({
+            "name": "Cart",
+            "description": "A shopping assistant.",
+            "guidelines": 1,
+            "starter_prompts": 2,
+            "skills": 1,
+            "skill_scripts": 1,
+            "plugins": 1,
+            "setup_notes": 0,
+            "soft_warnings": 0,
+        })
+    }
+
+    fn bot_template_input() -> Value {
+        serde_json::json!({
+            "mode": "draft",
+            "summary": bot_template_summary_json(),
+            "file": "a".repeat(64),
+            "size": 512,
+            "excluded_notes": 3,
+            "excluded_plugins": 4,
+        })
+    }
+
+    #[test]
+    fn a_bot_template_card_carries_only_its_digest_summary_and_counts() {
+        let input = bot_template_input();
+        let card = make_card(BOT_TEMPLATE_CARD_KIND, input.clone());
+        assert!(card.validate().is_ok());
+        let reference = BotTemplateCardReference::from_json_value(&input).unwrap();
+        assert_eq!(reference.mode, BotTemplateCardMode::Draft);
+        assert_eq!(reference.file, "a".repeat(64));
+        assert_eq!(reference.size, 512);
+        assert_eq!(reference.excluded_notes, 3);
+        assert_eq!(reference.excluded_plugins, 4);
+        assert_eq!(reference.summary.skills, 1);
+        // Round-trips through strict serde, and the mode wire names are stable.
+        let encoded = serde_json::to_value(&reference).unwrap();
+        assert_eq!(
+            BotTemplateCardReference::from_json_value(&encoded).unwrap(),
+            reference
+        );
+        assert_eq!(
+            serde_json::to_value(BotTemplateCardMode::Draft).unwrap(),
+            serde_json::json!("draft")
+        );
+        assert_eq!(
+            serde_json::to_value(BotTemplateCardMode::Import).unwrap(),
+            serde_json::json!("import")
+        );
+        let mut import = input.clone();
+        import["mode"] = serde_json::json!("import");
+        assert_eq!(
+            BotTemplateCardReference::from_json_value(&import)
+                .unwrap()
+                .mode,
+            BotTemplateCardMode::Import
+        );
+        // The excluded counts default to zero when an older writer omitted them.
+        let mut minimal = input.clone();
+        minimal.as_object_mut().unwrap().remove("excluded_notes");
+        minimal.as_object_mut().unwrap().remove("excluded_plugins");
+        let reference = BotTemplateCardReference::from_json_value(&minimal).unwrap();
+        assert_eq!(reference.excluded_notes, 0);
+        assert_eq!(reference.excluded_plugins, 0);
+        // The Card is accepted through a recorded Message too.
+        let value = serde_json::json!({
+            "message": Id::new(),
+            "chat": Id::new(),
+            "text": "",
+            "card": {"kind": BOT_TEMPLATE_CARD_KIND, "input": input},
+        });
+        let EventData::MessageAdded(data) = EventKind::MessageAdded.decode(&value).unwrap() else {
+            panic!("expected a Message");
+        };
+        assert!(data.card.expect("the Card").validate().is_ok());
+    }
+
+    #[test]
+    fn a_bot_template_card_refuses_unknown_null_and_loose_fields() {
+        // Unknown fields anywhere in the input, including inside the summary.
+        for (path, value) in [
+            ("token", serde_json::json!("never")),
+            ("summary", serde_json::json!({"extra": true})),
+        ] {
+            let mut input = bot_template_input();
+            if path == "token" {
+                input["token"] = value;
+            } else {
+                input["summary"]["extra"] = value["extra"].clone();
+            }
+            assert!(BotTemplateCardReference::from_json_value(&input).is_err());
+            assert!(make_card(BOT_TEMPLATE_CARD_KIND, input).validate().is_err());
+        }
+        // Explicit nulls are refused for optional and required fields alike.
+        for field in ["excluded_notes", "excluded_plugins", "size", "file", "mode"] {
+            let mut input = bot_template_input();
+            input[field] = Value::Null;
+            assert!(
+                make_card(BOT_TEMPLATE_CARD_KIND, input.clone())
+                    .validate()
+                    .is_err(),
+                "{field}=null must be refused"
+            );
+            assert!(BotTemplateCardReference::from_json_value(&input).is_err());
+        }
+        let mut picture_null = bot_template_input();
+        picture_null["summary"]["picture"] = Value::Null;
+        assert!(
+            make_card(BOT_TEMPLATE_CARD_KIND, picture_null)
+                .validate()
+                .is_err()
+        );
+        // Only input is allowed on the Card.
+        for mutate in [
+            |card: &mut CardData| card.file = Some(Id::new()),
+            |card: &mut CardData| card.result = Some(serde_json::json!({})),
+            |card: &mut CardData| card.csp = Some("default-src 'none'".to_owned()),
+            |card: &mut CardData| card.question = Some(Id::new()),
+            |card: &mut CardData| card.server = Some(Id::new()),
+            |card: &mut CardData| card.permissions = Some(vec!["clipboard_write".to_owned()]),
+        ] {
+            let mut card = make_card(BOT_TEMPLATE_CARD_KIND, bot_template_input());
+            mutate(&mut card);
+            assert!(card.validate().is_err());
+        }
+        let mut missing_input = make_card(BOT_TEMPLATE_CARD_KIND, bot_template_input());
+        missing_input.input = None;
+        assert!(missing_input.validate().is_err());
+    }
+
+    #[test]
+    fn a_bot_template_card_checks_its_digest_size_summary_and_bounds() {
+        // Digest must be 64 lowercase hex characters.
+        for bad in ["A".repeat(64), "a".repeat(63), "g".repeat(64)] {
+            let mut input = bot_template_input();
+            input["file"] = serde_json::json!(bad);
+            assert!(BotTemplateCardReference::from_json_value(&input).is_err());
+        }
+        // Size is at most 2 MiB.
+        let mut input = bot_template_input();
+        input["size"] = serde_json::json!(2 * 1024 * 1024);
+        assert!(BotTemplateCardReference::from_json_value(&input).is_ok());
+        input["size"] = serde_json::json!(2 * 1024 * 1024 + 1);
+        assert!(BotTemplateCardReference::from_json_value(&input).is_err());
+        // Unknown mode and wrong types are refused.
+        for bad in [
+            serde_json::json!({"mode":"archived"}),
+            serde_json::json!({"size": -1}),
+            serde_json::json!({"excluded_notes": 4_294_967_296_u64}),
+            serde_json::json!({"summary": "not an object"}),
+        ] {
+            let mut input = bot_template_input();
+            if let Some(object) = bad.as_object() {
+                for (key, value) in object {
+                    input[key] = value.clone();
+                }
+            }
+            assert!(
+                BotTemplateCardReference::from_json_value(&input).is_err(),
+                "{bad}"
+            );
+        }
+        // The summary must stay inside the template bounds.
+        for (field, value) in [
+            ("name", serde_json::json!("")),
+            ("name", serde_json::json!("a".repeat(121))),
+            ("description", serde_json::json!("a".repeat(281))),
+            ("guidelines", serde_json::json!(51)),
+            ("starter_prompts", serde_json::json!(4)),
+            ("skills", serde_json::json!(17)),
+            ("skill_scripts", serde_json::json!(257)),
+            ("plugins", serde_json::json!(17)),
+            ("setup_notes", serde_json::json!(9)),
+            ("soft_warnings", serde_json::json!(u32::MAX)),
+            (
+                "picture",
+                serde_json::json!({"engine":"dice","colour":"red","value":21}),
+            ),
+        ] {
+            let mut input = bot_template_input();
+            input["summary"][field] = value;
+            let result = BotTemplateCardReference::from_json_value(&input);
+            if field == "soft_warnings" {
+                assert!(result.is_ok(), "soft warning counts are scan results");
+            } else {
+                assert!(result.is_err(), "summary {field} must stay bounded");
+            }
+        }
     }
 }

@@ -40,6 +40,7 @@ import type {
   ProviderConnectFormProps,
   ProviderConnectInput,
 } from "@/widgets/provider-connect";
+import type { BotTemplateCardReference } from "../../model/botTemplate";
 import type { GroupMembersRequest } from "../../model/groupView";
 import type { ChatLocateRequest } from "../../model/libraryOrigin";
 import type { DigestCardView } from "../../model/surface";
@@ -284,6 +285,19 @@ export interface ChatViewProps {
   onOpenBoardTask?: (board: string, task: string) => void;
   // The reader chooses whether to open a new Bot or finish setting it up.
   onCreatedBot?: (bot: Bot, destination: "chat" | "settings") => void;
+  // Opens the template review drawer for a `bot_template` Card, either a draft
+  // in its Bot's Chat or an import prompt in the Primary Bot's Chat.
+  onOpenTemplateCard?: (reference: BotTemplateCardReference, bot: string) => void;
+  // Downloads the active draft Card through `bot_template_export`; answers the
+  // failure the Card shows in place, or null when the download started.
+  onDownloadTemplateCard?: (
+    reference: BotTemplateCardReference,
+    bot: string,
+  ) => Promise<string | null>;
+  // A Share as template request the Chat could not auto-send: a light notice
+  // above the composer, not a Message in the stream.
+  templateShareHint?: string | null;
+  onDismissTemplateShareHint?: () => void;
   // Opens the app-level Run details reader over this mounted Chat. An action
   // row carries the action the reader should land on.
   onOpenRun?: (run: string, trigger: HTMLElement, focusAction?: string) => void;

@@ -299,6 +299,7 @@ describe("i18n", () => {
       "Token",
       "Tokens",
       "UI",
+      "neha-bot",
       "URL",
       "URLs",
       "VNC",
