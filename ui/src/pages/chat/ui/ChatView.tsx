@@ -1377,6 +1377,9 @@ export default function ChatView(props: ChatViewProps) {
           composer.focus();
         }}
         onPrompt={composer.appendPrompt}
+        onQuoteSelection={
+          !props.group && !unavailable() && props.onQuote ? composer.quoteSelection : undefined
+        }
         onReply={(message) => {
           if (props.group) openThread(message.thread_id ?? message.id, true);
           else composer.replyTo(message);
@@ -1884,6 +1887,7 @@ export default function ChatView(props: ChatViewProps) {
                     status={status}
                     composer={composer}
                     modelPicker={modelPicker}
+                    onLocateQuote={timeline.locateQuote}
                     modelChoice={modelChoice}
                     modelBlockedPlaceholder={modelBlockedPlaceholder()}
                     defaultThinking={spaceDefault().thinking}

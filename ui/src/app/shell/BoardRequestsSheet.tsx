@@ -9,6 +9,7 @@ import type {
   Bot,
   Commands,
   Computer,
+  ComputerUpdateNotice,
   Group,
   OutcomeFile,
   OutgoingDraft,
@@ -26,7 +27,12 @@ import {
 } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { isAudienceApproval, outgoingDraftSourceLabel } from "@/shared/lib/chat";
-import { computerCanControl } from "@/shared/lib/computers";
+import {
+  computerCanControl,
+  computerUpdateAvailableHint,
+  computerUpdateReason,
+  computerUpdateStatusLabel,
+} from "@/shared/lib/computers";
 import {
   type AttentionGroups,
   attentionId,
@@ -77,6 +83,10 @@ interface BoardRequestsSheetProps {
   users?: User[];
   bots?: Bot[];
   computers?: Computer[];
+  // Local Computers the Space's attention_list says need an update or have
+  // one available. Only UpdateRequired asks for attention; an available one
+  // is listed quietly.
+  computerUpdates?: ComputerUpdateNotice[];
   account: Account;
   commands: Commands;
   vaultEntries?: VaultEntry[];
@@ -91,6 +101,8 @@ interface BoardRequestsSheetProps {
   onOpenOutcome: (outcome: BoardTaskOutcome) => void;
   // Opens one delivered Page in the viewer its source owns.
   onOpenPage?: (page: string, outcome: BoardTaskOutcome) => void;
+  // Opens one Computer's Settings detail page.
+  onOpenComputer?: (computer: string) => void;
   // Asks the page to reread the authoritative attention list.
   onChanged: () => void;
   // Marks the recent outcomes the sheet showed seen.
@@ -271,7 +283,8 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
     liveRetryable().length > 0 ||
     liveProgress().length > 0 ||
     liveDone().length > 0 ||
-    settled().length > 0;
+    settled().length > 0 ||
+    (props.computerUpdates?.length ?? 0) > 0;
 
   // The one watermark covers failures and finished Tasks together. Marking
   // seen is safe only while nothing failed is still in this batch; a mixed
@@ -308,7 +321,8 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
           liveRetryable().length === 0 &&
           liveProgress().length === 0 &&
           liveDone().length === 0 &&
-          settled().length === 0
+          settled().length === 0 &&
+          (props.computerUpdates?.length ?? 0) === 0
         ) {
           props.onClose();
         }
@@ -524,6 +538,17 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
     return props.bots?.find((bot) => bot.id === entry.bot)?.picture ?? undefined;
   }
 
+  function computerNoticeReason(notice: ComputerUpdateNotice): string {
+    if (notice.status === "update_available") {
+      return computerUpdateAvailableHint(notice.missing_capabilities);
+    }
+    return computerUpdateReason(notice.status) ?? t("computer.update.reason.offline");
+  }
+
+  function computerNoticeLabel(notice: ComputerUpdateNotice): string {
+    return computerUpdateStatusLabel(notice.status) ?? t("chat.online");
+  }
+
   function isPrivateChat(entry: AttentionEntry): boolean {
     return entry.conversation !== null && !("members" in entry.conversation);
   }
@@ -682,6 +707,64 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
             />
           }
         >
+          <Show when={(props.computerUpdates?.length ?? 0) > 0}>
+            <section
+              class="board-requests-sheet__bucket board-requests-sheet__bucket--computers"
+              aria-labelledby="board-requests-computers-title"
+            >
+              <div class="board-requests-sheet__bucket-head">
+                <h2 class="board-requests-sheet__bucket-title" id="board-requests-computers-title">
+                  <span>{t("attention.section.computers")}</span>
+                  <span class="board-requests-sheet__count">{props.computerUpdates?.length}</span>
+                </h2>
+              </div>
+              <ul class="board-requests-sheet__list">
+                <For each={props.computerUpdates}>
+                  {(notice) => (
+                    <li
+                      class="board-requests-sheet__item"
+                      data-attention-item={`computer:${notice.computer_id}`}
+                      data-computer-update={notice.computer_id}
+                      data-update-status={notice.status}
+                      tabindex={-1}
+                    >
+                      <div class="board-requests-sheet__item-head">
+                        <div class="board-requests-sheet__item-copy">
+                          <span class="board-requests-sheet__meta">
+                            <strong>{notice.name}</strong>
+                          </span>
+                          <span class="board-requests-sheet__board">
+                            {computerNoticeReason(notice)}
+                          </span>
+                        </div>
+                        <span
+                          class={`board-requests-sheet__status${
+                            notice.status === "update_available"
+                              ? ""
+                              : " board-requests-sheet__status--required"
+                          }`}
+                        >
+                          {computerNoticeLabel(notice)}
+                        </span>
+                      </div>
+                      <Show when={props.onOpenComputer}>
+                        <div class="board-requests-sheet__actions">
+                          <Button
+                            variant="quiet"
+                            size="sm"
+                            data-open-computer={notice.computer_id}
+                            onClick={() => props.onOpenComputer?.(notice.computer_id)}
+                          >
+                            {t("computer.update.open")}
+                          </Button>
+                        </div>
+                      </Show>
+                    </li>
+                  )}
+                </For>
+              </ul>
+            </section>
+          </Show>
           <Show when={liveEntries().length > 0 || waitingSettled().length > 0}>
             <section
               class="board-requests-sheet__bucket board-requests-sheet__bucket--waiting"

@@ -1,8 +1,9 @@
 import { cleanup, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Account, Bot, Group, SendOutcome, User } from "@/shared/api";
+import type { Account, Bot, Group, MessageRoute, SendOutcome, User } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
+import type { ChatQuote } from "../../model/chatQuote";
 import { createChatIdentity } from "./identity";
 import {
   type ComposerContext,
@@ -89,7 +90,7 @@ function useShell(
 interface Mount {
   controller: ComposerController;
   container: HTMLElement;
-  state: { draft: string };
+  state: { draft: string; quote: ChatQuote | null; quoteRevision: number; edits: number };
   setRetiring: (leaving: boolean) => void;
 }
 
@@ -99,20 +100,36 @@ function mountComposer(
     group?: Group | null;
     bots?: Bot[];
     draft?: string;
-    onSend?: (text: string, files: File[]) => Promise<SendOutcome>;
+    quote?: ChatQuote | null;
+    quoteRevision?: number;
+    onQuote?: (quote: ChatQuote | null) => void;
+    onSend?: (text: string, files: File[], route?: MessageRoute) => Promise<SendOutcome>;
     keep?: ComposerContextKeep;
     blocked?: () => boolean;
     editsAllowed?: () => boolean;
   } = {},
 ): Mount & { unmount: () => void } {
-  const state = { draft: options.draft ?? "" };
+  const state = {
+    draft: options.draft ?? "",
+    quote: options.quote ?? null,
+    quoteRevision: options.quoteRevision ?? 0,
+    edits: 0,
+  };
   const [retiring, setRetiring] = createSignal(false);
   const viewProps: Parameters<typeof createComposer>[0] = {
     bot: options.bot ?? null,
     group: options.group ?? null,
     submitting: false,
     draft: state.draft,
-    edits: 0,
+    get edits() {
+      return state.edits;
+    },
+    get quote() {
+      return state.quote;
+    },
+    get quoteRevision() {
+      return state.quoteRevision;
+    },
     get retiring() {
       return retiring();
     },
@@ -122,10 +139,16 @@ function mountComposer(
     },
     onEdit: (text) => {
       state.draft = text;
+      state.edits += 1;
       viewProps.draft = text;
     },
-    onSend: async (text, files) =>
-      options.onSend ? options.onSend(text, files) : ("sent" as SendOutcome),
+    onQuote: (quote) => {
+      state.quote = quote;
+      state.quoteRevision += 1;
+      options.onQuote?.(quote);
+    },
+    onSend: async (text, files, route) =>
+      options.onSend ? options.onSend(text, files, route) : ("sent" as SendOutcome),
   };
   let controller: ComposerController | undefined;
   const view = render(() => {
@@ -556,6 +579,136 @@ describe("the composer's dropped folders", () => {
     controller.onDrop(dropEvent([droppedFolder()]).event);
     await waitFor(() => expect(state.draft).toContain("`/Users/ada/Reports`"));
     await waitFor(() => expect(controller.dropNotice()).toBeNull());
+  });
+});
+
+describe("the composer's quotes", () => {
+  const quote: ChatQuote = {
+    messageId: "m1",
+    text: "A bell breaks the silence.\nThe sun rises.",
+  };
+
+  it("needs real content and sends an attachment-only quote as text plus a direct reply link", async () => {
+    const sent = vi.fn(
+      async (_text: string, _files: File[], _route?: MessageRoute) => "sent" as const,
+    );
+    const { controller, state } = mountComposer({
+      bot: namedBot("b1", "p1", "Sage"),
+      quote,
+      quoteRevision: 4,
+      onSend: sent,
+    });
+
+    expect(controller.canSend()).toBe(false);
+    await controller.send();
+    expect(sent).not.toHaveBeenCalled();
+
+    const file = droppedFile();
+    pickFiles(controller, [file]);
+    expect(controller.canSend()).toBe(true);
+    await controller.send();
+
+    expect(sent).toHaveBeenCalledWith("> A bell breaks the silence.\n> The sun rises.", [file], {
+      replyTo: "m1",
+    });
+    expect(state.quote).toBeNull();
+    expect(state.quoteRevision).toBe(5);
+  });
+
+  it("restores a refused quote but tracks the whole unconfirmed send outside the next draft", async () => {
+    let outcome: SendOutcome = "failed";
+    const sent = vi.fn(async () => outcome);
+    const { controller, state } = mountComposer({
+      bot: namedBot("b1", "p1", "Sage"),
+      draft: "  explain  ",
+      quote,
+      quoteRevision: 2,
+      onSend: sent,
+    });
+
+    await controller.send();
+    expect(sent).toHaveBeenCalledWith(
+      "> A bell breaks the silence.\n> The sun rises.\n\nexplain",
+      [],
+      { replyTo: "m1" },
+    );
+    expect(state.draft).toBe("  explain  ");
+    expect(state.quote).toBe(quote);
+    expect(state.quoteRevision).toBe(2);
+
+    outcome = "unknown";
+    await controller.send();
+    expect(state.draft).toBe("");
+    expect(controller.unconfirmed()?.text).toBe(
+      "> A bell breaks the silence.\n> The sun rises.\n\nexplain",
+    );
+    expect(state.quote).toBeNull();
+    expect(state.quoteRevision).toBe(3);
+  });
+
+  it("does not clear a newer quote or draft when an older send succeeds", async () => {
+    let finish!: (outcome: SendOutcome) => void;
+    const sent = vi.fn(
+      () =>
+        new Promise<SendOutcome>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const { controller, state } = mountComposer({
+      bot: namedBot("b1", "p1", "Sage"),
+      draft: "first",
+      quote,
+      quoteRevision: 1,
+      onSend: sent,
+    });
+    const next: ChatQuote = { messageId: "m2", text: "A newer sentence." };
+
+    const sending = controller.send();
+    controller.quoteSelection(next);
+    controller.edit("second");
+    finish("sent");
+    await sending;
+
+    expect(state.quote).toBe(next);
+    expect(state.quoteRevision).toBe(2);
+    expect(state.draft).toBe("second");
+  });
+
+  it("restores the saved caret and draft, with one undo for a replacement", async () => {
+    const { controller, container, state } = mountComposer({
+      bot: namedBot("b1", "p1", "Sage"),
+      draft: "hello world",
+      quote,
+      quoteRevision: 1,
+    });
+    const field = container.querySelector("textarea");
+    if (!field) throw new Error("no draft field");
+    field.value = state.draft;
+    field.focus();
+    field.setSelectionRange(5, 5);
+    field.dispatchEvent(new Event("select", { bubbles: true }));
+    // The browser can reset the offsets when a native selection moves outside
+    // the editor; the quote action must still return to the saved caret.
+    field.blur();
+    field.setSelectionRange(0, 0);
+    const next: ChatQuote = { messageId: "m2", text: "A newer sentence." };
+
+    controller.quoteSelection(next);
+    await Promise.resolve();
+
+    expect(state.draft).toBe("hello world");
+    expect(state.quote).toBe(next);
+    expect(document.activeElement).toBe(field);
+    expect(field.selectionStart).toBe(5);
+    expect(controller.quoteUndo()).not.toBeNull();
+
+    controller.restoreQuote();
+    await Promise.resolve();
+    expect(state.quote).toEqual(quote);
+    expect(state.quoteRevision).toBe(3);
+    expect(state.draft).toBe("hello world");
+    expect(field.selectionStart).toBe(5);
+    expect(controller.quoteUndo()).toBeNull();
   });
 });
 

@@ -42,6 +42,7 @@ import type {
   ProviderConnectInput,
 } from "@/widgets/provider-connect";
 import type { BotTemplateCardReference } from "../../model/botTemplate";
+import type { ChatQuote } from "../../model/chatQuote";
 import type { GroupMembersRequest } from "../../model/groupView";
 import type { ChatLocateRequest } from "../../model/libraryOrigin";
 import type { DigestCardView } from "../../model/surface";
@@ -64,6 +65,8 @@ export interface ChatViewProps {
   loadingEarlierMessages?: boolean;
   // Fetches and prepends the next older page of Messages.
   onLoadEarlierMessages?: () => Promise<boolean> | void;
+  // A quote from an older page reads just its origin, not every page in between.
+  onReadQuoteSource?: (message: string) => Promise<void>;
   // Monotonic tick bumped when a live Message lands in the active Conversation.
   groupMessageVersion?: number;
   account: Account;
@@ -250,6 +253,10 @@ export interface ChatViewProps {
   // A User's own edit of that draft: what they type, and what a suggestion fills
   // in. The page counts these, so a later send knows the text moved on.
   onEdit: (text: string) => void;
+  // A Chat's excerpt is independent of text edits, attachments and Group replies.
+  quote?: ChatQuote | null;
+  quoteRevision?: number;
+  onQuote?: (quote: ChatQuote | null) => void;
   // Per-Thread composer drafts, keyed by Thread id inside the open Group.
   // The page keeps these beside the Group draft; a missing map falls back to
   // the Thread's own visit-local draft.

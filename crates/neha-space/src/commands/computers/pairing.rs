@@ -163,6 +163,11 @@ pub(crate) async fn computer_add(
         granted_bots,
         ssh: None,
         ssh_status: None,
+        update_status: None,
+        update_target_version: None,
+        update_target_build_id: None,
+        update_capability: None,
+        missing_capabilities: None,
     };
     let result = json!(viewed_computer(
         &added,

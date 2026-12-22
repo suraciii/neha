@@ -424,3 +424,48 @@ test("Connect Phone is disabled while the relay cannot serve a QR", () => {
     undefined,
   );
 });
+
+test("a Local Computer update state offers the shell's existing update check", () => {
+  let checks = 0;
+  const { options, instances } = fixture({
+    status: "Needs update",
+    checkForUpdate: () => checks++,
+  });
+  const tray = createTray(options);
+  const native = instances[0];
+  assert.equal(native.menu[2].label, "Local Computer: Needs update");
+  const check = native.menu.find((item) => item.label === "Check for Updates…");
+  assert.ok(check);
+  check.click();
+  assert.equal(checks, 1);
+  assertNoRemovedActions(native.menu);
+
+  // A healthy or merely offline Computer keeps the tray's minimal status menu.
+  for (const status of ["Online", "Offline"]) {
+    tray.update({ status });
+    assert.equal(
+      native.menu.some((item) => item.label === "Check for Updates…"),
+      false,
+    );
+  }
+
+  tray.update({ status: "Space outdated" });
+  assert.equal(native.menu[2].label, "Local Computer: Space outdated");
+  const spaceCheck = native.menu.find((item) => item.label === "Check for Updates…");
+  assert.ok(spaceCheck);
+  spaceCheck.click();
+  assert.equal(checks, 2);
+
+  tray.update({ status: "Update available" });
+  assert.equal(native.menu[2].label, "Local Computer: Update available");
+  assert.ok(native.menu.find((item) => item.label === "Check for Updates…"));
+
+  // The same update states read naturally in Chinese.
+  tray.update({ locale: "zh-CN", status: "Needs update" });
+  assert.equal(native.menu[2].label, "本地电脑：需要更新");
+  assert.ok(native.menu.find((item) => item.label === "检查更新…"));
+  tray.update({ status: "Space outdated" });
+  assert.equal(native.menu[2].label, "本地电脑：需要更新 Space");
+  tray.update({ status: "Update available" });
+  assert.equal(native.menu[2].label, "本地电脑：有可用更新");
+});

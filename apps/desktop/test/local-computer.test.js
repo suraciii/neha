@@ -17,6 +17,7 @@ const {
   isLocalComputerAction,
   localComputerConnectFailure,
   localComputerId,
+  localComputerStatus,
   machineName,
   pathsOverlap,
   pollRemotePairing,
@@ -501,6 +502,54 @@ test("recognizes only the daemon's credential-rejection record", () => {
     JSON.stringify({ service: "another", event: "computer.connect.failed", reason: "credential" }),
   ]) {
     assert.equal(localComputerConnectFailure(line), null, line);
+  }
+});
+
+test("reads daemon update records as plain update state", () => {
+  const record = (fields) => JSON.stringify({ service: "neha-computer", ...fields });
+  assert.equal(
+    localComputerStatus(record({ target: "neha::computer", event: "computer.update_required" })),
+    "Needs update",
+  );
+  assert.equal(
+    localComputerStatus(
+      record({
+        target: "neha::computer",
+        event: "computer.update_required",
+        reason: "space_outdated",
+      }),
+    ),
+    "Space outdated",
+  );
+  assert.equal(
+    localComputerStatus(record({ target: "neha::computer", event: "computer.update_available" })),
+    "Update available",
+  );
+  for (const [reason, status] of [
+    ["version_mismatch", "Needs update"],
+    ["space_outdated", "Space outdated"],
+  ]) {
+    assert.equal(
+      localComputerStatus(
+        record({ target: "neha::computer", event: "computer.connect.failed", reason }),
+      ),
+      status,
+    );
+    assert.equal(
+      localComputerStatus(
+        record({ target: "neha::computer::status", event: "computer.connect.failed", reason }),
+      ),
+      status,
+    );
+  }
+  for (const line of [
+    "not json",
+    JSON.stringify({ service: "neha-computer", event: "computer.connected" }),
+    record({ event: "computer.connect.failed", reason: "credential" }),
+    record({ event: "computer.connect.failed", reason: "unconfirmed_trees" }),
+    JSON.stringify({ service: "another", event: "computer.update_required" }),
+  ]) {
+    assert.equal(localComputerStatus(line), null, line);
   }
 });
 

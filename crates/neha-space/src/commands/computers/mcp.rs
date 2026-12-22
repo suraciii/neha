@@ -117,6 +117,14 @@ fn mcp_config_link(
             "This computer is offline. Connect it before reading or changing its MCP servers.",
         )
     })?;
+    if link.channel_version() < neha::computer::COMPUTER_MCP_CHANNEL_VERSION {
+        return Err(ApiError::invalid_argument(
+            neha::computer::feature_unavailable_refusal(
+                &view.name,
+                neha::computer::ComputerFeature::ComputerMcp,
+            ),
+        ));
+    }
     Ok(link)
 }
 

@@ -112,6 +112,12 @@ pub fn recorded_computer(
         granted_bots: Vec::new(),
         ssh,
         ssh_status: None,
+        // Update facts are process-local channel observations, never recorded.
+        update_status: None,
+        update_target_version: None,
+        update_target_build_id: None,
+        update_capability: None,
+        missing_capabilities: None,
     })
 }
 

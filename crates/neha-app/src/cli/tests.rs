@@ -1388,7 +1388,11 @@ fn every_action_target_names_the_app_and_only_real_commands() {
 
     let board = Id::new();
     let group = Id::new();
-    let settings = |section: SettingsSection, add: bool| ActionTarget::Settings { section, add };
+    let settings = |section: SettingsSection, add: bool| ActionTarget::Settings {
+        section,
+        add,
+        computer_id: None,
+    };
     let targets = [
         (
             settings(SettingsSection::Preferences, false),

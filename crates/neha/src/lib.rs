@@ -10,6 +10,7 @@
 pub mod auth_state;
 pub mod billing;
 pub mod blob;
+pub mod build_info;
 pub mod builtin_plugins;
 pub mod catalog;
 pub mod compute_pool;

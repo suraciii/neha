@@ -1,0 +1,63 @@
+@layer pages {
+  /* The native selection owns highlighting, long-press, handles and Copy.
+     This pill only adds the one Chat action beside the selected sentence. */
+  .chat-quote-take {
+    position: fixed;
+    z-index: var(--z-portal);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-1);
+    min-height: var(--h-ctl-md);
+    padding: 0 var(--sp-3);
+    border: 0;
+    border-radius: var(--r-pill);
+    background: var(--ink);
+    color: var(--bg);
+    font: 500 var(--text-sm) / 1 var(--font-sans);
+    white-space: nowrap;
+    cursor: pointer;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .chat-quote-take:focus-visible {
+    box-shadow: var(--focus-ring);
+  }
+
+  .chat-quote-take:hover:not(:disabled) {
+    background: var(--ink-2);
+    color: var(--bg);
+  }
+
+  .chat-quote-take .icon {
+    width: 17px;
+    height: 17px;
+    fill: currentColor;
+    stroke-width: 1.5;
+  }
+
+  @media (max-width: 900px) {
+    .chat-quote-take {
+      min-height: var(--h-ctl-lg);
+    }
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .chat-quote-take {
+      animation: chat-quote-reveal var(--dur-fast) var(--ease-soft);
+    }
+
+    @keyframes chat-quote-reveal {
+      from {
+        opacity: 0.2;
+      }
+
+      to {
+        opacity: 1;
+      }
+    }
+  }
+}

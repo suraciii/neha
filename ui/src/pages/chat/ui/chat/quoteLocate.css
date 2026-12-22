@@ -1,0 +1,9 @@
+@layer pages {
+  /* The native Highlight API paints the saved Range without wrapping or
+     rewriting the Bot's Markdown. The neutral wash matches the quiet Chat. */
+  ::highlight(neha-chat-quote) {
+    background-color: color-mix(in srgb, var(--ink) 16%, var(--bg));
+    color: var(--ink);
+    text-decoration: underline;
+  }
+}

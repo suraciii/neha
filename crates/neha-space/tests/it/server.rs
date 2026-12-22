@@ -2788,7 +2788,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use std::sync::Arc;
 
 use neha_computer::channel::{
-    CHANNEL_VERSION, ControlEvent, DeviceFrame, HostFrame, WireAction, WirePicture,
+    CHANNEL_VERSION, ChannelMode, ControlEvent, DeviceFrame, HelloRejectReason, HostFrame,
+    MIN_CHANNEL_VERSION, WireAction, WirePicture,
 };
 use neha_computer::{Action, ActionStatus, ToolOutput};
 
@@ -3233,6 +3234,10 @@ async fn send_hello_with_report_workspace(
         mcp_servers: vec![],
         mcp_error: None,
         office_python,
+        app_version: Some(neha::build_info::APP_VERSION.to_owned()),
+        build_id: neha::build_info::build_id().map(str::to_owned),
+        target_triple: None,
+        update_capability: None,
     };
     socket
         .send(Message::Text(serde_json::to_string(&frame).unwrap().into()))
@@ -3307,7 +3312,7 @@ async fn next_host_frame(socket: &mut Socket) -> HostFrame {
                 .await;
             continue;
         }
-        if frame != HostFrame::Welcome {
+        if !matches!(frame, HostFrame::Welcome { .. }) {
             return frame;
         }
     }
@@ -4723,6 +4728,10 @@ async fn connect_worker_version(
             mcp_servers: vec![],
             mcp_error: None,
             office_python: None,
+            app_version: None,
+            build_id: None,
+            target_triple: None,
+            update_capability: None,
         },
     )
     .await;

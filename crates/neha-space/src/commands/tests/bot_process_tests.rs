@@ -740,6 +740,11 @@ mod standing_work {
                     home_bots: Vec::new(),
                     ssh: None,
                     ssh_status: None,
+                    update_status: None,
+                    update_target_version: None,
+                    update_target_build_id: None,
+                    update_capability: None,
+                    missing_capabilities: None,
                 },
             );
             let (events, _) = tokio::sync::broadcast::channel(64);
@@ -2131,6 +2136,11 @@ mod process_events {
             home_bots: Vec::new(),
             ssh: None,
             ssh_status: None,
+            update_status: None,
+            update_target_version: None,
+            update_target_build_id: None,
+            update_capability: None,
+            missing_capabilities: None,
         }
     }
 

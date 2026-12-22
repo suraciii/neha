@@ -640,6 +640,7 @@ export default function App() {
     activity,
     addRule,
     attentionEntries,
+    computerUpdates,
     digestAck,
     refreshAttention,
     chatProgress,
@@ -1507,6 +1508,7 @@ export default function App() {
                           groupWaitingOn={groupWaitingOn}
                           unread={chatState.unread}
                           attention={attentionEntries()}
+                          computerUpdates={computerUpdates()}
                           attentionGroups={attentionGroups()}
                           onOpenAttention={() => boardInbox.show()}
                           libraryOpen={libraryView()}
@@ -1620,9 +1622,14 @@ export default function App() {
                             users={chatState.users}
                             bots={chatState.bots}
                             computers={chatState.computers}
+                            computerUpdates={computerUpdates()}
                             account={account()}
                             commands={commands}
                             vaultEntries={settingsState.vault}
+                            onOpenComputer={(computer) => {
+                              boardInbox.dismiss();
+                              openComputerSettings(computer);
+                            }}
                             onOpenApprovalsSettings={openApprovalsSettings}
                             onOpen={(id, request) => {
                               boardInbox.dismiss();

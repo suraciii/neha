@@ -7,7 +7,7 @@ import type { DeploymentMode } from "./deployment";
 import type { FlagReason, FlagStage, LabsScope } from "./flags";
 import type { PathStyle } from "./folder";
 import type { ActionStatus, ApprovalMode, ApprovalReason, ApprovalScope, Author, BotAccess, Caution, GroupBotSubscription, GroupPrincipal, GroupRole, InFlightMode, McpScope, McpTransport, MemoryKind, MemoryScope, MemorySourceKind, NotificationScope, OAuthTokenAuthMethod, OutgoingDraft, OutgoingDraftValues, PageAccess, PlanEntry, QuestionDecision, RuleEffect, RunOrigin, RunStatus, SkillFile, SkillLibrary, SkillScript, StandingOutcome, TaskState, VaultBots, VaultKind, VaultSchema, VaultTemplate, VaultVariable } from "./record";
-import type { ApprovalAudienceView, ApprovalExceptionView, BotUsage, BotView, ChatView, ComputerAccess, ComputerMcpServerConfig, ComputerView, MessageView, QuestionView, RunWaitView, StandingWorkView, StepView, TaskView, UserView } from "./state";
+import type { ApprovalAudienceView, ApprovalExceptionView, BotUsage, BotView, ChatView, ComputerAccess, ComputerFeature, ComputerMcpServerConfig, ComputerUpdateCapability, ComputerUpdateStatus, ComputerView, MessageView, QuestionView, RunWaitView, StandingWorkView, StepView, TaskView, UserView } from "./state";
 import type { BotPicture, BotResponseMode, FileSummary, LibraryPageCursor, LibraryPinKey, LibraryPinKind, McpOAuthClientSource, McpOAuthClientView, ModelFieldSources, ModelOverrides, ModelSource, PagePublicLinkView, PageSummary, ProviderDiscoveryMode, ProviderProtocol, Thinking, ThinkingLevel } from "./surface";
 import type { BotTemplateSummary, TemplateSecretHit } from "./template";
 import type { ModelPricing, ProviderScope, Usage } from "./usage";
@@ -329,7 +329,15 @@ recent_outcomes?: Array<BoardTaskOutcome>,
  * When the caller last marked every recent Board Task result seen, when
  * they ever have; the watermark is persisted beside the record.
  */
-digest_seen_at?: string | null, };
+digest_seen_at?: string | null,
+/**
+ * Local Computers whose Neha needs an update, or has one available,
+ * before the caller's work can rely on them.
+ *
+ * Only the caller's own Local Computers appear. Empty omits the field,
+ * so an older reader keeps decoding the answer unchanged.
+ */
+computer_updates?: Array<ComputerUpdateNotice>, };
 
 /**
  * The File removed from one Board's Library.
@@ -1622,6 +1630,43 @@ kind: string,
 user: string, };
 
 /**
+ * One Local Computer whose update state needs the owner's attention.
+ *
+ * This rides beside waiting items rather than inside the Attention item
+ * type, because a Computer update has no Run, Chat, or Bot identity to
+ * answer.
+ */
+export type ComputerUpdateNotice = {
+/**
+ * The Computer that needs attention.
+ */
+computer_id: string,
+/**
+ * Its name for its owner.
+ */
+name: string,
+/**
+ * Whether it needs an update before working or merely has one available.
+ */
+status: ComputerUpdateStatus,
+/**
+ * The version the Space wants this Computer to run.
+ */
+target_version?: string | null,
+/**
+ * The Space build id the target names, when it has one.
+ */
+target_build_id?: string | null,
+/**
+ * Capabilities this Computer's version lacks.
+ */
+missing_capabilities?: Array<ComputerFeature>,
+/**
+ * How this Computer can update itself, when the Space knows.
+ */
+update_capability?: ComputerUpdateCapability | null, };
+
+/**
  * The screen control a release ended.
  */
 export type ControlReleaseResult = {
@@ -1703,7 +1748,14 @@ summary_source?: DigestSummarySource | null,
  * The backlog fingerprint: it changes when the summary describes
  * different items, so a client refreshes one card in place.
  */
-fingerprint?: string | null, };
+fingerprint?: string | null,
+/**
+ * Local Computers whose Neha needs an update, or has one available,
+ * before the caller's work can rely on them.
+ *
+ * Present under the same rule as [`AttentionListResult::computer_updates`].
+ */
+computer_updates?: Array<ComputerUpdateNotice>, };
 
 /**
  * Where a digest summary came from.

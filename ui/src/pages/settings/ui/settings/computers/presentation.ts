@@ -11,7 +11,12 @@ import {
   type SshProbeResult,
 } from "@/shared/api";
 import { type MessageKey, permissionKind, permissionState, t } from "@/shared/i18n";
-import { hostedWorkerState, hostedWorkerStateLabel, sshStatusText } from "@/shared/lib/computers";
+import {
+  computerUpdateStatusLabel,
+  hostedWorkerState,
+  hostedWorkerStateLabel,
+  sshStatusText,
+} from "@/shared/lib/computers";
 import type { IconName } from "@/shared/ui/Icon";
 
 // Where a browser User downloads the desktop app that adds this machine in
@@ -87,8 +92,19 @@ export function sshStateOf(computer: Computer): string {
 
 // What a Computer is doing now: a Desktop has a worker phase, and a Computer
 // without a screen keeps the online/offline word.
+export function updateStateWordOf(computer: Computer): string | null {
+  if (computer.kind !== "local") return null;
+  const status = computer.update_status;
+  if (status === "update_required" || status === "space_outdated" || status === "updating") {
+    return computerUpdateStatusLabel(status);
+  }
+  return null;
+}
+
 export function stateOf(computer: Computer): string {
   if (computer.kind === "ssh") return sshStateOf(computer);
+  const updateWord = updateStateWordOf(computer);
+  if (updateWord !== null) return updateWord;
   const hosted = hostedWorkerState(computer, computerOffersScreen(computer));
   if (hosted !== null) return hostedWorkerStateLabel(hosted);
   return computer.online ? t("chat.online") : t("chat.offline");

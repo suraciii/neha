@@ -34,6 +34,7 @@ mod process;
 pub mod screen;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
+pub mod update;
 
 pub use channel::{
     connect_websocket, http_status, refused_by_proxy, refused_credential, unconfirmed_trees,
@@ -46,6 +47,7 @@ pub use config::{
     standard_config_directory, usable_workspace,
 };
 pub use screen::{MachineControl, MachineControls};
+pub use update::{detect_update_capability, detect_update_capability_for};
 
 /// What a Local Computer daemon needs from the machine's pairing table.
 ///
@@ -181,6 +183,31 @@ fn proxy_refusal_delay(refusals: u32) -> Duration {
 
 /// The longest retry delay; a Space that stays away is retried at this pace.
 const RECONNECT_MAX: Duration = Duration::from_secs(60);
+
+/// How long the daemon waits after the Space refused its channel version or
+/// after an `update_only` maintenance channel ended.
+///
+/// An old daemon cannot become compatible by retrying: its owner must update
+/// it (or the Space must be updated). Probing at this slow pace still notices
+/// a Space that catches up, without a reconnect loop that floods stderr or
+/// the Space.
+pub(crate) const VERSION_REJECTION_BACKOFF: Duration = Duration::from_secs(300);
+
+/// Returns the delay before retrying after a version refusal or maintenance
+/// channel end.
+///
+/// Production waits [`VERSION_REJECTION_BACKOFF`]. This crate's unit tests
+/// scale it down so the retry is observed without waiting five minutes.
+fn version_rejection_delay() -> Duration {
+    #[cfg(test)]
+    {
+        VERSION_REJECTION_BACKOFF / 1000
+    }
+    #[cfg(not(test))]
+    {
+        VERSION_REJECTION_BACKOFF
+    }
+}
 
 /// How long a Worker may stay unable to reach any Space before it ends itself.
 ///
@@ -501,14 +528,23 @@ pub async fn serve_space(
                 break Ok(());
             }
         }
-        if acknowledged.load(Ordering::Relaxed) {
+        // A Space that refused this Computer's channel version, or an
+        // `update_only` channel that ended, is not an ordinary failure: the
+        // daemon cannot reconnect its way into compatibility, so it probes
+        // at the wide backoff pace instead of growing the 1s..60s schedule.
+        let version_reason = failed.as_ref().and_then(channel::version_rejection_reason);
+        let maintenance_ended = failed.as_ref().is_some_and(channel::maintenance_ended);
+        let version_backoff = version_reason.is_some() || maintenance_ended;
+        if acknowledged.load(Ordering::Relaxed) || version_backoff {
             consecutive_failures = 0;
             retry = reconnect_min();
             proxy_refusals = 0;
         } else if !proxy_refusal {
             consecutive_failures = consecutive_failures.saturating_add(1);
         }
-        let (base, next_retry) = if proxy_refusal {
+        let (base, next_retry) = if version_backoff {
+            (version_rejection_delay(), retry)
+        } else if proxy_refusal {
             // A proxy refusal keeps its own schedule and does not advance the
             // ordinary reconnect backoff.
             (proxy_refusal_delay(proxy_refusals), retry)
@@ -516,16 +552,47 @@ pub async fn serve_space(
             next_reconnect_delay(worker, consecutive_failures, retry)
         };
         if let Some(error) = failed {
-            tracing::warn!(
-                target: "neha::computer",
-                event = "computer.connect.failed",
-                space_key = %config.space_key,
-                space_url = %config.space_url,
-                computer_id = %config.computer,
-                error_message = neha::diagnostics::scrub_error(&format!("{error:#}")).as_str(),
-                retry_ms = u64::try_from(base.as_millis()).unwrap_or(u64::MAX),
-                "the Local Computer lost its channel and will reconnect"
-            );
+            if let Some(reason) = version_reason {
+                // The Desktop shell reads `reason` to distinguish a daemon
+                // that needs updating from a Space that is older than it.
+                tracing::warn!(
+                    target: "neha::computer",
+                    event = "computer.connect.failed",
+                    space_key = %config.space_key,
+                    space_url = %config.space_url,
+                    computer_id = %config.computer,
+                    reason,
+                    error_message = neha::diagnostics::scrub_error(&format!("{error:#}")).as_str(),
+                    retry_ms = u64::try_from(base.as_millis()).unwrap_or(u64::MAX),
+                    "the Space refused this Computer's channel version; retrying at the wide backoff"
+                );
+            } else if maintenance_ended {
+                // `computer.update_required` already told the owner what the
+                // machine needs; a maintenance channel that ended is retried
+                // at the same slow pace and must not look like a lost working
+                // channel.
+                tracing::debug!(
+                    target: "neha::computer",
+                    event = "computer.maintenance.ended",
+                    space_key = %config.space_key,
+                    space_url = %config.space_url,
+                    computer_id = %config.computer,
+                    error_message = neha::diagnostics::scrub_error(&format!("{error:#}")).as_str(),
+                    retry_ms = u64::try_from(base.as_millis()).unwrap_or(u64::MAX),
+                    "the update_only maintenance channel ended; retrying at the wide backoff"
+                );
+            } else {
+                tracing::warn!(
+                    target: "neha::computer",
+                    event = "computer.connect.failed",
+                    space_key = %config.space_key,
+                    space_url = %config.space_url,
+                    computer_id = %config.computer,
+                    error_message = neha::diagnostics::scrub_error(&format!("{error:#}")).as_str(),
+                    retry_ms = u64::try_from(base.as_millis()).unwrap_or(u64::MAX),
+                    "the Local Computer lost its channel and will reconnect"
+                );
+            }
         }
         let delay = base + Duration::from_millis(rand::rng().random_range(0..250));
         tokio::select! {
@@ -600,9 +667,9 @@ mod tests {
     use crate::{DeviceFrame, HostFrame};
 
     use super::{
-        MAX_PROXY_REFUSALS, ORPHAN_DISCONNECT, PROXY_REFUSAL_BACKOFF, RECONNECT_MIN, boot_token,
-        next_reconnect_delay, orphaned, parse_orphan_disconnect, proxy_refusal_delay,
-        reconnect_min,
+        MAX_PROXY_REFUSALS, ORPHAN_DISCONNECT, PROXY_REFUSAL_BACKOFF, RECONNECT_MIN,
+        VERSION_REJECTION_BACKOFF, boot_token, next_reconnect_delay, orphaned,
+        parse_orphan_disconnect, proxy_refusal_delay, reconnect_min, version_rejection_delay,
     };
 
     /// A Worker whose Space went away for good must not sit in its container
@@ -801,7 +868,30 @@ mod tests {
             DeviceFrame::Hello { .. } => {}
             other => panic!("expected the daemon's Hello, got {other:?}"),
         }
-        send_host(socket, &HostFrame::Welcome).await;
+        send_host(socket, &legacy_welcome()).await;
+    }
+
+    /// The bare greeting acknowledgement an older Space sends, which means a
+    /// full working channel.
+    fn legacy_welcome() -> HostFrame {
+        HostFrame::Welcome {
+            mode: None,
+            space_version: None,
+            space_build_id: None,
+            space_channel_version: None,
+            min_channel_version: None,
+        }
+    }
+
+    /// A version 28 Space's `update_only` greeting acknowledgement.
+    fn update_only_welcome() -> HostFrame {
+        HostFrame::Welcome {
+            mode: Some(crate::channel::ChannelMode::UpdateOnly),
+            space_version: Some(neha::build_info::APP_VERSION.to_owned()),
+            space_build_id: neha::build_info::build_id().map(str::to_owned),
+            space_channel_version: Some(crate::channel::CHANNEL_VERSION),
+            min_channel_version: Some(crate::channel::MIN_CHANNEL_VERSION),
+        }
     }
 
     /// Reads until the reader answers a Ping, proving the channel is serving
@@ -1073,6 +1163,140 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), connected_rx)
             .await
             .expect("the daemon times out the blackholed handshake and reconnects")
+            .expect("the mock Space keeps serving");
+        stop.send_replace(true);
+        let outcome = tokio::time::timeout(Duration::from_secs(5), daemon)
+            .await
+            .expect("the daemon stops")
+            .expect("the daemon task ends");
+        assert_normal_stop(outcome);
+        mock.abort();
+    }
+
+    #[test]
+    fn version_refusals_and_maintenance_use_the_five_minute_backoff() {
+        assert_eq!(VERSION_REJECTION_BACKOFF, Duration::from_secs(300));
+        assert_eq!(version_rejection_delay(), VERSION_REJECTION_BACKOFF / 1000);
+
+        let rejected: anyhow::Error = super::channel::VersionRejected {
+            reason: "space_outdated",
+            detail: "the Space is older than this Computer".to_owned(),
+        }
+        .into();
+        assert_eq!(
+            super::channel::version_rejection_reason(&rejected),
+            Some("space_outdated")
+        );
+        assert!(!super::channel::maintenance_ended(&rejected));
+
+        let maintenance: anyhow::Error = super::channel::UpdateRequired {
+            detail: "the maintenance channel ended".to_owned(),
+        }
+        .into();
+        assert!(super::channel::maintenance_ended(&maintenance));
+        assert_eq!(super::channel::version_rejection_reason(&maintenance), None);
+
+        let ordinary = anyhow::anyhow!("the Space could not be reached");
+        assert_eq!(super::channel::version_rejection_reason(&ordinary), None);
+        assert!(!super::channel::maintenance_ended(&ordinary));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_update_only_greeting_answers_pings_and_reconnects() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let config = space_config(address, directory.path().to_path_buf());
+        let (stop, stopped) = watch::channel(false);
+        let (connected_tx, connected_rx) = oneshot::channel();
+        let mock = tokio::spawn(async move {
+            let mut first = upgrade(&listener).await;
+            let greeting = next_text(&mut first).await;
+            let DeviceFrame::Hello {
+                version,
+                app_version,
+                build_id,
+                target_triple,
+                update_capability,
+                ..
+            } = serde_json::from_str::<DeviceFrame>(&greeting).expect("a device Hello")
+            else {
+                panic!("the daemon greets with a Hello");
+            };
+            assert_eq!(version, crate::channel::CHANNEL_VERSION);
+            assert_eq!(app_version.as_deref(), Some(neha::build_info::APP_VERSION));
+            assert_eq!(build_id, neha::build_info::build_id().map(str::to_owned));
+            assert_eq!(target_triple.as_deref(), Some(env!("NEHA_TARGET_TRIPLE")));
+            assert!(
+                update_capability.is_some(),
+                "a Local daemon reports how it can receive an update"
+            );
+            send_host(&mut first, &update_only_welcome()).await;
+            // The maintenance channel answers the Space's heartbeat.
+            send_host(&mut first, &HostFrame::Ping).await;
+            match serde_json::from_str::<DeviceFrame>(&next_text(&mut first).await)
+                .expect("a device frame")
+            {
+                DeviceFrame::Pong => {}
+                other => panic!("expected Pong on the maintenance channel, got {other:?}"),
+            }
+            // Ending the maintenance channel must return to the Space at the
+            // wide backoff pace and not enter the working frame loop first.
+            drop(first);
+            let _second = accept_and_serve(&listener).await;
+            let _ = connected_tx.send(());
+            std::future::pending::<()>().await;
+        });
+        let daemon = tokio::spawn(async move {
+            super::serve_space(config, false, Vec::new(), Vec::new(), stopped, None, None).await
+        });
+
+        tokio::time::timeout(Duration::from_secs(5), connected_rx)
+            .await
+            .expect("the daemon reconnects after the maintenance channel closes")
+            .expect("the mock Space keeps serving");
+        stop.send_replace(true);
+        let outcome = tokio::time::timeout(Duration::from_secs(5), daemon)
+            .await
+            .expect("the daemon stops")
+            .expect("the daemon task ends");
+        assert_normal_stop(outcome);
+        mock.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_hello_rejected_greeting_is_retried_at_the_wide_backoff() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let config = space_config(address, directory.path().to_path_buf());
+        let (stop, stopped) = watch::channel(false);
+        let (connected_tx, connected_rx) = oneshot::channel();
+        let mock = tokio::spawn(async move {
+            let mut first = upgrade(&listener).await;
+            let _hello = next_text(&mut first).await;
+            send_host(
+                &mut first,
+                &HostFrame::HelloRejected {
+                    reason: crate::channel::HelloRejectReason::VersionMismatch,
+                    space_version: "2026.12.1".to_owned(),
+                    space_channel_version: 28,
+                    min_channel_version: 27,
+                },
+            )
+            .await;
+            drop(first);
+            let _second = accept_and_serve(&listener).await;
+            let _ = connected_tx.send(());
+            std::future::pending::<()>().await;
+        });
+        let daemon = tokio::spawn(async move {
+            super::serve_space(config, false, Vec::new(), Vec::new(), stopped, None, None).await
+        });
+
+        tokio::time::timeout(Duration::from_secs(5), connected_rx)
+            .await
+            .expect("the daemon retries after a structured version refusal")
             .expect("the mock Space keeps serving");
         stop.send_replace(true);
         let outcome = tokio::time::timeout(Duration::from_secs(5), daemon)

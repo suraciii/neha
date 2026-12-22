@@ -1,0 +1,16 @@
+@layer primitives {
+  /* The support action is a child of several vertical flex/grid panels. Without
+     an intrinsic width the default stretch fills the row and the inline-flex
+     button centers its label in the middle of the panel. Keep it at the start
+     of its own column while the Banner's action row keeps its centered row. */
+  .credit-support-link {
+    width: fit-content;
+    max-width: 100%;
+    align-self: flex-start;
+    justify-self: start;
+  }
+
+  .banner__action .credit-support-link {
+    align-self: center;
+  }
+}

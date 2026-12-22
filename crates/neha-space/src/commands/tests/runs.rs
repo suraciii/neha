@@ -1992,6 +1992,11 @@ fn screen_tools_need_a_worker_and_a_model_that_reads_images() {
         home_bots: Vec::new(),
         ssh: None,
         ssh_status: None,
+        update_status: None,
+        update_target_version: None,
+        update_target_build_id: None,
+        update_capability: None,
+        missing_capabilities: None,
     };
 
     let workers = ComputerLinks::with_hosted_workers();

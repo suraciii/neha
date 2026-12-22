@@ -2,12 +2,14 @@
 // runtime, workspace, permissions, details, and the confirmations that stop,
 // reset, or remove it. The section owns which Computer is open and the page
 // navigation; this view owns the page's drafts, menu, and focus handbacks.
-import { createSignal, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import type { Computer } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { missingCapabilityExplanation } from "@/shared/lib/computers";
 import { computeDrainingReason, formatHourlyRate } from "@/shared/lib/usage";
 import ActionMenu from "@/shared/ui/ActionMenu";
 import Badge from "@/shared/ui/Badge";
+import Banner from "@/shared/ui/Banner";
 import { Field, Input } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
@@ -503,6 +505,82 @@ export default function ComputerDetailView(props: {
   const canOpenWorkspace = (target: Computer) =>
     isThisComputer(target) && typeof bridge()?.openLocalWorkspace === "function";
 
+  const updateStatus = () => computer().update_status;
+  const updateBlocked = () =>
+    updateStatus() === "update_required" || updateStatus() === "space_outdated";
+  const missingCapabilities = () => computer().missing_capabilities ?? [];
+  // Why an update state stops this Computer, in the reader's language.
+  const updateReason = (): string | null => {
+    const status = updateStatus();
+    if (status === "update_required") return t("computer.update.reason.updateRequired");
+    if (status === "space_outdated") return t("computer.update.reason.spaceOutdated");
+    if (status === "updating") return t("computer.update.reason.updating");
+    if (status === "update_available") return t("computer.update.reason.updateAvailable");
+    return null;
+  };
+  // How this machine can receive the update. The Desktop app owns its own
+  // update check; a Space page has no bridge to call it, so a Desktop-managed
+  // machine names the menu where the User checks instead of inventing a
+  // control that cannot work from this page.
+  const updateGuidance = (): string | null => {
+    const status = updateStatus();
+    const parts: string[] = [];
+    if (status === "update_required") {
+      parts.push(t("computer.update.guidance.updateRequired"));
+    } else if (status === "space_outdated") {
+      parts.push(t("computer.update.guidance.spaceOutdated"));
+    } else if (status === "updating") {
+      parts.push(t("computer.update.guidance.updating"));
+    }
+    const capability = computer().update_capability;
+    if (capability?.kind === "desktop_app") {
+      parts.push(
+        t(
+          isThisComputer(computer())
+            ? "computer.update.section.desktopGuidance"
+            : "computer.update.section.desktopElsewhere",
+        ),
+      );
+    } else if (capability?.kind === "manual_only") {
+      parts.push(t("computer.update.section.manualGuidance"));
+    }
+    return parts.length > 0 ? parts.join(" ") : null;
+  };
+  function renderUpdateSection() {
+    return (
+      <Show when={updateReason()}>
+        {(reason) => (
+          <section class="computer-policy computer-update" aria-labelledby="computer-update-title">
+            <h3 class="computer-bots__title" id="computer-update-title">
+              {t("computer.update.section.title")}
+            </h3>
+            <Show
+              when={updateBlocked() || updateStatus() === "updating"}
+              fallback={<p class="computer-policy__hint">{reason()}</p>}
+            >
+              <Banner tone={updateStatus() === "updating" ? "info" : "warning"}>{reason()}</Banner>
+            </Show>
+            <Show when={missingCapabilities().length > 0}>
+              <p class="computer-policy__hint">
+                {t("computer.update.section.availableMissingIntro")}
+              </p>
+              <ul class="computer-update__missing">
+                <For each={missingCapabilities()}>
+                  {(feature) => (
+                    <li data-missing-feature={feature}>{missingCapabilityExplanation(feature)}</li>
+                  )}
+                </For>
+              </ul>
+            </Show>
+            <Show when={updateGuidance()}>
+              {(guidance) => <p class="computer-policy__hint">{guidance()}</p>}
+            </Show>
+          </section>
+        )}
+      </Show>
+    );
+  }
+
   return (
     <div class="computers-detail" data-computer={computer().id}>
       <Show when={!sectionProps.onHead}>
@@ -540,7 +618,8 @@ export default function ComputerDetailView(props: {
               computer().kind === "local" &&
               !computer().online &&
               !localSpaceOwn(computer()) &&
-              !isThisComputer(computer())
+              !isThisComputer(computer()) &&
+              !updateBlocked()
             }
           >
             <p class="row__meta computer-device__meta">
@@ -604,6 +683,8 @@ export default function ComputerDetailView(props: {
       </div>
 
       {renderRenameEditor(computer)}
+
+      {renderUpdateSection()}
 
       <Show when={computer().kind === "ssh"}>
         <SshUpgradeSection

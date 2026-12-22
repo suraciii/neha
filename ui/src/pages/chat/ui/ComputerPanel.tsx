@@ -13,12 +13,19 @@ import {
 import { permissionKind, permissionState, t } from "@/shared/i18n";
 import {
   computerDisplayName,
+  computerUpdateAvailableHint,
+  computerUpdateIdentityOf,
+  computerUpdateReason,
+  computerUpdateStatusLabel,
   createProcessList,
   type HostedWorkerState,
   hostedWorkerState,
   hostedWorkerStateLabel,
+  ignoreComputerUpdate,
+  isComputerUpdateIgnored,
   isCurrentComputer,
   isWindowsComputer,
+  missingCapabilitiesSummary,
   runningProcesses,
   sessionsOf,
   watchProcessChanges,
@@ -208,6 +215,9 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   // answer names the next step for the reader.
   const [permissionBusy, setPermissionBusy] = createSignal<string | null>(null);
   const [permissionFeedback, setPermissionFeedback] = createSignal<string | null>(null);
+  // Bumping this re-reads the browser's ignored-update preference after the
+  // reader hides one available-update hint.
+  const [ignoredUpdates, setIgnoredUpdates] = createSignal(0);
   // The Stop control confirms the sleep when background processes would end
   // with it, so the count is read when the control arms and again when it
   // confirms.
@@ -410,6 +420,10 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     }
     const ssh = sshStateWithReason(props.computer);
     if (ssh !== null) return ssh;
+    if (props.computer?.kind === "local") {
+      const updateWord = localUpdateWord(props.computer);
+      if (updateWord !== null) return updateWord;
+    }
     return props.computer?.online === true ? t("chat.online") : t("chat.offline");
   };
   const computeSupported = () => computerComputeSupported(capability());
@@ -591,12 +605,58 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   const computerFailed = (target: PanelTarget): boolean =>
     target.home && desktopState() === "failed";
 
+  // A Local Computer's update state is the truthful word for a blocked or
+  // updating machine; an available update keeps the ordinary green Online.
+  function localUpdateWord(computer: Computer): string | null {
+    if (computer.kind !== "local") return null;
+    if (
+      computer.update_status === "update_required" ||
+      computer.update_status === "space_outdated" ||
+      computer.update_status === "updating"
+    ) {
+      return computerUpdateStatusLabel(computer.update_status);
+    }
+    return null;
+  }
+  function localUpdateWarning(computer: Computer): boolean {
+    return (
+      computer.kind === "local" &&
+      (computer.update_status === "update_required" || computer.update_status === "space_outdated")
+    );
+  }
+  // Why a Local Computer is not working now: the update state explains it
+  // before a plain disconnect, and never claims a missing local screen while
+  // the machine is offline or waiting on an update.
+  function localUnavailableReason(computer: Computer): string | null {
+    if (computer.kind !== "local") return null;
+    const status = computer.update_status;
+    if (status === "update_required" || status === "space_outdated" || status === "updating") {
+      return computerUpdateReason(status);
+    }
+    if (computer.online !== true) return t("computer.update.reason.offline");
+    return null;
+  }
+  function updateHint(computer: Computer): string | null {
+    if (computer.kind !== "local" || computer.update_status !== "update_available") return null;
+    ignoredUpdates();
+    if (isComputerUpdateIgnored(computerUpdateIdentityOf(computer))) return null;
+    return computerUpdateAvailableHint(computer.missing_capabilities);
+  }
+  function hideUpdate(computer: Computer) {
+    ignoreComputerUpdate(computerUpdateIdentityOf(computer));
+    setIgnoredUpdates((value) => value + 1);
+  }
+
   // The compact status row for a Computer that offers no screen to this client.
   const compactText = (): string => {
     const computer = props.computer;
     if (computer === null) return t("chat.loading");
     if (computer.kind === "ssh") return t("computer.panel.sshNoScreen");
     if (computer.kind === "local") {
+      const reason = localUnavailableReason(computer);
+      if (reason !== null) return reason;
+      const hint = updateHint(computer);
+      if (hint !== null) return hint;
       if (computer.screen !== true) return t("computer.panel.localNoScreen");
       return localHere() ? t("computer.panel.localScreenHere") : t("computer.panel.localScreen");
     }
@@ -621,17 +681,23 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     target.home ? displayName() : computerDisplayName(target.computer, props.computers ?? []);
   const targetState = (target: PanelTarget): string => {
     if (target.home) return computerState();
+    const updateWord = localUpdateWord(target.computer);
     return (
       sshStateWithReason(target.computer) ??
+      updateWord ??
       (target.computer.online === true ? t("chat.online") : t("chat.offline"))
     );
   };
   const targetDot = (target: PanelTarget): string => {
-    if (computerFailed(target)) return "computer__status-dot computer__status-dot--danger";
+    if (computerFailed(target) || localUpdateWarning(target.computer)) {
+      return "computer__status-dot computer__status-dot--danger";
+    }
     return `computer__status-dot${online(target) ? " computer__status-dot--online" : ""}`;
   };
   const targetStateClass = (target: PanelTarget): string => {
-    if (computerFailed(target)) return "state-text state-text--danger";
+    if (computerFailed(target) || localUpdateWarning(target.computer)) {
+      return "state-text state-text--danger";
+    }
     return online(target) ? "state-text state-text--online" : "state-text";
   };
   // Why a granted Computer's own screen stays out of this Chat, or the Home
@@ -639,6 +705,10 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   const targetReason = (target: PanelTarget): string => {
     if (target.home) return compactText();
     if (target.computer.kind === "ssh") return t("computer.panel.sshNoScreen");
+    const reason = localUnavailableReason(target.computer);
+    if (reason !== null) return reason;
+    const hint = updateHint(target.computer);
+    if (hint !== null) return hint;
     return target.computer.screen === true
       ? t("chat.target.screenUnavailable")
       : t("computer.panel.localNoScreen");
@@ -896,6 +966,23 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                         {headContent()}
                       </button>
                     </Show>
+                    <Show
+                      when={
+                        target.computer.update_status === "update_available" &&
+                        updateHint(target.computer) !== null
+                      }
+                    >
+                      <div class="computer__update">
+                        <Button
+                          variant="quiet"
+                          size="sm"
+                          class="computer__update-ignore"
+                          onClick={() => hideUpdate(target.computer)}
+                        >
+                          {t("computer.update.ignore")}
+                        </Button>
+                      </div>
+                    </Show>
                     <Show when={target.home}>
                       {/* A draining Computer is winding down after its usage ran
                           out; the Workspace stays, so the reader is told the
@@ -1064,6 +1151,12 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                       <dt>{t("bot.computer.sharing")}</dt>
                       <dd>{computerSharing(target.computer.sharing)}</dd>
                     </div>
+                    <Show when={(target.computer.missing_capabilities?.length ?? 0) > 0}>
+                      <div class="computer__fact">
+                        <dt>{t("computer.update.missing.factLabel")}</dt>
+                        <dd>{missingCapabilitiesSummary(target.computer.missing_capabilities)}</dd>
+                      </div>
+                    </Show>
                     <Show when={screenFact(target)}>
                       {(reason) => (
                         <div class="computer__fact">

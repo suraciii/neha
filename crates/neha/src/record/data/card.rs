@@ -404,6 +404,9 @@ pub enum ActionTarget {
         section: SettingsSection,
         /// Whether the Computers add dialog opens directly.
         add: bool,
+        /// The Computer whose detail view opens; only valid when opening the
+        /// Computers section without the add dialog.
+        computer_id: Option<Id>,
     },
     /// Opens the Local Desktop remote-access settings.
     RemoteAccess,
@@ -439,10 +442,20 @@ impl ActionTarget {
     /// Checks the values a target carries.
     pub fn validate(&self) -> Result<(), EventDataError> {
         match self {
-            Self::Settings { section, add } => {
+            Self::Settings {
+                section,
+                add,
+                computer_id,
+            } => {
                 if *add && *section != SettingsSection::Computers {
                     return Err(EventDataError::Data(
                         "an action target sets add only for the computers section".to_owned(),
+                    ));
+                }
+                if computer_id.is_some() && (*section != SettingsSection::Computers || *add) {
+                    return Err(EventDataError::Data(
+                        "an action target sets computer_id only for the computers section without add"
+                            .to_owned(),
                     ));
                 }
                 Ok(())
@@ -458,7 +471,11 @@ impl ActionTarget {
     pub fn to_value(&self) -> Value {
         let mut object = Map::new();
         match self {
-            Self::Settings { section, add } => {
+            Self::Settings {
+                section,
+                add,
+                computer_id,
+            } => {
                 object.insert("kind".to_owned(), Value::String("settings".to_owned()));
                 object.insert(
                     "section".to_owned(),
@@ -466,6 +483,12 @@ impl ActionTarget {
                 );
                 if *add {
                     object.insert("add".to_owned(), Value::Bool(true));
+                }
+                if let Some(computer_id) = computer_id {
+                    object.insert(
+                        "computer_id".to_owned(),
+                        Value::String(computer_id.to_string()),
+                    );
                 }
             }
             Self::RemoteAccess => {
@@ -523,6 +546,8 @@ impl ActionTarget {
                     section: String,
                     #[serde(default)]
                     add: Option<bool>,
+                    #[serde(default)]
+                    computer_id: Option<Id>,
                 }
                 let raw: Raw = serde_json::from_value(rest).map_err(|error| error.to_string())?;
                 let section = SettingsSection::parse(&raw.section)
@@ -537,7 +562,11 @@ impl ActionTarget {
                         );
                     }
                 };
-                Self::Settings { section, add }
+                Self::Settings {
+                    section,
+                    add,
+                    computer_id: raw.computer_id,
+                }
             }
             "remote_access" => {
                 #[derive(Deserialize)]
@@ -632,6 +661,7 @@ impl ActionTarget {
             Self::Settings {
                 section: SettingsSection::Computers,
                 add: true,
+                ..
             } => "settings:computers:add".to_owned(),
             Self::Settings { section, .. } => format!("settings:{}", section.as_str()),
             Self::RemoteAccess => "remote_access".to_owned(),
@@ -1105,6 +1135,7 @@ mod tests {
                 ActionTarget::Settings {
                     section: SettingsSection::Models,
                     add: false,
+                    computer_id: None,
                 },
                 "settings:models",
             ),
@@ -1112,6 +1143,7 @@ mod tests {
                 ActionTarget::Settings {
                     section: SettingsSection::Computers,
                     add: true,
+                    computer_id: None,
                 },
                 "settings:computers:add",
             ),
@@ -1161,6 +1193,74 @@ mod tests {
             } else {
                 assert_eq!(actual, expected);
             }
+        }
+    }
+
+    #[test]
+    fn a_settings_target_names_one_computer_only_on_the_detail_route() {
+        let computer = Id::new();
+        let plain = ActionTarget::Settings {
+            section: SettingsSection::Computers,
+            add: false,
+            computer_id: None,
+        };
+        let wire = serde_json::to_value(&plain).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({"kind": "settings", "section": "computers"}),
+            "a target without a Computer omits the key for older readers"
+        );
+
+        let target = ActionTarget::Settings {
+            section: SettingsSection::Computers,
+            add: false,
+            computer_id: Some(computer),
+        };
+        let wire = serde_json::to_value(&target).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({
+                "kind": "settings",
+                "section": "computers",
+                "computer_id": computer.to_string(),
+            })
+        );
+        assert_eq!(ActionTarget::from_value(&wire).unwrap(), target);
+        assert_eq!(target.dsl(), "settings:computers");
+        let input = ActionCardInput::from_json_value(&serde_json::json!({
+            "target": wire,
+            "label": "Open computer",
+        }))
+        .expect("an action Card may open one Computer's settings page");
+        assert_eq!(input.target, target);
+
+        // A Computer id is valid only for Computers without the add dialog.
+        for (section, add) in [
+            (SettingsSection::Models, false),
+            (SettingsSection::Computers, true),
+            (SettingsSection::Account, false),
+        ] {
+            let invalid = ActionTarget::Settings {
+                section,
+                add,
+                computer_id: Some(computer),
+            };
+            assert!(
+                invalid.validate().is_err(),
+                "a computer id is refused for {section:?} add={add}"
+            );
+            let mut value = serde_json::json!({
+                "kind": "settings",
+                "section": section.as_str(),
+                "computer_id": computer,
+            });
+            if add {
+                value["add"] = serde_json::Value::Bool(true);
+            }
+            assert!(
+                ActionTarget::from_value(&value).is_err(),
+                "the JSON form is refused for {section:?} add={add}"
+            );
         }
     }
 

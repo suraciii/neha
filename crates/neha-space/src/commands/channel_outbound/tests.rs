@@ -1988,6 +1988,7 @@ fn an_action_card_renders_a_hosted_link_or_an_honest_local_hint() {
     let models = ActionTarget::Settings {
         section: SettingsSection::Models,
         add: false,
+        computer_id: None,
     };
     assert_eq!(
         action_delivery_text(Some("https://neha.example.com/"), &models),
@@ -2006,6 +2007,7 @@ fn an_action_card_renders_a_hosted_link_or_an_honest_local_hint() {
         action_guidance_text(&ActionTarget::Settings {
             section: SettingsSection::Computers,
             add: true,
+            computer_id: None,
         }),
         "请在电脑上的 Neha 中打开「设置 → 个人电脑 → 添加电脑」"
     );
@@ -2013,6 +2015,7 @@ fn an_action_card_renders_a_hosted_link_or_an_honest_local_hint() {
         action_guidance_text(&ActionTarget::Settings {
             section: SettingsSection::Account,
             add: false,
+            computer_id: None,
         }),
         "请在电脑上的 Neha 中打开「设置 → 账号与安全」"
     );

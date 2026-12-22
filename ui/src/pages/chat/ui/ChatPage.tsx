@@ -16,7 +16,7 @@ import { primaryBotChatId } from "../model/digest";
 import type { ChatLocateRequest, LibraryOrigin } from "../model/libraryOrigin";
 import type { FrozenChat } from "../model/panes";
 import type { SubagentItem, SubagentListItem } from "../model/runtime";
-import { setDraft, setQuestionDraft, setThreadDraft } from "../model/store";
+import { setDraft, setDraftQuote, setQuestionDraft, setThreadDraft } from "../model/store";
 import { type ChatPageDeps, type ChatShellPorts, createChatPageSurface } from "../model/surface";
 import BotTemplateDrawer from "./BotTemplateDrawer";
 import ChatSidebar from "./ChatSidebar";
@@ -104,6 +104,7 @@ export default function ChatPage(props: ChatPageProps) {
     refreshComputers,
     refreshConversation,
     loadEarlierMessages,
+    readQuoteSource,
   } = page.actions;
   const {
     busy: notificationBusy,
@@ -198,6 +199,7 @@ export default function ChatPage(props: ChatPageProps) {
           link: props.shell.templateLinks.statusOf(request.bot),
         });
         if (
+          chat.draftQuotes[request.chat]?.quote ||
           !canShareTemplateNow({
             draft: chat.drafts[request.chat] ?? "",
             busy: busyChat(),
@@ -702,6 +704,9 @@ export default function ChatPage(props: ChatPageProps) {
                 }
                 loadingEarlierMessages={!retiring() && chat.loadingEarlierMessages}
                 onLoadEarlierMessages={retiring() ? undefined : loadEarlierMessages}
+                onReadQuoteSource={
+                  retiring() || group() ? undefined : (message) => readQuoteSource(pane.id, message)
+                }
                 groupMessageVersion={retiring() ? 0 : chat.groupMessageVersion}
                 account={account()}
                 users={users()}
@@ -818,6 +823,9 @@ export default function ChatPage(props: ChatPageProps) {
                 edits={chat.draftEdits[pane.id] ?? 0}
                 onDraft={(text) => setDraft(setChat, pane.id, text)}
                 onEdit={(text) => setDraft(setChat, pane.id, text, true)}
+                quote={chat.draftQuotes[pane.id]?.quote}
+                quoteRevision={chat.draftQuotes[pane.id]?.revision ?? 0}
+                onQuote={(quote) => setDraftQuote(setChat, pane.id, quote)}
                 threadDrafts={threadDrafts()}
                 threadDraftEdits={threadDraftEdits()}
                 onThreadDraft={(thread, text) => setThreadDraft(setChat, pane.id, thread, text)}

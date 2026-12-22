@@ -1,7 +1,7 @@
 //! The wire protocol between a Space and a real Computer.
 //!
-//! One frame is one JSON object. A Space accepts only the current channel
-//! version ([`CHANNEL_VERSION`], which [`MIN_CHANNEL_VERSION`] equals) and
+//! One frame is one JSON object. A Space accepts every channel version in
+//! [`MIN_CHANNEL_VERSION`]`..=`[`CHANNEL_VERSION`] on a working channel and
 //! refuses every other version at handshake; both ends refuse a frame larger
 //! than [`MAX_CHANNEL_FRAME_BYTES`]. A field that carries bytes holds them as
 //! base64 in the URL-safe alphabet without padding (RFC 4648 §5), so a frame
@@ -20,9 +20,10 @@ use neha::folder::PathStyle;
 use neha::record::ScreenGeometry;
 
 pub use neha::computer::{
-    AccessFrame, AppControlDriver, CHANNEL_VERSION, ComputerMcpServerConfig, MIN_CHANNEL_VERSION,
-    McpContentBlock, McpServerInfo, McpServerState, McpToolInfo, McpToolResult, ProcessReadView,
-    ProcessSignal, ReadIsolationReport, SyncedProcessSession, WatchReason, WirePicture,
+    AccessFrame, AppControlDriver, CHANNEL_VERSION, ComputerMcpServerConfig,
+    MAINTENANCE_PROTOCOL_MIN_VERSION, MIN_CHANNEL_VERSION, McpContentBlock, McpServerInfo,
+    McpServerState, McpToolInfo, McpToolResult, ProcessReadView, ProcessSignal,
+    ReadIsolationReport, SyncedProcessSession, WatchReason, WirePicture,
 };
 
 /// Whether a cursor is at its default zero, so a frame omits it.
@@ -91,6 +92,36 @@ pub fn screen_input_is_stale(known: Option<u64>, expected: Option<u64>) -> bool 
 /// next: the run looks at the screen again before any later input.
 pub const SCREEN_CHANGED_WHILE_READY: &str = "the screen changed while this action was ready, so it did not run. Take a fresh screenshot, then decide again.";
 
+/// Which part of the Computer protocol one channel serves.
+///
+/// A working channel carries every frame; an `update_only` maintenance
+/// channel carries only heartbeats and update frames, so a Local Computer
+/// that is too old to run work for this Space can still be updated by it. An
+/// older daemon that never heard of this field treats the welcome as a full
+/// channel, which is what every pre-v28 greeting meant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelMode {
+    /// The normal working channel.
+    Full,
+    /// The permanent maintenance channel: heartbeats and update frames only.
+    UpdateOnly,
+}
+
+/// Why the Space refused a Computer's channel version.
+///
+/// The Space sends [`HostFrame::HelloRejected`] only to a Computer that
+/// speaks version 28 or newer; an older daemon could not decode the frame
+/// and is closed with a readable WebSocket close instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HelloRejectReason {
+    /// The Computer's channel version is outside the Space's window.
+    VersionMismatch,
+    /// The Computer speaks a newer channel than this Space understands.
+    SpaceOutdated,
+}
+
 /// A frame the Space sends to a Computer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -99,7 +130,43 @@ pub enum HostFrame {
     ///
     /// The Space sends it only after it accepted the Hello and registered the
     /// channel, so a daemon that receives it knows the connection is usable.
-    Welcome,
+    ///
+    /// A greeting answer for a Computer speaking version 27 or older carries
+    /// no field and serializes as the bare `{"type":"welcome"}` those daemons
+    /// already expect. Every newer field is optional and omitted when absent,
+    /// so an older reader keeps decoding the answer unchanged.
+    Welcome {
+        /// Which part of the protocol this channel serves; absent means a
+        /// full working channel.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<ChannelMode>,
+        /// The Space's application version.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_version: Option<String>,
+        /// The Space's build identifier, when the build carries one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_build_id: Option<String>,
+        /// The channel version this Space speaks.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space_channel_version: Option<u32>,
+        /// The oldest channel version this Space accepts on a working channel.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min_channel_version: Option<u32>,
+    },
+    /// Refuses a Computer's channel version with structured details.
+    ///
+    /// Sent only to a Computer that speaks version 28 or newer, after which
+    /// the Space closes the channel.
+    HelloRejected {
+        /// Why the Space refused the version.
+        reason: HelloRejectReason,
+        /// The Space's application version.
+        space_version: String,
+        /// The channel version this Space speaks.
+        space_channel_version: u32,
+        /// The oldest channel version this Space accepts on a working channel.
+        min_channel_version: u32,
+    },
     /// Requests a fresh observation of the machine's desktop permissions.
     QueryPermissions,
     /// Asks the Computer to show its native permission guide or open the
@@ -681,7 +748,8 @@ impl HostFrame {
             | Self::McpCall { id, .. }
             | Self::McpConfigGet { id }
             | Self::McpConfigSet { id, .. } => Some(*id),
-            Self::Welcome
+            Self::Welcome { .. }
+            | Self::HelloRejected { .. }
             | Self::QueryPermissions
             | Self::Cancel { .. }
             | Self::RemoveEmptyBotDir { .. }
@@ -949,6 +1017,29 @@ pub enum DeviceFrame {
         /// then tells its Bots nothing about managed office tools.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         office_python: Option<String>,
+        /// The daemon's application version.
+        ///
+        /// Absent from a daemon that predates version 28; the Space then
+        /// compares only the channel version.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        app_version: Option<String>,
+        /// The build identifier the daemon was built with, when it has one.
+        ///
+        /// Absent from an older daemon or a local development build.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        build_id: Option<String>,
+        /// The target triple the daemon binary was built for.
+        ///
+        /// Absent from a daemon that predates version 28. A Local daemon
+        /// reports its own triple; a Hosted Worker reports its container's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_triple: Option<String>,
+        /// How this Local Computer can receive an update, when it can say.
+        ///
+        /// Absent from an older daemon and from a Hosted Worker, whose
+        /// Supervisor owns its lifecycle.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        update_capability: Option<neha::computer::ComputerUpdateCapability>,
     },
     /// Replaces this channel's permission observations after a query.
     Permissions {
@@ -1262,9 +1353,9 @@ mod tests {
 
     use super::{
         AppControlDriver, CHANNEL_VERSION, ControlEvent, DeviceFrame, HostFrame,
-        MAX_CHANNEL_FRAME_BYTES, MAX_CONTROL_TEXT_BYTES, MAX_CONTROL_TEXT_CHARS,
-        MIN_CHANNEL_VERSION, PlatformOs, ProcessReadView, ProcessSignal, SyncedProcessSession,
-        WatchReason, WireAction, WirePicture,
+        MAINTENANCE_PROTOCOL_MIN_VERSION, MAX_CHANNEL_FRAME_BYTES, MAX_CONTROL_TEXT_BYTES,
+        MAX_CONTROL_TEXT_CHARS, MIN_CHANNEL_VERSION, PlatformOs, ProcessReadView, ProcessSignal,
+        SyncedProcessSession, WatchReason, WireAction, WirePicture,
     };
     use crate::action::{Action, ActionStatus, ToolOutput};
     use neha::record::ScreenGeometry;
@@ -1274,9 +1365,11 @@ mod tests {
     }
 
     #[test]
-    fn the_channel_is_pinned_to_version_twenty_seven_and_a_64_mib_frame() {
-        assert_eq!(CHANNEL_VERSION, 27);
-        assert_eq!(MIN_CHANNEL_VERSION, CHANNEL_VERSION);
+    fn the_channel_is_pinned_to_version_twenty_eight_in_a_compatibility_window_and_a_64_mib_frame()
+    {
+        assert_eq!(CHANNEL_VERSION, 28);
+        assert_eq!(MIN_CHANNEL_VERSION, 27);
+        assert_eq!(MAINTENANCE_PROTOCOL_MIN_VERSION, 28);
         assert_eq!(MAX_CHANNEL_FRAME_BYTES, 64 * 1024 * 1024);
         assert_eq!(MAX_CONTROL_TEXT_CHARS, 2_000);
         assert_eq!(MAX_CONTROL_TEXT_BYTES, 8 * 1024);
@@ -1620,7 +1713,16 @@ mod tests {
     #[test]
     fn every_host_frame_round_trips_as_its_pinned_json() {
         let cases = [
-            (HostFrame::Welcome, json!({"type": "welcome"})),
+            (
+                HostFrame::Welcome {
+                    mode: None,
+                    space_version: None,
+                    space_build_id: None,
+                    space_channel_version: None,
+                    min_channel_version: None,
+                },
+                json!({"type": "welcome"}),
+            ),
             (
                 HostFrame::QueryPermissions,
                 json!({"type": "query_permissions"}),
@@ -2459,6 +2561,10 @@ mod tests {
                     mcp_servers: vec![],
                     mcp_error: None,
                     office_python: None,
+                    app_version: None,
+                    build_id: None,
+                    target_triple: None,
+                    update_capability: None,
                 },
                 json!({
                     "type": "hello",
@@ -2872,6 +2978,10 @@ mod tests {
             mcp_servers: vec![],
             mcp_error: None,
             office_python: None,
+            app_version: None,
+            build_id: None,
+            target_triple: None,
+            update_capability: None,
         };
         let json = serde_json::to_value(&hello).unwrap();
         assert_eq!(json["supports_text_input"], true);
@@ -2963,9 +3073,9 @@ mod working_dir_fallback_tests {
     use serde_json::json;
 
     use super::{
-        AccessFrame, AppControlDriver, CHANNEL_VERSION, ComputerMcpServerConfig, DeviceFrame,
-        HostFrame, McpContentBlock, McpServerInfo, McpServerState, McpToolInfo, PlatformOs,
-        WireAction, WirePicture,
+        AccessFrame, AppControlDriver, CHANNEL_VERSION, ChannelMode, ComputerMcpServerConfig,
+        DeviceFrame, HelloRejectReason, HostFrame, McpContentBlock, McpServerInfo, McpServerState,
+        McpToolInfo, PlatformOs, WireAction, WirePicture,
     };
 
     #[test]
@@ -3438,6 +3548,10 @@ mod working_dir_fallback_tests {
             }],
             mcp_error: None,
             office_python: None,
+            app_version: None,
+            build_id: None,
+            target_triple: None,
+            update_capability: None,
         };
         let text = serde_json::to_string(&hello).unwrap();
         assert!(text.contains("\"mcp_servers\""), "{text}");
@@ -3488,6 +3602,10 @@ mod working_dir_fallback_tests {
             mcp_servers: vec![],
             mcp_error: None,
             office_python: Some(python.clone()),
+            app_version: None,
+            build_id: None,
+            target_triple: None,
+            update_capability: None,
         };
         let json = serde_json::to_value(&hello).unwrap();
         assert_eq!(
@@ -3523,6 +3641,190 @@ mod working_dir_fallback_tests {
         assert_eq!(
             office_python, None,
             "an older greeting carries no managed office Python"
+        );
+    }
+
+    #[test]
+    fn a_v27_welcome_stays_bare_and_v28_welcome_carries_space_metadata() {
+        let legacy = HostFrame::Welcome {
+            mode: None,
+            space_version: None,
+            space_build_id: None,
+            space_channel_version: None,
+            min_channel_version: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&legacy).expect("a legacy welcome serializes"),
+            r#"{"type":"welcome"}"#,
+            "a version 27 Computer must receive only the bare acknowledgement"
+        );
+        assert_eq!(
+            serde_json::from_str::<HostFrame>(r#"{"type":"welcome"}"#).expect("old JSON decodes"),
+            legacy
+        );
+
+        let full = HostFrame::Welcome {
+            mode: Some(ChannelMode::Full),
+            space_version: Some("2026.12.1".to_owned()),
+            space_build_id: Some("abc123".to_owned()),
+            space_channel_version: Some(28),
+            min_channel_version: Some(27),
+        };
+        let expected = json!({
+            "type": "welcome",
+            "mode": "full",
+            "space_version": "2026.12.1",
+            "space_build_id": "abc123",
+            "space_channel_version": 28,
+            "min_channel_version": 27,
+        });
+        assert_eq!(serde_json::to_value(&full).unwrap(), expected);
+        assert_eq!(serde_json::from_value::<HostFrame>(expected).unwrap(), full);
+    }
+
+    #[test]
+    fn the_permanent_maintenance_frames_decode_as_pinned_json() {
+        let cases = [
+            (
+                HostFrame::Welcome {
+                    mode: Some(ChannelMode::UpdateOnly),
+                    space_version: Some("2026.12.1".to_owned()),
+                    space_build_id: Some("abc123".to_owned()),
+                    space_channel_version: Some(29),
+                    min_channel_version: Some(28),
+                },
+                json!({
+                    "type": "welcome",
+                    "mode": "update_only",
+                    "space_version": "2026.12.1",
+                    "space_build_id": "abc123",
+                    "space_channel_version": 29,
+                    "min_channel_version": 28,
+                }),
+            ),
+            (HostFrame::Ping, json!({"type": "ping"})),
+            (
+                HostFrame::HelloRejected {
+                    reason: HelloRejectReason::VersionMismatch,
+                    space_version: "2026.12.1".to_owned(),
+                    space_channel_version: 28,
+                    min_channel_version: 27,
+                },
+                json!({
+                    "type": "hello_rejected",
+                    "reason": "version_mismatch",
+                    "space_version": "2026.12.1",
+                    "space_channel_version": 28,
+                    "min_channel_version": 27,
+                }),
+            ),
+            (
+                HostFrame::HelloRejected {
+                    reason: HelloRejectReason::SpaceOutdated,
+                    space_version: "2026.12.1".to_owned(),
+                    space_channel_version: 28,
+                    min_channel_version: 27,
+                },
+                json!({
+                    "type": "hello_rejected",
+                    "reason": "space_outdated",
+                    "space_version": "2026.12.1",
+                    "space_channel_version": 28,
+                    "min_channel_version": 27,
+                }),
+            ),
+        ];
+        for (frame, expected) in cases {
+            assert_eq!(serde_json::to_value(&frame).unwrap(), expected);
+            assert_eq!(
+                serde_json::from_value::<HostFrame>(expected.clone()).unwrap(),
+                frame
+            );
+        }
+        let pong = serde_json::to_value(DeviceFrame::Pong).unwrap();
+        assert_eq!(pong, json!({"type": "pong"}));
+        assert_eq!(
+            serde_json::from_value::<DeviceFrame>(pong).unwrap(),
+            DeviceFrame::Pong
+        );
+        // A future update_only channel must stay decodable with today's reader.
+        let update_only = json!({
+            "type": "welcome",
+            "mode": "update_only",
+            "space_version": "2027.1.1",
+            "space_build_id": "def456",
+            "space_channel_version": 31,
+            "min_channel_version": 28,
+        });
+        assert_eq!(
+            serde_json::from_value::<HostFrame>(update_only).unwrap(),
+            HostFrame::Welcome {
+                mode: Some(ChannelMode::UpdateOnly),
+                space_version: Some("2027.1.1".to_owned()),
+                space_build_id: Some("def456".to_owned()),
+                space_channel_version: Some(31),
+                min_channel_version: Some(28),
+            }
+        );
+    }
+
+    #[test]
+    fn a_greeting_carries_update_metadata_only_when_declared() {
+        let declared: DeviceFrame = serde_json::from_value(json!({
+            "type": "hello",
+            "version": CHANNEL_VERSION,
+            "computer": "computer-1",
+            "workspace": "/home/me/.neha/workspace",
+            "sandbox": true,
+            "app_version": "2026.12.1",
+            "build_id": "abc123",
+            "target_triple": "x86_64-unknown-linux-gnu",
+            "update_capability": { "kind": "manual_only", "reason": "package_manager" },
+        }))
+        .expect("a greeting with update metadata decodes");
+        let DeviceFrame::Hello {
+            app_version,
+            build_id,
+            target_triple,
+            update_capability,
+            ..
+        } = declared
+        else {
+            panic!("a greeting decodes as a Hello");
+        };
+        assert_eq!(app_version.as_deref(), Some("2026.12.1"));
+        assert_eq!(build_id.as_deref(), Some("abc123"));
+        assert_eq!(target_triple.as_deref(), Some("x86_64-unknown-linux-gnu"));
+        assert_eq!(
+            update_capability,
+            Some(neha::computer::ComputerUpdateCapability::ManualOnly {
+                reason: neha::computer::UpdateUnavailableReason::PackageManager,
+            })
+        );
+
+        // A greeting written before these fields decodes them as absent, and
+        // a bare greeting serializes without them.
+        let old: DeviceFrame = serde_json::from_value(json!({
+            "type": "hello",
+            "version": 27,
+            "computer": "computer-1",
+            "workspace": "/home/me/.neha/workspace",
+            "sandbox": false,
+        }))
+        .expect("an older greeting decodes");
+        let DeviceFrame::Hello {
+            app_version,
+            build_id,
+            target_triple,
+            update_capability,
+            ..
+        } = old
+        else {
+            panic!("a greeting decodes as a Hello");
+        };
+        assert_eq!(
+            (app_version, build_id, target_triple, update_capability),
+            (None, None, None, None)
         );
     }
 }

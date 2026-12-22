@@ -243,6 +243,7 @@ mod tests {
             ActionTarget::Settings {
                 section: SettingsSection::Models,
                 add: false,
+                computer_id: None,
             }
         );
         assert_eq!(input.description.as_deref(), Some("Choose a model"));
@@ -319,6 +320,7 @@ mod tests {
             ActionTarget::Settings {
                 section: SettingsSection::General,
                 add: false,
+                computer_id: None,
             }
         );
     }

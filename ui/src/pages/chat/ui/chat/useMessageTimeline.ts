@@ -6,6 +6,7 @@ import {
   type FoldController,
   foldAutoExpandedGroups,
 } from "@/shared/lib/chat";
+import type { ChatQuote } from "../../model/chatQuote";
 import { isRequestClosed } from "../../model/credentials";
 import type { ChatLocateRequest } from "../../model/libraryOrigin";
 import { messageHasLocateTarget } from "../../model/libraryOrigin";
@@ -17,18 +18,28 @@ import {
   revealDocumentFile,
 } from "./fileGroups";
 import type { ChatViewProps } from "./props";
+import {
+  findQuoteRange,
+  highlightQuoteRange,
+  quoteRangeRect,
+  quoteRangeVisible,
+  scrollQuoteRangeIntoView,
+} from "./quoteLocate";
 import { type ChatRow, orderRows } from "./rows";
 import type { ChatStatusView } from "./status";
+import "./quoteLocate.css";
 
 type MessageTimelineProps = Pick<
   ChatViewProps,
   | "account"
   | "activity"
   | "activities"
+  | "chat"
   | "conversationId"
   | "conversationLoaded"
   | "group"
   | "messages"
+  | "onReadQuoteSource"
   | "status"
   | "focus"
   | "focusMessage"
@@ -39,6 +50,7 @@ type MessageTimelineProps = Pick<
   | "onRetired"
   | "stopped"
 > & {
+  bot?: ChatViewProps["bot"];
   // A ThreadView reads one Thread through the same row and scroll controller.
   // Absent in the Group Stream, which keeps roots and a locally pinned link.
   thread?: string | null;
@@ -56,7 +68,7 @@ export interface ChatReturnPoint {
   offset: number;
 }
 
-export type ReadingNoteKey = "chat.locate.missing" | "chat.return.missing";
+export type ReadingNoteKey = "chat.locate.missing" | "chat.return.missing" | "chat.quote.missing";
 
 // The stream's row identity, scroll anchor, and waiting-card position. The
 // header can ask this controller to bring the live Card into view, while the
@@ -153,6 +165,7 @@ export function createMessageTimeline(
   const [readingNote, setReadingNote] = createSignal<ReadingNoteKey | null>(null);
   let noteTimer: number | undefined;
   let flashTimer: number | undefined;
+  let releaseQuote: (() => void) | undefined;
   let flashElement: HTMLElement | null = null;
   let readingGeneration = 0;
   const setStream = (element: HTMLDivElement | undefined) => {
@@ -203,9 +216,15 @@ export function createMessageTimeline(
     }, 1600);
   }
 
+  function clearQuoteMark() {
+    releaseQuote?.();
+    releaseQuote = undefined;
+  }
+
   function resetReadingState() {
     readingGeneration += 1;
     clearFlash();
+    clearQuoteMark();
     clearReadingNote();
     setHasNew(false);
     setAway(false);
@@ -230,6 +249,7 @@ export function createMessageTimeline(
   onCleanup(() => {
     readingGeneration += 1;
     clearFlash();
+    clearQuoteMark();
     clearNoteTimer();
   });
 
@@ -727,22 +747,18 @@ export function createMessageTimeline(
   // visit owns the return point; later ones keep it. A reader away from the
   // foot whose visible Message cannot be measured has no stable place to return
   // to, so no return point is invented for them.
-  function captureReturnPoint() {
-    if (!single() || !stream || props.retiring) return;
-    if (returnPoint() !== null) return;
-    const conversation = props.conversationId;
+  function readingPlace(): ChatReturnPoint | null {
+    if (!single() || !stream || props.retiring) return null;
+    const conversationId = props.conversationId;
     if (footGap() <= 24) {
-      setReturnPoint({ conversationId: conversation, atFoot: true, messageId: null, offset: 0 });
-      return;
+      return { conversationId, atFoot: true, messageId: null, offset: 0 };
     }
     const anchor = visibleArticleAnchor();
-    if (anchor === null) return;
-    setReturnPoint({
-      conversationId: conversation,
-      atFoot: false,
-      messageId: anchor.messageId,
-      offset: anchor.offset,
-    });
+    return anchor && { conversationId, atFoot: false, ...anchor };
+  }
+
+  function captureReturnPoint() {
+    if (!returnPoint()) setReturnPoint(readingPlace());
   }
 
   function afterCommit(): Promise<void> {
@@ -773,6 +789,7 @@ export function createMessageTimeline(
       setAtFoot(true);
       setLatestForced(false);
       clearFlash();
+      clearQuoteMark();
       clearReadingNote();
       setReturnPoint(null);
     }
@@ -807,6 +824,7 @@ export function createMessageTimeline(
     const conversation = props.conversationId;
     if (target.chatId !== conversation) return "stale";
     const generation = ++readingGeneration;
+    clearQuoteMark();
     const message = visible().find((known) => known.id === target.messageId);
     if (!message || message.chat !== conversation || !messageHasLocateTarget(message, target)) {
       showReadingNote("chat.locate.missing");
@@ -877,6 +895,76 @@ export function createMessageTimeline(
     return "ok";
   }
 
+  // A saved excerpt may be opened long after the composer lost its DOM
+  // selection. Only the current, usable one-to-one Bot Chat can answer for the
+  // Message: the carried Chat, its Bot, and the Message's own author and Chat
+  // must all agree before any Range is painted or scroll position is changed.
+  function quoteMessage(quote: ChatQuote): Message | null {
+    const chat = props.chat;
+    const bot = props.bot;
+    if (
+      !chat ||
+      !bot ||
+      chat.id !== props.conversationId ||
+      chat.bot !== bot.id ||
+      chat.bot_usable === false
+    ) {
+      return null;
+    }
+    const message = visible().find((known) => known.id === quote.messageId);
+    if (
+      !message ||
+      message.chat !== props.conversationId ||
+      message.author.kind !== "bot" ||
+      message.author.id !== bot.id
+    ) {
+      return null;
+    }
+    return message;
+  }
+
+  async function locateQuote(quote: ChatQuote): Promise<"ok" | "missing" | "stale"> {
+    if (!single() || retiringNow() || !stream || !props.conversationLoaded) return "stale";
+    const conversation = props.conversationId;
+    const generation = ++readingGeneration;
+    const element = stream;
+    clearQuoteMark();
+    // Prepending a detached Message moves the rest of the stream. Save the
+    // anchor beforehand but only offer a return if we actually have to scroll.
+    let startingPlace: ChatReturnPoint | null = null;
+    if (props.onReadQuoteSource && !props.messages.some((item) => item.id === quote.messageId)) {
+      startingPlace = readingPlace();
+      await props.onReadQuoteSource(quote.messageId);
+    }
+    // The sent quote and its source normally share one committed render. This
+    // existing commit boundary also lets a just-opened Chat settle before the
+    // Range is measured, without a timer or a focus change.
+    await afterCommit();
+    if (
+      generation !== readingGeneration ||
+      props.conversationId !== conversation ||
+      retiringNow() ||
+      stream !== element
+    ) {
+      return "stale";
+    }
+    const source = quoteMessage(quote);
+    const match = source && findQuoteRange(element, quote, source.text);
+    if (!match || quoteRangeRect(match.range) === null) {
+      showReadingNote("chat.quote.missing");
+      return "missing";
+    }
+    releaseQuote = highlightQuoteRange(match.range, match.kind === "text" ? 1800 : 2400);
+    if (!releaseQuote) flashTarget(match.source);
+    clearReadingNote();
+    if (quoteRangeVisible(match.range, element)) return "ok";
+
+    if (!returnPoint()) setReturnPoint(startingPlace ?? readingPlace());
+    pauseFollowFoot();
+    scrollQuoteRangeIntoView(match.range, element);
+    return "ok";
+  }
+
   function focusNearestPaper() {
     if (!stream) return;
     const streamRect = stream.getBoundingClientRect();
@@ -928,6 +1016,7 @@ export function createMessageTimeline(
     }
     setReturnPoint(null);
     clearFlash();
+    clearQuoteMark();
     clearReadingNote();
     foldAutoExpandedGroups(foldController());
     await afterCommit();
@@ -997,6 +1086,7 @@ export function createMessageTimeline(
     showLatest: () => single() && returnPoint() === null && (hasNew() || away() || latestForced()),
     readingNote,
     locate,
+    locateQuote,
     returnToPlace,
   };
 }

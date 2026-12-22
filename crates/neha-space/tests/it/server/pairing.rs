@@ -1364,10 +1364,18 @@ async fn revoking_a_local_computer_disconnects_it_and_survives_a_restart() {
     let Message::Text(welcome) = device.next().await.unwrap().unwrap() else {
         panic!("the channel begins with its Welcome frame");
     };
-    assert_eq!(
-        serde_json::from_str::<HostFrame>(&welcome).unwrap(),
-        HostFrame::Welcome
-    );
+    let HostFrame::Welcome {
+        mode,
+        space_channel_version,
+        min_channel_version,
+        ..
+    } = serde_json::from_str::<HostFrame>(&welcome).unwrap()
+    else {
+        panic!("the first frame is a Welcome");
+    };
+    assert_eq!(mode, Some(ChannelMode::Full));
+    assert_eq!(space_channel_version, Some(CHANNEL_VERSION));
+    assert_eq!(min_channel_version, Some(MIN_CHANNEL_VERSION));
 
     let revoked = command(
         &mut socket,
@@ -1487,10 +1495,13 @@ async fn a_reconnect_closes_the_replaced_socket() {
     let Message::Text(welcome) = first.next().await.unwrap().unwrap() else {
         panic!("the first channel must begin with its Welcome frame");
     };
-    assert_eq!(
+    assert!(matches!(
         serde_json::from_str::<HostFrame>(&welcome).unwrap(),
-        HostFrame::Welcome
-    );
+        HostFrame::Welcome {
+            mode: Some(ChannelMode::Full),
+            ..
+        }
+    ));
     assert!(closed(&mut first).await, "the replaced socket must close");
     wait_online(&mut socket, computer).await;
 
@@ -1542,17 +1553,73 @@ async fn a_computer_channel_needs_its_token_and_a_valid_hello() {
     native.close(None).await.unwrap();
     wait_offline(&mut socket, computer).await;
 
-    // Only the current channel version is accepted: the oldest version this
-    // branch previously accepted (18), the previous current version (26), and
-    // a future version (28) are all refused.
-    for version in [18, CHANNEL_VERSION - 1, CHANNEL_VERSION + 1] {
+    // A version below the compatibility window is closed with a readable
+    // upgrade reason and never registers.
+    for version in [18, MIN_CHANNEL_VERSION - 1] {
         let mut other = raw_computer(&running, &machine).await;
         send_hello(&mut other, version, &computer.to_string(), true).await;
+        let next = tokio::time::timeout(Duration::from_secs(2), other.next())
+            .await
+            .expect("the Space closes an unsupported version promptly")
+            .expect("the socket stays open long enough for the refusal")
+            .expect("a close frame is readable");
+        let Message::Close(Some(frame)) = next else {
+            panic!("version {version} must be closed with a readable reason, got {next:?}");
+        };
+        assert_eq!(
+            frame.code,
+            tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::Policy,
+            "a version refusal is a policy close"
+        );
         assert!(
-            closed(&mut other).await,
-            "version {version} must be refused"
+            frame.reason.as_str().contains("too old"),
+            "the close reason says why: {}",
+            frame.reason
         );
     }
+
+    // A version newer than this Space gets a structured refusal before the
+    // close, so a new daemon can report that the Space itself is outdated.
+    let mut future = raw_computer(&running, &machine).await;
+    send_hello(
+        &mut future,
+        CHANNEL_VERSION + 1,
+        &computer.to_string(),
+        true,
+    )
+    .await;
+    let rejected = tokio::time::timeout(Duration::from_secs(2), future.next())
+        .await
+        .expect("the Space answers a newer version promptly")
+        .expect("the socket stays open long enough for the refusal")
+        .expect("a refusal frame is readable");
+    let Message::Text(text) = rejected else {
+        panic!("a newer Computer receives HelloRejected first, got {rejected:?}");
+    };
+    assert!(
+        matches!(
+            serde_json::from_str::<HostFrame>(&text).unwrap(),
+            HostFrame::HelloRejected {
+                reason: HelloRejectReason::SpaceOutdated,
+                ..
+            }
+        ),
+        "{text}"
+    );
+    assert!(closed(&mut future).await, "the refused channel closes");
+
+    // The oldest version inside the compatibility window registers.
+    let mut oldest = raw_computer(&running, &machine).await;
+    send_hello(
+        &mut oldest,
+        MIN_CHANNEL_VERSION,
+        &computer.to_string(),
+        true,
+    )
+    .await;
+    wait_online(&mut socket, computer).await;
+    oldest.close(None).await.unwrap();
+    wait_offline(&mut socket, computer).await;
 
     // The right Hello registers, and dropping it marks the Computer offline.
     let mut device = connect_computer(&running, &machine, computer).await;
@@ -1570,9 +1637,11 @@ async fn a_previous_version_computer_is_refused_at_handshake() {
     let (mut socket, _account_token) = admin(&running, &invite).await;
     let (computer, machine) = paired_computer(&mut socket, &running).await;
     let mut device = raw_computer(&running, &machine).await;
+    // An older version outside the compatibility window is closed with a
+    // readable upgrade reason and never registers.
     let hello = json!({
         "type": "hello",
-        "version": CHANNEL_VERSION - 1,
+        "version": MIN_CHANNEL_VERSION - 1,
         "computer": computer,
         "workspace": MACHINE_WORKSPACE,
         "sandbox": true,

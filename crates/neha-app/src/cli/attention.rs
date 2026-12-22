@@ -212,6 +212,7 @@ mod tests {
             ],
             recent_outcomes: None,
             digest_seen_at: None,
+            computer_updates: None,
         };
         let mut shown = Vec::new();
         write_list(&mut shown, &result).unwrap();
@@ -236,6 +237,7 @@ mod tests {
                 items: Vec::new(),
                 recent_outcomes: None,
                 digest_seen_at: None,
+                computer_updates: None,
             },
         )
         .unwrap();

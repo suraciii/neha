@@ -248,6 +248,14 @@ pub trait BotLinksPort: Send + Sync {
     fn hosted_workers(&self) -> bool;
     /// Returns the channel version a Computer last reported.
     fn channel_version(&self, computer: Id) -> Option<u32>;
+    /// Returns how a Local Computer's update state compares with this Space.
+    ///
+    /// A live channel, maintenance connection, or recorded rejection answers;
+    /// an offline machine with neither answers `None`.
+    fn computer_update_status(&self, computer: Id) -> Option<neha::computer::ComputerUpdateStatus> {
+        let _ = computer;
+        None
+    }
     /// Returns the access capabilities a channel Computer reported.
     fn access_capabilities(&self, computer: Id) -> BotComputerAccess;
     /// Returns what paths a Computer reports as denied or allowed outright.

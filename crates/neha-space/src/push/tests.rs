@@ -3290,3 +3290,102 @@ async fn failed_replyless_process_event_still_pushes_while_succeeded_stays_silen
     assert_eq!(notice.kind, "failed");
     assert_eq!(notice.account, user);
 }
+
+#[test]
+fn computer_update_pushes_are_content_free_and_tagged_per_target() {
+    let computer = Id::new();
+    let (tag, payload) =
+        computer_update_notice(computer, "Desk Mac", "0.15.0", Some("abc123")).unwrap();
+    assert_eq!(tag, format!("computer-update:{computer}:0.15.0:abc123"));
+    let value: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+    assert_eq!(
+        value,
+        serde_json::json!({
+            "kind": "computer_update",
+            "title": "A Computer needs an update",
+            "url": "/settings/computers",
+            "tag": tag,
+            "actor": "Desk Mac",
+        })
+    );
+
+    let (none_tag, none_payload) =
+        computer_update_notice(computer, "Desk Mac", "0.15.0", None).unwrap();
+    assert_eq!(none_tag, format!("computer-update:{computer}:0.15.0:none"));
+    let none_value: serde_json::Value = serde_json::from_slice(&none_payload).unwrap();
+    assert_eq!(none_value["tag"], none_tag);
+    assert_ne!(tag, none_tag);
+}
+
+#[test]
+fn a_muted_owner_receives_no_computer_update_push() {
+    let (mut state, user, _bot, _chat, _run) = state();
+    assert!(computer_update_notice_allowed(&state, user));
+    state
+        .notification_mutes
+        .insert((user, neha::record::NotificationScope::Space), true);
+    assert!(!computer_update_notice_allowed(&state, user));
+    assert!(
+        computer_update_notice_allowed(&state, Id::new()),
+        "one User's Space mute never suppresses another User"
+    );
+}
+
+#[tokio::test]
+async fn a_computer_update_push_reaches_only_the_owners_live_devices() {
+    let (endpoint, server) = fake_push_service(201, 1).await;
+    let (_directory, push) = push().await;
+    let owner = Id::new();
+    let other = Id::new();
+    let live_session = Id::new();
+    let dead_session = Id::new();
+    push.subscribe(
+        owner,
+        live_session,
+        endpoint.clone(),
+        P256DH.to_owned(),
+        AUTH.to_owned(),
+        None,
+    )
+    .await
+    .unwrap();
+    push.subscribe(
+        owner,
+        dead_session,
+        "http://127.0.0.1:1/dead".to_owned(),
+        P256DH.to_owned(),
+        AUTH.to_owned(),
+        None,
+    )
+    .await
+    .unwrap();
+    push.subscribe(
+        other,
+        live_session,
+        "http://127.0.0.1:1/other".to_owned(),
+        P256DH.to_owned(),
+        AUTH.to_owned(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let live = std::collections::HashSet::from([live_session]);
+    push.notify_computer_update(
+        owner,
+        &live,
+        Id::new(),
+        "Desk Mac",
+        "0.15.0",
+        Some("abc123"),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(2), server)
+        .await
+        .expect("the live owner device receives one delivery")
+        .unwrap();
+    assert!(
+        push.backoff.lock().unwrap().is_empty(),
+        "dead sessions and another account's device are never dialled"
+    );
+}

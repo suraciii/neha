@@ -451,6 +451,11 @@ export function createChatSelectors({
     return entries.sort((left, right) => attentionId(left).localeCompare(attentionId(right)));
   });
 
+  // The Local Computers the Space's attention_list last named as needing an
+  // update or having one available. The roster entry and waiting sheet read
+  // the same answer.
+  const computerUpdates = () => chatState.computerUpdates;
+
   // Waiting is a Group state, but only the Acting User sees “for you”. The
   // authoritative attention entries place every kind — Question, Approval,
   // credential request, takeover — in the Group, so the row reads the same
@@ -560,6 +565,7 @@ export function createChatSelectors({
 
   return {
     attentionEntries,
+    computerUpdates,
     busyChat,
     canStop,
     chatProgress,

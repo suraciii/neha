@@ -11,6 +11,7 @@ describe("CreditSupportLink", () => {
     const view = render(() => <CreditSupportLink href="https://example.com/credits" />);
     const link = view.container.querySelector<HTMLAnchorElement>("a");
     expect(link?.textContent).toBe("Request more credit");
+    expect(link?.classList.contains("credit-support-link")).toBe(true);
     expect(link?.getAttribute("target")).toBe("_blank");
     expect(link?.getAttribute("rel")).toBe("noopener noreferrer");
   });

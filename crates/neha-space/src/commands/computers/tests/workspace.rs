@@ -741,6 +741,41 @@ async fn a_daemons_workspace_refusal_is_passed_through_without_recording() {
 }
 
 #[tokio::test]
+async fn a_local_workspace_change_refuses_a_daemon_below_the_workspace_version() {
+    let (space, account, computer) = local_computer_space("/home/ada/Neha").await;
+    let links = crate::computer_link::ComputerLinks::new();
+    let (_link, mut outgoing) = connect_test_link(
+        &links,
+        computer,
+        neha::computer::WORKSPACE_MANAGEMENT_CHANNEL_VERSION - 1,
+    );
+    let mut context = space.context();
+    context.links = &links;
+    let error = computer_update(
+        &context,
+        &account,
+        Id::new(),
+        "old-workspace".to_owned(),
+        workspace_update(computer, Some("/home/ada/Work")),
+    )
+    .await
+    .err()
+    .expect("a daemon below the workspace version is refused");
+    assert_eq!(error.code(), ErrorCode::InvalidArgument, "{error}");
+    assert_eq!(
+        error.message(),
+        neha::computer::feature_unavailable_refusal(
+            "Laptop",
+            neha::computer::ComputerFeature::WorkspaceManagement
+        )
+    );
+    assert!(
+        outgoing.try_recv().is_err(),
+        "no SetWorkspace frame reaches a daemon that cannot decode it"
+    );
+}
+
+#[tokio::test]
 async fn only_the_owner_changes_a_workspace_and_only_for_local_or_ssh_computers() {
     let (space, account, local) = local_computer_space("/home/ada/Neha").await;
     let hosted = Id::new();

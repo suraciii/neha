@@ -309,7 +309,7 @@ describe("the Chat's Computer panel", () => {
     emitComputerChanged(space.computer.id);
     await waitFor(() => expect(fact(view, "Status")).toBe("Offline"));
     expect(element(view, ".computer__machine-note").textContent).toBe(
-      "The local screen is unavailable.",
+      "Not connected to the Space.",
     );
     expect(view.baseElement.querySelector(".computer__permissions")).toBeNull();
     expect(view.baseElement.querySelector(".chat__screen")).toBeNull();
