@@ -1536,6 +1536,7 @@ mod tests {
                 .map(
                     |(name, data_type)| match (table, name.as_str(), data_type.as_str()) {
                         ("labs_overrides", "scope", "text") => "'user'",
+                        ("p2p_peers", "kind", "text") => "'client'",
                         (_, _, "text") => "'x'",
                         (_, _, "bigint" | "integer") => "1",
                         (_, _, "bytea") => "'\\x00'",
