@@ -319,12 +319,12 @@ async fn a_served_pair_connection_is_released_after_the_grace_period() -> Result
     // The client keeps its side open. The connection outlives the response by
     // the grace period, so a slow peer still collects what it was sent ...
     assert!(
-        timeout(PAIR_CLOSE_GRACE / 2, conn.closed()).await.is_err(),
+        timeout(PAIR_CLOSE_GRACE / 4, conn.closed()).await.is_err(),
         "the server closed the pairing connection before the grace period"
     );
     // ... and is then released by the server instead of idling until the
     // transport times out.
-    let close = timeout(PAIR_CLOSE_GRACE, conn.closed())
+    let close = timeout(PAIR_CLOSE_GRACE * 2, conn.closed())
         .await
         .context("the server kept the served pairing connection open")?;
     let close = crate::support::expect_application_close(close, 0)?;

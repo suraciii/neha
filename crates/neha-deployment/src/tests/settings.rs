@@ -1164,22 +1164,7 @@ async fn offline_invitation_create_and_revoke_each_emit_a_refresh_when_the_space
         .filter(|event| event.kind == neha::record::EventKind::InvitationChanged)
         .count();
     drop(initial);
-    drop(
-        fixture
-            ._running
-            .hosting
-            .spaces
-            .lock()
-            .await
-            .remove(&space_key),
-    );
-    fixture
-        ._running
-        .hosting
-        .opening
-        .lock()
-        .await
-        .remove(&space_key);
+    fixture._running.hosting.stop_space_runtime(space_key).await;
     let created = fixture
         .create_space_invitation(&owner_cookie, space_id)
         .await;
@@ -1205,22 +1190,7 @@ async fn offline_invitation_create_and_revoke_each_emit_a_refresh_when_the_space
         "open refreshes the offline create"
     );
     drop(runtime);
-    drop(
-        fixture
-            ._running
-            .hosting
-            .spaces
-            .lock()
-            .await
-            .remove(&space_key),
-    );
-    fixture
-        ._running
-        .hosting
-        .opening
-        .lock()
-        .await
-        .remove(&space_key);
+    fixture._running.hosting.stop_space_runtime(space_key).await;
 
     // Revoking while the Space runtime is cold appends no event until the
     // Space opens again.

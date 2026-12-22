@@ -47,6 +47,9 @@ async fn pair_roundtrip(conn: &iroh::endpoint::Connection, message: &[u8]) -> Re
 async fn http_hello(
     sender: &mut hyper::client::conn::http1::SendRequest<Full<Bytes>>,
 ) -> Result<String> {
+    timeout(Duration::from_secs(10), sender.ready())
+        .await
+        .context("HTTP/1.1 sender did not become ready")??;
     let request = hyper::Request::builder()
         .uri("/hello")
         .header("host", "peer.test")
@@ -256,40 +259,40 @@ async fn relay_config_file_with_manual_tls_starts_a_v3_token_relay() -> Result<(
     std::fs::write(&cert_path, format!("{}{}", chain.leaf_pem, chain.ca_pem))?;
     std::fs::write(&key_path, &chain.key_pem)?;
 
-    // A free port for the advertised HTTPS listener. Binding it briefly is
-    // enough for a loopback test; production uses fixed configured ports.
-    let probe = std::net::TcpListener::bind("127.0.0.1:0")?;
-    let port = probe.local_addr()?.port();
-    drop(probe);
-
+    // Bind an OS-assigned loopback port directly so parallel tests never race
+    // on a probe-and-rebind port; production uses fixed configured ports.
     let config_path = dir.path().join("relay.toml");
     std::fs::write(
         &config_path,
-        format!(
-            r#"
+        r#"
 http_bind_addr = "127.0.0.1:0"
-relay_urls = ["https://localhost:{port}"]
+relay_urls = ["https://localhost"]
 min_protocol_version = "iroh-relay-v3"
 enable_metrics = false
 
 [tls]
-https_bind_addr = "127.0.0.1:{port}"
+https_bind_addr = "127.0.0.1:0"
 cert_path = "fullchain.pem"
 key_path = "privkey.pem"
 
 [access]
 mode = "token"
 tokens = ["cfg-token"]
-"#
-        ),
+"#,
     )?;
     let config = RelayFileConfig::load(&config_path)?;
     let (relay_server, relay_urls) = spawn_relay(&config).await?;
-    assert_eq!(relay_urls.len(), 1);
-    assert_eq!(
-        relay_server.https_addr().map(|addr| addr.port()),
-        Some(port)
-    );
+    assert_eq!(relay_urls, vec!["https://localhost".parse()?]);
+    let port = relay_server
+        .https_addr()
+        .context("TLS relay did not bind an HTTPS listener")?
+        .port();
+    assert_ne!(port, 0);
+    let dial_url: iroh::RelayUrl = format!("https://localhost:{port}").parse()?;
+    relay_server
+        .relay_service()
+        .context("TLS relay did not start its relay service")?
+        .set_relay_urls(iroh_relay::server::RelayUrls::new([dial_url.clone()])?);
 
     let pin = neha_p2p::tls::ca_sha256(chain.ca_der.as_ref());
     let ca =
@@ -297,11 +300,7 @@ tokens = ["cfg-token"]
     let client = P2pClient::start(
         &identity(31),
         EndpointOptions {
-            relays: vec![relay_entry(
-                relay_urls[0].clone(),
-                None,
-                Some("cfg-token".into()),
-            )],
+            relays: vec![relay_entry(dial_url, None, Some("cfg-token".into()))],
             loopback_only: true,
             bind_port: None,
             ca_tls_config: Some(ca),

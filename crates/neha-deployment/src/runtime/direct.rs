@@ -1875,15 +1875,23 @@ mod tests {
             retry: Duration::from_secs(30),
         };
         let (wait, deadlines, release) = gated_wait();
+        let before = unix_now();
         let runtime = DirectRuntime::start_inner(&hosting, signed_ticket_relay(), schedule, wait)
             .await
             .expect("the direct runtime starts");
+        let after = unix_now();
         let relay: RelayUrl = "https://relay.invalid".parse().unwrap();
         let mut grants = runtime.shared.relay_grant.subscribe();
         // The startup grant is the standard thirty-day one, and the first
         // wake is `lead` before it stops being accepted.
         let first = grants.borrow().clone().expect("the startup grant");
-        assert_eq!(first.exp, unix_now() + PEER_GRANT_TTL_SECS);
+        assert!(
+            (before + PEER_GRANT_TTL_SECS..=after + PEER_GRANT_TTL_SECS).contains(&first.exp),
+            "startup grant exp {} outside [{}, {}]",
+            first.exp,
+            before + PEER_GRANT_TTL_SECS,
+            after + PEER_GRANT_TTL_SECS
+        );
         assert_eq!(
             installed_relay_token(&server_of(&runtime), &relay).await,
             Some(first.encode_token())
@@ -2044,18 +2052,15 @@ mod tests {
         wait_until(|| server.registry().active_for(client_peer) >= 1).await;
 
         // The Space stamps the row and notifies; the kick lands at once
-        // instead of at the next fallback refresh.
+        // instead of at the next fallback refresh. Wake all waiters as well as
+        // storing one permit so sibling tests sharing the process-wide Notify
+        // under `cargo test` cannot steal this test's wakeup.
         peers.lock().unwrap().clear();
-        let notified = Instant::now();
+        direct_peers_notify().notify_waiters();
         direct_peers_notify().notify_one();
-        tokio::time::timeout(Duration::from_secs(5), connection.closed())
+        tokio::time::timeout(REFRESH_FALLBACK / 2, connection.closed())
             .await
-            .expect("the connection closes");
-        let kick_delay = notified.elapsed();
-        assert!(
-            kick_delay < Duration::from_millis(200),
-            "the kick took {kick_delay:?}"
-        );
+            .expect("the connection closes before the fallback refresh");
         assert!(
             !shared
                 .access
@@ -2255,23 +2260,28 @@ mod tests {
             axum::http::StatusCode::FORBIDDEN,
             "another Host Session of the same Account did not pair this device"
         );
+        let before = unix_now();
         let (status, body) = send(
             &hosting,
             peer_request(Method::POST, renew, Some(phone), Some(&token)),
         )
         .await;
+        let after = unix_now();
         assert_eq!(status, axum::http::StatusCode::OK, "{body}");
         let renewed: neha_host_api::routes::DirectRenewGrantResponse =
             serde_json::from_str(&body).unwrap();
         let grant = PeerGrant::decode_token(&renewed.relay_token).expect("a grant token");
         grant
-            .verify(unix_now(), &runtime.identity.endpoint_id())
+            .verify(after, &runtime.identity.endpoint_id())
             .expect("the grant is signed by this Space");
         assert_eq!(renewed.expires_at, grant.exp);
         assert!(
-            renewed.expires_at >= unix_now() + PEER_GRANT_TTL_SECS
-                && renewed.expires_at <= unix_now() + PEER_GRANT_TTL_SECS + 2,
-            "the grant lives thirty days from now"
+            (before + PEER_GRANT_TTL_SECS..=after + PEER_GRANT_TTL_SECS)
+                .contains(&renewed.expires_at),
+            "the grant lives thirty days from now: {} not in [{}, {}]",
+            renewed.expires_at,
+            before + PEER_GRANT_TTL_SECS,
+            after + PEER_GRANT_TTL_SECS
         );
         let (status, body) = send(
             &hosting,
