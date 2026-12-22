@@ -227,6 +227,12 @@ type MessageTimelineProps = Pick<
 type GroupAvatar =
   { kind: "bot"; name: string; picture?: BotPicture | null } | { kind: "user"; name: string };
 
+// `useMessageTimeline.onScroll` keeps following while the foot gap is at most
+// 24px. The Group end mark uses that same 24px band: it stays visible until
+// the gap reaches 24px, and a reader a full 24px above the foot is not pulled
+// back. A shorter move stays inside the band, so content growth still follows.
+const GROUP_FOOT_TOLERANCE = 24;
+
 // The complete conversation stream: Message identity and grouping, inline
 // Cards, waiting and ended approvals, takeover and credential requests, and Run
 // activity. It owns no page state; the timeline controller owns the row and
@@ -564,9 +570,8 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   let streamEl: HTMLDivElement | undefined;
   const [streamElement, setStreamElement] = createSignal<HTMLDivElement | undefined>();
   const [streamEnd, setStreamEnd] = createSignal<HTMLDivElement | undefined>();
-  // The Group foot observer: whether its end mark is in view, and the stream
-  // scroll position it last saw there. Only moving up means the reader
-  // scrolled away; content growth and scroll anchoring never move it up.
+  // The Group foot observer: whether its end mark is in view, and the stream's
+  // foot scroll position (its full scroll range) when it was last in view.
   let groupFootVisible = false;
   let groupFootScrollTop: number | null = null;
   let liveEl: HTMLDivElement | undefined;
@@ -1316,27 +1321,39 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   );
 
   // A Group's foot grows when content loads; scroll anchoring may move
-  // scrollTop in response without the reader leaving. A scroll that did not
-  // move up while the end mark was in view is that growth (or a landing), so
-  // the timeline keeps following and the end mark scrolls the foot back. A
-  // shrink that clamps the reader to the new foot is a landing too.
+  // scrollTop in response without the reader leaving. Inside the 24px band the
+  // timeline keeps its normal follow rule. Beyond it, content growth and
+  // anchoring can raise the gap while the reader is still within the band of
+  // the foot they were at; keep the timeline's following state for that case
+  // and let the end mark's observer decide.
   function onStreamScroll() {
     const stream = streamEl;
-    const foot = groupFootScrollTop;
-    if (groupFootVisible && stream !== undefined && foot !== null) {
-      if (stream.scrollTop >= foot) {
-        groupFootScrollTop = stream.scrollTop;
-        return;
-      }
-      // A content shrink can clamp the reader to the new foot; that is not
-      // the reader leaving.
-      if (stream.scrollTop + stream.clientHeight >= stream.scrollHeight - 1) {
-        groupFootScrollTop = stream.scrollTop;
-        props.timeline.onScroll();
-        return;
-      }
+    if (!groupFootVisible || stream === undefined) {
+      props.timeline.onScroll();
+      return;
+    }
+    const foot = stream.scrollHeight - stream.clientHeight;
+    if (foot - stream.scrollTop < GROUP_FOOT_TOLERANCE) {
+      groupFootScrollTop = foot;
+      props.timeline.onScroll();
+      return;
+    }
+    if (
+      groupFootScrollTop !== null &&
+      groupFootScrollTop - stream.scrollTop < GROUP_FOOT_TOLERANCE
+    ) {
+      return;
     }
     props.timeline.onScroll();
+    if (
+      groupFootScrollTop !== null &&
+      groupFootScrollTop - stream.scrollTop >= GROUP_FOOT_TOLERANCE
+    ) {
+      // A full tolerance above the foot is leaving: keep following off even
+      // at the 24px boundary, where the timeline's gap rule alone would still
+      // call it following.
+      props.timeline.pauseFollowFoot();
+    }
   }
 
   const Stream = () => (
@@ -2437,14 +2454,25 @@ export default function MessageTimeline(props: MessageTimelineProps) {
           if (!entry) return;
           if (entry.isIntersecting) {
             groupFootVisible = true;
-            groupFootScrollTop = target.stream.scrollTop;
+            groupFootScrollTop = target.stream.scrollHeight - target.stream.clientHeight;
             return;
           }
+          const wasVisible = groupFootVisible;
           groupFootVisible = false;
-          // A reader who scrolled up moved the stream above the foot position
-          // the mark last saw, and keeps their place. Content growth and the
-          // browser's scroll anchoring never move it upward.
-          if (groupFootScrollTop !== null && target.stream.scrollTop < groupFootScrollTop) {
+          // The initial off-screen state is the timeline's own landing to
+          // handle; only leaving the view after being at the foot asks to
+          // follow content growth.
+          if (!wasVisible) {
+            groupFootScrollTop = null;
+            return;
+          }
+          // The mark stays visible through a 24px foot gap. A reader a full
+          // 24px above the foot keeps their place; a shorter move is still
+          // following and onGroupResize() decides with followFoot/gap.
+          if (
+            groupFootScrollTop !== null &&
+            groupFootScrollTop - target.stream.scrollTop >= GROUP_FOOT_TOLERANCE
+          ) {
             groupFootScrollTop = null;
             return;
           }

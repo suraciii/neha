@@ -248,10 +248,8 @@ class CountingIntersectionObserver {
     this.observed.push(target);
   }
   unobserve(target: Element) {
-    this.observed.splice(
-      this.observed.findIndex((element) => element === target),
-      1,
-    );
+    const index = this.observed.indexOf(target);
+    if (index !== -1) this.observed.splice(index, 1);
   }
   disconnect() {
     this.observed.length = 0;
@@ -503,6 +501,35 @@ describe("Message timeline responsiveness", () => {
     layout.scrollHeight = 2300;
     flush(() => observer.report(false));
     expect(layout.scrollTop).toBe(2300);
+
+    // A reader a few pixels above the foot is still following: 5, 10, and
+    // 20px inside the timeline's 24px band all return to the new foot when
+    // content grows.
+    for (const scrollUp of [5, 10, 20]) {
+      layout.clientHeight = 400;
+      layout.scrollHeight = 2000;
+      layout.scrollTop = 1600;
+      flush(() => observer.report(true));
+      layout.scrollTop = 1600 - scrollUp;
+      flush(() => stream.dispatchEvent(new Event("scroll")));
+      layout.scrollHeight = 2400;
+      flush(() => observer.report(false));
+      expect(layout.scrollTop).toBe(2400);
+    }
+
+    // A full 24px above the foot is outside the follow band: content growth
+    // leaves the reader where they are.
+    for (const scrollUp of [24, 30]) {
+      layout.clientHeight = 400;
+      layout.scrollHeight = 2000;
+      layout.scrollTop = 1600;
+      flush(() => observer.report(true));
+      layout.scrollTop = 1600 - scrollUp;
+      flush(() => stream.dispatchEvent(new Event("scroll")));
+      layout.scrollHeight = 2400;
+      flush(() => observer.report(false));
+      expect(layout.scrollTop).toBe(1600 - scrollUp);
+    }
 
     // A reader who scrolls up is not dragged back when content grows.
     layout.clientHeight = 400;

@@ -419,6 +419,12 @@ export class Commands {
   // Consecutive connection attempts since the last hello. The first retry is
   // short and fully jittered; later ones back off exponentially up to a cap.
   private reconnectAttempt = 0;
+  // Consecutive subscription-handler failures, kept apart from the connection
+  // retry count: a hello resets reconnectAttempt, so a frame that always throws
+  // would otherwise resubscribe at the short connection cadence forever.
+  private handlerFailures = 0;
+  // Whether the reconnect being scheduled was caused by a handler failure.
+  private handlerReconnect = false;
   // Whether the next scheduled attempt probes the session before connecting.
   // A socket that closed before greeting is ambiguous, and the probe settles it.
   private reconnectProbe = false;
@@ -589,6 +595,8 @@ export class Commands {
     this.closed = true;
     this.setConnected(false);
     this.following = null;
+    this.handlerFailures = 0;
+    this.handlerReconnect = false;
     this.reconnectAttempt = 0;
     this.clearReconnectTimer();
     this.reconnecting = false;
@@ -625,6 +633,8 @@ export class Commands {
       frameSent: false,
       limit: options.limit ?? 200,
     };
+    this.handlerFailures = 0;
+    this.handlerReconnect = false;
     await this.ensureConnected();
     await this.hello;
     this.sendSubscribe();
@@ -805,11 +815,15 @@ export class Commands {
   // A subscription handler that throws has not accepted the frame. Keep the
   // last committed cursor and close the socket, so the reconnect subscribes
   // from it and replays the failed page or event instead of skipping it.
+  // Consecutive failures back off further; a frame the handler accepts resets
+  // that count.
   private failHandler(socket: WebSocket, following: Following, reason: unknown): void {
     const message =
       reason instanceof Error && reason.message !== ""
         ? reason.message
         : "The record handler failed.";
+    this.handlerFailures += 1;
+    this.handlerReconnect = true;
     try {
       following.handlers.onError?.(new ProtocolError("handler_error", message));
     } finally {
@@ -1022,6 +1036,8 @@ export class Commands {
             this.failHandler(socket, following, reason);
             return;
           }
+          this.handlerFailures = 0;
+          this.handlerReconnect = false;
           if (cursor) following.cursor = cursor;
           following.resumePending = false;
           if (cursor) following.handlers.onCursor?.(cursor);
@@ -1037,6 +1053,8 @@ export class Commands {
             this.failHandler(socket, following, reason);
             return;
           }
+          this.handlerFailures = 0;
+          this.handlerReconnect = false;
           following.cursor = event.seq;
           following.initialSnapshot = false;
           following.resumePending = false;
@@ -1338,6 +1356,12 @@ export class Commands {
   // growing later ones, each fully jittered so clients that lost the same
   // deployment do not reconnect in lockstep. The last one is capped.
   private nextReconnectDelay(): number {
+    if (this.handlerReconnect) {
+      this.handlerReconnect = false;
+      this.immediateReconnect = false;
+      const failures = Math.max(1, this.handlerFailures);
+      return Math.min(500 * 2 ** (failures - 1), 30_000);
+    }
     if (this.immediateReconnect) {
       this.immediateReconnect = false;
       return 0;

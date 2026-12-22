@@ -822,6 +822,112 @@ describe("record subscription", () => {
     }
   });
 
+  it("backs off consecutive handler failures and resets after a delivered frame", async () => {
+    vi.useFakeTimers();
+    try {
+      FakeSocket.pages = [{ cursor: "5" }, { cursor: "6" }];
+      vi.stubGlobal("WebSocket", FakeSocket);
+      let failingCursor: string | null = "6";
+      const onSnapshot = vi.fn((_events: unknown[], cursor: string) => {
+        if (cursor === failingCursor) throw new Error("frame failed");
+      });
+      const onCursor = vi.fn();
+      const onError = vi.fn();
+      const commands = new Commands();
+
+      await commands.subscribe({ onSnapshot, onCursor, onError }, { cursor: "4" });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(onError).toHaveBeenCalledTimes(1);
+      expect(onCursor).toHaveBeenCalledWith("5");
+      expect(onCursor).not.toHaveBeenCalledWith("6");
+
+      // The first handler failure reconnects after 500ms.
+      FakeSocket.pages = [{ cursor: "6" }];
+      await vi.advanceTimersByTimeAsync(499);
+      expect(FakeSocket.instances).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await settle();
+      expect(FakeSocket.instances).toHaveLength(2);
+
+      // The redelivered page fails again: the second backoff is 1000ms.
+      expect(onError).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(FakeSocket.instances).toHaveLength(2);
+      failingCursor = null;
+      await vi.advanceTimersByTimeAsync(1);
+      await settle();
+      expect(FakeSocket.instances).toHaveLength(3);
+      expect(onCursor).toHaveBeenLastCalledWith("6");
+
+      // After an accepted frame, the next failure starts from the first
+      // backoff again rather than continuing the old failure count.
+      failingCursor = "7";
+      const third = FakeSocket.instances[2];
+      if (!third) throw new Error("no replacement socket");
+      third.message({ type: "snapshot", cursor: "7", events: [] });
+      expect(onError).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(499);
+      expect(FakeSocket.instances).toHaveLength(3);
+      await vi.advanceTimersByTimeAsync(1);
+      await settle();
+      expect(FakeSocket.instances).toHaveLength(4);
+      expect(
+        FakeSocket.instances[3]?.sent.find((frame) => frame.type === "subscribe"),
+      ).toMatchObject({ cursor: "6" });
+      expect(onCursor).not.toHaveBeenCalledWith("7");
+      await commands.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps ordinary reconnect timing after a handler failure recovers", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(Math, "random").mockReturnValue(0.5);
+      FakeSocket.pages = [{ cursor: "5" }, { cursor: "6" }];
+      vi.stubGlobal("WebSocket", FakeSocket);
+      let fail = true;
+      const onSnapshot = vi.fn((_events: unknown[], cursor: string) => {
+        if (cursor === "6" && fail) {
+          fail = false;
+          throw new Error("frame failed");
+        }
+      });
+      const onError = vi.fn();
+      const commands = new Commands();
+
+      await commands.subscribe({ onSnapshot, onError }, { cursor: "4" });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(FakeSocket.instances).toHaveLength(1);
+      FakeSocket.pages = [{ cursor: "6" }];
+      await vi.advanceTimersByTimeAsync(500);
+      await settle();
+      const second = FakeSocket.instances[1];
+      if (!second) throw new Error("no replacement socket");
+      expect(onError).toHaveBeenCalledTimes(1);
+
+      // The accepted page reset the handler backoff. An ordinary socket loss
+      // then reconnects on the normal jittered schedule (0.5 * 500 = 250ms).
+      second.close();
+      await vi.advanceTimersByTimeAsync(249);
+      expect(FakeSocket.instances).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.advanceTimersByTimeAsync(0);
+      const third = FakeSocket.instances[2];
+      if (!third) throw new Error("no replacement socket");
+      expect(third.sent.find((frame) => frame.type === "subscribe")).toMatchObject({
+        cursor: "6",
+      });
+      expect(onError).toHaveBeenCalledTimes(1);
+      await commands.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("announces disconnection and the renewed connection after a reconnect", async () => {
     vi.useFakeTimers();
     try {
