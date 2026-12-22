@@ -6,11 +6,11 @@
 //! windows, and no default relay. [`P2pServer`] serves the three Neha ALPNs
 //! through an iroh router:
 //!
-//! * [`ALPN_PAIR`](crate::ALPN_PAIR) calls the caller's [`PairHandler`] with
+//! * [`ALPN_PAIR`] calls the caller's [`PairHandler`] with
 //!   one bounded request frame; no handler, a rejection, or an oversized
 //!   response closes the connection with 403;
-//! * [`ALPN_HTTP`](crate::ALPN_HTTP) and
-//!   [`ALPN_COMPUTER`](crate::ALPN_COMPUTER) both serve the application's axum
+//! * [`ALPN_HTTP`] and
+//!   [`ALPN_COMPUTER`] both serve the application's axum
 //!   router over HTTP/1.1 with WebSocket upgrades, so `/api/computer/*` routes
 //!   are reused without a second router. The [`AdmissionGate`] receives the
 //!   negotiated ALPN and lets the caller admit computer traffic separately
