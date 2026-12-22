@@ -12,12 +12,13 @@ import { watchSystemTheme } from "@/shared/lib/interaction";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import DesktopUpdateFooter from "@/shared/ui/DesktopUpdateFooter";
+import { Field, Input } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import SpaceList from "@/shared/ui/SpaceList";
 import "./SpacesMenu.css";
-// The spaces entry bundle writes raw primitive classes on its own markup and
-// through SpaceList/DesktopUpdateFooter, so it loads the sheets directly.
+// The spaces entry bundle writes raw primitive classes through SpaceList and
+// DesktopUpdateFooter, so it loads the Field sheet directly.
 import "@/shared/ui/Field/Field.css";
 
 function initialLayout(): SpacesPanelLayout | null {
@@ -533,22 +534,21 @@ export default function SpacesMenu() {
                   aria-busy={waiting() !== null ? "true" : undefined}
                   onSubmit={(event) => void add(event)}
                 >
-                  <label class="field">
-                    <span class="field__label">{t("spaces.add.url")}</span>
-                    <input
-                      class="input"
+                  <Field label={t("spaces.add.url")} hint={t("spaces.add.hint")}>
+                    <Input
                       name="space_url"
                       type="text"
                       inputmode="url"
                       autocomplete="url"
                       placeholder={t("spaces.add.placeholder")}
                       value={url()}
-                      ref={addInput}
+                      ref={(element) => {
+                        addInput = element;
+                      }}
                       readonly={connecting() || waiting() !== null}
                       onInput={(event) => setUrl(event.currentTarget.value)}
                     />
-                    <span class="field__hint">{t("spaces.add.hint")}</span>
-                  </label>
+                  </Field>
                   <Show when={waiting()}>
                     <p class="spaces__waiting" role="status">
                       {t("spaces.add.waiting")}
@@ -587,9 +587,7 @@ export default function SpacesMenu() {
                     </Show>
                   </div>
                   <Show when={addError()}>
-                    <Banner tone="error" class="form__error">
-                      {addError()}
-                    </Banner>
+                    <Banner tone="error">{addError()}</Banner>
                   </Show>
                 </form>
               </Show>

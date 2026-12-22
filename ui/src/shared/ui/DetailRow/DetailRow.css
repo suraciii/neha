@@ -109,19 +109,9 @@
       gap: var(--sp-2);
     }
 
-    .detail-row.detail-row--inline:not(.check-row) {
+    .detail-row.detail-row--inline {
       grid-template-columns: minmax(0, 1fr);
       align-items: start;
-    }
-
-    .detail-row.check-row {
-      grid-template-columns: minmax(0, 1fr) auto;
-      align-items: center;
-    }
-
-    .detail-row.check-row .detail-row__value {
-      justify-items: end;
-      justify-self: end;
     }
 
     .detail-row__head {

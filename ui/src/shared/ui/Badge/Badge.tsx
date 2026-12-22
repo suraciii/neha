@@ -12,6 +12,8 @@ export type BadgeTone = "neutral" | "accent" | "subtle" | "success" | "warning" 
 export interface BadgeProps {
   tone?: BadgeTone;
   dot?: boolean;
+  /** Gently pulse the status dot while work is in flight. */
+  pulse?: boolean;
   count?: number;
   icon?: IconName;
   class?: string;
@@ -25,7 +27,12 @@ export interface BadgeProps {
 export default function Badge(props: BadgeProps) {
   const tone = () => props.tone ?? "neutral";
   const classes = () =>
-    ["badge", tone() !== "neutral" ? `badge--${tone()}` : "", props.class ?? ""]
+    [
+      "badge",
+      tone() !== "neutral" ? `badge--${tone()}` : "",
+      props.pulse ? "badge--pulse" : "",
+      props.class ?? "",
+    ]
       .filter(Boolean)
       .join(" ");
   const content = () => (

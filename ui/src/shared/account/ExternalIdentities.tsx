@@ -235,13 +235,7 @@ export default function ExternalIdentities(props: {
       >
         <h3 class="panel__subtitle">{t("settings.account.external.title")}</h3>
         <p class="panel__note">{t("settings.account.external.note")}</p>
-        <Show when={callbackErrorText()}>
-          {(text) => (
-            <Banner tone="error" class="form__error">
-              {text()}
-            </Banner>
-          )}
-        </Show>
+        <Show when={callbackErrorText()}>{(text) => <Banner tone="error">{text()}</Banner>}</Show>
         <Show when={noticeText()}>
           {(text) => (
             <p class="panel__note" role="status">

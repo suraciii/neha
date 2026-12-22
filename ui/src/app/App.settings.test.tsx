@@ -257,7 +257,11 @@ describe("the Settings dialog", () => {
     await openSettingsSection(view, "Approvals", "approvals");
     await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
     const scope = element<HTMLElement>(view, ".settings");
-    flush(() => fireEvent.click(within(scope).getByRole("button", { name: /Advanced/ })));
+    const fold = Array.from(scope.querySelectorAll<HTMLElement>("summary")).find((el) =>
+      /Advanced/.test(el.textContent ?? ""),
+    );
+    if (!fold) throw new Error("no Advanced fold");
+    flush(() => fireEvent.click(fold));
     const form = scope.querySelector<HTMLFormElement>("form.approvals-rule-form");
     if (!form) throw new Error("no Advanced rule form");
     await waitFor(() =>

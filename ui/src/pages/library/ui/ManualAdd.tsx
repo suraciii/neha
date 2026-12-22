@@ -127,8 +127,7 @@ function CustomMcp(props: {
       }
     >
       <Show when={props.isAdmin && !props.soloLocal}>
-        <div class="field">
-          <span class="field__label">{t("plugins.connection.scope")}</span>
+        <Field label={t("plugins.connection.scope")}>
           <SegmentedControl<"space" | "user">
             label={t("plugins.connection.scope")}
             value={chosenScope()}
@@ -138,7 +137,7 @@ function CustomMcp(props: {
             ]}
             onChange={setScope}
           />
-        </div>
+        </Field>
       </Show>
       <Show
         when={spacePackage()}

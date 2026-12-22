@@ -445,7 +445,7 @@ describe("TaskDialog", () => {
     expect(dialog.getAttribute("aria-modal")).toBe("true");
     expect(dialog.getAttribute("aria-labelledby")).toBe(title.id);
     expect(dialog.dataset.task).toBe("t1");
-    expect(dialog.classList.contains("dialog--xl")).toBe(true);
+    expect(dialog.classList.contains("dialog--lg")).toBe(true);
     expect(element(fixture.view, ".task-dialog-layer")).toBeTruthy();
     expect(element(fixture.view, ".task-dialog__source").textContent).toContain("Launch Board");
     expect(element(fixture.view, ".task-dialog__source-name").textContent).toBe("Launch Board");
@@ -494,7 +494,7 @@ describe("TaskDialog", () => {
     const fixture = renderDialog();
     await waitFor(() => expect(element(fixture.view, ".task-dialog__title")).toBeTruthy());
     const dialog = element<HTMLElement>(fixture.view, ".task-dialog");
-    expect(dialog.classList.contains("dialog--xl")).toBe(true);
+    expect(dialog.classList.contains("dialog--lg")).toBe(true);
     expect(element(fixture.view, "button.task-dialog__close")).toBeTruthy();
     expect(element(fixture.view, ".task-dialog__composer")).toBeTruthy();
     expect(dialog.querySelector(".task-dialog__scroll .task-dialog__composer")).toBeNull();

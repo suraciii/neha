@@ -19,6 +19,7 @@ import {
 } from "@/shared/lib/tools";
 import Badge from "@/shared/ui/Badge";
 import Button from "@/shared/ui/Button";
+import { Field, Textarea } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
@@ -197,8 +198,8 @@ export default function RulesTab(props: RulesTabProps) {
         </span>
         <IconButton
           icon="x"
+          tone="danger-hover"
           label={text().removeLabel}
-          class="row__remove"
           disabled={props.busy() || removing() !== null}
           onClick={() => void removeItem(item)}
         />
@@ -324,30 +325,21 @@ export default function RulesTab(props: RulesTabProps) {
                                         start from, so only that one edits. All
                                         its metadata stays clear either way. */}
                                         <Show when={entry.readable}>
-                                          <button
-                                            class="row__edit"
-                                            type="button"
-                                            aria-expanded={
-                                              editing() === entry.memory ? "true" : "false"
-                                            }
-                                            aria-label={t("bot.memory.edit")}
-                                            title={t("bot.memory.edit")}
+                                          <IconButton
+                                            icon="edit"
+                                            label={t("bot.memory.edit")}
+                                            ariaExpanded={editing() === entry.memory}
                                             disabled={props.busy()}
                                             onClick={() => startEdit(entry)}
-                                          >
-                                            <Icon name="edit" size="sm" />
-                                          </button>
+                                          />
                                         </Show>
-                                        <button
-                                          class="row__remove"
-                                          type="button"
-                                          aria-label={t("bot.memory.remove")}
-                                          title={t("bot.memory.remove")}
+                                        <IconButton
+                                          icon="x"
+                                          tone="danger-hover"
+                                          label={t("bot.memory.remove")}
                                           disabled={props.busy()}
                                           onClick={() => void props.onMemoryRemove(entry.memory)}
-                                        >
-                                          <Icon name="x" size="sm" />
-                                        </button>
+                                        />
                                       </div>
                                     </Show>
                                     <Show when={editing() === entry.memory}>
@@ -358,10 +350,8 @@ export default function RulesTab(props: RulesTabProps) {
                                           void saveEdit(entry);
                                         }}
                                       >
-                                        <label class="field">
-                                          <span class="field__label">{t("bot.memory.text")}</span>
-                                          <textarea
-                                            class="input"
+                                        <Field label={t("bot.memory.text")}>
+                                          <Textarea
                                             name="memory_edit_text"
                                             rows={3}
                                             value={editText()}
@@ -370,7 +360,7 @@ export default function RulesTab(props: RulesTabProps) {
                                               setEditText(event.currentTarget.value)
                                             }
                                           />
-                                        </label>
+                                        </Field>
                                         <div class="row__actions">
                                           <Button
                                             disabled={props.busy()}
@@ -418,8 +408,7 @@ export default function RulesTab(props: RulesTabProps) {
             }}
           >
             <div class="field-row">
-              <div class="field">
-                <span class="field__label">{t("bot.memory.kind")}</span>
+              <Field label={t("bot.memory.kind")}>
                 <SegmentedControl<MemoryKind>
                   label={t("bot.memory.kind")}
                   value={addKind()}
@@ -429,12 +418,10 @@ export default function RulesTab(props: RulesTabProps) {
                   }))}
                   onChange={setAddKind}
                 />
-              </div>
+              </Field>
             </div>
-            <label class="field">
-              <span class="field__label">{t("bot.memory.text")}</span>
-              <textarea
-                class="input"
+            <Field label={t("bot.memory.text")}>
+              <Textarea
                 name="memory_text"
                 rows={3}
                 placeholder={t("bot.memory.placeholder")}
@@ -442,7 +429,7 @@ export default function RulesTab(props: RulesTabProps) {
                 disabled={props.busy()}
                 onInput={(event) => setAddText(event.currentTarget.value)}
               />
-            </label>
+            </Field>
             <div class="bot-section__foot">
               <Button
                 variant="primary"

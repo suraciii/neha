@@ -13,15 +13,15 @@ import { type MessageKey, t } from "@/shared/i18n";
 import { openShortcutLayer } from "@/shared/lib/interaction";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
-import CopyButton from "@/shared/ui/CopyButton";
+import CopyableValue from "@/shared/ui/CopyableValue";
 import { Select } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import PageHeader from "@/shared/ui/PageHeader";
 import PasswordInput from "@/shared/ui/PasswordInput";
 import Radio from "@/shared/ui/Radio";
 import { LoadingState } from "@/shared/ui/Spinner";
 import StatePill, { type PillState } from "@/shared/ui/StatePill";
-import SubpageHeader from "@/shared/ui/SubpageHeader";
 import type { SettingsSectionHead } from "../SettingsDialog";
 import "./ChannelsSection.css";
 import "./SettingsGroup.css";
@@ -208,7 +208,6 @@ export default function ChannelsSection(props: {
   let authOperation = 0;
   let readGeneration = 0;
   let scanTrigger: HTMLButtonElement | undefined;
-  let telegramLinkEl: HTMLAnchorElement | undefined;
 
   function stopTimer() {
     if (pollTimer !== undefined) {
@@ -1053,7 +1052,8 @@ export default function ChannelsSection(props: {
                 return (
                   <div class="channels-scan">
                     <Show when={!props.onHead}>
-                      <SubpageHeader
+                      <PageHeader
+                        variant="subpage"
                         class="channels-scan__head"
                         title={t("settings.channels.scan.title")}
                         backLabel={t("settings.channels.scan.close")}
@@ -1123,7 +1123,8 @@ export default function ChannelsSection(props: {
                 return (
                   <div class="channels-scan">
                     <Show when={!props.onHead}>
-                      <SubpageHeader
+                      <PageHeader
+                        variant="subpage"
                         class="channels-scan__head"
                         title={t("settings.channels.telegram.pair.title")}
                         backLabel={t("settings.channels.telegram.pair.cancel")}
@@ -1153,26 +1154,15 @@ export default function ChannelsSection(props: {
                         value={current().deepLink}
                         label={t("settings.channels.telegram.pair.qr")}
                       />
-                      <div class="channels-telegram__link-row">
-                        <a
-                          ref={(el) => {
-                            telegramLinkEl = el;
-                          }}
-                          class="channels-telegram__link"
-                          href={current().deepLink}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                        >
-                          {current().deepLink}
-                        </a>
-                        <CopyButton
-                          value={current().deepLink}
-                          label={t("settings.channels.telegram.pair.copy")}
-                          copiedLabel={t("settings.channels.telegram.pair.copied")}
-                          failedLabel={t("settings.channels.telegram.pair.copyFailed")}
-                          fallbackElement={() => telegramLinkEl}
-                        />
-                      </div>
+                      <CopyableValue
+                        class="channels-telegram__link-row"
+                        valueClass="channels-telegram__link"
+                        value={current().deepLink}
+                        href={current().deepLink}
+                        copyLabel={t("settings.channels.telegram.pair.copy")}
+                        copiedLabel={t("settings.channels.telegram.pair.copied")}
+                        failedLabel={t("settings.channels.telegram.pair.copyFailed")}
+                      />
                       <p class="channels-scan__status" role="status">
                         {t("settings.channels.telegram.pair.waiting")}
                       </p>

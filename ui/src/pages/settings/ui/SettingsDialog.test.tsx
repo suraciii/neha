@@ -1616,7 +1616,7 @@ describe("SettingsDialog Computer pages", () => {
     );
     expect(view.baseElement.querySelector(".dialog__head .settings__back")).toBeTruthy();
     expect(view.baseElement.querySelector(".computers-detail .settings__back")).toBeNull();
-    expect(view.baseElement.querySelector(".page__head--inline")).toBeNull();
+    expect(view.baseElement.querySelector(".settings__pane .page__head--inline")).toBeNull();
   });
 });
 

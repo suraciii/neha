@@ -18,13 +18,15 @@ export interface PageHeaderProps {
   /** Wrap start + titles in .page__identity (used for the mobile floating pill). */
   identity?: boolean;
   measure?: "read" | "wide" | "full";
-  variant?: "bar" | "inline";
+  variant?: "bar" | "inline" | "subpage";
   backLabel?: string;
+  backDisabled?: boolean;
   backClass?: string;
   backRef?: (element: HTMLButtonElement) => void;
   backDataAttr?: `data-${string}`;
   onBack?: () => void;
   class?: string;
+  actionClass?: string;
   actions?: JSX.Element;
   children?: JSX.Element;
 }
@@ -47,7 +49,7 @@ export default function PageHeader(props: PageHeaderProps) {
   const hasIdentity = () => hasStart() || hasTitles();
 
   const renderHeading = () =>
-    props.headingLevel === 2 ? (
+    props.headingLevel === 2 || props.variant === "subpage" ? (
       <h2
         id={props.titleId}
         class={props.titleClass}
@@ -94,7 +96,8 @@ export default function PageHeader(props: PageHeaderProps) {
     <header
       class={[
         "page__head",
-        props.variant === "inline" ? "page__head--inline" : "",
+        props.variant === "inline" || props.variant === "subpage" ? "page__head--inline" : "",
+        props.variant === "subpage" ? "page__head--subpage subpage-head" : "",
         props.class ?? "",
       ]
         .filter(Boolean)
@@ -105,7 +108,7 @@ export default function PageHeader(props: PageHeaderProps) {
           "page__head-inner",
           props.measure === "wide"
             ? "page__head-inner--wide"
-            : props.measure === "full"
+            : props.measure === "full" || props.variant === "subpage"
               ? "page__head-inner--full"
               : "",
         ]
@@ -118,6 +121,7 @@ export default function PageHeader(props: PageHeaderProps) {
               {...backData()}
               icon="chevron-left"
               label={props.backLabel || t("common.back")}
+              disabled={props.backDisabled}
               class={["page__back", props.backClass ?? ""].filter(Boolean).join(" ")}
               shape="square"
               ref={(element) => props.backRef?.(element)}
@@ -142,7 +146,9 @@ export default function PageHeader(props: PageHeaderProps) {
           </Show>
         </Show>
         <Show when={hasActions()}>
-          <div class="page__actions">{resolvedActions()}</div>
+          <div class={["page__actions", props.actionClass ?? ""].filter(Boolean).join(" ")}>
+            {resolvedActions()}
+          </div>
         </Show>
       </div>
     </header>

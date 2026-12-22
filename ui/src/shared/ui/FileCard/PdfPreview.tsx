@@ -93,7 +93,7 @@ export default function PdfPreview(props: { id: string; name: string; onClose: (
     <DialogShell
       title={props.name}
       closeLabel={t("chat.file.closePreview")}
-      size="lg"
+      size="wide"
       layerClass="pdf-preview"
       class="pdf-preview__dialog"
       rawBody

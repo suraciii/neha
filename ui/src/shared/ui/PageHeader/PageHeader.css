@@ -118,6 +118,26 @@
     gap: var(--sp-2);
   }
 
+  /* Subpage drill-down head: same height as a page head, no bottom rule or
+     side gutter, with a wrapping title and one optional trailing action. */
+  .page__head--inline.page__head--subpage {
+    min-height: var(--h-head-page);
+    padding-bottom: 0;
+    border-bottom: 0;
+  }
+
+  .page__head--subpage .page__head-inner {
+    gap: var(--gap-cluster);
+  }
+
+  .page__head--subpage .page__titles h2 {
+    font-size: var(--text-title);
+    line-height: 1.3;
+    white-space: normal;
+    overflow: visible;
+    overflow-wrap: anywhere;
+  }
+
   @media (max-width: 900px) {
     /* A management page's head carries the Back action, and a viewport that shows
        one surface at a time has nothing else to reach it by. */

@@ -21,7 +21,10 @@ import {
   vaultTemplateLabel,
 } from "@/shared/lib/vault";
 import Badge from "@/shared/ui/Badge";
+import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
+import EmptyState from "@/shared/ui/EmptyState";
+import { Field, Select } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import "./VaultTab.css";
@@ -401,23 +404,15 @@ export default function VaultTab(props: VaultTabProps) {
       </Show>
 
       <Show when={read() === "error"}>
-        <div class="side-empty" role="alert">
-          <p class="side-empty__title">{t("vault.error.title")}</p>
-          <p class="side-empty__text">{t("vault.error.text")}</p>
-          <Button size="sm" class="side-empty__retry" onClick={() => void load()}>
-            {t("common.retry")}
-          </Button>
-        </div>
+        <Banner tone="error" retryLabel={t("common.retry")} onRetry={() => void load()}>
+          <strong>{t("vault.error.title")}</strong> {t("vault.error.text")}
+        </Banner>
       </Show>
 
       <Show when={read() === "ready"}>
         <Show
           when={entries().length > 0}
-          fallback={
-            <div class="side-empty">
-              <p class="side-empty__title">{t("vault.empty.title")}</p>
-            </div>
-          }
+          fallback={<EmptyState size="sm" align="start" title={t("vault.empty.title")} />}
         >
           {/* A grant is a widening, so it needs no answer beyond choosing the
               entry and pressing once. The picker never offers an All entry:
@@ -430,12 +425,10 @@ export default function VaultTab(props: VaultTabProps) {
                 void grant();
               }}
             >
-              <label class="field bot-vault__choose">
-                <span class="field__label">{t("vault.panel.grant.choose")}</span>
-                <select
-                  class="input"
+              <Field class="bot-vault__choose" label={t("vault.panel.grant.choose")}>
+                <Select
                   name="vault_grant"
-                  aria-label={t("vault.panel.grant.choose")}
+                  ariaLabel={t("vault.panel.grant.choose")}
                   disabled={writing() !== null}
                   value={selected()}
                   onChange={(event) => {
@@ -454,8 +447,8 @@ export default function VaultTab(props: VaultTabProps) {
                       </option>
                     )}
                   </For>
-                </select>
-              </label>
+                </Select>
+              </Field>
               <Button
                 type="submit"
                 disabled={selectedEntry() === undefined || writing() !== null}

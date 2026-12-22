@@ -438,7 +438,9 @@
   }
 
   .computer__fact--workspace {
-    align-items: center;
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--gap-detail);
   }
 
   /* The record's facts, the platform permissions, and the steady-state screen
@@ -477,20 +479,10 @@
     gap: var(--gap-group);
   }
 
-  .computer__workspace {
-    display: inline-flex;
-    align-items: center;
-    justify-content: flex-end;
-    gap: 4px;
+  .computer__fact--workspace .computer__workspace {
     min-width: 0;
     max-width: 100%;
-  }
-
-  .computer__workspace-path {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    text-align: start;
   }
 
   /* The Chat's current work: its state, the plan's progress, and the steps still

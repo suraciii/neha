@@ -148,7 +148,7 @@ describe("App bots", () => {
     space.chats = [];
     const view = await openBotsList();
 
-    expect(element(view, ".side-empty__title").textContent).toBe("No Bots yet");
+    expect(element(view, ".empty-state__title").textContent).toBe("No Bots yet");
     // The `+` shows no word, so its accessible name is what a reader hears,
     // and New Bot is an item of the menu it opens.
     expect(pressed(view, "New").getAttribute("aria-label")).toBe("New");
@@ -158,7 +158,7 @@ describe("App bots", () => {
     // The dialog covers the list without replacing it, and asks for the name alone.
     await openNewBot(view, "");
     expect(element(doc(), '[name="bot_name"]')).toBeTruthy();
-    expect(element(view, ".side-empty__title").textContent).toBe("No Bots yet");
+    expect(element(view, ".empty-state__title").textContent).toBe("No Bots yet");
     // A name that is not there yet sends nothing, and the form says why when
     // the enabled action is pressed.
     expect(pressed(view, "Create Bot").disabled).toBe(false);
@@ -229,7 +229,7 @@ describe("App bots", () => {
     space.chats = [];
     const view = await openBotsList();
 
-    expect(element(view, ".side-empty__title")).toBeTruthy();
+    expect(element(view, ".empty-state__title")).toBeTruthy();
     openNewMenu(view);
     expect(newItem(view, "New Bot")).toBeNull();
     await drain();

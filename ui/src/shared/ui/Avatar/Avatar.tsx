@@ -5,6 +5,7 @@ import "./Avatar.css";
 interface AvatarProps {
   name: string;
   small?: boolean;
+  class?: string;
 }
 
 export default function Avatar(props: AvatarProps) {
@@ -17,7 +18,12 @@ export default function Avatar(props: AvatarProps) {
       .join("");
 
   return (
-    <span class={`avatar ${props.small ? "avatar--sm" : ""}`} aria-hidden="true">
+    <span
+      class={["avatar", props.small ? "avatar--sm" : "", props.class ?? ""]
+        .filter(Boolean)
+        .join(" ")}
+      aria-hidden="true"
+    >
       {initials()}
     </span>
   );

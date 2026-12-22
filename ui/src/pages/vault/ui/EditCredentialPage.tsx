@@ -9,13 +9,13 @@ import { t } from "@/shared/i18n";
 import { sameVaultBots, vaultTemplateLabel } from "@/shared/lib/vault";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
-import { Input } from "@/shared/ui/Field";
+import { Field, Input } from "@/shared/ui/Field";
+import PageHeader from "@/shared/ui/PageHeader";
 import SubpageFormFoot from "@/shared/ui/SubpageFormFoot";
 import VaultFieldForm from "@/shared/ui/VaultFieldForm";
 import { chosenBotIds } from "../model/display";
 import { entrySchemaSide, structuredEntry } from "../model/templates";
 import BotAccessFields from "./BotAccessFields";
-import VaultPageHead from "./VaultPageHead";
 
 // The readable fields the User changed, by schema key. Clearing an optional
 // field sends an explicit null; an untouched field is left out so the Space
@@ -149,7 +149,9 @@ export default function EditCredentialPage(props: {
   return (
     <>
       <Show when={props.showHead}>
-        <VaultPageHead
+        <PageHeader
+          variant="subpage"
+          backLabel={t("settings.back")}
           backDisabled={props.busy}
           title={t("vault.edit.title")}
           onBack={props.onBack}
@@ -163,56 +165,42 @@ export default function EditCredentialPage(props: {
           </div>
 
           <div class="field-row">
-            <div class="field">
-              <label class="field__label" for="vault-edit-label">
-                {t("vault.field.label")}
-              </label>
+            <Field
+              label={t("vault.field.label")}
+              forId="vault-edit-label"
+              error={formErrors().label}
+              errorId="vault-edit-label-error"
+            >
               <Input
                 id="vault-edit-label"
                 name="vault_edit_label"
                 value={label()}
                 maxlength={80}
                 disabled={props.busy}
-                ariaInvalid={formErrors().label !== undefined}
-                ariaDescribedBy={formErrors().label ? "vault-edit-label-error" : undefined}
                 onInput={(event) => {
                   setLabel(event.currentTarget.value);
                   setFormErrors((current) => ({ ...current, label: undefined }));
                 }}
               />
-              <Show when={formErrors().label}>
-                {(text) => (
-                  <p class="field__error" id="vault-edit-label-error" role="alert">
-                    {text()}
-                  </p>
-                )}
-              </Show>
-            </div>
-            <div class="field">
-              <label class="field__label" for="vault-edit-hint">
-                {t("vault.field.hint")}
-              </label>
+            </Field>
+            <Field
+              label={t("vault.field.hint")}
+              forId="vault-edit-hint"
+              error={formErrors().hint}
+              errorId="vault-edit-hint-error"
+            >
               <Input
                 id="vault-edit-hint"
                 name="vault_edit_hint"
                 value={hint()}
                 maxlength={200}
                 disabled={props.busy}
-                ariaInvalid={formErrors().hint !== undefined}
-                ariaDescribedBy={formErrors().hint ? "vault-edit-hint-error" : undefined}
                 onInput={(event) => {
                   setHint(event.currentTarget.value);
                   setFormErrors((current) => ({ ...current, hint: undefined }));
                 }}
               />
-              <Show when={formErrors().hint}>
-                {(text) => (
-                  <p class="field__error" id="vault-edit-hint-error" role="alert">
-                    {text()}
-                  </p>
-                )}
-              </Show>
-            </div>
+            </Field>
           </div>
 
           <div class="vault-form__section">

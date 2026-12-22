@@ -690,7 +690,7 @@ describe("ComputerPanel activity and details", () => {
     expect(details.open).toBe(false);
     expect(element(details, "summary").textContent).toContain("Details");
     expect(element(details, ".computer__facts").textContent).toContain("Working directory");
-    expect(element(details, ".computer__copy")).toBeTruthy();
+    expect(element(details, ".computer__workspace .copyable-value__action")).toBeTruthy();
     // The row above the fold already names the machine and its real state.
     expect(element(panel.container, ".computer__machine-state").textContent).toContain("Online");
     fireEvent.click(element(details, "summary"));
@@ -942,7 +942,10 @@ describe("ComputerPanel activity and details", () => {
       value: { writeText },
     });
     const panel = view({});
-    const copy = element<HTMLButtonElement>(panel.container, ".computer__copy");
+    const copy = element<HTMLButtonElement>(
+      panel.container,
+      ".computer__workspace .copyable-value__action",
+    );
     fireEvent.click(copy);
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("/work"));
     await waitFor(() =>

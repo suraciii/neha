@@ -36,7 +36,7 @@ describe("LibraryFrame", () => {
     const { view, scrollRef } = renderFrame();
     const dialog = document.querySelector<HTMLElement>(".dialog");
     if (!dialog) throw new Error("no dialog");
-    expect(dialog.className).toContain("dialog--lg");
+    expect(dialog.className).toContain("dialog--wide");
     expect(dialog.className).toContain("library-frame");
     expect(dialog.getAttribute("role")).toBe("dialog");
     expect(dialog.getAttribute("aria-modal")).toBe("true");

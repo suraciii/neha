@@ -131,7 +131,7 @@ function pageBody(view: View, kind: "create" | "edit" | "replace"): HTMLElement 
 function backToVault(view: View) {
   const back =
     view.baseElement.querySelector<HTMLButtonElement>(".settings__back") ??
-    view.baseElement.querySelector<HTMLButtonElement>(".vault-page__back");
+    view.baseElement.querySelector<HTMLButtonElement>(".subpage-head .page__back");
   if (!back) throw new Error("no Vault page Back");
   flush(() => fireEvent.click(back));
 }
@@ -140,8 +140,7 @@ function backToVault(view: View) {
 // or the standalone page's own row.
 function pageTitle(view: View): string {
   const title =
-    view.baseElement.querySelector<HTMLElement>(".subpage-head__title") ??
-    view.baseElement.querySelector<HTMLElement>(".vault-page__title") ??
+    view.baseElement.querySelector<HTMLElement>(".subpage-head h2") ??
     view.baseElement.querySelector<HTMLElement>(".settings .dialog__title");
   if (!title) throw new Error("no Vault page title on screen");
   return title.textContent ?? "";

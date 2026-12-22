@@ -11,7 +11,13 @@
     gap: var(--gap-cluster);
     text-align: start;
     cursor: pointer;
-    transition: border-color var(--dur-fast) var(--ease-soft);
+    transition:
+      border-color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
+  }
+
+  .combobox__trigger:active:not(:disabled) {
+    transform: translateY(1px);
   }
 
   .combobox__trigger:disabled {
@@ -95,7 +101,12 @@
     cursor: pointer;
     transition:
       background-color var(--dur-fast) var(--ease-soft),
-      color var(--dur-fast) var(--ease-soft);
+      color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
+  }
+
+  .combobox__option:active:not(:disabled) {
+    transform: translateY(1px);
   }
 
   .combobox__option[aria-selected="true"] {

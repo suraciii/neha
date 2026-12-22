@@ -11,7 +11,7 @@ import { dayLabel, timeOfDay } from "@/shared/lib/format";
 import { openShortcutLayer } from "@/shared/lib/interaction";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
-import CopyButton from "@/shared/ui/CopyButton";
+import CopyableValue from "@/shared/ui/CopyableValue";
 import { Field, Input, Select } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
@@ -143,7 +143,6 @@ export default function InvitationsSection(
   const noteId = createUniqueId();
   const usesId = createUniqueId();
   const recipientId = createUniqueId();
-  let inviteCode: HTMLElement | undefined;
   let labelInput: HTMLInputElement | undefined;
   let recipientInput: HTMLInputElement | undefined;
   let startButton: HTMLButtonElement | undefined;
@@ -612,8 +611,7 @@ export default function InvitationsSection(
               }}
             >
               <Show when={directInvitations()}>
-                <div class="field">
-                  <span class="field__label">{t("settings.people.invite.mode")}</span>
+                <Field label={t("settings.people.invite.mode")}>
                   <SegmentedControl<SpaceInvitationKind>
                     label={t("settings.people.invite.mode")}
                     value={effectiveKind()}
@@ -631,7 +629,7 @@ export default function InvitationsSection(
                     ]}
                     onChange={chooseKind}
                   />
-                </div>
+                </Field>
               </Show>
               <Show when={effectiveKind() === "direct"}>
                 <Field label={recipientLabel()} forId={recipientId}>
@@ -708,32 +706,21 @@ export default function InvitationsSection(
                         </span>
                       </div>
                       <p class="panel__note">{t("settings.people.invite.once")}</p>
-                      <div class="field">
-                        <span class="field__label">{t("settings.people.invite.link")}</span>
-                        <code
-                          ref={(element) => {
-                            inviteCode = element;
-                          }}
-                          class="invite__link mono"
-                          // biome-ignore lint/a11y/noNoninteractiveTabindex: focusable invite link lets keyboard users select it and serves as the clipboard copy fallback.
-                          tabindex="0"
-                        >
-                          {link()}
-                        </code>
-                      </div>
-                      <div class="invite__actions">
-                        <CopyButton
+                      <Field label={t("settings.people.invite.link")}>
+                        <CopyableValue
                           value={link()}
-                          label={t("settings.people.copy")}
+                          valueClass="invite__link"
+                          copyLabel={t("settings.people.copy")}
                           copiedLabel={t("settings.people.copied")}
                           failedLabel={t("settings.people.copy.failed")}
-                          fallbackElement={() => inviteCode}
                           onResult={(outcome) =>
                             props.onNote(
                               outcome === "failed" ? "settings.people.copy.failed" : null,
                             )
                           }
                         />
+                      </Field>
+                      <div class="invite__actions">
                         <InlineConfirm
                           armed={armedRevoke() === known().id}
                           label={t("settings.people.invite.revoke")}

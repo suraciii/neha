@@ -159,28 +159,21 @@ export default function NewBotForm(props: {
             pose="front"
           />
         </div>
-        <label class="field">
-          <span class="field__label">{t("setup.bot.name")}</span>
-          <input
-            class="input"
-            ref={nameInput}
+        <Field label={t("setup.bot.name")} error={nameError() ?? undefined} errorId={nameErrorId}>
+          <Input
+            ref={(element) => {
+              nameInput = element;
+            }}
             name="bot_name"
             type="text"
             value={name()}
             placeholder={t("bots.new.nameHint")}
-            aria-invalid={nameError() === null ? "false" : "true"}
-            aria-describedby={nameError() === null ? undefined : nameErrorId}
             onInput={(event) => {
               setNameError(null);
               setName(event.currentTarget.value);
             }}
           />
-          <Show when={nameError()}>
-            <p class="field__error" id={nameErrorId} role="alert">
-              {nameError()}
-            </p>
-          </Show>
-        </label>
+        </Field>
       </div>
       <Field forId={descriptionId} label={t("bot.settings.description")}>
         <Input
@@ -194,17 +187,15 @@ export default function NewBotForm(props: {
           onInput={(event) => setDescription(event.currentTarget.value)}
         />
       </Field>
-      <div class="field">
-        <span class="field__label">{t("bots.new.instructions")}</span>
+      <Field label={t("bots.new.instructions")}>
         <Textarea
-          ariaLabel={t("bots.new.instructions")}
           name="bot_instructions"
           rows={4}
           value={instructions()}
           disabled={sending()}
           onInput={(event) => setInstructions(event.currentTarget.value)}
         />
-      </div>
+      </Field>
       <BotPictureEditor
         name={trimmedName()}
         picture={previewPicture()}

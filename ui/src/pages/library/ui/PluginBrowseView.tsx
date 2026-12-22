@@ -11,7 +11,7 @@ import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import EmptyState from "@/shared/ui/EmptyState";
-import { Input } from "@/shared/ui/Field";
+import { Field, Input } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import { LoadingState } from "@/shared/ui/Spinner";
@@ -358,10 +358,11 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
               data-form="directory-search"
               onSubmit={submitDirectorySearch}
             >
-              <div class="field browse__directory-field">
-                <label class="field__label" for="browse-directory-search">
-                  {t("plugins.directory.queryLabel")}
-                </label>
+              <Field
+                label={t("plugins.directory.queryLabel")}
+                forId="browse-directory-search"
+                class="browse__directory-field"
+              >
                 <Input
                   id="browse-directory-search"
                   ref={(element) => {
@@ -384,7 +385,7 @@ export default function PluginBrowseView(props: PluginBrowseViewProps) {
                     ? t("plugins.directory.min")
                     : t("plugins.directory.privacy")}
                 </span>
-              </div>
+              </Field>
               <Button
                 variant="primary"
                 size="sm"

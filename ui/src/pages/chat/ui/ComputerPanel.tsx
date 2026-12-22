@@ -33,7 +33,7 @@ import {
 import { BackgroundProcessSection } from "@/shared/ui/BackgroundProcesses";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
-import CopyButton from "@/shared/ui/CopyButton";
+import CopyableValue from "@/shared/ui/CopyableValue";
 import Disclosure from "@/shared/ui/Disclosure";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
@@ -1038,190 +1038,176 @@ export default function ComputerPanel(props: ComputerPanelProps) {
             fallback={<LoadingState class="computer__loading" label={t("chat.loading")} />}
           >
             <For each={targets()}>
-              {(target) => {
-                let workspaceRef: HTMLSpanElement | undefined;
-                return (
-                  <section class="computer__target-details" data-computer={target.id}>
-                    <Show when={targets().length > 1}>
-                      <h3 class="computer__section">{targetTitle(target)}</h3>
+              {(target) => (
+                <section class="computer__target-details" data-computer={target.id}>
+                  <Show when={targets().length > 1}>
+                    <h3 class="computer__section">{targetTitle(target)}</h3>
+                  </Show>
+                  <dl class="computer__facts">
+                    <div class="computer__fact">
+                      <dt>{t("bot.computer.name")}</dt>
+                      <dd>{targetTitle(target)}</dd>
+                    </div>
+                    <div class="computer__fact">
+                      <dt>{t("bot.computer.kind")}</dt>
+                      <dd>{computerKind(target.computer)}</dd>
+                    </div>
+                    <div class="computer__fact">
+                      <dt>{t("bot.computer.status")}</dt>
+                      <dd>
+                        <span class={targetStateClass(target)}>{targetState(target)}</span>
+                      </dd>
+                    </div>
+                    <div class="computer__fact">
+                      <dt>{t("bot.computer.sharing")}</dt>
+                      <dd>{computerSharing(target.computer.sharing)}</dd>
+                    </div>
+                    <Show when={screenFact(target)}>
+                      {(reason) => (
+                        <div class="computer__fact">
+                          <dt>{t("chat.screen")}</dt>
+                          <dd>{reason()}</dd>
+                        </div>
+                      )}
                     </Show>
-                    <dl class="computer__facts">
+                    <Show when={sshEndpoint(target.computer) !== null}>
                       <div class="computer__fact">
-                        <dt>{t("bot.computer.name")}</dt>
-                        <dd>{targetTitle(target)}</dd>
+                        <dt>{t("bot.computer.sshAddress")}</dt>
+                        <dd class="mono">{sshEndpoint(target.computer)}</dd>
                       </div>
                       <div class="computer__fact">
-                        <dt>{t("bot.computer.kind")}</dt>
-                        <dd>{computerKind(target.computer)}</dd>
+                        <dt>{t("bot.computer.access")}</dt>
+                        <dd>{sshReadOnly(target.computer)}</dd>
                       </div>
-                      <div class="computer__fact">
-                        <dt>{t("bot.computer.status")}</dt>
-                        <dd>
-                          <span class={targetStateClass(target)}>{targetState(target)}</span>
-                        </dd>
-                      </div>
-                      <div class="computer__fact">
-                        <dt>{t("bot.computer.sharing")}</dt>
-                        <dd>{computerSharing(target.computer.sharing)}</dd>
-                      </div>
-                      <Show when={screenFact(target)}>
-                        {(reason) => (
-                          <div class="computer__fact">
-                            <dt>{t("chat.screen")}</dt>
-                            <dd>{reason()}</dd>
-                          </div>
-                        )}
-                      </Show>
-                      <Show when={sshEndpoint(target.computer) !== null}>
-                        <div class="computer__fact">
-                          <dt>{t("bot.computer.sshAddress")}</dt>
-                          <dd class="mono">{sshEndpoint(target.computer)}</dd>
-                        </div>
-                        <div class="computer__fact">
-                          <dt>{t("bot.computer.access")}</dt>
-                          <dd>{sshReadOnly(target.computer)}</dd>
-                        </div>
-                      </Show>
-                      {/* A Local Computer's record names no Workspace: the
+                    </Show>
+                    {/* A Local Computer's record names no Workspace: the
                           machine keeps it, and the Space holds no copy. Say
                           nothing rather than invent one. Long paths truncate
                           onto one line with a quiet copy action. */}
-                      <Show when={target.computer.workspace !== ""}>
-                        <div class="computer__fact computer__fact--workspace">
-                          <dt>
-                            {t(
-                              target.computer.kind === "ssh"
-                                ? "bot.computer.remoteDir"
-                                : "bot.computer.workspace",
-                            )}
-                          </dt>
-                          <dd class="computer__workspace">
-                            <span
-                              ref={(element) => {
-                                workspaceRef = element;
-                              }}
-                              class="mono computer__workspace-path"
-                              title={target.computer.workspace}
-                            >
-                              {target.computer.workspace}
-                            </span>
-                            <CopyButton
-                              class="computer__copy"
-                              value={target.computer.workspace}
-                              label={t("computer.panel.workspace.copy")}
-                              copiedLabel={t("computer.panel.workspace.copied")}
-                              failedLabel={t("chat.message.copyFailed")}
-                              fallbackElement={() => workspaceRef}
-                            />
+                    <Show when={target.computer.workspace !== ""}>
+                      <div class="computer__fact computer__fact--workspace">
+                        <dt>
+                          {t(
+                            target.computer.kind === "ssh"
+                              ? "bot.computer.remoteDir"
+                              : "bot.computer.workspace",
+                          )}
+                        </dt>
+                        <dd class="computer__workspace">
+                          <CopyableValue
+                            value={target.computer.workspace}
+                            copyLabel={t("computer.panel.workspace.copy")}
+                            copiedLabel={t("computer.panel.workspace.copied")}
+                            failedLabel={t("chat.message.copyFailed")}
+                          />
+                        </dd>
+                      </div>
+                    </Show>
+                  </dl>
+
+                  <Show when={target.home && target.computer.kind === "local"}>
+                    <section class="computer__apps" aria-labelledby="computer-apps-title">
+                      <h3 class="computer__section" id="computer-apps-title">
+                        {t("computer.appControl.title")}
+                      </h3>
+                      <dl class="computer__facts">
+                        <div class="computer__fact">
+                          <dt>{t("computer.appControl.status")}</dt>
+                          <dd>
+                            {target.computer.app_control === true
+                              ? t("computer.appControl.available")
+                              : t("computer.appControl.unavailable")}
                           </dd>
                         </div>
-                      </Show>
-                    </dl>
+                        <div class="computer__fact">
+                          <dt>{t("computer.appControl.access")}</dt>
+                          <dd>{t("computer.appControl.ownerOnly")}</dd>
+                        </div>
+                      </dl>
+                    </section>
+                  </Show>
 
-                    <Show when={target.home && target.computer.kind === "local"}>
-                      <section class="computer__apps" aria-labelledby="computer-apps-title">
-                        <h3 class="computer__section" id="computer-apps-title">
-                          {t("computer.appControl.title")}
-                        </h3>
-                        <dl class="computer__facts">
-                          <div class="computer__fact">
-                            <dt>{t("computer.appControl.status")}</dt>
-                            <dd>
-                              {target.computer.app_control === true
-                                ? t("computer.appControl.available")
-                                : t("computer.appControl.unavailable")}
-                            </dd>
-                          </div>
-                          <div class="computer__fact">
-                            <dt>{t("computer.appControl.access")}</dt>
-                            <dd>{t("computer.appControl.ownerOnly")}</dd>
-                          </div>
-                        </dl>
-                      </section>
-                    </Show>
-
-                    <Show when={target.home && (target.computer.permissions?.length ?? 0) > 0}>
-                      <section
-                        class="computer__permissions"
-                        aria-labelledby="computer-permissions-title"
-                      >
-                        <h3 class="computer__section" id="computer-permissions-title">
-                          {t("computer.panel.permissions")}
-                        </h3>
-                        <dl class="computer__facts">
-                          <For each={target.computer.permissions ?? []}>
-                            {(permission) => {
-                              const guideKey = () => `${permission.kind}:guide`;
-                              const settingsKey = () => `${permission.kind}:settings`;
-                              return (
-                                <div class="computer__fact">
-                                  <dt>{permissionKind(permission.kind)}</dt>
-                                  <dd>
-                                    <span class="computer__permission-line">
-                                      <span class="computer__permission-state">
-                                        {permissionState(permission.state)}
-                                      </span>
-                                      <Show when={canGuidePermission(permission)}>
-                                        <span class="computer__permission-actions">
-                                          <Button
-                                            variant="link"
-                                            class="computer__permission-action"
-                                            disabled={permissionBusy() !== null}
-                                            onClick={() =>
-                                              void requestPermission(permission.kind, false)
-                                            }
-                                          >
-                                            {permissionBusy() === guideKey()
-                                              ? t("computer.permissions.opening")
-                                              : t("computer.permissions.request")}
-                                          </Button>
-                                          <Button
-                                            variant="link"
-                                            class="computer__permission-action"
-                                            disabled={permissionBusy() !== null}
-                                            onClick={() =>
-                                              void requestPermission(permission.kind, true)
-                                            }
-                                          >
-                                            {permissionBusy() === settingsKey()
-                                              ? t("computer.permissions.opening")
-                                              : t("computer.permissions.openSettings")}
-                                          </Button>
-                                        </span>
-                                      </Show>
+                  <Show when={target.home && (target.computer.permissions?.length ?? 0) > 0}>
+                    <section
+                      class="computer__permissions"
+                      aria-labelledby="computer-permissions-title"
+                    >
+                      <h3 class="computer__section" id="computer-permissions-title">
+                        {t("computer.panel.permissions")}
+                      </h3>
+                      <dl class="computer__facts">
+                        <For each={target.computer.permissions ?? []}>
+                          {(permission) => {
+                            const guideKey = () => `${permission.kind}:guide`;
+                            const settingsKey = () => `${permission.kind}:settings`;
+                            return (
+                              <div class="computer__fact">
+                                <dt>{permissionKind(permission.kind)}</dt>
+                                <dd>
+                                  <span class="computer__permission-line">
+                                    <span class="computer__permission-state">
+                                      {permissionState(permission.state)}
                                     </span>
-                                  </dd>
-                                </div>
-                              );
-                            }}
-                          </For>
-                        </dl>
-                        <Show
-                          when={
-                            isWindowsComputer(target.computer) &&
-                            (target.computer.permissions ?? []).some((permission) =>
-                              canGuidePermission(permission),
-                            )
-                          }
-                        >
-                          <p class="computer__note">{t("computer.permissions.windowsHint")}</p>
-                        </Show>
-                        <Show when={permissionFeedback()}>
-                          {(feedback) => (
-                            <p class="computer__note" role="status">
-                              {feedback()}
-                            </p>
-                          )}
-                        </Show>
-                      </section>
-                    </Show>
+                                    <Show when={canGuidePermission(permission)}>
+                                      <span class="computer__permission-actions">
+                                        <Button
+                                          variant="link"
+                                          class="computer__permission-action"
+                                          disabled={permissionBusy() !== null}
+                                          onClick={() =>
+                                            void requestPermission(permission.kind, false)
+                                          }
+                                        >
+                                          {permissionBusy() === guideKey()
+                                            ? t("computer.permissions.opening")
+                                            : t("computer.permissions.request")}
+                                        </Button>
+                                        <Button
+                                          variant="link"
+                                          class="computer__permission-action"
+                                          disabled={permissionBusy() !== null}
+                                          onClick={() =>
+                                            void requestPermission(permission.kind, true)
+                                          }
+                                        >
+                                          {permissionBusy() === settingsKey()
+                                            ? t("computer.permissions.opening")
+                                            : t("computer.permissions.openSettings")}
+                                        </Button>
+                                      </span>
+                                    </Show>
+                                  </span>
+                                </dd>
+                              </div>
+                            );
+                          }}
+                        </For>
+                      </dl>
+                      <Show
+                        when={
+                          isWindowsComputer(target.computer) &&
+                          (target.computer.permissions ?? []).some((permission) =>
+                            canGuidePermission(permission),
+                          )
+                        }
+                      >
+                        <p class="computer__note">{t("computer.permissions.windowsHint")}</p>
+                      </Show>
+                      <Show when={permissionFeedback()}>
+                        {(feedback) => (
+                          <p class="computer__note" role="status">
+                            {feedback()}
+                          </p>
+                        )}
+                      </Show>
+                    </section>
+                  </Show>
 
-                    <Show when={targetNote(target)}>
-                      {(note) => <p class="computer__note">{note()}</p>}
-                    </Show>
-                  </section>
-                );
-              }}
+                  <Show when={targetNote(target)}>
+                    {(note) => <p class="computer__note">{note()}</p>}
+                  </Show>
+                </section>
+              )}
             </For>
           </Show>
         </div>

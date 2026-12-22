@@ -1,9 +1,8 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
 import type { McpServer } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { selectElementText } from "@/shared/lib/interaction";
 import Button from "@/shared/ui/Button";
-import CopyButton from "@/shared/ui/CopyButton";
+import CopyableValue from "@/shared/ui/CopyableValue";
 import { Field, Input } from "@/shared/ui/Field";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import PasswordInput from "@/shared/ui/PasswordInput";
@@ -70,7 +69,6 @@ export default function PluginConnection(props: PluginConnectionProps) {
   // the default confidential method must not read as an error before they act.
   const [oauthInteracted, setOAuthInteracted] = createSignal(false);
   const [clearArmed, setClearArmed] = createSignal(false);
-  let redirectCode: HTMLElement | undefined;
   const canChooseScope = () =>
     !props.soloLocal && props.isAdmin && props.servers.some((server) => server.scope === "space");
   const connectionScope = (server: McpServer): "space" | "user" =>
@@ -221,15 +219,10 @@ export default function PluginConnection(props: PluginConnectionProps) {
       : t("plugins.connection.oauth.clientSecretHint");
   }
 
-  function selectRedirect() {
-    selectElementText(redirectCode);
-  }
-
   return (
     <div class="plugin-connections">
       <Show when={canChooseScope()}>
-        <div class="field plugin-connections__scope">
-          <span class="field__label">{t("plugins.connection.scope")}</span>
+        <Field label={t("plugins.connection.scope")} class="plugin-connections__scope">
           <SegmentedControl<"space" | "user">
             label={t("plugins.connection.scope")}
             value={props.scope}
@@ -244,7 +237,7 @@ export default function PluginConnection(props: PluginConnectionProps) {
               props.onScopeChange(next);
             }}
           />
-        </div>
+        </Field>
       </Show>
       <For each={props.servers}>
         {(server) => (
@@ -453,33 +446,12 @@ export default function PluginConnection(props: PluginConnectionProps) {
                       }
                     >
                       {(info) => (
-                        <>
-                          <div class="plugin-connections__oauth-copy">
-                            <code
-                              ref={(element) => {
-                                redirectCode = element;
-                              }}
-                              class="plugin-connections__oauth-uri mono"
-                              // biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard-selectable redirect URI also receives focus on clipboard copy fallback.
-                              tabindex="0"
-                              onClick={selectRedirect}
-                              onKeyDown={(event) => {
-                                if (event.key !== "Enter" && event.key !== " ") return;
-                                event.preventDefault();
-                                selectRedirect();
-                              }}
-                            >
-                              {info().redirect_uri}
-                            </code>
-                            <CopyButton
-                              value={info().redirect_uri}
-                              label={t("plugins.connection.oauth.copy")}
-                              copiedLabel={t("plugins.connection.oauth.copied")}
-                              failedLabel={t("plugins.connection.oauth.copyFailed")}
-                              fallbackElement={() => redirectCode}
-                            />
-                          </div>
-                        </>
+                        <CopyableValue
+                          value={info().redirect_uri}
+                          copyLabel={t("plugins.connection.oauth.copy")}
+                          copiedLabel={t("plugins.connection.oauth.copied")}
+                          failedLabel={t("plugins.connection.oauth.copyFailed")}
+                        />
                       )}
                     </Show>
                   </Show>

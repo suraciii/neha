@@ -62,7 +62,7 @@ import type {
   UrlResponse,
 } from "../model/hostTypes";
 import { createJoinFlow, type JoinRefs } from "../model/joinFlow";
-import { createOperatorInvitations, type OperatorRefs } from "../model/operatorInvitations";
+import { createOperatorInvitations } from "../model/operatorInvitations";
 import { createSpaceActions, type SpaceActionRefs } from "../model/spaceActions";
 import AdminView from "./AdminView";
 import "./ConsoleApp.css";
@@ -100,7 +100,6 @@ export default function ConsoleApp() {
   // this tab. It only ever names a Space the Space list confirms is active.
   const [returnAddress, setReturnAddress] = createSignal("");
   const [notice, setNotice] = createSignal<string | null>(null);
-  const operatorRefs: OperatorRefs = {};
   const [section, setSection] = createSignal<ConsoleSection | null>(null);
   const [resetting, setResetting] = createSignal(isResetLocation());
   const [device, setDevice] = createSignal(isDeviceLocation());
@@ -397,7 +396,6 @@ export default function ConsoleApp() {
     setError,
     setNotice,
     invitationStatus,
-    refs: operatorRefs,
   });
 
   const {
@@ -1060,9 +1058,6 @@ export default function ConsoleApp() {
       setArmedRevoke={setArmedRevoke}
       revokeInvitation={revokeInvitation}
       invitationStatus={invitationStatus}
-      setInviteUrl={(element) => {
-        operatorRefs.inviteUrl = element;
-      }}
     />
   );
 

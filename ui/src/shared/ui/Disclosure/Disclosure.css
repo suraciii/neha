@@ -27,11 +27,16 @@
     cursor: pointer;
     transition:
       background-color var(--dur-fast) var(--ease-soft),
-      color var(--dur-fast) var(--ease-soft);
+      color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
   }
 
   .disclosure__trigger:hover {
     background: var(--ink-hover-soft);
+  }
+
+  .disclosure__trigger:active {
+    transform: translateY(1px);
   }
 
   .disclosure__trigger::marker {

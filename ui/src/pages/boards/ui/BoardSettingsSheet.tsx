@@ -28,7 +28,7 @@ import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import { MenuItem, MenuPanel, MenuSeparator } from "@/shared/ui/Menu";
 import Switch from "@/shared/ui/Switch";
-import TabBar from "@/shared/ui/TabBar";
+import TabBar, { Tab } from "@/shared/ui/TabBar";
 import { boardCommandError } from "../model/errors";
 import "./BoardSettingsSheet.css";
 
@@ -816,8 +816,11 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
           </Show>
           <Show when={manage() && !archived() && grantableUsers().length > 0}>
             <div class="board-settings__add">
-              <label class="field board-settings__pick" for="board-add-user">
-                <span class="field__label">{t("boards.grants.addUser")}</span>
+              <Field
+                class="board-settings__pick"
+                label={t("boards.grants.addUser")}
+                forId="board-add-user"
+              >
                 <Select
                   id="board-add-user"
                   value={addUser()}
@@ -832,7 +835,7 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
                     {(user) => <option value={user.id}>{user.display_name}</option>}
                   </For>
                 </Select>
-              </label>
+              </Field>
               <Button
                 variant="quiet"
                 ariaLabel={t("boards.grants.addUser")}
@@ -857,8 +860,11 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
         <For each={botMembers()}>{(member) => botRow(member)}</For>
         <Show when={manage() && !archived() && grantableBots().length > 0}>
           <div class="board-settings__add">
-            <label class="field board-settings__pick" for="board-add-bot">
-              <span class="field__label">{t("boards.grants.addBot")}</span>
+            <Field
+              class="board-settings__pick"
+              label={t("boards.grants.addBot")}
+              forId="board-add-bot"
+            >
               <Select
                 id="board-add-bot"
                 value={addBot()}
@@ -873,7 +879,7 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
                   {(bot) => <option value={bot.id}>{botLabel(bot)}</option>}
                 </For>
               </Select>
-            </label>
+            </Field>
             <Button
               variant="quiet"
               ariaLabel={t("boards.grants.addBot")}
@@ -959,32 +965,24 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
 
       <Show when={!props.soloLocal}>
         <TabBar class="board-settings__tabs" label={t("boards.settings.title")}>
-          <button
-            type="button"
-            role="tab"
-            class="tab-pill"
-            aria-selected={tab() === "settings" ? "true" : "false"}
-            tabindex={tab() === "settings" ? 0 : -1}
+          <Tab
+            selected={tab() === "settings"}
             onClick={() => {
               setTab("settings");
               setCloseArmed(false);
             }}
           >
             {t("boards.settings.tabSettings")}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            class="tab-pill"
-            aria-selected={tab() === "share" ? "true" : "false"}
-            tabindex={tab() === "share" ? 0 : -1}
+          </Tab>
+          <Tab
+            selected={tab() === "share"}
             onClick={() => {
               setTab("share");
               setCloseArmed(false);
             }}
           >
             {t("boards.settings.tabShare")}
-          </button>
+          </Tab>
         </TabBar>
       </Show>
 

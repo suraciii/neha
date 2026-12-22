@@ -48,4 +48,10 @@
     font-variant-numeric: tabular-nums;
     font-weight: 500;
   }
+
+  .settings-space-computers__tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+  }
 }

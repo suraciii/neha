@@ -456,16 +456,6 @@
     background: var(--accent-wash);
   }
 
-  .host__invite-url {
-    font-family: var(--font-mono);
-    font-size: var(--text-sm);
-  }
-
-  .host__generated-actions {
-    display: flex;
-    justify-content: flex-end;
-  }
-
   .host__invitations {
     list-style: none;
     margin: 0;
@@ -1323,10 +1313,6 @@
       white-space: normal;
     }
 
-    .host__generated-actions .btn {
-      width: 100%;
-    }
-
     .host__invitation {
       align-items: stretch;
       flex-direction: column;
@@ -1466,8 +1452,7 @@
         calc(var(--gutter-page) + var(--safe-left));
     }
 
-    .host .input,
-    .host__invite-url {
+    .host .input {
       font-size: 16px;
     }
   }

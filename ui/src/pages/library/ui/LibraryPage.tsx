@@ -164,7 +164,7 @@ export default function LibraryPage(props: LibraryPageProps) {
   // the next render and for the library to become writable before it lands.
   let pendingFocus: string | null | undefined;
   const fallbackFocusTarget = (): HTMLElement | null =>
-    document.querySelector<HTMLElement>('[data-plugins-tab-button][aria-selected="true"]') ??
+    document.querySelector<HTMLElement>('.catalog__tab-bar [role="tab"][aria-selected="true"]') ??
     document.querySelector<HTMLElement>('.library-frame input[type="search"]') ??
     document.querySelector<HTMLElement>("[data-plugins-back]");
   const scheduleFocus = (attempt: number) => {

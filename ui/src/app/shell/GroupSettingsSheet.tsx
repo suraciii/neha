@@ -2,6 +2,7 @@ import { createSignal, onSettled, Show, untrack } from "solid-js";
 import type { Group } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import DialogShell from "@/shared/ui/DialogShell";
+import { Field, Input } from "@/shared/ui/Field";
 
 interface GroupSettingsSheetProps {
   group: Group;
@@ -54,25 +55,23 @@ export default function GroupSettingsSheet(props: GroupSettingsSheetProps) {
         },
       }}
     >
-      <label class="field">
-        <span class="field__label">{t("group.new.name")}</span>
-        <input
-          class="input"
-          ref={nameInput}
+      <Field label={t("group.new.name")}>
+        <Input
+          ref={(element) => {
+            nameInput = element;
+          }}
           name="group_name"
           type="text"
           maxlength={80}
           autocomplete="off"
           value={name()}
           disabled={busy()}
-          aria-invalid={name().trim() === "" ? "true" : undefined}
+          ariaInvalid={name().trim() === ""}
           onInput={(event) => setName(event.currentTarget.value)}
         />
-      </label>
-      <label class="field">
-        <span class="field__label">{t("group.settings.description")}</span>
-        <input
-          class="input"
+      </Field>
+      <Field label={t("group.settings.description")}>
+        <Input
           name="group_description"
           type="text"
           maxlength={280}
@@ -82,7 +81,7 @@ export default function GroupSettingsSheet(props: GroupSettingsSheetProps) {
           disabled={busy()}
           onInput={(event) => setDescription(event.currentTarget.value)}
         />
-      </label>
+      </Field>
       <Show when={error()}>
         {(said) => (
           <p class="field__error" role="alert">

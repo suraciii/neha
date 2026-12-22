@@ -20,8 +20,12 @@ function renderSection(extra: Partial<Parameters<typeof PreferencesSection>[0]> 
   ));
 }
 
-function choose(view: ReturnType<typeof renderSection>, label: string | RegExp) {
-  flush(() => fireEvent.click(view.getByRole("button", { name: label })));
+function foldSummary(view: ReturnType<typeof renderSection>, label: RegExp): HTMLElement {
+  const found = Array.from(
+    view.container.querySelectorAll<HTMLElement>("summary.disclosure__trigger"),
+  ).find((element) => label.test(element.textContent ?? ""));
+  if (!found) throw new Error(`no disclosure matching ${label}`);
+  return found;
 }
 
 function timeZonePopover(): HTMLElement {
@@ -69,13 +73,13 @@ describe("PreferencesSection", () => {
 
     // The consequences are visible before the options: the row states the
     // current value and what it means, and no radio is on the page yet.
-    const sending = view.getByRole("button", { name: /While a Bot is working/ });
+    const sending = foldSummary(view, /While a Bot is working/);
     expect(sending.getAttribute("aria-expanded")).toBe("false");
     expect(sending.textContent).toContain("Join the current work");
     expect(sending.textContent).not.toContain("Joins the Run that is already working.");
     expect(view.queryByRole("radio")).toBeNull();
 
-    choose(view, /While a Bot is working/);
+    flush(() => fireEvent.click(sending));
     expect(sending.getAttribute("aria-expanded")).toBe("true");
     expect(view.getAllByRole("radio")).toHaveLength(2);
   });
@@ -84,7 +88,7 @@ describe("PreferencesSection", () => {
     const view = renderSection();
     expect(view.container.querySelector('input[name="approval_mode"]')).toBeNull();
     expect(view.container.querySelector('input[name="run_details"]')).toBeNull();
-    expect(view.getByRole("button", { name: /While a Bot is working/ })).toBeTruthy();
+    expect(foldSummary(view, /While a Bot is working/)).toBeTruthy();
     expect(view.queryByRole("button", { name: /Approvals/ })).toBeNull();
   });
 

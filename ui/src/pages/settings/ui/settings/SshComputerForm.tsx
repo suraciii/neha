@@ -458,8 +458,7 @@ export default function SshComputerForm(props: SshComputerFormProps) {
         <p class="panel__note">{t("settings.computers.ssh.publicOnly")}</p>
       </Show>
       <div class="field-row">
-        <label class="field" for="ssh-name">
-          <span class="field__label">{t("settings.computers.create.name")}</span>
+        <Field label={t("settings.computers.create.name")} forId="ssh-name">
           <Input
             id="ssh-name"
             disabled={pending()}
@@ -468,9 +467,8 @@ export default function SshComputerForm(props: SshComputerFormProps) {
             value={sshName()}
             onInput={(event) => setSshName(event.currentTarget.value)}
           />
-        </label>
-        <div class="field">
-          <span class="field__label">{t("settings.computers.create.sharing")}</span>
+        </Field>
+        <Field label={t("settings.computers.create.sharing")}>
           <SegmentedControl<Computer["sharing"]>
             label={t("settings.computers.create.sharing")}
             value={sshSharing()}
@@ -481,11 +479,15 @@ export default function SshComputerForm(props: SshComputerFormProps) {
             disabled={props.busy || pending()}
             onChange={setSshSharing}
           />
-        </div>
+        </Field>
       </div>
       <div class="field-row">
-        <label class="field" for="ssh-host">
-          <span class="field__label">{t("settings.computers.ssh.host")}</span>
+        <Field
+          label={t("settings.computers.ssh.host")}
+          forId="ssh-host"
+          error={showErrors() && hostMissing() ? t("settings.computers.ssh.error.host") : undefined}
+          errorId="ssh-host-error"
+        >
           <Input
             id="ssh-host"
             class="mono"
@@ -494,21 +496,18 @@ export default function SshComputerForm(props: SshComputerFormProps) {
             autocomplete="off"
             spellcheck={false}
             value={sshHost()}
-            ariaInvalid={showErrors() && hostMissing()}
-            ariaDescribedBy={showErrors() && hostMissing() ? "ssh-host-error" : undefined}
             onInput={(event) => {
               setSshHost(event.currentTarget.value);
               forgetEndpoint();
             }}
           />
-          <Show when={showErrors() && hostMissing()}>
-            <span class="field__error" id="ssh-host-error" role="alert">
-              {t("settings.computers.ssh.error.host")}
-            </span>
-          </Show>
-        </label>
-        <label class="field" for="ssh-port">
-          <span class="field__label">{t("settings.computers.ssh.port")}</span>
+        </Field>
+        <Field
+          label={t("settings.computers.ssh.port")}
+          forId="ssh-port"
+          error={showErrors() && !portValid() ? t("settings.computers.ssh.error.port") : undefined}
+          errorId="ssh-port-error"
+        >
           <Input
             id="ssh-port"
             class="mono"
@@ -517,22 +516,21 @@ export default function SshComputerForm(props: SshComputerFormProps) {
             inputmode="numeric"
             maxlength={5}
             value={sshPort()}
-            ariaInvalid={showErrors() && !portValid()}
-            ariaDescribedBy={showErrors() && !portValid() ? "ssh-port-error" : undefined}
             onInput={(event) => {
               setSshPort(event.currentTarget.value);
               forgetEndpoint();
             }}
           />
-          <Show when={showErrors() && !portValid()}>
-            <span class="field__error" id="ssh-port-error" role="alert">
-              {t("settings.computers.ssh.error.port")}
-            </span>
-          </Show>
-        </label>
+        </Field>
       </div>
-      <label class="field" for="ssh-username">
-        <span class="field__label">{t("settings.computers.ssh.username")}</span>
+      <Field
+        label={t("settings.computers.ssh.username")}
+        forId="ssh-username"
+        error={
+          showErrors() && usernameMissing() ? t("settings.computers.ssh.error.username") : undefined
+        }
+        errorId="ssh-username-error"
+      >
         <Input
           id="ssh-username"
           class="mono"
@@ -541,20 +539,13 @@ export default function SshComputerForm(props: SshComputerFormProps) {
           autocomplete="off"
           spellcheck={false}
           value={sshUsername()}
-          ariaInvalid={showErrors() && usernameMissing()}
-          ariaDescribedBy={showErrors() && usernameMissing() ? "ssh-username-error" : undefined}
           ariaRequired
           onInput={(event) => {
             setSshUsername(event.currentTarget.value);
             forgetTest();
           }}
         />
-        <Show when={showErrors() && usernameMissing()}>
-          <span class="field__error" id="ssh-username-error" role="alert">
-            {t("settings.computers.ssh.error.username")}
-          </span>
-        </Show>
-      </label>
+      </Field>
 
       <Show when={confirmationNeeded()}>
         <div class="panel__foot panel__foot--end">
@@ -569,13 +560,12 @@ export default function SshComputerForm(props: SshComputerFormProps) {
       </Show>
 
       <Show when={fingerprintShown()}>
-        <div class="field">
-          <span class="field__label">{t("settings.computers.ssh.fingerprint")}</span>
+        <Field label={t("settings.computers.ssh.fingerprint")}>
           <span class="mono">{fingerprint()}</span>
           <Show when={sshProbe()?.key_type}>
             {(keyType) => <span class="field__hint mono">{keyType()}</span>}
           </Show>
-        </div>
+        </Field>
         <Show when={(sshProbe()?.methods.length ?? 0) > 0}>
           <span class="field__hint">
             {t("settings.computers.ssh.methods", {
@@ -596,8 +586,7 @@ export default function SshComputerForm(props: SshComputerFormProps) {
       </Show>
 
       <Show when={trusted()}>
-        <div class="field">
-          <span class="field__label">{t("settings.computers.ssh.auth")}</span>
+        <Field label={t("settings.computers.ssh.auth")}>
           <SegmentedControl<SshAuthKind>
             label={t("settings.computers.ssh.auth")}
             value={sshAuthKind()}
@@ -611,7 +600,7 @@ export default function SshComputerForm(props: SshComputerFormProps) {
               forgetTest();
             }}
           />
-        </div>
+        </Field>
         <Show
           when={sshAuthKind() === "private_key"}
           fallback={
@@ -645,8 +634,18 @@ export default function SshComputerForm(props: SshComputerFormProps) {
             </Field>
           }
         >
-          <label class="field" for="ssh-private-key">
-            <span class="field__label">{t("settings.computers.ssh.key")}</span>
+          <Field
+            label={t("settings.computers.ssh.key")}
+            forId="ssh-private-key"
+            hint={t("settings.computers.ssh.key.hint")}
+            hintId="ssh-key-hint"
+            error={
+              showErrors() && credentialMissing()
+                ? t("settings.computers.ssh.error.key")
+                : undefined
+            }
+            errorId="ssh-key-error"
+          >
             <Textarea
               id="ssh-private-key"
               class="mono"
@@ -656,25 +655,13 @@ export default function SshComputerForm(props: SshComputerFormProps) {
               spellcheck={false}
               autocomplete="off"
               value={sshPrivateKey()}
-              ariaInvalid={showErrors() && credentialMissing()}
-              ariaDescribedBy={
-                showErrors() && credentialMissing() ? "ssh-key-error" : "ssh-key-hint"
-              }
               ariaRequired={sshEditing() === null}
               onInput={(event) => {
                 setSshPrivateKey(event.currentTarget.value);
                 forgetTest();
               }}
             />
-            <span class="field__hint" id="ssh-key-hint">
-              {t("settings.computers.ssh.key.hint")}
-            </span>
-            <Show when={showErrors() && credentialMissing()}>
-              <span class="field__error" id="ssh-key-error" role="alert">
-                {t("settings.computers.ssh.error.key")}
-              </span>
-            </Show>
-          </label>
+          </Field>
           <Field label={t("settings.computers.ssh.passphrase")} forId="ssh-passphrase">
             <PasswordInput
               id="ssh-passphrase"
@@ -701,8 +688,22 @@ export default function SshComputerForm(props: SshComputerFormProps) {
           </Show>
         </Show>
 
-        <label class="field" for="ssh-workspace">
-          <span class="field__label">{t("settings.computers.ssh.workspace")}</span>
+        <Field
+          label={t("settings.computers.ssh.workspace")}
+          forId="ssh-workspace"
+          hint={
+            showErrors() && workspaceInvalid()
+              ? undefined
+              : t("settings.computers.ssh.workspace.hint")
+          }
+          hintId="ssh-workspace-hint"
+          error={
+            showErrors() && workspaceInvalid()
+              ? t("settings.computers.ssh.error.workspace")
+              : undefined
+          }
+          errorId="ssh-workspace-hint"
+        >
           <Input
             id="ssh-workspace"
             class="mono"
@@ -711,20 +712,9 @@ export default function SshComputerForm(props: SshComputerFormProps) {
             autocomplete="off"
             spellcheck={false}
             value={sshWorkspace()}
-            ariaInvalid={showErrors() && workspaceInvalid()}
-            ariaDescribedBy="ssh-workspace-hint"
             onInput={(event) => setSshWorkspace(event.currentTarget.value)}
           />
-          <span
-            class={showErrors() && workspaceInvalid() ? "field__error" : "field__hint"}
-            id="ssh-workspace-hint"
-            role={showErrors() && workspaceInvalid() ? "alert" : undefined}
-          >
-            {showErrors() && workspaceInvalid()
-              ? t("settings.computers.ssh.error.workspace")
-              : t("settings.computers.ssh.workspace.hint")}
-          </span>
-        </label>
+        </Field>
 
         <Checkbox checked={sshReadOnly()} disabled={pending()} onChange={setSshReadOnly}>
           <span>{t("settings.computers.ssh.readOnly")}</span>

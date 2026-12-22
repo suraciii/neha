@@ -13,6 +13,8 @@ export interface MenuItemProps {
   ariaCurrent?: "page";
   /** The keyboard shortcut a reader can press instead, as the platform spells it. */
   ariaKeyshortcuts?: string;
+  /** Whether an inline disclosure owned by this menu item is expanded. */
+  ariaExpanded?: boolean;
   icon?: IconName;
   /** A trailing mark, such as the one an external link carries. */
   iconEnd?: IconName;
@@ -68,6 +70,8 @@ export default function MenuItem(props: MenuItemProps) {
   const role = () => (props.checked === undefined ? "menuitem" : "menuitemradio");
   const ariaChecked = () =>
     props.checked === undefined ? undefined : props.checked ? "true" : "false";
+  const ariaExpanded = () =>
+    props.ariaExpanded === undefined ? undefined : props.ariaExpanded ? "true" : "false";
 
   return (
     <Show
@@ -83,6 +87,7 @@ export default function MenuItem(props: MenuItemProps) {
             aria-checked={ariaChecked()}
             aria-label={props.ariaLabel}
             aria-current={props.ariaCurrent}
+            aria-expanded={ariaExpanded()}
             aria-keyshortcuts={props.ariaKeyshortcuts}
             aria-disabled={props.ariaDisabled ? "true" : undefined}
             disabled={props.disabled}

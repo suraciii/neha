@@ -2,7 +2,7 @@ import { For, Show } from "solid-js";
 import type { BoardView, Bot, Group, NotificationScope } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Button from "@/shared/ui/Button";
-import CheckRow from "@/shared/ui/CheckRow";
+import SwitchRow from "@/shared/ui/SwitchRow";
 import type { DevicePushSettingController } from "./DevicePushSetting";
 import DevicePushSetting from "./DevicePushSetting";
 import type { createNotificationsSectionState } from "./sectionState";
@@ -90,7 +90,7 @@ export default function NotificationsSection(props: {
       <section class="settings-section">
         <h2 class="settings-section__title">{t("settings.section.notifications")}</h2>
         <div class="rows">
-          <CheckRow
+          <SwitchRow
             label={t("notify.space.label")}
             note={t("notify.space.note")}
             name="space_notifications"

@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type {
   Account,
   ApprovalExceptionView,
@@ -29,6 +29,7 @@ import {
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import DetailRow from "@/shared/ui/DetailRow";
+import Disclosure from "@/shared/ui/Disclosure";
 import { Field, Input, Select } from "@/shared/ui/Field";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
@@ -100,42 +101,6 @@ function ExceptionGroup(props: { label: string; note?: string; children: JSX.Ele
       <h4 class="approvals-exceptions__title">{props.label}</h4>
       <Show when={props.note}>{(note) => <p class="approvals-exceptions__note">{note()}</p>}</Show>
       {props.children}
-    </div>
-  );
-}
-
-function Fold(props: {
-  label: string;
-  note?: string;
-  open: boolean;
-  onToggle: () => void;
-  children: JSX.Element;
-}) {
-  const id = createUniqueId();
-  return (
-    <div class={`settings-fold${props.open ? " settings-fold--open" : ""}`}>
-      <button
-        class="settings-fold__summary"
-        type="button"
-        aria-expanded={props.open ? "true" : "false"}
-        aria-controls={id}
-        onClick={props.onToggle}
-      >
-        <span class="settings-fold__text">
-          <span class="settings-fold__label">{props.label}</span>
-          <Show when={props.note}>
-            {(note) => <span class="settings-fold__note">{note()}</span>}
-          </Show>
-        </span>
-        <span class="settings-fold__value">
-          <Icon name="chevron-down" size="sm" />
-        </span>
-      </button>
-      <Show when={props.open}>
-        <div class="settings-fold__body" id={id}>
-          {props.children}
-        </div>
-      </Show>
     </div>
   );
 }
@@ -449,7 +414,7 @@ export default function ApprovalsSection(props: {
             }}
             icon="x"
             label={text().removeLabel}
-            class="row__remove"
+            tone="danger-hover"
             disabled={props.busy || removingRule() !== null}
             onClick={() => setArmedRule(key)}
           />
@@ -637,7 +602,7 @@ export default function ApprovalsSection(props: {
         <IconButton
           icon="x"
           label={t("settings.approvals.exceptions.remove")}
-          class="row__remove"
+          tone="danger-hover"
           disabled={props.busy || removingException() !== null}
           loading={removing()}
           onClick={() => void removeException(exception)}
@@ -888,137 +853,145 @@ export default function ApprovalsSection(props: {
         </div>
 
         <div class="settings-group">
-          <Fold
-            label={t("settings.approvals.advanced.title")}
-            note={t("settings.approvals.advanced.note")}
+          <Disclosure
+            class="settings-fold"
+            summaryClass="settings-fold__summary"
             open={advancedOpen()}
-            onToggle={() => setAdvancedOpen((open) => !open)}
+            onToggle={setAdvancedOpen}
+            summary={
+              <span class="settings-fold__text">
+                <span class="settings-fold__label">{t("settings.approvals.advanced.title")}</span>
+                <span class="settings-fold__note">{t("settings.approvals.advanced.note")}</span>
+              </span>
+            }
           >
-            <form
-              class="approvals-rule-form"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void submitRule();
-              }}
-            >
-              <div class="approvals-rule-form__row">
-                <Field label={t("settings.approvals.advanced.bot")} forId="approval-rule-bot">
-                  <Select
-                    id="approval-rule-bot"
-                    name="rule_bot"
-                    value={chosenRuleBot()}
-                    disabled={props.busy || ruleSaving()}
-                    onChange={(event) => setRuleBot(event.currentTarget.value)}
-                  >
-                    <Show when={ownerBots().length === 0}>
-                      <option value="">{t("settings.approvals.advanced.bot.choose")}</option>
-                    </Show>
-                    <For each={ownerBots()}>
-                      {(bot) => <option value={bot.id}>{bot.name}</option>}
-                    </For>
-                  </Select>
-                </Field>
-                <Show when={showRuleComputer()}>
-                  <Field label={t("bot.section.computer")} forId="approval-rule-computer">
+            <Show when={advancedOpen()}>
+              <form
+                class="approvals-rule-form"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void submitRule();
+                }}
+              >
+                <div class="approvals-rule-form__row">
+                  <Field label={t("settings.approvals.advanced.bot")} forId="approval-rule-bot">
                     <Select
-                      id="approval-rule-computer"
-                      name="rule_computer"
-                      value={chosenRuleComputer()}
+                      id="approval-rule-bot"
+                      name="rule_bot"
+                      value={chosenRuleBot()}
                       disabled={props.busy || ruleSaving()}
-                      onChange={(event) => setRuleComputer(event.currentTarget.value)}
+                      onChange={(event) => setRuleBot(event.currentTarget.value)}
                     >
-                      <For each={ruleComputerTargets()}>
-                        {(computer) => (
-                          <option value={computer.id}>
-                            {computerDisplayName(computer, props.computers)}
-                          </option>
-                        )}
+                      <Show when={ownerBots().length === 0}>
+                        <option value="">{t("settings.approvals.advanced.bot.choose")}</option>
+                      </Show>
+                      <For each={ownerBots()}>
+                        {(bot) => <option value={bot.id}>{bot.name}</option>}
                       </For>
                     </Select>
                   </Field>
+                  <Show when={showRuleComputer()}>
+                    <Field label={t("bot.section.computer")} forId="approval-rule-computer">
+                      <Select
+                        id="approval-rule-computer"
+                        name="rule_computer"
+                        value={chosenRuleComputer()}
+                        disabled={props.busy || ruleSaving()}
+                        onChange={(event) => setRuleComputer(event.currentTarget.value)}
+                      >
+                        <For each={ruleComputerTargets()}>
+                          {(computer) => (
+                            <option value={computer.id}>
+                              {computerDisplayName(computer, props.computers)}
+                            </option>
+                          )}
+                        </For>
+                      </Select>
+                    </Field>
+                  </Show>
+                  <Field label={t("bot.rules.effect")}>
+                    <SegmentedControl<Rule["effect"]>
+                      label={t("bot.rules.effect")}
+                      value={ruleEffect()}
+                      items={[
+                        { value: "ask", label: t("bot.rules.effect.ask") },
+                        { value: "allow", label: t("bot.rules.effect.allow") },
+                      ]}
+                      onChange={setRuleEffect}
+                    />
+                  </Field>
+                  <Field label={t("bot.rules.tool")} forId="approval-rule-tool">
+                    <Select
+                      id="approval-rule-tool"
+                      name="rule_tool"
+                      value={ruleTool()}
+                      disabled={props.busy || ruleSaving()}
+                      onChange={(event) => setRuleTool(event.currentTarget.value)}
+                    >
+                      <option value="">{t("bot.rules.tool.choose")}</option>
+                      <For each={RULE_TOOLS}>
+                        {(tool) => <option value={tool}>{toolDisplayName(tool)}</option>}
+                      </For>
+                    </Select>
+                  </Field>
+                </div>
+                <Show when={ruleTool() === "shell"}>
+                  <Field label={t("bot.rules.commandPrefix")} forId="approval-rule-command">
+                    <Input
+                      id="approval-rule-command"
+                      class="mono"
+                      name="rule_command"
+                      placeholder="git"
+                      value={ruleCommand()}
+                      disabled={props.busy || ruleSaving()}
+                      onInput={(event) => setRuleCommand(event.currentTarget.value)}
+                    />
+                  </Field>
                 </Show>
-                <Field label={t("bot.rules.effect")}>
-                  <SegmentedControl<Rule["effect"]>
-                    label={t("bot.rules.effect")}
-                    value={ruleEffect()}
-                    items={[
-                      { value: "ask", label: t("bot.rules.effect.ask") },
-                      { value: "allow", label: t("bot.rules.effect.allow") },
-                    ]}
-                    onChange={setRuleEffect}
-                  />
-                </Field>
-                <Field label={t("bot.rules.tool")} forId="approval-rule-tool">
-                  <Select
-                    id="approval-rule-tool"
-                    name="rule_tool"
-                    value={ruleTool()}
-                    disabled={props.busy || ruleSaving()}
-                    onChange={(event) => setRuleTool(event.currentTarget.value)}
-                  >
-                    <option value="">{t("bot.rules.tool.choose")}</option>
-                    <For each={RULE_TOOLS}>
-                      {(tool) => <option value={tool}>{toolDisplayName(tool)}</option>}
-                    </For>
-                  </Select>
-                </Field>
-              </div>
-              <Show when={ruleTool() === "shell"}>
-                <Field label={t("bot.rules.commandPrefix")} forId="approval-rule-command">
-                  <Input
-                    id="approval-rule-command"
-                    class="mono"
-                    name="rule_command"
-                    placeholder="git"
-                    value={ruleCommand()}
-                    disabled={props.busy || ruleSaving()}
-                    onInput={(event) => setRuleCommand(event.currentTarget.value)}
-                  />
-                </Field>
-              </Show>
-              <Show
-                when={
-                  ruleTool() === "read_file" ||
-                  ruleTool() === "write_file" ||
-                  ruleTool() === "list_files"
-                }
-              >
-                <Field label={t("bot.rules.pathPrefix")} forId="approval-rule-path">
-                  <Input
-                    id="approval-rule-path"
-                    class="mono"
-                    name="rule_path"
-                    placeholder="/data"
-                    value={rulePath()}
-                    disabled={props.busy || ruleSaving()}
-                    onInput={(event) => setRulePath(event.currentTarget.value)}
-                  />
-                </Field>
-              </Show>
-              <Show when={ruleFormError()}>
-                {(key) => (
-                  <p class="field__error" role="alert">
-                    {t(key())}
-                  </p>
-                )}
-              </Show>
-              <div class="approvals-rule-form__foot">
-                <Button
-                  variant="primary"
-                  type="submit"
-                  disabled={
-                    props.busy ||
-                    ruleSaving() ||
-                    ownerBots().length === 0 ||
-                    chosenRuleBot() === "" ||
-                    ruleTool() === ""
+                <Show
+                  when={
+                    ruleTool() === "read_file" ||
+                    ruleTool() === "write_file" ||
+                    ruleTool() === "list_files"
                   }
                 >
-                  {ruleSaving() ? t("bot.rules.adding") : t("bot.rules.add")}
-                </Button>
-              </div>
-            </form>
-          </Fold>
+                  <Field label={t("bot.rules.pathPrefix")} forId="approval-rule-path">
+                    <Input
+                      id="approval-rule-path"
+                      class="mono"
+                      name="rule_path"
+                      placeholder="/data"
+                      value={rulePath()}
+                      disabled={props.busy || ruleSaving()}
+                      onInput={(event) => setRulePath(event.currentTarget.value)}
+                    />
+                  </Field>
+                </Show>
+                <Show when={ruleFormError()}>
+                  {(key) => (
+                    <p class="field__error" role="alert">
+                      {t(key())}
+                    </p>
+                  )}
+                </Show>
+                <div class="approvals-rule-form__foot">
+                  <Button
+                    variant="primary"
+                    type="submit"
+                    disabled={
+                      props.busy ||
+                      ruleSaving() ||
+                      ownerBots().length === 0 ||
+                      chosenRuleBot() === "" ||
+                      ruleTool() === ""
+                    }
+                  >
+                    {ruleSaving() ? t("bot.rules.adding") : t("bot.rules.add")}
+                  </Button>
+                </div>
+              </form>
+            </Show>
+          </Disclosure>
         </div>
 
         <div class="settings-group">

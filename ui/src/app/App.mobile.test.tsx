@@ -866,7 +866,7 @@ describe("the mobile client", () => {
 
     await waitFor(() => expect(element(view, ".roster")).toBeTruthy());
     expect(element(view, ".app").className).toBe("app");
-    expect(element(view, ".side-empty__title").textContent).toBe("No Bots yet");
+    expect(element(view, ".empty-state__title").textContent).toBe("No Bots yet");
     expect(view.baseElement.querySelector("[data-chat-pairing]")).toBeTruthy();
     expect(view.baseElement.textContent).not.toContain("Select a Chat to open it.");
 

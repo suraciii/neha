@@ -5,9 +5,9 @@ import { createEffect, createMemo, createSignal, Show } from "solid-js";
 import type { Provider } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Banner from "@/shared/ui/Banner";
-import CheckRow from "@/shared/ui/CheckRow";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
+import SwitchRow from "@/shared/ui/SwitchRow";
 import { consumeModelConfig, modelConfigRequest } from "../model/route";
 import type { SettingsReadStatus } from "../model/store";
 import ModelSection, { type ModelSectionProps } from "./ModelSection";
@@ -63,7 +63,7 @@ function PersonalProvidersPolicy(props: {
     <div class="settings-group settings-policies" ref={group}>
       <h3 class="settings-group__title">{t("settings.general.members.title")}</h3>
       <div class="rows">
-        <CheckRow
+        <SwitchRow
           label={t("settings.people.allowPersonalProviders")}
           name="allow_personal_providers"
           checked={props.allowed}
@@ -96,7 +96,7 @@ function PersonalProvidersPolicy(props: {
             onConfirm={confirmDisable}
             fallback={switchFor}
           />
-        </CheckRow>
+        </SwitchRow>
       </div>
       <Show when={props.status === "error"}>
         <Banner

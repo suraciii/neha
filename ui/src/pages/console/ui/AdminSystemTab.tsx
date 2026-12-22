@@ -5,6 +5,7 @@ import { t } from "@/shared/i18n";
 import Button from "@/shared/ui/Button";
 import { Field, Input } from "@/shared/ui/Field";
 import { LoadingState } from "@/shared/ui/Spinner";
+import { TabPanel } from "@/shared/ui/TabBar";
 import type { AdminBillingController } from "../model/adminBillingActions";
 import type { AdminSystemView } from "../model/hostTypes";
 import HostedComputeCard from "./HostedComputeCard";
@@ -86,13 +87,10 @@ export default function AdminSystemTab(props: AdminSystemTabProps) {
   };
 
   return (
-    <div
+    <TabPanel
       id="host-admin-panel-system"
       class="host__admin-stack"
-      role="tabpanel"
-      aria-labelledby="host-admin-tab-system"
-      // biome-ignore lint/a11y/noNoninteractiveTabindex: WAI-ARIA tabpanel starts one tab stop in so keyboard users can reach its content from the tab.
-      tabindex={0}
+      labelledBy="host-admin-tab-system"
     >
       <Show when={props.singleSpace && props.system?.workers_enabled}>
         <HostedComputeCard
@@ -203,6 +201,6 @@ export default function AdminSystemTab(props: AdminSystemTabProps) {
           )}
         </Show>
       </section>
-    </div>
+    </TabPanel>
   );
 }

@@ -3,11 +3,6 @@
     font-size: var(--text-sm);
   }
 
-  .settings-section .side-empty {
-    padding-inline: 0;
-    padding-block: var(--sp-3);
-  }
-
   /* Settings panes have no card frame, so footer rows align flush with the
    content edges instead of carrying the card's 20px horizontal inset. */
 
@@ -237,6 +232,11 @@
 
   /* Speech synthesis sits below speech-to-text in the voice Models fold; the
      Preview control and its failure note share one wrapping row. */
+
+  .settings__pane .voice-models__body {
+    display: grid;
+    gap: var(--gap-detail);
+  }
 
   .settings__pane .voice-models__speech {
     display: grid;

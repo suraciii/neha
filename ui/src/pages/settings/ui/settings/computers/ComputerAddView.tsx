@@ -7,7 +7,7 @@ import { t } from "@/shared/i18n";
 import { formatHourlyRate } from "@/shared/lib/usage";
 import Button from "@/shared/ui/Button";
 import CommandSnippet from "@/shared/ui/CommandSnippet";
-import CopyButton from "@/shared/ui/CopyButton";
+import CopyableValue from "@/shared/ui/CopyableValue";
 import Disclosure from "@/shared/ui/Disclosure";
 import { Field, Input } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
@@ -266,16 +266,15 @@ export default function ComputerAddView(props: { ctx: ComputersViewContext }) {
           <Show when={pairToken()}>
             {(current) => (
               <>
-                <div class="computers-add__address">
-                  <span class="field__label">{t("settings.computers.pair.token.label")}</span>
-                  <code class="mono computers-add__address-value">{current().token}</code>
-                  <CopyButton
+                <Field label={t("settings.computers.pair.token.label")}>
+                  <CopyableValue
                     value={current().token}
-                    label={t("settings.computers.pair.token.copy")}
+                    valueClass="computers-add__address-value"
+                    copyLabel={t("settings.computers.pair.token.copy")}
                     copiedLabel={t("settings.computers.pair.token.copied")}
                     failedLabel={t("settings.computers.pair.token.copyFailed")}
                   />
-                </div>
+                </Field>
                 <p class="field__hint">
                   {t("settings.computers.pair.token.expiry", { minutes: tokenMinutes() })}
                 </p>
@@ -308,16 +307,15 @@ export default function ComputerAddView(props: { ctx: ComputersViewContext }) {
               command={`neha computer pair --space ${location.origin}`}
               description="settings.computers.pair.commandHint"
             />
-            <div class="computers-add__address">
-              <span class="field__label">{t("settings.computers.pair.address")}</span>
-              <code class="mono computers-add__address-value">{location.origin}</code>
-              <CopyButton
+            <Field label={t("settings.computers.pair.address")}>
+              <CopyableValue
                 value={location.origin}
-                label={t("settings.computers.pair.copyAddress")}
+                valueClass="computers-add__address-value"
+                copyLabel={t("settings.computers.pair.copyAddress")}
                 copiedLabel={t("settings.computers.pair.addressCopied")}
                 failedLabel={t("settings.computers.pair.addressCopyFailed")}
               />
-            </div>
+            </Field>
             <div class="settings-inline-add">
               <Field label={t("settings.computers.add.code")} forId="computer-pairing-code">
                 <Input

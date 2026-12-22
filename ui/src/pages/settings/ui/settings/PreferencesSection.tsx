@@ -20,13 +20,13 @@ import {
 import type { LabCopyEntry } from "@/shared/lib/flags";
 import { setTheme, type ThemePreference, themePreference } from "@/shared/lib/interaction";
 import Banner from "@/shared/ui/Banner";
-import CheckRow from "@/shared/ui/CheckRow";
 import DetailRow from "@/shared/ui/DetailRow";
+import Disclosure from "@/shared/ui/Disclosure";
 import { Select } from "@/shared/ui/Field";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import Radio from "@/shared/ui/Radio";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
-import Fold from "./Fold";
+import SwitchRow from "@/shared/ui/SwitchRow";
 import LabsGroup, { type LabsFlagsStatus } from "./LabsGroup";
 import SpaceNameEditor from "./SpaceNameEditor";
 import TimeZonePicker from "./TimeZonePicker";
@@ -189,36 +189,46 @@ export default function PreferencesSection(props: {
           </div>
         </Show>
 
-        <Fold
-          label={t("settings.sending.choices")}
-          value={t(sendingChoice().label)}
+        <Disclosure
+          class="settings-fold"
+          summaryClass="settings-fold__summary"
           open={sendingOpen()}
-          onToggle={() => setSendingOpen(!sendingOpen())}
+          onToggle={setSendingOpen}
+          summary={
+            <>
+              <span class="settings-fold__text">
+                <span class="settings-fold__label">{t("settings.sending.choices")}</span>
+              </span>
+              <span class="settings-fold__value">{t(sendingChoice().label)}</span>
+            </>
+          }
         >
-          <div class="rows" role="radiogroup" aria-label={t("settings.sending.choices")}>
-            <For each={SENDING_ORDER}>
-              {(mode) => (
-                <Radio
-                  class="row settings-choice"
-                  name="in_flight_mode"
-                  value={mode}
-                  checked={props.inFlightMode === mode}
-                  disabled={props.busy}
-                  onChange={() => void chooseInFlightMode(mode)}
-                >
-                  <span class="settings-choice__icon">
-                    <Icon name={SENDING_CHOICES[mode].icon} size="sm" />
-                  </span>
-                  <span class="row__text">
-                    <span class="row__name">{t(SENDING_CHOICES[mode].label)}</span>
-                    <span class="row__meta">{t(SENDING_CHOICES[mode].hint)}</span>
-                  </span>
-                </Radio>
-              )}
-            </For>
-          </div>
-          <Show when={error()}>{(key) => <Banner tone="error">{t(key())}</Banner>}</Show>
-        </Fold>
+          <Show when={sendingOpen()}>
+            <div class="rows" role="radiogroup" aria-label={t("settings.sending.choices")}>
+              <For each={SENDING_ORDER}>
+                {(mode) => (
+                  <Radio
+                    class="row settings-choice"
+                    name="in_flight_mode"
+                    value={mode}
+                    checked={props.inFlightMode === mode}
+                    disabled={props.busy}
+                    onChange={() => void chooseInFlightMode(mode)}
+                  >
+                    <span class="settings-choice__icon">
+                      <Icon name={SENDING_CHOICES[mode].icon} size="sm" />
+                    </span>
+                    <span class="row__text">
+                      <span class="row__name">{t(SENDING_CHOICES[mode].label)}</span>
+                      <span class="row__meta">{t(SENDING_CHOICES[mode].hint)}</span>
+                    </span>
+                  </Radio>
+                )}
+              </For>
+            </div>
+            <Show when={error()}>{(key) => <Banner tone="error">{t(key())}</Banner>}</Show>
+          </Show>
+        </Disclosure>
       </div>
     );
   }
@@ -272,7 +282,7 @@ export default function PreferencesSection(props: {
               onChange={changeVoiceMode}
             />
           </DetailRow>
-          <CheckRow
+          <SwitchRow
             label={t("settings.voice.polish")}
             note={t("settings.voice.polishHint")}
             name="dictation_polish"

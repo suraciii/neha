@@ -7,35 +7,6 @@
 
   /* ------------------------------------------------------------ the page --- */
 
-  /* List, details, and form all pad from the same gutter, so their content
-     lines up whichever page is open. */
-  .vault-page__head {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-3);
-    padding: 0 0 var(--sp-3);
-  }
-
-  .vault-page__title {
-    flex: 1;
-    min-width: 0;
-    overflow-wrap: anywhere;
-    font-size: var(--text-title);
-    line-height: 1.35;
-    font-weight: 600;
-  }
-
-  .vault-page__back,
-  .vault-page__action {
-    flex: none;
-  }
-
-  .vault-page__action {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-  }
-
   /* The page is a flex column with the pane's height, so the form grows into
      what its head leaves: a short one still holds its action bar at the bottom
      and a long one scrolls under it. */

@@ -13,11 +13,11 @@ import Button from "@/shared/ui/Button";
 import IconButton from "@/shared/ui/IconButton";
 import "./DialogShell.css";
 
-// The one modal shell: a compact (440px), medium (520px), extra-wide (680px),
-// or wide (1000x720) dialog with a 52px head and a foot whose Cancel stays left
-// of the primary or destructive action. Compact, medium, and extra-wide size to
-// their content; extra-wide caps its height and becomes a near-full phone sheet.
-export type DialogSize = "sm" | "md" | "lg" | "xl";
+// The one modal shell with strictly monotonic sizes: compact (440px), medium
+// (520px), large reading dialog (680px), and wide management surface
+// (1000x720). Compact, medium, and large size to their content; large caps its
+// height and becomes a near-full phone sheet.
+export type DialogSize = "sm" | "md" | "lg" | "wide";
 
 export interface DialogShellProps {
   title?: string;

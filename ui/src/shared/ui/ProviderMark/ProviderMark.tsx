@@ -12,6 +12,7 @@ export interface ProviderMarkProps {
   bare?: boolean;
   /** The neutral mark for an unknown provider; an identity provider uses its shield. */
   fallback?: IconName;
+  class?: string;
 }
 
 export default function ProviderMark(props: ProviderMarkProps) {
@@ -21,6 +22,7 @@ export default function ProviderMark(props: ProviderMarkProps) {
       "provider-mark",
       `provider-mark--${props.size ?? "md"}`,
       props.bare ? "provider-mark--bare" : "",
+      props.class ?? "",
     ]
       .filter(Boolean)
       .join(" ");

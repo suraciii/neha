@@ -19,6 +19,7 @@ import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
 import DialogShell from "@/shared/ui/DialogShell";
+import { Field, Input } from "@/shared/ui/Field";
 import MemberPictures from "@/shared/ui/MemberPictures";
 
 interface GroupRowProps {
@@ -240,22 +241,20 @@ export function NewGroupSheet(props: NewGroupSheetProps) {
         },
       }}
     >
-      <label class="field">
-        <span class="field__label">{t("group.new.name")}</span>
-        <input
-          class="input"
-          ref={input}
+      <Field label={t("group.new.name")}>
+        <Input
+          ref={(element) => {
+            input = element;
+          }}
           name="group_name"
           type="text"
           value={name()}
           placeholder={t("group.new.nameHint")}
           onInput={(event) => setName(event.currentTarget.value)}
         />
-      </label>
-      <label class="field">
-        <span class="field__label">{t("group.new.description")}</span>
-        <input
-          class="input"
+      </Field>
+      <Field label={t("group.new.description")}>
+        <Input
           type="text"
           name="group_description"
           maxlength={280}
@@ -263,7 +262,7 @@ export function NewGroupSheet(props: NewGroupSheetProps) {
           placeholder={t("group.new.descriptionPlaceholder")}
           onInput={(event) => setDescription(event.currentTarget.value)}
         />
-      </label>
+      </Field>
       <Show when={!solo()}>
         <Checkbox
           class="group-sheet__choice"

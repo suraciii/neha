@@ -1,0 +1,35 @@
+@layer primitives {
+  .copyable-value {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+    padding: var(--sp-1) var(--sp-1) var(--sp-1) var(--sp-3);
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    background: var(--sunken);
+  }
+
+  .copyable-value__text {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    color: var(--ink);
+    overflow-wrap: anywhere;
+    user-select: all;
+  }
+
+  .copyable-value__text--sans {
+    font-family: var(--font-sans);
+  }
+
+  .copyable-value__link {
+    user-select: text;
+  }
+
+  .copyable-value__action {
+    flex: none;
+  }
+}

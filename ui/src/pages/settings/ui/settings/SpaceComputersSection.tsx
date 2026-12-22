@@ -6,7 +6,7 @@ import { formatHourlyRate } from "@/shared/lib/usage";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import DetailRow from "@/shared/ui/DetailRow";
-import { Input } from "@/shared/ui/Field";
+import { Field, Input } from "@/shared/ui/Field";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import type { AdminComputer, DesktopCapability, SettingsReadStatus } from "../../model/store";
 import type { createSpaceComputersSectionState } from "./sectionState";
@@ -302,8 +302,13 @@ export default function SpaceComputersSection(props: {
             }
           >
             <div class="field-row">
-              <label class="field" for="desktop-quotas-per-user">
-                <span class="field__label">{t("settings.computers.quotas.perUser")}</span>
+              <Field
+                label={t("settings.computers.quotas.perUser")}
+                forId="desktop-quotas-per-user"
+                hint={perUserQuota() === null ? t("settings.computers.quotas.range") : undefined}
+                hintWarn={perUserQuota() === null}
+                hintId={quotaUserErrorId}
+              >
                 <Input
                   id="desktop-quotas-per-user"
                   ref={setQuotaInput}
@@ -318,14 +323,14 @@ export default function SpaceComputersSection(props: {
                   onInput={(event) => setQuotaUserDraft(event.currentTarget.value)}
                   onKeyDown={onQuotaInputKey}
                 />
-                <Show when={perUserQuota() === null}>
-                  <span class="field__hint field__hint--warn" id={quotaUserErrorId}>
-                    {t("settings.computers.quotas.range")}
-                  </span>
-                </Show>
-              </label>
-              <label class="field" for="desktop-quotas-per-space">
-                <span class="field__label">{t("settings.computers.quotas.perSpace")}</span>
+              </Field>
+              <Field
+                label={t("settings.computers.quotas.perSpace")}
+                forId="desktop-quotas-per-space"
+                hint={perSpaceQuota() === null ? t("settings.computers.quotas.range") : undefined}
+                hintWarn={perSpaceQuota() === null}
+                hintId={quotaSpaceErrorId}
+              >
                 <Input
                   id="desktop-quotas-per-space"
                   type="number"
@@ -339,12 +344,7 @@ export default function SpaceComputersSection(props: {
                   onInput={(event) => setQuotaSpaceDraft(event.currentTarget.value)}
                   onKeyDown={onQuotaInputKey}
                 />
-                <Show when={perSpaceQuota() === null}>
-                  <span class="field__hint field__hint--warn" id={quotaSpaceErrorId}>
-                    {t("settings.computers.quotas.range")}
-                  </span>
-                </Show>
-              </label>
+              </Field>
             </div>
             <Show when={relationInvalid()}>
               <span class="field__hint field__hint--warn" id={quotaRelationErrorId}>
@@ -403,7 +403,7 @@ export default function SpaceComputersSection(props: {
                   <div class="row">
                     <span class="row__text">
                       <span class="row__name">{computer.name}</span>
-                      <span class="chips">
+                      <span class="settings-space-computers__tags">
                         <span class="chip">
                           {computer.space
                             ? t("settings.computers.admin.space")

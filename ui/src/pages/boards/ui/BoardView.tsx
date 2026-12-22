@@ -46,7 +46,7 @@ import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import PageHeader from "@/shared/ui/PageHeader";
 import { LoadingState } from "@/shared/ui/Spinner";
-import TabBar, { Tab } from "@/shared/ui/TabBar";
+import TabBar, { Tab, TabPanel } from "@/shared/ui/TabBar";
 import TaskFormSheet from "@/shared/ui/TaskFormSheet";
 import { BoardTaskFilter, BoardTaskLanes, focusTaskFilterAfterClear } from "@/shared/ui/TaskList";
 import { boardCommandError } from "../model/errors";
@@ -155,7 +155,8 @@ export default function BoardView(props: BoardViewProps) {
   let boardGeneration = 0;
   let taskGeneration = 0;
   let moreTrigger: HTMLButtonElement | undefined;
-  let bodyElement: HTMLDivElement | undefined;
+  let mainPane: HTMLDivElement | undefined;
+  const bodyElement = () => mainPane?.querySelector<HTMLDivElement>(".board-view__body");
   let filterTrigger: HTMLButtonElement | undefined;
   let filterPanel: HTMLDivElement | undefined;
   let returnScroll = 0;
@@ -468,7 +469,7 @@ export default function BoardView(props: BoardViewProps) {
     setDeleteArmed(false);
     setFiltersOpen(false);
     setReturnFocus(null);
-    returnScroll = bodyElement?.scrollTop ?? 0;
+    returnScroll = bodyElement()?.scrollTop ?? 0;
     returnBoard = props.boardId;
     props.onOpenTask(
       task,
@@ -488,7 +489,8 @@ export default function BoardView(props: BoardViewProps) {
           const scroll = returnScroll;
           setReturnFocus(closedTask);
           window.setTimeout(() => {
-            if (tab() === "tasks" && bodyElement?.isConnected) bodyElement.scrollTop = scroll;
+            const body = bodyElement();
+            if (tab() === "tasks" && body?.isConnected) body.scrollTop = scroll;
           }, 0);
         },
       },
@@ -506,11 +508,11 @@ export default function BoardView(props: BoardViewProps) {
       return;
     }
     const findCard = () =>
-      [...(bodyElement?.querySelectorAll<HTMLButtonElement>("[data-task]") ?? [])].find(
+      [...(bodyElement()?.querySelectorAll<HTMLButtonElement>("[data-task]") ?? [])].find(
         (known) => known.dataset.task === taskId,
       ) ?? null;
     const focusList = () => {
-      bodyElement?.querySelector<HTMLElement>(".board-lanes")?.focus();
+      bodyElement()?.querySelector<HTMLElement>(".board-lanes")?.focus();
     };
     const card = findCard();
     if (card) {
@@ -823,7 +825,12 @@ export default function BoardView(props: BoardViewProps) {
     >
       {(current) => (
         <section class="boards-page board-view" data-tab={tab()} aria-label={current().name}>
-          <div class="board-view__mainpane">
+          <div
+            class="board-view__mainpane"
+            ref={(element) => {
+              mainPane = element;
+            }}
+          >
             <PageHeader
               class="board-view__head"
               measure="wide"
@@ -1060,14 +1067,10 @@ export default function BoardView(props: BoardViewProps) {
                 />
               </Show>
             </div>
-            <div
+            <TabPanel
               class="board-view__body"
               id={`board-panel-${tab()}`}
-              role="tabpanel"
-              aria-labelledby={`board-tab-${tab()}`}
-              ref={(element) => {
-                bodyElement = element;
-              }}
+              labelledBy={`board-tab-${tab()}`}
             >
               <Show when={tab() === "tasks"}>
                 <Show when={tasksError()}>
@@ -1164,7 +1167,7 @@ export default function BoardView(props: BoardViewProps) {
                   focusPage={libraryPage()}
                 />
               </Show>
-            </div>
+            </TabPanel>
           </div>
 
           <Show when={requestQueue.open()}>

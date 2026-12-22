@@ -115,8 +115,14 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+function foldSummary(view: ReturnType<typeof render>): HTMLElement {
+  const summary = view.container.querySelector<HTMLElement>("summary.disclosure__trigger");
+  if (!summary) throw new Error("no Voice models disclosure summary");
+  return summary;
+}
+
 function openFold(view: ReturnType<typeof render>) {
-  flush(() => fireEvent.click(view.getByRole("button", { name: /Voice models/ })));
+  flush(() => fireEvent.click(foldSummary(view)));
 }
 
 async function loadSelect(view: ReturnType<typeof render>): Promise<HTMLSelectElement> {
@@ -143,7 +149,7 @@ describe("VoiceModelsFold", () => {
     const voice = vi.spyOn(api, "voiceConfig").mockReturnValue(pending.promise);
     const view = render(() => <VoiceModelsFold />);
 
-    const summary = view.getByRole("button", { name: /Voice models/ });
+    const summary = foldSummary(view);
     expect(voice).not.toHaveBeenCalled();
     expect(summary.getAttribute("aria-expanded")).toBe("false");
     expect(summary.textContent).toContain("Auto");
@@ -182,16 +188,12 @@ describe("VoiceModelsFold", () => {
       providerId: "p-groq",
       modelId: "m-whisper",
     });
-    expect(view.getByRole("button", { name: /Voice models/ }).textContent).toContain(
-      "Whisper Large v3 Turbo",
-    );
+    expect(foldSummary(view).textContent).toContain("Whisper Large v3 Turbo");
 
     flush(() => fireEvent.change(select, { target: { value: "auto" } }));
     expect(dictationVoiceChoice()).toBeNull();
     expect(localStorage.getItem("neha.voice.dictation.stt")).toBeNull();
-    expect(view.getByRole("button", { name: /Voice models/ }).textContent).toContain(
-      "Auto · OpenAI · GPT-4o Transcribe",
-    );
+    expect(foldSummary(view).textContent).toContain("Auto · OpenAI · GPT-4o Transcribe");
   });
 
   it("keeps a saved choice that is still offered and clears one that is not", async () => {
@@ -204,23 +206,17 @@ describe("VoiceModelsFold", () => {
     );
     expect(select.value).toBe(groqOption?.value);
     expect(dictationVoiceChoice()).toEqual({ providerId: "p-groq", modelId: "m-whisper" });
-    expect(kept.getByRole("button", { name: /Voice models/ }).textContent).toContain(
-      "Whisper Large v3 Turbo",
-    );
+    expect(foldSummary(kept).textContent).toContain("Whisper Large v3 Turbo");
     kept.unmount();
 
     setDictationVoiceChoice({ providerId: "p-gone", modelId: "m-gone" });
     const stale = render(() => <VoiceModelsFold />);
-    expect(stale.getByRole("button", { name: /Voice models/ }).textContent).toContain(
-      "Chosen model",
-    );
+    expect(foldSummary(stale).textContent).toContain("Chosen model");
     const staleSelect = await loadSelect(stale);
     expect(staleSelect.value).toBe("auto");
     expect(dictationVoiceChoice()).toBeNull();
     expect(localStorage.getItem("neha.voice.dictation.stt")).toBeNull();
-    expect(stale.getByRole("button", { name: /Voice models/ }).textContent).toContain(
-      "Auto · OpenAI · GPT-4o Transcribe",
-    );
+    expect(foldSummary(stale).textContent).toContain("Auto · OpenAI · GPT-4o Transcribe");
   });
 
   it("guides the reader to Models when none is available and refreshes the read", async () => {
@@ -230,9 +226,7 @@ describe("VoiceModelsFold", () => {
     const view = render(() => <VoiceModelsFold />);
     openFold(view);
     await waitFor(() =>
-      expect(view.getByRole("button", { name: /Voice models/ }).textContent).toContain(
-        "No usable voice model yet",
-      ),
+      expect(foldSummary(view).textContent).toContain("No usable voice model yet"),
     );
     expect(view.getByText(/Connect a Provider that supports speech-to-text/)).toBeTruthy();
     expect(view.queryByRole("combobox")).toBeNull();
@@ -287,9 +281,7 @@ describe("VoiceModelsFold speech synthesis", () => {
       "Groq · PlayAI TTS · Space",
     ]);
     expect(view.getByText("Used automatically right now: OpenAI · TTS 1")).toBeTruthy();
-    expect(view.getByRole("button", { name: /Voice models/ }).textContent).toContain(
-      "Auto · OpenAI · TTS 1",
-    );
+    expect(foldSummary(view).textContent).toContain("Auto · OpenAI · TTS 1");
     expect(view.getByRole("button", { name: "Preview" })).toBeTruthy();
   });
 
@@ -308,14 +300,12 @@ describe("VoiceModelsFold speech synthesis", () => {
       providerId: "p-groq",
       modelId: "m-tts-2",
     });
-    expect(view.getByRole("button", { name: /Voice models/ }).textContent).toContain("PlayAI TTS");
+    expect(foldSummary(view).textContent).toContain("PlayAI TTS");
 
     flush(() => fireEvent.change(select, { target: { value: "auto" } }));
     expect(speechVoiceChoice()).toBeNull();
     expect(localStorage.getItem("neha.voice.speech.tts")).toBeNull();
-    expect(view.getByRole("button", { name: /Voice models/ }).textContent).toContain(
-      "Auto · OpenAI · TTS 1",
-    );
+    expect(foldSummary(view).textContent).toContain("Auto · OpenAI · TTS 1");
   });
 
   it("keeps a saved speech choice that is still offered and clears one that is not", async () => {
@@ -378,7 +368,7 @@ describe("VoiceModelsFold speech synthesis", () => {
     await loadSpeech(view);
     flush(() => fireEvent.click(view.getByRole("button", { name: "Preview" })));
     flush(() => emitSpeech({ status: "playing" }));
-    flush(() => fireEvent.click(view.getByRole("button", { name: /Voice models/ })));
+    openFold(view);
     expect(vi.mocked(stopSpeak)).toHaveBeenCalledTimes(1);
 
     // Reopen and start another sample; leaving the page stops it too.

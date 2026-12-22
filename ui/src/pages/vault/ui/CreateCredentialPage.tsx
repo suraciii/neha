@@ -16,8 +16,9 @@ import {
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
-import { Input, Select } from "@/shared/ui/Field";
+import { Field, Input, Select } from "@/shared/ui/Field";
 import IconButton from "@/shared/ui/IconButton";
+import PageHeader from "@/shared/ui/PageHeader";
 import SubpageFormFoot from "@/shared/ui/SubpageFormFoot";
 import VaultFieldForm from "@/shared/ui/VaultFieldForm";
 import {
@@ -31,7 +32,6 @@ import {
 import { vaultCreateTitle } from "../model/display";
 import { validVaultName, vaultNameFromLabel } from "../model/templates";
 import BotAccessFields from "./BotAccessFields";
-import VaultPageHead from "./VaultPageHead";
 
 // The public values a built-in template's form starts with. The Space's
 // schemas carry these defaults; the form needs them before the first write, so
@@ -297,7 +297,9 @@ export default function CreateCredentialPage(props: {
   return (
     <>
       <Show when={props.showHead}>
-        <VaultPageHead
+        <PageHeader
+          variant="subpage"
+          backLabel={t("settings.back")}
           backDisabled={props.busy}
           title={vaultCreateTitle(template())}
           onBack={props.onBack}
@@ -307,7 +309,11 @@ export default function CreateCredentialPage(props: {
         <div class="vault-page__body vault-form" data-vault-create>
           <div class="vault-form__details">
             <div class="field-row">
-              <div class="field">
+              <Field
+                forId="vault-create-label"
+                error={formErrors().label}
+                errorId="vault-create-label-error"
+              >
                 <label class="field__label" for="vault-create-label">
                   {t("vault.field.label")} <span aria-hidden="true">*</span>
                 </label>
@@ -315,11 +321,9 @@ export default function CreateCredentialPage(props: {
                   id="vault-create-label"
                   name="vault_create_label"
                   ariaRequired
-                  ariaDescribedBy={formErrors().label ? "vault-create-label-error" : undefined}
                   value={label()}
                   maxlength={80}
                   disabled={props.busy}
-                  ariaInvalid={formErrors().label !== undefined}
                   onInput={(event) => {
                     const next = event.currentTarget.value;
                     setLabel(next);
@@ -331,15 +335,14 @@ export default function CreateCredentialPage(props: {
                     }));
                   }}
                 />
-                <Show when={formErrors().label}>
-                  {(text) => (
-                    <p class="field__error" id="vault-create-label-error" role="alert">
-                      {text()}
-                    </p>
-                  )}
-                </Show>
-              </div>
-              <div class="field">
+              </Field>
+              <Field
+                forId="vault-create-name"
+                hint={formErrors().name ? undefined : t("vault.field.name.hint")}
+                hintId="vault-create-name-hint"
+                error={formErrors().name}
+                errorId="vault-create-name-error"
+              >
                 <label class="field__label" for="vault-create-name">
                   {t("vault.field.name")} <span aria-hidden="true">*</span>
                 </label>
@@ -352,34 +355,22 @@ export default function CreateCredentialPage(props: {
                   value={name()}
                   maxlength={64}
                   disabled={props.busy}
-                  ariaInvalid={formErrors().name !== undefined}
-                  ariaDescribedBy={
-                    formErrors().name ? "vault-create-name-error" : "vault-create-name-hint"
-                  }
                   onInput={(event) => {
                     setNameEdited(true);
                     setName(event.currentTarget.value);
                     setFormErrors((current) => ({ ...current, name: undefined }));
                   }}
                 />
-                <Show
-                  when={formErrors().name}
-                  fallback={
-                    <span class="field__hint" id="vault-create-name-hint">
-                      {t("vault.field.name.hint")}
-                    </span>
-                  }
-                >
-                  {(text) => (
-                    <p class="field__error" id="vault-create-name-error" role="alert">
-                      {text()}
-                    </p>
-                  )}
-                </Show>
-              </div>
+              </Field>
             </div>
 
-            <div class="field">
+            <Field
+              forId="vault-create-hint"
+              hint={formErrors().hint ? undefined : t("vault.field.hint.hint")}
+              hintId="vault-create-hint-help"
+              error={formErrors().hint}
+              errorId="vault-create-hint-error"
+            >
               <label class="field__label" for="vault-create-hint">
                 {t("vault.field.hint")} <span aria-hidden="true">*</span>
               </label>
@@ -387,33 +378,15 @@ export default function CreateCredentialPage(props: {
                 id="vault-create-hint"
                 name="vault_create_hint"
                 ariaRequired
-                ariaDescribedBy={
-                  formErrors().hint ? "vault-create-hint-error" : "vault-create-hint-help"
-                }
                 value={hint()}
                 maxlength={200}
                 disabled={props.busy}
-                ariaInvalid={formErrors().hint !== undefined}
                 onInput={(event) => {
                   setHint(event.currentTarget.value);
                   setFormErrors((current) => ({ ...current, hint: undefined }));
                 }}
               />
-              <Show
-                when={formErrors().hint}
-                fallback={
-                  <span class="field__hint" id="vault-create-hint-help">
-                    {t("vault.field.hint.hint")}
-                  </span>
-                }
-              >
-                {(text) => (
-                  <p class="field__error" id="vault-create-hint-error" role="alert">
-                    {text()}
-                  </p>
-                )}
-              </Show>
-            </div>
+            </Field>
           </div>
 
           <div class="vault-form__section">
@@ -452,10 +425,7 @@ export default function CreateCredentialPage(props: {
                         {t("vault.custom.row", { number: index + 1 })}
                       </legend>
                       <div class="field-row">
-                        <div class="field">
-                          <label class="field__label" for={fieldId("key")}>
-                            {t("vault.custom.key")}
-                          </label>
+                        <Field label={t("vault.custom.key")} forId={fieldId("key")}>
                           <Input
                             id={fieldId("key")}
                             name={`vault_custom_key_${row().id}`}
@@ -468,11 +438,8 @@ export default function CreateCredentialPage(props: {
                               updateRow(row().id, { key: event.currentTarget.value })
                             }
                           />
-                        </div>
-                        <div class="field">
-                          <label class="field__label" for={fieldId("title")}>
-                            {t("vault.custom.fieldTitle")}
-                          </label>
+                        </Field>
+                        <Field label={t("vault.custom.fieldTitle")} forId={fieldId("title")}>
                           <Input
                             id={fieldId("title")}
                             name={`vault_custom_title_${row().id}`}
@@ -484,13 +451,10 @@ export default function CreateCredentialPage(props: {
                               updateRow(row().id, { title: event.currentTarget.value })
                             }
                           />
-                        </div>
+                        </Field>
                       </div>
                       <div class="field-row vault-builder__fields">
-                        <div class="field">
-                          <label class="field__label" for={fieldId("type")}>
-                            {t("vault.custom.type")}
-                          </label>
+                        <Field label={t("vault.custom.type")} forId={fieldId("type")}>
                           <Select
                             id={fieldId("type")}
                             name={`vault_custom_type_${row().id}`}
@@ -507,12 +471,9 @@ export default function CreateCredentialPage(props: {
                               {(type) => <option value={type}>{typeLabel(type)}</option>}
                             </For>
                           </Select>
-                        </div>
+                        </Field>
                         <Show when={!row().secret}>
-                          <div class="field">
-                            <label class="field__label" for={fieldId("default")}>
-                              {t("vault.custom.default")}
-                            </label>
+                          <Field label={t("vault.custom.default")} forId={fieldId("default")}>
                             <Show
                               when={row().type === "boolean"}
                               fallback={
@@ -543,32 +504,27 @@ export default function CreateCredentialPage(props: {
                                 <option value="false">{t("vault.value.false")}</option>
                               </Select>
                             </Show>
-                          </div>
+                          </Field>
                         </Show>
                       </div>
                       <Show when={!row().secret && row().type === "string"}>
-                        <div class="field">
-                          <label class="field__label" for={fieldId("choices")}>
-                            {t("vault.custom.choices")}
-                          </label>
+                        <Field
+                          label={t("vault.custom.choices")}
+                          forId={fieldId("choices")}
+                          hint={t("vault.custom.choices.hint")}
+                          hintId={fieldId("choices-hint")}
+                        >
                           <Input
                             id={fieldId("choices")}
                             name={`vault_custom_choices_${row().id}`}
                             value={row().choices}
                             disabled={props.busy}
-                            ariaDescribedBy={
-                              errorText()
-                                ? `${fieldId("choices-hint")} ${fieldId("error")}`
-                                : fieldId("choices-hint")
-                            }
+                            ariaDescribedBy={describedBy()}
                             onInput={(event) =>
                               updateRow(row().id, { choices: event.currentTarget.value })
                             }
                           />
-                          <span class="field__hint" id={fieldId("choices-hint")}>
-                            {t("vault.custom.choices.hint")}
-                          </span>
-                        </div>
+                        </Field>
                       </Show>
                       <div class="vault-builder__flags">
                         <Checkbox

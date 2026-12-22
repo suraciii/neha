@@ -551,10 +551,8 @@ function isDotShape(declarations: Declaration[]): boolean {
 // declare its height or pill shape. Co-located primitive sheets are not a
 // blanket exemption: a page-shaped shared component may not clone the pill.
 const BADGE_SHELL_OWNERS = new Set([
-  "shared/styles/primitives.css",
   "shared/ui/Badge/Badge.css",
   "shared/ui/FilterChip/FilterChip.css",
-  "shared/ui/StatePill/StatePill.css",
   "shared/ui/TabBar/TabBar.css",
 ]);
 
@@ -1207,8 +1205,6 @@ const SHARED_CONTROL_CLASSES = [
   "combobox__option",
   "dialog__close",
   "page__back",
-  "row__edit",
-  "row__remove",
   "search-input__clear",
   "search-input__field",
   "bpe__colour",
@@ -1232,7 +1228,7 @@ const SHARED_CONTROL_CLASSES = [
 // Primitive modifiers belong to the same control family: `.input--sm`,
 // `.btn--danger`, and `.icon-btn--circle` are the same control.
 const CONTROL_CLASS_PATTERN =
-  /^(?:btn|icon-btn|input|tab-pill|segmented__item|disclosure__trigger|switch|check|radio|locale-switch|password-input__toggle|copy-button|action-menu__item|combobox__option|dialog__close|page__back|row__(?:edit|remove)|search-input__(?:field|clear))(?:--|$)|^(?:chip--button|switch__input|locale-switch__select)$/;
+  /^(?:btn|icon-btn|input|tab-pill|segmented__item|disclosure__trigger|switch|check|radio|locale-switch|password-input__toggle|copy-button|action-menu__item|combobox__option|dialog__close|page__back|search-input__(?:field|clear))(?:--|$)|^(?:chip--button|switch__input|locale-switch__select)$/;
 
 // A plain `.chip` or `.row` can be a static badge or a list row; the classes
 // that make them interactive are the `--button`/specific role classes above.
@@ -1254,7 +1250,7 @@ const CONTROL_COMPONENTS = new Set([
   "MenuPanel",
   "MenuItem",
   "InlineConfirm",
-  "CheckRow",
+  "SwitchRow",
   "Tab",
   "FilterChip",
   "Input",
@@ -1948,8 +1944,8 @@ const ANIMATION_WHITELIST: readonly {
     value: "spinner-rotate 0.8s linear infinite",
   },
   {
-    path: "shared/ui/StatePill/StatePill.css",
-    selector: ".state-pill--running .state-pill__dot",
+    path: "shared/ui/Badge/Badge.css",
+    selector: ".badge--pulse .badge__dot",
     prop: "animation",
     value: "state-pill-pulse 1.4s var(--ease-soft) infinite",
   },

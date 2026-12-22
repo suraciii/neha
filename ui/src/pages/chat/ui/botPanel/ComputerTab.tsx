@@ -19,12 +19,12 @@ import {
   isCurrentComputer,
 } from "@/shared/lib/computers";
 import Button from "@/shared/ui/Button";
-import CheckRow from "@/shared/ui/CheckRow";
 import Row from "@/shared/ui/DetailRow";
-import { Input, Select } from "@/shared/ui/Field";
+import { Field, Input, Select } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import SwitchRow from "@/shared/ui/SwitchRow";
 import type { Draft } from "../../model/botPanel";
 import {
   computerIsOwnMachine,
@@ -601,30 +601,32 @@ export default function ComputerTab(props: ComputerTabProps) {
             fallback={<p class="bot-section__note">{t("botGrants.add.none")}</p>}
           >
             <form
-              class="field"
               onSubmit={(event) => {
                 event.preventDefault();
                 void addGrant();
               }}
             >
-              <span class="field__label">{t("botGrants.add")}</span>
-              <div class="field-row">
-                <Select
-                  name="grant_computer"
-                  ariaLabel={t("botGrants.add.choose")}
-                  value={grantChoice()}
-                  disabled={grantBusy()}
-                  onChange={(event) => setGrantChoice(event.currentTarget.value)}
-                >
-                  <option value="">{t("botGrants.add.choose")}</option>
-                  <For each={candidates()}>
-                    {(candidate) => <option value={candidate.id}>{displayName(candidate)}</option>}
-                  </For>
-                </Select>
-                <Button type="submit" disabled={grantBusy() || grantChoice() === ""}>
-                  {t("botGrants.add.action")}
-                </Button>
-              </div>
+              <Field label={t("botGrants.add")}>
+                <div class="field-row">
+                  <Select
+                    name="grant_computer"
+                    ariaLabel={t("botGrants.add.choose")}
+                    value={grantChoice()}
+                    disabled={grantBusy()}
+                    onChange={(event) => setGrantChoice(event.currentTarget.value)}
+                  >
+                    <option value="">{t("botGrants.add.choose")}</option>
+                    <For each={candidates()}>
+                      {(candidate) => (
+                        <option value={candidate.id}>{displayName(candidate)}</option>
+                      )}
+                    </For>
+                  </Select>
+                  <Button type="submit" disabled={grantBusy() || grantChoice() === ""}>
+                    {t("botGrants.add.action")}
+                  </Button>
+                </div>
+              </Field>
             </form>
           </Show>
 
@@ -673,7 +675,7 @@ export default function ComputerTab(props: ComputerTabProps) {
           >
             <div class="detail-list" ref={fullAccessWrap}>
               <Show when={fullOpen() || props.bot().full_access}>
-                <CheckRow
+                <SwitchRow
                   label={t("bot.fullAccess.label")}
                   note={t("bot.fullAccess.note")}
                   name="full_access"
@@ -749,27 +751,26 @@ export default function ComputerTab(props: ComputerTabProps) {
               fallback={<p class="bot-section__note">{t("bot.access.machine")}</p>}
             >
               <form
-                class="field"
                 onSubmit={(event) => {
                   event.preventDefault();
                   void props.addGrant();
                 }}
               >
-                <span class="field__label">{t("bot.folders.add")}</span>
-                <div class="field-row">
-                  <Input
-                    class="mono"
-                    name="grant_path"
-                    ariaLabel={t("bot.folders.add")}
-                    placeholder={t("bot.folders.placeholder")}
-                    value={props.grant()}
-                    onInput={(event) => props.patch({ grant: event.currentTarget.value })}
-                  />
-                  <Button type="submit" disabled={props.busy() || props.grant().trim() === ""}>
-                    {props.busy() ? t("bot.folders.adding") : t("common.add")}
-                  </Button>
-                </div>
-                <span class="field__hint">{t("bot.folders.hint")}</span>
+                <Field label={t("bot.folders.add")} hint={t("bot.folders.hint")}>
+                  <div class="field-row">
+                    <Input
+                      class="mono"
+                      name="grant_path"
+                      ariaLabel={t("bot.folders.add")}
+                      placeholder={t("bot.folders.placeholder")}
+                      value={props.grant()}
+                      onInput={(event) => props.patch({ grant: event.currentTarget.value })}
+                    />
+                    <Button type="submit" disabled={props.busy() || props.grant().trim() === ""}>
+                      {props.busy() ? t("bot.folders.adding") : t("common.add")}
+                    </Button>
+                  </div>
+                </Field>
               </form>
             </Show>
 
@@ -801,27 +802,29 @@ export default function ComputerTab(props: ComputerTabProps) {
             </Show>
             <Show when={grantsOpen()}>
               <form
-                class="field"
                 onSubmit={(event) => {
                   event.preventDefault();
                   void props.addReadGrant();
                 }}
               >
-                <span class="field__label">{t("bot.folders.addRead")}</span>
-                <div class="field-row">
-                  <Input
-                    class="mono"
-                    name="read_grant_path"
-                    ariaLabel={t("bot.folders.addRead")}
-                    placeholder={t("bot.folders.placeholder")}
-                    value={props.readGrant()}
-                    onInput={(event) => props.patch({ readGrant: event.currentTarget.value })}
-                  />
-                  <Button type="submit" disabled={props.busy() || props.readGrant().trim() === ""}>
-                    {props.busy() ? t("bot.folders.adding") : t("common.add")}
-                  </Button>
-                </div>
-                <span class="field__hint">{t("bot.folders.readHint")}</span>
+                <Field label={t("bot.folders.addRead")} hint={t("bot.folders.readHint")}>
+                  <div class="field-row">
+                    <Input
+                      class="mono"
+                      name="read_grant_path"
+                      ariaLabel={t("bot.folders.addRead")}
+                      placeholder={t("bot.folders.placeholder")}
+                      value={props.readGrant()}
+                      onInput={(event) => props.patch({ readGrant: event.currentTarget.value })}
+                    />
+                    <Button
+                      type="submit"
+                      disabled={props.busy() || props.readGrant().trim() === ""}
+                    >
+                      {props.busy() ? t("bot.folders.adding") : t("common.add")}
+                    </Button>
+                  </div>
+                </Field>
               </form>
             </Show>
           </Show>
