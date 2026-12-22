@@ -1535,6 +1535,11 @@ async fn catch_up_projections(
             &state.used_bot_workspace_dir_owners_by_computer,
         )
         .await?;
+        crate::projection::writer::write_used_bot_workspace_dirs_complete_seq(
+            &mut DbExec::Sqlite(&mut transaction),
+            last,
+        )
+        .await?;
         transaction.commit().await.map_err(|error| {
             SqlError::CommitUnknown(format!("SQLite catch-up marker failed: {error}"))
         })?;

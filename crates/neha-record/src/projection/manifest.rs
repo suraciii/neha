@@ -134,6 +134,15 @@ pub struct ProjectionMetadata {
     /// The last Bot that reserved each folder per Computer
     /// (`meta.used_bot_workspace_dir_owners_by_computer`).
     pub used_bot_workspace_dir_owners_by_computer: BTreeMap<Id, BTreeMap<String, Id>>,
+    /// The projection cursor at which the per-Computer folder map and owner
+    /// history were last known complete (`meta.used_bot_workspace_dirs_complete_seq`).
+    ///
+    /// N-1 writers do not advance this watermark, even when they move or
+    /// delete a Bot and only update the flat list. A missing or lower value
+    /// means the flat names may have history the per-Computer maps cannot
+    /// prove, so hydration reserves them conservatively over existing
+    /// Computers.
+    pub used_bot_workspace_dirs_complete_seq: Option<Seq>,
     /// Highest rule sequence covered by a completed legacy Computer MCP rule
     /// repair pass (`meta.legacy_computer_mcp_rules_repaired_seq`).
     ///
@@ -257,7 +266,8 @@ impl ProjectionMetadata {
                 // the existing Computers instead of letting a live Bot's
                 // current Computer claim the name away from that history.
                 let legacy_workspace_reservations =
-                    self.used_bot_workspace_dirs_by_computer.is_empty()
+                    self.used_bot_workspace_dirs_complete_seq != Some(cursor.seq())
+                        || self.used_bot_workspace_dirs_by_computer.is_empty()
                         || self.used_bot_workspace_dir_owners_by_computer.is_empty()
                         || self.used_bot_workspace_dirs.iter().any(|directory| {
                             let in_map = self.used_bot_workspace_dirs_by_computer.values().any(
@@ -566,6 +576,7 @@ mod tests {
                 used_bot_workspace_dirs: Vec::new(),
                 used_bot_workspace_dirs_by_computer: BTreeMap::new(),
                 used_bot_workspace_dir_owners_by_computer: BTreeMap::new(),
+                used_bot_workspace_dirs_complete_seq: None,
                 legacy_computer_mcp_rules_repaired_seq: None,
             };
             assert!(
@@ -666,6 +677,7 @@ mod tests {
             used_bot_workspace_dirs: vec!["Scout".to_owned()],
             used_bot_workspace_dirs_by_computer: BTreeMap::new(),
             used_bot_workspace_dir_owners_by_computer: BTreeMap::new(),
+            used_bot_workspace_dirs_complete_seq: None,
             legacy_computer_mcp_rules_repaired_seq: None,
         };
         let HydratedProjectionTrust::Trusted(state) =
@@ -770,6 +782,7 @@ mod tests {
             used_bot_workspace_dirs: vec!["Other".to_owned(), "Scout".to_owned()],
             used_bot_workspace_dirs_by_computer: BTreeMap::from([(second, second_map)]),
             used_bot_workspace_dir_owners_by_computer: BTreeMap::from([(second, second_owners)]),
+            used_bot_workspace_dirs_complete_seq: None,
             legacy_computer_mcp_rules_repaired_seq: None,
         };
         let HydratedProjectionTrust::Trusted(state) =
@@ -892,7 +905,12 @@ mod tests {
                     ("scout".to_owned(), scout_bot),
                 ]),
             )]),
+            used_bot_workspace_dirs_complete_seq: Some(Seq::from_i64(5).unwrap()),
             legacy_computer_mcp_rules_repaired_seq: None,
+        };
+        let stale = ProjectionMetadata {
+            used_bot_workspace_dirs_complete_seq: Some(Seq::from_i64(4).unwrap()),
+            ..metadata.clone()
         };
         let HydratedProjectionTrust::Trusted(state) =
             metadata.trust_and_hydrate(MAX_AUTHORITY_KIND_VERSION)
@@ -912,6 +930,26 @@ mod tests {
                     .contains("other")
             );
         }
+        // A lagging watermark means an N-1 writer may have moved or deleted
+        // the Bot through a Computer that the raw maps already contain. Even
+        // with complete-looking maps,hydration must reserve the flat names on
+        // every existing Computer until a new Pod persists the repaired maps.
+        let HydratedProjectionTrust::Trusted(state) =
+            stale.trust_and_hydrate(MAX_AUTHORITY_KIND_VERSION)
+        else {
+            panic!("the stale-marker record should hydrate");
+        };
+        assert!(
+            state
+                .used_bot_workspace_dirs_for_computer(first)
+                .contains("scout"),
+            "a stale watermark must conservatively reserve the flat names"
+        );
+        assert!(
+            state
+                .used_bot_workspace_dirs_for_computer(fresh)
+                .contains("scout")
+        );
     }
 
     #[test]
@@ -937,6 +975,7 @@ mod tests {
             used_bot_workspace_dirs: Vec::new(),
             used_bot_workspace_dirs_by_computer: BTreeMap::new(),
             used_bot_workspace_dir_owners_by_computer: BTreeMap::new(),
+            used_bot_workspace_dirs_complete_seq: None,
             legacy_computer_mcp_rules_repaired_seq: None,
         };
         let valid_hot = |updated_seq: i64| HotProjectionRows {
@@ -1307,6 +1346,7 @@ mod tests {
             used_bot_workspace_dirs: Vec::new(),
             used_bot_workspace_dirs_by_computer: BTreeMap::new(),
             used_bot_workspace_dir_owners_by_computer: BTreeMap::new(),
+            used_bot_workspace_dirs_complete_seq: None,
             legacy_computer_mcp_rules_repaired_seq: None,
         };
         assert!(catchup.needs_cache_validation(MAX_AUTHORITY_KIND_VERSION));

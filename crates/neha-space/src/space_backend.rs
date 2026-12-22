@@ -273,6 +273,7 @@ impl SqliteSpaceBackend {
             BTreeMap::new();
         let mut used_bot_workspace_dir_owners_by_computer: BTreeMap<Id, BTreeMap<String, Id>> =
             BTreeMap::new();
+        let mut used_bot_workspace_dirs_complete_seq = None;
         let mut legacy_computer_mcp_rules_repaired_seq = None;
         for row in rows {
             let key: String = row.try_get("key")?;
@@ -306,6 +307,9 @@ impl SqliteSpaceBackend {
                 "used_bot_workspace_dir_owners_by_computer" => {
                     used_bot_workspace_dir_owners_by_computer =
                         serde_json::from_str(&value).unwrap_or_default();
+                }
+                "used_bot_workspace_dirs_complete_seq" => {
+                    used_bot_workspace_dirs_complete_seq = parse_ascii_seq(&value);
                 }
                 "legacy_computer_mcp_rules_repaired_seq" => {
                     let Some(parsed) = parse_ascii_seq(&value) else {
@@ -342,6 +346,7 @@ impl SqliteSpaceBackend {
             used_bot_workspace_dirs,
             used_bot_workspace_dirs_by_computer,
             used_bot_workspace_dir_owners_by_computer,
+            used_bot_workspace_dirs_complete_seq,
             legacy_computer_mcp_rules_repaired_seq,
         }))
     }

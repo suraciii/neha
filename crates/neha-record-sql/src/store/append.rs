@@ -239,6 +239,10 @@ pub async fn append_in_tx(
             )
             .await?;
         }
+        if let Some(seq) = plan.used_bot_workspace_dirs_complete_seq() {
+            crate::projection::writer::write_used_bot_workspace_dirs_complete_seq(exec, seq)
+                .await?;
+        }
     } else {
         // Raw record appends remain available to fixtures, but they cannot
         // leave a trustworthy marker over events the projection writer did

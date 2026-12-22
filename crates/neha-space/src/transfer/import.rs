@@ -39,9 +39,9 @@ use tokio::io::AsyncRead;
 
 use super::format::{
     ArchiveEntryKind, ArchiveReader, BlobKind, EXPORT_TABLES, ExportManifest, MAX_IMPORT_ACCOUNTS,
-    MAX_IMPORT_ACTIVE_RUNS, MAX_IMPORT_ROWS, MAX_IMPORT_SPACE_USERS, MAX_JSONL_LINE_BYTES,
-    PASSWORD_HASH_PLACEHOLDER, TransferError, content_blob_path, hex_lower, is_sha256_hex,
-    plugin_blob_path, validate_manifest,
+    MAX_IMPORT_ACTIVE_RUNS, MAX_IMPORT_BOTS, MAX_IMPORT_ROWS, MAX_IMPORT_SPACE_USERS,
+    MAX_JSONL_LINE_BYTES, PASSWORD_HASH_PLACEHOLDER, TransferError, content_blob_path, hex_lower,
+    is_sha256_hex, plugin_blob_path, validate_manifest,
 };
 
 /// The manifest marker this build writes for an imported Space.
@@ -1647,6 +1647,11 @@ async fn consume_archive<R: AsyncRead + Unpin>(
                         "space_users" if space_users.len() >= MAX_IMPORT_SPACE_USERS => {
                             return Err(archive_error(format!(
                                 "archive carries more than {MAX_IMPORT_SPACE_USERS} space_users rows"
+                            )));
+                        }
+                        "bots" if bots.len() >= MAX_IMPORT_BOTS => {
+                            return Err(archive_error(format!(
+                                "archive carries more than {MAX_IMPORT_BOTS} bots rows"
                             )));
                         }
                         _ => {}

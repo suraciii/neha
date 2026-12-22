@@ -121,6 +121,10 @@ pub struct CommitPlan {
     /// captured beside the folder maps so a move or deletion keeps its owner.
     used_bot_workspace_dir_owners_by_computer:
         Option<std::collections::BTreeMap<Id, std::collections::BTreeMap<String, Id>>>,
+    /// The cursor at which the per-Computer folder maps above are complete.
+    /// N-1 writers do not advance it, so its absence or lag proves that flat
+    /// names may have history the maps cannot reconstruct.
+    used_bot_workspace_dirs_complete_seq: Option<Seq>,
 }
 
 struct PlanProjectionBase<'a> {
@@ -374,24 +378,22 @@ impl CommitPlan {
             .as_ref()
             .unwrap_or(wakeup)
             .next_wakeup_at(&overlay, now);
-        let persist_used_bot_workspace_dirs = expected_seq == Seq::ZERO
-            || events.iter().any(|event| {
-                matches!(
-                    event.kind,
-                    neha::record::EventKind::ComputerCreated
-                        | neha::record::EventKind::BotCreated
-                        | neha::record::EventKind::BotDeleted
-                        | neha::record::EventKind::BotMoved
-                )
-            });
-        let used_bot_workspace_dirs = persist_used_bot_workspace_dirs
-            .then(|| crate::state::StateCollections::used_bot_workspace_dirs(&overlay));
-        let used_bot_workspace_dirs_by_computer = persist_used_bot_workspace_dirs
-            .then(|| crate::state::StateCollections::used_bot_workspace_dirs_by_computer(&overlay));
-        let used_bot_workspace_dir_owners_by_computer =
-            persist_used_bot_workspace_dirs.then(|| {
-                crate::state::StateCollections::used_bot_workspace_dir_owners_by_computer(&overlay)
-            });
+        // Every planned append persists the folder maps and advances their
+        // completeness marker. A new Pod may follow an N-1 writer that only
+        // updated the flat list; writing the repaired maps and the new cursor
+        // in this same commit is what makes the next hydration trustworthy.
+        // The maps only name Bots' folders, so this stays small beside the
+        // projection rows and routing metadata the append already writes.
+        let used_bot_workspace_dirs = Some(
+            crate::state::StateCollections::used_bot_workspace_dirs(&overlay),
+        );
+        let used_bot_workspace_dirs_by_computer =
+            Some(crate::state::StateCollections::used_bot_workspace_dirs_by_computer(&overlay));
+        let used_bot_workspace_dir_owners_by_computer = Some(
+            crate::state::StateCollections::used_bot_workspace_dir_owners_by_computer(&overlay),
+        );
+        let used_bot_workspace_dirs_complete_seq =
+            Some(events.last().map_or(expected_seq, |event| event.seq));
         let state_delta = overlay.into_delta();
         let cold_base = cold.base_arc();
         let cold_delta = cold.into_delta();
@@ -440,6 +442,7 @@ impl CommitPlan {
             used_bot_workspace_dirs,
             used_bot_workspace_dirs_by_computer,
             used_bot_workspace_dir_owners_by_computer,
+            used_bot_workspace_dirs_complete_seq,
         })
     }
 
@@ -487,15 +490,12 @@ impl CommitPlan {
         self.routing_meta.clone()
     }
 
-    /// Returns the Bot folder names reserved after this batch when the batch
-    /// created or deleted a Bot (or started from `Seq::ZERO`).
+    /// Returns the Bot folder names reserved after this batch.
     pub fn used_bot_workspace_dirs(&self) -> Option<&std::collections::BTreeSet<String>> {
         self.used_bot_workspace_dirs.as_ref()
     }
 
-    /// Returns the Bot folder names reserved per Computer after this batch
-    /// when the batch created a Computer, created, deleted, or moved a Bot,
-    /// or started from `Seq::ZERO`.
+    /// Returns the Bot folder names reserved per Computer after this batch.
     pub fn used_bot_workspace_dirs_by_computer(
         &self,
     ) -> Option<&std::collections::BTreeMap<Id, std::collections::BTreeSet<String>>> {
@@ -503,12 +503,17 @@ impl CommitPlan {
     }
 
     /// Returns the last Bot that reserved each folder on a Computer after
-    /// this batch when the batch created a Computer, created, deleted, or
-    /// moved a Bot, or started from `Seq::ZERO`.
+    /// this batch.
     pub fn used_bot_workspace_dir_owners_by_computer(
         &self,
     ) -> Option<&std::collections::BTreeMap<Id, std::collections::BTreeMap<String, Id>>> {
         self.used_bot_workspace_dir_owners_by_computer.as_ref()
+    }
+
+    /// Returns the cursor at which the per-Computer folder maps are complete.
+    /// N-1 writers cannot advance this marker.
+    pub fn used_bot_workspace_dirs_complete_seq(&self) -> Option<Seq> {
+        self.used_bot_workspace_dirs_complete_seq
     }
 
     /// Applies a validated plan after COMMIT and replaces the wakeup cache.
@@ -3304,6 +3309,11 @@ mod tests {
         assert!(
             !map.contains_key(&fresh),
             "the fresh Computer must not receive the legacy reservation"
+        );
+        assert_eq!(
+            plan.used_bot_workspace_dirs_complete_seq(),
+            Some(Seq::from_i64(4).unwrap()),
+            "the append watermark advances with the committed cursor"
         );
         let owners = plan
             .used_bot_workspace_dir_owners_by_computer()
