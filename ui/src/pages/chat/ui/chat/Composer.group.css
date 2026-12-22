@@ -1,0 +1,33 @@
+@layer pages {
+  /* Give the Group draft a line above its tools without remounting the
+     textarea. The empty composer and Thread replies keep one line. */
+  .composer--group.composer--composed .composer__pill {
+    flex-wrap: wrap;
+    align-items: center;
+    row-gap: var(--gap-cluster);
+    padding: var(--sp-2) var(--sp-2) var(--sp-1);
+    border-radius: var(--r-sheet);
+  }
+
+  .composer--group.composer--composed .composer__field {
+    display: contents;
+  }
+
+  .composer--group.composer--composed .composer__input {
+    flex: 1 0 100%;
+    order: -1;
+  }
+
+  .composer--group.composer--composed .composer__mention {
+    margin-bottom: 0;
+  }
+
+  /* The microphone and Send stay together at the end of the control line; a
+     composer without the microphone still pushes Send to that end. */
+  .composer--group.composer--composed .composer__mic,
+  .composer--group.composer--composed
+    .composer__pill:not(:has(.composer__mic))
+    .btn.composer__send {
+    margin-inline-start: auto;
+  }
+}

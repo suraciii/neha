@@ -24,7 +24,8 @@ Neha is a quiet daily workspace for non-technical users and builders alike—clo
   - Use monochrome `Radio` lists for choices with policy explanations, `<select>` for open enums, and searchable popovers for long lists.
 - **Confirmation and menu order**: Dialogs and inline confirmations put **Cancel** on the left, with initial focus on Cancel for destructive dialogs; menus put destructive **Delete** last. Browser single-action Approvals label the button **Allow once**, and in-chat action cards place their primary decision first.
 - **Calm feedback hierarchy**: Surface routine feedback inline through banners, status notes, delayed disconnect notices, and the on-demand waiting sheet rather than a global web toast stack.
-- **Message presentation**: Bot bubbles start-align and ink User bubbles end-align without tails or borders. Bot Messages render safe GFM with **no syntax-highlighting colors**; User Messages and Question Cards stay literal.
+- **Message presentation**: One-to-one Chats start-align Bot replies and end-align ink User bubbles without tails or borders. Bot Messages render safe GFM with **no syntax-highlighting colors**; User Messages and Question Cards stay literal.
+- **Group stream**: Use soft neutral bubbles with pictures outside; only your own Messages end-align. Thread replies stay attached to their root.
 - **Restrained surfaces**: Keep light and dark themes equivalent, never combine borders with elevation shadows, and never nest cards. Never place uppercase labels or eyebrow kickers above headings, and use monospace strictly for code, commands, URLs, and machine data.
 - **Purposeful motion**: Motion explains state changes only, with the desktop welcome die as the single brand exception. Bot roster avatars stay still while active headers MAY animate.
 

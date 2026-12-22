@@ -2593,12 +2593,20 @@ describe("App Groups", () => {
       },
     ];
     const view = await openGroup([root]);
+    const groupForm = () => element<HTMLFormElement>(view, ".chat__conversation .composer");
+    expect(groupForm().classList.contains("composer--group")).toBe(true);
+    expect(groupForm().classList.contains("composer--composed")).toBe(false);
     const groupInput = element<HTMLTextAreaElement>(view, ".chat__conversation .composer__input");
     flush(() => fireEvent.input(groupInput, { target: { value: "Group half" } }));
+    expect(groupForm().classList.contains("composer--composed")).toBe(true);
     openThreadFromStream(view);
     await waitFor(() =>
       expect(view.baseElement.querySelector(".thread-view .composer__input")).toBeTruthy(),
     );
+    const threadForm = () => element<HTMLFormElement>(view, ".thread-view .composer");
+    expect(threadForm().classList.contains("composer--group")).toBe(false);
+    expect(threadForm().classList.contains("composer--composed")).toBe(false);
+    expect(groupInput.value).toBe("Group half");
     const threadInput = element<HTMLTextAreaElement>(view, ".thread-view .composer__input");
     // Opening a Thread to read does not take the keyboard.
     expect(document.activeElement).not.toBe(threadInput);
@@ -2609,6 +2617,8 @@ describe("App Groups", () => {
     expect(view.baseElement.querySelector("#group-composer-stub")).toBeTruthy();
 
     flush(() => fireEvent.input(threadInput, { target: { value: "Thread reply" } }));
+    expect(threadForm().classList.contains("composer--group")).toBe(false);
+    expect(threadForm().classList.contains("composer--composed")).toBe(false);
     const layout = element<HTMLButtonElement>(view, ".thread-view__layout");
     expect(layout.getAttribute("aria-label")).toBe("Expand Thread");
     flush(() => fireEvent.click(layout));
@@ -2630,6 +2640,7 @@ describe("App Groups", () => {
     flush(() => fireEvent.click(element(view, "#group-composer-stub button")));
     await waitFor(() => expect(view.baseElement.querySelector(".thread-view")).toBeNull());
     expect(element<HTMLTextAreaElement>(view, ".composer__input").value).toBe("Group half");
+    expect(groupForm().classList.contains("composer--composed")).toBe(true);
 
     openThreadFromStream(view);
     await waitFor(() =>

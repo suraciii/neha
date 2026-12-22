@@ -1618,7 +1618,7 @@ export default function ChatView(props: ChatViewProps) {
   return (
     <section
       ref={chatSection}
-      class={`chat${props.group ? "" : " chat--single"}${
+      class={`chat${props.group ? " chat--group" : " chat--single"}${
         threadId() !== null ? " chat--thread" : ""
       }${threadId() !== null && compactThread() ? " chat--thread-compact" : ""}${
         threadId() !== null && threadWide() && !compactThread() ? " chat--thread-wide" : ""

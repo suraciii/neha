@@ -1,0 +1,35 @@
+@layer pages {
+  /* A verified mention reads as one inline chip without changing the Message's
+     literal text: the chip's own text is the same `@name` token the sender
+     wrote, so selection and copy stay whole. */
+  .group-mention-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    max-width: 100%;
+    padding: 0 var(--sp-1);
+    border-radius: var(--r-sm);
+    background: color-mix(in srgb, currentColor 12%, transparent);
+    font-size: var(--text-md);
+    font-weight: 500;
+    line-height: 1.4;
+    vertical-align: middle;
+  }
+
+  .group-mention-chip .bav {
+    --bav-size: 18px;
+  }
+
+  .group-mention-chip__name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .group-mention-chip > .icon {
+    flex: none;
+    width: 14px;
+    height: 14px;
+  }
+}

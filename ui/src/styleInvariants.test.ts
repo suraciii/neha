@@ -1829,14 +1829,6 @@ const HEIGHT_EXCEPTIONS: readonly HeightException[] = [
   // Compact inline actions and visual swatches with their own larger hit area.
   {
     path: "pages/chat/ui/ChatView.css",
-    selector: ".chat__turn-action",
-    prop: "min-height",
-    value: "24px",
-    media: [""],
-    reason: "compact author-line action; phone and no-hover rules raise it to --h-ctl-md",
-  },
-  {
-    path: "pages/chat/ui/ChatView.css",
     selector: ".attachment__remove",
     prop: "height",
     value: "24px",

@@ -19,6 +19,7 @@ import type {
   QuestionView,
   RunActivity,
   ThinkingLevel,
+  ThreadSummary,
   User,
   VaultRequest,
 } from "@/shared/api";
@@ -2022,6 +2023,176 @@ describe("ChatView", () => {
       timeOfDay("2026-01-02T09:00:00.000Z"),
     );
     expect(screen.container.querySelectorAll(".chat__time")).toHaveLength(0);
+  });
+
+  it("lays out the Group Stream with outside authors, author times, and a dated divider", () => {
+    const screen = view({
+      conversationId: "g1",
+      group: testGroup(),
+      bots: [bot],
+      users: [{ id: "u3", display_name: "Linus" } as User],
+      messages: [
+        {
+          ...message("Morning", "user", "2026-01-01T09:00:00.000Z", "m1"),
+          author: { kind: "user", id: "u3" },
+        },
+        message("Checked", "bot", "2026-01-01T09:00:01.000Z", "m2"),
+        message("Mine", "user", "2026-01-01T09:06:00.000Z", "m3"),
+        {
+          ...message("Who", "user", "2026-01-01T09:06:01.000Z", "m4"),
+          author: { kind: "user", id: "u-unknown" },
+        },
+      ],
+    });
+    expect(element(screen.container, "section.chat").className).toContain("chat--group");
+    expect(element(screen.container, ".chat__stream").className).toContain("chat__stream--group");
+    // A time belongs to its author; even after a lull it is read once.
+    const day = element<HTMLElement>(screen.container, ".chat__day-label");
+    expect(day.querySelector(".chat__day-calendar")).toBeTruthy();
+    expect(day.textContent).toContain("Jan 1");
+    expect(day.textContent).not.toContain(timeOfDay("2026-01-01T09:00:00.000Z"));
+    expect(screen.container.querySelector(".chat__time")).toBeNull();
+
+    expect(texts(screen.container, ".chat__author")).toEqual(["Linus", "Scout", "Mira", "Member"]);
+    expect(texts(screen.container, ".chat__author-time")).toEqual([
+      timeOfDay("2026-01-01T09:00:00.000Z"),
+      timeOfDay("2026-01-01T09:00:01.000Z"),
+      timeOfDay("2026-01-01T09:06:00.000Z"),
+      timeOfDay("2026-01-01T09:06:01.000Z"),
+    ]);
+    expect(screen.container.querySelectorAll(".chat__author-avatar")).toHaveLength(3);
+    expect(
+      element(screen.container, '[data-message="m1"] .chat__author-avatar .avatar'),
+    ).toBeTruthy();
+    expect(element(screen.container, '[data-message="m2"] .chat__author-avatar .bav')).toBeTruthy();
+    expect(
+      element(screen.container, '[data-message="m3"] .chat__author-avatar .avatar'),
+    ).toBeTruthy();
+    // An unknown author still names and times the Message, but invents no
+    // portrait for a person the Space does not know.
+    expect(screen.container.querySelector('[data-message="m4"] .chat__author-avatar')).toBeNull();
+    expect(
+      element(screen.container, '[data-message="m4"] .chat__author-line').textContent,
+    ).toContain("Member");
+    // The Bot portrait now sits outside the bubble instead of the author line.
+    expect(
+      screen.container.querySelector('[data-message="m2"] .chat__author-line .bav'),
+    ).toBeNull();
+  });
+
+  it("shows one same-side Group summary with a known latest author and reply total", async () => {
+    const root = message("Root", "user", "2026-01-01T09:00:00.000Z", "root");
+    const ghost = message("Second root", "user", "2026-01-01T09:00:01.000Z", "ghost");
+    const summary = (
+      id: string,
+      rootMessage: Message,
+      latestAuthor: Message["author"],
+      replyCount: number,
+    ): ThreadSummary => ({
+      thread: {
+        id,
+        chat: "g1",
+        author: rootMessage.author,
+        preview: rootMessage.text,
+        created: rootMessage.at,
+        created_seq: rootMessage.seq,
+        reply_count: replyCount,
+        latest: {
+          author: latestAuthor,
+          preview: "Latest reply",
+          at: rootMessage.at,
+          seq: "r1",
+        },
+        participants: [rootMessage.author, latestAuthor],
+        last_activity: rootMessage.at,
+        last_activity_seq: "r1",
+      },
+      status: "idle",
+    });
+    const summaryCommands = {
+      command: vi.fn(async (name: string) => {
+        if (name === "group_threads_list")
+          return [
+            summary("root", root, { kind: "bot", id: "b1" }, 2),
+            summary("ghost", ghost, { kind: "user", id: "u-missing" }, 1),
+          ];
+        if (name === "task_list") return [];
+        if (name === "conversation_read") return { messages: [], has_more: false };
+        return {};
+      }),
+    } as unknown as Commands;
+    const screen = view({
+      conversationId: "g1",
+      group: testGroup(),
+      bots: [bot],
+      messages: [root, ghost],
+      commands: summaryCommands,
+    });
+    await waitFor(() =>
+      expect(screen.container.querySelectorAll(".group-thread-root")).toHaveLength(2),
+    );
+    const rootButton = element<HTMLButtonElement>(
+      screen.container,
+      '[data-message="root"] .group-thread-root',
+    );
+    expect(rootButton.getAttribute("aria-label")).toContain("2 replies · Open Thread: Root");
+    expect(rootButton.querySelector(".group-thread-root__count")?.textContent).toBe("2 replies");
+    expect(rootButton.querySelector(".group-thread-root__avatar .bav")).toBeTruthy();
+    expect(rootButton.querySelector(".group-thread-root__preview")?.textContent).toContain("Scout");
+    expect(rootButton.querySelector(".group-thread-root__preview")?.textContent).toContain(
+      "Latest reply",
+    );
+    const ghostButton = element<HTMLButtonElement>(
+      screen.container,
+      '[data-message="ghost"] .group-thread-root',
+    );
+    expect(ghostButton.querySelector(".group-thread-root__count")?.textContent).toContain(
+      "1 reply",
+    );
+    expect(ghostButton.querySelector(".group-thread-root__avatar")).toBeNull();
+  });
+
+  it("keeps Group mention chips in the main Stream and literal inside a Thread", async () => {
+    const root: Message = {
+      ...message("@Scout and @Ghost", "user", "2026-01-01T09:00:00.000Z", "root"),
+      mentions: ["b1", "u-missing"],
+      all_bots: false,
+    };
+    const reply: Message = {
+      ...message("@Scout in Thread", "user", "2026-01-01T09:01:00.000Z", "reply"),
+      thread_id: "root",
+      mentions: ["b1"],
+    };
+    const mentionCommands = {
+      command: vi.fn(async (name: string) => {
+        if (name === "conversation_read") return { messages: [reply], has_more: false };
+        if (name === "group_threads_list" || name === "task_list") return [];
+        return {};
+      }),
+    } as unknown as Commands;
+    const screen = view({
+      conversationId: "g1",
+      group: testGroup(),
+      bots: [bot],
+      messages: [root],
+      commands: mentionCommands,
+    });
+    const text = element<HTMLElement>(screen.container, '[data-message="root"] .chat__text');
+    expect(text.querySelectorAll(".group-mention-chip")).toHaveLength(1);
+    expect(text.querySelector(".group-mention-chip")?.textContent).toBe("@Scout");
+    expect(text.textContent).toBe("@Scout and @Ghost");
+
+    flush(() => fireEvent.click(element(screen.container, '[data-message="root"] .chat__reply')));
+    await waitFor(() => expect(screen.container.querySelector(".thread-view")).toBeTruthy());
+    await waitFor(() =>
+      expect(screen.container.querySelector('.thread-view [data-message="reply"]')).toBeTruthy(),
+    );
+    const threadText = element<HTMLElement>(
+      screen.container,
+      '.thread-view [data-message="reply"] .chat__text',
+    );
+    expect(threadText.querySelector(".group-mention-chip")).toBeNull();
+    expect(threadText.textContent).toBe("@Scout in Thread");
   });
 
   it("renders Markdown for the Bot and leaves the User's text literal", () => {

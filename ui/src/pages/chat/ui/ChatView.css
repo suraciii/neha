@@ -195,35 +195,107 @@
    beneath it. The latest reply never enters the Stream as a flattened turn. */
 
   .group-thread-root {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-    width: min(100%, 520px);
-    margin-top: var(--sp-2);
-    padding: 8px 10px;
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    width: fit-content;
+    max-width: 100%;
+    min-height: var(--h-ctl-md);
+    padding: var(--sp-1) var(--sp-2);
     border-radius: var(--r-sm);
     color: var(--ink-3);
     font-size: var(--text-sm);
-    line-height: 1.45;
+    line-height: 20px;
+    white-space: nowrap;
     text-align: start;
     transition: background-color var(--dur-fast) var(--ease-soft);
   }
 
-  .group-thread-root:hover {
-    background: var(--ink-hover-soft);
+  @media (hover: hover) {
+    .group-thread-root:hover {
+      background: var(--ink-hover-soft);
+    }
+
+    .group-thread-root:hover .group-thread-root__preview {
+      display: inline-block;
+    }
   }
 
-  .group-thread-root__latest {
-    display: flex;
+  .group-thread-root::before {
+    position: absolute;
+    top: -2px;
+    left: 15px;
+    width: 12px;
+    height: 14px;
+    border-bottom: 1px solid var(--line-strong);
+    border-left: 1px solid var(--line-strong);
+    border-bottom-left-radius: var(--r-md);
+    content: "";
+    pointer-events: none;
+  }
+
+  .chat__turn--user .group-thread-root::before {
+    right: 15px;
+    left: auto;
+    border-right: 1px solid var(--line-strong);
+    border-bottom-left-radius: 0;
+    border-bottom-right-radius: var(--r-md);
+    border-left: 0;
+  }
+
+  .group-thread-root__reply {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
     gap: 6px;
-    min-width: 0;
   }
 
-  .group-thread-root__latest > :last-child {
+  .group-thread-root__avatar {
+    display: inline-grid;
+    flex: none;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+  }
+
+  .group-thread-root__avatar .avatar {
+    width: 100%;
+    height: 100%;
+    border-radius: 50%;
+  }
+
+  .group-thread-root__avatar .bav {
+    --bav-size: 20px;
+  }
+
+  .group-thread-root__preview {
+    display: none;
     min-width: 0;
+    max-width: 520px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .group-thread-root__preview::before {
+    padding-inline: 3px 8px;
+    color: var(--ink-4);
+    content: "·";
+  }
+
+  .chat__turn--user .group-thread-root__preview::before {
+    content: none;
+  }
+
+  .chat__turn--user .group-thread-root__preview::after {
+    padding-inline: 8px 3px;
+    color: var(--ink-4);
+    content: "·";
+  }
+
+  .group-thread-root:focus-visible .group-thread-root__preview {
+    display: inline-block;
   }
 
   .group-thread-root__author {
@@ -1363,22 +1435,6 @@
     pointer-events: auto;
   }
 
-  .chat__turn-action {
-    display: inline-flex;
-    align-items: center;
-    min-height: 24px;
-    padding: 0 8px;
-    border-radius: var(--r-pill);
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    white-space: nowrap;
-  }
-
-  .chat__turn-action:hover {
-    background: var(--ink-hover-soft);
-    color: var(--ink);
-  }
-
   .chat__body {
     display: flex;
     flex-direction: column;
@@ -1575,9 +1631,9 @@
       pointer-events: auto;
     }
 
-    .chat__turn-action {
+    .chat__turn-actions .icon-btn {
+      min-width: var(--h-ctl-md);
       min-height: var(--h-ctl-md);
-      padding-inline: 10px;
     }
   }
 
@@ -1630,6 +1686,182 @@
 
   .chat__body > .file-card {
     margin-top: 0;
+  }
+
+  /* -------------------------------------------------------- group stream --- */
+
+  /* The Group's main Stream reads a little wider than a one-to-one Chat, and
+     each Message names its real author beside a 32px portrait. A Thread keeps
+     its own 100% measure and the one-to-one Chat keeps its 768px column. */
+
+  .chat--group {
+    --chat-read: 832px;
+  }
+
+  .chat__stream--group {
+    --group-avatar: 32px;
+    --group-gap: 8px;
+    --group-edge: calc(var(--group-avatar) + var(--group-gap));
+  }
+
+  @media (max-width: 560px) {
+    .chat--group {
+      --chat-gutter: 14px;
+    }
+
+    .chat__stream--group {
+      --group-avatar: 28px;
+      --group-gap: 7px;
+    }
+
+    .chat__stream--group .chat__text {
+      font-size: 15px;
+    }
+  }
+
+  .chat__stream--group .chat__body {
+    position: relative;
+    padding-inline-start: var(--group-edge);
+  }
+
+  .chat__stream--group .chat__turn--user .chat__body {
+    padding-inline-start: 0;
+    padding-inline-end: var(--group-edge);
+  }
+
+  .chat__stream--group .chat__author-avatar {
+    position: absolute;
+    top: 0;
+    left: 0;
+    display: inline-grid;
+    place-items: center;
+    width: var(--group-avatar);
+    height: var(--group-avatar);
+  }
+
+  .chat__stream--group .chat__turn--user .chat__author-avatar {
+    right: 0;
+    left: auto;
+  }
+
+  .chat__stream--group .chat__author-avatar .avatar {
+    width: 100%;
+    height: 100%;
+    border-radius: 50%;
+  }
+
+  .chat__stream--group .chat__author-avatar .bav {
+    --bav-size: var(--group-avatar);
+  }
+
+  .chat__stream--group .chat__author-line {
+    flex-wrap: nowrap;
+    padding-inline: var(--group-edge);
+  }
+
+  .chat__stream--group .chat__author-time {
+    flex: none;
+    color: var(--ink-time);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .chat__stream--group .chat__turn--user .chat__turn-actions {
+    order: -1;
+    margin-inline-end: auto;
+  }
+
+  .chat__stream--group .chat__turn-actions {
+    flex: none;
+    border: 0;
+    background: transparent;
+  }
+
+  .chat__stream--group .chat__day {
+    align-items: center;
+    gap: var(--sp-3);
+    width: 100%;
+    margin-block-end: var(--gap-item);
+  }
+
+  .chat__stream--group .chat__day::before,
+  .chat__stream--group .chat__day::after {
+    flex: 1 1 auto;
+    height: 1px;
+    background: var(--line);
+    content: "";
+  }
+
+  .chat__stream--group .chat__day-label {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+    white-space: nowrap;
+  }
+
+  .chat__stream--group .chat__day-calendar {
+    flex: none;
+    color: var(--ink-3);
+  }
+
+  .chat__stream--group .chat-row--thread-active {
+    isolation: isolate;
+  }
+
+  .chat__stream--group .chat-row--thread-active::after {
+    position: absolute;
+    inset: -10px -12px -8px;
+    z-index: -1;
+    border-radius: var(--r-lg);
+    background: var(--ink-hover-soft);
+    content: "";
+    pointer-events: none;
+  }
+
+  @media (max-width: 560px) {
+    .chat__stream--group .chat-row--thread-active::after {
+      inset: -8px -6px -6px;
+    }
+  }
+
+  .chat__stream--group .chat-row:not(:first-child):has(.chat__day) {
+    margin-top: var(--gap-section);
+  }
+
+  .chat__stream--group .chat__bubble {
+    max-width: min(100%, var(--measure-read));
+    padding-block: var(--sp-3);
+    border-radius: var(--r-card-phone);
+    background: var(--sidebar);
+    color: var(--ink);
+  }
+
+  .chat__stream--group .chat__bubble--user {
+    background: var(--sunken);
+    color: var(--ink);
+  }
+
+  .chat__stream--group .chat__handoff {
+    padding-inline: var(--group-edge);
+  }
+
+  /* The Thread summary sits directly under its bubble, inset from the
+     bubble's own edge and mirrored for the reader's own Messages. */
+
+  .chat__stream--group .group-thread-root {
+    max-width: calc(100% - var(--group-edge));
+  }
+
+  .chat__stream--group .chat__turn--bot .group-thread-root {
+    margin-inline-start: var(--group-edge);
+    padding-inline-start: 38px;
+  }
+
+  .chat__stream--group .chat__turn--user .group-thread-root {
+    flex-direction: row-reverse;
+    margin-inline-end: var(--group-edge);
+    padding-inline-end: 38px;
   }
 
   /* ------------------------------------------------------------ compact --- */
@@ -3116,11 +3348,6 @@
       background: transparent;
       opacity: 1;
       pointer-events: auto;
-    }
-
-    .chat__turn-action {
-      min-height: var(--h-ctl-md);
-      padding: 0 10px;
     }
 
     /* The compaction mark is a control: a phone gives it a finger's height. */

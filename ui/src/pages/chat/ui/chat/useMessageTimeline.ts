@@ -298,6 +298,15 @@ export function createMessageTimeline(
     },
   );
 
+  // The Group's reply counts load independently of its Messages. Keep the
+  // latest row clear of the composer only if the reader was following it;
+  // a hidden Group, a deep link or someone reading history owns its place.
+  function onGroupResize() {
+    if (!landed || !followFoot || !stream?.clientHeight || anchored() !== null) return;
+    if (props.focus || focusMessage() || props.retiring) return;
+    if (footGap() > 1) stream.scrollTop = stream.scrollHeight;
+  }
+
   function onScroll() {
     if (!stream) return;
     const gap = stream.scrollHeight - stream.scrollTop - stream.clientHeight;
@@ -810,6 +819,7 @@ export function createMessageTimeline(
     removeRow,
     setStream,
     onScroll,
+    onGroupResize,
     position,
     current,
     show,
