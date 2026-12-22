@@ -118,7 +118,7 @@ impl RemoteConnector {
                 .link(self.computer)
                 .filter(|link| !link.is_closed())
                 .ok_or_else(|| {
-                    let name = self
+                    let (name, view_status) = self
                         .state
                         .read()
                         .ok()
@@ -126,10 +126,15 @@ impl RemoteConnector {
                             state
                                 .computers
                                 .get(&self.computer)
-                                .map(|view| view.name.clone())
+                                .map(|view| (view.name.clone(), view.update_status))
                         })
-                        .unwrap_or_else(|| self.computer.to_string());
-                    neha::computer::local_offline_refusal(&name)
+                        .unwrap_or_else(|| (self.computer.to_string(), None));
+                    let status = view_status.or_else(|| {
+                        self.links
+                            .update_info(self.computer)
+                            .map(|info| info.status)
+                    });
+                    neha::computer::local_unavailable_refusal(&name, status)
                 })?;
             return Ok((link, None));
         }
@@ -791,6 +796,18 @@ impl RemoteRuntime {
             .map(|bound| bound.link.channel_version())
     }
 
+    /// Returns the name of the Computer this runtime reaches, when its lazy
+    /// connector knows the record.
+    fn computer_name(&self) -> Option<String> {
+        let connector = self.connector.as_ref()?;
+        connector.state.read().ok().and_then(|state| {
+            state
+                .computers
+                .get(&connector.computer)
+                .map(|view| view.name.clone())
+        })
+    }
+
     /// Returns the Run's working directory and whether it came from
     /// configuration for a File delivery on this runtime.
     #[must_use]
@@ -988,6 +1005,18 @@ impl RemoteRuntime {
                         return ActionResult::failed(reason);
                     }
                 };
+                if matches!(&action, Action::AppendFile { .. })
+                    && link.channel_version() < neha::computer::APPEND_FILE_CHANNEL_VERSION
+                {
+                    let name = self
+                        .computer_name()
+                        .unwrap_or_else(|| "this Computer".to_owned());
+                    zeroize_action_secret(&mut action);
+                    return ActionResult::failed(neha::computer::feature_unavailable_refusal(
+                        &name,
+                        neha::computer::ComputerFeature::AppendFile,
+                    ));
+                }
                 // Take a one-shot grant only once the bind passed: a failed
                 // bind must not consume it, and a retry of the same action must
                 // not take it twice.

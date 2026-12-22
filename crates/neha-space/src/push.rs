@@ -121,6 +121,38 @@ struct Payload<'a> {
     actor: Option<&'a str>,
 }
 
+/// Returns whether a Computer update notification may reach one owner.
+///
+/// Like every other notification, the Space-wide mute suppresses it.
+pub(crate) fn computer_update_notice_allowed(state: &State, owner: Id) -> bool {
+    !state.notification_muted(owner, neha::record::NotificationScope::Space, None)
+}
+
+/// Builds one Computer update notification's tag and JSON payload.
+///
+/// The notice is content-free: it names the Computer that needs its owner's
+/// attention and opens Settings -> Computers, never a Run, Chat, or Bot.
+fn computer_update_notice(
+    computer: Id,
+    name: &str,
+    target_version: &str,
+    target_build_id: Option<&str>,
+) -> Option<(String, Vec<u8>)> {
+    let tag = format!(
+        "computer-update:{computer}:{target_version}:{}",
+        target_build_id.unwrap_or("none")
+    );
+    let payload = serde_json::to_vec(&Payload {
+        kind: "computer_update",
+        title: "A Computer needs an update",
+        url: "/settings/computers",
+        tag: &tag,
+        actor: Some(name),
+    })
+    .ok()?;
+    Some((tag, payload))
+}
+
 /// A bounded classification safe to record in diagnostics.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum FailureKind {
@@ -991,6 +1023,86 @@ impl Push {
                     .iter()
                     .any(|subscription| subscription.endpoint == *endpoint)
             });
+    }
+
+    /// Sends one Computer update notification to the Account's live devices.
+    ///
+    /// Only subscriptions whose owner and live session still match receive
+    /// it; delivery and failure backoff are the same path record
+    /// notifications use, and a gone subscription is pruned.
+    pub(crate) async fn notify_computer_update(
+        &self,
+        owner: Id,
+        live: &HashSet<Id>,
+        computer: Id,
+        name: &str,
+        target_version: &str,
+        target_build_id: Option<&str>,
+    ) {
+        let Some((_, payload)) =
+            computer_update_notice(computer, name, target_version, target_build_id)
+        else {
+            return;
+        };
+        self.ensure_subscriptions_loaded().await;
+        if !self.subscriptions_loaded.load(Ordering::Acquire) {
+            return;
+        }
+        let subscriptions: Vec<Subscription> = {
+            let store = self.store.lock().await;
+            store
+                .subscriptions
+                .iter()
+                .filter(|subscription| {
+                    subscription.account == owner
+                        && subscription
+                            .session
+                            .is_some_and(|session| live.contains(&session))
+                })
+                .cloned()
+                .collect()
+        };
+        if subscriptions.is_empty() {
+            return;
+        }
+        self.ensure_loaded().await;
+        if !self.loaded.load(Ordering::Acquire) {
+            return;
+        }
+        for subscription in subscriptions {
+            let still_registered = {
+                let store = self.store.lock().await;
+                store.subscriptions.iter().any(|current| {
+                    current.account == owner
+                        && current.session == subscription.session
+                        && current.endpoint == subscription.endpoint
+                        && current.p256dh == subscription.p256dh
+                        && current.auth == subscription.auth
+                })
+            };
+            if !still_registered {
+                continue;
+            }
+            match self.deliver(&subscription, &payload).await {
+                Delivery::Sent => {}
+                Delivery::Gone => self.remove(&subscription).await,
+                Delivery::CoolingDown { retry_ms } => {
+                    let host = endpoint_host(&subscription.endpoint);
+                    tracing::debug!(
+                        target: "neha::push",
+                        event = "push.delivery",
+                        endpoint_host = %host,
+                        status = 0,
+                        outcome = "backoff",
+                        retry_ms,
+                        "a push delivery is cooling down"
+                    );
+                }
+                Delivery::Failed(kind) => {
+                    log_failure(&endpoint_host(&subscription.endpoint), kind);
+                }
+            }
+        }
     }
 
     async fn remove(&self, sent: &Subscription) {

@@ -2243,6 +2243,10 @@ async fn a_left_members_existing_computer_channel_stops_on_its_next_frame() {
         mcp_servers: vec![],
         mcp_error: None,
         office_python: None,
+        app_version: None,
+        build_id: None,
+        target_triple: None,
+        update_capability: None,
     };
     device
         .send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
@@ -2253,9 +2257,9 @@ async fn a_left_members_existing_computer_channel_stops_on_its_next_frame() {
             let Some(Ok(Message::Text(text))) = device.next().await else {
                 panic!("the Computer channel closed before Welcome");
             };
-            if serde_json::from_str::<neha_computer::channel::HostFrame>(text.as_str())
-                .is_ok_and(|frame| frame == neha_computer::channel::HostFrame::Welcome)
-            {
+            if serde_json::from_str::<neha_computer::channel::HostFrame>(text.as_str()).is_ok_and(
+                |frame| matches!(frame, neha_computer::channel::HostFrame::Welcome { .. }),
+            ) {
                 break;
             }
         }
@@ -2404,6 +2408,10 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
             mcp_servers: vec![],
             mcp_error: None,
             office_python: None,
+            app_version: None,
+            build_id: None,
+            target_triple: None,
+            update_capability: None,
         };
         device
             .send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
@@ -2415,7 +2423,9 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
                     panic!("the Computer channel closed before Welcome");
                 };
                 if serde_json::from_str::<neha_computer::channel::HostFrame>(text.as_str())
-                    .is_ok_and(|frame| frame == neha_computer::channel::HostFrame::Welcome)
+                    .is_ok_and(|frame| {
+                        matches!(frame, neha_computer::channel::HostFrame::Welcome { .. })
+                    })
                 {
                     break;
                 }

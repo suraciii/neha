@@ -24,6 +24,14 @@ export default function DigestCard(props: DigestCardProps) {
   const bodyId = createUniqueId();
   const attention = () => props.digest.attention;
   const counts = () => attention().counts;
+  const updateRequired = () =>
+    (props.digest.computerUpdates ?? []).filter((notice) => notice.status === "update_required");
+  const updateLabel = () => {
+    const count = updateRequired().length;
+    return count === 1
+      ? t("attention.roster.computerUpdates.one")
+      : t("attention.roster.computerUpdates.other", { count });
+  };
   const deliverables = () => outcomeDeliverables(attention().done, 4);
   const progressLabel = (count: number) =>
     t(count === 1 ? "attention.count.progress.one" : "attention.count.progress.other", { count });
@@ -43,12 +51,16 @@ export default function DigestCard(props: DigestCardProps) {
     }
     if (current.done > 0) return t("attention.count.done", { count: current.done });
     if (current.progress > 0) return progressLabel(current.progress);
+    if (updateRequired().length > 0) return updateLabel();
     return "";
   };
 
   const hasGroups = () => {
     const current = counts();
-    return current.waiting + current.retryable + current.progress + current.done > 0;
+    return (
+      current.waiting + current.retryable + current.progress + current.done > 0 ||
+      updateRequired().length > 0
+    );
   };
 
   const firstLabel = (kind: "retryable" | "progress") => {
@@ -107,6 +119,19 @@ export default function DigestCard(props: DigestCardProps) {
       </header>
       <div class="digest-card__body" id={bodyId} hidden={props.digest.collapsed}>
         <p class="digest-card__summary">{props.digest.summary}</p>
+        <Show when={updateRequired().length > 0}>
+          <button
+            type="button"
+            class="digest-card__group-row digest-card__group-row--computers"
+            data-digest-open
+            data-digest-group="computers"
+            onClick={props.onOpenSheet}
+          >
+            <Icon name="monitor" size="sm" />
+            <span class="digest-card__group-title">{updateLabel()}</span>
+            <Icon name="chevron-right" size="sm" class="digest-card__group-chevron" />
+          </button>
+        </Show>
         <Show when={counts().waiting > 0}>
           <button
             type="button"

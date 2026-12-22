@@ -102,7 +102,7 @@ pub(super) fn screen_secret_fills(call: &LoopCall) -> Vec<(String, Option<String
 /// Enforces exact refusal precedence:
 /// 1. Target Computer draining (`quota.draining_reason`)
 /// 2. Unreachable owner-only Local Computer (`LOCAL_OWNER_ONLY_REFUSAL`)
-/// 3. Offline Local Computer (`neha::computer::local_offline_refusal`)
+/// 3. Offline Local Computer (`neha::computer::local_unavailable_refusal`)
 ///
 /// Runs strictly before `transfer_precheck`, so an offline Local target fails
 /// with offline wording rather than a path-style error.
@@ -142,7 +142,13 @@ pub(super) fn check_target_capabilities(
     // otherwise use the style of an absent machine and report a misleading
     // write refusal.
     if computer_view.kind == "local" && !links.online(computer) {
-        return Err(neha::computer::local_offline_refusal(&computer_view.name));
+        let status = computer_view
+            .update_status
+            .or_else(|| links.computer_update_status(computer));
+        return Err(neha::computer::local_unavailable_refusal(
+            &computer_view.name,
+            status,
+        ));
     }
     Ok(())
 }
@@ -279,6 +285,7 @@ mod tests {
         online: bool,
         version: Option<u32>,
         offers_apps: bool,
+        status: Option<neha::computer::ComputerUpdateStatus>,
         revocations: Arc<tokio::sync::Mutex<()>>,
     }
 
@@ -288,6 +295,7 @@ mod tests {
                 online,
                 version,
                 offers_apps,
+                status: None,
                 revocations: Arc::new(tokio::sync::Mutex::new(())),
             }
         }
@@ -308,6 +316,13 @@ mod tests {
 
         fn channel_version(&self, _computer: Id) -> Option<u32> {
             self.version
+        }
+
+        fn computer_update_status(
+            &self,
+            _computer: Id,
+        ) -> Option<neha::computer::ComputerUpdateStatus> {
+            self.status
         }
 
         fn access_capabilities(&self, _computer: Id) -> BotComputerAccess {
@@ -405,6 +420,11 @@ mod tests {
             granted_bots: Vec::new(),
             ssh: None,
             ssh_status: None,
+            update_status: None,
+            update_target_version: None,
+            update_target_build_id: None,
+            update_capability: None,
+            missing_capabilities: None,
         }
     }
 
@@ -528,6 +548,45 @@ mod tests {
             )
             .unwrap_err(),
             expected_offline
+        );
+
+        // 3b. A refused handshake explains the update instead of pretending
+        //     the machine is simply offline; the view status wins when set.
+        let mut refused = StubLinks::new(false, None, false);
+        refused.status = Some(neha::computer::ComputerUpdateStatus::UpdateRequired);
+        assert_eq!(
+            check_target_capabilities(
+                &state,
+                &clean_quota,
+                &refused,
+                &owner_run,
+                &bot,
+                &computer,
+                &call(neha_loop::tools::SHELL, json!({"command": "ls"})),
+            )
+            .unwrap_err(),
+            neha::computer::local_unavailable_refusal(
+                "Desk Mac",
+                Some(neha::computer::ComputerUpdateStatus::UpdateRequired)
+            )
+        );
+        let mut outdated_view = computer.clone();
+        outdated_view.update_status = Some(neha::computer::ComputerUpdateStatus::SpaceOutdated);
+        assert_eq!(
+            check_target_capabilities(
+                &state,
+                &clean_quota,
+                &StubLinks::new(false, None, false),
+                &owner_run,
+                &bot,
+                &outdated_view,
+                &call(neha_loop::tools::SHELL, json!({"command": "ls"})),
+            )
+            .unwrap_err(),
+            neha::computer::local_unavailable_refusal(
+                "Desk Mac",
+                Some(neha::computer::ComputerUpdateStatus::SpaceOutdated)
+            )
         );
     }
 

@@ -13,7 +13,7 @@ pub(crate) fn computer_mcp_snapshot(
     computer: Id,
     links: &ComputerLinks,
 ) -> Option<Vec<neha::computer::McpServerInfo>> {
-    if kind == "ssh" || !links.online(computer) {
+    if kind == "ssh" || !computer_mcp_channel_ready(computer, links) {
         return None;
     }
     Some(links.mcp_servers(computer))
@@ -26,10 +26,18 @@ pub(crate) fn computer_mcp_error(
     computer: Id,
     links: &ComputerLinks,
 ) -> Option<String> {
-    if kind == "ssh" || !links.online(computer) {
+    if kind == "ssh" || !computer_mcp_channel_ready(computer, links) {
         return None;
     }
     links.mcp_error(computer)
+}
+
+/// Whether the Computer's live channel speaks the Computer MCP version.
+fn computer_mcp_channel_ready(computer: Id, links: &ComputerLinks) -> bool {
+    links.online(computer)
+        && !links
+            .channel_version(computer)
+            .is_some_and(|version| version < neha::computer::COMPUTER_MCP_CHANNEL_VERSION)
 }
 
 /// Returns a Computer as one User reads it through a Bot.
@@ -70,6 +78,21 @@ pub(crate) fn viewed_computer_for(
 
     if viewer != computer.owner || viewer != owner {
         view.screen_viewers = None;
+        // Update details belong to the Computer's owner. Another reader
+        // learns only that the machine is blocked on an update or a newer
+        // Space, never its target version, build id, update path, or the
+        // capabilities its version lacks.
+        view.update_target_version = None;
+        view.update_target_build_id = None;
+        view.update_capability = None;
+        view.missing_capabilities = None;
+        view.update_status = view.update_status.filter(|status| {
+            matches!(
+                status,
+                neha::computer::ComputerUpdateStatus::UpdateRequired
+                    | neha::computer::ComputerUpdateStatus::SpaceOutdated
+            )
+        });
     }
     view
 }
@@ -91,6 +114,13 @@ pub(crate) fn viewed_computer(
     meter: Option<&std::sync::Arc<crate::compute_meter::ComputeMeter>>,
 ) -> ComputerView {
     let mut computer = computer.clone();
+    // Update state comes only from a Local Computer's live channel facts;
+    // Hosted and SSH Computers never report any.
+    computer.update_status = None;
+    computer.update_target_version = None;
+    computer.update_target_build_id = None;
+    computer.update_capability = None;
+    computer.missing_capabilities = None;
     // An SSH Computer is reached by this process rather than through a
     // channel, so the pool holds whether its last attempt worked. There is no
     // screen, viewer, app control, or worker phase to overlay.
@@ -194,6 +224,16 @@ pub(crate) fn viewed_computer(
         // Unknown is not the same as an unsandboxed machine: a client shows
         // that it waits for the Computer instead of explaining user rights.
         computer.sandboxed = known.map(|access| access.sandboxed);
+        // The live channel, maintenance connection, or last rejection decides
+        // where this machine stands against the Space's target version.
+        if let Some(info) = links.update_info(computer.id) {
+            computer.update_status = Some(info.status);
+            computer.update_target_version = info.target_version;
+            computer.update_target_build_id = info.target_build_id;
+            computer.update_capability = info.capability;
+            computer.missing_capabilities =
+                (!info.missing_capabilities.is_empty()).then_some(info.missing_capabilities);
+        }
     }
 
     // A billed Desktop reports when its session opened and why it will stop.
@@ -204,4 +244,57 @@ pub(crate) fn viewed_computer(
     }
 
     computer
+}
+
+/// Returns every update notice one owner's Local Computers contribute to an
+/// attention list, digest, or summary.
+///
+/// Only the owner's own Local Computers appear. A Computer that is up to date
+/// or updating contributes nothing, while one with an available or required
+/// update, or one running a newer Neha than this Space, appears once. The
+/// order is deterministic by name and identifier.
+pub(crate) fn computer_update_notices(
+    context: &CommandContext<'_>,
+    state: &neha_record::state::State,
+    owner: Id,
+) -> Option<Vec<neha::computer::ComputerUpdateNotice>> {
+    let mut notices: Vec<neha::computer::ComputerUpdateNotice> = state
+        .computers
+        .values()
+        .filter(|computer| computer.owner == owner && computer.kind == "local")
+        .filter_map(|computer| {
+            let view = viewed_computer(
+                computer,
+                context.runtime,
+                context.links,
+                context.ssh,
+                context.worker,
+                context.compute_meter(),
+            );
+            let status = view.update_status?;
+            if !matches!(
+                status,
+                neha::computer::ComputerUpdateStatus::UpdateAvailable
+                    | neha::computer::ComputerUpdateStatus::UpdateRequired
+                    | neha::computer::ComputerUpdateStatus::SpaceOutdated
+            ) {
+                return None;
+            }
+            Some(neha::computer::ComputerUpdateNotice {
+                computer_id: view.id,
+                name: view.name,
+                status,
+                target_version: view.update_target_version,
+                target_build_id: view.update_target_build_id,
+                missing_capabilities: view.missing_capabilities.unwrap_or_default(),
+                update_capability: view.update_capability,
+            })
+        })
+        .collect();
+    notices.sort_by(|left, right| {
+        left.name
+            .cmp(&right.name)
+            .then_with(|| left.computer_id.cmp(&right.computer_id))
+    });
+    (!notices.is_empty()).then_some(notices)
 }

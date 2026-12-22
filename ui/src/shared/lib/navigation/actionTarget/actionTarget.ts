@@ -19,7 +19,12 @@ export const ACTION_SETTINGS_SECTIONS = [
 export type ActionSettingsSection = (typeof ACTION_SETTINGS_SECTIONS)[number];
 
 export type ActionTarget =
-  | { kind: "settings"; section: ActionSettingsSection; add?: true }
+  | {
+      kind: "settings";
+      section: ActionSettingsSection;
+      add?: true;
+      computer_id?: string;
+    }
   | { kind: "remote_access" }
   | { kind: "plugins"; tab: "discover" | "added" }
   | { kind: "plugins"; plugin: string }
@@ -89,11 +94,16 @@ function exactKeys(value: Record<string, unknown>, allowed: readonly string[]): 
 }
 
 function parseSettings(value: Record<string, unknown>): ActionTarget | null {
-  if (!exactKeys(value, ["kind", "section", "add"])) return null;
+  if (!exactKeys(value, ["kind", "section", "add", "computer_id"])) return null;
   if (!isSettingsSection(value.section)) return null;
   if (value.add !== undefined) {
     if (value.add !== true || value.section !== "computers") return null;
+    if (value.computer_id !== undefined) return null;
     return { kind: "settings", section: value.section, add: true };
+  }
+  if (value.computer_id !== undefined) {
+    if (value.section !== "computers" || !isUuid(value.computer_id)) return null;
+    return { kind: "settings", section: value.section, computer_id: value.computer_id };
   }
   return { kind: "settings", section: value.section };
 }
@@ -161,8 +171,11 @@ export function parseActionDsl(dsl: string): ActionTarget | null {
       const section = parts[1];
       return isSettingsSection(section) ? { kind: "settings", section } : null;
     }
-    if (parts.length === 3 && parts[1] === "computers" && parts[2] === "add") {
-      return { kind: "settings", section: "computers", add: true };
+    if (parts.length === 3 && parts[1] === "computers") {
+      if (parts[2] === "add") return { kind: "settings", section: "computers", add: true };
+      if (isUuid(parts[2])) {
+        return { kind: "settings", section: "computers", computer_id: parts[2] };
+      }
     }
     return null;
   }

@@ -1578,6 +1578,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     chatProgress,
     chatStates,
     chatStatus,
+    computerUpdates,
     groupProgress,
     groupStates,
     groupWaitingOn,
@@ -1668,7 +1669,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     presence.stop();
     digestRuntime?.stop();
     digestSignature = "";
-    updateChat({ digest: null, recentOutcomes: [] });
+    updateChat({ digest: null, recentOutcomes: [], computerUpdates: [] });
     mutesLoaded = false;
     invalidateBotReads();
     epochs.bumpSession();
@@ -1817,6 +1818,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     attentionUnsupported: () => scheduler.attentionUnsupported(),
     refreshAttention: () => scheduler.queueAttentionRefresh(),
     attentionEntries,
+    computerUpdates,
     digestAck: () => digestRuntime?.ack() ?? Promise.resolve(),
     digestDismiss: () => digestRuntime?.dismiss(),
     digestRefresh: (trigger: DigestTrigger | "refresh" = "refresh") =>

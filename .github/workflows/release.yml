@@ -34,6 +34,7 @@ jobs:
       version_code: ${{ steps.version.outputs.version_code }}
       prerelease: ${{ steps.version.outputs.prerelease }}
       commit_sha: ${{ steps.commit.outputs.commit_sha }}
+      build_id: ${{ steps.commit.outputs.build_id }}
     steps:
       - name: Resolve the release tag
         id: tag
@@ -70,7 +71,9 @@ jobs:
         id: commit
         run: |
           set -euo pipefail
-          echo "commit_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          sha="$(git rev-parse HEAD)"
+          echo "commit_sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "build_id=${sha:0:12}" >> "$GITHUB_OUTPUT"
 
       - name: Validate the workspace version
         id: version
@@ -159,7 +162,10 @@ jobs:
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_RELEASE_STRIP: "symbols"
       CARGO_INCREMENTAL: "0"
+      NEHA_BUILD_ID: ${{ needs.validate.outputs.build_id }}
+      NEHA_RELEASE_CHANNEL: ${{ needs.validate.outputs.prerelease == 'true' && 'beta' || 'stable' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -211,6 +217,28 @@ jobs:
           if (-not (Select-String -Path "apps/desktop/dist/latest.yml" -SimpleMatch -Pattern "version: $env:VERSION" -Quiet)) {
             throw "latest.yml does not name version $env:VERSION"
           }
+
+      - name: Package the Windows x86_64 CLI archive
+        shell: bash
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          cargo build --locked --release --target x86_64-pc-windows-msvc -p neha-app --bin neha
+          directory="neha-${VERSION}-windows-x86_64"
+          artifact="neha-v${VERSION}-windows-x86_64.tar.gz"
+          mkdir -p "dist/${directory}"
+          cp "target/x86_64-pc-windows-msvc/release/neha.exe" "dist/${directory}/neha.exe"
+          cp -R ui/dist "dist/${directory}/ui"
+          tar -C dist -czf "dist/${artifact}" "${directory}"
+          (cd dist && sha256sum "${artifact}" > "${artifact}.sha256")
+          test -s "dist/${artifact}"
+          test -s "dist/${artifact}.sha256"
+
+      - name: Attest the Windows x86_64 CLI tarball provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/neha-v${{ needs.validate.outputs.version }}-windows-x86_64.tar.gz
 
       - name: Install the Windows app
         shell: pwsh
@@ -413,7 +441,9 @@ jobs:
           $assets = @(
             "apps/desktop/dist/Neha-Setup-$env:VERSION.exe",
             "apps/desktop/dist/Neha-Setup-$env:VERSION.exe.blockmap",
-            "apps/desktop/dist/latest.yml"
+            "apps/desktop/dist/latest.yml",
+            "dist/neha-v$env:VERSION-windows-x86_64.tar.gz",
+            "dist/neha-v$env:VERSION-windows-x86_64.tar.gz.sha256"
           )
           gh release upload "$env:TAG" $assets --repo "$env:GH_REPO" --clobber
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -430,7 +460,10 @@ jobs:
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_RELEASE_STRIP: "symbols"
       CARGO_INCREMENTAL: "0"
+      NEHA_BUILD_ID: ${{ needs.validate.outputs.build_id }}
+      NEHA_RELEASE_CHANNEL: ${{ needs.validate.outputs.prerelease == 'true' && 'beta' || 'stable' }}
       VERSION: ${{ needs.validate.outputs.version }}
       TAG: ${{ needs.validate.outputs.tag }}
     steps:
@@ -580,6 +613,37 @@ jobs:
             --repo "$GH_REPO" \
             --clobber
 
+      - name: Package the macOS arm64 CLI archive
+        run: |
+          set -euo pipefail
+          cargo build --locked --release --target aarch64-apple-darwin -p neha-app --bin neha
+          directory="neha-${VERSION}-darwin-arm64"
+          artifact="neha-v${VERSION}-darwin-arm64.tar.gz"
+          mkdir -p "dist/${directory}"
+          install -m 0755 target/aarch64-apple-darwin/release/neha "dist/${directory}/neha"
+          cp -R ui/dist "dist/${directory}/ui"
+          tar -C dist -czf "dist/${artifact}" "${directory}"
+          (cd dist && shasum -a 256 "${artifact}" > "${artifact}.sha256")
+          test -s "dist/${artifact}"
+          test -s "dist/${artifact}.sha256"
+
+      - name: Attest the macOS arm64 CLI tarball provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/neha-v${{ needs.validate.outputs.version }}-darwin-arm64.tar.gz
+
+      - name: Upload the macOS arm64 CLI release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" \
+            "dist/neha-v${VERSION}-darwin-arm64.tar.gz" \
+            "dist/neha-v${VERSION}-darwin-arm64.tar.gz.sha256" \
+            --repo "$GH_REPO" \
+            --clobber
+
       - name: Upload the macOS arm64 updater manifest
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -604,7 +668,10 @@ jobs:
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_RELEASE_STRIP: "symbols"
       CARGO_INCREMENTAL: "0"
+      NEHA_BUILD_ID: ${{ needs.validate.outputs.build_id }}
+      NEHA_RELEASE_CHANNEL: ${{ needs.validate.outputs.prerelease == 'true' && 'beta' || 'stable' }}
       VERSION: ${{ needs.validate.outputs.version }}
       TAG: ${{ needs.validate.outputs.tag }}
     steps:
@@ -751,6 +818,37 @@ jobs:
             --repo "$GH_REPO" \
             --clobber
 
+      - name: Package the macOS x64 CLI archive
+        run: |
+          set -euo pipefail
+          cargo build --locked --release --target x86_64-apple-darwin -p neha-app --bin neha
+          directory="neha-${VERSION}-darwin-x64"
+          artifact="neha-v${VERSION}-darwin-x64.tar.gz"
+          mkdir -p "dist/${directory}"
+          install -m 0755 target/x86_64-apple-darwin/release/neha "dist/${directory}/neha"
+          cp -R ui/dist "dist/${directory}/ui"
+          tar -C dist -czf "dist/${artifact}" "${directory}"
+          (cd dist && shasum -a 256 "${artifact}" > "${artifact}.sha256")
+          test -s "dist/${artifact}"
+          test -s "dist/${artifact}.sha256"
+
+      - name: Attest the macOS x64 CLI tarball provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/neha-v${{ needs.validate.outputs.version }}-darwin-x64.tar.gz
+
+      - name: Upload the macOS x64 CLI release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" \
+            "dist/neha-v${VERSION}-darwin-x64.tar.gz" \
+            "dist/neha-v${VERSION}-darwin-x64.tar.gz.sha256" \
+            --repo "$GH_REPO" \
+            --clobber
+
       - name: Upload the macOS x64 updater manifest
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -773,6 +871,9 @@ jobs:
       id-token: write
       attestations: write
     env:
+      CARGO_PROFILE_RELEASE_STRIP: "symbols"
+      NEHA_BUILD_ID: ${{ needs.validate.outputs.build_id }}
+      NEHA_RELEASE_CHANNEL: ${{ needs.validate.outputs.prerelease == 'true' && 'beta' || 'stable' }}
       VERSION: ${{ needs.validate.outputs.version }}
       TAG: ${{ needs.validate.outputs.tag }}
     steps:
@@ -907,6 +1008,9 @@ jobs:
       id-token: write
       attestations: write
     env:
+      CARGO_PROFILE_RELEASE_STRIP: "symbols"
+      NEHA_BUILD_ID: ${{ needs.validate.outputs.build_id }}
+      NEHA_RELEASE_CHANNEL: ${{ needs.validate.outputs.prerelease == 'true' && 'beta' || 'stable' }}
       VERSION: ${{ needs.validate.outputs.version }}
       TAG: ${{ needs.validate.outputs.tag }}
     steps:
@@ -1349,7 +1453,7 @@ jobs:
     name: Publish the complete release
     needs: [validate, windows, macos-arm64, macos-x64, linux, linux-arm64, android, containers]
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     permissions:
       contents: write
       actions: read
@@ -1359,6 +1463,7 @@ jobs:
       TAG: ${{ needs.validate.outputs.tag }}
       VERSION: ${{ needs.validate.outputs.version }}
       PRERELEASE: ${{ needs.validate.outputs.prerelease }}
+      BUILD_ID: ${{ needs.validate.outputs.build_id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1389,18 +1494,68 @@ jobs:
             --output "$RUNNER_TEMP/latest-mac.yml"
           gh release upload "$TAG" "$RUNNER_TEMP/latest-mac.yml" --repo "$GH_REPO" --clobber
 
+      - name: Build the release manifest tool
+        run: cargo build --locked --release -p neha-crypto --bin neha-release-manifest
+
+      - name: Generate the release manifest
+        run: |
+          set -euo pipefail
+          assets="$RUNNER_TEMP/cli-assets"
+          rm -rf "$assets"
+          mkdir -p "$assets"
+          for name in \
+            "neha-v${VERSION}-linux-x86_64.tar.gz" \
+            "neha-v${VERSION}-linux-aarch64.tar.gz" \
+            "neha-v${VERSION}-darwin-arm64.tar.gz" \
+            "neha-v${VERSION}-darwin-x64.tar.gz" \
+            "neha-v${VERSION}-windows-x86_64.tar.gz"; do
+            gh release download "$TAG" --repo "$GH_REPO" --pattern "$name" --dir "$assets"
+          done
+          target/release/neha-release-manifest make \
+            --version "$VERSION" \
+            --build-id "$BUILD_ID" \
+            --published-at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --channel-source crates/neha/src/computer.rs \
+            --output "$RUNNER_TEMP/manifest.json" \
+            --artifact "x86_64-unknown-linux-gnu/cli=$assets/neha-v${VERSION}-linux-x86_64.tar.gz" \
+            --artifact "aarch64-unknown-linux-gnu/cli=$assets/neha-v${VERSION}-linux-aarch64.tar.gz" \
+            --artifact "aarch64-apple-darwin/cli=$assets/neha-v${VERSION}-darwin-arm64.tar.gz" \
+            --artifact "x86_64-apple-darwin/cli=$assets/neha-v${VERSION}-darwin-x64.tar.gz" \
+            --artifact "x86_64-pc-windows-msvc/cli=$assets/neha-v${VERSION}-windows-x86_64.tar.gz"
+          test -s "$RUNNER_TEMP/manifest.json"
+
+      - name: Sign and upload the release manifest
+        id: manifest_sign
+        env:
+          NEHA_RELEASE_SIGNING_KEY: ${{ secrets.NEHA_RELEASE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          assets=("$RUNNER_TEMP/manifest.json")
+          if [ -z "$NEHA_RELEASE_SIGNING_KEY" ]; then
+            echo "::warning::NEHA_RELEASE_SIGNING_KEY is not configured; publishing manifest.json without manifest.json.sig."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          else
+            target/release/neha-release-manifest sign "$RUNNER_TEMP/manifest.json" "$RUNNER_TEMP/manifest.json.sig"
+            test -s "$RUNNER_TEMP/manifest.json.sig"
+            assets+=("$RUNNER_TEMP/manifest.json.sig")
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          fi
+          gh release upload "$TAG" "${assets[@]}" --repo "$GH_REPO" --clobber
+
       - name: Verify every draft asset and publish
+        env:
+          SIGNED: ${{ steps.manifest_sign.outputs.signed }}
         run: |
           set -euo pipefail
           gh release view "$TAG" --repo "$GH_REPO" \
             --json isDraft,isPrerelease,body,assets > "$RUNNER_TEMP/neha-release.json"
-          python3 - "$RUNNER_TEMP/neha-release.json" "$TAG" "$VERSION" "$PRERELEASE" <<'PY'
+          python3 - "$RUNNER_TEMP/neha-release.json" "$TAG" "$VERSION" "$PRERELEASE" "$SIGNED" "$RUNNER_TEMP/manifest.json" <<'PY'
           import json
           import sys
 
           with open(sys.argv[1], encoding="utf-8") as source:
               release = json.load(source)
-          tag, version, prerelease = sys.argv[2:]
+          tag, version, prerelease, signed, manifest_path = sys.argv[2:]
           expected_prerelease = prerelease == "true"
           if not release["isDraft"]:
               raise SystemExit(f"release {tag} is not a draft")
@@ -1426,11 +1581,20 @@ jobs:
               f"neha-v{version}-linux-x86_64.tar.gz.sha256",
               f"neha-v{version}-linux-aarch64.tar.gz",
               f"neha-v{version}-linux-aarch64.tar.gz.sha256",
+              f"neha-v{version}-darwin-arm64.tar.gz",
+              f"neha-v{version}-darwin-arm64.tar.gz.sha256",
+              f"neha-v{version}-darwin-x64.tar.gz",
+              f"neha-v{version}-darwin-x64.tar.gz.sha256",
+              f"neha-v{version}-windows-x86_64.tar.gz",
+              f"neha-v{version}-windows-x86_64.tar.gz.sha256",
               f"neha-relay-v{version}-linux-x86_64.tar.gz",
               f"neha-relay-v{version}-linux-x86_64.tar.gz.sha256",
               f"neha-relay-v{version}-linux-aarch64.tar.gz",
               f"neha-relay-v{version}-linux-aarch64.tar.gz.sha256",
+              "manifest.json",
           }
+          if signed == "true":
+              expected.add("manifest.json.sig")
           assets = {asset["name"]: asset for asset in release["assets"]}
           missing = sorted(expected - set(assets))
           unexpected = sorted(set(assets) - expected)
@@ -1442,6 +1606,19 @@ jobs:
           )
           if unavailable:
               raise SystemExit(f"release assets are not fully uploaded: {unavailable}")
+          with open(manifest_path, encoding="utf-8") as source:
+              manifest = json.load(source)
+          if manifest.get("version") != version or not manifest.get("build_id"):
+              raise SystemExit("manifest.json does not name this release version and build id")
+          for key in (
+              "x86_64-unknown-linux-gnu/cli",
+              "aarch64-unknown-linux-gnu/cli",
+              "aarch64-apple-darwin/cli",
+              "x86_64-apple-darwin/cli",
+              "x86_64-pc-windows-msvc/cli",
+          ):
+              if key not in manifest.get("artifacts", {}):
+                  raise SystemExit(f"manifest.json is missing the {key} artifact")
           body = release.get("body") or ""
           if expected_prerelease and "neha deployment backup" not in body:
               raise SystemExit("a Beta release needs the preview backup warning and neha deployment backup command")

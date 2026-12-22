@@ -722,6 +722,11 @@ async fn a_hosted_space_creates_its_worker_with_its_own_authority() {
                 ssh: None,
                 ssh_status: None,
                 screen_geometry: None,
+                update_status: None,
+                update_target_version: None,
+                update_target_build_id: None,
+                update_capability: None,
+                missing_capabilities: None,
             },
         );
     // A strictly lazy Space provisions a Worker only for demand. The Wake is
@@ -2832,6 +2837,11 @@ async fn a_standalone_drain_stops_hosted_workers_and_a_handoff_leaves_them() {
                     ssh: None,
                     ssh_status: None,
                     screen_geometry: None,
+                    update_status: None,
+                    update_target_version: None,
+                    update_target_build_id: None,
+                    update_capability: None,
+                    missing_capabilities: None,
                 },
             );
         computer

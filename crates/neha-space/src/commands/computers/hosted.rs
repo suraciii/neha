@@ -109,6 +109,11 @@ fn new_hosted(
         granted_bots: Vec::new(),
         ssh: None,
         ssh_status: None,
+        update_status: None,
+        update_target_version: None,
+        update_target_build_id: None,
+        update_capability: None,
+        missing_capabilities: None,
     })
 }
 
@@ -406,6 +411,11 @@ fn default_local_computer(context: &CommandContext<'_>, account: &Account) -> Op
         granted_bots: Vec::new(),
         ssh: None,
         ssh_status: None,
+        update_status: None,
+        update_target_version: None,
+        update_target_build_id: None,
+        update_capability: None,
+        missing_capabilities: None,
     })
 }
 

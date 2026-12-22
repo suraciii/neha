@@ -2091,6 +2091,168 @@ describe("ComputersSection confirmations", () => {
   });
 });
 
+describe("Computer update state details", () => {
+  it("replaces the CLI run guidance with an honest update explanation", async () => {
+    const view = renderSection({
+      spaceName: "Acme",
+      computers: [
+        makeComputer({
+          id: "c1",
+          kind: "local",
+          name: "Studio",
+          online: false,
+          paired: true,
+          update_status: "update_required",
+          update_target_version: "2099.12.99",
+          update_target_build_id: "build-secret-424242",
+          update_capability: { kind: "manual_only", reason: "legacy_daemon" },
+        }),
+      ],
+    });
+    openDetail(view, "Studio");
+    await waitFor(() => expect(view.container.querySelector(".computer-update")).not.toBeNull());
+    const detail = view.container.querySelector<HTMLElement>(".computers-detail");
+    if (!detail) throw new Error("no detail");
+    expect(detail.textContent).not.toContain("neha computer run");
+    expect(detail.textContent).not.toContain("neha computer service install");
+    expect(detail.textContent).toContain("Computer update");
+    expect(detail.textContent).toContain("Needs update");
+    expect(detail.textContent).toContain(
+      "Neha on this computer needs an update before it can connect.",
+    );
+    expect(detail.textContent).toContain("Update Neha on that computer, then reconnect it.");
+    expect(detail.textContent).toContain(
+      "Automatic updates are unavailable for this installation.",
+    );
+    // The target version is internal state, never shown to the reader.
+    expect(detail.textContent).not.toContain("2099.12.99");
+    expect(detail.textContent).not.toContain("build-secret-424242");
+  });
+
+  it("explains a Space older than the Local Computer without offering CLI commands", async () => {
+    const view = renderSection({
+      spaceName: "Acme",
+      computers: [
+        makeComputer({
+          id: "c1",
+          kind: "local",
+          name: "Studio",
+          online: false,
+          paired: true,
+          update_status: "space_outdated",
+        }),
+      ],
+    });
+    openDetail(view, "Studio");
+    await waitFor(() => expect(view.container.querySelector(".computer-update")).not.toBeNull());
+    const detail = view.container.querySelector<HTMLElement>(".computers-detail");
+    if (!detail) throw new Error("no detail");
+    expect(detail.textContent).not.toContain("neha computer run");
+    expect(detail.textContent).not.toContain("neha computer service install");
+    expect(detail.textContent).toContain("Space needs update");
+    expect(detail.textContent).toContain("Neha on this computer is newer than this Space.");
+    expect(detail.textContent).toContain("Update this Space, then reconnect that computer.");
+  });
+
+  it("lists missing capabilities for an available update and mirrors them in their feature blocks", async () => {
+    const view = renderSection({
+      spaceName: "Acme",
+      computers: [
+        makeComputer({
+          id: "c1",
+          kind: "local",
+          name: "Studio",
+          online: true,
+          paired: true,
+          update_status: "update_available",
+          missing_capabilities: [
+            "computer_mcp",
+            "workspace_management",
+            "append_file",
+            "remote_update",
+          ],
+        }),
+      ],
+    });
+    openDetail(view, "Studio");
+    await waitFor(() => expect(view.container.querySelector(".computer-update")).not.toBeNull());
+    const detail = view.container.querySelector<HTMLElement>(".computers-detail");
+    if (!detail) throw new Error("no detail");
+    expect(detail.textContent).toContain("Computer update");
+    expect(detail.textContent).toContain("An update is available for this computer.");
+    expect(detail.textContent).toContain(
+      "After this computer updates, these features will be available:",
+    );
+    expect(
+      detail.querySelectorAll(".computer-update__missing [data-missing-feature]"),
+    ).toHaveLength(4);
+    expect(detail.textContent).toContain(
+      "This computer's Neha does not support Computer MCP yet. Update Neha on this computer to use it.",
+    );
+    expect(detail.textContent).toContain(
+      "This computer's Neha cannot change its working directory yet. Update Neha on this computer to change it.",
+    );
+    expect(detail.textContent).toContain(
+      "This computer's Neha cannot append to files yet. Update Neha on this computer to use it.",
+    );
+    expect(detail.textContent).toContain(
+      "This computer's Neha cannot receive remote updates yet. Update Neha on this computer to use it.",
+    );
+    // The Computer MCP block stays on the first screen and says the same thing
+    // as the update list; editing waits for the update.
+    const mcp = detail.querySelector<HTMLElement>(".computer-mcp");
+    expect(mcp?.textContent).toContain(
+      "This computer's Neha does not support Computer MCP yet. Update Neha on this computer to use it.",
+    );
+    expect(mcp?.querySelector(".computer-mcp__actions")).toBeNull();
+    // The working-directory block explains its own missing capability and
+    // withholds editing.
+    const workspace = detail.querySelector<HTMLElement>(".computer-working-dir");
+    expect(workspace?.textContent).toContain(
+      "This computer's Neha cannot change its working directory yet. Update Neha on this computer to change it.",
+    );
+    expect(workspace?.querySelector("button")?.textContent).not.toBe("Change");
+  });
+
+  it("points a Desktop-managed This computer to the Desktop update check instead of inventing a control", async () => {
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: desktopBridge({
+        isLocalSpace: false,
+        platform: "darwin",
+        localComputerId: async () => "this-1",
+      }),
+    });
+    const view = renderSection({
+      spaceName: "Acme",
+      computers: [
+        makeComputer({
+          id: "this-1",
+          kind: "local",
+          name: "Ada's MacBook",
+          online: false,
+          paired: true,
+          update_status: "update_required",
+          update_capability: { kind: "desktop_app" },
+        }),
+      ],
+    });
+    openDetail(view, "Ada's MacBook");
+    await waitFor(() =>
+      expect(view.container.querySelector(".computers-detail .badge")?.textContent).toBe(
+        "This computer",
+      ),
+    );
+    const detail = view.container.querySelector<HTMLElement>(".computers-detail");
+    if (!detail) throw new Error("no detail");
+    expect(detail.textContent).not.toContain("neha computer run");
+    expect(detail.textContent).toContain("Needs update");
+    expect(detail.textContent).toContain(
+      "This computer is managed by the Neha Desktop app. Check for updates from the Neha menu in your menu bar or system tray.",
+    );
+  });
+});
+
 // A Hosted Computer its owner created bills like the Default Computer, and its
 // Wake/Stop controls belong to the worker, not to whether it offers a Screen.
 describe("ComputersSection Hosted Compute rows", () => {

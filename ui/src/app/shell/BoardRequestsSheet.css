@@ -175,6 +175,11 @@
     color: var(--danger);
   }
 
+  .board-requests-sheet__status--required {
+    color: var(--ink);
+    font-weight: 600;
+  }
+
   .board-requests-sheet__summary {
     margin: 0;
     color: var(--ink-2);

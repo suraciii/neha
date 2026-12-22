@@ -7,7 +7,7 @@ import type { BotPanelEntry, ChatState, createChatRuntime } from "@/pages/chat";
 import { canCreateBotWith, personalBotModel } from "@/pages/chat";
 import { requestPluginFocus } from "@/pages/library";
 import type { SettingsState } from "@/pages/settings";
-import { requestComputerAdd } from "@/pages/settings";
+import { requestComputerAdd, requestComputerDetail } from "@/pages/settings";
 import type { BoardView, Bot, DeploymentConfig, TaskView } from "@/shared/api";
 import { type Commands, computerOffersScreen, consoleUrl } from "@/shared/api";
 import { spacePageBridge } from "@/shared/desktop";
@@ -363,6 +363,7 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
           }
         }
         if (target.add === true) requestComputerAdd();
+        if (target.computer_id !== undefined) requestComputerDetail(target.computer_id);
         // A historical General action target lands on the Members pane that
         // now owns its content.
         route.openSettingsLink(target.section === "general" ? "members" : target.section);

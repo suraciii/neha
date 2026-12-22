@@ -15,6 +15,13 @@ describe("parseActionTarget", () => {
       section: "computers",
       add: true,
     });
+    expect(
+      parseActionTarget({ kind: "settings", section: "computers", computer_id: boardId }),
+    ).toEqual({
+      kind: "settings",
+      section: "computers",
+      computer_id: boardId,
+    });
     expect(parseActionTarget({ kind: "remote_access" })).toEqual({ kind: "remote_access" });
     expect(parseActionTarget({ kind: "plugins", tab: "discover" })).toEqual({
       kind: "plugins",
@@ -58,6 +65,20 @@ describe("parseActionTarget", () => {
   it("refuses unknown fields, unknown sections, and wrong pairing", () => {
     expect(parseActionTarget({ kind: "settings", section: "models", add: true })).toBeNull();
     expect(parseActionTarget({ kind: "settings", section: "models", add: false })).toBeNull();
+    expect(
+      parseActionTarget({ kind: "settings", section: "models", computer_id: boardId }),
+    ).toBeNull();
+    expect(
+      parseActionTarget({ kind: "settings", section: "computers", computer_id: "nope" }),
+    ).toBeNull();
+    expect(
+      parseActionTarget({
+        kind: "settings",
+        section: "computers",
+        add: true,
+        computer_id: boardId,
+      }),
+    ).toBeNull();
     expect(parseActionTarget({ kind: "settings", section: "space-computers" })).toBeNull();
     expect(parseActionTarget({ kind: "settings", section: "models", url: "https://x" })).toBeNull();
     expect(parseActionTarget({ kind: "remote_access", url: "https://x" })).toBeNull();
@@ -99,6 +120,11 @@ describe("parseActionDsl", () => {
       kind: "settings",
       section: "computers",
       add: true,
+    });
+    expect(parseActionDsl(`settings:computers:${boardId}`)).toEqual({
+      kind: "settings",
+      section: "computers",
+      computer_id: boardId,
     });
     expect(parseActionDsl("remote_access")).toEqual({ kind: "remote_access" });
     expect(parseActionDsl("plugins:discover")).toEqual({ kind: "plugins", tab: "discover" });

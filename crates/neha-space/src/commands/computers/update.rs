@@ -486,6 +486,14 @@ async fn local_workspace_update(
             "This computer is offline. Connect it before changing its working directory.",
         )
     })?;
+    if link.channel_version() < neha::computer::WORKSPACE_MANAGEMENT_CHANNEL_VERSION {
+        return Err(ApiError::invalid_argument(
+            neha::computer::feature_unavailable_refusal(
+                &current.name,
+                neha::computer::ComputerFeature::WorkspaceManagement,
+            ),
+        ));
+    }
     let request = context.links.next_id();
     let answer = match tokio::time::timeout(
         WORKSPACE_CHANGE_TIMEOUT,

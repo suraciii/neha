@@ -1453,6 +1453,14 @@ pub struct AttentionListResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub digest_seen_at: Option<Timestamp>,
+    /// Local Computers whose Neha needs an update, or has one available,
+    /// before the caller's work can rely on them.
+    ///
+    /// Only the caller's own Local Computers appear. Empty omits the field,
+    /// so an older reader keeps decoding the answer unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub computer_updates: Option<Vec<neha::computer::ComputerUpdateNotice>>,
 }
 
 /// One File a recently finished Board Task delivered.
@@ -1552,6 +1560,13 @@ pub struct DigestSnapshotResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub fingerprint: Option<String>,
+    /// Local Computers whose Neha needs an update, or has one available,
+    /// before the caller's work can rely on them.
+    ///
+    /// Present under the same rule as [`AttentionListResult::computer_updates`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub computer_updates: Option<Vec<neha::computer::ComputerUpdateNotice>>,
 }
 
 /// The answer of `digest_ack`: the watermark the Space now holds.

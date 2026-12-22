@@ -8,6 +8,7 @@ import type {
   Bot,
   Chat,
   Computer,
+  ComputerUpdateNotice,
   FileSummary,
   Group,
   GroupApproval,
@@ -87,6 +88,9 @@ export interface DigestCardState {
   collapsed: boolean;
   // What opened the card.
   trigger: DigestTrigger;
+  // Local Computers whose Neha needs an update, or has one available, when
+  // the snapshot was taken.
+  computerUpdates: ComputerUpdateNotice[];
 }
 
 export interface ChatState {
@@ -195,6 +199,9 @@ export interface ChatState {
   // The recent unread Board Task outcomes the Space's attention_list last
   // named for this User. Empty when the User is caught up.
   recentOutcomes: BoardTaskOutcome[];
+  // The Local Computers whose Neha needs an update, or has one available, as
+  // the Space's attention_list last named them. Only the User's own machines.
+  computerUpdates: ComputerUpdateNotice[];
   // Whether the authoritative attention list has answered at least once. A
   // digest opened before that answer must not be cleared by an empty page.
   attentionLoaded: boolean;
@@ -285,6 +292,7 @@ export function emptyChatState(): ChatState {
     waits: {},
     attention: emptyAttentionIdentities(),
     recentOutcomes: [],
+    computerUpdates: [],
     attentionLoaded: false,
     digest: null,
     takeover: null,

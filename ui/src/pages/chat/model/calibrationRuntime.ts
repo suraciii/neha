@@ -321,6 +321,9 @@ export function createCalibrationRuntime(deps: CalibrationDeps) {
         // The Space's answer names the recent unread Board Task outcomes; an
         // older Space omits the field and the page treats it as none.
         draft.recentOutcomes = attention.recent_outcomes ?? [];
+        // The Local Computers the Space says need attention, if any. An older
+        // Space omits the field and the page treats it as none.
+        draft.computerUpdates = attention.computer_updates ?? [];
         draft.attentionLoaded = true;
         // Every pending Approval, not only the ones in the new Group list: a
         // Group the page left while offline is gone from the list, and its old

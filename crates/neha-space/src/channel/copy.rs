@@ -588,7 +588,7 @@ pub(crate) fn action_guidance(locale: ChannelLocale, target: &ActionTarget) -> S
     match locale {
         ChannelLocale::Zh => {
             let path = match target {
-                ActionTarget::Settings { section, add } => {
+                ActionTarget::Settings { section, add, .. } => {
                     let label = match section {
                         SettingsSection::Preferences => "偏好设置",
                         SettingsSection::Models => "模型",
@@ -632,7 +632,7 @@ pub(crate) fn action_guidance(locale: ChannelLocale, target: &ActionTarget) -> S
         }
         ChannelLocale::En => {
             let path = match target {
-                ActionTarget::Settings { section, add } => {
+                ActionTarget::Settings { section, add, .. } => {
                     let label = match section {
                         SettingsSection::Preferences => "Preferences",
                         SettingsSection::Models => "Models",

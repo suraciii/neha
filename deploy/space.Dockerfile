@@ -45,6 +45,8 @@ RUN --mount=type=cache,id=neha-cargo-registry-${TARGETARCH},target=/usr/local/ca
 FROM rust:1.100.1-bookworm AS rust-build-space
 ARG TARGETARCH
 ARG CARGO_PROFILE=release
+ARG NEHA_BUILD_ID=""
+ARG NEHA_RELEASE_CHANNEL=stable
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
@@ -54,6 +56,8 @@ RUN --mount=type=cache,id=neha-cargo-registry-${TARGETARCH},target=/usr/local/ca
     --mount=type=cache,id=neha-cargo-git-${TARGETARCH},target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=neha-target-${TARGETARCH},target=/src/target,sharing=locked \
     set -eu; \
+    NEHA_BUILD_ID="${NEHA_BUILD_ID}" \
+    NEHA_RELEASE_CHANNEL="${NEHA_RELEASE_CHANNEL}" \
     cargo build --locked --profile "${CARGO_PROFILE}" -p neha-app --bin neha --features postgres; \
     profile_dir="${CARGO_PROFILE}"; \
     if [ "${profile_dir}" = "dev" ]; then profile_dir="debug"; fi; \

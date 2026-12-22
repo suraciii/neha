@@ -147,6 +147,40 @@ async fn a_local_owners_mcp_config_round_trips_without_record_writes() {
 }
 
 #[tokio::test]
+async fn a_daemon_below_the_computer_mcp_version_refuses_configuration_before_a_frame() {
+    let (space, account, computer) = computer_of_kind("local", "/home/ada/Neha").await;
+    let links = ComputerLinks::new();
+    let (_link, mut outgoing) = connect_test_link(
+        &links,
+        computer,
+        neha::computer::COMPUTER_MCP_CHANNEL_VERSION - 1,
+    );
+    let mut context = space.context();
+    context.links = &links;
+    let expected = neha::computer::feature_unavailable_refusal(
+        "Test Computer",
+        neha::computer::ComputerFeature::ComputerMcp,
+    );
+    let get_error = computer_mcp_config_get(&context, &account, computer)
+        .await
+        .err()
+        .expect("an old daemon cannot read Computer MCP configuration");
+    assert_eq!(get_error.code(), ErrorCode::InvalidArgument, "{get_error}");
+    assert_eq!(get_error.message(), expected);
+    let set_error =
+        computer_mcp_config_set(&context, &account, computer, vec![wire_server("local")])
+            .await
+            .err()
+            .expect("an old daemon cannot change Computer MCP configuration");
+    assert_eq!(set_error.code(), ErrorCode::InvalidArgument, "{set_error}");
+    assert_eq!(set_error.message(), expected);
+    assert!(
+        outgoing.try_recv().is_err(),
+        "no MCP configuration frame reaches a daemon below the Computer MCP version"
+    );
+}
+
+#[tokio::test]
 async fn a_daemon_configuration_refusal_travels_in_the_result_error() {
     let (space, account, computer) = computer_of_kind("local", "/home/ada/Neha").await;
     let links = ComputerLinks::new();

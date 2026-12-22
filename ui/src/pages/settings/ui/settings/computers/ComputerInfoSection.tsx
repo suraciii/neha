@@ -67,9 +67,10 @@ export default function ComputerInfoSection(props: ComputerInfoSectionProps) {
   // empty or unreported list is not a User's everyday concern: its section
   // waits folded behind Advanced so the page stays calm and a first-time owner
   // can still find it.
+  const missingMcp = () => (computer().missing_capabilities ?? []).includes("computer_mcp");
   const hasMcpServers = () => {
     const current = computer();
-    return Boolean(current.mcp_error) || (current.mcp_servers?.length ?? 0) > 0;
+    return missingMcp() || Boolean(current.mcp_error) || (current.mcp_servers?.length ?? 0) > 0;
   };
 
   function renderMcpServers() {

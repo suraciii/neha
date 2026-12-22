@@ -65,6 +65,7 @@ pub(crate) use self::update::{
 };
 #[cfg(test)]
 pub(crate) use self::view::computer_mcp_snapshot;
+pub(crate) use self::view::computer_update_notices;
 pub(crate) use self::view::{viewed_computer, viewed_computer_for};
 
 use self::hosted::derived_hosted_workspace;

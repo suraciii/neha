@@ -1712,3 +1712,249 @@ async fn the_attention_summary_tool_reads_only_the_acting_users_work() {
         "another User's Task identifier stays out: {text}"
     );
 }
+
+/// Records one Local or Hosted Computer owned by `owner`.
+async fn seed_computer(space: &TestSpace, owner: Id, kind: &str, name: &str) -> Id {
+    let computer = Id::new();
+    space
+        .record(
+            Id::new(),
+            "computer-updates-seed",
+            vec![draft(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": kind,
+                    "workspace": "/home/ada/neha",
+                    "name": name,
+                    "sharing": "shared",
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    computer
+}
+
+fn connect_computer(
+    space: &TestSpace,
+    computer: Id,
+    version: u32,
+) -> tokio::sync::mpsc::Receiver<neha_computer::channel::HostFrame> {
+    let (frames, incoming) = tokio::sync::mpsc::channel(8);
+    let _link = space.plane.links.connect_with_version(
+        computer,
+        frames,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+        None,
+        None,
+        crate::computer_link::ScreenDeclaration::default(),
+        version,
+        None,
+    );
+    incoming
+}
+
+#[tokio::test]
+async fn computer_updates_reach_attention_digest_and_summary_for_their_owner_only() {
+    let space = TestSpace::open().await;
+    let owner = super::super::fixtures::account(true);
+    let other = super::super::fixtures::account(false);
+    seed_people(&space, &owner, &other).await;
+
+    // Owner's Local Computers in each visible update state.
+    let available = seed_computer(&space, owner.id, "local", "Alpha").await;
+    let _available_incoming = connect_computer(&space, available, 27);
+    let required = seed_computer(&space, owner.id, "local", "Blocked").await;
+    let (frames, _incoming) = tokio::sync::mpsc::channel(8);
+    let _maintenance = space
+        .plane
+        .links
+        .register_maintenance(required, 27, Default::default(), frames)
+        .expect("a maintenance channel registers without a working link");
+    let future = seed_computer(&space, owner.id, "local", "Future").await;
+    space.plane.links.record_rejection(
+        future,
+        crate::computer_link::ComputerRejection {
+            status: neha::computer::ComputerUpdateStatus::SpaceOutdated,
+            channel_version: neha_computer::channel::CHANNEL_VERSION + 1,
+            app_version: None,
+            build_id: None,
+            update_capability: None,
+        },
+    );
+
+    // A Hosted Computer never exposes update state, even with a rejection,
+    // and another User's Local Computer never enters this owner's notices.
+    let hosted = seed_computer(&space, owner.id, "hosted", "Hosted").await;
+    space.plane.links.record_rejection(
+        hosted,
+        crate::computer_link::ComputerRejection {
+            status: neha::computer::ComputerUpdateStatus::SpaceOutdated,
+            channel_version: neha_computer::channel::CHANNEL_VERSION + 1,
+            app_version: None,
+            build_id: None,
+            update_capability: None,
+        },
+    );
+    let other_computer = seed_computer(&space, other.id, "local", "Other").await;
+    let _other_incoming = connect_computer(&space, other_computer, 27);
+
+    let listed = command(&space, &owner, CommandCall::AttentionList).await;
+    let notices = listed["computer_updates"]
+        .as_array()
+        .expect("an owner with updated Computers gets notices");
+    let names: Vec<&str> = notices
+        .iter()
+        .map(|notice| notice["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Alpha", "Blocked", "Future"]);
+    let statuses: Vec<&str> = notices
+        .iter()
+        .map(|notice| notice["status"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        statuses,
+        ["update_available", "update_required", "space_outdated"]
+    );
+    for notice in notices.iter().take(2) {
+        assert_eq!(
+            notice["target_version"],
+            json!(neha::build_info::APP_VERSION),
+            "{notice}"
+        );
+        assert_eq!(
+            notice["missing_capabilities"],
+            json!(["remote_update"]),
+            "{notice}"
+        );
+        assert_eq!(
+            notice["update_capability"],
+            json!({"kind": "manual_only", "reason": "legacy_daemon"}),
+            "{notice}"
+        );
+    }
+    assert_eq!(notices[2]["computer_id"], json!(future));
+    assert!(notices[2].get("target_version").is_none());
+    assert!(notices[2].get("update_capability").is_none());
+    let answer = serde_json::to_string(&listed).unwrap();
+    assert!(
+        !answer.contains(&hosted.to_string()) && !answer.contains(&other_computer.to_string()),
+        "Hosted and another User's Computers stay out: {answer}"
+    );
+
+    // The digest carries the same notices even below the summary threshold.
+    let digest = command(&space, &owner, CommandCall::DigestSnapshot { locale: None }).await;
+    assert_eq!(
+        digest["computer_updates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|notice| notice["status"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["update_available", "update_required", "space_outdated"]
+    );
+    assert_eq!(
+        digest["computer_updates"][0]["update_capability"],
+        json!({"kind": "manual_only", "reason": "legacy_daemon"})
+    );
+
+    // The Primary Bot summary always carries the array, even when empty for
+    // a User without own Local Computers.
+    let summary = crate::commands::attention::attention_summary(&space.context(), &owner)
+        .await
+        .expect("the attention summary reads");
+    let summary_updates = summary["computer_updates"]
+        .as_array()
+        .expect("the summary always names the computer updates array");
+    assert_eq!(
+        summary_updates
+            .iter()
+            .map(|notice| notice["computer_id"].clone())
+            .collect::<Vec<_>>(),
+        [json!(available), json!(required), json!(future)]
+    );
+    let other_summary = crate::commands::attention::attention_summary(&space.context(), &other)
+        .await
+        .expect("the other User's summary reads");
+    let other_updates = other_summary["computer_updates"].as_array().unwrap();
+    assert_eq!(other_updates.len(), 1);
+    assert_eq!(other_updates[0]["computer_id"], json!(other_computer));
+    assert_eq!(other_updates[0]["name"], json!("Other"));
+    assert_eq!(other_updates[0]["status"], json!("update_available"));
+    assert_eq!(
+        other_updates[0]["target_version"],
+        json!(neha::build_info::APP_VERSION)
+    );
+    assert_eq!(
+        other_updates[0]["missing_capabilities"],
+        json!(["remote_update"])
+    );
+    let mut nobody = super::super::fixtures::account(false);
+    nobody.id = Id::new();
+    let empty_summary = crate::commands::attention::attention_summary(&space.context(), &nobody)
+        .await
+        .expect("a User with no Computers still reads a summary");
+    assert_eq!(
+        empty_summary["computer_updates"],
+        json!([]),
+        "the summary always carries the array, empty or not"
+    );
+
+    let other_list = command(&space, &other, CommandCall::AttentionList).await;
+    assert!(
+        other_list["computer_updates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|notice| notice["computer_id"] == json!(other_computer)),
+        "another User's notices never include this owner's Computers: {other_list}"
+    );
+
+    // Non-owner views keep only the blocking status, never target details.
+    let views = {
+        let state = space.plane.state.read().unwrap();
+        (
+            state.computers[&available].clone(),
+            state.computers[&required].clone(),
+        )
+    };
+    let visible = crate::commands::viewed_computer_for(
+        &views.0,
+        &space.plane.runtime,
+        &space.plane.links,
+        &space.plane.ssh,
+        None,
+        None,
+        owner.id,
+        other.id,
+    );
+    assert!(
+        visible.update_status.is_none(),
+        "update_available is private"
+    );
+    assert!(visible.update_capability.is_none());
+    assert!(visible.update_target_version.is_none());
+    assert!(visible.update_target_build_id.is_none());
+    assert!(visible.missing_capabilities.is_none());
+    let blocked = crate::commands::viewed_computer_for(
+        &views.1,
+        &space.plane.runtime,
+        &space.plane.links,
+        &space.plane.ssh,
+        None,
+        None,
+        owner.id,
+        other.id,
+    );
+    assert_eq!(
+        blocked.update_status,
+        Some(neha::computer::ComputerUpdateStatus::UpdateRequired)
+    );
+    assert!(blocked.update_capability.is_none());
+    assert!(blocked.update_target_version.is_none());
+    assert!(blocked.update_target_build_id.is_none());
+    assert!(blocked.missing_capabilities.is_none());
+}

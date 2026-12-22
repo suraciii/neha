@@ -148,6 +148,11 @@ fn computer(state: &mut State, owner: Id, name: &str) -> Id {
             granted_bots: Vec::new(),
             ssh: None,
             ssh_status: None,
+            update_status: None,
+            update_target_version: None,
+            update_target_build_id: None,
+            update_capability: None,
+            missing_capabilities: None,
         },
     );
     state.computer_order.push(id);
@@ -1227,4 +1232,160 @@ fn resolved_transfer(action: Id, transfer_from: Option<Id>) -> ResolvedOutsideTa
         transfer_approvals: std::collections::HashMap::from([(action, transfer_from)]),
         ..ResolvedOutsideTaint::default()
     }
+}
+
+#[test]
+fn computer_mcp_refusal_names_low_versions_and_update_state_wording() {
+    use std::sync::Arc;
+
+    use futures_util::future::BoxFuture;
+    use neha_record::locks::{LockGuard, Rank};
+
+    use crate::ports::{BotComputerAccess, BotLinksPort};
+
+    struct Links {
+        online: bool,
+        version: Option<u32>,
+        status: Option<neha::computer::ComputerUpdateStatus>,
+        revocations: Arc<tokio::sync::Mutex<()>>,
+    }
+
+    impl Links {
+        fn new(
+            online: bool,
+            version: Option<u32>,
+            status: Option<neha::computer::ComputerUpdateStatus>,
+        ) -> Self {
+            Self {
+                online,
+                version,
+                status,
+                revocations: Arc::new(tokio::sync::Mutex::new(())),
+            }
+        }
+    }
+
+    impl BotLinksPort for Links {
+        fn online(&self, _computer: Id) -> bool {
+            self.online
+        }
+        fn path_style(&self, _computer: Id) -> PathStyle {
+            PathStyle::Posix
+        }
+        fn hosted_workers(&self) -> bool {
+            false
+        }
+        fn channel_version(&self, _computer: Id) -> Option<u32> {
+            self.version
+        }
+        fn computer_update_status(
+            &self,
+            _computer: Id,
+        ) -> Option<neha::computer::ComputerUpdateStatus> {
+            self.status
+        }
+        fn access_capabilities(&self, _computer: Id) -> BotComputerAccess {
+            BotComputerAccess::default()
+        }
+        fn read_isolation(&self, _computer: Id) -> Option<neha::computer::ReadIsolationReport> {
+            None
+        }
+        fn lock_revocations(&self) -> BoxFuture<'_, LockGuard<'_>> {
+            Box::pin(async move { LockGuard::single(&self.revocations, Rank::Revocations).await })
+        }
+        fn notify_background_changed(&self, _computer: Id, _acting: Option<Id>) {}
+        fn stop_background_scope(
+            &self,
+            _computer: Id,
+            _bot: &str,
+            _owner_key: Option<&str>,
+            _session: Option<&str>,
+        ) {
+        }
+        fn origin(&self, _computer: Id) -> Option<String> {
+            None
+        }
+        fn public_host(&self) -> Option<String> {
+            None
+        }
+        fn offers_screen(&self, _computer: Id, _kind: &str) -> bool {
+            false
+        }
+        fn offers_apps(&self, _state: &State, _computer: &ComputerView, _acting: Id) -> bool {
+            true
+        }
+        fn supports_local_control(&self, _computer: Id) -> bool {
+            false
+        }
+        fn computer_resetting(&self, _computer: Id) -> bool {
+            false
+        }
+    }
+
+    let mut state = State::default();
+    let owner = Id::new();
+    let home = computer(&mut state, owner, "Desk Mac");
+    let bot = bot(&mut state, owner, home);
+    let run = run(&mut state, &bot, RunOrigin::User);
+    state.attended_runs.insert(run.id);
+
+    // A truly offline Computer keeps the plain offline wording.
+    let offline = Links::new(false, None, None);
+    assert_eq!(
+        computer_mcp_refusal(&state, &run, &bot, owner, home, &offline).unwrap(),
+        neha::computer::local_offline_refusal("Desk Mac")
+    );
+
+    // A refused handshake tells the truth: update required / Space outdated.
+    for status in [
+        neha::computer::ComputerUpdateStatus::UpdateRequired,
+        neha::computer::ComputerUpdateStatus::SpaceOutdated,
+    ] {
+        let refused = Links::new(false, None, Some(status));
+        assert_eq!(
+            computer_mcp_refusal(&state, &run, &bot, owner, home, &refused).unwrap(),
+            neha::computer::local_unavailable_refusal("Desk Mac", Some(status))
+        );
+    }
+
+    // A view that already carries the state uses it when the link has none.
+    state.computers.get_mut(&home).unwrap().update_status =
+        Some(neha::computer::ComputerUpdateStatus::SpaceOutdated);
+    assert_eq!(
+        computer_mcp_refusal(&state, &run, &bot, owner, home, &offline).unwrap(),
+        neha::computer::local_unavailable_refusal(
+            "Desk Mac",
+            Some(neha::computer::ComputerUpdateStatus::SpaceOutdated)
+        )
+    );
+    state.computers.get_mut(&home).unwrap().update_status = None;
+
+    // An online daemon below the Computer MCP version degrades only that
+    // capability; at the minimum version it works.
+    let old = Links::new(
+        true,
+        Some(neha::computer::COMPUTER_MCP_CHANNEL_VERSION - 1),
+        None,
+    );
+    assert_eq!(
+        computer_mcp_refusal(&state, &run, &bot, owner, home, &old).unwrap(),
+        neha::computer::feature_unavailable_refusal(
+            "Desk Mac",
+            neha::computer::ComputerFeature::ComputerMcp
+        )
+    );
+    let current = Links::new(
+        true,
+        Some(neha::computer::COMPUTER_MCP_CHANNEL_VERSION),
+        None,
+    );
+    assert_eq!(
+        computer_mcp_refusal(&state, &run, &bot, owner, home, &current),
+        None
+    );
+    let gone = Links::new(true, None, None);
+    assert_eq!(
+        computer_mcp_refusal(&state, &run, &bot, owner, home, &gone).unwrap(),
+        "the Computer's channel is not ready for local MCP tools"
+    );
 }

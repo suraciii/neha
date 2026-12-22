@@ -233,10 +233,13 @@ const app = {
   "attention.section.retryable": "Can retry",
   "attention.section.progress": "Progress",
   "attention.section.done": "Completed",
+  "attention.section.computers": "Computers",
   "attention.roster.waiting": "{count} waiting for you",
   "attention.roster.retryable": "{count} to retry",
   "attention.roster.done": "Recent completions",
   "attention.roster.progress": "Recent progress",
+  "attention.roster.computerUpdates.one": "1 computer needs an update",
+  "attention.roster.computerUpdates.other": "{count} computers need an update",
   "attention.count.done": "{count} completed",
   "attention.count.progress.one": "{count} progress update",
   "attention.count.progress.other": "{count} progress updates",
@@ -1447,6 +1450,46 @@ const app = {
   "computer.state.sshUnreachableWithReason": "Unreachable · {reason}",
   "computer.state.startFailed": "Could not start",
   "computer.state.starting": "Setting up",
+  "computer.update.feature.appendFile": "appending files",
+  "computer.update.feature.computerMcp": "Computer MCP",
+  "computer.update.feature.remoteUpdate": "remote updates",
+  "computer.update.feature.workspaceManagement": "working-directory changes",
+  "computer.update.missing.factLabel": "Unavailable until update",
+  "computer.update.ignore": "Ignore this update",
+  "computer.update.listSeparator": ", ",
+  "computer.update.missing.appendFile":
+    "This computer's Neha cannot append to files yet. Update Neha on this computer to use it.",
+  "computer.update.missing.computerMcp":
+    "This computer's Neha does not support Computer MCP yet. Update Neha on this computer to use it.",
+  "computer.update.missing.remoteUpdate":
+    "This computer's Neha cannot receive remote updates yet. Update Neha on this computer to use it.",
+  "computer.update.missing.workspaceManagement":
+    "This computer's Neha cannot change its working directory yet. Update Neha on this computer to change it.",
+  "computer.update.open": "Open computer",
+  "computer.update.reason.offline": "Not connected to the Space.",
+  "computer.update.reason.spaceOutdated": "Neha on this computer is newer than this Space.",
+  "computer.update.reason.updateAvailable": "An update is available for this computer.",
+  "computer.update.reason.updateAvailableMissing":
+    "Update available. {features} unavailable until this computer updates.",
+  "computer.update.reason.updateRequired":
+    "Neha on this computer needs an update before it can connect.",
+  "computer.update.reason.updating": "An update is being applied to this computer.",
+  "computer.update.section.availableMissingIntro":
+    "After this computer updates, these features will be available:",
+  "computer.update.section.desktopElsewhere":
+    "This computer updates through the Neha Desktop app on that machine.",
+  "computer.update.section.desktopGuidance":
+    "This computer is managed by the Neha Desktop app. Check for updates from the Neha menu in your menu bar or system tray.",
+  "computer.update.section.manualGuidance":
+    "Automatic updates are unavailable for this installation. Update Neha on that computer yourself.",
+  "computer.update.section.title": "Computer update",
+  "computer.update.guidance.spaceOutdated": "Update this Space, then reconnect that computer.",
+  "computer.update.guidance.updateRequired": "Update Neha on that computer, then reconnect it.",
+  "computer.update.guidance.updating": "Wait for the update to finish before using it again.",
+  "computer.update.status.spaceOutdated": "Space needs update",
+  "computer.update.status.updateAvailable": "Update available",
+  "computer.update.status.updateRequired": "Needs update",
+  "computer.update.status.updating": "Updating",
   "computer.recent.title": "Last run",
   "computer.work.onComputer": "Working on {computer}…",
   "computer.work.title": "Current work",

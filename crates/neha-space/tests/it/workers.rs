@@ -830,6 +830,10 @@ async fn connect_worker_channel(
                 mcp_servers: vec![],
                 mcp_error: None,
                 office_python: None,
+                app_version: None,
+                build_id: None,
+                target_triple: None,
+                update_capability: None,
             })
             .unwrap()
             .into(),
@@ -1150,7 +1154,7 @@ async fn a_worker_is_created_and_started_on_demand() {
     let mut device = connect_worker_channel(&running, &first_token, computer).await;
     assert!(matches!(
         next_device_frame(&mut device).await,
-        neha_computer::channel::HostFrame::Welcome
+        neha_computer::channel::HostFrame::Welcome { .. }
     ));
     let action = loop {
         match tokio::time::timeout(Duration::from_secs(5), next_device_frame(&mut device)).await {
@@ -2074,7 +2078,7 @@ async fn the_manager_wakes_a_queued_run_after_reset_recovery() {
     let mut device = connect_worker_channel(&running, &token, computer).await;
     assert!(matches!(
         next_device_frame(&mut device).await,
-        neha_computer::channel::HostFrame::Welcome
+        neha_computer::channel::HostFrame::Welcome { .. }
     ));
     let deadline = Instant::now() + Duration::from_secs(5);
     // The Run may reach the Worker only once the reset mark is gone: the
@@ -2206,7 +2210,7 @@ async fn a_failed_reset_wakes_the_run_it_queued() {
     let mut device = connect_worker_channel(&running, &token, computer).await;
     assert!(matches!(
         next_device_frame(&mut device).await,
-        neha_computer::channel::HostFrame::Welcome
+        neha_computer::channel::HostFrame::Welcome { .. }
     ));
     let frame = tokio::time::timeout(Duration::from_secs(5), next_device_frame(&mut device))
         .await
@@ -2725,6 +2729,11 @@ async fn admin_inventory_lists_every_managed_computer() {
         supports_cwd: true,
         execution_policy: None,
         path_style: Default::default(),
+        update_status: None,
+        update_target_version: None,
+        update_target_build_id: None,
+        update_capability: None,
+        missing_capabilities: None,
         sandboxed: None,
         granted_bots: Vec::new(),
         home_bots: Vec::new(),
@@ -3215,6 +3224,11 @@ async fn desktops_can_be_renamed() {
         supports_cwd: true,
         execution_policy: None,
         path_style: Default::default(),
+        update_status: None,
+        update_target_version: None,
+        update_target_build_id: None,
+        update_capability: None,
+        missing_capabilities: None,
         sandboxed: None,
         granted_bots: Vec::new(),
         home_bots: Vec::new(),
@@ -3599,7 +3613,7 @@ async fn a_restarted_space_adopts_an_online_worker_and_stops_it_after_idle() {
     let mut device = connect_worker_channel(&restarted, &worker_token, computer).await;
     assert!(matches!(
         next_device_frame(&mut device).await,
-        neha_computer::channel::HostFrame::Welcome
+        neha_computer::channel::HostFrame::Welcome { .. }
     ));
 
     // The adopted Worker is stopped once its idle window passes. Adoption made
@@ -3748,6 +3762,11 @@ fn hosted_view(computer: Id, owner: Id, name: &str) -> neha_space::ComputerView 
         supports_cwd: true,
         execution_policy: None,
         path_style: Default::default(),
+        update_status: None,
+        update_target_version: None,
+        update_target_build_id: None,
+        update_capability: None,
+        missing_capabilities: None,
         sandboxed: None,
         granted_bots: Vec::new(),
         home_bots: Vec::new(),
@@ -5735,6 +5754,10 @@ async fn connect_local_channel(
                 mcp_servers: vec![],
                 mcp_error: None,
                 office_python: None,
+                app_version: None,
+                build_id: None,
+                target_triple: None,
+                update_capability: None,
             })
             .unwrap()
             .into(),
@@ -5980,7 +6003,7 @@ async fn a_waiting_run_releases_the_worker_demand_its_turn_used() {
     let mut device = connect_worker_channel(&running, &worker_token, computer).await;
     assert!(matches!(
         next_device_frame(&mut device).await,
-        neha_computer::channel::HostFrame::Welcome
+        neha_computer::channel::HostFrame::Welcome { .. }
     ));
     let (action, _) = wait_for_device_action(&mut device).await;
     reply_succeeded(&mut device, action, "dispatched").await;
@@ -6147,7 +6170,7 @@ async fn a_hosted_watcher_wakes_its_asleep_worker_for_the_quiet_check() {
     let mut device = connect_worker_channel(&running, &worker_token, computer).await;
     assert!(matches!(
         next_device_frame(&mut device).await,
-        neha_computer::channel::HostFrame::Welcome
+        neha_computer::channel::HostFrame::Welcome { .. }
     ));
     let (action, wire_action) = wait_for_device_action(&mut device).await;
     assert_eq!(
@@ -6269,7 +6292,7 @@ async fn a_draining_hosted_home_does_not_block_a_granted_local_action() {
     let mut home_device = connect_worker_channel(&running, &worker_token, home).await;
     assert!(matches!(
         next_device_frame(&mut home_device).await,
-        neha_computer::channel::HostFrame::Welcome
+        neha_computer::channel::HostFrame::Welcome { .. }
     ));
     wait_worker_online(&mut socket, home).await;
     let starts_before_drain = actions_for(&calls, home, "start");
@@ -6449,7 +6472,7 @@ async fn a_transfer_wakes_a_sleeping_hosted_destination_with_a_narrow_write() {
     let mut device = connect_worker_channel(&running, &worker_token, computer).await;
     assert!(matches!(
         next_device_frame(&mut device).await,
-        neha_computer::channel::HostFrame::Welcome
+        neha_computer::channel::HostFrame::Welcome { .. }
     ));
     let (write_id, path, written, access) = wait_for_device_write(&mut device).await;
     assert_eq!(path, to_path);

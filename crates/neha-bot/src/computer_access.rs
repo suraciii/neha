@@ -379,11 +379,22 @@ pub fn computer_mcp_refusal(
         return Some("a Computer's local MCP tools require its owner watching this Run".to_owned());
     }
     if !links.online(source) {
-        return Some(neha::computer::local_offline_refusal(&view.name));
+        let status = view
+            .update_status
+            .or_else(|| links.computer_update_status(source));
+        return Some(neha::computer::local_unavailable_refusal(
+            &view.name, status,
+        ));
     }
     // A live link negotiated the current channel version; `None` means the
     // Computer went offline between the online check and this read.
     match links.channel_version(source) {
+        Some(version) if version < neha::computer::COMPUTER_MCP_CHANNEL_VERSION => {
+            Some(neha::computer::feature_unavailable_refusal(
+                &view.name,
+                neha::computer::ComputerFeature::ComputerMcp,
+            ))
+        }
         Some(_) => None,
         None => Some("the Computer's channel is not ready for local MCP tools".to_owned()),
     }

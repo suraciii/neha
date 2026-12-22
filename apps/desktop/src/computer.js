@@ -324,8 +324,21 @@ function createComputer({ ctx, electron, lib }) {
     return (
       controller.status === "Online" ||
       controller.status === "Being watched remotely" ||
-      controller.status === "Controlled remotely"
+      controller.status === "Controlled remotely" ||
+      controller.status === "Update available"
     );
+  }
+
+  /**
+   * Whether the daemon is alive but waiting on an update before it can work.
+   *
+   * The daemon runs its own wide retry in this state, so the shell must not
+   * treat the missed greeting as a failed start and restart it on the short
+   * connect timeout.
+   * @param {ComputerController} controller
+   */
+  function controllerAwaitingUpdate(controller) {
+    return controller.status === "Needs update" || controller.status === "Space outdated";
   }
 
   /** How long a crashed controller waits before its next automatic restart.
@@ -527,6 +540,15 @@ function createComputer({ ctx, electron, lib }) {
     if (working.length > 0) {
       const names = [...new Set(working.map(computerUseName))];
       return `In use by ${names.join(", ")}`;
+    }
+    if (controllers.some((controller) => controller.status === "Needs update")) {
+      return "Needs update";
+    }
+    if (controllers.some((controller) => controller.status === "Space outdated")) {
+      return "Space outdated";
+    }
+    if (controllers.some((controller) => controller.status === "Update available")) {
+      return "Update available";
     }
     const online = controllers.filter(ctx.controllerOnline).length;
     if (online > 0) return online === 1 ? "Online" : `Online (${online} Spaces)`;
@@ -1383,7 +1405,8 @@ function createComputer({ ctx, electron, lib }) {
       if (
         controller.daemon !== child ||
         ctx.controllerOnline(controller) ||
-        controller.credentialRejected
+        controller.credentialRejected ||
+        controllerAwaitingUpdate(controller)
       ) {
         return;
       }
@@ -1432,6 +1455,13 @@ function createComputer({ ctx, electron, lib }) {
       if (status) {
         const wasOnline = ctx.controllerOnline(controller);
         ctx.setControllerStatus(controller, status);
+        // A daemon that reports an update state is alive and handles its own
+        // retry or maintenance loop; stop the first-connect watchdog from
+        // restarting it under the short timeout.
+        if (controllerAwaitingUpdate(controller) && connectTimer !== null) {
+          clearTimeout(connectTimer);
+          connectTimer = null;
+        }
         // The page's Connected follows the daemon's own report, not its spawn.
         if (!wasOnline && ctx.controllerOnline(controller)) {
           if (connectTimer !== null) {
