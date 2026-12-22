@@ -969,9 +969,7 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
               </Show>
 
               <Field
-                hint={
-                  view()?.quitOnClose === true ? t("desktop.remoteAccess.quitNote") : undefined
-                }
+                hint={view()?.quitOnClose === true ? t("desktop.remoteAccess.quitNote") : undefined}
               >
                 <Checkbox
                   name="remote_access_prevent_sleep"

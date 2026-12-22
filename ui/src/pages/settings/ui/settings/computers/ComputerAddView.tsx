@@ -8,6 +8,7 @@ import { formatHourlyRate } from "@/shared/lib/usage";
 import Button from "@/shared/ui/Button";
 import CommandSnippet from "@/shared/ui/CommandSnippet";
 import CopyableValue from "@/shared/ui/CopyableValue";
+import CopyButton from "@/shared/ui/CopyButton";
 import Disclosure from "@/shared/ui/Disclosure";
 import { Field, Input } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
