@@ -10,6 +10,7 @@ import type {
   User,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import type { WriteOutcome } from "@/shared/lib/errors";
 import Avatar from "@/shared/ui/Avatar";
 import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
@@ -20,8 +21,9 @@ import IconButton from "@/shared/ui/IconButton";
 import SearchInput from "@/shared/ui/SearchInput";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import { computerIsOwnMachine } from "../../model/computer";
+import { refusedAccessMessage, specificAccessError } from "./accessError";
 import BotShareCopy from "./BotShareCopy";
-import { nameableUsers, namedMembers, personalModelInUse } from "./shareAccess";
+import { cloneAccess, nameableUsers, personalModelInUse, sameAccess } from "./shareAccess";
 import "./BotShare.css";
 
 type Mode = "use" | "copy";
@@ -31,46 +33,6 @@ type Mode = "use" | "copy";
 // the Space never turns into a private save: the Space still holds Named, just
 // with nobody current in it.
 type Scope = "everyone" | "named" | "owner_only";
-
-function cloneAccess(access: BotAccess): BotAccess {
-  return access.kind === "named"
-    ? { kind: "named", users: [...access.users] }
-    : { kind: access.kind };
-}
-
-// One comparable form of an access: the owner is never named, ids are sorted,
-// and duplicates collapse by account id — not by a display name two Users can
-// share.
-function canonicalAccess(
-  access: BotAccess,
-  owner: string,
-  knownUsers?: ReadonlySet<string>,
-): BotAccess {
-  if (access.kind !== "named") return { kind: access.kind };
-  return {
-    kind: "named",
-    users: [
-      ...new Set(
-        access.users.filter(
-          (id) => id !== owner && (knownUsers === undefined || knownUsers.has(id)),
-        ),
-      ),
-    ].sort(),
-  };
-}
-
-function sameAccess(
-  left: BotAccess,
-  right: BotAccess,
-  owner: string,
-  knownUsers?: ReadonlySet<string>,
-): boolean {
-  const a = canonicalAccess(left, owner, knownUsers);
-  const b = canonicalAccess(right, owner, knownUsers);
-  if (a.kind !== b.kind) return false;
-  if (a.kind !== "named" || b.kind !== "named") return true;
-  return a.users.length === b.users.length && a.users.every((id, index) => id === b.users[index]);
-}
 
 function dedupe(ids: readonly string[]): string[] {
   return [...new Set(ids)];
@@ -89,7 +51,8 @@ export interface BotShareProps {
   soloLocal: boolean;
   // Whether the owner's page can prepare and download a clean copy.
   canSendCopy: boolean;
-  onAccess: (access: BotAccess) => boolean | Promise<boolean>;
+  // A refusal keeps its reason for the sheet's inline error.
+  onAccess: (access: BotAccess) => WriteOutcome | Promise<WriteOutcome>;
   onPrepareCopy: () => void;
   onOpenMemory: () => void;
   onSwitchModel: () => void;
@@ -111,7 +74,9 @@ export default function BotShare(props: BotShareProps) {
   const [selected, setSelected] = createSignal<string[]>(
     initialAccess.kind === "named" ? dedupe(initialAccess.users) : [],
   );
-  const [error, setError] = createSignal(false);
+  // The reader-facing reason for the last refused access write. An empty
+  // string asks for the calm fallback; only null means there is no error.
+  const [error, setError] = createSignal<string | null>(null);
   const [pending, setPending] = createSignal(false);
   const [copyBusy, setCopyBusy] = createSignal(false);
   const [confirm, setConfirm] = createSignal<"everyone" | "private" | null>(null);
@@ -147,19 +112,14 @@ export default function BotShare(props: BotShareProps) {
     );
   }
 
-  function accessText(access: BotAccess): string {
-    if (access.kind === "owner_only") return t("bot.access.ownerOnly");
-    if (access.kind === "everyone") return t("bot.access.everyone");
-    // Only current Users the Space still names; a stale or unknown id is never
-    // shown as a raw fallback inside an error sentence.
-    const names = namedMembers(access, props.bot.owner, props.users).map(
-      (known) => known.display_name,
-    );
-    if (names.length === 0 || names.length > 2) return t("bot.access.named");
-    return t("bot.access.namedUsers", { names: names.join(", ") });
-  }
-
   const held = () => props.bot.access ?? { kind: "owner_only" as const };
+
+  // The refusal beside Save: the Space's reason when it gave one for the
+  // reader, and the calm fallback otherwise. Either way it names the range
+  // the Space really holds now.
+  function errorMessage(): string {
+    return refusedAccessMessage(error(), held(), props.bot.owner, props.users);
+  }
 
   // The ids the draft still names: current Members, once each, never the owner.
   const pickedIds = createMemo(() => {
@@ -308,7 +268,8 @@ export default function BotShare(props: BotShareProps) {
 
   // What the Space holds is the authority for access. Any authoritative change
   // replaces the draft, so a revocation can never be re-granted by the next
-  // edit, and a departed member never turns into a private save.
+  // edit, and a departed member never turns into a private save. A refusal
+  // about the replaced draft stops being news through the rule below.
   createEffect(
     () => ({
       id: props.bot.id,
@@ -321,16 +282,17 @@ export default function BotShare(props: BotShareProps) {
       baseline = cloneAccess(access);
       setConfirm(null);
       adoptAccess(access);
-      if (untrack(error)) setError(false);
     },
   );
 
   // A failed save stops being news once the draft matches what the Space holds
-  // again.
+  // again. A retry leaves the old reason visible until it succeeds or a new
+  // refusal replaces it, and no unrelated write or a look at the copy pane
+  // clears it.
   createEffect(
-    () => ({ error: error(), changed: accessChanged(), waiting: pending() }),
-    ({ error: failed, changed, waiting }) => {
-      if (failed && !changed && !waiting) setError(false);
+    () => ({ failed: error() !== null, changed: accessChanged(), waiting: pending() }),
+    ({ failed, changed, waiting }) => {
+      if (failed && !changed && !waiting) setError(null);
     },
   );
 
@@ -346,7 +308,7 @@ export default function BotShare(props: BotShareProps) {
       shownBot = id;
       request += 1;
       setPending(false);
-      setError(false);
+      setError(null);
       setConfirm(null);
       setDirectoryOpen(false);
       setQuery("");
@@ -385,7 +347,7 @@ export default function BotShare(props: BotShareProps) {
 
   function saveLabel(): string {
     if (saving()) return t("bot.access.saving");
-    if (error() && accessChanged()) return t("bot.access.save.retry");
+    if (error() !== null && accessChanged()) return t("bot.access.save.retry");
     const draft = draftAccess();
     if (!accessChanged()) {
       if (draft.kind === "everyone") return t("bot.share.state.everyone");
@@ -435,21 +397,23 @@ export default function BotShare(props: BotShareProps) {
     if (access.kind === "named" && access.users.length === 0) return;
     const botId = props.bot.id;
     const current = ++request;
-    setError(false);
     setPending(true);
-    let saved = false;
+    let outcome: WriteOutcome;
     try {
-      saved = (await props.onAccess(access)) === true;
-    } catch {
-      saved = false;
+      outcome = await props.onAccess(access);
+    } catch (reason) {
+      outcome = { ok: false, error: reason };
     }
     if (current !== request) return;
     setPending(false);
     if (props.bot.id !== botId) return;
-    if (!saved) {
-      setError(true);
+    // Only an explicit successful outcome is the write result; a caller that
+    // answers nothing was refused, with no reason to show for it.
+    if (outcome?.ok !== true) {
+      setError(specificAccessError(outcome?.error));
       return;
     }
+    setError(null);
     props.onClose();
   }
 
@@ -709,9 +673,9 @@ export default function BotShare(props: BotShareProps) {
                 </Button>
               </Show>
             </div>
-            <Show when={error() && accessChanged()}>
-              <p class="field__error bot-share__error" role="alert" data-bot-share-error>
-                {t("bot.access.save.error", { access: accessText(held()) })}
+            <Show when={error() !== null}>
+              <p class="field__error bot-share__error" role="alert" data-bot-access-error>
+                {errorMessage()}
               </p>
             </Show>
             <Button

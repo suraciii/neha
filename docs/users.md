@@ -98,7 +98,9 @@ The receiving User becomes the Space Owner, and the sending User becomes an Admi
 
 Open **Bot settings → Share** on a Bot you own. **Use together** lets other Members use the same Bot. **Send a copy** gives someone a file to create [a separate Bot](#send-a-copy). A personal Local Space goes straight to the copy. Your Primary Bot has no **Share** button.
 
-Choose **Use together**. Select a Member's picture or search for a name, then confirm your selection. Picking every current Member by name does not include future Members. To include people who join later, choose **Everyone in the Space** and confirm. To make the Bot private again, clear the selection and confirm. Closing without saving leaves access unchanged. If the Space refuses the change, the sheet keeps your selection for another try.
+Choose **Use together**. Select a Member's picture or use **Find** to search for a name, then confirm your selection. Picking every current Member by name does not include future Members. To include people who join later, choose **Find → Everyone in the Space** and confirm. To make the Bot private again, clear the selection and confirm. Closing without saving leaves access unchanged.
+
+If the Space refuses the change, the sheet keeps your selection for another try and shows who still has access, along with the reason when available. A private Bot reads **Only you** to its owner and **Only the owner** to a reader. If your Primary Bot still has an earlier share setting, choose **Make it private** in its settings.
 
 Only the owner can change access. Other Users see **Who can use it** without editing controls. **Group response mode** on the settings home changes how the Bot replies in Groups and saves separately.
 
@@ -188,7 +190,9 @@ Open **Account & security** → **Sessions**. The same device can have more than
 
 A client that goes thirty days without acting signs in again, and so does one that signed in a hundred and eighty days ago or more. Nothing else ends a session on its own.
 
-**Sign out this client** ends only this session and leaves the others. When more than one other session is open, **Sign out other sessions** appears below the list; it keeps this one and ends all the others across your Spaces. **Sign out everywhere** sits beside it in the footer and ends every session, including this one. Both bulk actions ask for confirmation. On a Space subdomain, **Sign out everywhere** opens the Account page on the deployment's root domain instead of signing out from the subdomain.
+**Sign out this client** ends only this session and leaves the others. When more than one other session is open, **Sign out other sessions** appears below the list; it keeps this one and ends all the others across your Spaces, after confirmation. On the root Console or a single-origin Deployment, **Sign out everywhere** sits beside it in the footer, asks for confirmation, and ends every session, including this one.
+
+On a Space subdomain, the Account entry goes to the Account page on the deployment's root domain. The Sessions footer shows **Sign out everywhere in Account** instead of an inline confirmation. That button opens `/console/account` on the root domain. Before you confirm **Sign out everywhere** there, the current session stays signed in and the Space does not clear its offline shell cache.
 
 On a personal Local Space in the desktop app, **Sign out this client** and **Sign out everywhere** wait until the Space confirms a password or passkey exists; until then a reminder names **Password & sign-in**, while ending other sessions stays available. If the session list cannot be read, the page says so and offers **Try again** instead of showing an empty list.
 

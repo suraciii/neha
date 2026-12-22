@@ -4,6 +4,30 @@
 
 import type { Bot, BotAccess, Model, Provider, User } from "@/shared/api";
 
+// Keep a snapshot independent of later reactive changes to the same record.
+export function cloneAccess(access: BotAccess): BotAccess {
+  return access.kind === "named"
+    ? { kind: "named", users: [...access.users] }
+    : { kind: access.kind };
+}
+
+// A saved range is a set of account ids, not a display order. The editor can
+// additionally restrict the comparison to Members who are still present.
+export function sameAccess(
+  left: BotAccess,
+  right: BotAccess,
+  owner: string,
+  knownUsers?: ReadonlySet<string>,
+): boolean {
+  if (left.kind !== right.kind) return false;
+  if (left.kind !== "named" || right.kind !== "named") return true;
+  const ids = (users: readonly string[]) =>
+    new Set(users.filter((id) => id !== owner && (!knownUsers || knownUsers.has(id))));
+  const a = ids(left.users);
+  const b = ids(right.users);
+  return a.size === b.size && [...a].every((id) => b.has(id));
+}
+
 // Current Members the owner may name: everyone in the Space but the owner,
 // once per account id. Two Users who share a display name are still accounts.
 export function nameableUsers(owner: string | undefined, users: readonly User[]): User[] {

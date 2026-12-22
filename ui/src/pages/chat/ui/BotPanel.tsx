@@ -45,6 +45,7 @@ import {
   mcpStateKey,
   mcpToolsLabel,
 } from "@/shared/lib/computers";
+import type { WriteOutcome } from "@/shared/lib/errors";
 import { openShortcutLayer } from "@/shared/lib/interaction";
 import { modelSourceLabel } from "@/shared/lib/models";
 import ActionMenu, { type ActionMenuItem } from "@/shared/ui/ActionMenu";
@@ -77,10 +78,11 @@ import type { StandingWorkState } from "../model/standing";
 import BotModelPicker from "./BotModelPicker";
 import BotStandingWork from "./BotStandingWork";
 import ActivityTab from "./botPanel/ActivityTab";
+import { refusedAccessMessage, specificAccessError } from "./botPanel/accessError";
 import BotShare from "./botPanel/BotShare";
 import ComputerTab, { computerKindLabel, moveTargets } from "./botPanel/ComputerTab";
 import RulesTab from "./botPanel/RulesTab";
-import { namedMembers } from "./botPanel/shareAccess";
+import { cloneAccess, namedMembers, sameAccess } from "./botPanel/shareAccess";
 import VaultTab from "./botPanel/VaultTab";
 import "./BotPanel.css";
 
@@ -187,9 +189,9 @@ interface BotPanelProps {
   onDescription: (text: string) => Promise<boolean>;
   onInstructions: (text: string) => Promise<boolean>;
   onPicture: (picture: BotPicture) => Promise<boolean>;
-  // Changes who else may use the Bot. Only the owner's page offers it.
-  // False, or a rejected promise, means the Space refused the change.
-  onAccess: (access: BotAccess) => boolean | Promise<boolean>;
+  // Changes who else may use the Bot. Only the owner's page offers it. A
+  // refusal keeps its reason for the inline sharing error.
+  onAccess: (access: BotAccess) => WriteOutcome | Promise<WriteOutcome>;
   onResponseMode: (mode: ResponseMode) => Promise<boolean>;
   onManagePlugins: () => void;
   onRequestDelete: () => void;
@@ -486,9 +488,18 @@ export default function BotPanel(props: BotPanelProps) {
   );
   // Answers that outlive the Bot they were asked for cannot write to the page
   // the User opened since.
+  let accessRequest = 0;
   let responseRequest = 0;
+  // The reader-facing reason for the Primary Bot's last refused withdrawal.
+  // An empty string asks for the calm fallback; only null means there is no
+  // error. The Share sheet keeps its own beside its Save.
+  const [accessError, setAccessError] = createSignal<string | null>(null);
+  const [accessPending, setAccessPending] = createSignal(false);
+  // Suppress only the stale range just withdrawn, never a newer sharing.
+  const [withdrawn, setWithdrawn] = createSignal<BotAccess | null>(null);
   const [responsePending, setResponsePending] = createSignal(false);
   onCleanup(() => {
+    accessRequest += 1;
     responseRequest += 1;
   });
   createTrackedEffect(() => {
@@ -496,9 +507,13 @@ export default function BotPanel(props: BotPanelProps) {
     if (id === shown) return;
     shown = id;
     setSaving(null);
+    accessRequest += 1;
     responseRequest += 1;
+    setAccessPending(false);
     setResponsePending(false);
     setShareOpen(false);
+    setAccessError(null);
+    setWithdrawn(null);
     responseBaseline = props.bot?.response_mode ?? "mentions";
     nameBaseline = props.bot?.name ?? "";
     setDraft(draftOf(props.bot));
@@ -671,7 +686,9 @@ export default function BotPanel(props: BotPanelProps) {
 
   // The bare scope of an access, for a row whose sibling names the Members.
   function accessScopeLabel(access: BotAccess): string {
-    if (access.kind === "owner_only") return t("bot.access.ownerOnly");
+    if (access.kind === "owner_only") {
+      return t(isOwner() ? "bot.access.onlyYou" : "bot.access.ownerOnly");
+    }
     if (access.kind === "everyone") return t("bot.access.everyone");
     return t("bot.access.named");
   }
@@ -768,6 +785,58 @@ export default function BotPanel(props: BotPanelProps) {
     closeShare();
     openSection("memory");
   }
+
+  // The Primary Bot has no Share sheet and no access draft to edit. Its
+  // one-press withdrawal keeps a refusal here, beside its control: the write's
+  // result is separate from every later read, and a retry leaves the old
+  // reason visible until it succeeds or replaces it.
+  async function reclaimPrimary() {
+    const bot = props.bot;
+    if (!bot?.primary || !isOwner() || props.busy || accessPending()) return;
+    const before = cloneAccess(bot.access);
+    const request = ++accessRequest;
+    setAccessPending(true);
+    let outcome: WriteOutcome;
+    try {
+      outcome = await props.onAccess({ kind: "owner_only" });
+    } catch (error) {
+      outcome = { ok: false, error };
+    }
+    if (request !== accessRequest) return;
+    setAccessPending(false);
+    if (props.bot?.id !== bot.id || !props.bot.primary || props.bot.access.kind === "owner_only")
+      return;
+    if (outcome?.ok !== true) {
+      setAccessError(specificAccessError(outcome?.error));
+      return;
+    }
+    setAccessError(null);
+    if (sameAccess(before, props.bot.access, bot.owner)) setWithdrawn(before);
+  }
+
+  // The refusal names the range the Space really holds now, in the owner's
+  // words, so the owner never reads a stale scope as current.
+  function accessErrorMessage(): string {
+    return refusedAccessMessage(
+      accessError(),
+      props.bot?.access ?? { kind: "owner_only" },
+      props.bot?.owner,
+      props.users,
+    );
+  }
+
+  // A successful withdrawal remains effective if the follow-up read fails.
+  // A later, different range supersedes it, even if the Bot id is unchanged.
+  createEffect(
+    () => (props.bot?.primary ? cloneAccess(props.bot.access) : null),
+    (held) => {
+      if (!held || held.kind === "owner_only") setAccessError(null);
+      const stale = untrack(withdrawn);
+      if (stale && (!held || !props.bot || !sameAccess(stale, held, props.bot.owner))) {
+        setWithdrawn(null);
+      }
+    },
+  );
 
   // The Model and the thinking level the Bot uses, in the reader's words. A Bot
   // that follows the Space's default says so.
@@ -1687,7 +1756,12 @@ export default function BotPanel(props: BotPanelProps) {
                       as its owner's own: one gentle note and one press makes it
                       private again. */}
                   <Show
-                    when={isOwner() && bot().primary === true && bot().access.kind !== "owner_only"}
+                    when={
+                      isOwner() &&
+                      bot().primary === true &&
+                      bot().access.kind !== "owner_only" &&
+                      !withdrawn()
+                    }
                   >
                     <div class="bot-settings__group" data-bot-primary-shared>
                       <div class="bot-settings__row">
@@ -1697,12 +1771,21 @@ export default function BotPanel(props: BotPanelProps) {
                         <Button
                           size="sm"
                           variant="soft"
-                          disabled={props.busy}
-                          onClick={() => void props.onAccess({ kind: "owner_only" })}
+                          disabled={props.busy || accessPending()}
+                          onClick={() => void reclaimPrimary()}
                         >
                           {t("bot.access.primary.reclaim")}
                         </Button>
                       </div>
+                      <Show when={accessError() !== null}>
+                        <p
+                          class="field__error bot-settings__error"
+                          role="alert"
+                          data-bot-access-error
+                        >
+                          {accessErrorMessage()}
+                        </p>
+                      </Show>
                     </div>
                   </Show>
 

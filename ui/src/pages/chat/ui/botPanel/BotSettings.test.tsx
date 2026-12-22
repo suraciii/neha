@@ -11,8 +11,10 @@ import type {
   ResponseMode,
   User,
 } from "@/shared/api";
+import { ProtocolError } from "@/shared/api";
 import { botVoiceChoice, SPEECH_VOICES, setBotVoiceChoice } from "@/shared/audio";
 import { setLocale, t } from "@/shared/i18n";
+import type { WriteOutcome } from "@/shared/lib/errors";
 import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/interaction";
 import { FakeCommands, space } from "@/test/fakeSpace";
 import { emptyStandingWork } from "../../model/standing";
@@ -37,7 +39,7 @@ interface Options {
   onRename?: (name: string) => Promise<boolean>;
   onInstructions?: (text: string) => Promise<boolean>;
   onRequestDelete?: () => void;
-  onAccess?: (access: BotAccess) => boolean | Promise<boolean>;
+  onAccess?: (access: BotAccess) => WriteOutcome | Promise<WriteOutcome>;
   onOpenComputerSettings?: (computer: string) => void;
   onResponseMode?: (mode: ResponseMode) => Promise<boolean>;
   onShareAsTemplate?: (bot: Bot) => void;
@@ -47,6 +49,7 @@ interface Options {
 function renderPanel(options: Options = {}) {
   const commands = new FakeCommands() as unknown as Commands;
   const answer = vi.fn(async () => true);
+  const accessAnswer = vi.fn(async (): Promise<WriteOutcome> => ({ ok: true }));
   const standing = emptyStandingWork();
   standing.supported = options.standingSupported ?? true;
   const bot = () => (options.getBot ? options.getBot() : (options.bot ?? space.bot));
@@ -79,7 +82,7 @@ function renderPanel(options: Options = {}) {
       onDescription={answer}
       onInstructions={options.onInstructions ?? answer}
       onPicture={answer}
-      onAccess={options.onAccess ?? answer}
+      onAccess={options.onAccess ?? accessAnswer}
       onResponseMode={options.onResponseMode ?? answer}
       onManagePlugins={() => {}}
       onOpenComputerSettings={options.onOpenComputerSettings}
@@ -173,6 +176,21 @@ function shareAvatar(id: string): HTMLButtonElement {
   const button = shareSheet().querySelector<HTMLButtonElement>(`[data-bot-share-avatar="${id}"]`);
   if (!button) throw new Error(`no Share face ${id}`);
   return button;
+}
+
+// A refusal beside a control on the panel itself, such as the Primary Bot's
+// one-press withdrawal.
+function botAccessError(view: View): HTMLElement {
+  const error = view.container.querySelector<HTMLElement>("[data-bot-access-error]");
+  if (!error) throw new Error("no inline access error");
+  return error;
+}
+
+// A refused save inside the Share sheet, which renders in a portal.
+function shareError(): HTMLElement {
+  const error = shareSheet().querySelector<HTMLElement>("[data-bot-access-error]");
+  if (!error) throw new Error("no Share refusal");
+  return error;
 }
 
 function faceOrder(): string[] {
@@ -751,7 +769,7 @@ describe("the Bot settings home", () => {
   });
 
   it("offers to take back an earlier share on the Primary Bot in one press", async () => {
-    const onAccess = vi.fn(async () => true);
+    const onAccess = vi.fn(async (): Promise<WriteOutcome> => ({ ok: true }));
     const view = renderPanel({
       bot: {
         ...space.bot,
@@ -769,6 +787,42 @@ describe("the Bot settings home", () => {
     if (!reclaim) throw new Error("no reclaim button");
     flush(() => fireEvent.click(reclaim));
     await waitFor(() => expect(onAccess).toHaveBeenCalledWith({ kind: "owner_only" }));
+    // The accepted write is the result even if the Bot prop still holds the
+    // earlier range because its follow-up read has not landed.
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-bot-primary-shared]")).toBeNull(),
+    );
+    expect(view.container.querySelector("[data-bot-access-error]")).toBeNull();
+  });
+
+  it("keeps a refused Primary Bot withdrawal beside its control", async () => {
+    const refused = new ProtocolError("forbidden", "only the owner changes sharing");
+    const onAccess = vi.fn(async (): Promise<WriteOutcome> => ({ ok: false, error: refused }));
+    const view = renderPanel({
+      bot: {
+        ...space.bot,
+        primary: true,
+        access: { kind: "named", users: ["u2"] },
+      },
+      users: spaceUsers(member("u2", "Grace")),
+      onAccess,
+    });
+    const block = view.container.querySelector<HTMLElement>("[data-bot-primary-shared]");
+    if (!block) throw new Error("no primary share block");
+    const reclaim = block.querySelector<HTMLButtonElement>("button");
+    if (!reclaim) throw new Error("no reclaim button");
+    flush(() => fireEvent.click(reclaim));
+
+    const error = await waitFor(() => botAccessError(view));
+    expect(error.getAttribute("role")).toBe("alert");
+    expect(error.textContent).toBe(
+      t("bot.access.save.error", {
+        reason: t("error.permission"),
+        access: "Specific members: Grace",
+      }),
+    );
+    expect(view.container.querySelector(".bot-panel .page__error")).toBeNull();
+    expect(block.querySelector<HTMLButtonElement>("button")?.disabled).toBe(false);
   });
 });
 
@@ -989,18 +1043,19 @@ describe("sharing a Bot", () => {
     const accesses: BotAccess[] = [];
     const responses: ResponseMode[] = [];
     let refuseAccess = false;
+    let accessFailure: unknown = new ProtocolError("forbidden", "only the owner changes sharing");
     let refuseResponse = false;
     const gates: (() => void)[] = [];
     let held = options.holdAccess ?? 0;
-    const onAccess = vi.fn(async (access: BotAccess) => {
+    const onAccess = vi.fn(async (access: BotAccess): Promise<WriteOutcome> => {
       accesses.push(access);
-      if (refuseAccess) return false;
+      if (refuseAccess) return { ok: false, error: accessFailure };
       if (held > 0) {
         held -= 1;
         await new Promise<void>((resolve) => gates.push(resolve));
       }
       if (options.syncAccess !== false) setBot((known) => ({ ...known, access }));
-      return true;
+      return { ok: true };
     });
     const onResponseMode = vi.fn(async (mode: ResponseMode) => {
       responses.push(mode);
@@ -1030,6 +1085,10 @@ describe("sharing a Bot", () => {
       onResponseMode,
       refuseAccess: (value: boolean) => {
         refuseAccess = value;
+      },
+      failAccess: (reason: unknown) => {
+        accessFailure = reason;
+        refuseAccess = true;
       },
       refuseResponse: (value: boolean) => {
         refuseResponse = value;
@@ -1252,6 +1311,21 @@ describe("sharing a Bot", () => {
     expect(shareSaveButton().disabled).toBe(true);
   });
 
+  it("does not hide a newer range behind a delayed Primary Bot withdrawal", async () => {
+    const live = renderLive({
+      bot: { ...space.bot, primary: true, access: { kind: "named", users: ["u2"] } },
+      holdAccess: 1,
+      syncAccess: false,
+    });
+    const reclaim = () => live.view.getByRole("button", { name: "Make it private" });
+    flush(() => fireEvent.click(reclaim()));
+    expect(reclaim().hasAttribute("disabled")).toBe(true);
+    live.setBot((known) => ({ ...known, access: { kind: "named", users: ["u3"] } }));
+    live.releaseAccess();
+    await waitFor(() => expect(reclaim().hasAttribute("disabled")).toBe(false));
+    expect(live.accesses).toEqual([{ kind: "owner_only" }]);
+  });
+
   it("shows only resolved saved names on the Share button", () => {
     const live = renderLive({
       bot: { ...space.bot, access: { kind: "named", users: ["u2", "u9"] } },
@@ -1264,15 +1338,28 @@ describe("sharing a Bot", () => {
   });
 
   it("keeps a refused save as a draft with the current range and retries", async () => {
-    const live = renderLive({ users: spaceUsers(member("u2", "Grace")) });
+    const live = renderLive({
+      users: spaceUsers(member("u2", "Grace")),
+      onShareAsTemplate: vi.fn(),
+    });
     openShare(live.view);
     live.refuseAccess(true);
     flush(() => fireEvent.click(shareAvatar("u2")));
     flush(() => fireEvent.click(shareSaveButton()));
-    await waitFor(() => expect(document.querySelector("[data-bot-share-error]")).toBeTruthy());
-    expect(document.querySelector("[data-bot-share-error]")?.textContent).toBe(
-      t("bot.access.save.error", { access: t("bot.access.ownerOnly") }),
+    // The refusal names the Space's reason and the range it still holds, in
+    // the owner's words, while the pick stays a draft.
+    const error = await waitFor(() => shareError());
+    expect(error.getAttribute("role")).toBe("alert");
+    expect(error.textContent).toBe(
+      t("bot.access.save.error", {
+        reason: t("error.permission"),
+        access: t("bot.access.onlyYou"),
+      }),
     );
+    expect(error.textContent).not.toContain(t("bot.access.ownerOnly"));
+    flush(() => fireEvent.click(shareMode("copy")));
+    flush(() => fireEvent.click(shareMode("use")));
+    expect(shareError().textContent).toContain(t("error.permission"));
     expect(shareAvatar("u2").getAttribute("aria-pressed")).toBe("true");
     expect(shareSaveButton().textContent).toBe(t("bot.access.save.retry"));
     expect(shareSaveButton().disabled).toBe(false);
@@ -1283,6 +1370,108 @@ describe("sharing a Bot", () => {
     await waitFor(() => expect(live.accesses.length).toBe(2));
     await waitFor(() => expect(document.querySelector("[data-bot-share-sheet]")).toBeNull());
     expect(live.accesses.at(-1)).toEqual({ kind: "named", users: ["u2"] });
+  });
+
+  it("does not treat a missing access result as an accepted save", async () => {
+    // JavaScript callers can still return nothing; only an explicit successful
+    // outcome is the write result the sheet may call saved.
+    const onAccess = vi.fn(() => undefined as unknown as WriteOutcome);
+    const view = renderPanel({ users: spaceUsers(member("u2", "Grace")), onAccess });
+    openShare(view);
+    flush(() => fireEvent.click(shareAvatar("u2")));
+    flush(() => fireEvent.click(shareSaveButton()));
+    await waitFor(() => expect(onAccess).toHaveBeenCalledWith({ kind: "named", users: ["u2"] }));
+
+    // Nothing was saved: the sheet stays open with the refusal and the pick.
+    await waitFor(() => expect(shareError()).toBeTruthy());
+    expect(shareAvatar("u2").getAttribute("aria-pressed")).toBe("true");
+    expect(shareSaveButton().textContent).toBe(t("bot.access.save.retry"));
+  });
+
+  it.each([
+    { key: "bot.access.missing" },
+    "bot_sharing_failed",
+    "Error: E_BOT_SHARING",
+    new ProtocolError("internal_failure", "E_BOT_SHARING"),
+  ])("uses a calm fallback instead of an unknown refusal or code (%#)", async (reason) => {
+    const live = renderLive({ users: spaceUsers(member("u2", "Grace")) });
+    openShare(live.view);
+    live.failAccess(reason);
+    flush(() => fireEvent.click(shareAvatar("u2")));
+    flush(() => fireEvent.click(shareSaveButton()));
+
+    const error = await waitFor(() => shareError());
+    expect(error.textContent).toBe(
+      t("bot.access.save.error.fallback", { access: t("bot.access.onlyYou") }),
+    );
+    expect(error.textContent).not.toContain("bot.access.");
+    expect(error.textContent).not.toContain("bot_sharing_failed");
+    expect(error.textContent).not.toContain("E_BOT_SHARING");
+    expect(error.textContent).not.toContain("undefined");
+  });
+
+  it("clears a refused draft when the owner returns to the current range", async () => {
+    const live = renderLive({ users: spaceUsers(member("u2", "Grace")) });
+    openShare(live.view);
+    live.refuseAccess(true);
+    flush(() => fireEvent.click(shareAvatar("u2")));
+    flush(() => fireEvent.click(shareSaveButton()));
+    await waitFor(() => shareError());
+
+    // Taking the refused person back out returns the draft to the range the
+    // Space holds: the stale refusal leaves with it and there is nothing to save.
+    flush(() => fireEvent.click(shareAvatar("u2")));
+    await waitFor(() => expect(shareSheet().querySelector("[data-bot-access-error]")).toBeNull());
+    expect(shareSaveButton().textContent).toBe(t("bot.share.state.private"));
+    expect(shareSaveButton().disabled).toBe(true);
+    expect(live.accesses).toEqual([{ kind: "named", users: ["u2"] }]);
+  });
+
+  it("distinguishes the owner's private choice from a reader's owner-only range", () => {
+    // The owner's sheet speaks from the owner's own side.
+    const owner = renderPanel({ users: spaceUsers(member("u2", "Grace")) });
+    openShare(owner);
+    expect(shareSaveButton().textContent).toBe(t("bot.share.state.private"));
+    expect(shareSheet().textContent).toContain("Only you");
+    expect(shareSheet().textContent).not.toContain("Only the owner");
+    owner.unmount();
+
+    // The reader's page says whose choice the private range is.
+    const reader = renderPanel({
+      bot: { ...space.bot, owner: "u2", access: { kind: "owner_only" } },
+      initialTab: "share",
+    });
+    expect(reader.container.textContent).toContain("Only the owner");
+    expect(reader.container.textContent).not.toContain("Only you");
+    expect(reader.container.querySelector("[data-bot-share]")).toBeNull();
+  });
+
+  it("uses 仅自己 only for the owner's private choice and 仅所有者 for a reader", async () => {
+    flush(() => setLocale("zh-CN"));
+    const live = renderLive({ users: spaceUsers(member("u2", "Grace")) });
+    openShare(live.view);
+    expect(shareSaveButton().textContent).toBe(t("bot.share.state.private"));
+    live.refuseAccess(true);
+    flush(() => fireEvent.click(shareAvatar("u2")));
+    flush(() => fireEvent.click(shareSaveButton()));
+
+    const error = await waitFor(() => shareError());
+    expect(error.textContent).toBe(
+      t("bot.access.save.error", {
+        reason: t("error.permission"),
+        access: t("bot.access.onlyYou"),
+      }),
+    );
+    expect(error.textContent).toContain("当前仍为：仅自己。");
+    expect(error.textContent).not.toContain("仅所有者");
+    live.view.unmount();
+
+    const reader = renderPanel({
+      bot: { ...space.bot, owner: "u2", access: { kind: "owner_only" } },
+      initialTab: "share",
+    });
+    expect(reader.container.textContent).toContain("仅所有者");
+    expect(reader.container.textContent).not.toContain("仅自己");
   });
 
   it("blocks editing and closing while an access save is on its way", async () => {

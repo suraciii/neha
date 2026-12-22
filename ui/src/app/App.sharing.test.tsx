@@ -340,6 +340,24 @@ describe("who may use a Bot", () => {
     );
   });
 
+  it("keeps a refused Primary Bot withdrawal inline through the real App path", async () => {
+    space.primaryBot = space.bot.id;
+    space.bot.access = { kind: "named", users: ["u2"] };
+    space.refuse.bot_sharing = new ProtocolError("forbidden", "only the owner changes sharing");
+    const view = await openChat();
+    await openBotPanel(view);
+
+    press(view, "Make it private");
+    const error = await waitFor(() => element(view, "[data-bot-access-error]"));
+    expect(error.getAttribute("role")).toBe("alert");
+    expect(error.textContent).toBe(
+      "This Space does not allow that change. Your selection is kept. Currently: Specific members: Grace.",
+    );
+    expect(view.container.querySelector(".bot-panel .page__error")).toBeNull();
+    expect(space.bot.access).toEqual({ kind: "named", users: ["u2"] });
+    expect(space.sharings).toEqual([]);
+  });
+
   it("asks before preparing a copy and leaves an existing Chat draft untouched", async () => {
     ordinaryBot();
     space.refuse.bot_template_export = new ProtocolError("not_found", "No draft yet.");
@@ -399,7 +417,7 @@ describe("who may use a Bot", () => {
     // The access the owner chose is on the page that explains who may use the
     // Bot, read-only here.
     await openBotTab(view, "share");
-    expect(panelText(view, "Who can use it")).toContain("Named Users");
+    expect(panelText(view, "Who can use it")).toContain("Specific members");
     expect(panelText(view, "Who can use it")).toContain("Ada (you)");
     expect(view.baseElement.querySelector("[data-bot-share]")).toBeNull();
 
@@ -455,15 +473,24 @@ describe("who may use a Bot", () => {
     await openShare(view);
     await waitFor(() => expect(member(view, "u2")).toBeTruthy());
     flush(() => fireEvent.click(member(view, "u2")));
-    space.refuse.bot_sharing = new ProtocolError("unavailable", "sharing is unavailable");
+
+    // The Space refuses the share: the sheet stays with the selection and
+    // names the reason and the range the Space still holds. Nothing is shown
+    // as shared yet.
+    space.refuse.bot_sharing = new ProtocolError("forbidden", "only the owner changes sharing");
     click(view, "[data-bot-share-save]");
-    await waitFor(() =>
-      expect(element(view, "[data-bot-share-error]").textContent).toContain("Only the owner"),
+    const error = await waitFor(() => element(view, "[data-bot-access-error]"));
+    expect(error.getAttribute("role")).toBe("alert");
+    expect(error.textContent).toBe(
+      "This Space does not allow that change. Your selection is kept. Currently: Only you.",
     );
+    expect(view.container.querySelector(".bot-panel .page__error")).toBeNull();
     expect(member(view, "u2").getAttribute("aria-pressed")).toBe("true");
     expect(space.bot.access).toEqual({ kind: "owner_only" });
     expect(space.sharings).toEqual([]);
 
+    // Once the Space accepts it, the retry saves the same selection and the
+    // sheet closes.
     delete space.refuse.bot_sharing;
     press(view, "Save again");
     await waitFor(() =>

@@ -6,6 +6,7 @@ import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Account, ApiError, api, type DeploymentConfig, ProtocolError } from "@/shared/api";
 import { locale, setLocale } from "@/shared/i18n";
+import { clearPwaShellCache } from "@/shared/lib/browser";
 import { browserLocation } from "@/shared/lib/navigation";
 import {
   PASSWORD,
@@ -31,6 +32,11 @@ vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
   Commands: (await import("@/test/fakeSpace")).FakeCommands,
 }));
+
+vi.mock("@/shared/lib/browser", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/shared/lib/browser")>();
+  return { ...actual, clearPwaShellCache: vi.fn(actual.clearPwaShellCache) };
+});
 
 type View = ReturnType<typeof renderApp>;
 
@@ -563,6 +569,8 @@ describe("Settings Account", () => {
   it("signs out everywhere after a second press", async () => {
     serveFiles();
     const view = await openAccount();
+    const clearCache = vi.mocked(clearPwaShellCache);
+    clearCache.mockClear();
 
     // The first press arms the sign-out; nothing has reached the Space yet.
     press(view, "Sign out everywhere");
@@ -577,6 +585,7 @@ describe("Settings Account", () => {
     // The HTTP sign-out ended every session, and the page asks for the sign-in
     // screen rather than a workspace it can no longer read.
     expect(space.loggedOut).toBe("all");
+    expect(clearCache).toHaveBeenCalledOnce();
     expect(view.baseElement.querySelector(".settings")).toBeNull();
   });
 
@@ -602,50 +611,26 @@ describe("Settings Account", () => {
     }
   });
 
-  it("sends a Space subdomain's global sign-out to the root Account page after dropping its cache", async () => {
+  it("sends a Space subdomain's global sign-out to the root Account page without signing out", async () => {
     const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
-    const meta = document.createElement("meta");
-    meta.name = "apple-mobile-web-app-title";
-    meta.content = "Studio & Mac";
-    document.head.append(meta);
-    let releaseCache = () => {};
-    const cacheDelete = new Promise<void>((resolve) => {
-      releaseCache = resolve;
-    });
-    const deleted: string[] = [];
-    vi.stubGlobal("caches", {
-      keys: async () => ["neha-shell-v10"],
-      open: async () => ({
-        delete: async (key: string) => {
-          deleted.push(key);
-          await cacheDelete;
-          return true;
-        },
-      }),
-    });
-    try {
-      const view = await openAccount({
-        address_mode: "subdomain",
-        root_origin: "https://neha.test",
-      });
+    const clearCache = vi.mocked(clearPwaShellCache);
+    const view = await openAccount({ address_mode: "subdomain", root_origin: "https://neha.test" });
+    clearCache.mockClear();
 
-      press(view, "Sign out everywhere");
-      await waitFor(() => expect(button(view, "Sign out everywhere?")).toBeTruthy());
-      press(view, "Sign out everywhere?");
-      await waitFor(() => expect(deleted).toContain("/"));
-      expect(meta.getAttribute("content")).toBe("Neha");
-      expect(assign).not.toHaveBeenCalled();
-      releaseCache();
+    expect(button(view, "Sign out everywhere in Account")).toBeTruthy();
+    expect(panelText(view, "Account")).toContain(
+      "Sessions cover every Space on this account. Continue to the Account page to sign out everywhere.",
+    );
+    expect(() => button(view, "Sign out everywhere")).toThrow();
+    expect(() => button(view, "Sign out everywhere?")).toThrow();
+    press(view, "Sign out everywhere in Account");
 
-      await waitFor(() => expect(assign).toHaveBeenCalledWith("https://neha.test/console/account"));
-      expect(deleted).toContain("/manifest.webmanifest");
-      expect(space.loggedOut).toBeNull();
-      expect(space.sessions).toHaveLength(2);
-    } finally {
-      releaseCache();
-      meta.remove();
-      vi.unstubAllGlobals();
-    }
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://neha.test/console/account"));
+    expect(clearCache).not.toHaveBeenCalled();
+    expect(space.loggedOut).toBeNull();
+    expect(space.sessions).toHaveLength(2);
+    expect(view.baseElement.querySelector(".settings__pane")).toBeTruthy();
+    expect(view.baseElement.querySelector(".banner--error")).toBeNull();
   });
 
   it("stays signed in when the Space could not be reached to sign out", async () => {

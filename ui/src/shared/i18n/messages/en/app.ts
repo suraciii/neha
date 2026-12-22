@@ -153,6 +153,9 @@ const app = {
   "boards.grants.chooseBot": "Choose a Bot",
   "boards.grants.chooseUser": "Choose a User",
   "boards.grants.addBot": "Add a Bot",
+  "boards.grants.addBotPreview": "{name} will join this Board and claim ready Tasks.",
+  "boards.grants.addBotClaimFailed":
+    "{name} joined the Board, but automatic Task claiming could not be turned on. You can enable it under Settings → Advanced.",
   "boards.grants.addUser": "Add a User",
   "boards.grants.everyone": "Everyone",
   "boards.grants.individual": "Individual access",
@@ -335,9 +338,10 @@ const app = {
   "bot.access.native":
     "This Bot runs natively on this computer. The execution policy in Settings → Approvals decides what asks.",
   "bot.access.mode": "Who may use it",
-  "bot.access.named": "Named Users",
-  "bot.access.named.empty": "No other members yet.",
-  "bot.access.namedUsers": "Named Users: {names}",
+  "bot.access.named": "Specific members",
+  "bot.access.named.empty": "No other members in this Space.",
+  "bot.access.namedUsers": "Specific members: {names}",
+  "bot.access.onlyYou": "Only you",
   "bot.access.ownerOnly": "Only the owner",
   "bot.access.picker.noMatch": "No member matches.",
   "bot.access.picker.search": "Search members",
@@ -347,7 +351,8 @@ const app = {
   "bot.access.risk": "Members can approve Bot actions on {owner}'s computer themselves.",
   "bot.access.personalModelWarning":
     "Personal Models can't be shared. Switch to a Space or Deployment Model.",
-  "bot.access.save.error": "Not saved. Your selection is kept. Currently: {access}.",
+  "bot.access.save.error": "{reason} Your selection is kept. Currently: {access}.",
+  "bot.access.save.error.fallback": "Not saved. Your selection is kept. Currently: {access}.",
   "bot.access.save.retry": "Save again",
   "bot.access.saving": "Saving…",
   "bot.access.collaboration": "For shared work, use a Hosted Computer instead.",
