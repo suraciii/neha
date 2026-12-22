@@ -145,7 +145,12 @@ impl fmt::Display for ScreenLeaseError {
 }
 
 /// Releases one Run's screen lease when execution ends unless intentionally
-/// kept across a pause (`Finished::Waiting` or `Finished::SteersPending`).
+/// kept across an immediate steer continuation (`Finished::SteersPending`).
+///
+/// A Run pausing on human input (`Finished::Waiting`) releases its screen
+/// lease so long waits never stall other conversations or Bots on a shared
+/// Local Computer; it re-acquires the lease on its next screen action after
+/// resuming.
 pub(crate) struct RunScreenLeaseGuard<'a> {
     screens: &'a Screens,
     run: Id,
@@ -161,8 +166,8 @@ impl<'a> RunScreenLeaseGuard<'a> {
         }
     }
 
-    /// Keeps the Run's screen lease held across an intentional active wait
-    /// (such as Approval, Question, Vault, User takeover, or pending steer).
+    /// Keeps the Run's screen lease held across an immediate in-flight steer
+    /// continuation (`Finished::SteersPending`).
     pub(crate) fn keep(&mut self) {
         self.release_on_drop = false;
     }
@@ -177,14 +182,29 @@ impl Drop for RunScreenLeaseGuard<'_> {
 }
 
 /// Builds a readable, visibility-checked busy description for `holder`.
+///
+/// The busy text is recorded in `requester_chat`'s tool output and Model
+/// context. When `requester_chat` is not the acting User's private 1:1 Chat
+/// (i.e. a Group or Board, which other members can read now or after a later
+/// Grant), a lease held in any other Conversation is redacted fail-closed so
+/// private Board, Group, or Bot names never leak across Containers.
 fn describe_busy(
     state: &State,
     key: ScreenLeaseKey,
     holder: ScreenLeaseHolder,
     requester_bot: Id,
+    requester_chat: Id,
     acting: Id,
 ) -> ScreenLeaseBusy {
-    let (conversation, visible_holder) = describe_holder_conversation(state, holder.chat, acting);
+    let private_requester = state
+        .chats
+        .get(&requester_chat)
+        .is_some_and(|chat| chat.owner == acting);
+    let (conversation, visible_holder) = if !private_requester && holder.chat != requester_chat {
+        ("another conversation".to_owned(), false)
+    } else {
+        describe_holder_conversation(state, holder.chat, acting)
+    };
     let holder_bot_name = (visible_holder && holder.bot != requester_bot)
         .then(|| {
             state
@@ -244,7 +264,7 @@ fn holder_is_active(state: &State, holder: ScreenLeaseHolder) -> bool {
     state
         .runs
         .get(&holder.run)
-        .is_some_and(|view| view.status.is_active())
+        .is_some_and(|view| view.status == neha_record::state::RunStatus::Running)
 }
 
 impl Screens {
@@ -252,12 +272,13 @@ impl Screens {
     /// `(computer, bot)`.
     ///
     /// Returns `Ok(())` when the screen is unleased, already leased by `run`,
-    /// or its recorded holder is no longer active in `state.runs`.
+    /// or its recorded holder is no longer running in `state.runs`.
     pub fn check_run_lease(
         &self,
         computer: Id,
         bot: Id,
         run: Id,
+        requester_chat: Id,
         acting: Id,
     ) -> Result<(), ScreenLeaseError> {
         let state = self
@@ -276,7 +297,12 @@ impl Screens {
             return Ok(());
         }
         Err(ScreenLeaseError::Busy(Box::new(describe_busy(
-            &state, key, holder, bot, acting,
+            &state,
+            key,
+            holder,
+            bot,
+            requester_chat,
+            acting,
         ))))
     }
 
@@ -284,8 +310,8 @@ impl Screens {
     /// `run` in `chat`.
     ///
     /// Re-acquiring by the same `run` is idempotent. If a previously recorded
-    /// holder is no longer active in `state.runs` (already terminal or
-    /// evicted), its stale lease is reclaimed automatically. If another active
+    /// holder is no longer running in `state.runs` (waiting, terminal, or
+    /// evicted), its stale lease is reclaimed automatically. If another running
     /// Run holds the lease, fails immediately without blocking.
     pub fn acquire_run_lease(
         &self,
@@ -310,7 +336,7 @@ impl Screens {
             }
             if holder_is_active(&state, holder) {
                 return Err(ScreenLeaseError::Busy(Box::new(describe_busy(
-                    &state, key, holder, bot, acting,
+                    &state, key, holder, bot, chat, acting,
                 ))));
             }
         }
@@ -641,25 +667,142 @@ mod tests {
         assert!(
             !foreign_text.contains("Secret Roadmap")
                 && !foreign_text.contains(&run_a.to_string())
-                && foreign_text.contains("another Group"),
+                && foreign_text.contains("another conversation"),
             "{foreign_text}"
         );
     }
 
     #[test]
-    fn guard_keeps_lease_on_waiting_and_releases_on_drop_and_lifecycle_teardown() {
+    fn shared_group_or_board_redacts_private_holder_even_for_same_acting_user() {
+        let alice = Id::new();
+        let comp = Id::new();
+        let bot_a = Id::new();
+        let bot_b = Id::new();
+        let private_board = Id::new();
+        let shared_group = Id::new();
+        let run_private = Id::new();
+        let run_group = Id::new();
+        let run_group_b = Id::new();
+
+        let (_state, screens) = screens_with(|s| {
+            s.computers.insert(comp, computer(comp, alice, "local"));
+            s.bots.insert(bot_a, bot(bot_a, alice, comp, "Alpha"));
+            s.bots.insert(bot_b, bot(bot_b, alice, comp, "Beta"));
+            s.boards
+                .insert(private_board, board_view(private_board, alice, "Secret HR"));
+            s.groups
+                .insert(shared_group, group_view(shared_group, alice, "Engineering"));
+            s.runs.insert(
+                run_private,
+                active_run(
+                    run_private,
+                    bot_a,
+                    private_board,
+                    alice,
+                    comp,
+                    RunStatus::Running,
+                ),
+            );
+            s.runs.insert(
+                run_group,
+                active_run(
+                    run_group,
+                    bot_b,
+                    shared_group,
+                    alice,
+                    comp,
+                    RunStatus::Running,
+                ),
+            );
+            s.runs.insert(
+                run_group_b,
+                active_run(
+                    run_group_b,
+                    bot_a,
+                    shared_group,
+                    alice,
+                    comp,
+                    RunStatus::Running,
+                ),
+            );
+        });
+
+        // Alice holds the screen lease in her private Board "Secret HR".
+        screens
+            .acquire_run_lease(comp, bot_a, run_private, private_board, alice)
+            .expect("private Board Run acquires Local lease");
+
+        // Even though Alice can read "Secret HR", a refusal recorded inside
+        // Group "Engineering" must redact the foreign private Board name, ID,
+        // holding Run ID, and holding Bot name so other Group members cannot
+        // see them in tool output or Model replies.
+        for err in [
+            screens
+                .check_run_lease(comp, bot_b, run_group, shared_group, alice)
+                .expect_err("preflight refuses"),
+            screens
+                .acquire_run_lease(comp, bot_b, run_group, shared_group, alice)
+                .expect_err("acquire refuses"),
+        ] {
+            let text = err.to_string();
+            assert!(
+                !text.contains("Secret HR")
+                    && !text.contains(&private_board.to_string())
+                    && !text.contains(&run_private.to_string())
+                    && !text.contains("Alpha")
+                    && text.contains("another conversation"),
+                "shared requester must redact private holder: {text}"
+            );
+        }
+
+        // When two Bots collide inside the SAME Group, naming that Group and
+        // Bot leaks nothing across containers.
+        assert_eq!(screens.release_run_lease(run_private), 1);
+        screens
+            .acquire_run_lease(comp, bot_a, run_group_b, shared_group, alice)
+            .expect("Bot A acquires in Engineering");
+        let same_group_text = screens
+            .acquire_run_lease(comp, bot_b, run_group, shared_group, alice)
+            .expect_err("Bot B refused in same Group")
+            .to_string();
+        assert!(
+            same_group_text.contains("Alpha")
+                && same_group_text.contains("Group \"Engineering\"")
+                && same_group_text.contains(&run_group_b.to_string()),
+            "{same_group_text}"
+        );
+    }
+
+    #[test]
+    fn guard_keeps_lease_on_steer_and_waiting_run_releases_screen_for_other_runs() {
         let owner = Id::new();
         let comp = Id::new();
         let bot_id = Id::new();
         let chat = Id::new();
+        let other_chat = Id::new();
         let run = Id::new();
+        let other_run = Id::new();
 
-        let (_state, screens) = screens_with(|s| {
+        let (state, screens) = screens_with(|s| {
             s.computers.insert(comp, computer(comp, owner, "hosted"));
             s.bots.insert(bot_id, bot(bot_id, owner, comp, "Alpha"));
+            s.chats.insert(chat, chat_view(chat, owner, bot_id));
+            s.chats
+                .insert(other_chat, chat_view(other_chat, owner, bot_id));
             s.runs.insert(
                 run,
                 active_run(run, bot_id, chat, owner, comp, RunStatus::Running),
+            );
+            s.runs.insert(
+                other_run,
+                active_run(
+                    other_run,
+                    bot_id,
+                    other_chat,
+                    owner,
+                    comp,
+                    RunStatus::Running,
+                ),
             );
         });
 
@@ -667,7 +810,7 @@ mod tests {
             computer: comp,
             bot: bot_id,
         };
-        // Keeping the guard preserves the lease across Finished::Waiting.
+        // Keeping the guard preserves the lease across Finished::SteersPending.
         {
             let mut guard = RunScreenLeaseGuard::new(&screens, run);
             screens
@@ -677,9 +820,32 @@ mod tests {
         }
         assert!(screens.run_lease_holder(key).is_some());
 
-        // Dropping an unkept guard releases the lease.
+        // Even if a Run transitions to Waiting without an explicit drop,
+        // holder_is_active does not treat Waiting as holding the screen so
+        // another Run reclaims it immediately without blocking on human input.
+        state.write().unwrap().runs.get_mut(&run).unwrap().status = RunStatus::Waiting;
+        assert_eq!(
+            screens.check_run_lease(comp, bot_id, other_run, other_chat, owner),
+            Ok(())
+        );
+        assert_eq!(
+            screens.acquire_run_lease(comp, bot_id, other_run, other_chat, owner),
+            Ok(key)
+        );
+        assert_eq!(
+            screens.run_lease_holder(key).map(|holder| holder.run),
+            Some(other_run)
+        );
+        assert_eq!(screens.release_run_lease(other_run), 1);
+
+        // Dropping an unkept guard (such as Finished::Waiting or terminal)
+        // releases the lease immediately.
+        state.write().unwrap().runs.get_mut(&run).unwrap().status = RunStatus::Running;
         {
             let _guard = RunScreenLeaseGuard::new(&screens, run);
+            screens
+                .acquire_run_lease(comp, bot_id, run, chat, owner)
+                .unwrap();
         }
         assert!(screens.run_lease_holder(key).is_none());
 

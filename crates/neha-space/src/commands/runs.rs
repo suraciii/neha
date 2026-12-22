@@ -329,6 +329,19 @@ pub(crate) async fn run_stop(
             let mut queued = vec![target.bot];
             if status == RunStatus::Queued && active.subagent.is_none() {
                 drop(gate);
+                if target.board
+                    && let Ok(extra) = crate::commands::schedule_container(
+                        context.store,
+                        context.state,
+                        context.locks.groups(),
+                        context.runs,
+                        active.chat,
+                        context.config.limits.max_concurrent_runs_per_bot,
+                    )
+                    .await
+                {
+                    queued.extend(extra);
+                }
                 if let Ok(extra) = crate::commands::schedule_for_bot(
                     context.store,
                     context.state,

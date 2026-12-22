@@ -549,10 +549,14 @@ impl SpaceServer {
         else {
             return Ok(false);
         };
-        self.plane
+        let queued = self
+            .plane
             .stop_account_runs(account.id)
             .await
             .map_err(|error| error.to_string())?;
+        for bot in queued {
+            self.runs.enqueue_deps(&self.run_deps(), bot);
+        }
         if let Some(workers) = &self.worker_runtime {
             let computers = self
                 .state
@@ -2092,7 +2096,11 @@ pub mod test_support {
             &self,
             account: neha::id::Id,
         ) -> Result<(), crate::server::ApiError> {
-            self.server.plane.stop_account_runs(account).await
+            let queued = self.server.plane.stop_account_runs(account).await?;
+            for bot in queued {
+                self.server.runs.enqueue_deps(&self.server.run_deps(), bot);
+            }
+            Ok(())
         }
 
         /// Returns one Run's durable status.

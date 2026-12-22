@@ -351,7 +351,7 @@ pub(crate) async fn resume_run(
 ) -> Result<Finished, ApiError> {
     let mut screen_lease_guard = crate::screens::RunScreenLeaseGuard::new(&plane.screens, run.id);
     let result = resume_run_inner(plane, deps, run, recovered_at_takeover).await;
-    if matches!(result, Ok(Finished::Waiting | Finished::SteersPending)) {
+    if matches!(result, Ok(Finished::SteersPending)) {
         screen_lease_guard.keep();
     }
     result
