@@ -891,10 +891,6 @@
       padding: 0;
     }
 
-    .page-viewer__action-label {
-      display: none;
-    }
-
     .page-viewer__rename {
       flex-wrap: wrap;
     }

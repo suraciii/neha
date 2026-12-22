@@ -63,6 +63,16 @@
     margin-top: var(--gap-item);
   }
 
+  .invitation-card__copy[data-state="copied"],
+  .invitation-card__copy[data-state="copied"]:hover:not(:disabled) {
+    color: var(--success);
+  }
+
+  .invitation-card__copy[data-state="failed"],
+  .invitation-card__copy[data-state="failed"]:hover:not(:disabled) {
+    color: var(--danger);
+  }
+
   .invitation-card__notice {
     display: flex;
     align-items: flex-start;

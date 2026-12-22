@@ -26,6 +26,7 @@ import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
 import { Input, Select, Textarea } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import PasswordInput from "@/shared/ui/PasswordInput";
 import ProviderMark from "@/shared/ui/ProviderMark";
@@ -443,20 +444,16 @@ export default function ProviderCard(props: {
           </Show>
         </div>
         <div class="provider-card__actions">
-          <Button
-            variant="ghost"
-            size="sm"
+          <IconButton
+            icon={props.open ? "chevron-up" : "chevron-down"}
             class="provider-card__expand"
             ariaExpanded={props.open}
-            ariaLabel={t(
+            label={t(
               props.open ? "settings.models.provider.collapse" : "settings.models.provider.expand",
               { name: name() },
             )}
             onClick={() => props.onToggle(!props.open)}
-          >
-            <span>{props.open ? t("settings.models.collapse") : t("settings.models.group")}</span>
-            <Icon name={props.open ? "chevron-up" : "chevron-down"} size="sm" />
-          </Button>
+          />
           <Show when={props.admin}>
             <ActionMenu
               label={t("settings.models.provider.more", { name: name() })}

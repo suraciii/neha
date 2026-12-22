@@ -5,6 +5,7 @@ import { t } from "@/shared/i18n";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import { Field, Input, Textarea } from "@/shared/ui/Field";
+import IconButton from "@/shared/ui/IconButton";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import SubpageFormFoot from "@/shared/ui/SubpageFormFoot";
 import type { SkillDetailRead } from "../model/capabilities";
@@ -292,10 +293,10 @@ export default function SkillEditor(props: SkillEditorProps) {
                         />
                       </Field>
                     </Show>
-                    <Button
-                      variant="quiet"
+                    <IconButton
                       icon="minus"
-                      ariaLabel={t("skills.script.remove")}
+                      tone="danger-hover"
+                      label={t("skills.script.remove")}
                       disabled={props.busy || saving()}
                       onClick={() =>
                         setScripts((current) =>

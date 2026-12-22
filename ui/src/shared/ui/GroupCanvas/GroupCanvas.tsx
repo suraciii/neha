@@ -444,7 +444,6 @@ export default function GroupCanvas(props: GroupCanvasProps) {
                       editButton = element;
                     }}
                     variant="primary"
-                    icon="edit"
                     onClick={startEdit}
                   >
                     {t("canvas.edit")}

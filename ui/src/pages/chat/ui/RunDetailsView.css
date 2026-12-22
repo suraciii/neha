@@ -88,15 +88,6 @@
     padding: var(--sp-2) 0 var(--sp-3);
   }
 
-  .run-details__stop {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-2);
-    min-height: var(--h-ctl-lg);
-    padding: 0 var(--sp-3);
-    white-space: nowrap;
-  }
-
   .run-details__stop-error {
     margin: var(--sp-2) 0 0;
     color: var(--danger);

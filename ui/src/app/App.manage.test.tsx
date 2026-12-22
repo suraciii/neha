@@ -99,7 +99,10 @@ function configType(name: string, value: string) {
 
 function configButton(label: string): HTMLButtonElement {
   const found = Array.from(configDialog().querySelectorAll<HTMLButtonElement>("button")).find(
-    (known) => known.textContent?.trim() === label,
+    (known) =>
+      known.textContent?.trim() === label ||
+      known.getAttribute("aria-label")?.trim() === label ||
+      Boolean(known.getAttribute("aria-label")?.startsWith(`${label} `)),
   );
   if (!found) throw new Error(`no ${label} button in the Model configuration dialog`);
   return found;

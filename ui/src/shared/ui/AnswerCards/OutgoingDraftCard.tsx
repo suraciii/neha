@@ -12,9 +12,9 @@ import {
   validateOutgoingDraft,
 } from "@/shared/lib/chat";
 import { escapeControls } from "@/shared/lib/format";
-import { createCopyFeedback } from "@/shared/lib/interaction";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
+import CopyButton from "@/shared/ui/CopyButton";
 import { Field, Input, Textarea } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import "./ApprovalCard.css";
@@ -59,7 +59,6 @@ export default function OutgoingDraftCard(props: OutgoingDraftCardProps) {
   const [to, setTo] = createSignal(untrack(() => props.draft.values.to));
   const [subject, setSubject] = createSignal(untrack(() => props.draft.values.subject ?? ""));
   const [body, setBody] = createSignal(untrack(() => props.draft.values.body));
-  const copyFeedback = createCopyFeedback();
 
   let shownCard = untrack(() => props.cardKey);
   createEffect(
@@ -70,7 +69,6 @@ export default function OutgoingDraftCard(props: OutgoingDraftCardProps) {
       setTo(next.values.to);
       setSubject(next.values.subject ?? "");
       setBody(next.values.body);
-      copyFeedback.reset();
     },
   );
 
@@ -100,18 +98,6 @@ export default function OutgoingDraftCard(props: OutgoingDraftCardProps) {
   const copyValues = (): OutgoingDraftValues =>
     frozen() ? finalValues() : normalizeOutgoingDraftValues(currentValues());
   const copyText = () => outgoingDraftCopyText(copyValues());
-  const copyLabel = () =>
-    copyFeedback.state() === "copied"
-      ? t("outgoingDraft.copied")
-      : copyFeedback.state() === "failed"
-        ? t("outgoingDraft.copyFailed")
-        : t("outgoingDraft.copy");
-  const copyIcon = () =>
-    copyFeedback.state() === "copied"
-      ? ("check" as const)
-      : copyFeedback.state() === "failed"
-        ? ("alert" as const)
-        : ("copy" as const);
 
   const headline = () =>
     t("outgoingDraft.headline", {
@@ -154,14 +140,13 @@ export default function OutgoingDraftCard(props: OutgoingDraftCardProps) {
   };
 
   const copyButton = () => (
-    <Button
+    <CopyButton
       variant="quiet"
-      size="sm"
-      icon={copyIcon()}
-      onClick={() => void copyFeedback.copy(copyText())}
-    >
-      {copyLabel()}
-    </Button>
+      value={copyText()}
+      label={t("outgoingDraft.copy")}
+      copiedLabel={t("outgoingDraft.copied")}
+      failedLabel={t("outgoingDraft.copyFailed")}
+    />
   );
 
   return (

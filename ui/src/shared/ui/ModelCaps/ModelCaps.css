@@ -7,6 +7,8 @@
     align-items: center;
     gap: 6px;
     min-width: 0;
+    margin: calc(var(--sp-1) * -1);
+    padding: var(--sp-1);
     overflow: hidden;
     color: var(--ink-3);
     font-size: var(--text-sm);
@@ -42,6 +44,27 @@
   .model-caps__mark .icon {
     width: 14px;
     height: 14px;
+  }
+
+  .model-caps__text[tabindex],
+  .model-caps__mark[tabindex] {
+    border-radius: var(--r-sm);
+  }
+
+  @media (forced-colors: none) {
+    .model-caps__text[tabindex]:focus-visible,
+    .model-caps__mark[tabindex]:focus-visible {
+      outline: none;
+      box-shadow: var(--focus-ring);
+    }
+  }
+
+  @media (forced-colors: active) {
+    .model-caps__text[tabindex]:focus-visible,
+    .model-caps__mark[tabindex]:focus-visible {
+      outline: 2px solid Highlight;
+      outline-offset: 2px;
+    }
   }
 
   /* A quiet note beside the capability line: a Model whose values are the

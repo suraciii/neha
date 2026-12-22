@@ -51,7 +51,7 @@ describe("ModelCaps", () => {
     flush();
     const markTip = document.querySelector<HTMLElement>('[role="tooltip"]');
     expect(markTip?.textContent).toBe("Reads images");
-    expect(markAnchor.getAttribute("aria-describedby")).toBe(markTip?.id);
+    expect(mark.getAttribute("aria-describedby")).toBeNull();
     fireEvent.mouseLeave(markAnchor);
     flush();
     expect(document.querySelector('[role="tooltip"]')).toBeNull();
@@ -66,7 +66,35 @@ describe("ModelCaps", () => {
     flush();
     const contextTip = document.querySelector<HTMLElement>('[role="tooltip"]');
     expect(contextTip?.textContent).toBe("Context 200000");
-    expect(contextAnchor.getAttribute("aria-describedby")).toBe(contextTip?.id);
+    expect(context.getAttribute("aria-describedby")).toBe(contextTip?.id);
+  });
+
+  it("opens capability and context tooltips on keyboard focus", () => {
+    const view = render(() => <ModelCaps model={model()} />);
+    const context = view.container.querySelector<HTMLElement>(".model-caps__text");
+    const mark = view.container.querySelector<HTMLElement>('[aria-label="Calls tools"]');
+    if (!context || !mark) throw new Error("missing capability elements");
+
+    expect(context.tabIndex).toBe(0);
+    expect(mark.tabIndex).toBe(0);
+
+    fireEvent.focusIn(context);
+    flush();
+    const contextTip = document.querySelector<HTMLElement>('[role="tooltip"]');
+    expect(contextTip?.textContent).toBe("Context 200000");
+    expect(context.getAttribute("aria-describedby")).toBe(contextTip?.id);
+    fireEvent.focusOut(context);
+    flush();
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
+
+    fireEvent.focusIn(mark);
+    flush();
+    const markTip = document.querySelector<HTMLElement>('[role="tooltip"]');
+    expect(markTip?.textContent).toBe("Calls tools");
+    expect(mark.getAttribute("aria-describedby")).toBeNull();
+    fireEvent.focusOut(mark);
+    flush();
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
   });
 
   it("keeps only capability marks in the compact chooser variant", () => {
@@ -81,5 +109,6 @@ describe("ModelCaps", () => {
       "Calls tools",
       "Supports thinking levels",
     ]);
+    expect(view.container.querySelectorAll("[tabindex]")).toHaveLength(0);
   });
 });

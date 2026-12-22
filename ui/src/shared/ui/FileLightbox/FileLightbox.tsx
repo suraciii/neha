@@ -5,7 +5,6 @@ import {
   spacePageBridge,
 } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
-import Button from "@/shared/ui/Button";
 import DialogShell from "@/shared/ui/DialogShell";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
@@ -195,18 +194,17 @@ export default function FileLightbox(props: FileLightboxProps) {
               <Show
                 when={desktopFiles()}
                 fallback={
-                  <Button
+                  <IconButton
                     class="file-lightbox__download"
+                    variant="quiet"
+                    icon="download"
                     href={`/api/files/${encodeURIComponent(id())}`}
                     download={currentItem()?.name ?? props.name ?? ""}
-                  >
-                    <Icon name="download" size="sm" />
-                    <span class="file-lightbox__download-name">
-                      {t("chat.file.download", {
-                        name: currentItem()?.name ?? props.name ?? "",
-                      })}
-                    </span>
-                  </Button>
+                    label={t("chat.file.download", {
+                      name: currentItem()?.name ?? props.name ?? "",
+                    })}
+                    title={t("chat.file.downloadShort")}
+                  />
                 }
               >
                 <Show when={notice()}>
@@ -214,30 +212,26 @@ export default function FileLightbox(props: FileLightboxProps) {
                     {notice()}
                   </p>
                 </Show>
-                <Button
+                <IconButton
                   variant="quiet"
-                  size="sm"
                   icon="external"
-                  ariaLabel={t("file.openNamed", {
+                  label={t("file.openNamed", {
                     name: currentItem()?.name ?? props.name ?? "",
                   })}
+                  title={t("file.open")}
                   disabled={busy()}
                   onClick={() => void openFile(id())}
-                >
-                  {t("file.open")}
-                </Button>
-                <Button
+                />
+                <IconButton
                   variant="quiet"
-                  size="sm"
                   icon="download"
-                  ariaLabel={t("file.saveAsNamed", {
+                  label={t("file.saveAsNamed", {
                     name: currentItem()?.name ?? props.name ?? "",
                   })}
+                  title={t("file.saveAs")}
                   disabled={busy()}
                   onClick={() => void saveFileAs(id())}
-                >
-                  {t("file.saveAs")}
-                </Button>
+                />
               </Show>
             </footer>
           )}

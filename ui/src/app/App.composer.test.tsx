@@ -362,7 +362,7 @@ describe("App live composer", () => {
 
     const stop = stopControl(view);
     expect(stop).toBeTruthy();
-    expect(stop?.textContent).toContain("Stop");
+    expect(stop?.getAttribute("aria-label")).toContain("Stop");
     flush(() => fireEvent.click(stop as HTMLButtonElement));
 
     await waitFor(() => expect(space.stoppedRuns).toEqual(["r7"]));

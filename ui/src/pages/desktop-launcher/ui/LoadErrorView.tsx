@@ -79,7 +79,6 @@ export default function LoadErrorView() {
                 retryButton = element;
               }}
               variant="primary"
-              icon="repeat"
               loading={pending() === "retry"}
               disabled={pending() !== null}
               onClick={() => void run("retry")}
@@ -88,7 +87,6 @@ export default function LoadErrorView() {
             </Button>
             <Button
               variant="quiet"
-              icon="grid"
               loading={pending() === "launcher"}
               disabled={pending() !== null}
               onClick={() => void run("launcher")}

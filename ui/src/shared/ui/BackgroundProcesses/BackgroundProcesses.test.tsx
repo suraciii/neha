@@ -654,15 +654,16 @@ describe("coding agent rows and copy actions", () => {
     const row = element<HTMLElement>(view.container, ".process-row");
     const cwdCopy = element<HTMLButtonElement>(row, ".process-cwd-row .process-copy");
     expect(cwdCopy.getAttribute("aria-label")).toBe("Copy path");
+    expect(cwdCopy.getAttribute("title")).toBeNull();
     fireEvent.click(cwdCopy);
     await waitFor(() => expect(cwdCopy.getAttribute("aria-label")).toBe("Copied"));
-    expect(cwdCopy.getAttribute("title")).toBe("Copied");
+    expect(cwdCopy.getAttribute("title")).toBeNull();
     expect(cwdCopy.getAttribute("data-state")).toBe("copied");
 
     writeText.mockRejectedValueOnce(new Error("clipboard denied"));
     fireEvent.click(cwdCopy);
     await waitFor(() => expect(cwdCopy.getAttribute("aria-label")).toBe("Copy failed"));
-    expect(cwdCopy.getAttribute("title")).toBe("Copy failed");
+    expect(cwdCopy.getAttribute("title")).toBeNull();
     expect(cwdCopy.getAttribute("data-state")).toBe("failed");
   });
 });

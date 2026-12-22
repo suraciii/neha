@@ -1,7 +1,7 @@
 import { createEffect, untrack } from "solid-js";
 
 import { createCopyFeedback } from "@/shared/lib/interaction";
-import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import "./CopyButton.css";
 
 export type CopyResult = "copied" | "failed";
@@ -15,6 +15,8 @@ export interface CopyButtonProps {
   copiedLabel: string;
   /** Accessible name and tooltip after a failed copy. */
   failedLabel: string;
+  size?: "sm" | "md" | "lg";
+  variant?: "ghost" | "outline" | "quiet" | "soft";
   disabled?: boolean;
   class?: string;
   /** Element to focus and select when the clipboard is unavailable. */
@@ -24,8 +26,9 @@ export interface CopyButtonProps {
 
 // One copy control for commands, code, and secrets: the shared clipboard
 // controller owns the success and failure states, the icon and label follow
-// them, and a polite live region tells a screen reader what happened. A
-// failed copy selects a caller-provided fallback so keyboard copy still works.
+// them through IconButton (with its built-in tooltip), and a polite live region
+// tells a screen reader what happened. A failed copy selects a caller-provided
+// fallback so keyboard copy still works.
 export default function CopyButton(props: CopyButtonProps) {
   const feedback = createCopyFeedback({
     fallbackElement: () => props.fallbackElement?.(),
@@ -55,18 +58,17 @@ export default function CopyButton(props: CopyButtonProps) {
 
   return (
     <>
-      <button
-        type="button"
+      <IconButton
+        icon={icon()}
+        label={currentLabel()}
+        size={props.size}
+        variant={props.variant}
         class={["copy-button", props.class ?? ""].filter(Boolean).join(" ")}
-        aria-label={currentLabel()}
-        title={currentLabel()}
-        aria-busy={state() === "working" ? "true" : undefined}
+        ariaBusy={state() === "working"}
         disabled={props.disabled}
         data-state={state()}
         onClick={() => void feedback.copy(props.value)}
-      >
-        <Icon name={icon()} size="sm" />
-      </button>
+      />
       <span class="sr-only" role="status" aria-live="polite">
         {announcement()}
       </span>

@@ -1693,7 +1693,7 @@ describe("App with an app Card", () => {
     // Every mounted Card offers a quiet host-side expand control inline, even
     // when the app itself draws no fullscreen button.
     const expand = element<HTMLButtonElement>(view, ".app-card__expand");
-    expect(expand.textContent).toContain(t("chat.card.fullscreen.enter"));
+    expect(expand.getAttribute("aria-label")).toBe(t("chat.card.fullscreen.enter"));
     expect(view.container.querySelector(".app-card__exit")).toBeNull();
 
     expand.focus();

@@ -87,15 +87,4 @@
     font-size: var(--text-sm);
     line-height: 1.4;
   }
-
-  .file-lightbox__download {
-    min-width: 0;
-    max-width: 100%;
-  }
-
-  .file-lightbox__download-name {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
 }

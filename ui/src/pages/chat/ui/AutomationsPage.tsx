@@ -24,6 +24,7 @@ import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
 import EmptyState from "@/shared/ui/EmptyState";
 import FilterChip from "@/shared/ui/FilterChip";
+import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
 import PageHeader from "@/shared/ui/PageHeader";
@@ -607,19 +608,18 @@ export default function AutomationsPage(props: AutomationsPageProps) {
           title={t("automations.title")}
           actions={
             <Show when={props.bots.length > 0}>
-              <Button
+              <IconButton
                 class="automations-page__new"
                 variant="quiet"
                 icon="plus"
+                label={t("automations.new")}
                 ref={(element) => {
                   newBotTrigger = element;
                 }}
                 ariaHasPopup="menu"
                 ariaExpanded={newBotMenu()}
                 onClick={() => setNewBotMenu((open) => !open)}
-              >
-                {t("automations.new")}
-              </Button>
+              />
               <MenuPanel
                 anchor={newBotTrigger}
                 open={newBotMenu()}

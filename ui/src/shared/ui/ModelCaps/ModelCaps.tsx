@@ -2,7 +2,7 @@ import type { Model } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { modelThinks } from "@/shared/lib/models";
 import { formatModelRate } from "@/shared/lib/usage";
-import Icon from "@/shared/ui/Icon";
+import Icon, { type IconName } from "@/shared/ui/Icon";
 import Tooltip from "@/shared/ui/Tooltip";
 import "./ModelCaps.css";
 
@@ -11,6 +11,32 @@ export function shortTokens(tokens: number): string {
   if (tokens >= 1_000_000) return `${Math.round(tokens / 100_000) / 10}M`;
   if (tokens >= 1_000) return `${Math.round(tokens / 1_000)}K`;
   return String(tokens);
+}
+
+function CapabilityMark(props: { icon: IconName; label: string; compact?: boolean }) {
+  // Compact ModelCaps can live inside a Radio label or an sr-only span; keep
+  // it non-focusable there so keyboard navigation never lands on invisible
+  // stops or interactive descendants inside a label.
+  if (props.compact) {
+    return (
+      <span class="model-caps__mark" role="img" aria-label={props.label}>
+        <Icon name={props.icon} size="sm" />
+      </span>
+    );
+  }
+  return (
+    <Tooltip content={props.label} describe={false}>
+      <span
+        class="model-caps__mark"
+        role="img"
+        aria-label={props.label}
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard users focus capability icons to read their tooltips.
+        tabindex={0}
+      >
+        <Icon name={props.icon} size="sm" />
+      </span>
+    </Tooltip>
+  );
 }
 
 // What a Model can do, as the compact line beside its name: its context
@@ -24,29 +50,27 @@ export default function ModelCaps(props: { model: Model; class?: string; compact
     <span class={["model-caps", props.class ?? ""].filter(Boolean).join(" ")}>
       {props.compact ? null : (
         <Tooltip content={t("bot.model.context", { limit: `${props.model.context_limit}` })}>
-          <span class="model-caps__text">{shortTokens(props.model.context_limit)}</span>
+          <span
+            class="model-caps__text"
+            // biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard users focus the context badge to read its full token count tooltip.
+            tabindex={0}
+          >
+            {shortTokens(props.model.context_limit)}
+          </span>
         </Tooltip>
       )}
       {props.model.reads_images ? (
-        <Tooltip content={t("bot.model.readsImages")}>
-          <span class="model-caps__mark" role="img" aria-label={t("bot.model.readsImages")}>
-            <Icon name="image" size="sm" />
-          </span>
-        </Tooltip>
+        <CapabilityMark icon="image" label={t("bot.model.readsImages")} compact={props.compact} />
       ) : null}
       {props.model.tools ? (
-        <Tooltip content={t("bot.model.callsTools")}>
-          <span class="model-caps__mark" role="img" aria-label={t("bot.model.callsTools")}>
-            <Icon name="wrench" size="sm" />
-          </span>
-        </Tooltip>
+        <CapabilityMark icon="wrench" label={t("bot.model.callsTools")} compact={props.compact} />
       ) : null}
       {modelThinks(props.model) ? (
-        <Tooltip content={t("bot.model.thinking.supported")}>
-          <span class="model-caps__mark" role="img" aria-label={t("bot.model.thinking.supported")}>
-            <Icon name="sparkles" size="sm" />
-          </span>
-        </Tooltip>
+        <CapabilityMark
+          icon="sparkles"
+          label={t("bot.model.thinking.supported")}
+          compact={props.compact}
+        />
       ) : null}
       {!props.compact && rate() ? (
         <span class="model-caps__text model-caps__rate">{rate()}</span>

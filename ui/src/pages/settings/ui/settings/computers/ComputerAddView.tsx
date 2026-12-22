@@ -338,7 +338,6 @@ export default function ComputerAddView(props: { ctx: ComputersViewContext }) {
                 disabled={sectionProps.busy || pairingCode().trim() === ""}
               >
                 {sectionProps.busy ? t("common.working") : t("settings.computers.add.action")}
-                <Icon name="arrow-right" size="sm" />
               </Button>
             </div>
           </Disclosure>

@@ -785,7 +785,8 @@ describe("the screen panel's text input", () => {
       const key = ariaButton(view, label);
       expect(key.querySelector("svg.icon use")?.getAttribute("href")).toBe(`/sprite.svg#i-${name}`);
       expect(key.textContent).toBe("");
-      expect(key.getAttribute("title")).toBe(label);
+      expect(key.getAttribute("aria-label")).toBe(label);
+      expect(key.getAttribute("title")).toBeNull();
     }
   });
 
@@ -2343,7 +2344,7 @@ describe("the screen's Computer workbench", () => {
     const toggle = button(view, "screen__workbench-toggle");
     expect(toggle.getAttribute("aria-label")).toBe("Processes and files");
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(toggle.textContent).toBe("Panels");
+    expect(toggle.textContent?.trim()).toBe("");
 
     flush(() => current().callbacks.onControl(true));
     expect(view.container.querySelector(".screen__workbench-toggle")).toBeNull();
@@ -2499,11 +2500,9 @@ describe("the screen's Computer workbench", () => {
         ));
         live();
         const toggle = button(view, "screen__workbench-toggle");
-        expect(toggle.textContent).toBe("Panels");
-        // The narrow room hides the visual label in CSS, but the control keeps
-        // its full accessible name and its icon.
+        expect(toggle.textContent?.trim()).toBe("");
+        // The icon-only workbench toggle keeps its full accessible name and icon.
         expect(toggle.getAttribute("aria-label")).toBe("Processes and files");
-        expect(toggle.querySelector(".screen__workbench-label")?.textContent).toBe("Panels");
         expect(toggle.querySelector(".icon")).not.toBeNull();
         expect(
           view.container.querySelector(".screen__head .screen__workbench-toggle"),
@@ -3159,12 +3158,12 @@ describe("the screen workbench discoverability", () => {
       ),
     );
     const toggle = button(view, "screen__workbench-toggle");
-    expect(toggle.textContent).toContain("Panels");
     expect(toggle.querySelector(".screen__workbench-count")?.textContent).toBe("1");
+    expect(toggle.textContent?.trim()).toBe("1");
     fireEvent.click(toggle);
     flush();
     expect(toggle.getAttribute("aria-label")).toBe("Back to screen");
-    expect(toggle.textContent).toContain("Screen");
+    expect(toggle.textContent?.trim()).toBe("");
     expect(toggle.querySelector(".screen__workbench-count")).toBeNull();
   });
 

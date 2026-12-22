@@ -38,6 +38,7 @@ import CodeBlock from "@/shared/ui/CodeBlock";
 import Disclosure from "@/shared/ui/Disclosure";
 import FileLightbox from "@/shared/ui/FileLightbox";
 import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import PageHeader from "@/shared/ui/PageHeader";
 import { LoadingState } from "@/shared/ui/Spinner";
 import UsageCounts from "@/shared/ui/UsageCounts";
@@ -1100,16 +1101,15 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
         titleClass="run-details__title"
         actions={
           <Show when={runActive()}>
-            <Button
+            <IconButton
               variant="quiet"
               class="run-details__stop"
               icon="stop"
+              label={stopping() ? t("chat.stopping") : t("chat.stop")}
               loading={stopping()}
               disabled={stopping()}
               onClick={() => void stopRun()}
-            >
-              <span>{stopping() ? t("chat.stopping") : t("chat.stop")}</span>
-            </Button>
+            />
           </Show>
         }
         sub={

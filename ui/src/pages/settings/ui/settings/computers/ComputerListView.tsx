@@ -9,6 +9,7 @@ import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import EmptyState from "@/shared/ui/EmptyState";
 import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import { kindOf, sharingOf } from "./presentation";
 import type { ComputersViewContext } from "./types";
 
@@ -30,17 +31,14 @@ export default function ComputerListView(props: { ctx: ComputersViewContext }) {
   return (
     <>
       <Show when={!sectionProps.onHead}>
-        <Button
+        <IconButton
+          icon="plus"
           variant="quiet"
           class="computers-add-trigger"
-          ariaLabel={t("settings.computers.add.title")}
+          label={t("settings.computers.add.title")}
           ref={(element) => ctx.setAddTrigger(element)}
           onClick={() => ctx.openAdd()}
-        >
-          <Icon name="plus" size="sm" />
-          <span class="computers-add-trigger__full">{t("settings.computers.add.title")}</span>
-          <span class="computers-add-trigger__short">{t("settings.computers.add.short")}</span>
-        </Button>
+        />
       </Show>
 
       <Show when={sectionProps.status === "idle" || sectionProps.status === "loading"}>

@@ -231,7 +231,9 @@ describe("GroupApprovalCard", () => {
     expect(to?.readOnly).toBe(true);
     expect(body?.readOnly).toBe(true);
     expect(
-      [...view.container.querySelectorAll("button")].map((b) => b.textContent?.trim()),
+      [...view.container.querySelectorAll("button")].map(
+        (b) => b.textContent?.trim() || b.getAttribute("aria-label"),
+      ),
     ).toEqual(["Copy"]);
     expect(view.container.textContent).not.toContain("Always allow");
   });

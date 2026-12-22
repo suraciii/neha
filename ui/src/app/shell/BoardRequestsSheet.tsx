@@ -49,6 +49,7 @@ import Button from "@/shared/ui/Button";
 import DialogShell from "@/shared/ui/DialogShell";
 import EmptyState from "@/shared/ui/EmptyState";
 import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import "./BoardRequestsSheet.css";
 
 // How long one handled row shows its "Handled" line before it leaves.
@@ -967,7 +968,6 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
                           <Button
                             variant="primary"
                             size="sm"
-                            icon="repeat"
                             loading={pending()}
                             disabled={pending()}
                             data-retry-task={outcome.task}
@@ -1148,27 +1148,27 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
                                       <span class="board-requests-sheet__deliverable-name">
                                         {name()}
                                       </span>
-                                      <Button
+                                      <IconButton
                                         variant="quiet"
                                         size="sm"
                                         icon="external"
+                                        label={t("file.openNamed", { name: name() })}
+                                        title={t("file.open")}
                                         loading={fileBusy() === file.id}
                                         disabled={fileBusy() !== null}
                                         data-outcome-file={file.id}
                                         onClick={() => void openOutcomeFile(file)}
-                                      >
-                                        {t("file.open")}
-                                      </Button>
-                                      <Button
+                                      />
+                                      <IconButton
                                         variant="quiet"
                                         size="sm"
                                         icon="download"
+                                        label={t("file.saveAsNamed", { name: name() })}
+                                        title={t("file.saveAs")}
                                         disabled={fileBusy() !== null}
                                         data-outcome-file-save={file.id}
                                         onClick={() => void saveOutcomeFile(file)}
-                                      >
-                                        {t("file.saveAs")}
-                                      </Button>
+                                      />
                                     </Show>
                                   </li>
                                 );

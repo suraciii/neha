@@ -18,9 +18,9 @@ import {
   processTitle,
   shortSession,
 } from "@/shared/lib/computers";
-import { createCopyFeedback } from "@/shared/lib/interaction";
 import Badge from "@/shared/ui/Badge";
 import Button from "@/shared/ui/Button";
+import CopyButton from "@/shared/ui/CopyButton";
 import Icon from "@/shared/ui/Icon";
 import Popover from "@/shared/ui/Popover";
 import "./BackgroundProcesses.css";
@@ -94,24 +94,17 @@ function ProcessMeta(props: { item: ProcessSessionItem; now: number }) {
 }
 
 // One compact icon-only copy control for a working directory or session
-// reference. Success and failure both read through the button's label so an
-// icon-only press is never silent to assistive tech.
+// reference. Success and failure both read through the button's label and live
+// status region so an icon-only press is never silent to assistive tech.
 function ProcessCopyButton(props: { value: string; label: string }) {
-  const feedback = createCopyFeedback();
-  const state = () => feedback.state();
-  const copied = () => state() === "copied";
-  const failed = () => state() === "failed";
-  const label = () =>
-    copied() ? t("chat.processes.copied") : failed() ? t("chat.message.copyFailed") : props.label;
   return (
-    <Button
-      variant="link"
+    <CopyButton
       class="process-copy"
-      icon={copied() ? "check" : failed() ? "alert" : "copy"}
-      ariaLabel={label()}
-      title={label()}
-      data-state={state()}
-      onClick={() => void feedback.copy(props.value)}
+      size="sm"
+      value={props.value}
+      label={props.label}
+      copiedLabel={t("chat.processes.copied")}
+      failedLabel={t("chat.message.copyFailed")}
     />
   );
 }

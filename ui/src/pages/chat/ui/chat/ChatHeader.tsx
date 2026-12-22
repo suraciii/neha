@@ -920,21 +920,19 @@ export default function ChatHeader(props: ChatHeaderProps) {
             where the work it ends is named. A Group keeps the header control:
             its own composer is shared by several Bots' Runs. */}
         <Show when={available() && props.group && props.canStop}>
-          <Button
+          <IconButton
             class="chat__stop"
             variant="quiet"
             size="sm"
             icon="stop"
-            ariaLabel={t("chat.stop.aria", { name: status.title() })}
-            title={t("chat.stop")}
+            label={
+              props.stopping ? t("chat.stopping") : t("chat.stop.aria", { name: status.title() })
+            }
+            title={props.stopping ? t("chat.stopping") : t("chat.stop")}
             loading={props.stopping}
             disabled={props.stopping}
             onClick={props.onStop}
-          >
-            <span class="chat__stop-label">
-              {props.stopping ? t("chat.stopping") : t("chat.stop")}
-            </span>
-          </Button>
+          />
         </Show>
       </div>
       <Show when={available() && status.failed()}>

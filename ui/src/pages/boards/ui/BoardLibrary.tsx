@@ -21,6 +21,7 @@ import EmptyState from "@/shared/ui/EmptyState";
 import FileCard from "@/shared/ui/FileCard";
 import FilterChip from "@/shared/ui/FilterChip";
 import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import PageViewer from "@/shared/ui/PageViewer";
 import SearchInput from "@/shared/ui/SearchInput";
@@ -473,16 +474,14 @@ export default function BoardLibrary(props: BoardLibraryProps) {
   function pinButton(kind: "page" | "file", id: string, name: string) {
     const pinned = () => isPinned(kind, id);
     return (
-      <button
+      <IconButton
         class={`board-library__pin${pinned() ? " is-pinned" : ""}`}
-        type="button"
-        aria-pressed={pinned() ? "true" : "false"}
-        aria-label={t(pinned() ? "boards.library.unpin" : "boards.library.pin", { name })}
+        icon="pin"
+        ariaPressed={pinned()}
+        label={t(pinned() ? "boards.library.unpin" : "boards.library.pin", { name })}
         data-pin-key={pinnedKey(kind, id)}
         onClick={() => void togglePin(kind, id, name)}
-      >
-        <Icon name="pin" size="sm" />
-      </button>
+      />
     );
   }
 

@@ -8,6 +8,7 @@ import { t } from "@/shared/i18n";
 import Button from "@/shared/ui/Button";
 import DialogShell from "@/shared/ui/DialogShell";
 import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import "./PdfPreview.css";
 
 // Whether this window's desktop shell opens and saves Space files itself. A
@@ -113,38 +114,33 @@ export default function PdfPreview(props: { id: string; name: string; onClose: (
           <Show
             when={desktopFiles()}
             fallback={
-              <Button
+              <IconButton
                 class="pdf-preview__download"
+                variant="quiet"
+                icon="download"
                 href={`/api/files/${encodeURIComponent(props.id)}`}
                 download={props.name}
-              >
-                <Icon name="download" size="sm" />
-                <span class="pdf-preview__download-name">
-                  {t("chat.file.download", { name: props.name })}
-                </span>
-              </Button>
+                label={t("chat.file.download", { name: props.name })}
+                title={t("chat.file.downloadShort")}
+              />
             }
           >
-            <Button
+            <IconButton
               variant="quiet"
-              size="sm"
               icon="external"
-              ariaLabel={t("file.openNamed", { name: props.name })}
+              label={t("file.openNamed", { name: props.name })}
+              title={t("file.open")}
               disabled={busy()}
               onClick={() => void openFile()}
-            >
-              {t("file.open")}
-            </Button>
-            <Button
+            />
+            <IconButton
               variant="quiet"
-              size="sm"
               icon="download"
-              ariaLabel={t("file.saveAsNamed", { name: props.name })}
+              label={t("file.saveAsNamed", { name: props.name })}
+              title={t("file.saveAs")}
               disabled={busy()}
               onClick={() => void saveFileAs()}
-            >
-              {t("file.saveAs")}
-            </Button>
+            />
           </Show>
         </footer>
       }
@@ -156,13 +152,7 @@ export default function PdfPreview(props: { id: string; name: string; onClose: (
             <div class="pdf-preview__failed">
               <Icon name="alert" size="sm" />
               <span role="status">{t("chat.file.previewUnavailable")}</span>
-              <Button
-                variant="quiet"
-                size="sm"
-                icon="repeat"
-                disabled={busy()}
-                onClick={() => setFailed(false)}
-              >
+              <Button variant="quiet" size="sm" disabled={busy()} onClick={() => setFailed(false)}>
                 {t("common.retry")}
               </Button>
             </div>

@@ -1,51 +1,11 @@
 @layer primitives {
-  .copy-button {
-    display: inline-grid;
-    place-items: center;
-    flex: none;
-    width: var(--h-ctl-sm);
-    height: var(--h-ctl-sm);
-    border-radius: var(--r-sm);
-    color: var(--ink-3);
-    transition:
-      background-color var(--dur-fast) var(--ease-soft),
-      color var(--dur-fast) var(--ease-soft),
-      transform var(--dur-fast) var(--ease-soft);
-  }
-
-  .copy-button:disabled {
-    opacity: 0.55;
-    cursor: not-allowed;
-  }
-
-  .copy-button:hover:not(:disabled) {
-    background: var(--ink-hover-soft);
-    color: var(--ink);
-  }
-
-  .copy-button:active:not(:disabled) {
-    transform: translateY(1px);
-  }
-
-  .copy-button[data-state="copied"] {
+  .copy-button[data-state="copied"],
+  .copy-button[data-state="copied"]:hover:not(:disabled) {
     color: var(--success);
   }
 
-  .copy-button[data-state="failed"] {
+  .copy-button[data-state="failed"],
+  .copy-button[data-state="failed"]:hover:not(:disabled) {
     color: var(--danger);
-  }
-
-  @media (forced-colors: none) {
-    .copy-button:focus-visible {
-      outline: none;
-      box-shadow: var(--focus-ring);
-    }
-  }
-
-  @media (max-width: 900px) {
-    .copy-button {
-      width: var(--h-ctl-md);
-      height: var(--h-ctl-md);
-    }
   }
 }

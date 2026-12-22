@@ -6,8 +6,7 @@ import { createEffect, createMemo, createSignal, Show } from "solid-js";
 import type { Computer } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { openShortcutLayer } from "@/shared/lib/interaction";
-import Button from "@/shared/ui/Button";
-import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import {
   computerAddRequest,
   computerDetailRequest,
@@ -266,19 +265,16 @@ export default function ComputersSection(props: ComputersSectionProps) {
   // the open page and its Back there for both widths. A standalone section
   // keeps its own controls inline.
   const listAddAction = () => (
-    <Button
+    <IconButton
+      icon="plus"
       variant="quiet"
       class="computers-add-trigger"
-      ariaLabel={t("settings.computers.add.title")}
+      label={t("settings.computers.add.title")}
       ref={(element) => {
         addTrigger = element;
       }}
       onClick={() => openAdd()}
-    >
-      <Icon name="plus" size="sm" />
-      <span class="computers-add-trigger__full">{t("settings.computers.add.title")}</span>
-      <span class="computers-add-trigger__short">{t("settings.computers.add.short")}</span>
-    </Button>
+    />
   );
   const addStageTitle = (): string => {
     if (addStage() === "pair") return t("settings.computers.add.pair.title");

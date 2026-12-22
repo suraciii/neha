@@ -54,9 +54,13 @@ function field(container: HTMLElement, name: string): HTMLInputElement | HTMLTex
   return found;
 }
 
+function buttonLabel(known: HTMLButtonElement): string {
+  return known.textContent?.trim() || known.getAttribute("aria-label") || "";
+}
+
 function button(container: HTMLElement, text: string): HTMLButtonElement {
   const found = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
-    (known) => known.textContent?.trim() === text,
+    (known) => buttonLabel(known) === text,
   );
   if (!found) throw new Error(`no ${text} button`);
   return found;
@@ -128,9 +132,7 @@ describe("OutgoingDraftCard", () => {
     expect(field(view.container, "outgoing_draft_subject").value).toBe("");
     expect(field(view.container, "outgoing_draft_body").value).toBe("Updated body.");
     expect(field(view.container, "outgoing_draft_to").readOnly).toBe(true);
-    expect(
-      [...view.container.querySelectorAll("button")].map((b) => b.textContent?.trim()),
-    ).toEqual(["Copy"]);
+    expect([...view.container.querySelectorAll("button")].map(buttonLabel)).toEqual(["Copy"]);
   });
 
   it("uses Publish for a post draft", () => {
@@ -265,9 +267,7 @@ describe("OutgoingDraftCard", () => {
     expect(view.container.textContent).toContain("This draft expired without sending.");
     expect(field(view.container, "outgoing_draft_body").value).toBe("Hello from Neha.");
     expect(field(view.container, "outgoing_draft_body").readOnly).toBe(true);
-    expect(
-      [...view.container.querySelectorAll("button")].map((b) => b.textContent?.trim()),
-    ).toEqual(["Copy"]);
+    expect([...view.container.querySelectorAll("button")].map(buttonLabel)).toEqual(["Copy"]);
   });
 
   it("renders a read-only preview with only Copy for a non-answerer", () => {
@@ -282,9 +282,7 @@ describe("OutgoingDraftCard", () => {
     ));
     expect(view.container.textContent).toContain("Waiting for Ada");
     expect(field(view.container, "outgoing_draft_to").readOnly).toBe(true);
-    expect(
-      [...view.container.querySelectorAll("button")].map((b) => b.textContent?.trim()),
-    ).toEqual(["Copy"]);
+    expect([...view.container.querySelectorAll("button")].map(buttonLabel)).toEqual(["Copy"]);
   });
 
   it("uses the Chinese labels and draft headline", async () => {
@@ -361,9 +359,11 @@ describe("ApprovalCard outgoing draft integration", () => {
     expect(view.container.querySelector("h2")?.textContent).toBe("Email draft");
     expect(view.container.querySelector(".approval__scope")).toBeNull();
     expect(view.container.textContent).not.toContain("Always allow");
-    expect(
-      [...view.container.querySelectorAll("button")].map((b) => b.textContent?.trim()),
-    ).toEqual(["Send", "Discard", "Copy"]);
+    expect([...view.container.querySelectorAll("button")].map(buttonLabel)).toEqual([
+      "Send",
+      "Discard",
+      "Copy",
+    ]);
     solidFlush(() => fireEvent.click(button(view.container, "Send")));
     expect(onDecide).toHaveBeenCalledWith(
       expect.objectContaining({ approval: "a1" }),

@@ -32,10 +32,10 @@ import {
 import { formatMicroUsd } from "@/shared/lib/usage";
 import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
-import Button from "@/shared/ui/Button";
 import Combobox, { type ComboboxOption } from "@/shared/ui/Combobox";
 import EmptyState from "@/shared/ui/EmptyState";
 import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import Meter from "@/shared/ui/Meter";
 import ProviderConnectForm, {
   type CustomProviderInput,
@@ -200,20 +200,19 @@ export default function ModelSection(props: ModelSectionProps) {
     if (!props.admin || adding()) return null;
     return {
       action: (
-        <Button
+        <IconButton
           ref={(element) => {
             addTrigger = element;
           }}
+          icon="plus"
           variant="quiet"
+          label={t("settings.providers.add")}
           disabled={props.busy || props.providersStatus === "loading"}
           onClick={() => {
             setNote(null);
             setAdding(true);
           }}
-        >
-          <Icon name="plus" size="sm" />
-          {t("settings.providers.add")}
-        </Button>
+        />
       ),
     };
   });
@@ -573,20 +572,19 @@ export default function ModelSection(props: ModelSectionProps) {
               </h3>
             </Show>
             <Show when={props.admin && !adding() && !props.onHead}>
-              <Button
+              <IconButton
                 ref={(element) => {
                   addTrigger = element;
                 }}
+                icon="plus"
                 variant="quiet"
+                label={t("settings.providers.add")}
                 disabled={props.busy || props.providersStatus === "loading"}
                 onClick={() => {
                   setNote(null);
                   setAdding(true);
                 }}
-              >
-                <Icon name="plus" size="sm" />
-                {t("settings.providers.add")}
-              </Button>
+              />
             </Show>
           </div>
         </Show>

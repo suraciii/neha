@@ -438,15 +438,13 @@ export default function SpacesMenu() {
         <Show when={api} fallback={<p class="spaces__note">{t("desktop.unavailable")}</p>}>
           <header class="spaces__head">
             <h1 class="spaces__title">{t("spaces.title")}</h1>
-            <Button
-              variant="ghost"
+            <IconButton
+              icon="repeat"
+              label={t("spaces.sync.action")}
               class="spaces__sync"
-              disabled={syncing()}
+              loading={syncing()}
               onClick={() => void sync()}
-            >
-              <Icon name="repeat" size="sm" />
-              {syncing() ? t("common.loading") : t("spaces.sync.action")}
-            </Button>
+            />
             <IconButton
               ref={(element) => {
                 closeButton = element;

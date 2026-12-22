@@ -345,7 +345,9 @@ function field(container: HTMLElement, name: string): HTMLInputElement {
 
 function button(container: HTMLElement, label: string): HTMLButtonElement {
   const control = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
-    (candidate) => candidate.textContent?.trim() === label,
+    (candidate) =>
+      candidate.textContent?.trim() === label ||
+      candidate.getAttribute("aria-label")?.trim() === label,
   );
   if (!control) throw new Error(`no button ${label}`);
   return control;

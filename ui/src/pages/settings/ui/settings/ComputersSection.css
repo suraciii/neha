@@ -11,10 +11,6 @@
     flex: none;
   }
 
-  .computers-add-trigger__short {
-    display: none;
-  }
-
   .computer-device__head {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
@@ -784,14 +780,6 @@
   }
 
   @media (max-width: 560px) {
-    .computers-add-trigger__full {
-      display: none;
-    }
-
-    .computers-add-trigger__short {
-      display: inline;
-    }
-
     .computer-device__head {
       grid-template-columns: auto minmax(0, 1fr) auto;
       gap: var(--sp-3);

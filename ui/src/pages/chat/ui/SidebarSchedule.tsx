@@ -102,7 +102,7 @@ export default function SidebarSchedule(props: { schedule: SidebarScheduleProps 
           <Button
             variant="ghost"
             class="computer__schedule-action"
-            icon="chevron-right"
+            iconEnd="chevron-right"
             onClick={() => props.schedule.onManage()}
           >
             {t("bot.standing.manage")}

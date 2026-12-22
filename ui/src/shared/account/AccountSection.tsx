@@ -1196,12 +1196,7 @@ export default function AccountSection(props: {
                     </p>
                   </Show>
                   <div class="panel__foot panel__foot--end">
-                    <Button
-                      variant="primary"
-                      type="submit"
-                      disabled={props.busy}
-                      iconEnd="arrow-right"
-                    >
+                    <Button variant="primary" type="submit" disabled={props.busy}>
                       {props.busy ? t("common.working") : t("common.save")}
                     </Button>
                   </div>

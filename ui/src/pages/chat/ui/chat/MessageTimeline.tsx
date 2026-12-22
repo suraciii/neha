@@ -72,6 +72,7 @@ import {
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
 import Icon, { type IconName } from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import Markdown, { markdownToClipboard } from "@/shared/ui/Markdown";
 import MemberPictures from "@/shared/ui/MemberPictures";
 import MessageFiles from "@/shared/ui/MessageFiles";
@@ -1331,20 +1332,18 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   const JobStop = () => (
     <Show when={props.canStop}>
       <span class="chat__job-pipe" aria-hidden="true" />
-      <Button
-        variant="ghost"
+      <IconButton
         class="chat__stop chat__job-stop"
         icon="stop"
-        ariaLabel={t("chat.stop.aria", { name: props.status.title() })}
+        size="sm"
+        label={
+          props.stopping ? t("chat.stopping") : t("chat.stop.aria", { name: props.status.title() })
+        }
         title={props.stopping ? t("chat.stopping") : t("chat.stop")}
         loading={props.stopping}
         disabled={props.stopping}
         onClick={() => props.onStop?.()}
-      >
-        <span class="chat__job-stop-label">
-          {props.stopping ? t("chat.stopping") : t("chat.stop")}
-        </span>
-      </Button>
+      />
     </Show>
   );
 

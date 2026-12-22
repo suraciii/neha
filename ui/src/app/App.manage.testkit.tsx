@@ -180,7 +180,8 @@ export function choose(view: View, name: string, value: string) {
 export function press(view: View, text: string) {
   const scope = view.baseElement.querySelector(".settings") ?? view.baseElement;
   const found = Array.from(scope.querySelectorAll<HTMLButtonElement>("button")).find(
-    (known) => known.textContent?.trim() === text,
+    (known) =>
+      known.textContent?.trim() === text || known.getAttribute("aria-label")?.trim() === text,
   );
   if (!found) throw new Error(`no ${text} button in the view`);
   fireEvent.click(found);
@@ -390,9 +391,7 @@ export function openProvider(view: View, name: string) {
   );
   if (!card) throw new Error(`no ${name} Provider card in the view`);
   if (card.classList.contains("is-open")) return;
-  const action = Array.from(card.querySelectorAll<HTMLButtonElement>("button")).find((known) =>
-    known.textContent?.trim().startsWith("Models"),
-  );
+  const action = card.querySelector<HTMLButtonElement>(".provider-card__expand");
   if (!action) throw new Error(`no Models control on the ${name} Provider card`);
   flush(() => fireEvent.click(action));
 }

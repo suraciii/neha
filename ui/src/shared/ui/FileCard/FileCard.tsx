@@ -8,9 +8,9 @@ import {
 } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { documentTypeLabel } from "@/shared/lib/chat";
-import Button from "@/shared/ui/Button";
 import FileLightbox from "@/shared/ui/FileLightbox";
 import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import "./FileCard.css";
 import PdfPreview from "./PdfPreview";
 
@@ -163,27 +163,36 @@ export default function FileCard(props: FileCardProps) {
 
   const openSaveActions = () => (
     <div class="file-card__actions">
-      <Button
+      <IconButton
         variant="quiet"
         size="sm"
         icon="external"
-        ariaLabel={t("file.openNamed", { name: name() })}
+        label={t("file.openNamed", { name: name() })}
+        title={t("file.open")}
         disabled={busy()}
         onClick={() => void openFile()}
-      >
-        {t("file.open")}
-      </Button>
-      <Button
+      />
+      <IconButton
         variant="quiet"
         size="sm"
         icon="download"
-        ariaLabel={t("file.saveAsNamed", { name: name() })}
+        label={t("file.saveAsNamed", { name: name() })}
+        title={t("file.saveAs")}
         disabled={busy()}
         onClick={() => void saveFileAs()}
-      >
-        {t("file.saveAs")}
-      </Button>
+      />
     </div>
+  );
+
+  const downloadAction = (className = "file-card__download") => (
+    <IconButton
+      class={className}
+      icon="download"
+      href={downloadUrl()}
+      download={name()}
+      label={t("chat.file.download", { name: name() })}
+      title={t("chat.file.downloadShort")}
+    />
   );
 
   const documentMeta = () => (
@@ -236,19 +245,7 @@ export default function FileCard(props: FileCardProps) {
           <Icon name="eye" size="sm" class="file-card-doc__hint" />
         </button>
       </Show>
-      <Show
-        when={desktopFiles()}
-        fallback={
-          <a
-            class="file-card__download"
-            href={downloadUrl()}
-            download={name()}
-            aria-label={t("chat.file.download", { name: name() })}
-          >
-            <Icon name="download" size="sm" />
-          </a>
-        }
-      >
+      <Show when={desktopFiles()} fallback={downloadAction()}>
         {openSaveActions()}
       </Show>
       {actionNote()}
@@ -343,19 +340,7 @@ export default function FileCard(props: FileCardProps) {
                       </span>
                       <Icon name="eye" size="sm" class="file-card__action" />
                     </button>
-                    <Show
-                      when={desktopFiles()}
-                      fallback={
-                        <a
-                          class="file-card__download"
-                          href={downloadUrl()}
-                          download={name()}
-                          aria-label={t("chat.file.download", { name: name() })}
-                        >
-                          <Icon name="download" size="sm" />
-                        </a>
-                      }
-                    >
+                    <Show when={desktopFiles()} fallback={downloadAction()}>
                       {openSaveActions()}
                     </Show>
                     {actionNote()}
@@ -395,19 +380,7 @@ export default function FileCard(props: FileCardProps) {
                       {(file) => <span class="file-card__size">{formatBytes(file().size)}</span>}
                     </Show>
                   </span>
-                  <Show
-                    when={desktopFiles()}
-                    fallback={
-                      <a
-                        class="file-card__download"
-                        href={downloadUrl()}
-                        download={name()}
-                        aria-label={t("chat.file.download", { name: name() })}
-                      >
-                        <Icon name="download" size="sm" />
-                      </a>
-                    }
-                  >
+                  <Show when={desktopFiles()} fallback={downloadAction()}>
                     {openSaveActions()}
                   </Show>
                 </div>
@@ -467,15 +440,7 @@ export default function FileCard(props: FileCardProps) {
                 {(file) => <span class="file-card-row__size">{formatBytes(file().size)}</span>}
               </Show>
             </span>
-            <a
-              class="file-card-row__download"
-              href={downloadUrl()}
-              download={name()}
-              aria-label={t("chat.file.download", { name: name() })}
-            >
-              <Icon name="download" size="sm" />
-              <span class="file-card-row__download-label">{t("boards.library.download")}</span>
-            </a>
+            {downloadAction("file-card-row__download")}
             <Show when={lightboxOpen()}>
               <FileLightbox id={props.id} name={name()} onClose={() => setLightboxOpen(false)} />
             </Show>

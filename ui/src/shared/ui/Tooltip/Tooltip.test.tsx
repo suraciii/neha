@@ -147,4 +147,22 @@ describe("Tooltip", () => {
     expect(document.querySelector('[role="tooltip"]')).toBeNull();
     expect(trigger.getAttribute("aria-describedby")).toBe("name-hint name-note");
   });
+
+  it("does not reopen on pointer-initiated focus", () => {
+    const { wrapper, trigger, tooltip } = tooltipView();
+    fireEvent.pointerDown(wrapper);
+    trigger.focus();
+    flush();
+    expect(tooltip()).toBeNull();
+  });
+
+  it("still opens on later keyboard focus after a non-focusing pointerdown", () => {
+    vi.useFakeTimers();
+    const { wrapper, trigger, tooltip } = tooltipView();
+    fireEvent.pointerDown(wrapper);
+    vi.advanceTimersByTime(0);
+    trigger.focus();
+    flush();
+    expect(tooltip()?.textContent).toBe("Rename this Bot");
+  });
 });
