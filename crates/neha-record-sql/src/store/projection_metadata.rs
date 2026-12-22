@@ -1428,6 +1428,39 @@ pub async fn delete_projection_table_batch(
 /// at `expected_seq` inside the caller's read snapshot. Returns `Ok(None)`
 /// when the persisted checkpoint cannot be validated cleanly so an unpruned
 /// rebuild can fall back to seq0.
+/// Reads the cursor at which the per-Computer folder maps last proved
+/// completeness. A missing or malformed marker is `None`, so a resume treats
+/// the checkpoint as ambiguous rather than as complete.
+async fn read_used_bot_workspace_dirs_complete_seq(
+    exec: &mut DbExec<'_>,
+) -> Result<Option<Seq>, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT value FROM meta WHERE ")
+        .where_space()
+        .push("key = 'used_bot_workspace_dirs_complete_seq'");
+    let Some(value) = exec.fetch_opt_str(q).await? else {
+        return Ok(None);
+    };
+    Ok(value.parse::<i64>().ok().and_then(Seq::from_i64))
+}
+
+/// Hydrates a resumed rebuild checkpoint only when its folder-map watermark
+/// says the checkpoint's maps were written with current provenance rules.
+///
+/// An interrupted rebuild started by an older writer can check point maps from
+/// N-1 Bot moves that the older reducer never added to the per-Computer maps.
+/// Resuming it would later stamp completeness over those stale maps, so a
+/// missing or lagging watermark forces the caller to restart from `Seq::ZERO`.
+pub async fn hydrate_rebuild_resume_state(
+    exec: &mut DbExec<'_>,
+    expected_seq: Seq,
+) -> Result<Option<(State, WakeupState)>, StoreError> {
+    if read_used_bot_workspace_dirs_complete_seq(exec).await? != Some(expected_seq) {
+        return Ok(None);
+    }
+    hydrate_resume_state(exec, expected_seq).await
+}
+
 pub async fn hydrate_resume_state(
     exec: &mut DbExec<'_>,
     expected_seq: Seq,

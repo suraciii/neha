@@ -1322,9 +1322,11 @@ async fn rebuild_projections(connection: &mut SqliteConnection) -> Result<(State
         Some(seq) if seq <= last => {
             let hydrated = {
                 let mut tx = connection.begin().await?;
-                let hydrated =
-                    projection_metadata::hydrate_resume_state(&mut DbExec::Sqlite(&mut tx), seq)
-                        .await?;
+                let hydrated = projection_metadata::hydrate_rebuild_resume_state(
+                    &mut DbExec::Sqlite(&mut tx),
+                    seq,
+                )
+                .await?;
                 tx.commit().await?;
                 hydrated
             };
