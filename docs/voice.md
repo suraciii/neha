@@ -208,17 +208,18 @@ the Space advertises it. It is not offered in Groups or Board Task threads.
    it arrives and appears in the Chat as an ordinary Message; it is spoken
    sentence by sentence. Its messages, approvals, Questions, and Runs are the
    same records you see when typing.
-4. Select **Hang up** to end the conversation. Switching Chat or Bot, hiding the
-   page, or leaving the view also ends it, releases the microphone, and stops
-   playback.
+4. Select **Hang up** or **Switch to keyboard** to end voice and return to
+   typing. Neither stops work or answers a pending card. To stop the task,
+   use **Stop** above the composer. Switching Chat or Bot, hiding the page,
+   or leaving the view also releases the microphone and stops playback.
 
-The Dock shows **Connecting…**, **<Bot> is listening**, **<Bot> is thinking**,
-**<Bot> is speaking**, **<Bot> is working in the background**, **Ready to talk**
+The Dock shows **Connecting…**, **Scout is listening**, **Scout is thinking**,
+**Scout is speaking**, **Scout is working in the background**, **Ready to talk**
 while **Hold to talk** waits, **Muted**, or **Voice conversation ended**. In
 **Hands-free** listening it adds **Sent when you finish speaking**. While the
 Bot thinks, speaks, or works, it adds **Interrupting stops this task**.
 **Muted** adds **You can still hear replies**. A long tool that runs for more
-than a moment is announced as **<Bot> is working in the background**. During
+than a moment is announced as **Scout is working in the background**. During
 speech, starting to talk (or pressing the hold-to-talk control) interrupts the
 current reply. The Bot stops speaking, its active Run is cancelled, and no
 extra Message is written. Say nothing and the Dock keeps listening.
@@ -229,7 +230,7 @@ details instead of repeating the Dock's thinking or waiting words. Composer
 notices about queued or waiting messages stay hidden until you hang up or
 switch back to the keyboard.
 
-The Dock stays on **<Bot> is speaking** until the browser has finished playing the
+The Dock stays on **Scout is speaking** until the browser has finished playing the
 reply, even when the Space has already sent every sentence. After you finish an
 utterance, the next one can begin once its transcript has arrived (or the
 attempt failed or timed out), so speaking again quickly does not lose the

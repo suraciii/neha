@@ -290,14 +290,12 @@ export default function VoiceDock(props: VoiceDockProps) {
     },
   );
 
-  // A non-Question wait also closes any hold already in progress, so the
-  // hidden hold control never stays pressed when the wait clears.
+  // Muting, changing mode or losing the ability to answer a Question can
+  // disable the button before the browser sends its normal release event.
   createEffect(
-    () => ({ paused: pausedWait() || ended(), held: holding() }),
-    ({ paused, held }) => {
-      if (!paused || !held) return;
-      setHolding(false);
-      props.session.pressEnd();
+    () => holding() && (talkDisabled() || props.mode !== "push_to_talk"),
+    (release) => {
+      if (release) endHold();
     },
   );
 

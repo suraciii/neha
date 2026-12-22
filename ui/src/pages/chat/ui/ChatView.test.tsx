@@ -496,6 +496,41 @@ function texts(container: HTMLElement, selector: string): string[] {
   return [...container.querySelectorAll(selector)].map((node) => node.textContent ?? "");
 }
 
+// Opens a live Voice Dock in the single Chat. Each case supplies the reactive
+// Chat state it varies and drives the fake session's callbacks.
+async function openVoiceChat(overrides: Overrides = {}) {
+  voiceMocks.openVoiceSession.mockReset();
+  voiceMocks.openVoiceSession.mockImplementation(
+    (options: { callbacks?: VoiceSessionCallbacks }) => ({
+      chatId: "h1",
+      start: vi.fn(async () => {}),
+      hangUp: vi.fn(),
+      pressStart: vi.fn(),
+      pressEnd: vi.fn(),
+      setMode: vi.fn(),
+      setMuted: vi.fn(),
+      callbacks: options.callbacks,
+    }),
+  );
+  const screen = view({
+    chat: { id: "h1", bot: "b1" } as Chat,
+    commands: {
+      command: vi.fn(async () => ({})),
+      supportsVoiceInput: () => true,
+      supportsVoiceSession: () => true,
+    } as unknown as Commands,
+    ...overrides,
+  });
+  flush(() => fireEvent.click(element<HTMLButtonElement>(screen.container, ".composer__voice")));
+  await waitFor(() => expect(screen.container.querySelector(".voice-dock")).not.toBeNull());
+  const callbacks = (
+    voiceMocks.openVoiceSession.mock.calls.at(-1)?.[0] as
+      | { callbacks?: VoiceSessionCallbacks }
+      | undefined
+  )?.callbacks;
+  return { screen, callbacks };
+}
+
 beforeEach(() => {
   installLocalSpaceBridge();
 });
@@ -1845,26 +1880,7 @@ describe("ChatView", () => {
     const [approvals, setApprovals] = createSignal<Approval[]>([]);
     const [messages, setMessages] = createSignal<Message[]>([]);
     const openedRuns: string[] = [];
-    voiceMocks.openVoiceSession.mockReset();
-    voiceMocks.openVoiceSession.mockImplementation(
-      (options: { callbacks?: VoiceSessionCallbacks }) => ({
-        chatId: "h1",
-        start: vi.fn(async () => {}),
-        hangUp: vi.fn(),
-        pressStart: vi.fn(),
-        pressEnd: vi.fn(),
-        setMode: vi.fn(),
-        setMuted: vi.fn(),
-        callbacks: options.callbacks,
-      }),
-    );
-    const screen = view({
-      chat: { id: "h1", bot: "b1" } as Chat,
-      commands: {
-        command: vi.fn(async () => ({})),
-        supportsVoiceInput: () => true,
-        supportsVoiceSession: () => true,
-      } as unknown as Commands,
+    const { screen } = await openVoiceChat({
       status,
       approvals,
       messages,
@@ -1873,8 +1889,6 @@ describe("ChatView", () => {
         openedRuns.push(run);
       },
     });
-    flush(() => fireEvent.click(element<HTMLButtonElement>(screen.container, ".composer__voice")));
-    await waitFor(() => expect(screen.container.querySelector(".voice-dock")).not.toBeNull());
 
     flush(() => setStatus("working"));
     await waitFor(() =>
@@ -1912,36 +1926,10 @@ describe("ChatView", () => {
   it("allows a spoken Question answer only while it is the sole waiting item", async () => {
     const [questions, setQuestions] = createSignal<Record<string, QuestionView>>({});
     const [approvals, setApprovals] = createSignal<Approval[]>([]);
-    voiceMocks.openVoiceSession.mockReset();
-    voiceMocks.openVoiceSession.mockImplementation(
-      (options: { callbacks?: VoiceSessionCallbacks }) => ({
-        chatId: "h1",
-        start: vi.fn(async () => {}),
-        hangUp: vi.fn(),
-        pressStart: vi.fn(),
-        pressEnd: vi.fn(),
-        setMode: vi.fn(),
-        setMuted: vi.fn(),
-        callbacks: options.callbacks,
-      }),
-    );
-    const screen = view({
-      chat: { id: "h1", bot: "b1" } as Chat,
-      commands: {
-        command: vi.fn(async () => ({})),
-        supportsVoiceInput: () => true,
-        supportsVoiceSession: () => true,
-      } as unknown as Commands,
+    const { screen, callbacks } = await openVoiceChat({
       questions,
       approvals,
     });
-    flush(() => fireEvent.click(element<HTMLButtonElement>(screen.container, ".composer__voice")));
-    await waitFor(() => expect(screen.container.querySelector(".voice-dock")).not.toBeNull());
-    const callbacks = (
-      voiceMocks.openVoiceSession.mock.calls.at(-1)?.[0] as
-        | { callbacks?: VoiceSessionCallbacks }
-        | undefined
-    )?.callbacks;
     const question: QuestionView = {
       question: "q1",
       answer: null,
@@ -1986,26 +1974,7 @@ describe("ChatView", () => {
   it("shows the Dock's jump only when a waiting Card's actions are out of view", async () => {
     const [status, setStatus] = createSignal<ChatStatus>("idle");
     const [approvals, setApprovals] = createSignal<Approval[]>([]);
-    voiceMocks.openVoiceSession.mockReset();
-    voiceMocks.openVoiceSession.mockImplementation(
-      (options: { callbacks?: VoiceSessionCallbacks }) => ({
-        chatId: "h1",
-        start: vi.fn(async () => {}),
-        hangUp: vi.fn(),
-        pressStart: vi.fn(),
-        pressEnd: vi.fn(),
-        setMode: vi.fn(),
-        setMuted: vi.fn(),
-        callbacks: options.callbacks,
-      }),
-    );
-    const screen = view({
-      chat: { id: "h1", bot: "b1" } as Chat,
-      commands: {
-        command: vi.fn(async () => ({})),
-        supportsVoiceInput: () => true,
-        supportsVoiceSession: () => true,
-      } as unknown as Commands,
+    const { screen, callbacks } = await openVoiceChat({
       status,
       approvals,
       messages: [
@@ -2015,13 +1984,6 @@ describe("ChatView", () => {
         },
       ],
     });
-    flush(() => fireEvent.click(element<HTMLButtonElement>(screen.container, ".composer__voice")));
-    await waitFor(() => expect(screen.container.querySelector(".voice-dock")).not.toBeNull());
-    const callbacks = (
-      voiceMocks.openVoiceSession.mock.calls.at(-1)?.[0] as
-        | { callbacks?: VoiceSessionCallbacks }
-        | undefined
-    )?.callbacks;
 
     flush(() => {
       setStatus("waiting");

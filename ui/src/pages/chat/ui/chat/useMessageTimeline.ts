@@ -320,7 +320,7 @@ export function createMessageTimeline(
       setHasNew(false);
       setLatestForced(false);
     }
-    if (watchWait() !== null) measureWatchedWait();
+    if (watchWait() !== null && !waitObserved) measureWatchedWait();
   }
 
   // Reads the stream's settled position after the view moves it (a return or a
@@ -423,10 +423,22 @@ export function createMessageTimeline(
     },
   );
 
-  // A waiting Card is the Answer, Credential, takeover, or Question this Chat
-  // can bring into focus. The header asks for the first in priority order;
-  // the Voice Dock asks for the kind its wait names. Only the Card whose voice
-  // wait is active is observed, and only while that wait exists.
+  // One source resolves a live wait by kind: whether its projection exists
+  // and the scoped Card that holds it. The header takes the first in priority
+  // order (Question, live Approval, Credential, takeover); the Voice Dock
+  // names its own kind. No caller carries an id sentinel or a raw attribute.
+  type LiveWait =
+    | { kind: "question"; attribute: "data-question"; id: string }
+    | { kind: "approval"; attribute: "data-approval"; id: string }
+    | { kind: "credential"; attribute: "data-request"; id: string }
+    | { kind: "takeover" };
+  const WAIT_ORDER: readonly VoiceSessionWaitKind[] = [
+    "question",
+    "approval",
+    "credential",
+    "takeover",
+  ];
+
   function answerableQuestion() {
     return Object.values(props.questions).find(
       (known) =>
@@ -438,111 +450,121 @@ export function createMessageTimeline(
     return props.credentials.find((known) => !isRequestClosed(known));
   }
 
-  function defaultWaitKind(): VoiceSessionWaitKind | null {
-    if (answerableQuestion() !== undefined) return "question";
-    if (current() !== null) return "approval";
-    if (openCredentialRequest() !== undefined) return "credential";
-    if (status.takeover() !== null) return "takeover";
+  function waitFor(kind: VoiceSessionWaitKind): LiveWait | null {
+    switch (kind) {
+      case "question": {
+        const id = answerableQuestion()?.question;
+        return id === undefined ? null : { kind, attribute: "data-question", id };
+      }
+      case "approval": {
+        const id = current()?.approval;
+        return id === undefined ? null : { kind, attribute: "data-approval", id };
+      }
+      case "credential": {
+        const id = openCredentialRequest()?.request;
+        return id === undefined ? null : { kind, attribute: "data-request", id };
+      }
+      case "takeover":
+        return status.takeover() !== null ? { kind } : null;
+    }
+  }
+
+  function resolveWait(kind?: VoiceSessionWaitKind): LiveWait | null {
+    if (kind !== undefined) return waitFor(kind);
+    for (const candidate of WAIT_ORDER) {
+      const wait = waitFor(candidate);
+      if (wait) return wait;
+    }
     return null;
   }
 
-  // The header's waiting pill takes the reader to the Card that asked. The
-  // stream shows one waiting approval at a time, and the credential request
-  // Cards stay in the stream, so the Card to bring into view is the live one.
-  function waitTarget(kind?: VoiceSessionWaitKind): string | null {
-    if (kind === "question") return answerableQuestion()?.question ?? null;
-    if (kind === "approval") return current()?.approval ?? null;
-    if (kind === "credential") return openCredentialRequest()?.request ?? null;
-    if (kind === "takeover") return status.takeover() !== null ? "\0takeover" : null;
-    const approval = current();
-    const question = answerableQuestion();
-    const request = openCredentialRequest();
-    const wanted = question?.question ?? approval?.approval ?? request?.request ?? null;
-    // A takeover Card has no wire identifier of its own; its card is the jump.
-    if (wanted === null && status.takeover() !== null) return "\0takeover";
-    return wanted;
+  function watchedWait(): LiveWait | null {
+    const kind = watchWait();
+    return kind === null ? null : waitFor(kind);
   }
 
   function hasWaitTarget(kind?: VoiceSessionWaitKind): boolean {
-    return waitTarget(kind) !== null;
+    return resolveWait(kind) !== null;
   }
 
-  function waitCardElement(kind: VoiceSessionWaitKind): HTMLElement | null {
-    const wanted = waitTarget(kind);
-    if (!stream || wanted === null) return null;
-    if (kind === "takeover") return stream.querySelector<HTMLElement>(".takeover");
-    const attribute =
-      kind === "question"
-        ? "data-question"
-        : kind === "approval"
-          ? "data-approval"
-          : "data-request";
-    return findAttribute(attribute, wanted) ?? null;
+  function findWaitCard(wait: LiveWait): HTMLElement | null {
+    if (!stream) return null;
+    if (wait.kind === "takeover") {
+      return stream.querySelector<HTMLElement>(".takeover");
+    }
+    return findAttribute(wait.attribute, wait.id) ?? null;
   }
 
-  // The Card's own decision controls, not its heading or a "show command"
-  // disclosure: those are what the reader needs in view to answer it.
-  function waitActionElement(card: HTMLElement, kind: VoiceSessionWaitKind): HTMLElement {
-    const selector = kind === "credential" ? ".credential__trailing" : ".approval__actions";
-    return card.querySelector<HTMLElement>(selector) ?? card;
+  // The Card's own controls, not its heading or a disclosure such as Show
+  // command: Approval, Question, and takeover Cards keep them in
+  // `.approval__actions`; a Credential Card's Open/outcome is in
+  // `.credential__trailing`.
+  function locateWaitCard(wait: LiveWait): { card: HTMLElement; action: HTMLElement } | null {
+    const card = findWaitCard(wait);
+    if (card === null || !card.isConnected || card.closest("[hidden]") !== null) return null;
+    const action = card.querySelector<HTMLElement>(
+      wait.kind === "credential" ? ".credential__trailing" : ".approval__actions",
+    );
+    return { card, action: action ?? card };
+  }
+
+  function waitAreaVisible(action: HTMLElement): boolean {
+    if (!stream) return false;
+    const view = stream.getBoundingClientRect();
+    const rect = action.getBoundingClientRect();
+    return (
+      view.width > 0 &&
+      view.height > 0 &&
+      rect.width > 0 &&
+      rect.height > 0 &&
+      rect.top >= view.top &&
+      rect.bottom <= view.bottom &&
+      rect.right > view.left &&
+      rect.left < view.right
+    );
   }
 
   const [waitVisible, setWaitVisible] = createSignal(false);
+  // True while a scoped IntersectionObserver owns the measurement; scroll
+  // then never forces the fallback's layout read.
+  let waitObserved = false;
 
   function measureWatchedWait() {
-    const kind = watchWait();
-    if (kind === null || !stream) {
-      setWaitVisible(false);
-      return;
-    }
-    const card = waitCardElement(kind);
-    if (card === null) {
-      setWaitVisible(false);
-      return;
-    }
-    if (!card.isConnected || card.closest("[hidden]") !== null) {
-      setWaitVisible(false);
-      return;
-    }
-    const action = waitActionElement(card, kind);
-    const view = stream.getBoundingClientRect();
-    const rect = action.getBoundingClientRect();
-    setWaitVisible(
-      view.width > 0 &&
-        view.height > 0 &&
-        rect.width > 0 &&
-        rect.height > 0 &&
-        rect.top >= view.top &&
-        rect.bottom <= view.bottom &&
-        rect.right > view.left &&
-        rect.left < view.right,
-    );
+    const wait = watchedWait();
+    const located = wait === null ? null : locateWaitCard(wait);
+    setWaitVisible(located !== null && waitAreaVisible(located.action));
   }
 
   createEffect(
     () => {
-      const kind = watchWait();
-      if (kind === null) return null;
+      const wait = watchedWait();
+      if (wait === null) return null;
       return {
-        kind,
+        wait,
         loaded: props.conversationLoaded,
         conversation: props.conversationId,
-        target: waitTarget(kind),
         rows: rows().length,
       };
     },
     (watch) => {
+      waitObserved = false;
       setWaitVisible(false);
       if (watch === null) return;
-      const { kind } = watch;
+      const wait = watch.wait;
       let disposed = false;
       let observer: IntersectionObserver | null = null;
-      const observe = () => {
+      const sync = () => {
         if (disposed) return;
-        const card = waitCardElement(kind);
-        measureWatchedWait();
-        if (!card || typeof IntersectionObserver !== "function" || !stream) return;
-        const action = waitActionElement(card, kind);
+        const located = locateWaitCard(wait);
+        if (located === null) {
+          setWaitVisible(false);
+          return;
+        }
+        // Measure once so the jump never flashes before an observer's async
+        // callback; later scrolls rely on the observer alone.
+        setWaitVisible(waitAreaVisible(located.action));
+        if (typeof IntersectionObserver !== "function" || !stream) return;
+        waitObserved = true;
         observer = new IntersectionObserver(
           (entries) => {
             if (disposed) return;
@@ -550,15 +572,16 @@ export function createMessageTimeline(
             if (!entry) return;
             setWaitVisible(entry.isIntersecting && entry.intersectionRatio >= 0.99);
           },
-          { root: stream, threshold: [0, 1] },
+          { root: stream, threshold: 0.99 },
         );
-        observer.observe(action);
+        observer.observe(located.action);
       };
       // The Card renders in the same turn its wait arrives; observe after the
       // commit with the stream as the only observation root.
-      queueMicrotask(observe);
+      queueMicrotask(sync);
       return () => {
         disposed = true;
+        waitObserved = false;
         observer?.disconnect();
         observer = null;
       };
@@ -566,35 +589,24 @@ export function createMessageTimeline(
   );
 
   function waitInView(kind: VoiceSessionWaitKind): boolean {
-    return watchWait() === kind && waitVisible();
+    return watchedWait()?.kind === kind && waitVisible();
   }
 
   function jumpToWait(kind?: VoiceSessionWaitKind) {
-    const target = kind ?? defaultWaitKind();
-    if (target === null) return;
+    const wait = resolveWait(kind);
+    if (wait === null) return;
     // The header keeps its original Card landing. A live voice wait scrolls
     // the Card's own actions into view instead, so the controls are reachable;
     // either way focus lands on the Card, never on a decision button.
     const fromVoice = kind !== undefined;
     queueMicrotask(() => {
-      const card = waitCardElement(target);
-      if (!card) return;
-      if (fromVoice) {
-        const action = waitActionElement(card, target);
-        if (typeof action.scrollIntoView === "function") {
-          action.scrollIntoView({ block: "center" });
-        } else if (typeof card.scrollIntoView === "function") {
-          card.scrollIntoView({ block: "center" });
-        }
-      } else if (typeof card.scrollIntoView === "function") {
-        card.scrollIntoView({ block: "center" });
-      }
+      const located = locateWaitCard(wait);
+      if (located === null) return;
+      scrollIntoCenter(fromVoice ? located.action : located.card);
       // Focus the Card itself, never its primary decision button.
-      if (typeof card.focus === "function") {
-        if (fromVoice) card.focus({ preventScroll: true });
-        else card.focus();
-      }
-      if (watchWait() === target) measureWatchedWait();
+      if (fromVoice) located.card.focus({ preventScroll: true });
+      else located.card.focus();
+      if (watchedWait()?.kind === wait.kind) measureWatchedWait();
     });
   }
 

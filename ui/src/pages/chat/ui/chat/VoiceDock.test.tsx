@@ -256,6 +256,11 @@ describe("VoiceDock", () => {
       name: "Hold to talk",
     });
     expect(talk.disabled).toBe(false);
+    flush(() => fireEvent.keyDown(talk, { key: " " }));
+    held.setMuted(true);
+    expect(held.session.pressEnd).toHaveBeenCalledTimes(1);
+    held.setMuted(false);
+    expect(talk.getAttribute("aria-pressed")).toBe("false");
 
     const guarded = mount({ mode: "push_to_talk", phase: "waiting", canAnswerAloud: false });
     guarded.setWaiting({ kind: "question", summary: "Which one?" });

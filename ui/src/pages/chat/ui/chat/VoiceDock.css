@@ -39,13 +39,8 @@
     height: 16px;
   }
 
-  .composer__voice-label {
-    display: inline;
-  }
-
   .chat--single .composer__voice {
     height: var(--h-ctl-lg);
-    padding-inline: var(--sp-3);
   }
 
   /* The Inline Voice Dock replaces the ordinary composer controls in place.
@@ -58,6 +53,8 @@
     flex-direction: column;
     gap: var(--gap-detail);
     min-width: 0;
+    padding-inline-start: var(--sp-2);
+    container-type: inline-size;
   }
 
   .voice-dock__row {
@@ -114,7 +111,7 @@
 
   .voice-dock__caption {
     display: flex;
-    flex: 1 1 16ch;
+    flex: 1 1 13ch;
     flex-direction: column;
     align-items: flex-start;
     min-width: 0;
@@ -124,6 +121,7 @@
     display: flex;
     flex-direction: column;
     min-width: 0;
+    max-width: 100%;
   }
 
   .voice-dock__state {
@@ -156,6 +154,7 @@
     gap: var(--gap-detail);
     margin-inline-start: auto;
     min-width: 0;
+    max-width: 100%;
   }
 
   .voice-dock__control {
@@ -186,6 +185,12 @@
     color: var(--ink-4);
     opacity: 0.7;
     cursor: not-allowed;
+  }
+
+  .voice-dock__hangup,
+  .voice-dock__mode[aria-pressed="true"] {
+    background: var(--accent-wash);
+    color: var(--ink);
   }
 
   .voice-dock__mute[aria-pressed="true"] {
@@ -230,6 +235,7 @@
     align-items: center;
     gap: var(--gap-detail);
     min-width: 0;
+    padding: 0 var(--sp-2) var(--sp-1) 0;
   }
 
   .voice-dock__note-text {
@@ -257,14 +263,13 @@
     flex: none;
   }
 
-  @media (max-width: 900px) {
+  @media (max-width: 560px) {
     .composer__voice {
-      height: var(--h-ctl-md);
       padding-inline: var(--sp-2);
     }
   }
 
-  @media (max-width: 560px) {
+  @container (max-width: 440px) {
     .voice-dock__row {
       gap: var(--gap-detail);
     }
@@ -273,22 +278,34 @@
       padding-inline: var(--sp-1);
     }
 
+    /* The press target must not wrap or move under a held finger. Give it
+       its own row next to mute, keyboard and hang-up on small surfaces. */
+    .voice-dock__row:has(.voice-dock__talk) {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) repeat(3, auto);
+    }
+
+    .voice-dock__row:has(.voice-dock__talk) .voice-dock__caption {
+      grid-column: 2 / 4;
+    }
+
+    .voice-dock__controls:has(.voice-dock__talk) {
+      display: contents;
+    }
+
+    .voice-dock__controls:has(.voice-dock__talk) .voice-dock__mode {
+      grid-column: 4 / -1;
+      justify-self: end;
+    }
+
     .voice-dock__talk {
-      padding-inline: var(--sp-2);
-    }
-  }
-
-  @media (max-width: 360px) {
-    .voice-dock__state {
-      font-size: var(--text-md);
+      grid-column: 1 / 3;
+      padding-inline: var(--sp-1);
     }
 
-    .voice-dock__hint {
-      font-size: var(--text-sm);
-    }
-
-    .composer__voice {
-      padding-inline: var(--sp-2);
+    .voice-dock__mode .icon,
+    .voice-dock__talk .icon {
+      display: none;
     }
   }
 }
