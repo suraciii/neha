@@ -506,7 +506,7 @@ body.booting .screen {
 .push-space-status {
   flex: 0 0 auto;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .update-row {
@@ -542,7 +542,7 @@ body.booting .screen {
 .update-hint {
   margin: 0;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.4;
 }
 
@@ -591,9 +591,16 @@ body.booting .screen {
   *,
   *::before,
   *::after {
+    /* biome-ignore lint/complexity/noImportantStyles: reduced motion must override component animations */
+    animation: none !important;
     /* biome-ignore lint/complexity/noImportantStyles: reduced motion must override component transitions */
     scroll-behavior: auto !important;
     /* biome-ignore lint/complexity/noImportantStyles: reduced motion must override component transitions */
     transition: none !important;
+  }
+
+  body.booting .screen {
+    /* biome-ignore lint/complexity/noImportantStyles: preserve the non-motion 3s fallback visibility reveal */
+    animation: booting-fallback-reveal 0s linear 3s forwards !important;
   }
 }

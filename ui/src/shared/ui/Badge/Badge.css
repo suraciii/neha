@@ -23,7 +23,7 @@
   }
 
   .badge--pulse .badge__dot {
-    animation: state-pill-pulse 1.4s var(--ease-soft) infinite;
+    animation: state-pill-pulse var(--dur-pulse) var(--ease-soft) infinite;
   }
 
   @keyframes state-pill-pulse {

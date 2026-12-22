@@ -296,7 +296,7 @@ public class MainActivity extends BridgeActivity {
     private void applySurfaceTheme() {
         boolean night = isNightMode();
         int ground = surfaceGroundColor();
-        int ink = night ? 0xFFF5F5F5 : Color.BLACK;
+        int ink = night ? 0xFFF5F5F5 : 0xFF0A0A0A;
         if (getWindow() != null) {
             View decor = getWindow().getDecorView();
             if (decor != null) {

@@ -5,7 +5,7 @@
     display: inline-flex;
     align-items: center;
     gap: var(--sp-1);
-    min-height: var(--h-tab);
+    min-height: var(--h-ctl-sm);
     padding: 0 var(--sp-3);
     border-radius: var(--r-sm);
     color: var(--ink-3);
@@ -62,7 +62,7 @@
     }
   }
 
-  /* A page's view switch travels as one row; the pills keep the `--h-tab` step. */
+  /* A page's view switch travels as one row; the pills keep the `--h-ctl-sm` step. */
   .tab-bar {
     display: flex;
     align-items: center;

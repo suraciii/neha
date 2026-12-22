@@ -8,7 +8,8 @@ Users want to check Bots, answer Approvals or Questions, watch Screens, and mess
 
 - **Thin native shell over the same web client**: Wrapping the Space web client in WebView keeps feature parity automatic. The shell adds a native Space chooser, saved Spaces, and system Back.
 - **Aligned navigation history**: System Back unwinds overlays, Settings, and Chat routes using the web client's history contract (enforced by `just ui-check`), leaving the app only from the root surface.
-- **In-app isolated WebViews for auth, system browser for external links**: OAuth sign-in and Space invitations open in bridge-free in-app WebView overlays so Space cookies stay shared without exposing shell controls. Unrelated external links open in the system browser.
+- **Chrome Custom Tabs for sign-in, system browser for external links**: External OIDC sign-in and Space invitations open in Chrome Custom Tabs, falling back to the system browser. Bridge-free WebView overlays handle same-deployment account and connector flows, while unrelated links open externally.
+- **Encrypted UnifiedPush notifications**: Per-Space push uses UnifiedPush with end-to-end Web Push encryption, avoiding proprietary push SDKs while keeping notification payloads private from distributors.
 
 ## Principles
 
@@ -19,7 +20,7 @@ Users want to check Bots, answer Approvals or Questions, watch Screens, and mess
 
 ## Gaps
 
-- Native Android push notifications are not yet implemented.
+- Background push notifications require a separately installed UnifiedPush distributor app; no built-in push transport ships with the APK.
 
 ## User stories
 

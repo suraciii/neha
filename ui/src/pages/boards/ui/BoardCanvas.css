@@ -38,7 +38,7 @@
     width: min(100%, var(--measure-read));
     min-width: 0;
     color: var(--ink);
-    font-size: var(--text-base);
+    font-size: var(--text-md);
     line-height: 1.6;
   }
 

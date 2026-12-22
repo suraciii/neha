@@ -17,12 +17,12 @@
     <string name="scan_hint">将摄像头对准电脑上显示的二维码。</string>
 
     <!-- NehaSpace plugin errors -->
-    <string name="error_shell_unavailable">Android 壳层不可用。</string>
+    <string name="error_shell_unavailable">当前无法执行此操作。</string>
     <string name="error_space_limit">最多可保存 %1$d 个 Space。请先移除一个再添加。</string>
     <string name="error_hostname_conflict">相同主机名的 Space 已保存在其他地址。请先移除再添加。</string>
     <string name="error_address_empty">请输入你的 Space 地址。</string>
     <string name="error_address_invalid">请输入 Space 地址，例如 https://space.example.com。</string>
-    <string name="error_address_credentials">Space 地址不能包含登录凭据。</string>
+    <string name="error_address_credentials">Space 地址不能包含登录凭证。</string>
     <string name="error_address_scheme">远程 Space 必须使用 https；只有本机回环 Space 可以使用 http。</string>
     <string name="error_address_host">该地址没有指定 Space 主机。</string>
     <string name="error_space_not_saved">此设备未保存该 Space。</string>
@@ -30,8 +30,8 @@
     <string name="error_scan_empty">该二维码不包含 Space 地址。</string>
     <string name="error_updates_bundled_only">仅在 Neha 应用内可检查更新。</string>
     <string name="error_catalog_bundled_only">仅在 Neha 应用内可同步你的 Space。</string>
-    <string name="error_updater_unavailable">Android 更新器不可用。</string>
-    <string name="error_receive_beta_invalid">enabled 必须为 true 或 false。</string>
+    <string name="error_updater_unavailable">当前无法使用更新。</string>
+    <string name="error_receive_beta_invalid">请选择是否接收预览版更新。</string>
     <string name="camera_permission_message">需要相机权限才能扫描二维码。你仍可手动输入地址。</string>
 
     <!-- WebView camera and microphone requests -->

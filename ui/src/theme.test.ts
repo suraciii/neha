@@ -15,7 +15,21 @@ import {
   THEME_MEDIA_QUERY,
   THEME_STORAGE_KEY,
 } from "@/shared/lib/interaction";
-import { customProps, declValue, findRules, readAllSheets } from "@/test/cssAudit";
+import {
+  DARK_FALLBACK,
+  DARK_SERIES,
+  LIGHT_FALLBACK,
+  LIGHT_SERIES,
+  vegaLiteThemeConfig,
+} from "@/shared/ui/Markdown/visualTheme";
+import {
+  customProps,
+  declValue,
+  findRules,
+  flatten,
+  parseSheet,
+  readAllSheets,
+} from "@/test/cssAudit";
 import {
   type AstNode,
   evaluateFragments,
@@ -37,9 +51,34 @@ function read(...parts: string[]): string {
   return readFileSync(uiFile(...parts), "utf8");
 }
 
-// The desktop shell's sources sit beside the UI, not under it.
+// The desktop and Android shells' sources sit beside the UI, not under it.
 function readDesktop(...parts: string[]): string {
   return readFileSync(resolve(ui, "..", "apps", "desktop", ...parts), "utf8");
+}
+
+function readAndroid(...parts: string[]): string {
+  return readFileSync(resolve(ui, "..", "apps", "android", ...parts), "utf8");
+}
+
+function sheetCustomProps(
+  sheetPath: string,
+  css: string,
+  selector: string,
+  media?: string,
+): Record<string, string> {
+  const entries = flatten(parseSheet(sheetPath, css)).filter((entry) => {
+    if (!entry.selectors.includes(selector)) return false;
+    if (media === undefined) return entry.media.length === 0;
+    return entry.media.includes(media);
+  });
+  expect(entries.length, `${sheetPath} has ${selector} (${media ?? "base"})`).toBeGreaterThan(0);
+  const props: Record<string, string> = {};
+  for (const entry of entries) {
+    for (const declaration of entry.declarations) {
+      if (declaration.prop.startsWith("--")) props[declaration.prop] = declaration.value.trim();
+    }
+  }
+  return props;
 }
 
 const allSheets = readAllSheets();
@@ -457,6 +496,21 @@ const PICTURE_COLORS = [
   "--bav-c-yellow",
 ];
 
+// The eight ink-first categorical chart colours: steps 1 and 2 stay neutral
+// monochrome ink; steps 3–8 carry AA-contrast hues for multi-series charts.
+const CHART_COLORS = [
+  "--chart-1",
+  "--chart-2",
+  "--chart-3",
+  "--chart-4",
+  "--chart-5",
+  "--chart-6",
+  "--chart-7",
+  "--chart-8",
+] as const;
+
+const CHROMATIC_CHART_COLORS = CHART_COLORS.slice(2);
+
 // The semantic roles that carry no hue, so the chrome stays one neutral grey
 // family in both themes.
 const NEUTRAL_TOKENS = [
@@ -525,8 +579,8 @@ describe("the theme's palette", () => {
 
   it("declares the tracking scale and motion durations once on the base palette", () => {
     // Chinese zeroes the four tracking tokens in the overrides layer, and the
-    // motion scale keeps every transition on the same two steps; neither is a
-    // colour, so neither is repeated in the dark palette.
+    // motion scale keeps every transition and ambient loop on shared steps;
+    // neither is a colour, so neither is repeated in the dark palette.
     const base = customProps(":root");
     expect(base["--tracking-tight"]).toBe("-0.01em");
     expect(base["--tracking-heading"]).toBe("-0.015em");
@@ -534,6 +588,8 @@ describe("the theme's palette", () => {
     expect(base["--tracking-label"]).toBe("0.02em");
     expect(base["--dur-fast"]).toBe("140ms");
     expect(base["--dur-base"]).toBe("200ms");
+    expect(base["--dur-spin"]).toBe("800ms");
+    expect(base["--dur-pulse"]).toBe("1400ms");
     const dark = customProps(':root[data-theme="dark"]');
     expect(Object.keys(dark).filter((name) => /^--(?:tracking-|dur-)/.test(name))).toEqual([]);
   });
@@ -570,7 +626,7 @@ describe("the theme's palette", () => {
     };
     expect(manifest.background_color).toBe(LIGHT_THEME_COLOR);
     expect(manifest.theme_color).toBe(LIGHT_THEME_COLOR);
-    for (const page of ["index.html", "desktop.html", "spaces.html"]) {
+    for (const page of ["index.html", "desktop.html", "spaces.html", "console.html"]) {
       const html = read(page);
       expect(html, `${page} carries the launch colour`).toContain(
         `<meta name="theme-color" content="${LIGHT_THEME_COLOR}" />`,
@@ -583,8 +639,11 @@ describe("the theme's palette", () => {
     // The desktop shell paints its window before the page does, in the same
     // launch colours: the OS theme picks the light or dark ground. The window
     // lives in the shell's window module; main.js composes it.
-    expect(readDesktop("src", "windows.js")).toContain(
-      `backgroundColor: nativeTheme?.shouldUseDarkColors ? "${DARK_THEME_COLOR}" : "${LIGHT_THEME_COLOR}"`,
+    const desktopWindows = readDesktop("src", "windows.js");
+    expect(desktopWindows).toContain(`const LIGHT_WINDOW_GROUND = "${LIGHT_THEME_COLOR}";`);
+    expect(desktopWindows).toContain(`const DARK_WINDOW_GROUND = "${DARK_THEME_COLOR}";`);
+    expect(desktopWindows).toContain(
+      "backgroundColor: nativeTheme?.shouldUseDarkColors ? DARK_WINDOW_GROUND : LIGHT_WINDOW_GROUND",
     );
   });
 
@@ -618,6 +677,101 @@ describe("the theme's palette", () => {
       for (const [token, value] of Object.entries(QR)) {
         expect(palette[token], `${name}: ${token}`).toBe(value);
       }
+    }
+  });
+
+  it("keeps visualTheme.ts fallbacks and chart palettes in sync with tokens.css", () => {
+    for (const [name, palette, fallback, series] of [
+      ["light", light, LIGHT_FALLBACK, LIGHT_SERIES],
+      ["dark", dark, DARK_FALLBACK, DARK_SERIES],
+    ] as const) {
+      expect(fallback, `${name} fallback tokens`).toEqual({
+        ground: palette["--ground"],
+        raised: palette["--raised"],
+        sunken: palette["--sunken"],
+        ink: palette["--ink"],
+        ink2: palette["--ink-2"],
+        ink3: palette["--ink-3"],
+        line: palette["--line"],
+        lineStrong: palette["--line-strong"],
+      });
+
+      const tokenSeries = CHART_COLORS.map((token) => palette[token]);
+      expect([...series], `${name} chart fallback series`).toEqual(tokenSeries);
+
+      const config = vegaLiteThemeConfig(name) as {
+        range: { category: string[]; ordinal: string[] };
+      };
+      expect(config.range.category, `${name} Vega-Lite category range`).toEqual(tokenSeries);
+      expect(config.range.ordinal, `${name} Vega-Lite ordinal range`).toEqual(tokenSeries);
+
+      for (const token of CHART_COLORS) {
+        const foreground = palette[token];
+        expect(foreground, `${name}: ${token} exists`).toBeTruthy();
+        for (const surface of ["--raised", "--card-surface"] as const) {
+          const background = palette[surface];
+          expect(background, `${name}: ${surface} exists`).toBeTruthy();
+          expect(
+            contrast(foreground ?? "", background ?? ""),
+            `${name}: ${token} on ${surface}`,
+          ).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    }
+  });
+
+  it("keeps public/boot.css ground and ink tokens aligned with tokens.css", () => {
+    const bootCss = read("public", "boot.css");
+    const pairs: readonly [string, string][] = [
+      ["--boot-ground", "--bg"],
+      ["--boot-ink", "--ink"],
+      ["--boot-muted", "--ink-3"],
+      ["--boot-quiet", "--ink-time"],
+      ["--boot-line", "--line"],
+      ["--boot-retry-line", "--line-strong"],
+      ["--boot-retry-fill", "--accent-wash"],
+    ];
+
+    const bootLight = sheetCustomProps("public/boot.css", bootCss, ":root");
+    const bootDarkAttr = sheetCustomProps("public/boot.css", bootCss, ':root[data-theme="dark"]');
+    const bootDarkMedia = sheetCustomProps(
+      "public/boot.css",
+      bootCss,
+      ':root:not([data-theme="light"])',
+      "(prefers-color-scheme: dark)",
+    );
+
+    for (const [bootToken, themeToken] of pairs) {
+      expect(bootLight[bootToken], `boot.css light ${bootToken}`).toBe(light[themeToken]);
+      expect(bootDarkAttr[bootToken], `boot.css dark [data-theme] ${bootToken}`).toBe(
+        dark[themeToken],
+      );
+      expect(bootDarkMedia[bootToken], `boot.css dark media ${bootToken}`).toBe(dark[themeToken]);
+    }
+  });
+
+  it("keeps Android shell palette tokens aligned with tokens.css", () => {
+    const androidCss = readAndroid("www", "styles.css");
+    const pairs: readonly [string, string][] = [
+      ["--ground", "--ground"],
+      ["--ink", "--ink"],
+      ["--muted", "--ink-3"],
+      ["--line", "--line"],
+      ["--error", "--danger"],
+      ["--sunken", "--sunken"],
+    ];
+
+    const androidLight = sheetCustomProps("apps/android/www/styles.css", androidCss, ":root");
+    const androidDark = sheetCustomProps(
+      "apps/android/www/styles.css",
+      androidCss,
+      ":root",
+      "(prefers-color-scheme: dark)",
+    );
+
+    for (const [androidToken, themeToken] of pairs) {
+      expect(androidLight[androidToken], `android light ${androidToken}`).toBe(light[themeToken]);
+      expect(androidDark[androidToken], `android dark ${androidToken}`).toBe(dark[themeToken]);
     }
   });
 
@@ -668,13 +822,14 @@ describe("the theme's palette", () => {
   });
 
   it("keeps saturated colour for pictures, keyboard focus and semantic marks", () => {
-    // Pictures, focus and the danger/success marks are the only chromatic
-    // values: the accent, the attention state, every surface, and every line
-    // are neutral in both themes. A tinted token cannot land without failing
-    // here, and neither can the old palette: its paper ground and forest accent
-    // are listed as forbidden.
+    // Pictures, multi-series charts, focus, and the danger/success marks are
+    // the only chromatic values: the accent, the attention state, every
+    // surface, and every line are neutral in both themes. A tinted token cannot
+    // land without failing here, and neither can the old palette: its paper
+    // ground and forest accent are listed as forbidden.
     const CHROMATIC = new Set([
       ...PICTURE_COLORS,
+      ...CHROMATIC_CHART_COLORS,
       "--focus",
       "--danger",
       "--danger-soft",
@@ -1219,7 +1374,7 @@ function prePaint(stored: string | null, prefersDark: boolean, storageBlocked = 
 
 describe("the theme before the first paint", () => {
   it("loads as a classic script before the module graph, on every page", () => {
-    for (const page of ["index.html", "desktop.html", "spaces.html"]) {
+    for (const page of ["index.html", "desktop.html", "spaces.html", "console.html"]) {
       const html = read(page);
       const boot = html.indexOf('<script src="/theme-boot.js">');
       expect(boot, `${page} loads the pre-paint script`).toBeGreaterThan(-1);

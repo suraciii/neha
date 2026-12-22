@@ -833,7 +833,7 @@ test("a Beta offered by the shell has a menu download and a manual prompt", asyn
   assert.equal(dialog.defaultId, 1);
   assert.equal(dialog.noLink, true);
   assert.match(dialog.message, /Beta/);
-  assert.match(dialog.detail, /neha deployment backup/);
+  assert.match(dialog.detail, /Back up your local Space data before updating\./);
   assert.equal(dismissed, 1);
 });
 
