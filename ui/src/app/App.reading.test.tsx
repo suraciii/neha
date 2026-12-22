@@ -327,18 +327,74 @@ describe("reading and returning in a single Chat", () => {
       files: ["aud1"],
       file: "aud1",
     });
+    // jsdom has no layout, so the test answers what the playing player's own
+    // observer would see against the stream.
+    const observers: {
+      root: Element | Document | null;
+      elements: Set<Element>;
+      callback: IntersectionObserverCallback;
+    }[] = [];
+    class TestIntersectionObserver implements IntersectionObserver {
+      readonly root: Element | Document | null;
+      readonly rootMargin = "0px";
+      readonly scrollMargin = "0px";
+      readonly thresholds = [0];
+      readonly elements = new Set<Element>();
+      constructor(
+        readonly callback: IntersectionObserverCallback,
+        options: IntersectionObserverInit = {},
+      ) {
+        this.root = options.root ?? null;
+        observers.push(this);
+      }
+      observe(target: Element) {
+        this.elements.add(target);
+      }
+      unobserve(target: Element) {
+        this.elements.delete(target);
+      }
+      disconnect() {
+        this.elements.clear();
+      }
+      takeRecords(): IntersectionObserverEntry[] {
+        return [];
+      }
+    }
+    vi.stubGlobal("IntersectionObserver", TestIntersectionObserver);
     const view = await openChat();
     const stream = element<HTMLElement>(view, ".chat__stream");
-    stream.getBoundingClientRect = () => domRect(0, 400, 600);
     const player = element<HTMLElement>(view, ".audio-player");
-    const box = { top: -140, bottom: -60 };
-    player.getBoundingClientRect = () => domRect(box.top, box.bottom - box.top, 300);
     const audioEl = element<HTMLAudioElement>(view, ".audio-player audio");
     const pause = vi.mocked(HTMLMediaElement.prototype.pause);
     pause.mockImplementation(() => {});
     pause.mockClear();
 
     fireEvent.play(audioEl);
+    const observer = await waitFor(() => {
+      const found = observers.find((entry) => entry.elements.has(player));
+      expect(found).toBeTruthy();
+      return found as (typeof observers)[number];
+    });
+    expect(observer.root).toBe(stream);
+    const report = (isIntersecting: boolean) => {
+      flush(() =>
+        observer.callback(
+          [
+            {
+              isIntersecting,
+              intersectionRatio: isIntersecting ? 1 : 0,
+              boundingClientRect: domRect(0, 40, 300),
+              rootBounds: domRect(0, 400, 600),
+              intersectionRect: domRect(0, isIntersecting ? 40 : 0, 300),
+              target: player,
+              time: 0,
+            } as IntersectionObserverEntry,
+          ],
+          observer as unknown as IntersectionObserver,
+        ),
+      );
+    };
+    report(false);
     const button = await waitFor(() =>
       element<HTMLButtonElement>(view, "[data-audio-topbar-pause]"),
     );
@@ -346,18 +402,14 @@ describe("reading and returning in a single Chat", () => {
     expect(button.getAttribute("aria-label")).toBe("Pause 朗读.mp3");
 
     // Returning to the stream's view hides the entry without pausing.
-    box.top = 120;
-    box.bottom = 200;
-    fireEvent.scroll(stream);
+    report(true);
     await waitFor(() =>
       expect(view.container.querySelector("[data-audio-topbar-pause]")).toBeNull(),
     );
     expect(pause).not.toHaveBeenCalled();
 
     // Leaving the view brings it back and the press pauses this instance.
-    box.top = -140;
-    box.bottom = -60;
-    fireEvent.scroll(stream);
+    report(false);
     const shownAgain = await waitFor(() =>
       element<HTMLButtonElement>(view, "[data-audio-topbar-pause]"),
     );

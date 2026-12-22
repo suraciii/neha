@@ -957,12 +957,85 @@ describe("ChatHeader narrow controls", () => {
 describe("ChatHeader audio playing out of view", () => {
   let tokens = 0;
 
+  // The real browser answers intersection from layout; jsdom has none, so the
+  // test owns the answer and checks what the header asked to watch.
+  class TestIntersectionObserver implements IntersectionObserver {
+    static all: TestIntersectionObserver[] = [];
+    readonly root: Element | Document | null;
+    readonly rootMargin = "0px";
+    readonly scrollMargin = "0px";
+    readonly thresholds: ReadonlyArray<number>;
+    readonly callback: IntersectionObserverCallback;
+    readonly elements = new Set<Element>();
+    disconnected = false;
+
+    constructor(callback: IntersectionObserverCallback, options: IntersectionObserverInit = {}) {
+      this.callback = callback;
+      this.root = options.root ?? null;
+      const threshold = options.threshold;
+      this.thresholds = Array.isArray(threshold) ? threshold : [threshold ?? 0];
+      TestIntersectionObserver.all.push(this);
+    }
+    observe(target: Element) {
+      this.elements.add(target);
+    }
+    unobserve(target: Element) {
+      this.elements.delete(target);
+    }
+    disconnect() {
+      this.disconnected = true;
+      this.elements.clear();
+    }
+    takeRecords(): IntersectionObserverEntry[] {
+      return [];
+    }
+    report(
+      target: Element,
+      isIntersecting: boolean,
+      options: { bounding?: DOMRect; root?: DOMRect | null } = {},
+    ) {
+      this.callback(
+        [
+          {
+            isIntersecting,
+            intersectionRatio: isIntersecting ? 1 : 0,
+            boundingClientRect: options.bounding ?? domRect(0, 40, 300),
+            rootBounds: options.root === undefined ? domRect(0, 400, 300) : options.root,
+            intersectionRect: domRect(0, isIntersecting ? 40 : 0, 300),
+            target,
+            time: 0,
+          } as IntersectionObserverEntry,
+        ],
+        this,
+      );
+    }
+  }
+
+  beforeEach(() => {
+    tokens = 0;
+    TestIntersectionObserver.all = [];
+    vi.stubGlobal("IntersectionObserver", TestIntersectionObserver);
+  });
+
+  function observerFor(element: Element): TestIntersectionObserver {
+    const found = TestIntersectionObserver.all.find((observer) => observer.elements.has(element));
+    if (!found) throw new Error("no IntersectionObserver for the audio element");
+    return found;
+  }
+
+  function report(
+    element: Element,
+    isIntersecting: boolean,
+    options?: { bounding?: DOMRect; root?: DOMRect | null },
+  ) {
+    observerFor(element).report(element, isIntersecting, options);
+  }
+
   function streamOf(container: HTMLElement): HTMLElement {
     const existing = container.querySelector<HTMLElement>(".chat__stream");
     if (existing) return existing;
     const stream = document.createElement("div");
     stream.className = "chat__stream";
-    stream.getBoundingClientRect = () => domRect(0, 400, 300);
     container.append(stream);
     return stream;
   }
@@ -970,18 +1043,11 @@ describe("ChatHeader audio playing out of view", () => {
   function stubAudio(
     playback: AudioPlaybackController,
     stream: HTMLElement,
-    options: {
-      name: string;
-      box: { top: number; bottom: number };
-      conversation?: string;
-      playing?: boolean;
-    },
+    options: { name: string; conversation?: string; playing?: boolean },
   ) {
     const [playing, setPlaying] = createSignal(options.playing ?? true);
     const element = document.createElement("div");
     element.className = "audio-player";
-    element.getBoundingClientRect = () =>
-      domRect(options.box.top, options.box.bottom - options.box.top, 300);
     stream.append(element);
     tokens += 1;
     const pause = vi.fn(() => setPlaying(false));
@@ -993,27 +1059,35 @@ describe("ChatHeader audio playing out of view", () => {
       element: () => element,
       pause,
     });
-    return { element, pause, setPlaying, unregister, box: options.box };
+    return { element, pause, setPlaying, unregister };
   }
-
-  const offscreen = { top: -140, bottom: -60 };
-  const visible = { top: 120, bottom: 200 };
 
   it("pauses the one off-screen playing instance by its own name and leaves the rest alone", async () => {
     const playback = createAudioPlaybackController();
     const view = header({ audioPlayback: playback });
     const stream = streamOf(view.container);
-    const target = stubAudio(playback, stream, { name: "voice.mp3", box: offscreen });
-    const onScreen = stubAudio(playback, stream, { name: "shown.mp3", box: visible });
-    const paused = stubAudio(playback, stream, {
-      name: "quiet.mp3",
-      box: offscreen,
-      playing: false,
-    });
-    const otherChat = stubAudio(playback, stream, {
-      name: "elsewhere.mp3",
-      box: offscreen,
-      conversation: "h2",
+    const target = stubAudio(playback, stream, { name: "voice.mp3" });
+    const onScreen = stubAudio(playback, stream, { name: "shown.mp3" });
+    const paused = stubAudio(playback, stream, { name: "quiet.mp3", playing: false });
+    const otherChat = stubAudio(playback, stream, { name: "elsewhere.mp3", conversation: "h2" });
+    await waitFor(() => expect(TestIntersectionObserver.all).toHaveLength(2));
+    expect(TestIntersectionObserver.all.every((observer) => observer.root === stream)).toBe(true);
+    expect(
+      TestIntersectionObserver.all.every(
+        (observer) => observer.thresholds.length === 1 && observer.thresholds[0] === 0,
+      ),
+    ).toBe(true);
+    expect(
+      TestIntersectionObserver.all.some((observer) => observer.elements.has(paused.element)),
+    ).toBe(false);
+    expect(
+      TestIntersectionObserver.all.some((observer) => observer.elements.has(otherChat.element)),
+    ).toBe(false);
+    const targetObserver = observerFor(target.element);
+    const onScreenObserver = observerFor(onScreen.element);
+    flush(() => {
+      report(target.element, false);
+      report(onScreen.element, true);
     });
     const button = await waitFor(() =>
       element<HTMLButtonElement>(view.container, "[data-audio-topbar-pause]"),
@@ -1027,6 +1101,8 @@ describe("ChatHeader audio playing out of view", () => {
     expect(onScreen.pause).not.toHaveBeenCalled();
     expect(paused.pause).not.toHaveBeenCalled();
     expect(otherChat.pause).not.toHaveBeenCalled();
+    await waitFor(() => expect(targetObserver.disconnected).toBe(true));
+    expect(onScreenObserver.disconnected).toBe(false);
     await waitFor(() =>
       expect(view.container.querySelector("[data-audio-topbar-pause]")).toBeNull(),
     );
@@ -1036,9 +1112,15 @@ describe("ChatHeader audio playing out of view", () => {
     const playback = createAudioPlaybackController();
     const view = header({ audioPlayback: playback });
     const stream = streamOf(view.container);
-    const first = stubAudio(playback, stream, { name: "one.mp3", box: offscreen });
-    const second = stubAudio(playback, stream, { name: "two.mp3", box: { top: 460, bottom: 540 } });
-    const onScreen = stubAudio(playback, stream, { name: "three.mp3", box: visible });
+    const first = stubAudio(playback, stream, { name: "one.mp3" });
+    const second = stubAudio(playback, stream, { name: "two.mp3" });
+    const onScreen = stubAudio(playback, stream, { name: "three.mp3" });
+    await waitFor(() => expect(TestIntersectionObserver.all).toHaveLength(3));
+    flush(() => {
+      report(first.element, false);
+      report(second.element, false);
+      report(onScreen.element, true);
+    });
     const button = await waitFor(() =>
       element<HTMLButtonElement>(view.container, "[data-audio-topbar-pause]"),
     );
@@ -1057,26 +1139,27 @@ describe("ChatHeader audio playing out of view", () => {
     const playback = createAudioPlaybackController();
     const view = header({ audioPlayback: playback });
     const stream = streamOf(view.container);
-    const audio = stubAudio(playback, stream, { name: "voice.mp3", box: offscreen });
+    const audio = stubAudio(playback, stream, { name: "voice.mp3" });
+    const observer = await waitFor(() => observerFor(audio.element));
+    flush(() => report(audio.element, false));
     await waitFor(() =>
       expect(view.container.querySelector("[data-audio-topbar-pause]")).toBeTruthy(),
     );
-    audio.box.top = 350;
-    audio.box.bottom = 450;
-    flush(() => playback.notifyViewport());
+    // The control overlapping or returning to the stream view hides the entry;
+    // so does a hidden stream or player, which is not a scrolled-away place.
+    flush(() => report(audio.element, true));
     expect(view.container.querySelector("[data-audio-topbar-pause]")).toBeNull();
-
-    audio.box.top = 120;
-    audio.box.bottom = 200;
-    flush(() => playback.notifyViewport());
+    flush(() => report(audio.element, true));
     expect(view.container.querySelector("[data-audio-topbar-pause]")).toBeNull();
-
-    audio.box.top = -140;
-    audio.box.bottom = -60;
-    flush(() => playback.notifyViewport());
+    flush(() => report(audio.element, false, { bounding: domRect(0, 0, 0) }));
+    expect(view.container.querySelector("[data-audio-topbar-pause]")).toBeNull();
+    flush(() => report(audio.element, false, { root: domRect(0, 0, 0) }));
+    expect(view.container.querySelector("[data-audio-topbar-pause]")).toBeNull();
+    flush(() => report(audio.element, false));
     expect(view.container.querySelector("[data-audio-topbar-pause]")).toBeTruthy();
 
     flush(() => audio.setPlaying(false));
+    await waitFor(() => expect(observer.disconnected).toBe(true));
     expect(view.container.querySelector("[data-audio-topbar-pause]")).toBeNull();
   });
 
@@ -1093,20 +1176,26 @@ describe("ChatHeader audio playing out of view", () => {
       } as unknown as Group,
     });
     const groupStream = streamOf(groupView.container);
-    const grouped = stubAudio(playback, groupStream, { name: "voice.mp3", box: offscreen });
+    const grouped = stubAudio(playback, groupStream, { name: "voice.mp3" });
     await waitFor(() => expect(playback.instances()).toHaveLength(1));
+    flush();
+    expect(TestIntersectionObserver.all).toHaveLength(0);
     expect(groupView.container.querySelector("[data-audio-topbar-pause]")).toBeNull();
     grouped.unregister();
 
     const retiring = header({ audioPlayback: playback, retiring: true });
     const retiringStream = streamOf(retiring.container);
-    const stale = stubAudio(playback, retiringStream, { name: "old.mp3", box: offscreen });
+    const stale = stubAudio(playback, retiringStream, { name: "old.mp3" });
+    flush();
+    expect(TestIntersectionObserver.all).toHaveLength(0);
     expect(retiring.container.querySelector("[data-audio-topbar-pause]")).toBeNull();
     stale.unregister();
 
     const view = header({ audioPlayback: playback });
     const stream = streamOf(view.container);
-    const own = stubAudio(playback, stream, { name: "voice.mp3", box: offscreen });
+    const own = stubAudio(playback, stream, { name: "voice.mp3" });
+    const observer = await waitFor(() => observerFor(own.element));
+    flush(() => report(own.element, false));
     await waitFor(() =>
       expect(view.container.querySelector("[data-audio-topbar-pause]")).toBeTruthy(),
     );
@@ -1114,7 +1203,36 @@ describe("ChatHeader audio playing out of view", () => {
     await waitFor(() =>
       expect(view.container.querySelector("[data-audio-topbar-pause]")).toBeNull(),
     );
+    await waitFor(() => expect(observer.disconnected).toBe(true));
     expect(own.pause).not.toHaveBeenCalled();
     expect(stale.pause).not.toHaveBeenCalled();
+  });
+
+  it("watches a player only while it plays and disconnects when the header leaves", async () => {
+    const playback = createAudioPlaybackController();
+    const view = header({ audioPlayback: playback });
+    const stream = streamOf(view.container);
+    const audio = stubAudio(playback, stream, { name: "voice.mp3", playing: false });
+    flush();
+    expect(TestIntersectionObserver.all).toHaveLength(0);
+    expect(view.container.querySelector("[data-audio-topbar-pause]")).toBeNull();
+
+    flush(() => audio.setPlaying(true));
+    const observer = await waitFor(() => observerFor(audio.element));
+    expect(observer.root).toBe(stream);
+    expect([...observer.elements]).toEqual([audio.element]);
+    flush(() => report(audio.element, false));
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-audio-topbar-pause]")).toBeTruthy(),
+    );
+
+    flush(() => audio.setPlaying(false));
+    await waitFor(() => expect(observer.disconnected).toBe(true));
+    expect(view.container.querySelector("[data-audio-topbar-pause]")).toBeNull();
+
+    flush(() => audio.setPlaying(true));
+    const again = await waitFor(() => observerFor(audio.element));
+    view.unmount();
+    expect(again.disconnected).toBe(true);
   });
 });

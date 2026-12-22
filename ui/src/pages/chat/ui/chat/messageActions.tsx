@@ -97,7 +97,7 @@ export interface MessageActionsController {
 export function createMessageActionsController(
   props: MessageActionsSource,
 ): MessageActionsController {
-  let root: HTMLElement | undefined;
+  const [root, setRootElement] = createSignal<HTMLElement | undefined>();
   const copyFeedback = createCopyFeedback();
   const feedback = createMemo(() => {
     if (copyFeedback.state() === "copied")
@@ -132,7 +132,7 @@ export function createMessageActionsController(
   function openRun(trigger: HTMLElement | undefined) {
     const summary = props.summary;
     if (!summary) return;
-    const target = trigger ?? root;
+    const target = trigger ?? root();
     if (target) props.onOpenRun?.(summary.run, target);
   }
 
@@ -232,7 +232,7 @@ export function createMessageActionsController(
       conversation: () => props.conversationId ?? "",
       name: () => props.botName ?? t("chatActions.speech.play"),
       playing: () => speechStatus() === "playing",
-      element: () => root,
+      element: () => root(),
       pause: () => {
         if (currentSpeakId() !== null && currentSpeakId() === speechId()) stopSpeech();
       },
@@ -301,9 +301,7 @@ export function createMessageActionsController(
       : [];
 
   return {
-    setRoot: (element) => {
-      root = element;
-    },
+    setRoot: (element) => setRootElement(element),
     copyState: copyFeedback.state,
     copyFeedback: feedback,
     copyLabel,

@@ -97,11 +97,14 @@
   .voice-dock__bar {
     display: block;
     flex: 1;
+    height: 100%;
     min-height: var(--sp-1);
     border-radius: var(--r-pill);
     background: var(--ink);
     opacity: 0.6;
-    transition: height var(--dur-fast) var(--ease-soft);
+    transform-origin: center;
+    transition: transform var(--dur-fast) var(--ease-soft);
+    will-change: transform;
   }
 
   .voice-dock__caption {

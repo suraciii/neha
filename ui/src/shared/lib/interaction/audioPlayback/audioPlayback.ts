@@ -21,10 +21,6 @@ export interface AudioPlaybackInstance {
 export interface AudioPlaybackController {
   register(instance: AudioPlaybackInstance): () => void;
   instances(): AudioPlaybackInstance[];
-  // Bumped when the stream scrolls or lays out anew, so a reader that computes
-  // what is off screen reads the fresh geometry.
-  viewport(): number;
-  notifyViewport(): void;
   pauseAll(): void;
 }
 
@@ -32,7 +28,6 @@ let nextToken = 0;
 
 export function createAudioPlaybackController(): AudioPlaybackController {
   const [version, setVersion] = createSignal(0);
-  const [viewportVersion, setViewportVersion] = createSignal(0);
   const entries = new Map<string, AudioPlaybackInstance>();
   return {
     register(instance) {
@@ -47,12 +42,6 @@ export function createAudioPlaybackController(): AudioPlaybackController {
     instances() {
       version();
       return [...entries.values()];
-    },
-    viewport() {
-      return viewportVersion();
-    },
-    notifyViewport() {
-      setViewportVersion((value) => value + 1);
     },
     pauseAll() {
       for (const instance of entries.values()) {

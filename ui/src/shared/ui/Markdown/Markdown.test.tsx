@@ -1,8 +1,26 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { createSignal, flush } from "solid-js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setTheme } from "@/shared/lib/interaction";
 import Markdown from "./Markdown";
 import { MARKDOWN_TEXT_LIMIT } from "./parse";
+
+const parseCalls = vi.hoisted(() => ({ count: 0 }));
+
+vi.mock("./parse", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./parse")>();
+  return {
+    ...actual,
+    parseMarkdown: (text: string) => {
+      parseCalls.count += 1;
+      return actual.parseMarkdown(text);
+    },
+  };
+});
+
+beforeEach(() => {
+  parseCalls.count = 0;
+});
 
 afterEach(() => {
   cleanup();
@@ -26,6 +44,36 @@ describe("Message Markdown", () => {
     const text = screen.container.querySelector(".chat__text");
     expect(text?.className).not.toContain("chat__text--markdown");
     expect(text?.textContent).toBe("*literal* &");
+  });
+
+  it("keeps the parsed tree and DOM while its parent re-reads the same text", () => {
+    const [text, setText] = createSignal("**same** text\n\n- item");
+    const [tick, setTick] = createSignal(0);
+    const screen = render(() => (
+      <Markdown
+        text={(() => {
+          tick();
+          return text();
+        })()}
+      />
+    ));
+    const strong = screen.container.querySelector(".chat__text--markdown strong");
+    const item = screen.container.querySelector(".chat__text--markdown li");
+    const parsedAtMount = parseCalls.count;
+    expect(parsedAtMount).toBeGreaterThan(0);
+    expect(strong?.textContent).toBe("same");
+
+    flush(() => setTick(1));
+    flush(() => setTick(2));
+    expect(parseCalls.count).toBe(parsedAtMount);
+    expect(screen.container.querySelector(".chat__text--markdown strong")).toBe(strong);
+    expect(screen.container.querySelector(".chat__text--markdown li")).toBe(item);
+
+    flush(() => setText("**next** text\n\n- item"));
+    expect(parseCalls.count).toBe(parsedAtMount + 1);
+    const next = screen.container.querySelector(".chat__text--markdown strong");
+    expect(next).not.toBe(strong);
+    expect(next?.textContent).toBe("next");
   });
 
   it("renders the supported block and inline grammar", () => {

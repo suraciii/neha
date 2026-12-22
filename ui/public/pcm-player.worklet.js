@@ -2,6 +2,11 @@
 // The script is served from the origin root so `worker-src 'self'` admits it;
 // it has no imports, no top-level await, and no shared memory.
 //
+// The queue keeps a head index over its chunk list instead of shifting the
+// array for every consumed chunk, and copies samples straight from the head
+// chunk into the output channels. Rendering one quantum therefore allocates
+// nothing and moves no array elements.
+//
 // Message protocol from the page:
 //   { type: "pcm", buffer: ArrayBuffer }  Float32 samples, transferred
 //   { type: "drain", id? }                the stream has no more samples;
@@ -15,6 +20,8 @@ class NehaPcmPlayerProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
     this.chunks = [];
+    // Index of the chunk being rendered; entries before it are consumed.
+    this.head = 0;
     this.offset = 0;
     this.draining = false;
     this.drainId = null;
@@ -38,13 +45,38 @@ class NehaPcmPlayerProcessor extends AudioWorkletProcessor {
         return;
       }
       if (message.type === "stop") {
-        this.chunks = [];
-        this.offset = 0;
+        this.clearQueue();
         this.draining = false;
         this.drainId = null;
         this.port.postMessage({ type: "stopped" });
       }
     };
+  }
+
+  clearQueue() {
+    // Emptying in place keeps the queue array itself allocated for the life of
+    // the processor.
+    this.chunks.length = 0;
+    this.head = 0;
+    this.offset = 0;
+  }
+
+  // Drops the consumed prefix. When the queue has fully drained the list is
+  // emptied in place; for a consumer that lags far behind a fast producer the
+  // remaining chunks are moved to the front before the consumed prefix would
+  // keep the backing array growing.
+  compact() {
+    const chunks = this.chunks;
+    if (this.head === 0) return;
+    if (this.head >= chunks.length) {
+      chunks.length = 0;
+      this.head = 0;
+      return;
+    }
+    if (this.head < 64 || this.head * 2 < chunks.length) return;
+    chunks.copyWithin(0, this.head);
+    chunks.length -= this.head;
+    this.head = 0;
   }
 
   process(_inputs, outputs) {
@@ -54,7 +86,7 @@ class NehaPcmPlayerProcessor extends AudioWorkletProcessor {
     // A drain that arrives with an empty queue (or after the quantum that
     // consumed the last chunk) means nothing is left to render. Reporting it
     // at the start of a later quantum lets the final samples play out first.
-    if (this.draining && this.chunks.length === 0) {
+    if (this.draining && this.head >= this.chunks.length) {
       this.draining = false;
       const id = this.drainId;
       this.drainId = null;
@@ -71,26 +103,33 @@ class NehaPcmPlayerProcessor extends AudioWorkletProcessor {
     }
 
     let written = 0;
-    while (written < frames && this.chunks.length > 0) {
-      const head = this.chunks[0];
+    const chunks = this.chunks;
+    while (written < frames && this.head < chunks.length) {
+      const head = chunks[this.head];
       const available = head.length - this.offset;
       if (available <= 0) {
-        this.chunks.shift();
+        chunks[this.head] = null;
+        this.head += 1;
         this.offset = 0;
         continue;
       }
       const take = Math.min(available, frames - written);
-      const slice = head.subarray(this.offset, this.offset + take);
+      const from = this.offset;
       for (let channel = 0; channel < channels.length; channel += 1) {
-        channels[channel].set(slice, written);
+        const output = channels[channel];
+        for (let index = 0; index < take; index += 1) {
+          output[written + index] = head[from + index];
+        }
       }
       this.offset += take;
       written += take;
       if (this.offset >= head.length) {
-        this.chunks.shift();
+        chunks[this.head] = null;
+        this.head += 1;
         this.offset = 0;
       }
     }
+    this.compact();
     return true;
   }
 }

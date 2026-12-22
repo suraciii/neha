@@ -960,6 +960,10 @@ describe("the Settings dialog", () => {
     await openSettingsSurface(view);
     flush(() => fireEvent.click(settingsSection(view, "Personal Computers", "computers")));
     await drain();
+    // Wait for the held Settings read to take its hold before arranging the
+    // record's read: the event's own list read is coalesced behind a 50ms
+    // window, while the Settings event effect reads at once.
+    await waitFor(() => expect(space.holds.computer_list).toHaveLength(0));
 
     const releaseRecord = space.holdCommand("computer_list");
     const base = space.computers[0];
@@ -972,15 +976,19 @@ describe("the Settings dialog", () => {
       name: "Fresh Box",
     });
     await drain();
+    await waitFor(() => expect(space.holds.computer_list).toHaveLength(0));
 
     releaseRecord();
     await waitFor(() => expect(panelText(view, "Personal Computers")).toContain("Fresh Box"));
     releaseSettings();
     await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
+    // The record's coalesced list read lands after its window closes.
+    await waitFor(() =>
+      expect(space.asked.filter((command) => command === "computer_list")).toHaveLength(before + 3),
+    );
 
     expect(panelText(view, "Personal Computers")).toContain("Fresh Box");
     expect(panelText(view, "Personal Computers")).not.toContain(base.name);
-    expect(space.asked.filter((command) => command === "computer_list")).toHaveLength(before + 3);
   });
 
   it("keeps a Settings retry when the older record read lands last", async () => {
@@ -999,23 +1007,29 @@ describe("the Settings dialog", () => {
       name: "Record Box",
     });
     await drain();
+    // The record's list read runs after the coalescing window; let it take its
+    // hold before Settings starts the newer read.
+    await waitFor(() => expect(space.holds.computer_list).toHaveLength(0));
 
     const releaseSettings = space.holdCommand("computer_list");
     await openSettingsSurface(view);
     flush(() => fireEvent.click(settingsSection(view, "Personal Computers", "computers")));
     await drain();
+    await waitFor(() => expect(space.holds.computer_list).toHaveLength(0));
     space.computers = [{ ...base, id: "retry", name: "Retry Box" }];
     releaseSettings();
     await waitFor(() => expect(panelText(view, "Personal Computers")).toContain("Retry Box"));
 
     space.computers = [{ ...base, id: "record", name: "Stale Record Box" }];
     releaseRecord();
+    await waitFor(() =>
+      expect(
+        space.asked.filter((command) => command === "computer_list").length,
+      ).toBeGreaterThanOrEqual(before + 2),
+    );
     await drain();
     expect(panelText(view, "Personal Computers")).toContain("Retry Box");
     expect(panelText(view, "Personal Computers")).not.toContain("Stale Record Box");
-    expect(
-      space.asked.filter((command) => command === "computer_list").length,
-    ).toBeGreaterThanOrEqual(before + 2);
   });
 
   it("clears a Computer read error when a background record read succeeds", async () => {

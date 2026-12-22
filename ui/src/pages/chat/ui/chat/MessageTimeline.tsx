@@ -6,7 +6,6 @@ import {
   For,
   Match,
   onCleanup,
-  onSettled,
   Show,
   Switch,
   untrack,
@@ -563,6 +562,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     return article?.querySelector<HTMLElement>(".chat__message-menu, .chat__turn-copy") ?? bubble;
   }
   let streamEl: HTMLDivElement | undefined;
+  const [streamElement, setStreamElement] = createSignal<HTMLDivElement | undefined>();
   let liveEl: HTMLDivElement | undefined;
   let credentialTrigger: HTMLButtonElement | undefined;
 
@@ -801,6 +801,13 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     if (props.group) return props.activities ?? [];
     return props.activity ? [props.activity] : [];
   });
+  // Every row names its Run's activity; one index keeps that lookup O(1)
+  // instead of a linear scan of the whole Run list for each rendered Message.
+  const activityIndex = createMemo(() => {
+    const index = new Map<string, RunActivity>();
+    for (const entry of activities()) index.set(entry.run, entry);
+    return index;
+  });
 
   const [expandedActivityRun, setExpandedActivityRun] = createSignal<string | null>(null);
   const [heldActivity, setHeldActivity] = createSignal<RunActivity | null>(null);
@@ -850,6 +857,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   createEffect(
     () => ({
       current: activities(),
+      index: activityIndex(),
       expanded: expandedActivityRun(),
       failed: props.status.failed(),
       waiting:
@@ -860,7 +868,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         props.status.takeover() !== null,
       stoppedRun: props.stopped?.run ?? null,
     }),
-    ({ current, expanded, failed, waiting, stoppedRun }) => {
+    ({ current, index, expanded, failed, waiting, stoppedRun }) => {
       const runs = new Set(current.map((entry) => entry.run));
       const added = current.filter((entry) => !previousActivityRuns.has(entry.run));
       previousActivityRuns = runs;
@@ -874,7 +882,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         // taking the strip does not fold the reader's view of that work.
         return;
       }
-      const matching = current.find((entry) => entry.run === expanded);
+      const matching = index.get(expanded);
       if (matching) {
         lastExpandedSnapshot = matching;
         setHeldActivity(null);
@@ -915,7 +923,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   const heldAnchorId = createMemo(() => {
     const held = heldActivity();
     if (!held?.completed || expandedActivityRun() !== held.run) return null;
-    if (activities().some((entry) => entry.run === held.run)) return null;
+    if (activityIndex().has(held.run)) return null;
     const rows = props.timeline.rows();
     const reply =
       rows.find((row) => row.message.author.kind === "bot" && row.message.run === held.run) ??
@@ -1020,12 +1028,12 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   const liveActivities = (): RunActivity[] => {
     const current = activities();
     const held = heldActivity();
-    const shownByStream = props.status.failed() ? new Set(current.map((entry) => entry.run)) : null;
+    const shownByStream = props.status.failed() ? new Set(activityIndex().keys()) : null;
     const list =
       held !== null &&
       expandedActivityRun() === held.run &&
       heldAnchorId() === null &&
-      !current.some((entry) => entry.run === held.run)
+      !activityIndex().has(held.run)
         ? [...current, held]
         : current;
     // The failed main Run already sits in the stream through CurrentActivity;
@@ -1308,12 +1316,10 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       }`}
       ref={(element) => {
         streamEl = element;
+        setStreamElement(element);
         props.timeline.setStream(element);
       }}
-      onScroll={() => {
-        props.timeline.onScroll();
-        props.playback?.notifyViewport();
-      }}
+      onScroll={() => props.timeline.onScroll()}
     >
       <Show when={singleChat() && props.onQuoteSelection}>
         {(take) => (
@@ -1525,9 +1531,9 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             // record and for copying; the bubble explains it in the reader's
             // language. A truncated reply keeps its generated prose as the
             // Message, which reads as prose and is never replaced.
-            const shownText = () => {
+            const shownText = createMemo(() => {
               if (!isBot() || message.run === null) return message.text;
-              const runActivity = activities().find((entry) => entry.run === message.run);
+              const runActivity = activityIndex().get(message.run);
               if (runActivity && !runActivity.failed) return message.text;
               // A failed Run can keep the prose its Model generated before
               // the failure. Only the failure sentence itself is replaced;
@@ -1556,7 +1562,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                 );
               }
               return code === null ? message.text : t(failureKey(code));
-            };
+            });
             const summary = () => {
               const entry = message.run_summary;
               if (!isBot() || !entry?.has_details || !props.onOpenRun) return null;
@@ -2369,55 +2375,29 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     props.timeline.showLatest() ||
     props.timeline.readingNote() !== null;
 
-  // Observe the stream and its rows once. Playback needs the visible rect;
-  // a Group also grows when a late reply count arrives or its draft wraps.
-  onSettled(() => {
-    const playback = props.playback;
-    const element = streamEl;
-    if (!element || (!playback && !groupStream())) return;
-    const notify = () => playback?.notifyViewport();
-    const onResize = () => {
-      if (groupStream()) props.timeline.onGroupResize();
-      notify();
-    };
-    const observed = new Set<Element>();
-    const resizer = typeof ResizeObserver === "function" ? new ResizeObserver(onResize) : null;
-    const syncObserved = () => {
-      if (!resizer) return;
-      for (const known of observed) {
-        if (!known.isConnected) {
-          resizer.unobserve(known);
-          observed.delete(known);
-        }
-      }
-      for (const child of [element, ...Array.from(element.children)]) {
-        if (child instanceof Element && !observed.has(child)) {
-          resizer.observe(child);
-          observed.add(child);
-        }
-      }
-    };
-    syncObserved();
-    const mutations =
-      typeof MutationObserver === "function"
-        ? new MutationObserver(() => {
-            syncObserved();
-            notify();
-          })
-        : null;
-    mutations?.observe(element, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ["hidden", "data-open"],
-    });
-    window.addEventListener("resize", notify);
-    return () => {
-      resizer?.disconnect();
-      mutations?.disconnect();
-      window.removeEventListener("resize", notify);
-    };
-  });
+  // A Group's late reply counts and thread drafts grow rows without changing
+  // its Message list, and its composer can resize the stream itself. Follow
+  // the foot from those signals; only the Group stream root is measured, never
+  // its rows, and no subtree mutation is watched. Audio off-screen detection
+  // belongs to the playing player's own observer in the header.
+  createEffect(
+    () => (groupStream() ? [props.threadSummaries, props.threadDrafts] : null),
+    (watched) => {
+      if (watched === null) return;
+      untrack(() => props.timeline.onGroupResize());
+    },
+  );
+  createEffect(
+    () => (groupStream() ? streamElement() : null),
+    (element) => {
+      if (!element || typeof ResizeObserver !== "function") return;
+      const resizer = new ResizeObserver(() => {
+        untrack(() => props.timeline.onGroupResize());
+      });
+      resizer.observe(element);
+      return () => resizer.disconnect();
+    },
+  );
   return (
     <>
       <Stream />

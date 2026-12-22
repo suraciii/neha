@@ -1005,7 +1005,6 @@ export default function ChatView(props: ChatViewProps) {
     (retiring) => {
       if (retiring) {
         untrack(() => audioPlayback.pauseAll());
-        audioPlayback.notifyViewport();
       }
     },
   );
@@ -1014,7 +1013,6 @@ export default function ChatView(props: ChatViewProps) {
     (conversation, previous) => {
       if (previous === undefined || previous === conversation) return;
       untrack(() => audioPlayback.pauseAll());
-      audioPlayback.notifyViewport();
     },
   );
 
