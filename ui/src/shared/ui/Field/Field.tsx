@@ -22,8 +22,8 @@ interface FieldContextValue {
   controlId: () => string;
   describedBy: () => string | undefined;
   invalid: () => boolean;
-  /** A control announces the id it chose; the returned cleanup withdraws it. */
-  registerId: (owner: symbol, id: string | undefined) => (() => void) | undefined;
+  /** A control announces itself (and optional explicit id) to the owning Field. */
+  registerControl: (owner: symbol, id: string | undefined) => () => void;
 }
 
 const FieldContext = createContext<FieldContextValue | null>(null);
@@ -47,13 +47,13 @@ function useControlId(
   explicitId: () => string | undefined,
   generated: string,
 ): () => string {
-  // One stable owner per control instance: re-registering the same id is a
-  // no-op, so a control whose id reads the field's registered id settles
-  // instead of echoing itself through the field signal.
+  // One stable owner per control instance: every Input/Textarea/Select inside
+  // a Field announces its presence (and optional explicit id) so Field renders
+  // a `<label for>` only when a real labelable control is mounted inside it.
   const owner = Symbol("field control");
   createEffect(
     () => explicitId(),
-    (id) => field?.registerId(owner, id),
+    (id) => field?.registerControl(owner, id),
   );
   return () => explicitId() ?? field?.controlId() ?? generated;
 }
@@ -68,6 +68,7 @@ export interface InputProps {
   type?: "text" | "search" | "password" | "email" | "url" | "number" | "tel" | "date" | "time";
   id?: string;
   name?: string;
+  list?: string;
   value?: string | number;
   placeholder?: string;
   min?: string | number;
@@ -111,6 +112,7 @@ export function Input(props: InputProps) {
       type={props.type ?? "text"}
       id={id()}
       name={props.name}
+      list={props.list}
       value={props.value}
       placeholder={props.placeholder}
       min={props.min}
@@ -161,6 +163,8 @@ export interface TextareaProps {
   ariaDescribedBy?: string;
   onInput?: JSX.EventHandlerUnion<HTMLTextAreaElement, InputEvent>;
   onKeyDown?: JSX.EventHandlerUnion<HTMLTextAreaElement, KeyboardEvent>;
+  onFocus?: JSX.EventHandlerUnion<HTMLTextAreaElement, FocusEvent>;
+  onBlur?: JSX.EventHandlerUnion<HTMLTextAreaElement, FocusEvent>;
   ref?: (element: HTMLTextAreaElement) => void;
 }
 
@@ -199,6 +203,8 @@ export function Textarea(props: TextareaProps) {
       value={props.value ?? ""}
       onInput={props.onInput}
       onKeyDown={props.onKeyDown}
+      onFocus={props.onFocus}
+      onBlur={props.onBlur}
     />
   );
 }
@@ -269,7 +275,9 @@ export function Field(props: {
 }) {
   const generatedId = createUniqueId();
   const [registered, setRegistered] = createSignal<{ owner: symbol; id: string } | null>(null);
+  const [controlCount, setControlCount] = createSignal(0);
   const controlId = () => props.forId ?? registered()?.id ?? generatedId;
+  const hasControlTarget = () => Boolean(props.forId || controlCount() > 0);
   const hintId = () => props.hintId ?? `${generatedId}-hint`;
   const errorId = () => props.errorId ?? `${generatedId}-error`;
   // Hints read before errors, matching the order they render below the control.
@@ -280,20 +288,25 @@ export function Field(props: {
     return ids.length > 0 ? ids.join(" ") : undefined;
   };
   const invalid = () => Boolean(props.error);
-  const registerId = (owner: symbol, id: string | undefined): (() => void) | undefined => {
-    if (id === undefined) return undefined;
-    setRegistered((current) =>
-      current?.owner === owner && current.id === id ? current : { owner, id },
-    );
+  const registerControl = (owner: symbol, id: string | undefined): (() => void) => {
+    setControlCount((count) => count + 1);
+    if (id !== undefined) {
+      setRegistered((current) =>
+        current?.owner === owner && current.id === id ? current : { owner, id },
+      );
+    }
     return () => {
-      setRegistered((current) => (current?.owner === owner ? null : current));
+      setControlCount((count) => Math.max(0, count - 1));
+      if (id !== undefined) {
+        setRegistered((current) => (current?.owner === owner ? null : current));
+      }
     };
   };
   const context: FieldContextValue = {
     controlId,
     describedBy,
     invalid,
-    registerId,
+    registerControl,
   };
 
   return (
@@ -301,9 +314,11 @@ export function Field(props: {
       <div class={["field", props.class ?? ""].filter(Boolean).join(" ")}>
         <Show when={props.label}>
           {(label) => (
-            <label class="field__label" for={controlId()}>
-              {label()}
-            </label>
+            <Show when={hasControlTarget()} fallback={<span class="field__label">{label()}</span>}>
+              <label class="field__label" for={controlId()}>
+                {label()}
+              </label>
+            </Show>
           )}
         </Show>
         {props.children}

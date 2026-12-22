@@ -24,7 +24,7 @@ import ActionMenu from "@/shared/ui/ActionMenu";
 import Badge from "@/shared/ui/Badge";
 import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
-import { Input, Select, Textarea } from "@/shared/ui/Field";
+import { Field, Input, Select, Textarea } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
@@ -551,8 +551,7 @@ export default function ProviderCard(props: {
                 void saveEdit();
               }}
             >
-              <label class="field" for="provider-edit-name">
-                <span class="field__label">{t("settings.providers.rename.label")}</span>
+              <Field label={t("settings.providers.rename.label")} forId="provider-edit-name">
                 <Input
                   id="provider-edit-name"
                   name="provider_name"
@@ -561,11 +560,10 @@ export default function ProviderCard(props: {
                   value={editName()}
                   onInput={(event) => setEditName(event.currentTarget.value)}
                 />
-              </label>
+              </Field>
               <Show when={custom()}>
                 <div class="field-row">
-                  <label class="field" for="provider-edit-base-url">
-                    <span class="field__label">{t("settings.providers.baseUrl")}</span>
+                  <Field label={t("settings.providers.baseUrl")} forId="provider-edit-base-url">
                     <Input
                       id="provider-edit-base-url"
                       class="mono"
@@ -576,9 +574,8 @@ export default function ProviderCard(props: {
                       value={editBaseUrl()}
                       onInput={(event) => setEditBaseUrl(event.currentTarget.value)}
                     />
-                  </label>
-                  <label class="field" for="provider-edit-protocol">
-                    <span class="field__label">{t("settings.providers.protocol")}</span>
+                  </Field>
+                  <Field label={t("settings.providers.protocol")} forId="provider-edit-protocol">
                     <Select
                       id="provider-edit-protocol"
                       name="provider_protocol"
@@ -597,10 +594,9 @@ export default function ProviderCard(props: {
                         {t("settings.protocol.anthropic_messages")}
                       </option>
                     </Select>
-                  </label>
+                  </Field>
                 </div>
-                <div class="field">
-                  <span class="field__label">{t("settings.providers.metadataVendor")}</span>
+                <Field label={t("settings.providers.metadataVendor")}>
                   <VendorPicker
                     name="provider_metadata_vendor"
                     ariaLabel={t("settings.providers.metadataVendor")}
@@ -613,10 +609,13 @@ export default function ProviderCard(props: {
                     }))}
                     onChange={setEditMetadataVendor}
                   />
-                </div>
+                </Field>
               </Show>
-              <label class="field" for="provider-edit-key">
-                <span class="field__label">{t("settings.providers.edit.key")}</span>
+              <Field
+                label={t("settings.providers.edit.key")}
+                forId="provider-edit-key"
+                hint={t("settings.providers.edit.hint")}
+              >
                 <PasswordInput
                   id="provider-edit-key"
                   name="replace_api_key"
@@ -627,8 +626,7 @@ export default function ProviderCard(props: {
                   showLabel={t("setup.apiKey.show")}
                   hideLabel={t("setup.apiKey.hide")}
                 />
-                <span class="field__hint">{t("settings.providers.edit.hint")}</span>
-              </label>
+              </Field>
               <div class="provider-edit__actions">
                 <Button
                   variant="quiet"
@@ -794,8 +792,11 @@ export default function ProviderCard(props: {
                   </div>
                 </Show>
               </div>
-              <label class="field" for="provider-add-models">
-                <span class="field__label">{t("settings.providers.addModel.title")}</span>
+              <Field
+                label={t("settings.providers.addModel.title")}
+                forId="provider-add-models"
+                hint={t("settings.providers.addModel.hint")}
+              >
                 <Textarea
                   id="provider-add-models"
                   class="mono provider-manual__input"
@@ -805,8 +806,7 @@ export default function ProviderCard(props: {
                   value={newModels()}
                   onInput={(event) => setNewModels(event.currentTarget.value)}
                 />
-                <span class="field__hint">{t("settings.providers.addModel.hint")}</span>
-              </label>
+              </Field>
               <div class="provider-edit__actions">
                 <Button
                   variant="quiet"

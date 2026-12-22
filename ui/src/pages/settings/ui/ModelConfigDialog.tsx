@@ -32,7 +32,7 @@ import { microUsdToInput, parseUsdInputToMicroUsd, pricingIsFree } from "@/share
 import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
 import Combobox, { type ComboboxOption } from "@/shared/ui/Combobox";
-import { Input } from "@/shared/ui/Field";
+import { Field, Input } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
@@ -453,8 +453,16 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
 
       <Show when={showCatalogFill()}>
         <div class="model-config__catalog-fill">
-          <div class="field">
-            <span class="field__label">{t("settings.models.config.catalogFill")}</span>
+          <Field
+            label={t("settings.models.config.catalogFill")}
+            hint={
+              appliedCatalogName()
+                ? t("settings.models.config.catalogFill.applied", {
+                    name: appliedCatalogName() as string,
+                  })
+                : t("settings.models.config.catalogFill.hint")
+            }
+          >
             <Combobox
               label={t("settings.models.config.catalogFill")}
               value=""
@@ -476,14 +484,7 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
               onChange={applyCatalogMatch}
               maxWidth={440}
             />
-            <span class="field__hint">
-              {appliedCatalogName()
-                ? t("settings.models.config.catalogFill.applied", {
-                    name: appliedCatalogName() as string,
-                  })
-                : t("settings.models.config.catalogFill.hint")}
-            </span>
-          </div>
+          </Field>
         </div>
       </Show>
 
@@ -491,11 +492,11 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
         <h3 class="model-config__heading">{t("settings.models.config.specs")}</h3>
         <div class="model-config__grid">
           <div class="model-config__field">
-            <label class="field" for="model-context-limit">
-              <span class="field__label">
+            <Field forId="model-context-limit">
+              <label class="field__label" for="model-context-limit">
                 {t("setup.contextLimit")}
                 {field("context_limit")}
-              </span>
+              </label>
               <Input
                 id="model-context-limit"
                 class="mono"
@@ -506,7 +507,7 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
                 disabled={props.busy || reset("context_limit")}
                 onInput={(event) => setContext(event.currentTarget.value)}
               />
-            </label>
+            </Field>
             <Show when={!reset("context_limit")}>
               <span class="model-config__presets">
                 <For each={CONTEXT_PRESETS}>
@@ -526,11 +527,11 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
             {resetButton("context_limit", t("model.field.context_limit"))}
           </div>
           <div class="model-config__field">
-            <label class="field" for="model-max-output">
-              <span class="field__label">
+            <Field forId="model-max-output">
+              <label class="field__label" for="model-max-output">
                 {t("setup.maxOutput")}
                 {field("max_output")}
-              </span>
+              </label>
               <Input
                 id="model-max-output"
                 class="mono"
@@ -544,7 +545,7 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
                 disabled={props.busy || reset("max_output")}
                 onInput={(event) => setMaxOutput(event.currentTarget.value)}
               />
-            </label>
+            </Field>
             <Show when={!reset("max_output")}>
               <span class="model-config__presets">
                 <Show when={fallbackAutoEligible()}>
@@ -694,8 +695,7 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
         </Checkbox>
         <Show when={!free() && !reset("pricing")}>
           <div class="model-config__grid">
-            <label class="field" for="model-pricing-input">
-              <span class="field__label">{t("settings.models.pricing.input")}</span>
+            <Field label={t("settings.models.pricing.input")} forId="model-pricing-input">
               <Input
                 id="model-pricing-input"
                 class="mono"
@@ -706,9 +706,8 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
                 disabled={props.busy}
                 onInput={(event) => setPriceInput(event.currentTarget.value)}
               />
-            </label>
-            <label class="field" for="model-pricing-output">
-              <span class="field__label">{t("settings.models.pricing.output")}</span>
+            </Field>
+            <Field label={t("settings.models.pricing.output")} forId="model-pricing-output">
               <Input
                 id="model-pricing-output"
                 class="mono"
@@ -719,7 +718,7 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
                 disabled={props.busy}
                 onInput={(event) => setPriceOutput(event.currentTarget.value)}
               />
-            </label>
+            </Field>
           </div>
           <Show when={!pricingValid()}>
             <p class="field__error" role="alert">
@@ -739,8 +738,10 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
           </Button>
           <Show when={showCache()}>
             <div class="model-config__grid">
-              <label class="field" for="model-pricing-cache-read">
-                <span class="field__label">{t("settings.models.pricing.cacheRead")}</span>
+              <Field
+                label={t("settings.models.pricing.cacheRead")}
+                forId="model-pricing-cache-read"
+              >
                 <Input
                   id="model-pricing-cache-read"
                   class="mono"
@@ -751,9 +752,11 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
                   disabled={props.busy}
                   onInput={(event) => setCacheRead(event.currentTarget.value)}
                 />
-              </label>
-              <label class="field" for="model-pricing-cache-write">
-                <span class="field__label">{t("settings.models.pricing.cacheWrite")}</span>
+              </Field>
+              <Field
+                label={t("settings.models.pricing.cacheWrite")}
+                forId="model-pricing-cache-write"
+              >
                 <Input
                   id="model-pricing-cache-write"
                   class="mono"
@@ -764,7 +767,7 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
                   disabled={props.busy}
                   onInput={(event) => setCacheWrite(event.currentTarget.value)}
                 />
-              </label>
+              </Field>
             </div>
           </Show>
         </Show>

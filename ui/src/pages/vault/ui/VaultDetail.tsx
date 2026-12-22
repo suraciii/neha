@@ -9,10 +9,10 @@ import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import PageHeader from "@/shared/ui/PageHeader";
 import { vaultLastUsedLabel } from "../model/display";
 import { effectiveTemplate, entrySchemaSide, structuredEntry } from "../model/templates";
 import { templateIcon } from "./VaultAddMenu";
-import VaultPageHead from "./VaultPageHead";
 
 export default function VaultDetail(props: {
   entry: VaultEntry;
@@ -46,7 +46,13 @@ export default function VaultDetail(props: {
   return (
     <>
       <Show when={props.showHead}>
-        <VaultPageHead backDisabled={props.busy} title={typeName()} onBack={props.onBack} />
+        <PageHeader
+          variant="subpage"
+          backLabel={t("settings.back")}
+          backDisabled={props.busy}
+          title={typeName()}
+          onBack={props.onBack}
+        />
       </Show>
       <div class="vault-page__body vault-detail">
         <div class="vault-detail__intro">

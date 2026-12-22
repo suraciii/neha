@@ -203,8 +203,7 @@ export default function SkillEditor(props: SkillEditorProps) {
             <Show when={props.read?.detail?.truncated}>
               <p class="muted">{t("plugins.skills.truncated")}</p>
             </Show>
-            <div class="field plugin-skill-editor__script-modes">
-              <span class="field__label">{t("skills.scripts")}</span>
+            <Field label={t("skills.scripts")} class="plugin-skill-editor__script-modes">
               <Show when={props.read?.detail?.scripts.length}>
                 <SegmentedControl<"keep" | "edit">
                   label={t("skills.scripts")}
@@ -217,7 +216,7 @@ export default function SkillEditor(props: SkillEditorProps) {
                   onChange={(mode) => setEditScripts(mode === "edit")}
                 />
               </Show>
-            </div>
+            </Field>
             <Show when={editScripts()}>
               <For each={scripts()}>
                 {(script, index) => (
@@ -244,8 +243,7 @@ export default function SkillEditor(props: SkillEditorProps) {
                     <Show
                       when={script.content() !== undefined}
                       fallback={
-                        <div class="field">
-                          <span class="field__label">{t("skills.script.content")}</span>
+                        <Field label={t("skills.script.content")}>
                           <Button
                             variant="quiet"
                             ariaLabel={t("plugins.skills.loadScriptNamed", {
@@ -272,7 +270,7 @@ export default function SkillEditor(props: SkillEditorProps) {
                               </Banner>
                             )}
                           </Show>
-                        </div>
+                        </Field>
                       }
                     >
                       <Field label={t("skills.script.content")}>

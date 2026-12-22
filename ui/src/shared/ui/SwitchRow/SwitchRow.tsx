@@ -4,9 +4,9 @@ import { Show } from "solid-js";
 import Badge from "@/shared/ui/Badge";
 import DetailRow from "@/shared/ui/DetailRow";
 import Switch from "@/shared/ui/Switch";
-import "./CheckRow.css";
+import "./SwitchRow.css";
 
-interface CheckRowProps {
+export interface SwitchRowProps {
   label: string;
   note?: string;
   name: string;
@@ -15,23 +15,27 @@ interface CheckRowProps {
   showStatus?: boolean;
   ariaLabel?: string;
   disabled?: boolean;
+  class?: string;
   inputRef?: (element: HTMLInputElement) => void;
   onChange?: (checked: boolean) => void;
   children?: JSX.Element;
 }
 
-// One switch row: a DetailRow puts the label and its note across the readable
-// left column and the monochrome switch end-aligned on the right, so Settings
-// and Bot details share one instant-apply toggle grammar. The readable status
-// travels in the shared Badge, and the row drops the switch when the setting
-// is read-only and only a status remains.
-export default function CheckRow(props: CheckRowProps) {
+// One instant-apply switch row: a DetailRow puts the label and its note across
+// the readable left column and the monochrome Switch end-aligned on the right,
+// so Settings and Bot details share one toggle grammar. The readable status
+// travels in the shared Badge, and the row drops the switch when read-only.
+export default function SwitchRow(props: SwitchRowProps) {
   const statusBadge = () => (
     <Show when={props.status}>{(status) => <Badge tone="subtle">{status()}</Badge>}</Show>
   );
 
   return (
-    <DetailRow label={props.label} note={props.note} class="detail-row--inline check-row">
+    <DetailRow
+      label={props.label}
+      note={props.note}
+      class={["detail-row--inline", "switch-row", props.class ?? ""].filter(Boolean).join(" ")}
+    >
       <Show when={props.onChange} fallback={statusBadge()}>
         <Switch
           name={props.name}
@@ -45,7 +49,7 @@ export default function CheckRow(props: CheckRowProps) {
         </Switch>
       </Show>
       <Show when={props.children}>
-        {(children) => <div class="check-row__feedback">{children()}</div>}
+        {(content) => <div class="switch-row__feedback">{content()}</div>}
       </Show>
     </DetailRow>
   );

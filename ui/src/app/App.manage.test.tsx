@@ -609,7 +609,7 @@ describe("App management", () => {
     expect(view.baseElement.querySelector('fieldset[aria-label="Effect"]')).toBeNull();
     expect(view.baseElement.querySelector('[name="rule_tool"]')).toBeNull();
 
-    flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".row__remove")));
+    flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".icon-btn--danger-hover")));
     await waitFor(() => expect(space.ruleRemoves).toEqual(["rule1"]));
     await waitFor(() => expect(anyPanelText(view, "Approval rules")).toContain("No rule is set."));
 
@@ -659,7 +659,7 @@ describe("App management", () => {
       "Reports · search",
     ]);
     expect(
-      rows().map((row) => row.querySelector(".row__remove")?.getAttribute("aria-label")),
+      rows().map((row) => row.querySelector(".icon-btn--danger-hover")?.getAttribute("aria-label")),
     ).toEqual([
       'Remove the rule for tool "search" on server "Search"',
       'Remove the rule for tool "search" on server "Reports"',
@@ -667,7 +667,9 @@ describe("App management", () => {
 
     // Removing the second takes away that server's rule, not the first one's.
     flush(() =>
-      fireEvent.click(element<HTMLButtonElement>(view, ".rows .row:nth-child(2) .row__remove")),
+      fireEvent.click(
+        element<HTMLButtonElement>(view, ".rows .row:nth-child(2) .icon-btn--danger-hover"),
+      ),
     );
     await waitFor(() => expect(space.ruleRemoves).toEqual(["rule2"]));
   });
@@ -706,7 +708,9 @@ describe("App management", () => {
 
     // The owner clears one entry; the list and the room its kind uses follow.
     flush(() =>
-      fireEvent.click(memoryRow(view, "Always answer briefly.").querySelector(".row__remove")!),
+      fireEvent.click(
+        memoryRow(view, "Always answer briefly.").querySelector(".icon-btn--danger-hover")!,
+      ),
     );
     // The removal names the Bot the entry belongs to, so the Space can refuse
     // an entry that belongs to another Bot.
@@ -718,7 +722,7 @@ describe("App management", () => {
     // the advice that returns once nothing is remembered.
     flush(() =>
       fireEvent.click(
-        memoryRow(view, "The project runs on Node 22.").querySelector(".row__remove")!,
+        memoryRow(view, "The project runs on Node 22.").querySelector(".icon-btn--danger-hover")!,
       ),
     );
     await waitFor(() =>
@@ -804,12 +808,12 @@ describe("App management", () => {
 
     const removable = memoryRow(view, "The owner may clear this.");
     const retained = memoryRow(view, "The owner may not clear this.");
-    expect(removable.querySelector(".row__remove")).toBeTruthy();
-    expect(retained.querySelector(".row__remove")).toBeNull();
+    expect(removable.querySelector(".icon-btn--danger-hover")).toBeTruthy();
+    expect(retained.querySelector(".icon-btn--danger-hover")).toBeNull();
     // Editing follows the same rule: an entry the User may not clear keeps no
     // editor either.
-    expect(removable.querySelector(".row__edit")).toBeTruthy();
-    expect(retained.querySelector(".row__edit")).toBeNull();
+    expect(removable.querySelector('button[aria-label="Edit this memory entry"]')).toBeTruthy();
+    expect(retained.querySelector('button[aria-label="Edit this memory entry"]')).toBeNull();
     // The entry stays readable even when the User may not clear it.
     expect(retained.querySelector(".memory__text")?.textContent).toBe(
       "The owner may not clear this.",
@@ -841,9 +845,9 @@ describe("App management", () => {
     expect(row.textContent).not.toContain("777");
     // Without the text there is no draft to edit, so the owner only audits and
     // clears it.
-    expect(row.querySelector(".row__edit")).toBeNull();
+    expect(row.querySelector('button[aria-label="Edit this memory entry"]')).toBeNull();
     // The owner still clears it.
-    flush(() => fireEvent.click(row.querySelector(".row__remove")!));
+    flush(() => fireEvent.click(row.querySelector(".icon-btn--danger-hover")!));
     await waitFor(() => expect(space.memoryRemoves).toEqual([{ bot: "b1", memory: "mem3" }]));
   });
 
@@ -954,7 +958,7 @@ describe("App management", () => {
     await openBotTab(view, "memory");
 
     const row = memoryRow(view, "Keep replies short.");
-    flush(() => fireEvent.click(row.querySelector(".row__edit")!));
+    flush(() => fireEvent.click(row.querySelector('button[aria-label="Edit this memory entry"]')!));
     const editor = field<HTMLTextAreaElement>(view, "memory_edit_text");
     // The editor starts from the entry's own text.
     expect(editor.value).toBe("Keep replies short.");
@@ -987,7 +991,11 @@ describe("App management", () => {
     const view = await openBots();
     await openBotTab(view, "memory");
     flush(() =>
-      fireEvent.click(memoryRow(view, "Keep replies short.").querySelector(".row__edit")!),
+      fireEvent.click(
+        memoryRow(view, "Keep replies short.").querySelector(
+          'button[aria-label="Edit this memory entry"]',
+        )!,
+      ),
     );
     type(view, "memory_edit_text", "Keep replies brief.");
     space.refuse.memory_save = new ProtocolError("forbidden", "The Space does not allow that.");
@@ -1076,7 +1084,7 @@ describe("App management", () => {
     const view = await openBotLoading();
     await waitFor(() => expect(space.asked).toContain("memory_list"));
     await drain();
-    expect(element(view, ".bot-panel .page__empty").textContent).toBe("Loading the Bot…");
+    expect(element(view, ".bot-panel .bot-panel__loading").textContent).toBe("Loading the Bot…");
 
     // The memory changes after that answer, while the page has no Bot yet.
     space.memories = { b1: [memoryOf({ memory: "mem2", text: "New rule." })] };
@@ -1911,7 +1919,7 @@ describe("App management", () => {
     await waitFor(() => expect(element(view, ".roster")).toBeTruthy());
 
     // A Space with no Bot shows the roster's empty state.
-    expect(element(view, ".side-empty__title").textContent).toBe("No Bots yet");
+    expect(element(view, ".empty-state__title").textContent).toBe("No Bots yet");
     expect(view.baseElement.querySelector(".bot-panel")).toBeNull();
 
     // One section holds Providers and their Models: with no Provider, it says
@@ -2867,7 +2875,7 @@ describe("App management", () => {
 
     // The write goes out, and the read that would bring the rules back is held.
     space.holdRules("b1");
-    flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".row__remove")));
+    flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".icon-btn--danger-hover")));
     await waitFor(() => expect(space.ruleRemoves).toEqual(["rule1"]));
 
     // The User opens another Bot while the answer is still in flight.

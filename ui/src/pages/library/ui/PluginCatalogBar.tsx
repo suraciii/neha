@@ -3,6 +3,7 @@ import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
 import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
 import SearchInput from "@/shared/ui/SearchInput";
+import TabBar, { Tab } from "@/shared/ui/TabBar";
 import type { PluginsTab } from "../model/library";
 import "./PluginCatalogBar.css";
 
@@ -59,16 +60,6 @@ export default function PluginCatalogBar(props: PluginCatalogBarProps) {
   window.addEventListener("keydown", onShortcut);
   onCleanup(() => window.removeEventListener("keydown", onShortcut));
 
-  function onTabKeyDown(event: KeyboardEvent) {
-    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-    event.preventDefault();
-    const next: PluginsTab = props.tab === "discover" ? "added" : "discover";
-    props.onTab(next);
-    queueMicrotask(() => {
-      root?.querySelector<HTMLButtonElement>(`[data-plugins-tab-button="${next}"]`)?.focus();
-    });
-  }
-
   return (
     <div
       ref={(element) => {
@@ -91,35 +82,24 @@ export default function PluginCatalogBar(props: PluginCatalogBarProps) {
         onInput={props.onQuery}
       />
       <div class="catalog__tabs">
-        <div
-          class="tab-bar catalog__tab-bar"
-          role="tablist"
-          aria-label={t("plugins.tabs")}
-          onKeyDown={onTabKeyDown}
-        >
-          <button
-            type="button"
-            role="tab"
-            class="tab-pill"
-            aria-selected={props.tab === "discover" ? "true" : "false"}
-            tabindex={props.tab === "discover" ? 0 : -1}
+        <TabBar class="catalog__tab-bar" label={t("plugins.tabs")}>
+          <Tab
+            id="plugins-tab-discover"
             data-plugins-tab-button="discover"
+            selected={props.tab === "discover"}
             onClick={() => props.onTab("discover")}
           >
             {t("plugins.tab.discover")}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            class="tab-pill"
-            aria-selected={props.tab === "added" ? "true" : "false"}
-            tabindex={props.tab === "added" ? 0 : -1}
+          </Tab>
+          <Tab
+            id="plugins-tab-added"
             data-plugins-tab-button="added"
+            selected={props.tab === "added"}
             onClick={() => props.onTab("added")}
           >
             {t("plugins.tab.added")}
-          </button>
-        </div>
+          </Tab>
+        </TabBar>
         <button
           ref={(element) => {
             filterTrigger = element;

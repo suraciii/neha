@@ -16,6 +16,7 @@ import PasswordInput from "@/shared/ui/PasswordInput";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import { LoadingState } from "@/shared/ui/Spinner";
 import StatePill from "@/shared/ui/StatePill";
+import { TabPanel } from "@/shared/ui/TabBar";
 import VendorPicker from "@/shared/ui/VendorPicker";
 import type { AdminBillingController } from "../model/adminBillingActions";
 import type { AdminModelView, AdminPreviewModel, AdminUpdateModelInput } from "../model/hostTypes";
@@ -180,13 +181,7 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
   }
 
   return (
-    <div
-      id="host-admin-panel-models"
-      role="tabpanel"
-      aria-labelledby="host-admin-tab-models"
-      // biome-ignore lint/a11y/noNoninteractiveTabindex: WAI-ARIA tabpanel starts one tab stop in so keyboard users can reach its content from the tab.
-      tabindex={0}
-    >
+    <TabPanel id="host-admin-panel-models" labelledBy="host-admin-tab-models">
       <section class="host__section" aria-labelledby="host-admin-models-title">
         <div class="host__section-head">
           <div>
@@ -409,8 +404,7 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
               }
             >
               <div class="host__billing-grid">
-                <div class="field">
-                  <span class="field__label">{t("console.admin.models.providerVendor")}</span>
+                <Field label={t("console.admin.models.providerVendor")}>
                   <Show
                     when={props.billing.catalogVendors().length > 0}
                     fallback={
@@ -439,7 +433,7 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
                       onChange={setVendor}
                     />
                   </Show>
-                </div>
+                </Field>
                 <Field label={t("console.admin.models.providerKey")}>
                   <PasswordInput
                     name="deployment_provider_key"
@@ -648,6 +642,6 @@ export default function AdminModelsTab(props: AdminModelsTabProps) {
           />
         )}
       </Show>
-    </div>
+    </TabPanel>
   );
 }

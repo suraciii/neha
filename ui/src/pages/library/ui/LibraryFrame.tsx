@@ -43,7 +43,7 @@ export default function LibraryFrame(props: LibraryFrameProps) {
 
   return (
     <DialogShell
-      size="lg"
+      size="wide"
       ariaLabel={props.title}
       closeLabel={t("common.close")}
       expandable={!props.mobile}

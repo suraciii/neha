@@ -11,6 +11,7 @@ import Badge from "@/shared/ui/Badge";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
 import DialogShell from "@/shared/ui/DialogShell";
+import { Select } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import { MenuItem, MenuPanel, MenuSeparator } from "@/shared/ui/Menu";
@@ -521,9 +522,9 @@ export default function GroupMembers(props: GroupMembersProps) {
             </Badge>
           }
         >
-          <select
-            class="input group-members__role-select"
-            aria-label={t("group.members.subscriptionFor", {
+          <Select
+            class="group-members__role-select"
+            ariaLabel={t("group.members.subscriptionFor", {
               name: botName(id()),
             })}
             value={known.subscription ?? "mentions"}
@@ -537,7 +538,7 @@ export default function GroupMembers(props: GroupMembersProps) {
           >
             <option value="mentions">{t("group.members.subscription.mentions")}</option>
             <option value="new_threads">{t("group.members.subscription.new")}</option>
-          </select>
+          </Select>
         </Show>
         <Show when={canRevokeBot(id())}>
           <InlineConfirm
@@ -621,9 +622,9 @@ export default function GroupMembers(props: GroupMembersProps) {
                   </span>
                   <span class="group-members__name">{t("group.members.everyone")}</span>
                   <Show when={canManage()} fallback={<Badge>{roleLabel(everyone())}</Badge>}>
-                    <select
-                      class="input group-members__role-select"
-                      aria-label={t("group.members.roleFor", {
+                    <Select
+                      class="group-members__role-select"
+                      ariaLabel={t("group.members.roleFor", {
                         name: t("group.members.everyone"),
                       })}
                       value={everyone()}
@@ -637,7 +638,7 @@ export default function GroupMembers(props: GroupMembersProps) {
                     >
                       <option value="read">{t("group.role.read")}</option>
                       <option value="post">{t("group.role.post")}</option>
-                    </select>
+                    </Select>
                     <InlineConfirm
                       armed={revokeArmed() === "everyone"}
                       label={t("group.members.revoke")}
@@ -680,9 +681,8 @@ export default function GroupMembers(props: GroupMembersProps) {
             <For each={individualUsers()}>{(known) => memberRow(known)}</For>
             <Show when={canManage() && availableUsers().length > 0}>
               <div class="group-members__add">
-                <select
-                  class="input"
-                  aria-label={t("group.members.chooseUser")}
+                <Select
+                  ariaLabel={t("group.members.chooseUser")}
                   value={user()}
                   disabled={busy()}
                   onChange={(event) => {
@@ -694,7 +694,7 @@ export default function GroupMembers(props: GroupMembersProps) {
                   <For each={availableUsers()}>
                     {(known) => <option value={known.id}>{known.display_name}</option>}
                   </For>
-                </select>
+                </Select>
                 <Button
                   disabled={busy() || user() === ""}
                   onClick={() => {
@@ -726,9 +726,8 @@ export default function GroupMembers(props: GroupMembersProps) {
           <For each={botMembers()}>{(known) => botRow(known)}</For>
           <Show when={canManage() && availableBots().length > 0}>
             <div class="group-members__add">
-              <select
-                class="input"
-                aria-label={t("group.members.chooseBot")}
+              <Select
+                ariaLabel={t("group.members.chooseBot")}
                 value={bot()}
                 disabled={busy()}
                 onChange={(event) => {
@@ -740,7 +739,7 @@ export default function GroupMembers(props: GroupMembersProps) {
                 <For each={availableBots()}>
                   {(known) => <option value={known.id}>{botName(known.id)}</option>}
                 </For>
-              </select>
+              </Select>
               <Button
                 disabled={busy() || bot() === ""}
                 onClick={() => {

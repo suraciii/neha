@@ -408,7 +408,7 @@ describe("the roster's active Group", () => {
     const view = render(() => <Roster {...base} workspaceFailed onRetryWorkspace={retry} />);
     expect(view.container.textContent).toContain("Could not read Bots.");
     expect(view.container.textContent).not.toContain("No Bots yet");
-    const button = view.container.querySelector<HTMLButtonElement>(".side-empty__retry");
+    const button = view.container.querySelector<HTMLButtonElement>(".roster__empty button");
     expect(button?.textContent).toBe("Try again");
     flush(() => button && fireEvent.click(button));
     expect(retry).toHaveBeenCalledTimes(1);
@@ -426,7 +426,7 @@ describe("the roster's active Group", () => {
       />
     ));
     expect(view.container.textContent).toContain("This refresh did not finish.");
-    const button = view.container.querySelector<HTMLButtonElement>(".side-empty__retry");
+    const button = view.container.querySelector<HTMLButtonElement>(".roster__empty button");
     flush(() => button && fireEvent.click(button));
     expect(retry).toHaveBeenCalledTimes(1);
   });
@@ -435,7 +435,7 @@ describe("the roster's active Group", () => {
     const retry = vi.fn();
     const view = render(() => <Roster {...base} readFailed onRetryWorkspace={retry} />);
     expect(view.container.textContent).toContain("Could not read Bots.");
-    const button = view.container.querySelector<HTMLButtonElement>(".side-empty__retry");
+    const button = view.container.querySelector<HTMLButtonElement>(".roster__empty button");
     expect(button?.textContent).toBe("Try again");
     flush(() => button && fireEvent.click(button));
     expect(retry).toHaveBeenCalledTimes(1);

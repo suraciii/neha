@@ -6,6 +6,7 @@ import { toolDisplayName } from "@/shared/lib/tools";
 import { formatRunCost } from "@/shared/lib/usage";
 import Button from "@/shared/ui/Button";
 import Row from "@/shared/ui/DetailRow";
+import EmptyState from "@/shared/ui/EmptyState";
 import Icon from "@/shared/ui/Icon";
 import BotUsageGroup from "../BotUsageGroup";
 import "./ActivityTab.css";
@@ -220,9 +221,12 @@ export default function ActivityTab(props: ActivityTabProps) {
       </Show>
 
       <Show when={props.status() === "idle" && plan().length === 0}>
-        <div class="side-empty bot-panel__empty">
-          <p class="side-empty__text">{t("bot.activity.empty.text")}</p>
-        </div>
+        <EmptyState
+          size="sm"
+          align="start"
+          class="bot-panel__empty"
+          title={t("bot.activity.empty.text")}
+        />
       </Show>
 
       <Show when={props.active}>

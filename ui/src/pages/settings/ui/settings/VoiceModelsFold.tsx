@@ -18,9 +18,9 @@ import {
 import { t } from "@/shared/i18n";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
+import Disclosure from "@/shared/ui/Disclosure";
 import { Field, Select } from "@/shared/ui/Field";
 import { LoadingState } from "@/shared/ui/Spinner";
-import Fold from "./Fold";
 import "./SettingsGroup.css";
 
 // The select's own sentinel for "no override", separate from every Model value.
@@ -113,8 +113,7 @@ export default function VoiceModelsFold() {
     }
   }
 
-  function toggle() {
-    const next = !open();
+  function toggle(next: boolean) {
     setOpen(next);
     if (!next) stopPreviewIfCurrent();
     if (next && status() === "idle") void load();
@@ -288,98 +287,115 @@ export default function VoiceModelsFold() {
   }
 
   return (
-    <Fold label={t("settings.voice.title")} value={summary()} open={open()} onToggle={toggle}>
-      <div class="field">
-        <p class="field__hint">{t("settings.voice.note")}</p>
-        <Show when={status() === "error"}>
-          <Banner
-            tone="error"
-            retryLabel={t("common.retry")}
-            retryDisabled={status() === "loading"}
-            onRetry={() => void load()}
-          >
-            {t("settings.voice.loadFailed")}
-          </Banner>
-        </Show>
-        <Show when={status() === "loading" && config() === null}>
-          <LoadingState class="rows__empty" label={t("common.loading")} />
-        </Show>
-        <Show when={config()}>
-          {(result) => (
-            <>
-              <Show
-                when={result().available && result().models.length > 0}
-                fallback={<p class="field__hint">{t("settings.voice.guide")}</p>}
-              >
-                <Field label={t("settings.voice.selectLabel")} hint={autoHint(result())}>
-                  <Select
-                    name="dictation_voice_model"
-                    value={selectValue()}
-                    onChange={(event) => choose(event.currentTarget.value)}
-                  >
-                    <option value={AUTO}>{t("settings.voice.autoOption")}</option>
-                    <For each={result().models}>
-                      {(model) => <option value={optionValue(model)}>{optionLabel(model)}</option>}
-                    </For>
-                  </Select>
-                </Field>
-              </Show>
-              <div class="voice-models__speech" data-voice-section="speech">
+    <Disclosure
+      class="settings-fold"
+      summaryClass="settings-fold__summary"
+      open={open()}
+      onToggle={toggle}
+      summary={
+        <>
+          <span class="settings-fold__text">
+            <span class="settings-fold__label">{t("settings.voice.title")}</span>
+          </span>
+          <span class="settings-fold__value">{summary()}</span>
+        </>
+      }
+    >
+      <Show when={open()}>
+        <div class="voice-models__body">
+          <p class="field__hint">{t("settings.voice.note")}</p>
+          <Show when={status() === "error"}>
+            <Banner
+              tone="error"
+              retryLabel={t("common.retry")}
+              retryDisabled={status() === "loading"}
+              onRetry={() => void load()}
+            >
+              {t("settings.voice.loadFailed")}
+            </Banner>
+          </Show>
+          <Show when={status() === "loading" && config() === null}>
+            <LoadingState class="rows__empty" label={t("common.loading")} />
+          </Show>
+          <Show when={config()}>
+            {(result) => (
+              <>
                 <Show
-                  when={result().tts}
-                  fallback={<p class="field__hint">{t("settings.voice.guideTts")}</p>}
+                  when={result().available && result().models.length > 0}
+                  fallback={<p class="field__hint">{t("settings.voice.guide")}</p>}
                 >
-                  {(tts) => (
-                    <Show
-                      when={tts().available && tts().models.length > 0}
-                      fallback={<p class="field__hint">{t("settings.voice.guideTts")}</p>}
+                  <Field label={t("settings.voice.selectLabel")} hint={autoHint(result())}>
+                    <Select
+                      name="dictation_voice_model"
+                      value={selectValue()}
+                      onChange={(event) => choose(event.currentTarget.value)}
                     >
-                      <Field label={t("settings.voice.ttsLabel")} hint={ttsAutoHint(tts())}>
-                        <Select
-                          name="speech_voice_model"
-                          value={speechSelectValue()}
-                          onChange={(event) => chooseSpeech(event.currentTarget.value)}
-                        >
-                          <option value={AUTO}>{t("settings.voice.autoOption")}</option>
-                          <For each={tts().models}>
-                            {(model) => (
-                              <option value={optionValue(model)}>{optionLabel(model)}</option>
-                            )}
-                          </For>
-                        </Select>
-                      </Field>
-                      <div class="voice-models__preview">
-                        <Button
-                          variant="quiet"
-                          size="sm"
-                          icon={previewStatus() === "playing" ? "stop" : "play"}
-                          loading={previewStatus() === "loading"}
-                          disabled={previewStatus() === "loading"}
-                          onClick={togglePreview}
-                        >
-                          {previewLabel()}
-                        </Button>
-                        <Show when={previewStatus() === "failed"}>
-                          <p class="field__hint" role="status" aria-live="polite">
-                            {t("settings.voice.previewFailed")}
-                          </p>
-                        </Show>
-                      </div>
-                    </Show>
-                  )}
+                      <option value={AUTO}>{t("settings.voice.autoOption")}</option>
+                      <For each={result().models}>
+                        {(model) => (
+                          <option value={optionValue(model)}>{optionLabel(model)}</option>
+                        )}
+                      </For>
+                    </Select>
+                  </Field>
                 </Show>
-              </div>
-            </>
-          )}
-        </Show>
-        <Show when={config() !== null}>
-          <div>
-            <Button variant="link" disabled={status() === "loading"} onClick={() => void load()}>
-              {t("settings.voice.refresh")}
-            </Button>
-          </div>
-        </Show>
-      </div>
-    </Fold>
+                <div class="voice-models__speech" data-voice-section="speech">
+                  <Show
+                    when={result().tts}
+                    fallback={<p class="field__hint">{t("settings.voice.guideTts")}</p>}
+                  >
+                    {(tts) => (
+                      <Show
+                        when={tts().available && tts().models.length > 0}
+                        fallback={<p class="field__hint">{t("settings.voice.guideTts")}</p>}
+                      >
+                        <Field label={t("settings.voice.ttsLabel")} hint={ttsAutoHint(tts())}>
+                          <Select
+                            name="speech_voice_model"
+                            value={speechSelectValue()}
+                            onChange={(event) => chooseSpeech(event.currentTarget.value)}
+                          >
+                            <option value={AUTO}>{t("settings.voice.autoOption")}</option>
+                            <For each={tts().models}>
+                              {(model) => (
+                                <option value={optionValue(model)}>{optionLabel(model)}</option>
+                              )}
+                            </For>
+                          </Select>
+                        </Field>
+                        <div class="voice-models__preview">
+                          <Button
+                            variant="quiet"
+                            size="sm"
+                            icon={previewStatus() === "playing" ? "stop" : "play"}
+                            loading={previewStatus() === "loading"}
+                            disabled={previewStatus() === "loading"}
+                            onClick={togglePreview}
+                          >
+                            {previewLabel()}
+                          </Button>
+                          <Show when={previewStatus() === "failed"}>
+                            <p class="field__hint" role="status" aria-live="polite">
+                              {t("settings.voice.previewFailed")}
+                            </p>
+                          </Show>
+                        </div>
+                      </Show>
+                    )}
+                  </Show>
+                </div>
+              </>
+            )}
+          </Show>
+          <Show when={config() !== null}>
+            <div>
+              <Button variant="link" disabled={status() === "loading"} onClick={() => void load()}>
+                {t("settings.voice.refresh")}
+              </Button>
+            </div>
+          </Show>
+        </div>
+      </Show>
+    </Disclosure>
   );
 }

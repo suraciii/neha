@@ -1290,7 +1290,7 @@ export default function TaskDialog(props: TaskDialogProps) {
 
   return (
     <DialogShell
-      size="xl"
+      size="lg"
       class="task-dialog"
       layerClass="task-dialog-layer"
       data-task={currentTarget().task}

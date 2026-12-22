@@ -42,6 +42,7 @@ import { botModelReadiness } from "@/shared/lib/models";
 import Badge from "@/shared/ui/Badge";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
+import EmptyState from "@/shared/ui/EmptyState";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import { type MenuCloseReason, MenuItem, MenuPanel, MenuSeparator } from "@/shared/ui/Menu";
@@ -871,12 +872,18 @@ export default function Roster(props: RosterProps) {
               (props.activeGroup ?? null) === null
             }
           >
-            <div class="side-empty" role="alert">
-              <p class="side-empty__text">{t("roster.readFailed")}</p>
-              <Button size="sm" class="side-empty__retry" onClick={props.onRetryWorkspace}>
-                {t("boot.retry")}
-              </Button>
-            </div>
+            <EmptyState
+              size="sm"
+              align="start"
+              live
+              class="roster__empty"
+              title={t("roster.readFailed")}
+              action={
+                <Button size="sm" onClick={props.onRetryWorkspace}>
+                  {t("boot.retry")}
+                </Button>
+              }
+            />
           </Show>
           <Show when={naming()}>
             <NewBotForm
@@ -918,39 +925,38 @@ export default function Roster(props: RosterProps) {
               when={props.bots.length > 0}
               fallback={
                 (props.groups ?? []).length === 0 && unavailableChats().length === 0 ? (
-                  <div
-                    class="side-empty"
-                    role={props.workspaceFailed || props.readFailed ? "alert" : undefined}
-                  >
-                    <p class="side-empty__title">
-                      {props.workspaceFailed || props.readFailed
+                  <EmptyState
+                    size="sm"
+                    align="start"
+                    live={Boolean(props.workspaceFailed || props.readFailed)}
+                    class="roster__empty"
+                    title={
+                      props.workspaceFailed || props.readFailed
                         ? t("roster.failed.title")
-                        : t("roster.empty.title")}
-                    </p>
-                    <p class="side-empty__text">
-                      {props.workspaceFailed || props.readFailed
+                        : t("roster.empty.title")
+                    }
+                    description={
+                      props.workspaceFailed || props.readFailed
                         ? t("roster.failed.text")
-                        : t("roster.empty.text")}
-                    </p>
-                    <Show when={props.workspaceFailed || props.readFailed}>
-                      <Button size="sm" class="side-empty__retry" onClick={props.onRetryWorkspace}>
-                        {t("boot.retry")}
-                      </Button>
-                    </Show>
-                    <Show
-                      when={!props.workspaceFailed && !props.readFailed && props.onOpenComputers}
-                    >
-                      <Button
-                        size="sm"
-                        variant="primary"
-                        class="side-empty__action"
-                        data-open-computers
-                        onClick={() => props.onOpenComputers?.()}
-                      >
-                        {t("chat.pairing.action")}
-                      </Button>
-                    </Show>
-                  </div>
+                        : t("roster.empty.text")
+                    }
+                    action={
+                      props.workspaceFailed || props.readFailed ? (
+                        <Button size="sm" onClick={props.onRetryWorkspace}>
+                          {t("boot.retry")}
+                        </Button>
+                      ) : props.onOpenComputers ? (
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          data-open-computers
+                          onClick={() => props.onOpenComputers?.()}
+                        >
+                          {t("chat.pairing.action")}
+                        </Button>
+                      ) : undefined
+                    }
+                  />
                 ) : null
               }
             >

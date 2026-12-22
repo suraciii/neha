@@ -60,12 +60,12 @@ import Button from "@/shared/ui/Button";
 import DialogShell from "@/shared/ui/DialogShell";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
+import PageHeader from "@/shared/ui/PageHeader";
 import type {
   CustomProviderInput,
   ProviderConnectInput,
   ProviderPreviewInput,
 } from "@/shared/ui/ProviderConnectForm";
-import SubpageHeader from "@/shared/ui/SubpageHeader";
 import { effectiveSettingsSection, type SettingsSection } from "../model/route";
 import type {
   AdminComputer,
@@ -1001,7 +1001,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
       }
       titleId="settings-title"
       closeLabel={t("settings.close")}
-      size="lg"
+      size="wide"
       class="settings"
       busy={props.state.busy}
       closeDisabled={false}
@@ -1031,7 +1031,8 @@ export default function SettingsDialog(props: SettingsDialogProps) {
       headerActions={
         <>
           <Show when={!props.mobile}>
-            <SubpageHeader
+            <PageHeader
+              variant="subpage"
               class="settings__head"
               title={sectionHead()?.title ?? titleOf(active() ?? shown())}
               titleClass="settings__heading"
@@ -1039,7 +1040,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               backDisabled={sectionHead()?.backDisabled}
               backLabel={sectionHead()?.backLabel ?? t("settings.back")}
               backClass="settings__back"
-              action={sectionHead()?.action}
+              actions={sectionHead()?.action}
               actionClass="settings__actions"
             />
           </Show>

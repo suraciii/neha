@@ -1,7 +1,6 @@
 import { createMemo, For, Show } from "solid-js";
 import { t } from "@/shared/i18n";
-import { createCopyFeedback } from "@/shared/lib/interaction";
-import IconButton from "../IconButton";
+import CopyButton from "@/shared/ui/CopyButton";
 
 export interface CodeBlockProps {
   code: string;
@@ -35,9 +34,6 @@ function diffLineClass(line: string): string {
 
 export default function CodeBlock(props: CodeBlockProps) {
   let codeRef: HTMLElement | undefined;
-  const copyFeedback = createCopyFeedback({
-    fallbackElement: () => codeRef,
-  });
 
   const isDiff = () => isDiffLanguage(props.lang);
   const diffLines = createMemo(() =>
@@ -46,38 +42,19 @@ export default function CodeBlock(props: CodeBlockProps) {
       : [],
   );
 
-  const label = () =>
-    copyFeedback.state() === "copied"
-      ? t("chat.markdown.copied")
-      : copyFeedback.state() === "failed"
-        ? t("chat.markdown.copyFailed")
-        : t("chat.markdown.copyCode");
-
   return (
     <div class={isDiff() ? "md-code md-code--diff" : "md-code"} ref={props.ref}>
       <div class="md-code__head">
         <span class="md-code__lang">{props.lang || t("chat.markdown.code")}</span>
-        <IconButton
+        <CopyButton
           class="md-code__copy"
           size="sm"
-          icon={
-            copyFeedback.state() === "copied"
-              ? "check"
-              : copyFeedback.state() === "failed"
-                ? "alert"
-                : "copy"
-          }
-          label={label()}
-          data-state={copyFeedback.state()}
-          onClick={() => void copyFeedback.copy(props.code)}
+          value={props.code}
+          label={t("chat.markdown.copyCode")}
+          copiedLabel={t("chat.markdown.copied")}
+          failedLabel={t("chat.markdown.copyFailed")}
+          fallbackElement={() => codeRef}
         />
-        <span class="sr-only" role="status" aria-live="polite">
-          {copyFeedback.state() === "copied"
-            ? t("chat.markdown.copied")
-            : copyFeedback.state() === "failed"
-              ? t("chat.markdown.copyFailed")
-              : ""}
-        </span>
       </div>
       {/* biome-ignore lint/a11y/noNoninteractiveTabindex: horizontally scrollable code block takes focus so keyboard users can scroll wide lines. */}
       <pre tabindex="0">

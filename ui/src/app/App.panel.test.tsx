@@ -137,7 +137,9 @@ describe("the Bot details panel", () => {
       await waitFor(() => expect(element(view, ".computer__settings")).toBeTruthy());
       flush(() => fireEvent.click(element(view, ".computer__settings")));
       await waitFor(() =>
-        expect(element(view, ".bot-panel .page__empty").textContent).toBe("Loading the Bot…"),
+        expect(element(view, ".bot-panel .bot-panel__loading").textContent).toBe(
+          "Loading the Bot…",
+        ),
       );
       // The surface is there to leave, even before its rows are: Back
       // returns to the Chat, and no empty main area stands in for it.
@@ -466,7 +468,7 @@ describe("the Bot details panel", () => {
       await waitFor(() =>
         expect(space.asked.filter((name) => name === "bot_show")).toHaveLength(reads + 1),
       );
-      expect(element(view, ".bot-panel .page__empty").textContent).toBe("Loading the Bot…");
+      expect(element(view, ".bot-panel .bot-panel__loading").textContent).toBe("Loading the Bot…");
 
       // The held answer names Quill non-Primary. Deleting Scout starts a newer
       // guarded read, which must win when both answers arrive together.

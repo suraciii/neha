@@ -22,6 +22,7 @@ import InlineConfirm from "@/shared/ui/InlineConfirm";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import { LoadingState } from "@/shared/ui/Spinner";
 import StatePill from "@/shared/ui/StatePill";
+import { TabPanel } from "@/shared/ui/TabBar";
 import type { AdminBillingController } from "../model/adminBillingActions";
 import { invitationTime, statusLabel } from "../model/hostFormat";
 import HostedComputeCard from "./HostedComputeCard";
@@ -112,13 +113,7 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
     Object.fromEntries((usage()?.by_space ?? []).map((row) => [row.space_id, row.space_name]));
 
   return (
-    <div
-      id="host-admin-panel-credits"
-      role="tabpanel"
-      aria-labelledby="host-admin-tab-credits"
-      // biome-ignore lint/a11y/noNoninteractiveTabindex: WAI-ARIA tabpanel starts one tab stop in so keyboard users can reach its content from the tab.
-      tabindex={0}
-    >
+    <TabPanel id="host-admin-panel-credits" labelledBy="host-admin-tab-credits">
       <section class="host__section" aria-labelledby="host-admin-credits-title">
         <h2 id="host-admin-credits-title">{t("console.admin.credits.title")}</h2>
         <p class="host__muted">{t("console.admin.credits.hint")}</p>
@@ -754,6 +749,6 @@ export default function AdminCreditsTab(props: AdminCreditsTabProps) {
           )}
         </Show>
       </section>
-    </div>
+    </TabPanel>
   );
 }

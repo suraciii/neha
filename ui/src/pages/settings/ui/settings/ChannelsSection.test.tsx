@@ -484,9 +484,7 @@ describe("the WeChat channel section", () => {
     fireEvent.click(await waitFor(() => view.getByRole("button", { name: "Connect WeChat" })));
     await waitFor(() => expect(document.body.textContent).toContain("Waiting for scan…"));
 
-    const close = document.querySelector<HTMLButtonElement>(
-      ".channels-scan__head .subpage-head__back",
-    );
+    const close = document.querySelector<HTMLButtonElement>(".channels-scan__head .page__back");
     if (!close) throw new Error("no Back control on the QR scan page");
     const clear = vi.spyOn(globalThis, "clearInterval");
     fireEvent.click(close);
@@ -756,9 +754,7 @@ describe("the WeChat channel section", () => {
       expect(document.body.textContent).toContain("Creating QR code…");
 
       // Close the scan page before the refresh settles.
-      const close = document.querySelector<HTMLButtonElement>(
-        ".channels-scan__head .subpage-head__back",
-      );
+      const close = document.querySelector<HTMLButtonElement>(".channels-scan__head .page__back");
       if (!close) throw new Error("no Back control on the QR scan page");
       fireEvent.click(close);
       await vi.advanceTimersByTimeAsync(0);

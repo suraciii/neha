@@ -8,8 +8,8 @@ import { t } from "@/shared/i18n";
 import { knownLabs, LAB_COPY, type LabCopyEntry } from "@/shared/lib/flags";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
-import CheckRow from "@/shared/ui/CheckRow";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import SwitchRow from "@/shared/ui/SwitchRow";
 import "./SettingsGroup.css";
 
 export type LabsFlagsStatus = "idle" | "ready" | "error";
@@ -47,7 +47,7 @@ export default function LabsGroup(props: LabsGroupProps) {
   const copyMap = () => props.copyMap ?? LAB_COPY;
   const visible = createMemo(() => knownLabs(props.labs, copyMap()));
   // Key `<For>` by stable string key so updating one Lab's state keeps its
-  // CheckRow and Switch DOM nodes mounted in place without focus loss.
+  // SwitchRow and Switch DOM nodes mounted in place without focus loss.
   const visibleKeys = createMemo(() => visible().map((entry) => entry.lab.key));
   const entryFor = (key: string) => visible().find((entry) => entry.lab.key === key);
   const hasReadOnly = () => visible().some(({ lab }) => !lab.can_edit);
@@ -181,7 +181,7 @@ export default function LabsGroup(props: LabsGroupProps) {
                       const needsSpaceConfirm = () =>
                         lab().scope === "space" && props.memberCount > 1;
                       return (
-                        <CheckRow
+                        <SwitchRow
                           label={t(copy().title)}
                           note={rowNote(lab(), t(copy().description))}
                           name={`lab_${key}`}
@@ -235,7 +235,7 @@ export default function LabsGroup(props: LabsGroupProps) {
                           <Show when={isFailed()}>
                             <Banner tone="error">{t("settings.labs.saveError")}</Banner>
                           </Show>
-                        </CheckRow>
+                        </SwitchRow>
                       );
                     }}
                   </Show>

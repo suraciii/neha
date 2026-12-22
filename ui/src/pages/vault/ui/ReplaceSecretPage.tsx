@@ -11,10 +11,11 @@ import { isSecretField } from "@/shared/lib/vault";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
+import { Field } from "@/shared/ui/Field";
+import PageHeader from "@/shared/ui/PageHeader";
 import SubpageFormFoot from "@/shared/ui/SubpageFormFoot";
 import VaultFieldForm, { VaultSecretInput } from "@/shared/ui/VaultFieldForm";
 import { entrySchemaSide } from "../model/templates";
-import VaultPageHead from "./VaultPageHead";
 
 export interface VaultReplaceChange {
   value?: string;
@@ -91,7 +92,9 @@ export default function ReplaceSecretPage(props: {
   return (
     <>
       <Show when={props.showHead}>
-        <VaultPageHead
+        <PageHeader
+          variant="subpage"
+          backLabel={t("settings.back")}
           backDisabled={props.busy}
           title={t("vault.replace.title")}
           onBack={props.onBack}
@@ -113,10 +116,12 @@ export default function ReplaceSecretPage(props: {
           <Show
             when={secretSchema()}
             fallback={
-              <div class="field">
-                <label class="field__label" for="vault-replace-value">
-                  {t("vault.replace.legacy")}
-                </label>
+              <Field
+                label={t("vault.replace.legacy")}
+                forId="vault-replace-value"
+                hint={t("vault.replace.legacy.hint")}
+                hintId="vault-replace-value-hint"
+              >
                 <VaultSecretInput
                   id="vault-replace-value"
                   name="vault_replace_value"
@@ -129,10 +134,7 @@ export default function ReplaceSecretPage(props: {
                     setError(null);
                   }}
                 />
-                <span class="field__hint" id="vault-replace-value-hint">
-                  {t("vault.replace.legacy.hint")}
-                </span>
-              </div>
+              </Field>
             }
           >
             {(schema) => (

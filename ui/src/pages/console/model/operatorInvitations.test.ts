@@ -20,7 +20,6 @@ function controller(setError: (message: string | null) => void = () => {}) {
       setError,
       setNotice: () => {},
       invitationStatus: () => "pending",
-      refs: {},
     });
     return end;
   });

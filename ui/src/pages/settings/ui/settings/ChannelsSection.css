@@ -62,24 +62,12 @@
   }
 
   .channels-telegram__link-row {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: var(--sp-2);
     max-width: 100%;
-    padding: var(--sp-2) var(--sp-3);
-    border: 1px solid var(--line);
-    border-radius: var(--r-sm);
-    background: var(--sunken);
   }
 
   .channels-telegram__link {
-    min-width: 0;
     color: var(--ink);
-    font-family: var(--font-mono);
-    font-size: var(--text-sm);
     text-decoration: underline;
-    overflow-wrap: anywhere;
   }
 
   .channels-scan {

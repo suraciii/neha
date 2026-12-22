@@ -210,7 +210,7 @@ export default function DevicePushSetting(props: {
 
   return (
     <div class="settings-notifications__device">
-      <div class="detail-row detail-row--inline check-row">
+      <div class="detail-row detail-row--inline switch-row">
         <div class="detail-row__head">
           <span class="detail-row__label">{t("settings.notifications.device.title")}</span>
           <span class="detail-row__note" role="status">

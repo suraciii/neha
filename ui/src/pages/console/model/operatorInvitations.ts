@@ -2,13 +2,8 @@
 
 import { createSignal } from "solid-js";
 import { t } from "@/shared/i18n";
-import { createCopyFeedback } from "@/shared/lib/interaction";
 import { call } from "./hostApi";
 import type { CreatedInvitation, Invitation, InvitationsResponse } from "./hostTypes";
-
-export interface OperatorRefs {
-  inviteUrl?: HTMLInputElement;
-}
 
 export interface OperatorInvitationsDeps {
   busy: () => boolean;
@@ -16,7 +11,6 @@ export interface OperatorInvitationsDeps {
   setError: (message: string | null) => void;
   setNotice: (message: string | null) => void;
   invitationStatus: (invitation: Invitation) => "pending" | "used" | "expired";
-  refs: OperatorRefs;
 }
 
 export function createOperatorInvitations(deps: OperatorInvitationsDeps) {
@@ -24,10 +18,6 @@ export function createOperatorInvitations(deps: OperatorInvitationsDeps) {
   const [invitationQuota, setInvitationQuota] = createSignal("1");
   const [generated, setGenerated] = createSignal<CreatedInvitation | null>(null);
   const [armedRevoke, setArmedRevoke] = createSignal<string | null>(null);
-  const copyFeedback = createCopyFeedback({
-    resetOnFail: false,
-    fallbackElement: () => deps.refs.inviteUrl,
-  });
   // A sign-out may land while the invitation list is in flight; only the latest
   // read may publish.
   let invitationsGeneration = 0;
@@ -46,7 +36,6 @@ export function createOperatorInvitations(deps: OperatorInvitationsDeps) {
     invitationsGeneration += 1;
     setInvitations([]);
     setGenerated(null);
-    copyFeedback.reset();
     setArmedRevoke(null);
   }
 
@@ -59,7 +48,6 @@ export function createOperatorInvitations(deps: OperatorInvitationsDeps) {
         return;
       }
       setGenerated(null);
-      copyFeedback.reset();
       setArmedRevoke(null);
       const answer = await call<CreatedInvitation>("POST", "/api/host/invitations", { quota });
       setGenerated(answer);
@@ -79,12 +67,6 @@ export function createOperatorInvitations(deps: OperatorInvitationsDeps) {
     return answer.url;
   };
 
-  async function copyInvitation() {
-    const link = generatedLink();
-    if (!link) return;
-    await copyFeedback.copy(link);
-  }
-
   function revokeInvitation(invitation: Invitation) {
     if (deps.busy()) return;
     if (armedRevoke() !== invitation.id) {
@@ -97,7 +79,6 @@ export function createOperatorInvitations(deps: OperatorInvitationsDeps) {
       setInvitations((current) => current.filter((known) => known.id !== invitation.id));
       if (generated()?.invitation.id === invitation.id) {
         setGenerated(null);
-        copyFeedback.reset();
       }
       deps.setNotice(t("console.operator.revoked"));
     });
@@ -110,15 +91,12 @@ export function createOperatorInvitations(deps: OperatorInvitationsDeps) {
     setInvitationQuota,
     generated,
     setGenerated,
-    copyState: copyFeedback.state,
-    resetCopy: copyFeedback.reset,
     armedRevoke,
     setArmedRevoke,
     loadInvitations,
     resetInvitations,
     generateInvitation,
     generatedLink,
-    copyInvitation,
     revokeInvitation,
   };
 }

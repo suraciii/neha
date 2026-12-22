@@ -61,7 +61,7 @@ const DYNAMIC_STYLE_PROPERTIES = new Set(
 // General primitives: every shared/ui component that is not a domain
 // composite. Domain composites model a record or platform bridge.
 const GENERAL_PRIMITIVES = new Set(
-  "ActionMenu Avatar Badge Banner Brand Button CheckRow Checkbox CodeBlock Combobox CommandSnippet ConfirmDialog CopyButton DetailRow DialogShell Disclosure EmptyState Field FilterChip Icon IconButton InlineConfirm Kbd LocaleSwitch Markdown Menu Meter PageHeader PasswordInput Popover ProviderMark Radio SearchInput SegmentedControl Spinner StatePill SubpageFormFoot SubpageHeader Switch TabBar Tooltip VendorPicker VerificationCode".split(
+  "ActionMenu Avatar Badge Banner Brand Button Checkbox CodeBlock Combobox CommandSnippet ConfirmDialog CopyButton CopyableValue DetailRow DialogShell Disclosure EmptyState Field FilterChip Icon IconButton InlineConfirm Kbd LocaleSwitch Markdown Menu Meter PageHeader PasswordInput Popover ProviderMark Radio SearchInput SegmentedControl Spinner StatePill SubpageFormFoot Switch SwitchRow TabBar Tooltip VendorPicker VerificationCode".split(
     " ",
   ),
 );
@@ -137,14 +137,16 @@ function isClassAttribute(name: string): boolean {
 }
 
 // The primitive button vocabulary owned by Button/IconButton (and the retired
-// link button, whose shared replacement is Button variant="link").
+// link/row-action button classes).
 function isRawButtonClass(token: string): boolean {
   return (
     token === "btn" ||
     token.startsWith("btn--") ||
     token === "icon-btn" ||
     token.startsWith("icon-btn--") ||
-    token === "link-btn"
+    token === "link-btn" ||
+    token === "row__edit" ||
+    token === "row__remove"
   );
 }
 
@@ -372,6 +374,13 @@ function rawControlViolations(files: TsxFile[]): Violation[] {
     for (const element of jsxElements(file)) {
       const at = location(file, element.node);
       if (element.tag === "details") violations.push(`${at()} raw <details>: use Disclosure`);
+      if (
+        element.tag === "select" &&
+        !file.path.startsWith("shared/ui/Field/") &&
+        !file.path.startsWith("shared/ui/LocaleSwitch/")
+      ) {
+        violations.push(`${at()} raw <select>: use Select`);
+      }
       const spreadInfo = element.attributes.filter(isSpread).map((spread) => ({
         spread,
         object: objectProperties(evaluate(file, spread.argument)),

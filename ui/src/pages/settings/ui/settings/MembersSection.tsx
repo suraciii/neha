@@ -15,7 +15,7 @@ import Avatar from "@/shared/ui/Avatar";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import Disclosure from "@/shared/ui/Disclosure";
-import { Select } from "@/shared/ui/Field";
+import { Field, Select } from "@/shared/ui/Field";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import type { SettingsReadStatus } from "../../model/store";
 import type { SettingsSectionHead } from "../SettingsDialog";
@@ -998,8 +998,7 @@ export default function MembersSection(
               }}
             >
               <div class="settings-members__transfer-body">
-                <label class="field" for="members-transfer-to">
-                  <span class="field__label">{t("settings.people.transfer.to")}</span>
+                <Field label={t("settings.people.transfer.to")} forId="members-transfer-to">
                   <Select
                     id="members-transfer-to"
                     value={transferTo()?.local_user_id ?? ""}
@@ -1012,7 +1011,7 @@ export default function MembersSection(
                       )}
                     </For>
                   </Select>
-                </label>
+                </Field>
                 <Show when={transferTo()}>
                   {(entry) => (
                     <div class="panel__foot panel__foot--end">

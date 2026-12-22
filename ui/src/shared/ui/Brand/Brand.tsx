@@ -7,6 +7,7 @@ interface BrandProps {
   wordmarkOnly?: boolean;
   /** A standalone entry makes the mark the way back to its home page. */
   href?: string;
+  class?: string;
 }
 
 function BrandContents(props: BrandProps) {
@@ -40,7 +41,8 @@ function BrandContents(props: BrandProps) {
 }
 
 export default function Brand(props: BrandProps) {
-  const className = () => `brand ${props.compact ? "brand--compact" : ""}`;
+  const className = () =>
+    ["brand", props.compact ? "brand--compact" : "", props.class ?? ""].filter(Boolean).join(" ");
   return (
     <Show
       when={props.href}

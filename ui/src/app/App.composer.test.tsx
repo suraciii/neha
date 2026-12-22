@@ -1,6 +1,6 @@
 // The composer during a Run: it stays live, a sent Message queues behind it,
 // Stop ends the Run that works, and a queue shows its count.
-import { fireEvent, type render, screen, waitFor } from "@solidjs/testing-library";
+import { fireEvent, type render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Approval, Message } from "@/shared/api";
@@ -487,7 +487,11 @@ describe("App live composer", () => {
 
     await openSettingsSurface(view);
     flush(() => fireEvent.click(settingsSection(view, "Preferences")));
-    flush(() => fireEvent.click(screen.getByRole("button", { name: /While a Bot is working/ })));
+    const fold = Array.from(view.baseElement.querySelectorAll<HTMLElement>("summary")).find((el) =>
+      /While a Bot is working/.test(el.textContent ?? ""),
+    );
+    if (!fold) throw new Error("no While a Bot is working fold");
+    flush(() => fireEvent.click(fold));
     const queue = await waitFor(() => {
       const radio = view.baseElement.querySelector<HTMLInputElement>(
         'input[name="in_flight_mode"][value="queue"]',

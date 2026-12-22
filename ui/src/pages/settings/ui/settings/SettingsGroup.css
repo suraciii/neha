@@ -60,12 +60,12 @@
   /* A Space policy's confirmation belongs under its own row, not to the pane:
      it takes its own full-width line directly under that row. */
 
-  .settings-policies .check-row__feedback {
+  .settings-policies .switch-row__feedback {
     grid-column: 1 / -1;
     width: 100%;
   }
 
-  .settings-policies .check-row__feedback .inline-confirm {
+  .settings-policies .switch-row__feedback .inline-confirm {
     margin-top: var(--sp-1);
   }
 
@@ -76,20 +76,26 @@
   }
 
   .settings-fold__summary {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-3);
-    width: 100%;
-    min-height: var(--h-ctl-md);
+    gap: var(--sp-2);
     padding: var(--sp-3) 0;
     color: var(--ink);
-    text-align: start;
+  }
+
+  .settings-fold__summary:hover {
+    background: transparent;
+    color: var(--ink);
   }
 
   :where(html:not([data-touch])) .settings-fold__summary:is(:hover, :active),
   .settings-fold__summary[data-touch-press] {
     background: var(--ink-hover-soft);
+  }
+
+  .settings-fold .disclosure__summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-3);
   }
 
   .settings-fold__text {
@@ -110,28 +116,17 @@
   }
 
   .settings-fold__value {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
     flex: none;
     max-width: 50%;
     overflow: hidden;
     color: var(--ink-2);
     font-size: var(--text-md);
+    font-weight: 400;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .settings-fold__value .icon {
-    color: var(--ink-3);
-    transition: transform var(--dur-fast) var(--ease-soft);
-  }
-
-  .settings-fold--open .settings-fold__value .icon {
-    transform: rotate(180deg);
-  }
-
-  .settings-fold__body {
+  .settings-fold > .disclosure__content {
     padding: 0 0 var(--sp-2);
   }
 
@@ -147,6 +142,11 @@
       gap: var(--sp-2);
     }
 
+    .settings-fold .disclosure__summary {
+      align-items: flex-start;
+      gap: var(--sp-2);
+    }
+
     /* A phone keeps the whole chosen value: it wraps under the chevron instead
        of clipping the words that explain what is chosen. */
 
@@ -157,14 +157,8 @@
       overflow-wrap: anywhere;
     }
 
-    .settings-fold__value .icon {
+    .settings-fold .disclosure__chevron {
       margin-top: 2px;
-    }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .settings-fold__value .icon {
-      transition: none;
     }
   }
 }

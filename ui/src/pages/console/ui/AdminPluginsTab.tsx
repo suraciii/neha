@@ -15,6 +15,7 @@ import PasswordInput from "@/shared/ui/PasswordInput";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import { LoadingState } from "@/shared/ui/Spinner";
 import StatePill from "@/shared/ui/StatePill";
+import { TabPanel } from "@/shared/ui/TabBar";
 import { call } from "../model/hostApi";
 import type {
   AdminMcpOAuthClientInput,
@@ -552,13 +553,10 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
   });
 
   return (
-    <div
+    <TabPanel
       id="host-admin-panel-plugins"
       class="host__admin-stack"
-      role="tabpanel"
-      aria-labelledby="host-admin-tab-plugins"
-      // biome-ignore lint/a11y/noNoninteractiveTabindex: WAI-ARIA tabpanel starts one tab stop in so keyboard users can reach its content from the tab.
-      tabindex={0}
+      labelledBy="host-admin-tab-plugins"
     >
       <Show when={loading() && view() === null}>
         <LoadingState label={t("common.loading")} />
@@ -841,8 +839,10 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
             <p class="host__muted">{t("console.admin.plugins.discovery.hint")}</p>
           </div>
 
-          <div class="field">
-            <span class="field__label">{t("console.admin.plugins.discovery.directory")}</span>
+          <Field
+            label={t("console.admin.plugins.discovery.directory")}
+            hint={t("console.admin.plugins.discovery.directory.hint")}
+          >
             <SegmentedControl<DirectoryChoice>
               class="host__plugins-segmented"
               label={t("console.admin.plugins.discovery.directory")}
@@ -861,8 +861,7 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
               ]}
               onChange={chooseDirectory}
             />
-            <span class="field__hint">{t("console.admin.plugins.discovery.directory.hint")}</span>
-          </div>
+          </Field>
 
           <Show when={directoryKind() !== "off"}>
             <Field
@@ -1133,8 +1132,10 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
                 </Field>
               </div>
 
-              <div class="field">
-                <span class="field__label">{t("console.admin.plugins.oauth.authMethod")}</span>
+              <Field
+                label={t("console.admin.plugins.oauth.authMethod")}
+                hint={t("console.admin.plugins.oauth.authMethodHint")}
+              >
                 <SegmentedControl<OAuthAuthMethod>
                   class="host__plugins-segmented"
                   label={t("console.admin.plugins.oauth.authMethod")}
@@ -1156,8 +1157,7 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
                   ]}
                   onChange={chooseAuthMethod}
                 />
-                <span class="field__hint">{t("console.admin.plugins.oauth.authMethodHint")}</span>
-              </div>
+              </Field>
 
               <Field
                 label={t("console.admin.plugins.oauth.scopes")}
@@ -1222,6 +1222,6 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
           </div>
         </section>
       </Show>
-    </div>
+    </TabPanel>
   );
 }

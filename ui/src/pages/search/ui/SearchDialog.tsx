@@ -722,7 +722,7 @@ export default function SearchDialog(props: SearchDialogProps) {
       ariaLabel={t("search.title")}
       closeLabel={t("search.close")}
       hideClose
-      size="lg"
+      size="wide"
       class="search"
       layerClass="search__layer"
       rawBody

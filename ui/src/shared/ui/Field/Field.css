@@ -135,6 +135,7 @@
      textarea never inherits the single-line height. */
   .input--sm {
     height: var(--h-ctl-sm);
+    border-radius: var(--r-sm);
     font-size: var(--text-sm);
   }
 

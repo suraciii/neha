@@ -198,11 +198,11 @@ describe("DialogShell", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("offers an extra-wide task size and names itself from a heading in the body", () => {
+  it("offers a large reading size and names itself from a heading in the body", () => {
     const onClose = vi.fn();
     render(() => (
       <DialogShell
-        size="xl"
+        size="lg"
         labelledBy="task-heading"
         title="Fallback"
         closeLabel="Close"
@@ -214,9 +214,18 @@ describe("DialogShell", () => {
     ));
     const dialog = document.querySelector<HTMLElement>(".dialog");
     if (!dialog) throw new Error("no dialog");
-    expect(dialog.className).toContain("dialog--xl");
+    expect(dialog.className).toContain("dialog--lg");
     expect(dialog.getAttribute("aria-labelledby")).toBe("task-heading");
     expect(dialog.getAttribute("aria-label")).toBeNull();
+  });
+
+  it("offers a wide management surface size", () => {
+    render(() => (
+      <DialogShell size="wide" title="Library" closeLabel="Close" onClose={() => undefined}>
+        <p>Body</p>
+      </DialogShell>
+    ));
+    expect(document.querySelector(".dialog")?.className).toContain("dialog--wide");
   });
 
   it("lets the caller keep the dialog open on a scrim press", () => {

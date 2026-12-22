@@ -167,7 +167,7 @@ export default function FileLightbox(props: FileLightboxProps) {
     <DialogShell
       title={currentItem()?.name ?? props.name ?? ""}
       closeLabel={t("chat.file.close")}
-      size="lg"
+      size="wide"
       layerClass="file-lightbox"
       class="file-lightbox__dialog"
       rawBody

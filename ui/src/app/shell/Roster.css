@@ -141,7 +141,6 @@
 
   .spacechip__menu {
     width: min(288px, calc(100vw - 96px));
-    max-height: calc(100vh - 96px);
     overflow-y: auto;
     overscroll-behavior: contain;
   }
@@ -207,6 +206,10 @@
 
   .roster__entries {
     display: contents;
+  }
+
+  .roster__empty {
+    padding: var(--sp-4) var(--sp-2);
   }
 
   .roster__group-heading {

@@ -269,7 +269,8 @@ describe("SpaceComputersSection quotas", () => {
     const error = view.getByText(rangeMessage);
     const invalidInput = invalid === "perUser" ? inputs.perUser : inputs.perSpace;
     const validInput = invalid === "perUser" ? inputs.perSpace : inputs.perUser;
-    expect(error.closest("label")).toBe(invalidInput.closest("label"));
+    expect(error.closest(".field")).toBe(invalidInput.closest(".field"));
+    expect(error.closest(".field")).toBeTruthy();
     expect(invalidInput.getAttribute("aria-invalid")).toBe("true");
     expect(invalidInput.getAttribute("aria-describedby")).toBe(error.id);
     expect(validInput.getAttribute("aria-invalid")).toBeNull();

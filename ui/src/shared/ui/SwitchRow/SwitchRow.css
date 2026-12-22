@@ -1,0 +1,34 @@
+@layer primitives {
+  /* One switch row: label and note on the left, monochrome Switch end-aligned
+     on the right across desktop and phone viewports. */
+  .detail-row.switch-row {
+    gap: 2px var(--sp-5);
+    align-items: center;
+  }
+
+  .switch-row .detail-row__label {
+    font-weight: 500;
+  }
+
+  .switch-row .detail-row__value {
+    display: grid;
+    justify-items: end;
+    gap: 4px;
+  }
+
+  .switch-row .switch-row__feedback {
+    width: 100%;
+  }
+
+  @media (max-width: 900px) {
+    .detail-row.detail-row--inline.switch-row {
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+    }
+
+    .detail-row.detail-row--inline.switch-row .detail-row__value {
+      justify-items: end;
+      justify-self: end;
+    }
+  }
+}

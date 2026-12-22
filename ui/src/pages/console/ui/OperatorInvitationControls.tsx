@@ -4,7 +4,7 @@ import { createEffect, createSignal, createUniqueId, For, Show } from "solid-js"
 import { t } from "@/shared/i18n";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
-import CopyButton from "@/shared/ui/CopyButton";
+import CopyableValue from "@/shared/ui/CopyableValue";
 import EmptyState from "@/shared/ui/EmptyState";
 import { Field, Input } from "@/shared/ui/Field";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
@@ -29,13 +29,11 @@ export interface OperatorInvitationControlsProps {
   setArmedRevoke: (invitation: string | null) => void;
   revokeInvitation: (invitation: Invitation) => void;
   invitationStatus: (invitation: Invitation) => "pending" | "used" | "expired";
-  setInviteUrl: (element: HTMLInputElement) => void;
 }
 
 export default function OperatorInvitationControls(props: OperatorInvitationControlsProps) {
   const quotaHintId = createUniqueId();
   const [copyFailed, setCopyFailed] = createSignal(false);
-  let linkInput: HTMLInputElement | undefined;
   // A failure belongs to the link it happened on; a newly generated link
   // starts clean.
   createEffect(
@@ -76,29 +74,16 @@ export default function OperatorInvitationControls(props: OperatorInvitationCont
         {(link) => (
           <div class="host__generated">
             <Field label={t("console.operator.link")}>
-              <Input
-                ref={(element) => {
-                  linkInput = element;
-                  props.setInviteUrl(element);
-                }}
-                class="host__invite-url mono"
-                readonly
+              <CopyableValue
                 value={link()}
-                onFocus={(event) => event.currentTarget.select()}
-              />
-            </Field>
-            <p class="host__muted">{t("console.operator.once")}</p>
-            <div class="host__generated-actions">
-              <CopyButton
-                value={link()}
-                label={t("console.operator.copy")}
+                copyLabel={t("console.operator.copy")}
                 copiedLabel={t("console.operator.copied")}
                 failedLabel={t("console.operator.copy_failed")}
                 disabled={props.busy}
-                fallbackElement={() => linkInput}
                 onResult={(outcome) => setCopyFailed(outcome === "failed")}
               />
-            </div>
+            </Field>
+            <p class="host__muted">{t("console.operator.once")}</p>
             <Show when={copyFailed()}>
               <Banner tone="error">{t("console.operator.copy_failed")}</Banner>
             </Show>

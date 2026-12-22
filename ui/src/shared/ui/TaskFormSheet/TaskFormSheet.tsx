@@ -21,9 +21,12 @@ import {
 } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { plainPreview } from "@/shared/lib/format";
+import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
 import DialogShell from "@/shared/ui/DialogShell";
+import EmptyState from "@/shared/ui/EmptyState";
+import { Field, Input, Select, Textarea } from "@/shared/ui/Field";
 import "./TaskFormSheet.css";
 
 export interface TaskFormResult {
@@ -361,30 +364,26 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
         }}
       >
         <Show when={props.mode === "create"} fallback={<p class="task-form__root">{rootText()}</p>}>
-          <label class="field">
-            <span class="field__label">{t("task.create.name")}</span>
-            <textarea
-              class="input task-form__text"
-              ref={textInput}
+          <Field
+            label={t("task.create.name")}
+            error={titleError() ?? undefined}
+            errorId="task-form-error"
+          >
+            <Textarea
+              class="task-form__text"
+              ref={(element) => {
+                textInput = element;
+              }}
               name="task_text"
               rows={4}
               value={text()}
               placeholder={t("task.create.nameHint")}
-              aria-invalid={titleError() === null ? "false" : "true"}
-              aria-describedby={titleError() === null ? undefined : "task-form-error"}
               onInput={(event) => {
                 setTitleError(null);
                 setText(event.currentTarget.value);
               }}
             />
-            <Show when={titleError()}>
-              {(said) => (
-                <p class="field__error" id="task-form-error" role="alert">
-                  {said()}
-                </p>
-              )}
-            </Show>
-          </label>
+          </Field>
         </Show>
         <Show when={props.mode !== "create"}>
           <p class="field__hint">{t("task.create.rootHint")}</p>
@@ -392,29 +391,31 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
         <Show
           when={!chooseBoard() || writableBoards().length > 0}
           fallback={
-            <div class="task-form__empty" role="status">
-              <p class="task-form__empty-title">
-                {overviewCreate() ? t("task.create.noBoard") : t("task.promote.empty")}
-              </p>
-              <p class="field__hint">
-                {overviewCreate() ? t("task.create.noBoardHint") : t("task.promote.emptyHint")}
-              </p>
-              <Show when={props.onCreateBoard}>
-                <Button variant="quiet" type="button" onClick={requestBoard}>
-                  {t("boards.new")}
-                </Button>
-              </Show>
-            </div>
+            <EmptyState
+              class="task-form__empty"
+              size="sm"
+              align="start"
+              live
+              title={overviewCreate() ? t("task.create.noBoard") : t("task.promote.empty")}
+              description={
+                overviewCreate() ? t("task.create.noBoardHint") : t("task.promote.emptyHint")
+              }
+              action={
+                <Show when={props.onCreateBoard}>
+                  <Button variant="quiet" type="button" onClick={requestBoard}>
+                    {t("boards.new")}
+                  </Button>
+                </Show>
+              }
+            />
           }
         >
           <Show when={chooseBoard()}>
-            <label class="field">
-              <span class="field__label">
-                {overviewCreate() ? t("task.create.board") : t("task.promote.board")}
-              </span>
-              <select
-                class="input"
-                ref={boardSelect}
+            <Field label={overviewCreate() ? t("task.create.board") : t("task.promote.board")}>
+              <Select
+                ref={(element) => {
+                  boardSelect = element;
+                }}
                 name="task_board"
                 required
                 value={selectedBoardId()}
@@ -428,18 +429,28 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
                 <For each={writableBoards()}>
                   {(board) => <option value={board.board}>{board.name}</option>}
                 </For>
-              </select>
-            </label>
+              </Select>
+            </Field>
           </Show>
-          <label class="field">
-            <span class="field__label">{t("task.create.assignee")}</span>
-            <select
-              class="input"
-              ref={assigneeSelect}
+          <Field
+            label={t("task.create.assignee")}
+            hint={
+              needsAssignee() && !assigneeError()
+                ? bots().length === 0
+                  ? t("task.create.noAssignee")
+                  : t("task.create.assigneeHint")
+                : undefined
+            }
+            hintId="task-form-assignee-note"
+            error={needsAssignee() ? (assigneeError() ?? undefined) : undefined}
+            errorId="task-form-assignee-note"
+          >
+            <Select
+              ref={(element) => {
+                assigneeSelect = element;
+              }}
               name="task_assignee"
               value={assignee()}
-              aria-invalid={assigneeError() === null ? "false" : "true"}
-              aria-describedby={needsAssignee() ? "task-form-assignee-note" : undefined}
               onChange={(event) => {
                 setAssigneeError(null);
                 setAssignee(event.currentTarget.value);
@@ -456,34 +467,16 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
                 </Show>
               </Show>
               <For each={bots()}>{(bot) => <option value={bot.id}>{botLabel(bot)}</option>}</For>
-            </select>
-            <Show when={needsAssignee()}>
-              <Show
-                when={assigneeError()}
-                fallback={
-                  <p class="field__hint" id="task-form-assignee-note">
-                    {bots().length === 0
-                      ? t("task.create.noAssignee")
-                      : t("task.create.assigneeHint")}
-                  </p>
-                }
-              >
-                {(said) => (
-                  <p class="field__error" id="task-form-assignee-note" role="alert">
-                    {said()}
-                  </p>
-                )}
-              </Show>
-            </Show>
-          </label>
-          <label class="field">
-            <span class="field__label">{t("task.tags")}</span>
-            <input
-              class="input"
-              ref={tagsInput}
+            </Select>
+          </Field>
+          <Field label={t("task.tags")}>
+            <Input
+              ref={(element) => {
+                tagsInput = element;
+              }}
               name="task_tags"
-              type="text"
               list="task-form-tags"
+              type="text"
               value={tags()}
               placeholder={t("task.create.tagsHint")}
               onInput={(event) => setTags(event.currentTarget.value)}
@@ -491,7 +484,7 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
             <datalist id="task-form-tags">
               <For each={tagSuggestions()}>{(tag) => <option value={tag} />}</For>
             </datalist>
-          </label>
+          </Field>
           <Show when={needsTasks().length > 0}>
             <fieldset class="task-form__needs">
               <legend class="field__label">{t("task.needs")}</legend>
@@ -512,13 +505,7 @@ export default function TaskFormSheet(props: TaskFormSheetProps) {
             </fieldset>
           </Show>
         </Show>
-        <Show when={error()}>
-          {(said) => (
-            <p class="field__error" role="alert">
-              {said()}
-            </p>
-          )}
-        </Show>
+        <Show when={error()}>{(said) => <Banner tone="error">{said()}</Banner>}</Show>
       </DialogShell>
     </Show>
   );

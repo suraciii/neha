@@ -1080,22 +1080,6 @@
 }
 
 @layer pages {
-  .computers-add__address {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--sp-2);
-    min-width: 0;
-  }
-
-  .computers-add__address-value {
-    flex: 1 1 auto;
-    min-width: 0;
-    color: var(--ink-2);
-    font-size: var(--text-sm);
-    overflow-wrap: anywhere;
-  }
-
   .computers-add__hint-link {
     color: inherit;
     text-decoration: underline;

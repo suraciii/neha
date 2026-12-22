@@ -635,13 +635,21 @@ describe("ApprovalsSection exceptions", () => {
 });
 
 describe("ApprovalsSection Advanced rules", () => {
+  function advancedSummary(view: ReturnType<typeof renderSection>): HTMLElement {
+    const summary = Array.from(
+      view.container.querySelectorAll<HTMLElement>("summary.disclosure__trigger"),
+    ).find((element) => /Advanced/.test(element.textContent ?? ""));
+    if (!summary) throw new Error("no Advanced disclosure summary");
+    return summary;
+  }
+
   it("adds a deterministic shell rule for a Bot and tool", async () => {
     const onAddRule = vi.fn(async () => true);
     const view = renderSection({
       bots: [bot({ id: "b1", name: "Scout", owner: "u1" })],
       onAddRule,
     });
-    const summary = view.getByRole("button", { name: /Advanced/ });
+    const summary = advancedSummary(view);
     expect(summary.getAttribute("aria-expanded")).toBe("false");
     flush(() => fireEvent.click(summary));
     expect(summary.getAttribute("aria-expanded")).toBe("true");
@@ -678,7 +686,7 @@ describe("ApprovalsSection Advanced rules", () => {
       bots: [bot({ id: "b1", name: "Scout", owner: "u1" })],
       onAddRule,
     });
-    flush(() => fireEvent.click(view.getByRole("button", { name: /Advanced/ })));
+    flush(() => fireEvent.click(advancedSummary(view)));
     const form = view.container.querySelector<HTMLFormElement>("form.approvals-rule-form");
     if (!form) throw new Error("no Advanced rule form");
     const tool = form.querySelector<HTMLSelectElement>('select[name="rule_tool"]');
@@ -724,7 +732,7 @@ describe("ApprovalsSection Advanced rules", () => {
       ],
       onAddRule,
     });
-    flush(() => fireEvent.click(view.getByRole("button", { name: /Advanced/ })));
+    flush(() => fireEvent.click(advancedSummary(view)));
     const form = view.container.querySelector<HTMLFormElement>("form.approvals-rule-form");
     if (!form) throw new Error("no Advanced rule form");
     const target = form.querySelector<HTMLSelectElement>('select[name="rule_computer"]');

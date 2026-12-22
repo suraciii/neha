@@ -9,12 +9,14 @@ export interface TabPanelProps {
   tabIndex?: number;
   hidden?: boolean;
   class?: string;
+  ref?: (element: HTMLDivElement) => void;
   children?: JSX.Element;
 }
 
 export function TabPanel(props: TabPanelProps) {
   return (
     <div
+      ref={props.ref}
       role="tabpanel"
       id={props.id}
       class={["tab-panel", props.class ?? ""].filter(Boolean).join(" ")}

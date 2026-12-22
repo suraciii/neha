@@ -111,8 +111,7 @@ export default function AdminView(props: AdminViewProps) {
       <h2 id="host-admin-admission-title">{t("console.admin.admission.title")}</h2>
       <p class="host__muted">{t("console.admin.admission.hint")}</p>
       <form class="host__admission-form" onSubmit={submitAdmission}>
-        <div class="field host__admission-field">
-          <span class="field__label">{t("console.admin.admission.mode")}</span>
+        <Field label={t("console.admin.admission.mode")} class="host__admission-field">
           <SegmentedControl<RegistrationMode>
             label={t("console.admin.admission.mode")}
             value={draftMode()}
@@ -123,7 +122,7 @@ export default function AdminView(props: AdminViewProps) {
             ]}
             onChange={setDraftMode}
           />
-        </div>
+        </Field>
         <Show when={!props.singleSpace && draftMode() === "open"}>
           <Field label={t("console.admin.admission.quota")} class="host__admission-quota">
             <Input

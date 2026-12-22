@@ -27,19 +27,6 @@
     margin-top: var(--sp-6);
   }
 
-  .form__error {
-    display: flex;
-    align-items: flex-start;
-    gap: var(--sp-2);
-    padding: 10px var(--sp-3);
-    border: 1px solid var(--danger-line);
-    border-radius: var(--r-md);
-    background: var(--danger-soft);
-    color: var(--danger);
-    font-size: var(--text-sm);
-    line-height: 1.45;
-  }
-
   .field-row {
     display: grid;
     grid-template-columns: 1fr 1fr;
@@ -48,42 +35,10 @@
     row-gap: var(--gap-group);
   }
 
-  .chips {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--sp-2);
-  }
-
-  .side-empty {
-    padding: 22px 18px;
-  }
-
-  .side-empty__title {
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    font-weight: 500;
-  }
-
-  .side-empty__text {
-    margin-top: var(--sp-1);
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    line-height: 1.5;
-  }
-
-  .side-empty__retry {
-    margin-top: var(--sp-2);
-  }
-
-  .side-empty__action {
-    margin-top: var(--sp-2);
-  }
-
   /* ---------------------------------------------------------- management --- */
 
-  /* The Bot page and the Settings surface: one header, then the panels that hold
-   what the owner changes. The shell and its panels are the Chat's and the
-   setup steps', so a management page reads as the same product. */
+  /* The Bot page and the Settings surface: one header, then the sections that
+     hold what the owner changes. */
 
   .page {
     display: flex;
@@ -97,12 +52,6 @@
     margin: var(--sp-4) var(--gutter-page) 0;
   }
 
-  .page__empty {
-    margin: auto;
-    padding: var(--sp-7);
-    color: var(--ink-3);
-  }
-
   .page__body {
     /* The width already subtracts the page gutter, so the body keeps no
        horizontal padding beside it. */
@@ -111,11 +60,7 @@
     padding-bottom: 48px;
   }
 
-  .page__body > .panel:first-child {
-    margin-top: var(--sp-6);
-  }
-
-  /* A form inside a panel keeps the panel's own rhythm. */
+  /* A form inside a section keeps one rhythm. */
 
   .panel__form {
     display: grid;
@@ -187,47 +132,6 @@
     margin-top: 4px;
   }
 
-  .row__remove {
-    display: grid;
-    place-items: center;
-    width: var(--h-ctl-sm);
-    height: var(--h-ctl-sm);
-    flex: none;
-    border-radius: var(--r-sm);
-    color: var(--ink-3);
-    transition:
-      background var(--dur-fast) var(--ease-soft),
-      color var(--dur-fast) var(--ease-soft),
-      transform var(--dur-fast) var(--ease-soft);
-  }
-
-  .row__remove:hover:not(:disabled) {
-    background: var(--danger-soft);
-    color: var(--danger);
-  }
-
-  /* A row's edit control beside its removal: the same quiet target, but the ink
-   stays neutral because changing an entry is not a destructive act. */
-
-  .row__edit {
-    display: grid;
-    place-items: center;
-    width: var(--h-ctl-sm);
-    height: var(--h-ctl-sm);
-    flex: none;
-    border-radius: var(--r-sm);
-    color: var(--ink-3);
-    transition:
-      background var(--dur-fast) var(--ease-soft),
-      color var(--dur-fast) var(--ease-soft),
-      transform var(--dur-fast) var(--ease-soft);
-  }
-
-  .row__edit:hover:not(:disabled) {
-    background: var(--ink-hover-soft);
-    color: var(--ink);
-  }
-
   .rows__empty {
     color: var(--ink-4);
     font-size: var(--text-sm);
@@ -242,13 +146,6 @@
     line-height: 1.5;
   }
 
-  /* A press reads the same wherever it lands: every control gives one pixel. */
-
-  .row__edit:active:not(:disabled),
-  .row__remove:not(:disabled):active {
-    transform: translateY(1px);
-  }
-
   /* Screen-reader-only live announcements and accessible field labels. */
   .sr-only {
     position: absolute;
@@ -260,13 +157,6 @@
     clip-path: inset(50%);
     white-space: nowrap;
     border: 0;
-  }
-
-  .panel {
-    margin-top: var(--sp-4);
-    border: 1px solid var(--line);
-    border-radius: var(--r-lg);
-    background: var(--raised);
   }
 
   .panel__foot {
@@ -298,45 +188,11 @@
     letter-spacing: var(--tracking-tight);
   }
 
-  .facts {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 14px;
-  }
-
-  .fact {
-    display: grid;
-    gap: 3px;
-  }
-
-  .fact__label {
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-  }
-
-  .fact__value {
-    font-size: var(--text-sm);
-    overflow-wrap: anywhere;
-  }
-
-  /* ------------------------------------------------------------- shared --- */
-
-  .dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--ink-4);
-  }
-
   @media (max-width: 900px) {
     .page__body {
       /* A phone keeps the measure-capped column so the body and the head share
        their left edge at every width; only the bottom rhythm tightens. */
       padding-bottom: var(--sp-8);
-    }
-
-    .facts {
-      grid-template-columns: 1fr;
     }
 
     .panel__foot {
@@ -346,12 +202,6 @@
 
     .panel__foot .btn {
       width: 100%;
-    }
-
-    .row__edit,
-    .row__remove {
-      width: var(--h-ctl-md);
-      height: var(--h-ctl-md);
     }
   }
 

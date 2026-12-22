@@ -4,7 +4,7 @@ import type { Account, BoardView, Bot, Commands, Group, Message, User } from "@/
 import { t } from "@/shared/i18n";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import IconButton from "@/shared/ui/IconButton";
-import TabBar from "@/shared/ui/TabBar";
+import TabBar, { Tab, TabPanel } from "@/shared/ui/TabBar";
 import type { LibraryOrigin } from "../model/libraryOrigin";
 import BotLibrary from "./BotLibrary";
 import type { BotPanelEntry } from "./BotPanel";
@@ -96,33 +96,27 @@ export default function ChatSidebar(props: {
       <TabBar class="computer__tabs" label={t("bot.tabs")}>
         <For each={tabs}>
           {(name) => (
-            <button
-              type="button"
-              role="tab"
-              class="tab-pill"
+            <Tab
               id={`sidebar-${name}`}
-              aria-selected={props.tab === name ? "true" : "false"}
-              aria-controls={`sidebar-panel-${name}`}
-              tabindex={props.tab === name ? 0 : -1}
+              controls={`sidebar-panel-${name}`}
+              selected={props.tab === name}
               onClick={() => select(name)}
             >
               {t(`bot.tab.${name}`)}
-            </button>
+            </Tab>
           )}
         </For>
       </TabBar>
-      <div
-        role="tabpanel"
+      <TabPanel
         id="sidebar-panel-activity"
-        aria-labelledby="sidebar-activity"
+        labelledBy="sidebar-activity"
         hidden={props.tab !== "activity"}
       >
         {props.children}
-      </div>
-      <div
-        role="tabpanel"
+      </TabPanel>
+      <TabPanel
         id="sidebar-panel-library"
-        aria-labelledby="sidebar-library"
+        labelledBy="sidebar-library"
         hidden={props.tab !== "library"}
       >
         <Show when={props.tab === "library"}>
@@ -142,7 +136,7 @@ export default function ChatSidebar(props: {
             onLocate={props.onLocate}
           />
         </Show>
-      </div>
+      </TabPanel>
     </aside>
   );
 }

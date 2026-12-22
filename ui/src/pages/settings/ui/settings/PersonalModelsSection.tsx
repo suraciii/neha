@@ -16,12 +16,12 @@ import { modelEnabled, modelLabel } from "@/shared/lib/models";
 import Banner from "@/shared/ui/Banner";
 import EmptyState from "@/shared/ui/EmptyState";
 import IconButton from "@/shared/ui/IconButton";
+import PageHeader from "@/shared/ui/PageHeader";
 import ProviderConnectForm, {
   type CustomProviderInput,
   type ProviderConnectInput,
   type ProviderPreviewInput,
 } from "@/shared/ui/ProviderConnectForm";
-import SubpageHeader from "@/shared/ui/SubpageHeader";
 import { consumeModelConfig, modelConfigRequest } from "../../model/route";
 import type { SettingsReadStatus } from "../../model/store";
 import ModelConfigDialog from "../ModelConfigDialog";
@@ -418,7 +418,8 @@ export default function PersonalModelsSection(props: {
             }}
           >
             <Show when={!props.onHead}>
-              <SubpageHeader
+              <PageHeader
+                variant="subpage"
                 title={modelLabel(model())}
                 backLabel={t("settings.models.config.back")}
                 onBack={closeConfig}

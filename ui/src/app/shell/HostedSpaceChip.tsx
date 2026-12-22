@@ -9,11 +9,12 @@ import { createEffect, createSignal, createTrackedEffect, Show } from "solid-js"
 import { spaceInitial } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { readInvitationLink } from "@/shared/lib/domain";
-import { openShortcutLayer, type ShortcutLayer } from "@/shared/lib/interaction";
+import { openShortcutLayer } from "@/shared/lib/interaction";
 import { browserLocation } from "@/shared/lib/navigation";
 import Button from "@/shared/ui/Button";
+import { Input } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
-import Popover from "@/shared/ui/Popover";
+import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
 
 export interface HostedSpaceChipProps {
   // The name the deployment directory gives the Space, or null until the read
@@ -34,7 +35,6 @@ export default function HostedSpaceChip(props: HostedSpaceChipProps) {
   const [error, setError] = createSignal<string | null>(null);
   let menuPanel: HTMLDivElement | undefined;
   let chip: HTMLButtonElement | undefined;
-  let joinButton: HTMLButtonElement | undefined;
   let field: HTMLInputElement | undefined;
 
   // The directory's name, or the host until its answer lands. The host is the
@@ -59,28 +59,17 @@ export default function HostedSpaceChip(props: HostedSpaceChipProps) {
   function closeJoin() {
     setJoining(false);
     setError(null);
-    queueMicrotask(() => joinButton?.focus());
+    queueMicrotask(() => menuPanel?.querySelector<HTMLElement>("[data-spacejoin-toggle]")?.focus());
   }
 
-  // The menu is one keyboard layer: Escape leaves its inline invitation field
-  // first, then closes the menu and gives the chip its focus back.
+  // While the inline invitation field is open, Escape leaves it first and keeps
+  // the menu open underneath; a second Escape hits MenuPanel's own layer.
   createTrackedEffect(() => {
-    if (!open()) return;
-    let remove = () => {};
-    const layer = (): ShortcutLayer => ({
-      id: "space-menu",
-      close: () => {
-        if (joining()) {
-          closeJoin();
-          remove = openShortcutLayer(layer());
-          return;
-        }
-        setOpen(false);
-        queueMicrotask(() => chip?.focus());
-      },
+    if (!open() || !joining()) return;
+    return openShortcutLayer({
+      id: "space-join",
+      close: closeJoin,
     });
-    remove = openShortcutLayer(layer());
-    return () => remove();
   });
 
   function closeMenu() {
@@ -88,15 +77,6 @@ export default function HostedSpaceChip(props: HostedSpaceChipProps) {
     setJoining(false);
     setError(null);
   }
-
-  // The menu takes the keyboard when it opens, on its first action.
-  createEffect(
-    () => open(),
-    (shown) => {
-      if (!shown) return;
-      queueMicrotask(() => menuPanel?.querySelector<HTMLElement>('[role="menuitem"]')?.focus());
-    },
-  );
 
   // The invitation field takes the keyboard when the inline form folds out.
   createEffect(
@@ -123,32 +103,8 @@ export default function HostedSpaceChip(props: HostedSpaceChipProps) {
       return;
     }
     setError(null);
-    setOpen(false);
+    closeMenu();
     browserLocation.assign(link.url);
-  }
-
-  // Arrow keys move between the menu's actions, never out of its text field.
-  function onMenuKeydown(event: KeyboardEvent) {
-    const target = event.target;
-    if (target instanceof HTMLElement && target.closest("input") !== null) return;
-    const items = [
-      ...(event.currentTarget as HTMLElement).querySelectorAll<HTMLElement>(
-        '[role="menuitem"]:not([disabled])',
-      ),
-    ];
-    if (items.length === 0) return;
-    const at = items.indexOf(document.activeElement as HTMLElement);
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      event.preventDefault();
-      const next =
-        event.key === "ArrowDown"
-          ? (at + 1) % items.length
-          : (at - 1 + items.length) % items.length;
-      items[next]?.focus();
-    } else if (event.key === "Home" || event.key === "End") {
-      event.preventDefault();
-      items[event.key === "Home" ? 0 : items.length - 1]?.focus();
-    }
   }
 
   return (
@@ -169,69 +125,67 @@ export default function HostedSpaceChip(props: HostedSpaceChipProps) {
         <span class="spacechip__label">{name()}</span>
         <Icon name="chevron-down" size="sm" class="spacechip__caret" />
       </button>
-      <Popover
+      <MenuPanel
         anchor={chip}
         open={open()}
-        onClose={closeMenu}
-        escapeLayer={false}
+        onClose={(reason) => {
+          if (reason === "select") return;
+          closeMenu();
+        }}
+        retainFocusOnSelect
         minWidth={240}
         maxWidth={288}
-        role="menu"
         label={t("spaces.hosted.menu")}
-        class="action-menu spacechip__menu"
+        class="spacechip__menu"
         panelRef={(element) => {
           menuPanel = element;
         }}
-        onKeyDown={onMenuKeydown}
-        onFocusOut={(event) => {
-          const next = event.relatedTarget;
-          if (!(next instanceof Node)) return;
-          if (menuPanel?.contains(next) || chip?.contains(next)) return;
-          closeMenu();
-        }}
-      >
-        <div class="action-menu__head spacechip__head">
-          <span class="spacechip__heading">
-            <span class="spacemark spacemark--current" aria-hidden="true">
-              {spaceInitial(name())}
+        header={
+          <div class="action-menu__head spacechip__head">
+            <span class="spacechip__heading">
+              <span class="spacemark spacemark--current" aria-hidden="true">
+                {spaceInitial(name())}
+              </span>
+              <span class="action-menu__name spacechip__name">{name()}</span>
             </span>
-            <span class="action-menu__name spacechip__name">{name()}</span>
-          </span>
-          <span class="action-menu__role">
-            {t("spaces.hosted.subtitle", { host: host(), role: props.role })}
-          </span>
-        </div>
-        <a
-          class="action-menu__item"
-          role="menuitem"
+            <span class="action-menu__role">
+              {t("spaces.hosted.subtitle", { host: host(), role: props.role })}
+            </span>
+          </div>
+        }
+      >
+        <MenuItem
+          icon="repeat"
+          label={t("spaces.hosted.yourSpaces")}
           href={props.yourSpacesUrl}
-          onClick={() => setOpen(false)}
-        >
-          <Icon name="repeat" size="sm" />
-          {t("spaces.hosted.yourSpaces")}
-        </a>
-        <button
-          class="action-menu__item"
-          type="button"
-          role="menuitem"
-          ref={joinButton}
-          aria-expanded={joining() ? "true" : "false"}
-          onClick={startJoin}
-        >
-          <Icon name="plus" size="sm" />
-          {t("spaces.hosted.join")}
-        </button>
+          onSelect={closeMenu}
+        />
+        <MenuItem
+          icon="plus"
+          label={t("spaces.hosted.join")}
+          ariaExpanded={joining()}
+          data-spacejoin-toggle=""
+          onSelect={startJoin}
+        />
         <Show when={joining()}>
-          <form class="spacejoin" onSubmit={submitJoin}>
-            <input
-              class="input spacejoin__input"
+          <form
+            class="spacejoin"
+            onSubmit={submitJoin}
+            onKeyDown={(event) => {
+              if (event.key !== "Escape") event.stopPropagation();
+            }}
+          >
+            <Input
+              class="spacejoin__input"
               type="text"
               inputmode="url"
               autocomplete="off"
               spellcheck={false}
-              ref={field}
-              aria-label={t("spaces.join.placeholder")}
-              aria-invalid={error() === null ? undefined : "true"}
+              ref={(element) => {
+                field = element;
+              }}
+              ariaLabel={t("spaces.join.placeholder")}
+              ariaInvalid={error() !== null}
               placeholder={t("spaces.join.placeholder")}
               value={draft()}
               onInput={(event) => {
@@ -252,19 +206,16 @@ export default function HostedSpaceChip(props: HostedSpaceChipProps) {
             </div>
           </form>
         </Show>
-        <button
-          class="action-menu__item"
-          type="button"
-          role="menuitem"
-          onClick={() => {
-            setOpen(false);
+        <MenuItem
+          icon="gear"
+          label={t("spaces.hosted.settings")}
+          onSelect={() => {
+            closeMenu();
+            chip?.focus();
             props.onSettings();
           }}
-        >
-          <Icon name="gear" size="sm" />
-          {t("spaces.hosted.settings")}
-        </button>
-      </Popover>
+        />
+      </MenuPanel>
     </div>
   );
 }

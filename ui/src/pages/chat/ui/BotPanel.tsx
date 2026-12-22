@@ -54,7 +54,8 @@ import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
 import Row from "@/shared/ui/DetailRow";
 import DialogShell from "@/shared/ui/DialogShell";
-import { Input, Select } from "@/shared/ui/Field";
+import EmptyState from "@/shared/ui/EmptyState";
+import { Field, Input, Select, Textarea } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import PageHeader from "@/shared/ui/PageHeader";
 import Radio from "@/shared/ui/Radio";
@@ -1556,11 +1557,7 @@ export default function BotPanel(props: BotPanelProps) {
 
       <Show
         when={props.bot}
-        fallback={
-          <p class="page__empty" role="status">
-            {t("bot.loading")}
-          </p>
-        }
+        fallback={<EmptyState live class="bot-panel__loading" title={t("bot.loading")} />}
       >
         {(bot) => (
           <div
@@ -1607,12 +1604,12 @@ export default function BotPanel(props: BotPanelProps) {
                       when={isOwner()}
                       fallback={<h2 class="bot-settings__name-text">{bot().name}</h2>}
                     >
-                      <input
+                      <Input
                         class="bot-settings__name"
                         name="bot_name"
                         type="text"
-                        aria-label={t("bot.section.name")}
-                        aria-invalid={draft().name.trim() === "" ? "true" : undefined}
+                        ariaLabel={t("bot.section.name")}
+                        ariaInvalid={draft().name.trim() === ""}
                         maxlength={64}
                         autocomplete="off"
                         value={draft().name}
@@ -1681,10 +1678,8 @@ export default function BotPanel(props: BotPanelProps) {
                           </Show>
                         }
                       >
-                        <label class="field">
-                          <span class="field__label">{t("bot.settings.description")}</span>
-                          <input
-                            class="input"
+                        <Field label={t("bot.settings.description")}>
+                          <Input
                             name="bot_description"
                             type="text"
                             maxlength={280}
@@ -1713,7 +1708,7 @@ export default function BotPanel(props: BotPanelProps) {
                               }
                             }}
                           />
-                        </label>
+                        </Field>
                       </Show>
                       <Show when={descriptionError()}>
                         <p class="field__error" role="alert" data-bot-description-error>
@@ -1775,11 +1770,11 @@ export default function BotPanel(props: BotPanelProps) {
                         }
                       >
                         <div class="bot-settings__edit-note">
-                          <textarea
+                          <Textarea
                             class="bot-settings__instructions"
                             id="bot-instructions"
                             name="bot_instructions"
-                            aria-label={t("bot.settings.instructions")}
+                            ariaLabel={t("bot.settings.instructions")}
                             placeholder={t("bot.settings.instructions.placeholder")}
                             rows={2}
                             value={draft().instructions}
@@ -1790,8 +1785,9 @@ export default function BotPanel(props: BotPanelProps) {
                               setInstructionError(false);
                             }}
                             onBlur={() => {
-                              if (draft().instructions.trim() !== instructionSaved().trim())
+                              if (draft().instructions.trim() !== instructionSaved().trim()) {
                                 saveInline(commitInstructions);
+                              }
                             }}
                             onKeyDown={(event) => {
                               if (event.isComposing || event.keyCode === 229) return;

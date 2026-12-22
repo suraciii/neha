@@ -421,7 +421,7 @@ export default function InvitationsView(props: InvitationsViewProps) {
             </Show>
             <Show when={actionError()}>
               {(message) => (
-                <Banner tone="error" id={actionErrorId} class="form__error host__error">
+                <Banner tone="error" id={actionErrorId} class="host__error">
                   {message()}
                 </Banner>
               )}
@@ -458,7 +458,7 @@ export default function InvitationsView(props: InvitationsViewProps) {
               {t("console.invitations.link.action")}
             </Button>
             <Show when={error()}>
-              <Banner tone="error" id={linkErrorId} class="form__error host__error">
+              <Banner tone="error" id={linkErrorId} class="host__error">
                 {error()}
               </Banner>
             </Show>

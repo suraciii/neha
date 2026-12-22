@@ -14,12 +14,17 @@
     white-space: nowrap;
     transition:
       background-color var(--dur-fast) var(--ease-soft),
-      color var(--dur-fast) var(--ease-soft);
+      color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
   }
 
   .tab-pill:hover {
     background: var(--ink-hover-soft);
     color: var(--ink);
+  }
+
+  .tab-pill:active:not(:disabled) {
+    transform: translateY(1px);
   }
 
   .tab-pill.is-active,
