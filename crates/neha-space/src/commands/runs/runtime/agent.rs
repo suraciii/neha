@@ -24,11 +24,6 @@ async fn handoff_to_bot(
         let members = group_bot_members(&state, log.chat)?;
         resolve_handoff_target(&members, log.bot, to).map_err(LoopError::Record)?
     };
-    // A Handoff writes a Message, so it admits like every other write.
-    // The dispatched action already checked the acting Member.
-    log.admit_write(false)
-        .await
-        .map_err(|error| LoopError::Record(error.to_string()))?;
     let runtime = log.plane.runtime.clone();
     let token = {
         let state = log

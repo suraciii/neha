@@ -1493,11 +1493,6 @@ impl State {
         self.page_audience_readable(access, owner, chat, account)
     }
 
-    /// Returns whether one Page ACL lets the account read it.
-    pub fn page_acl_readable(&self, acl: &PageAcl, account: Id) -> bool {
-        self.page_audience_readable(&acl.access, acl.owner, acl.source_chat, account)
-    }
-
     fn page_audience_readable(
         &self,
         access: &PageAccess,

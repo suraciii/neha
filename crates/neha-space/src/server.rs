@@ -1094,25 +1094,6 @@ pub mod test_support {
         issue_test_session(running, account, subject).await
     }
 
-    /// Signs in an already projected test Membership after a restart.
-    pub async fn sign_in_account(running: &Running, account: neha::id::Id) -> serde_json::Value {
-        let subject = running
-            .server
-            .identity
-            .delegated_subject(account)
-            .await
-            .unwrap()
-            .expect("the test Account has a Control Plane subject");
-        let account = running
-            .server
-            .identity
-            .delegated_account(super::DELEGATED_ISSUER, &subject)
-            .await
-            .unwrap()
-            .expect("the test Membership exists");
-        issue_test_session(running, account, subject).await
-    }
-
     async fn issue_test_session(
         running: &Running,
         account: crate::identity::Account,

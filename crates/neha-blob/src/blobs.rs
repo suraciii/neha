@@ -190,10 +190,6 @@ pub struct Blobs {
     backend: Backend,
     #[cfg(feature = "test-support")]
     put_pause: std::sync::Mutex<Option<PutPause>>,
-    #[cfg(any(test, feature = "test-support"))]
-    plugin_archive_reads: std::sync::atomic::AtomicUsize,
-    #[cfg(any(test, feature = "test-support"))]
-    plugin_archive_stats: std::sync::atomic::AtomicUsize,
 }
 
 /// Where the bytes live.
@@ -308,10 +304,6 @@ impl Blobs {
                     backend: Backend::Local { root, scratch },
                     #[cfg(feature = "test-support")]
                     put_pause: std::sync::Mutex::new(None),
-                    #[cfg(any(test, feature = "test-support"))]
-                    plugin_archive_reads: std::sync::atomic::AtomicUsize::new(0),
-                    #[cfg(any(test, feature = "test-support"))]
-                    plugin_archive_stats: std::sync::atomic::AtomicUsize::new(0),
                 })
             }
             Storage::S3(storage) => Ok(Self {
@@ -319,10 +311,6 @@ impl Blobs {
                 backend: Backend::Remote,
                 #[cfg(feature = "test-support")]
                 put_pause: std::sync::Mutex::new(None),
-                #[cfg(any(test, feature = "test-support"))]
-                plugin_archive_reads: std::sync::atomic::AtomicUsize::new(0),
-                #[cfg(any(test, feature = "test-support"))]
-                plugin_archive_stats: std::sync::atomic::AtomicUsize::new(0),
             }),
         }
     }
@@ -369,10 +357,6 @@ impl Blobs {
             backend: Backend::Remote,
             #[cfg(feature = "test-support")]
             put_pause: std::sync::Mutex::new(None),
-            #[cfg(any(test, feature = "test-support"))]
-            plugin_archive_reads: std::sync::atomic::AtomicUsize::new(0),
-            #[cfg(any(test, feature = "test-support"))]
-            plugin_archive_stats: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
@@ -394,10 +378,6 @@ impl Blobs {
             backend: Backend::Remote,
             #[cfg(feature = "test-support")]
             put_pause: std::sync::Mutex::new(None),
-            #[cfg(any(test, feature = "test-support"))]
-            plugin_archive_reads: std::sync::atomic::AtomicUsize::new(0),
-            #[cfg(any(test, feature = "test-support"))]
-            plugin_archive_stats: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
@@ -900,23 +880,7 @@ impl Blobs {
         }
     }
 
-    /// Returns whether one installed Plugin archive exists, without reading it.
-    pub async fn plugin_archive_exists(&self, digest: &str) -> Result<bool, BlobsError> {
-        #[cfg(any(test, feature = "test-support"))]
-        self.plugin_archive_stats
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let key = plugin_key(digest)?;
-        match self.operator.stat(&key).await {
-            Ok(_) => Ok(true),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
-            Err(error) => Err(BlobsError::Backend(error)),
-        }
-    }
-
     async fn read_local_plugin_archive(&self, path: &Path) -> Result<Vec<u8>, BlobsError> {
-        #[cfg(any(test, feature = "test-support"))]
-        self.plugin_archive_reads
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut file = tokio::fs::File::open(path).await?;
         let metadata = file.metadata().await?;
         check_plugin_archive_size(metadata.len())?;
@@ -942,9 +906,6 @@ impl Blobs {
         key: &str,
         limit: u64,
     ) -> Result<Vec<u8>, BlobsError> {
-        #[cfg(any(test, feature = "test-support"))]
-        self.plugin_archive_reads
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let metadata = self.operator.stat(key).await.map_err(BlobsError::Backend)?;
         let length = metadata.content_length();
         if length > limit {
@@ -980,20 +941,6 @@ impl Blobs {
         }
 
         Ok(bytes)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn plugin_archive_reads(&self) -> usize {
-        self.plugin_archive_reads
-            .load(std::sync::atomic::Ordering::Relaxed)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn plugin_archive_stats(&self) -> usize {
-        self.plugin_archive_stats
-            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Reads the bytes stored under one digest of the record.

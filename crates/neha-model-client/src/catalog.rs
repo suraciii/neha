@@ -135,25 +135,6 @@ impl CatalogStore {
         }
     }
 
-    /// Opens the catalog with an explicit cache and an existing connection pool.
-    #[must_use]
-    pub fn with_cache_and_http(
-        config: &CatalogConfig,
-        cache: CatalogCache,
-        http: Arc<reqwest::Client>,
-    ) -> Self {
-        let slot = OnceLock::new();
-        let _ = slot.set(http);
-        Self {
-            security: SecurityPolicy::default(),
-            cache,
-            config: config.clone(),
-            http: Some(Arc::new(slot)),
-            loaded: Mutex::new(None),
-            fetching: tokio::sync::Mutex::new(()),
-        }
-    }
-
     /// Opens the catalog with an explicit cache and a lazily initialized shared pool.
     #[must_use]
     pub fn with_cache_and_lazy_http(

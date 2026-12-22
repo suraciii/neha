@@ -487,21 +487,6 @@ impl ColdStore {
         map_iter(&self.writes.standing_firings, &self.base.standing_firings)
     }
 
-    /// Iterates the loaded Vault uses and current in-batch writes.
-    pub fn vault_uses_iter(&self) -> impl Iterator<Item = (Id, Id)> + '_ {
-        self.base
-            .vault_uses
-            .iter()
-            .filter(move |key| !self.writes.vault_uses.contains_key(*key))
-            .copied()
-            .chain(
-                self.writes
-                    .vault_uses
-                    .iter()
-                    .filter_map(|(key, (inserted, _))| inserted.then_some(*key)),
-            )
-    }
-
     /// Consumes the overlay and exports one coalesced delta.
     #[must_use]
     pub fn into_delta(self) -> ColdDelta {

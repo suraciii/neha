@@ -900,7 +900,6 @@ pub trait ReadBackend: Send + Sync {
     /// snapshot and reports the snapshot's cursor. A snapshot that cannot
     /// prove a requested `(file, chat)` attachment fails closed rather than
     /// reading it as absent.
-    #[allow(dead_code)]
     fn read_cold(
         &self,
         _request: cold_read::ColdReadRequest,
@@ -1828,7 +1827,6 @@ impl StoreReader {
     }
 
     /// Reads the Files one commit batch may point-read from one snapshot.
-    #[allow(dead_code)]
     pub async fn read_cold(
         &self,
         request: cold_read::ColdReadRequest,

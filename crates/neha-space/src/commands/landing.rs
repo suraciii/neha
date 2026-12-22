@@ -183,14 +183,6 @@ pub(crate) async fn apply_invitation_landing(
     );
     let mut context = plane.context(command);
     context.management_held = true;
-    // A closed or frozen Space, or an inactive inviter that raced the read
-    // above, skips the Grant; the member has still joined safely.
-    if crate::commands::admit_write_gate(&context, inviter.id, false)
-        .await
-        .is_err()
-    {
-        return Ok(());
-    }
     let result = match grant {
         Grant::Board => crate::commands::board_grant_landing(
             CommandEnvelope {

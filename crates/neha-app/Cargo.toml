@@ -26,9 +26,9 @@ postgres = [
     "neha-deployment/postgres",
     "neha-space/postgres",
     "neha-record-sql/postgres",
-    "gateway",
+    "dep:neha-gateway",
+    "neha-gateway/postgres",
 ]
-gateway = ["dep:neha-gateway", "neha-gateway/postgres"]
 
 [[bin]]
 name = "neha"

@@ -1541,7 +1541,7 @@ impl Recorder for RunRecorder<'_> {
         }
         // A call the record already answered does not run again: a replay
         // returns the exact text the Model read the first time, even while a
-        // freeze would refuse a fresh write.
+        // fresh write would be refused for an inactive Member.
         if let Some(answer) = self.recorded_answer(step, call)? {
             return Ok(ToolOutput::full(answer));
         }
@@ -2024,7 +2024,7 @@ impl Recorder for RunRecorder<'_> {
         retain_tokens: u32,
     ) -> Result<Option<neha_loop::Compaction>, LoopError> {
         // A Subagent has no Chat history to compact: its context is only its
-        // delegated input, and Phase 1 leaves pruning to the loop.
+        // delegated input, and pruning stays with the loop.
         if self
             .log
             .state()

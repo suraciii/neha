@@ -2888,11 +2888,6 @@ async fn write_bot_tasks(
             return Err(ApiError::conflict("the Run already ended"));
         }
     }
-    // The dispatched action already checked the acting Member; this adds the
-    // Space-wide write freeze before any Task or Message is recorded.
-    let context = plane.context(Id::new());
-    super::admit_write_gate(&context, acting, false).await?;
-
     let (command, fingerprint) = match mode {
         BotTaskWriteMode::Single => {
             let command = Id::new();
@@ -3341,10 +3336,7 @@ pub(crate) async fn settle_from_bot(
         return Err(ApiError::forbidden("the Task belongs to another User"));
     }
     let owner = view.owner;
-    // The dispatched action already checked the acting Member; this adds the
-    // Space-wide write freeze before the Task's state is recorded.
     let context = plane.context(Id::new());
-    super::admit_write_gate(&context, acting, false).await?;
     let result = json!({"task": task_id, "state": target});
     let command = Id::new();
     // The Run settles its Task explicitly, so the child lanes it spawned must

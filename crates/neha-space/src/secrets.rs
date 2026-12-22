@@ -328,19 +328,6 @@ impl Secrets {
         Ok(())
     }
 
-    /// Removes a Provider key that no command recorded.
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn discard_provider_key(&self, provider: Id) {
-        if let Err(error) = self.store.delete_secret(provider_name(provider)).await {
-            tracing::warn!(
-                target: "neha::secrets",
-                event = "secret.delete_failed",
-                error = %error,
-                "a Provider key could not be removed"
-            );
-        }
-    }
-
     /// Opens a Provider's API key.
     pub async fn provider_key(&self, provider: Id) -> Result<String, SecretsError> {
         let name = provider_name(provider);
@@ -584,36 +571,6 @@ impl Secrets {
         let sealed = self.seal_named(&name, value.encode().as_bytes())?;
         self.store.put_secret(name, sealed).await?;
         Ok(())
-    }
-
-    /// Returns every secret value one server's credential slots hold.
-    ///
-    /// A caller compiles one secret set per scope; this reads the access token,
-    /// a refresh token, and the preconfigured client secret so a rotation
-    /// cannot leave one of them scrubbable.
-    pub async fn mcp_credential_secrets(
-        &self,
-        server: Id,
-        user: Option<Id>,
-    ) -> Result<Vec<String>, SecretsError> {
-        let mut values = Vec::new();
-        for name in [mcp_name(server, user), mcp_oauth_token_name(server, user)] {
-            let Some(sealed) = self.store.secret(&name).await? else {
-                continue;
-            };
-            let plain = self.open_named(&name, &sealed)?;
-            let stored = String::from_utf8(plain).map_err(|_| SecretsError::Corrupt)?;
-            match StoredMcpCredential::decode(&stored) {
-                Ok(credential) => values.extend(credential.secret_values()),
-                // A corrupt row is still a secret-shaped value; include the
-                // raw text so an answer cannot echo it.
-                Err(_) => values.push(stored),
-            }
-        }
-        if let Some(client) = self.mcp_oauth_client_secret(server).await? {
-            values.push(client.secret);
-        }
-        Ok(values)
     }
 
     /// Returns the one single-flight gate for a credential slot's refresh.
@@ -987,23 +944,6 @@ pub async fn open_secret_read_only_with_kek(
     String::from_utf8(plain)
         .map(Some)
         .map_err(|_| SecretsError::Corrupt)
-}
-
-/// Opens one named auxiliary secret without creating a master key, reading
-/// deployment mode and KEK from the environment.
-#[doc(hidden)]
-pub async fn open_secret_read_only(
-    home: &Home,
-    store: Arc<dyn neha_record_sql::store::RecordBackend>,
-    name: &str,
-) -> Result<Option<String>, SecretsError> {
-    let deployment = DeploymentMode::from_env()?;
-    let kek = if deployment == DeploymentMode::Local {
-        None
-    } else {
-        kek::from_env()?
-    };
-    open_secret_read_only_with_kek(home, store, name, deployment, kek.as_deref()).await
 }
 
 fn secret_aad(space_scope: &str, name: &str) -> Vec<u8> {

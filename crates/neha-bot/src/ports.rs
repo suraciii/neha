@@ -90,27 +90,16 @@ pub trait BotProcessManagerFactory: Send + Sync {
 pub struct NoopManagerFactory;
 
 impl BotProcessManagerFactory for NoopManagerFactory {
-    fn new_manager(&self, _computer: Id, scope: String) -> Arc<dyn BotProcessManager> {
-        Arc::new(NoopProcessManager::new(scope))
+    fn new_manager(&self, _computer: Id, _scope: String) -> Arc<dyn BotProcessManager> {
+        Arc::new(NoopProcessManager::default())
     }
 }
 
 /// A process manager that owns no process, for domain tests.
+#[derive(Default)]
 pub struct NoopProcessManager {
-    #[allow(dead_code)]
-    scope: String,
     events:
         std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedSender<neha::computer::SessionEvent>>>,
-}
-
-impl NoopProcessManager {
-    /// Builds one empty manager.
-    pub fn new(scope: impl Into<String>) -> Self {
-        Self {
-            scope: scope.into(),
-            events: std::sync::Mutex::new(None),
-        }
-    }
 }
 
 impl BotProcessManager for NoopProcessManager {

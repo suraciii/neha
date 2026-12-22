@@ -433,16 +433,6 @@ impl RunFlags {
         Self { values }
     }
 
-    /// Builds a snapshot with explicit flag overrides on top of compiled defaults.
-    #[must_use]
-    pub fn with_overrides(overrides: impl IntoIterator<Item = (FeatureFlag, bool)>) -> Self {
-        let mut snapshot = Self::compiled_defaults();
-        for (flag, enabled) in overrides {
-            snapshot.values.insert(flag, enabled);
-        }
-        snapshot
-    }
-
     /// Returns whether `flag` was enabled when this Run started.
     #[must_use]
     pub fn is_enabled(&self, flag: FeatureFlag) -> bool {

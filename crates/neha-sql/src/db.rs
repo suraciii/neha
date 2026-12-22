@@ -891,15 +891,6 @@ impl<'a> DbExec<'a> {
         }
     }
 
-    /// Borrows the underlying PostgreSQL connection and Space UUID for dialect-specific SQL.
-    #[cfg(feature = "postgres")]
-    pub fn pg_conn_mut(&mut self) -> Option<(&mut PgConnection, Option<Uuid>)> {
-        match self {
-            Self::Sqlite(_) => None,
-            Self::Postgres { conn, space_id } => Some((conn, *space_id)),
-        }
-    }
-
     /// Creates a [`Sql`] builder configured for this executor's dialect and
     /// optional Space scope without borrowing `self`.
     pub fn sql<'q>(&self) -> Sql<'q> {

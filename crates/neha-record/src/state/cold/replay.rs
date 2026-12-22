@@ -72,12 +72,6 @@ impl ReplayState {
         &mut self.cold
     }
 
-    /// Returns both halves mutably for a test that drives one reducer directly.
-    #[must_use]
-    pub fn parts_mut(&mut self) -> (&mut State, &mut ColdStore) {
-        (&mut self.hot, &mut self.cold)
-    }
-
     /// Returns the materialized cold snapshot.
     #[must_use]
     pub fn cold_snapshot(&self) -> ColdSnapshot {

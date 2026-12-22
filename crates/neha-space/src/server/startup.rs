@@ -411,13 +411,6 @@ impl SpaceOptions {
         self
     }
 
-    /// Sets the Hosted Computer worker mode for this Space open.
-    #[must_use]
-    pub fn with_workers(mut self, workers: WorkerPlan) -> Self {
-        self.workers = workers;
-        self
-    }
-
     /// Options for a Space that reads its deployment settings once from the environment.
     pub(crate) fn from_env(home: Home) -> Result<Self, ServerError> {
         let deployment = DeploymentMode::from_env()?;

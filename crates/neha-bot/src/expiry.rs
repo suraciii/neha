@@ -444,10 +444,6 @@ pub fn next_backoff(current: Duration) -> Duration {
     }
 }
 
-pub fn pending_expiries(state: &State) -> Vec<(Timestamp, DueRequest)> {
-    ExpirableWait::all_pending(state)
-}
-
 /// Collects all pending expirable waits combining Hot Questions with
 /// SQL-fetched pending Approvals and Vault requests.
 pub fn pending_expiries_with(
