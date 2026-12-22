@@ -13,6 +13,7 @@ import type {
 import { isOlderSeq } from "@/shared/lib/primitives";
 import type { CredentialSubmission } from "@/shared/lib/vault";
 import { isRequestAnswered } from "./credentials";
+import { createRefreshDebounce } from "./refreshDebounce";
 import type { RuntimeEpochs } from "./runtimeEpochs";
 import type { ChatState } from "./store";
 
@@ -54,7 +55,10 @@ export interface VaultRuntime {
   revisionsSnapshot(): Map<string, number>;
   revisionOf(id: string): number;
   isAnswered(request: string): boolean;
-  refreshVault(): Promise<VaultRefreshResult>;
+  /** Reads the Vault. A record-driven burst coalesces into one read; a
+   * caller that wants the answer now (Settings, an answer's confirmation)
+   * leaves `coalesce` unset. */
+  refreshVault(options?: { coalesce?: boolean }): Promise<VaultRefreshResult>;
   applyCredentialAnswer(
     request: string,
     answer: "saved" | "declined" | "granted",
@@ -176,7 +180,7 @@ export function createVaultRuntime(deps: VaultDeps): VaultRuntime {
   }
 
   // Reads the Vault again after the record says an entry or a request changed.
-  async function refreshVault(): Promise<VaultRefreshResult> {
+  async function readVaultRefresh(): Promise<VaultRefreshResult> {
     const request = ++vaultRequest;
     deps.updateSettings({ vaultStatus: "loading" });
     const list = await readVault();
@@ -188,6 +192,16 @@ export function createVaultRuntime(deps: VaultDeps): VaultRuntime {
     adoptVault(list);
     deps.updateSettings({ vaultStatus: "ready" });
     return "ready";
+  }
+
+  const coalescedVault = createRefreshDebounce<VaultRefreshResult>(
+    readVaultRefresh,
+    () => "superseded",
+  );
+
+  function refreshVault(options: { coalesce?: boolean } = {}): Promise<VaultRefreshResult> {
+    if (options.coalesce === true) return coalescedVault.schedule();
+    return readVaultRefresh();
   }
 
   // Applies an answer this page sent or heard about: the Card keeps the verdict,
@@ -354,6 +368,7 @@ export function createVaultRuntime(deps: VaultDeps): VaultRuntime {
       vaultRequest += 1;
       vaultRequestRevisions.clear();
       vaultRequestsRevision = 0;
+      coalescedVault.reset();
     },
   };
 }

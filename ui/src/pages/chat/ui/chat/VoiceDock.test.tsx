@@ -374,13 +374,38 @@ describe("VoiceDock", () => {
     expect(dock.view.container.textContent).toContain("No speech was picked up.");
   });
 
-  it("moves the level meter with the capture level", () => {
+  it("scales the waveform bars with the capture level without writing height", () => {
     const dock = mount();
-    const bar = () =>
-      dock.view.container.querySelector<HTMLElement>(".voice-dock__bar")?.style.height ?? "";
-    const quiet = bar();
+    const bars = () =>
+      Array.from(dock.view.container.querySelectorAll<HTMLElement>(".voice-dock__bar"));
+    const transforms = () => bars().map((bar) => bar.style.transform);
+
+    // Silence keeps the 20% floor the former 4px min-height gave every bar.
+    const quiet = transforms();
+    expect(quiet).toEqual([
+      "scaleY(0.2)",
+      "scaleY(0.2)",
+      "scaleY(0.2)",
+      "scaleY(0.2)",
+      "scaleY(0.2)",
+    ]);
+    expect(bars().every((bar) => bar.style.height === "")).toBe(true);
+
+    // A loud level grows each bar in proportion to its wave factor, the same
+    // rendered height the old percentage `height` gave it.
     dock.setLevel({ rms: 0.5, peak: 0.8 });
-    expect(bar()).not.toBe(quiet);
+    expect(transforms()).toEqual([
+      "scaleY(0.63)",
+      "scaleY(0.88)",
+      "scaleY(1)",
+      "scaleY(0.82)",
+      "scaleY(0.59)",
+    ]);
+    expect(bars().every((bar) => bar.style.height === "")).toBe(true);
+
+    // Quieter frames shrink back down rather than staying at the peak.
+    dock.setLevel({ rms: 0.02, peak: 0.1 });
+    expect(transforms()).not.toEqual(quiet);
   });
 
   it("moves focus into the dock and hangs up on Escape", async () => {

@@ -1,6 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import {
   createEffect,
+  createMemo,
   createSignal,
   createTrackedEffect,
   For,
@@ -274,6 +275,70 @@ export default function Roster(props: RosterProps) {
   let peekHideTimer: ReturnType<typeof setTimeout> | undefined;
   let suppressPeekFocus = false;
   let list: HTMLDivElement | undefined;
+  // The props the roster draws, indexed once per change instead of scanning a
+  // list for every row on every render. A map keeps the first entry for a key,
+  // the same entry a linear `find` answered with.
+  const botsById = createMemo(() => {
+    const map = new Map<string, Bot>();
+    let primaryId: string | null = null;
+    for (const bot of props.bots) {
+      if (!map.has(bot.id)) map.set(bot.id, bot);
+      if (primaryId === null && bot.primary) primaryId = bot.id;
+    }
+    return { map, primaryId };
+  });
+  const chatsByBot = createMemo(() => {
+    const map = new Map<string, Chat>();
+    for (const chat of props.chats) {
+      if (!map.has(chat.bot)) map.set(chat.bot, chat);
+    }
+    return map;
+  });
+  const usersById = createMemo(() => {
+    const map = new Map<string, User>();
+    for (const user of props.users ?? []) {
+      if (!map.has(user.id)) map.set(user.id, user);
+    }
+    return map;
+  });
+  const groupsById = createMemo(() => {
+    const map = new Map<string, Group>();
+    for (const group of props.groups ?? []) {
+      if (!map.has(group.id)) map.set(group.id, group);
+    }
+    return map;
+  });
+  const attentionByConversation = createMemo(() => {
+    const map = new Map<string, AttentionEntry>();
+    for (const entry of props.attention) {
+      const id = entry.conversation?.id;
+      if (id !== undefined && !map.has(id)) map.set(id, entry);
+    }
+    return map;
+  });
+  const attentionByBotGroup = createMemo(() => {
+    const map = new Map<string, AttentionEntry>();
+    for (const entry of props.attention) {
+      if (entry.bot === null || entry.conversation === null) continue;
+      if (!isGroup(entry.conversation) || map.has(entry.bot)) continue;
+      map.set(entry.bot, entry);
+    }
+    return map;
+  });
+  const boardsById = createMemo(() => {
+    const map = new Map<string, BoardView>();
+    for (const board of [...(props.boards ?? []), ...(props.archivedBoards ?? [])]) {
+      if (!map.has(board.board)) map.set(board.board, board);
+    }
+    return map;
+  });
+  // A Chat whose Bot is no longer usable keeps its place after the Bot rows.
+  // The identifier order is the same ordinal order the Bot rows use.
+  const unavailableChats = createMemo(() =>
+    props.chats
+      .filter((chat) => chat.bot_usable === false)
+      .sort((left, right) => compareBotIds(left.id, right.id)),
+  );
   // One entry, three real counts: each group's own number, with the next
   // action as a quiet secondary hint. A mixed total never stands in for
   // waiting requests.
@@ -406,12 +471,13 @@ export default function Roster(props: RosterProps) {
   // archived ones on request. The Board section renders it; the scroll effect
   // below also needs to know whether the active Board is listed.
   const [showArchivedBoards, setShowArchivedBoards] = createSignal(false);
-  const hasActiveBoards = () => (props.boards ?? []).length > 0;
   const hasArchivedBoards = () => (props.archivedBoards ?? []).length > 0;
-  const boardRows = () =>
+  const visibleBoards = createMemo(() =>
     showArchivedBoards() && hasArchivedBoards()
       ? (props.archivedBoards ?? [])
-      : (props.boards ?? []);
+      : (props.boards ?? []),
+  );
+  const visibleBoardIds = createMemo(() => new Set(visibleBoards().map((known) => known.board)));
   createEffect(
     () => hasArchivedBoards(),
     (archived) => {
@@ -428,16 +494,14 @@ export default function Roster(props: RosterProps) {
     () => {
       const boardId = props.activeBoardId;
       if (boardId) {
-        const listed =
-          (hasActiveBoards() || hasArchivedBoards()) &&
-          boardRows().some((known) => known.board === boardId);
+        const listed = visibleBoardIds().has(boardId);
         return listed ? `board:${boardId}` : null;
       }
       const groupId = props.activeGroup?.id;
       const chatId = props.activeChat?.id;
       const id = groupId ?? chatId;
       const listed = groupId
-        ? (props.groups ?? []).some((group) => group.id === groupId)
+        ? groupsById().has(groupId)
         : chatId !== null && chatId !== undefined
           ? props.bots.length > 0 || unavailableChats().length > 0
           : false;
@@ -513,10 +577,7 @@ export default function Roster(props: RosterProps) {
   // The Chat this page holds for one Bot. A Bot's Chat exists for as long as
   // the Bot does, so a Chat the page has not read yet is still named by it.
   function chatOf(bot: Bot): Chat | null {
-    return (
-      props.chats.find((chat) => chat.bot === bot.id) ??
-      (props.activeChat?.bot === bot.id ? props.activeChat : null)
-    );
+    return chatsByBot().get(bot.id) ?? (props.activeChat?.bot === bot.id ? props.activeChat : null);
   }
 
   // The owner of a Bot this User does not own, by the name the Space lists. An
@@ -524,10 +585,7 @@ export default function Roster(props: RosterProps) {
   // name.
   function ownerOf(bot: Bot): string | null {
     if (bot.owner === props.account.id) return null;
-    return (
-      (props.users ?? []).find((known) => known.id === bot.owner)?.display_name ??
-      t("roster.shared")
-    );
+    return usersById().get(bot.owner)?.display_name ?? t("roster.shared");
   }
 
   // The one state a row says, from the client's shared precedence: an unanswered
@@ -610,14 +668,6 @@ export default function Roster(props: RosterProps) {
     const recorded = props.previews[chat.id];
     if (!recorded || !("text" in recorded) || recorded.at === undefined) return null;
     return timeOfDay(recorded.at);
-  }
-
-  // A Chat whose Bot is no longer usable keeps its place after the Bot rows.
-  // The identifier order is the same ordinal order the Bot rows use.
-  function unavailableChats() {
-    return props.chats
-      .filter((chat) => chat.bot_usable === false)
-      .sort((left, right) => compareBotIds(left.id, right.id));
   }
 
   // A workspace view replaces the conversation and owns the selected mark.
@@ -708,13 +758,13 @@ export default function Roster(props: RosterProps) {
         props.activeGroup?.id,
         workspaceOpen(),
         props.mobile,
-        props.bots.find((bot) => bot.primary)?.id,
+        botsById().primaryId,
       ] as const,
     () => closePeek(),
   );
 
   function chatBotName(chat: Chat): string {
-    return chat.bot_name ?? props.bots.find((bot) => bot.id === chat.bot)?.name ?? t("chat.title");
+    return chat.bot_name ?? botsById().map.get(chat.bot)?.name ?? t("chat.title");
   }
 
   function open(bot: Bot, chat: Chat | null, waiting?: AttentionEntry) {
@@ -908,11 +958,7 @@ export default function Roster(props: RosterProps) {
   const boardMenuBoard = () => {
     const menu = rowMenu();
     if (menu?.kind !== "board") return null;
-    return (
-      [...(props.boards ?? []), ...(props.archivedBoards ?? [])].find(
-        (known) => known.board === menu.id,
-      ) ?? null
-    );
+    return boardsById().get(menu.id) ?? null;
   };
   // A Bot, Group, or Board removed by another client while its row menu is
   // open closes the menu instead of leaving a dead anchor and stranded state.
@@ -1235,19 +1281,12 @@ export default function Roster(props: RosterProps) {
                   const chat = () => chatOf(bot);
                   const entry = () => {
                     const known = chat();
-                    const own = known
-                      ? props.attention.find((candidate) => candidate.conversation?.id === known.id)
-                      : undefined;
+                    const own = known ? attentionByConversation().get(known.id) : undefined;
                     if (own) return own;
                     // A request may wait in a Group this Bot works in. The
                     // authoritative entry's bot names the row, so a Group
                     // Question, credential request, or takeover still marks it.
-                    return props.attention.find(
-                      (candidate) =>
-                        candidate.bot === bot.id &&
-                        candidate.conversation !== null &&
-                        isGroup(candidate.conversation),
-                    );
+                    return attentionByBotGroup().get(bot.id);
                   };
                   const state = () => stateOf(bot, chat(), entry());
                   const active = () =>
@@ -1617,8 +1656,7 @@ export default function Roster(props: RosterProps) {
               </Show>
               <For each={props.groups ?? []}>
                 {(group) => {
-                  const entry = () =>
-                    props.attention.find((known) => known.conversation?.id === group.id);
+                  const entry = () => attentionByConversation().get(group.id);
                   const press = rowPressHandlers(
                     "group",
                     () => group.id,

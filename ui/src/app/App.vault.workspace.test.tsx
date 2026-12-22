@@ -1091,6 +1091,8 @@ describe("App Vault workspace", () => {
     await waitFor(() => expect(button(view, "Remove entry?")).toBeTruthy());
     flush(() => fireEvent.click(button(view, "Remove entry?")));
     await waitFor(() => expect(rows(view)).toHaveLength(0));
+    // The record's refresh runs after its coalescing window closes.
+    await waitFor(() => expect(listReads()).toBe(2));
     await settle();
     // The record refreshed the shared listing; the page did not read it again.
     expect(listReads()).toBe(2);

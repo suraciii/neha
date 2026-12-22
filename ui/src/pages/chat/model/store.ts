@@ -590,11 +590,7 @@ export function answerApproval(
 export function showQuestion(setChat: ChatSetter, question: QuestionView) {
   setChat((draft) => {
     const known = draft.questions[question.question];
-    if (!known)
-      draft.questions = {
-        ...draft.questions,
-        [question.question]: { ...question },
-      };
+    if (!known) draft.questions[question.question] = { ...question };
     else {
       // A Message can arrive just before its requested event. Fill in the
       // request's metadata without replacing a newer answer or outcome.
@@ -614,22 +610,14 @@ export function decideQuestion(
 ) {
   setChat((draft) => {
     const known = draft.questions[question];
-    if (known)
-      draft.questions = {
-        ...draft.questions,
-        [question]: { ...known, decision, ...(seq ? { seq } : {}) },
-      };
+    if (known) draft.questions[question] = { ...known, decision, ...(seq ? { seq } : {}) };
   });
 }
 
 export function expireQuestion(setChat: ChatSetter, question: string, seq?: string) {
   setChat((draft) => {
     const known = draft.questions[question];
-    if (known)
-      draft.questions = {
-        ...draft.questions,
-        [question]: { ...known, expired: true, ...(seq ? { seq } : {}) },
-      };
+    if (known) draft.questions[question] = { ...known, expired: true, ...(seq ? { seq } : {}) };
   });
 }
 

@@ -916,7 +916,9 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
       | null
       | undefined;
     if (!message || typeof message !== "object") return;
-    if (message.type === "level") {
+    // One capture frame carries its level and PCM together; the level opens
+    // or closes an utterance before the frame itself is routed.
+    if (message.type === "frame") {
       const rms =
         typeof message.rms === "number" && Number.isFinite(message.rms) ? clamp01(message.rms) : 0;
       const peak =
@@ -924,15 +926,13 @@ export function createVoiceSession(options: VoiceSessionOptions): VoiceSession {
           ? clamp01(message.peak)
           : 0;
       handleLevel(rms, peak);
-      return;
-    }
-    if (
-      message.type === "pcm" &&
-      typeof message.buffer === "object" &&
-      message.buffer !== null &&
-      typeof (message.buffer as ArrayBuffer).byteLength === "number"
-    ) {
-      handleCapturePcm(message.buffer as ArrayBuffer);
+      if (
+        typeof message.buffer === "object" &&
+        message.buffer !== null &&
+        typeof (message.buffer as ArrayBuffer).byteLength === "number"
+      ) {
+        handleCapturePcm(message.buffer as ArrayBuffer);
+      }
     }
   }
 

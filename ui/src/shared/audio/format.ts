@@ -15,6 +15,17 @@ export function dictationWaveLevel(level: number): number {
   return Math.min(1, Math.max(0, level) * 6);
 }
 
+function dictationBarPercent(level: number, factor: number): number {
+  return Math.round(18 + dictationWaveLevel(level) * factor * 82);
+}
+
 export function dictationBarHeight(level: number, factor: number): string {
-  return `${Math.round(18 + dictationWaveLevel(level) * factor * 82)}%`;
+  return `${dictationBarPercent(level, factor)}%`;
+}
+
+// The same bar as a unitless scale for a fixed-height track. The 20% floor is
+// the 4px min-height the quietest bar used to get, so a bar's rendered height
+// stays the same while `transform` can change it without laying out the wave.
+export function dictationBarScale(level: number, factor: number): number {
+  return Math.max(0.2, dictationBarPercent(level, factor) / 100);
 }

@@ -44,12 +44,15 @@ const HeadingBase = createContext<Accessor<2 | 3 | 4>>(() => 2);
  * or disappear; no HTML string reaches the DOM.
  */
 export default function Markdown(props: MarkdownProps) {
-  const parsed = createMemo(() => parseMarkdown(props.text));
+  // A parent may re-run its expression while the text value is unchanged; this
+  // boundary reparses and rebuilds only when the value itself moves.
+  const text = createMemo(() => props.text);
+  const parsed = createMemo(() => parseMarkdown(text()));
   const footnotes = createMemo(() => footnoteDefinitions(parsed()?.tree));
   return (
     <Switch>
       <Match when={!parsed()}>
-        <p class="chat__text">{props.text}</p>
+        <p class="chat__text">{text()}</p>
       </Match>
       <Match when={parsed()?.rich === false}>
         <p class="chat__text">{plainText(parsed()?.tree)}</p>

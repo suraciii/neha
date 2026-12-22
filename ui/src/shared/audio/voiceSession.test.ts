@@ -309,12 +309,17 @@ function pcmFrame(tag: number): ArrayBuffer {
 
 function emitCapture(level: number | null, pcm?: ArrayBuffer): void {
   const capture = worklet("neha-pcm-capture");
-  if (level !== null) {
-    capture.port.onmessage?.({ data: { type: "level", rms: level, peak: level } });
+  if (level === null) {
+    if (pcm !== undefined) {
+      capture.port.onmessage?.({ data: { type: "frame", rms: 0, peak: 0, buffer: pcm } });
+    }
+    return;
   }
-  if (pcm !== undefined) {
-    capture.port.onmessage?.({ data: { type: "pcm", buffer: pcm } });
-  }
+  // One capture frame carries its level and PCM together; the level-only
+  // calls some tests use omit the buffer, which the session tolerates.
+  capture.port.onmessage?.({
+    data: { type: "frame", rms: level, peak: level, buffer: pcm },
+  });
 }
 
 function serverAudio(seq: number, samples: number[]): ArrayBuffer {

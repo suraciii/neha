@@ -43,6 +43,7 @@ function runtime(
       return (options.groups ?? []).map((group) => ({ ...group }));
     }
     if (name === "chat_list" || name === "approval_list") return [];
+    if (name === "bot_list") return [];
     if (name === "conversation_read" || name === "chat_read") {
       return { messages: options.messages ?? [], has_more: false };
     }
@@ -171,6 +172,50 @@ describe("the runtime's resumed subscription", () => {
     await Promise.resolve();
     expect(readComputers).not.toHaveBeenCalled();
     expect(command).not.toHaveBeenCalledWith("notification_list");
+  });
+});
+
+describe("the runtime's record-driven list refreshes", () => {
+  it("coalesces a burst of Group, Bot, Computer, and Vault events into one read each", async () => {
+    const { record, command, readComputers } = runtime();
+    command.mockClear();
+    readComputers.mockClear();
+    vi.useFakeTimers();
+
+    for (let index = 0; index < 20; index += 1) {
+      record().handleRecordEvent(
+        event("neha.group.state_changed", { group: "g1" }, String(index + 1)),
+      );
+    }
+    for (let index = 0; index < 20; index += 1) {
+      record().handleRecordEvent(
+        event("neha.bot.updated", { bot: "b1", name: `Bot ${index}` }, String(index + 100)),
+      );
+    }
+    for (let index = 0; index < 20; index += 1) {
+      record().handleRecordEvent(
+        event("neha.computer.updated", { computer: "c1", name: `C${index}` }, String(index + 200)),
+      );
+    }
+    for (let index = 0; index < 20; index += 1) {
+      record().handleRecordEvent(
+        event("neha.vault.updated", { entry: "e1", name: `E${index}` }, String(index + 300)),
+      );
+    }
+
+    const calls = (name: string) => command.mock.calls.filter(([called]) => called === name).length;
+    expect(calls("group_list")).toBe(0);
+    expect(calls("bot_list")).toBe(0);
+    expect(calls("chat_list")).toBe(0);
+    expect(readComputers).not.toHaveBeenCalled();
+    expect(calls("vault_list")).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(60);
+    expect(calls("group_list")).toBe(1);
+    expect(calls("bot_list")).toBe(1);
+    expect(calls("chat_list")).toBe(1);
+    expect(readComputers).toHaveBeenCalledTimes(1);
+    expect(calls("vault_list")).toBe(1);
   });
 });
 

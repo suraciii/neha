@@ -2,6 +2,7 @@
 // for a Computer another User owns, and the refresh after a resume or an SSH
 // action. An open Bot page always reloads through its own read generation.
 import type { Commands, Computer } from "@/shared/api";
+import { createRefreshDebounce } from "./refreshDebounce";
 import type { ChatState } from "./store";
 
 export interface ComputerDeps {
@@ -19,13 +20,11 @@ export interface ComputerDeps {
 export function createComputerInventory(deps: ComputerDeps) {
   let computersRefreshGeneration = 0;
   let computerViewGeneration = 0;
-  // A burst of ephemeral Computer notices asks for one list read.
-  let computerRefreshTimer: number | null = null;
   // The actions this page saw run on an SSH Computer: their status is read
   // again when they settle, because the connection changes in the pool.
   const sshActions = new Set<string>();
 
-  async function refreshComputers() {
+  async function readComputers(): Promise<void> {
     const generation = ++computersRefreshGeneration;
     try {
       const computers = await deps.readComputers();
@@ -49,6 +48,16 @@ export function createComputerInventory(deps: ComputerDeps) {
     }
   }
 
+  const coalescedComputers = createRefreshDebounce(readComputers, () => undefined);
+
+  // A burst of record events asks for one list read once the window closes;
+  // a caller that needs the answer now (a write, a route, a first load)
+  // leaves `coalesce` unset.
+  function refreshComputers(options: { coalesce?: boolean } = {}): Promise<void> {
+    if (options.coalesce === true) return coalescedComputers.schedule();
+    return readComputers();
+  }
+
   async function refreshBotComputer(id: string) {
     const generation = ++computerViewGeneration;
     try {
@@ -60,7 +69,7 @@ export function createComputerInventory(deps: ComputerDeps) {
     }
   }
 
-  async function refreshOpenComputers() {
+  async function readOpenComputers(): Promise<void> {
     const refreshes = [refreshComputers()];
     if (deps.chat.activeBot && deps.chat.activeComputer?.owner !== deps.accountId()) {
       refreshes.push(refreshBotComputer(deps.chat.activeBot.id));
@@ -73,6 +82,13 @@ export function createComputerInventory(deps: ComputerDeps) {
       refreshes.push(deps.reloadPageBot(opened));
     }
     await Promise.all(refreshes);
+  }
+
+  const coalescedOpenComputers = createRefreshDebounce(readOpenComputers, () => undefined);
+
+  function refreshOpenComputers(options: { coalesce?: boolean } = {}): Promise<void> {
+    if (options.coalesce === true) return coalescedOpenComputers.schedule();
+    return readOpenComputers();
   }
 
   async function refreshAfterResume() {
@@ -92,19 +108,14 @@ export function createComputerInventory(deps: ComputerDeps) {
       // The first pairing can land before the list does. Do not drop the
       // notice: read the list once the burst settles.
       if (deps.chat.computers.length === 0) {
-        queueComputerRefresh();
+        void refreshComputers({ coalesce: true });
       }
       return;
     }
+    // An ephemeral capability or connection change decides whether a wait for
+    // the User's screen is still safe to accept, so an open view reads it at
+    // once instead of after the record burst's coalescing window.
     await refreshOpenComputers();
-  }
-
-  function queueComputerRefresh(): void {
-    if (computerRefreshTimer !== null) return;
-    computerRefreshTimer = window.setTimeout(() => {
-      computerRefreshTimer = null;
-      void refreshComputers();
-    }, 50);
   }
 
   function showsSshComputer(): boolean {
@@ -119,6 +130,13 @@ export function createComputerInventory(deps: ComputerDeps) {
     return sshActions.delete(action);
   }
 
+  function reset(): void {
+    computersRefreshGeneration += 1;
+    computerViewGeneration += 1;
+    coalescedComputers.reset();
+    coalescedOpenComputers.reset();
+  }
+
   return {
     refreshComputers,
     refreshBotComputer,
@@ -128,13 +146,9 @@ export function createComputerInventory(deps: ComputerDeps) {
     showsSshComputer,
     noteSshAction,
     takeSshAction,
+    reset,
     dispose: () => {
-      computersRefreshGeneration += 1;
-      computerViewGeneration += 1;
-      if (computerRefreshTimer !== null) {
-        window.clearTimeout(computerRefreshTimer);
-        computerRefreshTimer = null;
-      }
+      reset();
     },
   };
 }

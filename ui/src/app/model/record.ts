@@ -18,7 +18,7 @@ import type {
   RecordEvent,
   SpaceSettings,
 } from "@/shared/api";
-import { clearCursor, readCursor, saveCursor } from "@/shared/lib/browser";
+import { clearCursor, isCursor, readCursor, saveCursor } from "@/shared/lib/browser";
 import type { Screen as ChatRouteScreen } from "./route";
 import type { FlagsStatus } from "./store";
 
@@ -264,14 +264,31 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
           // cursor has nothing to catch up on, so it takes the Space's word
           // instead of reading the whole record.
           onSnapshot: (events, cursor, resumed) => {
-            saveCursor(cursor);
-            for (const event of events ?? []) {
-              if (resumed) {
-                saveCursor(event.seq);
-                handleRecordEvent(event);
-              } else if (event.kind === "neha.notification.muted") {
-                applyMutedEvent(event);
+            const page = events ?? [];
+            if (resumed) {
+              let applied: string | null = null;
+              try {
+                for (const event of page) {
+                  handleRecordEvent(event);
+                  applied = event.seq;
+                }
+              } catch (reason) {
+                // Keep the progress of the events this page applied. Persisting
+                // the page cursor here would skip every event after the one
+                // that failed when the next page resumes from it.
+                if (applied !== null) saveCursor(applied);
+                throw reason;
               }
+              // The page cursor also counts the events the Space filtered out
+              // of the page; a page without one resumes after its last event.
+              saveCursor(isCursor(cursor) ? cursor : (applied ?? cursor));
+            } else {
+              for (const event of page) {
+                if (event.kind === "neha.notification.muted") {
+                  applyMutedEvent(event);
+                }
+              }
+              saveCursor(cursor);
             }
             queueCalibrate();
             // A resumed snapshot may have missed ephemeral Computer notices.
@@ -282,10 +299,11 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
             }
           },
           onEvent: (event) => {
-            saveCursor(event.seq);
+            // Apply before persisting: a handler that throws must not leave
+            // the cursor ahead of the state this page actually folded.
             handleRecordEvent(event);
+            saveCursor(event.seq);
           },
-          onCursor: saveCursor,
           onCursorExpired: clearCursor,
           onError: (reason) => updateShell({ error: reason }),
         },

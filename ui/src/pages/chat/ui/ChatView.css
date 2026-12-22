@@ -1010,6 +1010,7 @@
    activity row and the composer all share its width and its centre. */
 
   .chat__stream {
+    --chat-stream-pad-bottom: var(--sp-5);
     container-type: inline-size;
     position: relative;
     display: flex;
@@ -1019,7 +1020,7 @@
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding: var(--sp-3) var(--chat-gutter) var(--sp-5);
+    padding: var(--sp-3) var(--chat-gutter) var(--chat-stream-pad-bottom);
   }
 
   .chat__loading {
@@ -1033,6 +1034,20 @@
 
   .chat__stream--loading > :not(.chat__loading) {
     visibility: hidden;
+  }
+
+  /* A Group's one-pixel end mark: the single IntersectionObserver target that
+     notices a row growing past the stream's foot. It stays visible through the
+     timeline's 24px follow band (at the foot it normally sits padding-bottom
+     above the viewport, so its observed box is moved up to 23px above the
+     bottom) and leaves at a 24px gap. It is not a scroll anchor and leaves the
+     direct-child layout untouched. */
+  .chat__stream-end {
+    flex: 0 0 auto;
+    height: 1px;
+    transform: translateY(calc(var(--chat-stream-pad-bottom, var(--sp-5)) - 22px));
+    overflow-anchor: none;
+    pointer-events: none;
   }
 
   .chat-row,
@@ -3357,11 +3372,16 @@
     }
 
     .chat__stream {
-      padding: 28px var(--chat-gutter) 6px;
+      --chat-stream-pad-bottom: 6px;
+      padding: 28px var(--chat-gutter) var(--chat-stream-pad-bottom);
     }
 
     /* Leave room for the last Card's shadow at the scroll boundary. */
-    .chat__stream:has(> :is(.chat-row--card, .approval):last-child) {
+    .chat__stream:has(> :is(.chat-row--card, .approval):last-child),
+    .chat__stream:has(> .chat__stream-end:last-child):has(
+      > :is(.chat-row--card, .approval):nth-last-child(2)
+    ) {
+      --chat-stream-pad-bottom: var(--sp-4);
       padding-bottom: var(--sp-4);
     }
 

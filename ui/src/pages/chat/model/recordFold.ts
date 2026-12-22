@@ -155,7 +155,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
   }
   if (event.kind === "neha.group.state_changed") {
     if (typeof event.data.group === "string") {
-      void host.groups.refreshGroups();
+      void host.groups.refreshGroups({ coalesce: true });
       void host.groups.refreshGroupApprovals(event.data.group);
       void host.groups.refreshGroupQuestions(event.data.group);
     }
@@ -177,7 +177,9 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
       host.registry.markSubagent(run);
     }
     host.background.applyBackground(event, event.data, owner ?? null, run);
-    if (owner && host.isGroupConversation(owner)) void host.groups.refreshGroups();
+    if (owner && host.isGroupConversation(owner)) {
+      void host.groups.refreshGroups({ coalesce: true });
+    }
   }
   if (
     event.kind === "neha.bot.created" ||
@@ -198,13 +200,13 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     // surface lists.
     if (event.kind === "neha.computer.created") {
       host.setComputerEvents((count) => count + 1);
-      void host.computers.refreshComputers();
+      void host.computers.refreshComputers({ coalesce: true });
     }
     return;
   }
   if (event.kind === "neha.user.primary_bot_set") {
     if (event.data.user !== host.accountId()) return;
-    void host.bots.refreshBots();
+    void host.bots.refreshBots({ coalesce: true });
     const opened = host.pageBotId();
     if (opened) void host.botPage.reloadPageBot(opened);
     return;
@@ -243,7 +245,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
       // reaches it. The roster and an open Bot page both read the authoritative
       // access and Users again; the page read also replaces `pageUsers`, which
       // is what the sharing editor uses to prune a departed pick.
-      void host.bots.refreshBots().then(() => {
+      void host.bots.refreshBots({ coalesce: true }).then(() => {
         const opened = host.pageBotId();
         if (opened) void host.botPage.reloadPageBot(opened);
       });
@@ -260,7 +262,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
   // pane shows it, and it governs every Bot of that owner on the machine.
   if (event.kind === "neha.computer.execution_policy") {
     host.setComputerEvents((count) => count + 1);
-    void host.computers.refreshComputers();
+    void host.computers.refreshComputers({ coalesce: true });
     return;
   }
   // Another client changed a Computer's sharing or name, or deleted it: the
@@ -273,10 +275,10 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     event.kind === "neha.computer.grant.removed"
   ) {
     host.setComputerEvents((count) => count + 1);
-    void host.computers.refreshComputers();
+    void host.computers.refreshComputers({ coalesce: true });
     // A Grant also changes the Bot's own view, and the Chat's selector reads
     // it from there.
-    void host.bots.refreshBots();
+    void host.bots.refreshBots({ coalesce: true });
     const opened = host.pageBotId();
     if (opened) void host.botPage.reloadPageBot(opened);
     return;
@@ -291,8 +293,10 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
   ) {
     // A move changes both Computers' home_bots and can consume a grant.
     // Settings may be open without an active Bot page to refresh that list.
-    if (event.kind === "neha.bot.moved") void host.computers.refreshComputers();
-    void host.bots.refreshBots().then(() => {
+    if (event.kind === "neha.bot.moved") {
+      void host.computers.refreshComputers({ coalesce: true });
+    }
+    void host.bots.refreshBots({ coalesce: true }).then(() => {
       const opened = host.pageBotId();
       if (opened) void host.botPage.reloadPageBot(opened);
     });
@@ -344,7 +348,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     event.kind.startsWith("neha.bot.mcp.")
   ) {
     host.setLibraryEvents((count) => count + 1);
-    void host.bots.refreshBots();
+    void host.bots.refreshBots({ coalesce: true });
     const opened = host.pageBotId();
     if (opened) void host.botPage.reloadPageBot(opened);
     return;
@@ -750,7 +754,9 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     // list again when its action settles.
     const finished = actionOf(event.data);
     const ranOnSsh = host.computers.takeSshAction(finished);
-    if (ranOnSsh || host.computers.showsSshComputer()) void host.computers.refreshOpenComputers();
+    if (ranOnSsh || host.computers.showsSshComputer()) {
+      void host.computers.refreshOpenComputers({ coalesce: true });
+    }
   }
   if (event.kind === "neha.run.finished") {
     // RunFinished carries no Chat, so the page looks up the Chat it remembered
@@ -926,7 +932,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     const board = targetChat && host.isBoardConversation(targetChat) ? targetChat : null;
     if (group) {
       host.groups.expireGroupApproval(id, group);
-      void host.groups.refreshGroups();
+      void host.groups.refreshGroups({ coalesce: true });
       if (host.activeId() === group) host.scheduler.queueRefresh();
     } else if (board) {
       host.groups.expireGroupApproval(id, board);
@@ -974,7 +980,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
         // The Group's Waiting projection is the Space's, not this page's: read
         // it again so the roster, the header, and the Thread summaries follow
         // the audience Card without the acting User's private read.
-        void host.groups.refreshGroups();
+        void host.groups.refreshGroups({ coalesce: true });
         if (host.activeId() === audience.conversation) host.scheduler.queueRefresh();
       }
       return;
@@ -1037,13 +1043,10 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     const rememberDecision = (decided: boolean, outgoingDraft?: OutgoingDraftValues) => {
       if (!approval) return;
       host.setChatState((draft) => {
-        draft.approvalDecisions = {
-          ...draft.approvalDecisions,
-          [approval]: {
-            decided,
-            ...(lasting === undefined ? {} : { lasting }),
-            ...(outgoingDraft === undefined ? {} : { outgoingDraft }),
-          },
+        draft.approvalDecisions[approval] = {
+          decided,
+          ...(lasting === undefined ? {} : { lasting }),
+          ...(outgoingDraft === undefined ? {} : { outgoingDraft }),
         };
       });
     };
@@ -1086,7 +1089,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
       if (host.isBoardConversation(conversation)) {
         host.setBoardContentEvents((count) => count + 1);
       } else {
-        void host.groups.refreshGroups();
+        void host.groups.refreshGroups({ coalesce: true });
         if (host.activeId() === conversation) host.scheduler.queueRefresh();
       }
       return;
@@ -1266,7 +1269,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     if (request === null) {
       // An entry saved from the CLI answers no Card; the Settings list reads
       // the entry it added.
-      void host.vault.refreshVault();
+      void host.vault.refreshVault({ coalesce: true });
       return;
     }
     const target =
@@ -1281,7 +1284,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     host.vault.noteEvent(request, { seq: event.seq, answer: "saved" });
     host.vault.applyCredentialAnswer(request, "saved", null, event.seq);
     host.vault.applyRequestEvents();
-    void host.vault.refreshVault();
+    void host.vault.refreshVault({ coalesce: true });
     return;
   }
   if (event.kind === "neha.vault.request_granted") {
@@ -1303,7 +1306,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     host.vault.applyRequestEvents();
     // A persistent grant changes the entries' Bots; a one-Run grant only
     // the Run. Both keep the listing's last use current.
-    void host.vault.refreshVault();
+    void host.vault.refreshVault({ coalesce: true });
     return;
   }
   if (event.kind === "neha.vault.declined") {
@@ -1327,18 +1330,18 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
   if (event.kind === "neha.vault.removed") {
     // A removal, from this page or another client, changes the entries the
     // Settings section lists.
-    void host.vault.refreshVault();
+    void host.vault.refreshVault({ coalesce: true });
     return;
   }
   if (event.kind === "neha.vault.updated") {
     // A change to an entry, from this page or another client, reaches the
     // dialog the same way a removal does.
-    void host.vault.refreshVault();
+    void host.vault.refreshVault({ coalesce: true });
     return;
   }
   if (event.kind === "neha.vault.used") {
     // The Vault in Settings shows when a Bot last used an entry.
-    if (host.settingsOpen()) void host.vault.refreshVault();
+    if (host.settingsOpen()) void host.vault.refreshVault({ coalesce: true });
     return;
   }
   if (chat && host.activeId() === chat) {

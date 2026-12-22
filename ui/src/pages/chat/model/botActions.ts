@@ -22,6 +22,7 @@ import {
   botTemplateImport,
   templateErrorText,
 } from "./botTemplate";
+import { createRefreshDebounce } from "./refreshDebounce";
 import type { ChatRouteScreen, ChatView } from "./runtime";
 import type { RuntimeEpochs } from "./runtimeEpochs";
 import type { ChatState } from "./store";
@@ -124,6 +125,10 @@ export function createBotActions(deps: BotActionsDeps) {
   let deletedBotCleanup: { bot: string; promise: Promise<void> } | null = null;
   const deletedBotLandings = new Map<string, Promise<void>>();
   const landedDeletedBots = new Set<string>();
+  // Each Bot roster answer belongs to the read that asked for it. A newer
+  // read (a write's confirmation, a later event burst, a clean-up) replaces
+  // the state, and an older answer that lands later is dropped.
+  let botsRefreshGeneration = 0;
 
   async function createBot(
     name: string,
@@ -205,13 +210,15 @@ export function createBotActions(deps: BotActionsDeps) {
     return null;
   }
 
-  async function refreshBots(options: { retireMissing?: boolean } = {}): Promise<boolean> {
+  async function readBots(options: { retireMissing?: boolean } = {}): Promise<boolean> {
+    const generation = ++botsRefreshGeneration;
     try {
       const [botRead, chatRead] = await Promise.allSettled([
         deps.commands.command("bot_list"),
         deps.commands.command("chat_list"),
       ]);
       if (botRead.status === "rejected") return false;
+      if (generation !== botsRefreshGeneration) return false;
       const bots = botRead.value;
       const chats = chatRead.status === "fulfilled" ? chatRead.value : null;
       const listed = orderBots(bots);
@@ -271,6 +278,21 @@ export function createBotActions(deps: BotActionsDeps) {
       // A failed read keeps the list the page already shows.
       return false;
     }
+  }
+
+  const coalescedBots = createRefreshDebounce(
+    () => readBots(),
+    () => false,
+  );
+
+  // A record-driven burst asks for one roster read once the window closes; a
+  // caller that needs the answer now (a write, an import, a clean-up) starts
+  // the read at once.
+  function refreshBots(
+    options: { retireMissing?: boolean; coalesce?: boolean } = {},
+  ): Promise<boolean> {
+    if (options.coalesce === true) return coalescedBots.schedule();
+    return readBots(options);
   }
 
   async function cleanupBotDeleted(bot: string): Promise<void> {
@@ -411,6 +433,12 @@ export function createBotActions(deps: BotActionsDeps) {
     if (Object.keys(patch).length === 0) return true;
     return deps.updateBot(patch);
   }
+
+  function reset(): void {
+    botsRefreshGeneration += 1;
+    coalescedBots.reset();
+  }
+
   return {
     createBot,
     importBotTemplate,
@@ -423,6 +451,7 @@ export function createBotActions(deps: BotActionsDeps) {
     saveBotDescription,
     saveBotInstructions,
     saveBotModel,
+    reset,
   };
 }
 
