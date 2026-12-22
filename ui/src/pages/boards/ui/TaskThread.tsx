@@ -9,6 +9,7 @@ import {
   Switch,
   untrack,
 } from "solid-js";
+import { FileCard } from "@/entities/file";
 import type {
   Account,
   Approval,
@@ -39,6 +40,13 @@ import { dateTimeLabel } from "@/shared/lib/format";
 import type { ActionTarget } from "@/shared/lib/navigation";
 import { compareSeq, sameJson } from "@/shared/lib/primitives";
 import { type CredentialSubmission, submitCredentialAnswer } from "@/shared/lib/vault";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
+import { CardPlaceholder } from "@/shared/ui/CardPlaceholder";
+import EmptyState from "@/shared/ui/EmptyState";
+import Icon from "@/shared/ui/Icon";
+import Markdown from "@/shared/ui/Markdown";
+import { LoadingState } from "@/shared/ui/Spinner";
 import {
   ACTION_CARD_KIND,
   ActionBarCard,
@@ -49,17 +57,10 @@ import {
   InvitationCard,
   QuestionCard,
   TakeoverCard,
-} from "@/shared/ui/AnswerCards";
-import Banner from "@/shared/ui/Banner";
-import Button from "@/shared/ui/Button";
-import EmptyState from "@/shared/ui/EmptyState";
-import FileCard from "@/shared/ui/FileCard";
-import Icon from "@/shared/ui/Icon";
-import Markdown from "@/shared/ui/Markdown";
-import MessageFiles from "@/shared/ui/MessageFiles";
-import { CardPlaceholder, PageCard, pageCardReference } from "@/shared/ui/PageViewer";
-import { LoadingState } from "@/shared/ui/Spinner";
-import { VIEW_CARD_KIND, ViewCard } from "@/shared/ui/ViewCard";
+} from "@/widgets/answer-cards";
+import MessageFiles from "@/widgets/message-files";
+import { PageCard, pageCardReference } from "@/widgets/page-viewer";
+import { VIEW_CARD_KIND, ViewCard } from "@/widgets/view-card";
 import { boardCommandError } from "../model/errors";
 import { mergeTaskApprovals, withApprovalDecision } from "../model/taskDialogData";
 

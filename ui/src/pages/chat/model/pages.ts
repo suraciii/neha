@@ -1,6 +1,6 @@
 // What a Page Card says, and how the Chat reads a Page.
 
-export { PAGE_CARD_KIND, pageCardReference } from "@/shared/ui/PageViewer";
+export { PAGE_CARD_KIND, pageCardReference } from "@/widgets/page-viewer";
 
 // Whether an event changed what a Page Card or an open Page viewer shows. The
 // record names the Page, so the page re-reads the one it shows rather than

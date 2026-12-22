@@ -4,9 +4,9 @@
 // so the heading names them honestly. A missing or empty index is an empty
 // list, not an error.
 import { createMemo, For, Show } from "solid-js";
+import { FileCard } from "@/entities/file";
 import type { FileSummary } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import FileCard from "@/shared/ui/FileCard";
 import "./ComputerFiles.css";
 
 export interface ComputerFileRow {

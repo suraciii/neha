@@ -1,0 +1,927 @@
+@layer pages {
+  /* A row the Chat retired keeps its Card's frame alive until the app answers the
+   host's teardown request. Re-parenting an iframe resets its document, so the
+   row keeps its place in the stream and is only hidden: `visibility` hides it
+   without discarding the frame's browsing context, and the absolute position
+   takes it out of the reader's layout. */
+
+  /* The boundary a Chat's compaction left: every Message above it still shows,
+   and choosing the mark opens the summary the Model reads in their place. */
+
+  /* What the followed Run is doing: one quiet line the User can open, with the
+   steps, the tools, how each action ended, and the Files it produced. A tool's
+   arguments never reach this card. */
+
+  /* The tools the Run used, named once each. */
+
+  /* A Run with a plan states how much of it is done: the bar shows the share and
+   the count beside it says the numbers, so progress never rests on color. */
+
+  /* The plan's entries, shown before the action rows: each line and how far it
+   stands. The state's word carries the meaning so no one reads the shape or the
+   color alone. */
+
+  /* A pending line's marker is hollow, so its shape tells it from a working one
+   even where color does not. */
+
+  /* The label above the action rows, when the plan shares the card with them. */
+
+  .file-card {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    max-width: 100%;
+    margin-top: 6px;
+    padding: var(--sp-2) var(--sp-3) var(--sp-2) var(--sp-2);
+    color: var(--ink);
+    text-decoration: none;
+    transition:
+      background var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
+  }
+
+  a.file-card:hover {
+    background: var(--accent-wash);
+  }
+
+  .file-card__icon {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 30px;
+    height: 30px;
+    border-radius: var(--r-sm);
+    background: var(--accent-wash);
+    color: var(--accent);
+  }
+
+  .file-card__text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .file-card__name {
+    font-size: var(--text-sm);
+    font-weight: 500;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .file-card__size {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  .file-card__action {
+    color: var(--ink-4);
+  }
+
+  /* Images lead with the picture. The caption is always visible on touch
+     screens; a pointer or keyboard reveals it without moving the timeline. */
+
+  .file-card--preview {
+    position: relative;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+    width: 360px;
+    max-width: 100%;
+    min-width: 0;
+    padding: 0;
+    border-radius: var(--r-lg);
+  }
+
+  /* A transformed card would become the containing block of its fixed dialog. */
+
+  .file-card.file-card--preview:active {
+    transform: none;
+  }
+
+  .file-card__preview {
+    display: block;
+    width: 100%;
+    padding: 0;
+    border-radius: var(--r-lg) var(--r-lg) 0 0;
+    background: var(--sidebar);
+    cursor: zoom-in;
+  }
+
+  .file-card__preview[data-pointer-return]:focus-visible {
+    outline: none;
+  }
+
+  /* Move the ring to the rounded card only when the browser can draw it
+     there; the download link and browsers without :has() keep their own focus
+     rings. */
+  @media (forced-colors: none) {
+    .file-card__preview[data-pointer-return]:focus-visible {
+      box-shadow: none;
+    }
+
+    .file-card--preview:has(> .file-card__preview:focus-visible:not([data-pointer-return])) {
+      box-shadow: var(--focus-ring);
+    }
+
+    .file-card--preview:has(> .file-card__preview:focus-visible:not([data-pointer-return]))
+      > .file-card__preview {
+      outline: none;
+      box-shadow: none;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .file-card--preview:has(> .file-card__preview:focus-visible:not([data-pointer-return])) {
+      outline: 2px solid Highlight;
+      outline-offset: 2px;
+    }
+
+    .file-card--preview:has(> .file-card__preview:focus-visible:not([data-pointer-return]))
+      > .file-card__preview {
+      outline: none;
+    }
+  }
+
+  .file-card__image {
+    display: block;
+    width: 100%;
+    height: auto;
+    aspect-ratio: 16 / 10;
+    max-height: min(360px, 45vh);
+    border-radius: inherit;
+    background: transparent;
+    object-fit: contain;
+  }
+
+  .file-card__details {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+    padding-inline: var(--sp-3) var(--sp-1);
+  }
+
+  .file-card--preview .file-card__text {
+    flex: 1;
+    flex-direction: row;
+    align-items: baseline;
+    gap: var(--sp-2);
+  }
+
+  .file-card__size {
+    flex: none;
+  }
+
+  @media (width > 900px) and (hover: hover) and (pointer: fine) {
+    .file-card--preview .file-card__preview {
+      border-radius: inherit;
+    }
+    .file-card__details {
+      position: absolute;
+      inset: auto var(--sp-2) var(--sp-2);
+      border-radius: var(--r-sm);
+      background: var(--raised);
+      box-shadow: var(--elev-popover);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity var(--dur-fast) var(--ease-soft);
+    }
+    .file-card--preview:hover .file-card__details,
+    .file-card--preview:focus-within .file-card__details {
+      opacity: 1;
+    }
+    .file-card--preview:hover .file-card__download,
+    .file-card--preview:focus-within .file-card__download,
+    .file-card--preview:hover .file-card__actions,
+    .file-card--preview:focus-within .file-card__actions {
+      pointer-events: auto;
+    }
+  }
+
+  .file-card__download {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: var(--h-ctl-lg);
+    height: var(--h-ctl-lg);
+    border-radius: var(--r-sm);
+    color: var(--ink-4);
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
+  }
+
+  .file-card__download:hover {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  /* An interactive Card a tool's result carries. The frame shares no origin with
+   the Space; the Card's own HTML paints inside it, so the wrapper owns only the
+   edge and the surface. */
+
+  .app-card {
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+  }
+
+  .app-card__frame {
+    display: block;
+    width: 100%;
+    border: 0;
+    background: transparent;
+  }
+
+  .app-card__state {
+    margin: 0;
+    padding: 10px var(--sp-3);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  /* An app that asked for the whole viewport covers it. The host keeps the very
+   same frame element mounted: the class only changes the wrapper's geometry, so
+   the app's document and its state survive the switch. */
+
+  .app-card--fullscreen {
+    position: fixed;
+    inset: 0;
+    z-index: var(--z-overlay);
+    height: var(--viewport-height, 100%);
+    display: flex;
+    flex-direction: column;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    background: var(--bg);
+  }
+
+  /* The Card's quiet host bar carries the inline expand and fullscreen exit
+   controls: the app owns the surface under it. */
+
+  .app-card__bar {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+    padding: 4px 8px;
+    border-bottom: 1px solid var(--line);
+    background: inherit;
+  }
+
+  .app-card--fullscreen .app-card__bar {
+    padding: calc(4px + var(--safe-top)) calc(8px + var(--safe-right)) 4px
+      calc(8px + var(--safe-left));
+  }
+
+  /* A destructive call the server marked waits on its own line inside the Card,
+   before the app's own frame. */
+
+  .app-card__confirm {
+    flex: none;
+    margin-top: 0;
+    border-width: 0 0 1px;
+    border-radius: 0;
+  }
+
+  /* A server that needs the reader's account says so in one quiet line, with
+   the way to Plugins beside it when the Chat offers one. */
+
+  .app-card__auth {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+    margin: 0;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--line);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  .app-card__auth-action {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--h-ctl-sm);
+    padding: 0 2px;
+    color: var(--ink);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .app-card__auth-action:hover {
+    color: var(--ink-2);
+  }
+
+  /* Fullscreen hands the frame the room the bar leaves, whatever inline height
+   the app asked for. */
+
+  .app-card--fullscreen .app-card__frame {
+    flex: 1;
+    height: auto;
+    min-height: 0;
+  }
+
+  /* --------------------------------------------------------- Page Card --- */
+
+  /* A Page Card: one quiet raised row that names the Page's current title and
+   version. It opens the current version in the viewer; its HTML never enters
+   the Chat. A Card the reader may not read says only that the Page is private,
+   with no title or version. */
+
+  .page-card {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    width: min(100%, 420px);
+    max-width: 100%;
+    padding: 10px 12px;
+    color: var(--ink);
+    text-align: left;
+  }
+
+  button.page-card {
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
+  }
+
+  button.page-card:hover {
+    background: var(--accent-wash);
+  }
+
+  button.page-card:active {
+    transform: translateY(1px);
+  }
+
+  /* The Page Card carries the shared elevation, so its own focus stop names
+     the shared ring explicitly. */
+  @media (forced-colors: none) {
+    .page-card:focus-visible {
+      box-shadow: var(--focus-ring);
+    }
+  }
+
+  @media (forced-colors: active) {
+    .page-card:focus-visible {
+      outline: 2px solid Highlight;
+      outline-offset: 2px;
+    }
+  }
+
+  .page-card__icon {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 34px;
+    height: 34px;
+    border-radius: var(--r-md);
+    background: var(--sunken);
+    color: var(--ink-2);
+  }
+
+  .page-card__text {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+  }
+
+  .page-card__kind {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-weight: 600;
+  }
+
+  .page-card__title {
+    overflow: hidden;
+    font-size: var(--text-md);
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .page-card__version {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  .page-card__updates {
+    align-self: flex-start;
+    margin-top: 2px;
+    padding: 1px 8px;
+    border-radius: var(--r-pill);
+    background: var(--attention-soft);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .page-card__chevron {
+    flex: none;
+    color: var(--ink-4);
+  }
+
+  .page-card--quiet {
+    display: block;
+    width: fit-content;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  .page-card--private {
+    width: fit-content;
+    gap: var(--sp-2);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  .page-card__private {
+    min-width: 0;
+  }
+
+  .page-card__retry {
+    display: inline-flex;
+    align-items: center;
+    margin-left: var(--sp-2);
+    min-height: var(--h-ctl-sm);
+    padding: 0 var(--sp-1);
+    border-radius: var(--r-sm);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
+  }
+
+  .page-card__retry:hover:not(:disabled) {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  /* ------------------------------------------------------- Page viewer --- */
+
+  /* The Page covers the Chat's main area above it and below the client's
+   dialogs. A wide viewport keeps the roster beside it, so the reader can
+   change Bot or Group without closing the Page; a phone keeps the whole
+   screen. The Chat stays mounted underneath, so closing the viewer returns to
+   the same scroll, draft, and panels. Safe-area insets keep the header and the
+   frame clear of the notch on a phone. */
+
+  .page-viewer {
+    position: absolute;
+    inset: 0;
+    z-index: var(--z-overlay);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    background: var(--bg);
+    color: var(--ink);
+  }
+
+  .page-viewer__head {
+    flex: none;
+    padding: calc(8px + var(--safe-top)) calc(20px + var(--safe-right)) 8px
+      calc(20px + var(--safe-left));
+  }
+
+  /* One line of identity: the title takes the room the actions leave, and the
+   meta line clips instead of pushing the owner's controls. */
+
+  .page-viewer__head .page__titles {
+    flex: 1 1 0;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  /* The rename field takes the title's line while the owner edits it. */
+
+  .page-viewer__head:has(.page-viewer__rename) .page__titles h1 {
+    display: none;
+  }
+
+  .page-viewer__meta {
+    min-width: 0;
+    overflow: hidden;
+    margin-top: 2px;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .page-viewer__meta > * + * {
+    margin-left: 6px;
+  }
+
+  .page-viewer__dot {
+    color: var(--line-strong);
+  }
+
+  .page-viewer__actions {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .page-viewer__rename {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .page-viewer__title-input {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .page-viewer__error {
+    margin: var(--sp-2) var(--sp-5) 0;
+  }
+
+  .page-viewer__body {
+    position: relative;
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+    padding-bottom: var(--safe-bottom);
+  }
+
+  .page-viewer__frame {
+    display: block;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    border: 0;
+    background: var(--bg);
+  }
+
+  .page-viewer__state {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-3);
+    padding: var(--sp-6);
+    color: var(--ink-3);
+    font-size: var(--text-md);
+  }
+
+  /* A wide viewport docks the viewer beside the Chat: the same component as a
+     pane rather than a cover, so the conversation beside it keeps its
+     keyboard, scroll, and draft. */
+
+  .page-viewer--docked {
+    position: relative;
+    inset: auto;
+    z-index: auto;
+    flex: none;
+    width: min(50%, 640px);
+    min-width: 0;
+    border-left: 1px solid var(--line);
+  }
+
+  /* Presentation covers the whole viewport with the Page alone: the head
+     steps out of the way, and one floating control brings the viewer back.
+     It wins over both the cover and the docked pane, above every other
+     surface of the main area and under the client's dialogs. */
+
+  .page-viewer--presenting {
+    position: fixed;
+    inset: 0;
+    z-index: var(--z-dialog);
+    height: var(--viewport-height, 100%);
+    width: auto;
+    max-width: none;
+    border-left: 0;
+  }
+
+  /* Presentation covers the whole viewport with the Page alone: the head
+     steps out of the way, and one floating control brings the viewer back. */
+
+  .page-viewer--presenting .page-viewer__head {
+    display: none;
+  }
+
+  .page-viewer--presenting .page-viewer__body {
+    padding-bottom: 0;
+  }
+
+  .page-viewer__present-exit {
+    position: absolute;
+    top: calc(var(--sp-3) + var(--safe-top));
+    right: calc(var(--sp-3) + var(--safe-right));
+    z-index: var(--z-sticky);
+  }
+
+  /* The print layer shows the Space's print document for the Page in one frame,
+     under one quiet line that says what is happening and the way out. */
+
+  .page-print {
+    position: absolute;
+    inset: 0;
+    z-index: var(--z-sticky);
+    display: flex;
+    flex-direction: column;
+    background: var(--bg);
+  }
+
+  .page-print__bar {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--gap-cluster);
+    padding: calc(var(--sp-2) + var(--safe-top)) calc(var(--sp-3) + var(--safe-right)) var(--sp-2)
+      calc(var(--sp-3) + var(--safe-left));
+    border-bottom: 1px solid var(--line);
+  }
+
+  .page-print__status {
+    flex: 1;
+    min-width: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  .page-print__frame {
+    display: block;
+    flex: 1;
+    width: 100%;
+    min-height: 0;
+    border: 0;
+    background: var(--bg);
+  }
+
+  /* The owner's Share & export popover: a head that names it, then one
+     group per kind of action, so each row reads as the one thing it does.
+     The public link's address and QR code sit together above the way to
+     turn the link off. */
+
+  .page-export__head {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--gap-cluster);
+    padding: var(--sp-2) var(--sp-1) var(--sp-2) var(--sp-3);
+    border-bottom: 1px solid var(--line-soft);
+  }
+
+  .page-export__title {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    font-size: var(--text-md);
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .page-export__body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--gap-group);
+    padding: var(--sp-3);
+  }
+
+  .page-export__group {
+    display: flex;
+    flex-direction: column;
+    gap: var(--gap-detail);
+  }
+
+  .page-export__label {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 600;
+  }
+
+  .page-export__hint {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  /* A row starts its words where the group's label starts, as a menu row
+     does, instead of centring itself under the group. */
+  .page-export__action {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .page-link {
+    display: flex;
+    flex-direction: column;
+    gap: var(--gap-item);
+    padding-top: var(--gap-group);
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .page-link__url {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
+  .page-link__address {
+    flex: 1;
+    min-width: 0;
+    padding: var(--sp-1) var(--sp-2);
+    border-radius: var(--r-sm);
+    background: var(--sunken);
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    overflow-wrap: anywhere;
+  }
+
+  /* The code is optical data, not chrome: its ground and modules stay fixed
+     so a scanner reads the same contrast in either theme. */
+  .page-link__qr {
+    display: block;
+    flex: none;
+    width: 120px;
+    height: 120px;
+    border-radius: var(--r-sm);
+  }
+
+  .page-link__qr-ground {
+    fill: var(--qr-ground);
+  }
+
+  .page-link__qr-modules {
+    fill: var(--qr-modules);
+  }
+
+  .page-link__revoke {
+    align-self: flex-start;
+  }
+
+  /* A share or delete panel over the Page is the standard DialogShell: the
+   Page stays mounted underneath, so a cancel returns to the same document.
+   Its body holds the choices and the write's error; the shell owns the
+   padding, the head, and the foot. */
+
+  .page-share__body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-4);
+  }
+
+  .page-share__public-note {
+    margin: 0;
+    padding: var(--sp-3);
+    border-radius: var(--r-md);
+    background: var(--sidebar);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.55;
+  }
+
+  .page-share__choices {
+    display: grid;
+    border-top: 1px solid var(--line);
+  }
+
+  .page-share__choice {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    width: 100%;
+    gap: 2px 10px;
+    align-items: center;
+    padding: var(--sp-3) 0;
+    border-bottom: 1px solid var(--line);
+    cursor: pointer;
+  }
+
+  .page-share__choice input {
+    grid-row: 1 / span 2;
+  }
+
+  .page-share__label {
+    font-size: var(--text-md);
+    font-weight: 500;
+  }
+
+  .page-share__choice:has(input:checked) .page-share__label {
+    font-weight: 600;
+  }
+
+  .page-share__hint {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  .page-share__people {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+  }
+
+  .page-delete__body {
+    display: grid;
+    gap: var(--sp-3);
+  }
+
+  .page-viewer__confirm-text {
+    font-size: var(--text-md);
+  }
+
+  @media (max-width: 900px) {
+    /* A phone gives the Page the whole viewport: there is no roster beside it
+     to keep. */
+    .page-viewer {
+      position: fixed;
+      height: var(--viewport-height, 100%);
+    }
+
+    /* A fullscreen app keeps the same chrome-free viewport the Page viewer
+     uses on a phone, so the app never disappears under the browser's bars. */
+    .app-card--fullscreen {
+      height: var(--viewport-height, 100%);
+    }
+
+    .page-viewer__head {
+      /* The floating 44px Back circle draws its ring outside itself: the phone
+       head leaves the ring its room above the viewport's top edge, and keeps
+       the notch and the side insets clear. */
+      padding: calc(12px + var(--safe-top)) calc(12px + var(--safe-right)) 8px
+        calc(12px + var(--safe-left));
+    }
+
+    .page-viewer__action {
+      width: var(--h-ctl-md);
+      min-width: var(--h-ctl-md);
+      min-height: var(--h-ctl-md);
+      justify-content: center;
+      padding: 0;
+    }
+
+    .page-viewer__rename {
+      flex-wrap: wrap;
+    }
+
+    .page-viewer__title-input {
+      flex-basis: 100%;
+    }
+  }
+
+  @media (max-width: 900px) {
+    /* The phone keeps the same quiet line, with a full-size tap target. */
+    .app-card__auth-action,
+    .app-card__expand,
+    .app-card__exit,
+    .page-card__retry {
+      min-height: var(--h-ctl-md);
+    }
+
+    .file-card {
+      border-radius: var(--r-card-phone);
+    }
+    .file-card--preview .file-card__preview {
+      border-radius: var(--r-card-phone) var(--r-card-phone) 0 0;
+    }
+    .file-card__download {
+      width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
+    }
+  }
+
+  .file-card:active {
+    transform: translateY(1px);
+  }
+}
+
+/* Standalone content shares a single elevation in Chats and Threads. The Page
+   and app Cards keep the primitives layer they had in the shared sheet so the
+   viewer's own page rules still win where they overlap. */
+@layer primitives {
+  .page-card,
+  .app-card:not(.app-card--fullscreen) {
+    border-radius: var(--r-xl);
+    background: var(--card-surface);
+    box-shadow: var(--elev-card);
+  }
+
+  @media (forced-colors: active) {
+    .page-card,
+    .app-card:not(.app-card--fullscreen) {
+      outline: 1px solid CanvasText;
+    }
+  }
+}

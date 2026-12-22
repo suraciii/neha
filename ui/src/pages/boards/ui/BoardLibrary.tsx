@@ -1,4 +1,5 @@
 import { createEffect, createSignal, For, onCleanup, Show, untrack } from "solid-js";
+import { FileCard } from "@/entities/file";
 import type {
   Account,
   BoardLibraryResult,
@@ -18,14 +19,13 @@ import { dateTimeLabel } from "@/shared/lib/format";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import EmptyState from "@/shared/ui/EmptyState";
-import FileCard from "@/shared/ui/FileCard";
 import FilterChip from "@/shared/ui/FilterChip";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
-import PageViewer from "@/shared/ui/PageViewer";
 import SearchInput from "@/shared/ui/SearchInput";
 import { LoadingState } from "@/shared/ui/Spinner";
+import PageViewer from "@/widgets/page-viewer";
 import { boardCommandError } from "../model/errors";
 import { createBoardPageOverlay } from "../model/pageOverlay";
 import "./BoardLibrary.css";

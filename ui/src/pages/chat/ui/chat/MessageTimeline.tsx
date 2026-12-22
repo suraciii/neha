@@ -11,6 +11,7 @@ import {
   Switch,
   untrack,
 } from "solid-js";
+import { BotAvatar, MemberPictures } from "@/entities/bot";
 import { canReadRun } from "@/pages/chat/model/runAccess";
 import type {
   Approval,
@@ -58,6 +59,13 @@ import type { BotModelReadiness } from "@/shared/lib/models";
 import type { ActionTarget } from "@/shared/lib/navigation";
 import { compareSeq } from "@/shared/lib/primitives";
 import ActionMenu, { type ActionMenuItem } from "@/shared/ui/ActionMenu";
+import Avatar from "@/shared/ui/Avatar";
+import Button from "@/shared/ui/Button";
+import { CardPlaceholder } from "@/shared/ui/CardPlaceholder";
+import Icon, { type IconName } from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
+import Markdown, { markdownToClipboard } from "@/shared/ui/Markdown";
+import Spinner from "@/shared/ui/Spinner";
 import {
   ACTION_CARD_KIND,
   ActionBarCard,
@@ -69,19 +77,10 @@ import {
   InvitationCard,
   QuestionCard,
   TakeoverCard,
-} from "@/shared/ui/AnswerCards";
-import Avatar from "@/shared/ui/Avatar";
-import BotAvatar from "@/shared/ui/BotAvatar";
-import Button from "@/shared/ui/Button";
-import Icon, { type IconName } from "@/shared/ui/Icon";
-import IconButton from "@/shared/ui/IconButton";
-import Markdown, { markdownToClipboard } from "@/shared/ui/Markdown";
-import MemberPictures from "@/shared/ui/MemberPictures";
-import MessageFiles from "@/shared/ui/MessageFiles";
-import { CardPlaceholder, PageCard } from "@/shared/ui/PageViewer";
-import Spinner from "@/shared/ui/Spinner";
-import TaskCard from "@/shared/ui/TaskCard";
-import { VIEW_CARD_KIND, ViewCard } from "@/shared/ui/ViewCard";
+} from "@/widgets/answer-cards";
+import MessageFiles from "@/widgets/message-files";
+import { PageCard } from "@/widgets/page-viewer";
+import { VIEW_CARD_KIND, ViewCard } from "@/widgets/view-card";
 import { appContextKey } from "../../model/appContext";
 import { cardFile } from "../../model/cards";
 import { computerCanControl } from "../../model/computer";
@@ -89,6 +88,7 @@ import { canPostGroup } from "../../model/groupAuthority";
 import { messageFiles } from "../../model/messages";
 import ActivityCard from "../ActivityCard";
 import AppCard from "../AppCard";
+import TaskCard from "../TaskCard";
 import ChatModelOnboarding from "./ChatModelOnboarding";
 import CreatedBotCard from "./CreatedBotCard";
 import { groupDocumentMessages } from "./fileGroups";

@@ -23,8 +23,8 @@ import { api, ProtocolError } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
 import type { TaskTarget } from "@/shared/lib/domain";
 import { closeShortcutLayer } from "@/shared/lib/interaction";
-import { VIEW_CARD_KIND } from "@/shared/ui/ViewCard";
 import { element, mobile, useView } from "@/test/view";
+import { VIEW_CARD_KIND } from "@/widgets/view-card";
 import type { TaskDialogProps } from "../model/taskDialog";
 import TaskDialog from "./TaskDialog";
 

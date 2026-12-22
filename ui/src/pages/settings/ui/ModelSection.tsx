@@ -38,12 +38,12 @@ import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import Meter from "@/shared/ui/Meter";
 import PageHeader from "@/shared/ui/PageHeader";
+import { LoadingState } from "@/shared/ui/Spinner";
 import ProviderConnectForm, {
   type CustomProviderInput,
   type ProviderConnectInput,
   type ProviderPreviewInput,
-} from "@/shared/ui/ProviderConnectForm";
-import { LoadingState } from "@/shared/ui/Spinner";
+} from "@/widgets/provider-connect";
 import { consumeModelConfig, modelConfigRequest } from "../model/route";
 import type { SettingsReadStatus } from "../model/store";
 import ModelConfigDialog from "./ModelConfigDialog";

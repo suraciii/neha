@@ -5,6 +5,7 @@
 // details page owns the action that opens it.
 
 import { createSignal, For, Show } from "solid-js";
+import VaultFieldForm, { VaultSecretInput } from "@/entities/vault";
 import type { VaultEntry } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { isSecretField } from "@/shared/lib/vault";
@@ -14,7 +15,6 @@ import Checkbox from "@/shared/ui/Checkbox";
 import { Field } from "@/shared/ui/Field";
 import PageHeader from "@/shared/ui/PageHeader";
 import SubpageFormFoot from "@/shared/ui/SubpageFormFoot";
-import VaultFieldForm, { VaultSecretInput } from "@/shared/ui/VaultFieldForm";
 import { entrySchemaSide } from "../model/templates";
 
 export interface VaultReplaceChange {

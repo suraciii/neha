@@ -7,7 +7,7 @@
 
 import type { Message } from "@/shared/api";
 import { messageFiles } from "@/shared/lib/chat";
-import { pageCardReference } from "@/shared/ui/PageViewer";
+import { pageCardReference } from "@/widgets/page-viewer";
 import type { LibraryItem } from "./library";
 
 export type LibraryOrigin =

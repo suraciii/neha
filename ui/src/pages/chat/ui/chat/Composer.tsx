@@ -9,6 +9,7 @@ import {
   Show,
   untrack,
 } from "solid-js";
+import { BotAvatar } from "@/entities/bot";
 import type { ThinkingLevel } from "@/shared/api";
 import { formatBytes } from "@/shared/api";
 import {
@@ -34,7 +35,6 @@ import {
 import { type MessageKey, t } from "@/shared/i18n";
 import { modelFieldSource } from "@/shared/lib/domain";
 import Avatar from "@/shared/ui/Avatar";
-import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";

@@ -88,14 +88,22 @@ const entries = {
 type EntryName = keyof typeof entries;
 
 // Every production source belongs to the entry that ships and loads it. The
-// main entry owns the shared shell, the app, and every page except the three
-// separate entries: the Console (its own copy and no app catalog), the Spaces
-// picker, and the desktop launcher.
+// main entry owns the app, shared layers, entities, widgets, and every page
+// except the three separate entries: the Console (its own copy and no app
+// catalog), the Spaces picker, and the desktop launcher.
 function entryFor(rel: string): EntryName | null {
   if (rel.startsWith("pages/console/")) return "console";
   if (rel.startsWith("pages/spaces/")) return "spaces";
   if (rel.startsWith("pages/desktop-launcher/")) return "desktop";
-  if (rel.startsWith("pages/") || rel.startsWith("app/") || rel.startsWith("shared/")) return "app";
+  if (
+    rel.startsWith("pages/") ||
+    rel.startsWith("widgets/") ||
+    rel.startsWith("entities/") ||
+    rel.startsWith("app/") ||
+    rel.startsWith("shared/")
+  ) {
+    return "app";
+  }
   return null;
 }
 

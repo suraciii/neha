@@ -30,7 +30,6 @@ import {
   formatComputeDuration,
   formatHourlyRate,
 } from "@/shared/lib/usage";
-import { BackgroundProcessSection } from "@/shared/ui/BackgroundProcesses";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import CopyableValue from "@/shared/ui/CopyableValue";
@@ -39,6 +38,7 @@ import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import Meter from "@/shared/ui/Meter";
 import { LoadingState } from "@/shared/ui/Spinner";
+import { BackgroundProcessSection } from "@/widgets/background-processes";
 import {
   computerKind,
   computerSharing,

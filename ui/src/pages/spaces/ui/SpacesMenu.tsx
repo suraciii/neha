@@ -11,11 +11,10 @@ import { t } from "@/shared/i18n";
 import { watchSystemTheme } from "@/shared/lib/interaction";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
-import DesktopUpdateFooter from "@/shared/ui/DesktopUpdateFooter";
 import { Field, Input } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
-import SpaceList from "@/shared/ui/SpaceList";
+import { DesktopUpdateFooter, SpaceList } from "@/widgets/space-switcher";
 import "./SpacesMenu.css";
 // The spaces entry bundle writes raw primitive classes through SpaceList and
 // DesktopUpdateFooter, so it loads the Field sheet directly.

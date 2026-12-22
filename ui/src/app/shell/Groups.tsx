@@ -1,4 +1,5 @@
 import { createSignal, For, onSettled, Show } from "solid-js";
+import { BotAvatar, MemberPictures } from "@/entities/bot";
 import type {
   Account,
   Bot,
@@ -15,12 +16,10 @@ import { failureCodeOf, failureKey } from "@/shared/lib/errors";
 import { plainPreview, timeOfDay } from "@/shared/lib/format";
 import Avatar from "@/shared/ui/Avatar";
 import Badge from "@/shared/ui/Badge";
-import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
 import DialogShell from "@/shared/ui/DialogShell";
 import { Field, Input } from "@/shared/ui/Field";
-import MemberPictures from "@/shared/ui/MemberPictures";
 
 interface GroupRowProps {
   group: Group;

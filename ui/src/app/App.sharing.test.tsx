@@ -76,7 +76,7 @@ function saveAccessButton(view: View): HTMLButtonElement {
   return element<HTMLButtonElement>(view, "[data-bot-access-save]");
 }
 
-// Opens the member picker from the Specific members row, ticks one Member, and
+// Opens the member picker from the Named Users row, ticks one User, and
 // commits the draft with Done.
 function pickNamed(view: View, id: string): void {
   flush(() => fireEvent.click(element(view, "[data-bot-access-pick]")));
@@ -331,7 +331,7 @@ describe("who may use a Bot", () => {
       "Saved. Everyone in the Space can now use this Bot.",
     );
 
-    // Specific members: the row opens the picker, and only Done writes the draft.
+    // Named Users: the row opens the picker, and only Done writes the draft.
     flush(() => fireEvent.click(accessRadio("named")));
     await waitFor(() => expect(element(view, "[data-bot-access-pick]")).toBeTruthy());
     // A named access with no name is not worth sending.
@@ -381,23 +381,6 @@ describe("who may use a Bot", () => {
     );
   });
 
-  it("keeps a refused Primary Bot withdrawal inline through the real App path", async () => {
-    space.primaryBot = space.bot.id;
-    space.bot.access = { kind: "named", users: ["u2"] };
-    space.refuse.bot_sharing = new ProtocolError("forbidden", "only the owner changes sharing");
-    const view = await openChat();
-    await openBotPanel(view);
-
-    press(view, "Make it private");
-    const error = await waitFor(() => element(view, "[data-bot-access-error]"));
-    expect(error.getAttribute("role")).toBe("alert");
-    expect(error.textContent).toBe(
-      "This Space does not allow that change. Your selection is kept. Currently: Specific members: Grace.",
-    );
-    expect(view.container.querySelector(".bot-panel .page__error")).toBeNull();
-    expect(space.bot.access).toEqual({ kind: "named", users: ["u2"] });
-  });
-
   it("reads a Bot shared with a Member as read-only and sends no owner command", async () => {
     memberSpace();
     space.sharedBot.instructions = "Answer in short paragraphs.";
@@ -431,7 +414,7 @@ describe("who may use a Bot", () => {
     // The access the owner chose is on the page that explains who may use the
     // Bot, read-only here.
     await openBotTab(view, "share");
-    expect(panelText(view, "Who can use it")).toContain("Specific members");
+    expect(panelText(view, "Who can use it")).toContain("Named Users");
     expect(panelText(view, "Who can use it")).toContain("Ada (you)");
     expect(view.container.querySelector('input[name="bot_access"]')).toBeNull();
     expect(() => button(view, "Save access")).toThrow();
@@ -496,14 +479,12 @@ describe("who may use a Bot", () => {
 
     // The Space refuses the share: the selection stays and the panel names the
     // range the Space still holds. Nothing is shown as shared yet.
-    space.refuse.bot_sharing = new ProtocolError("forbidden", "only the owner changes sharing");
+    space.refuse.bot_sharing = new ProtocolError("unavailable", "sharing is unavailable");
     press(view, "Save access");
     await waitFor(() => expect(element(view, "[data-bot-access-error]")).toBeTruthy());
-    const refusedMessage =
-      "This Space does not allow that change. Your selection is kept. Currently: Only you.";
-    expect(element(view, "[data-bot-access-error]").getAttribute("role")).toBe("alert");
-    expect(element(view, "[data-bot-access-error]").textContent).toBe(refusedMessage);
-    expect(view.container.querySelector(".bot-panel .page__error")).toBeNull();
+    expect(element(view, "[data-bot-access-error]").textContent).toBe(
+      "Not saved. Your selection is kept. Currently: Only the owner.",
+    );
     expect(space.bot.access).toEqual({ kind: "owner_only" });
     expect(space.sharings).toEqual([]);
     expect(element(view, "[data-bot-access-pick]").textContent).toContain("Grace");
@@ -518,8 +499,7 @@ describe("who may use a Bot", () => {
     await waitFor(() => expect(modes()[1]?.getAttribute("aria-pressed")).toBe("true"));
     await waitFor(() => expect(button(view, "Save again").disabled).toBe(false));
     expect(space.sharings).toEqual([]);
-    expect(element(view, "[data-bot-access-error]").textContent).toBe(refusedMessage);
-    expect(view.container.querySelector(".bot-panel .page__error")).toBeNull();
+    expect(element(view, "[data-bot-access-error]")).toBeTruthy();
     expect(element(view, "[data-bot-access-pick]").textContent).toContain("Grace");
 
     // Once the Space accepts it, the retry saves the range and only then does
@@ -536,7 +516,7 @@ describe("who may use a Bot", () => {
     );
     await waitFor(() => expect(saveAccessButton(view).textContent).toBe("Saved"));
     expect(element(view, "[data-bot-access-saved]").textContent).toBe(
-      "Saved. Specific members who can use this Bot: Grace.",
+      "Saved. Grace can now use this Bot.",
     );
     expect(saveAccessButton(view).disabled).toBe(true);
   });

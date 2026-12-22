@@ -1,4 +1,5 @@
 import { createSignal, For, Show } from "solid-js";
+import { BotAvatar } from "@/entities/bot";
 import type { Account, Bot, Computer, Group, GroupPrincipal, GroupRole, User } from "@/shared/api";
 import { api } from "@/shared/api";
 import { t } from "@/shared/i18n";
@@ -8,7 +9,6 @@ import { createCopyFeedback } from "@/shared/lib/interaction";
 import { freshRequestId } from "@/shared/lib/primitives";
 import Avatar from "@/shared/ui/Avatar";
 import Badge from "@/shared/ui/Badge";
-import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
 import DialogShell from "@/shared/ui/DialogShell";
 import { Select } from "@/shared/ui/Field";

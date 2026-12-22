@@ -13,7 +13,7 @@ import {
   stripDocumentExtension,
   toggleFoldGroup,
 } from "@/shared/lib/chat";
-import { segmentMessageFiles } from "@/shared/ui/MessageFiles";
+import { segmentMessageFiles } from "@/widgets/message-files";
 import {
   type DocumentMessageInput,
   groupDocumentMessages,

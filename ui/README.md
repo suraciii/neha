@@ -4,13 +4,15 @@ The Solid client the Space serves at its own origin (shared by Web, Desktop, and
 
 ## Structure
 
-The client enforces [Feature-Sliced Design](https://fsd.how)'s minimal three-layer hierarchy (`app -> pages -> shared`) via Steiger (`ui/steiger.config.js`, run by `just ui-check` and `just ci`):
+The client enforces [Feature-Sliced Design](https://fsd.how)'s five-layer hierarchy (`app -> pages -> widgets -> entities -> shared`) via Steiger (`ui/steiger.config.js`, run by `just ui-check` and `just ci`):
 
 - `src/app/` — entry points (`index.html`, `console.html`, `desktop.html`, `spaces.html`), signed-in shell, connection/session/route composition root, and global styles.
 - `src/pages/` — page slices (`chat`, `library`, `settings`, `search`, `boards`, `console`, `desktop-launcher`, `spaces`, `vault`); each exposes a single public `index.ts` barrel and never imports another page or `app`.
-- `src/shared/` — transport (`@/shared/api`), i18n, UI primitives (`@/shared/ui/*`), and pure helpers (`@/shared/lib/*`), with no business rules.
+- `src/widgets/` — cross-page domain composites (`answer-cards`, `background-processes`, `message-files`, `page-viewer`, `provider-connect`, `space-switcher`, `task-form-sheet`, `view-card`); each exposes a single public `index.ts` barrel and may import from `entities/` and `shared/` only.
+- `src/entities/` — shared domain UI (`bot`, `file`, `provider-model`, `usage`, `vault`); each exposes a single public `index.ts` barrel and may import from `shared/` only.
+- `src/shared/` — transport (`@/shared/api`), desktop bridge (`@/shared/desktop`), i18n, domain-free UI primitives (`@/shared/ui/*`, strictly `@layer primitives` with zero domain imports), and pure helpers (`@/shared/lib/*`).
 
-`features/`, `entities/`, and `widgets/` are omitted until code is genuinely shared across pages with an independent reason to change. Each entry keeps its own bundle and split language catalog. `src/generated/` is generated from Rust by `just wire-types` and must never be edited by hand.
+`features/` is omitted until cross-page user-action slices need an independent layer. Each entry keeps its own bundle and split language catalog. `src/generated/` is generated from Rust by `just wire-types` and must never be edited by hand.
 
 ## Develop
 

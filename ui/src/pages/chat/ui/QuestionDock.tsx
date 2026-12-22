@@ -1,11 +1,11 @@
 import { createSignal, Show } from "solid-js";
+import { BotAvatar } from "@/entities/bot";
 import type { BotPicture, QuestionDecision, QuestionView } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { QuestionCard } from "@/shared/ui/AnswerCards";
-import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import { QuestionCard } from "@/widgets/answer-cards";
 import "./QuestionDock.css";
 
 interface QuestionDockProps {

@@ -1,10 +1,10 @@
 import { createEffect, createSignal, For, Match, onCleanup, Show, Switch, untrack } from "solid-js";
+import { BotAvatar } from "@/entities/bot";
 import type { Bot, McpServer, PackageView, UrlToolView, VaultEntry } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import { botDisplayName } from "@/shared/lib/computers";
 import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
-import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
 import Disclosure from "@/shared/ui/Disclosure";
 import Icon from "@/shared/ui/Icon";

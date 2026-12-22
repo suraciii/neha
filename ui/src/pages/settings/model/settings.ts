@@ -54,7 +54,7 @@ import {
   type ProviderConnectInput,
   type ProviderPreviewInput,
   vendorConnectArguments,
-} from "@/shared/ui/ProviderConnectForm";
+} from "@/widgets/provider-connect";
 import { effectiveSettingsSection, type SettingsSection } from "./route";
 import { createPreferencesSection } from "./sections/preferences";
 import { createSessionSection } from "./sections/session";

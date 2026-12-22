@@ -65,7 +65,7 @@ import type {
   CustomProviderInput,
   ProviderConnectInput,
   ProviderPreviewInput,
-} from "@/shared/ui/ProviderConnectForm";
+} from "@/widgets/provider-connect";
 import { effectiveSettingsSection, type SettingsSection } from "../model/route";
 import type {
   AdminComputer,

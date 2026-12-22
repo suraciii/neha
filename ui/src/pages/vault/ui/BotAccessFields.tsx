@@ -1,9 +1,9 @@
 // An explicit list can be empty. Switching scope keeps that selection intact.
 
 import { createMemo, For, Show } from "solid-js";
+import { BotAvatar } from "@/entities/bot";
 import type { Bot } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import BotAvatar from "@/shared/ui/BotAvatar";
 import Checkbox from "@/shared/ui/Checkbox";
 import Icon from "@/shared/ui/Icon";
 import SegmentedControl from "@/shared/ui/SegmentedControl";

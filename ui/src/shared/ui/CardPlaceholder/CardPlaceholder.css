@@ -1,0 +1,29 @@
+@layer primitives {
+  /* A Card of a kind this client cannot show: one quiet row, never markup. */
+
+  .card-placeholder {
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-2);
+    padding: 10px var(--sp-3);
+    border-radius: var(--r-xl);
+    background: var(--card-surface);
+    box-shadow: var(--elev-card);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  .card-placeholder__kind {
+    min-width: 0;
+    color: var(--ink-4);
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    overflow-wrap: anywhere;
+  }
+
+  @media (forced-colors: active) {
+    .card-placeholder {
+      outline: 1px solid CanvasText;
+    }
+  }
+}

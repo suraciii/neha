@@ -1,6 +1,6 @@
 import { For } from "solid-js";
+import { BotAvatar } from "@/entities/bot";
 import type { BotPicture } from "@/shared/api";
-import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
 import { isMentionBoundaryAfter, isMentionBoundaryBefore } from "./groupMentions";
 import "./GroupMentionText.css";

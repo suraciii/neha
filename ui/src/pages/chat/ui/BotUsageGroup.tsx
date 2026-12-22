@@ -1,10 +1,10 @@
 import { createEffect, createSignal, Show } from "solid-js";
+import UsageCounts from "@/entities/usage";
 import type { Usage } from "@/shared/api";
 import type { MessageKey } from "@/shared/i18n";
 import { t } from "@/shared/i18n";
 import { tokenCount } from "@/shared/lib/format";
 import { formatMicroUsd, hasUsage } from "@/shared/lib/usage";
-import UsageCounts from "@/shared/ui/UsageCounts";
 
 interface BotUsageGroupProps {
   group: { key: "total" | "last_7_days" | "last_30_days"; label: MessageKey };

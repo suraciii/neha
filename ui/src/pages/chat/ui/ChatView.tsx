@@ -36,10 +36,9 @@ import {
 import { formatMicroUsd } from "@/shared/lib/usage";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
-import GroupCanvas from "@/shared/ui/GroupCanvas";
 import Icon from "@/shared/ui/Icon";
-import PageViewer from "@/shared/ui/PageViewer";
-import TaskFormSheet, { type TaskFormResult } from "@/shared/ui/TaskFormSheet";
+import PageViewer from "@/widgets/page-viewer";
+import TaskFormSheet, { type TaskFormResult } from "@/widgets/task-form-sheet";
 import {
   clearGroupViewRequest,
   type GroupMainView,
@@ -71,6 +70,7 @@ import {
 } from "./chat/useComposer";
 import { createMessageTimeline } from "./chat/useMessageTimeline";
 import type { GroupAction } from "./GroupActionDialog";
+import GroupCanvas from "./GroupCanvas";
 import GroupThreads from "./GroupThreads";
 import ThreadView from "./ThreadView";
 import "./ChatView.css";

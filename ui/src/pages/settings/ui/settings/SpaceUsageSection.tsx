@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
+import UsageCounts from "@/entities/usage";
 import { roleLabel } from "@/shared/account";
 import type {
   Account,
@@ -29,7 +30,6 @@ import InlineConfirm from "@/shared/ui/InlineConfirm";
 import Meter from "@/shared/ui/Meter";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import { LoadingState } from "@/shared/ui/Spinner";
-import UsageCounts from "@/shared/ui/UsageCounts";
 import type { SettingsReadStatus } from "../../model/store";
 import type { SettingsSectionHead } from "../SettingsDialog";
 import UsageBill, { type UsageBillFact, type UsageBillSource } from "./UsageBill";

@@ -2,9 +2,9 @@
 // owns the Computer page; this view owns the grant flow, its inline
 // confirmations, and the focus those controls return to the section's menus.
 import { createSignal, For, Show, untrack } from "solid-js";
+import { BotAvatar } from "@/entities/bot";
 import { type Bot, type Computer, computerOffersScreen } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";

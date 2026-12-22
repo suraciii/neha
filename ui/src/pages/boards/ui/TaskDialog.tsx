@@ -9,6 +9,7 @@ import {
   Show,
   untrack,
 } from "solid-js";
+import { BotAvatar } from "@/entities/bot";
 import type {
   BoardView,
   BotTombstone,
@@ -37,20 +38,19 @@ import {
 } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { plainPreview } from "@/shared/lib/format";
-import { BackgroundProcessesPill } from "@/shared/ui/BackgroundProcesses";
 import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
-import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
 import DialogShell from "@/shared/ui/DialogShell";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import { type MenuCloseReason, MenuItem, MenuPanel } from "@/shared/ui/Menu";
-import PageViewer from "@/shared/ui/PageViewer";
 import { LoadingState } from "@/shared/ui/Spinner";
 import StatePill, { type PillState } from "@/shared/ui/StatePill";
-import TaskFormSheet from "@/shared/ui/TaskFormSheet";
+import { BackgroundProcessesPill } from "@/widgets/background-processes";
+import PageViewer from "@/widgets/page-viewer";
+import TaskFormSheet from "@/widgets/task-form-sheet";
 import { boardCommandError } from "../model/errors";
 import type { TaskDialogProps } from "../model/taskDialog";
 import { taskDraftKey, taskPermissions, taskTargetKey } from "../model/taskDialogData";
