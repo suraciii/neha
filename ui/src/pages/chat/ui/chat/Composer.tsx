@@ -41,11 +41,13 @@ import IconButton from "@/shared/ui/IconButton";
 import { canPostGroup } from "../../model/groupAuthority";
 import type { ModelPickerHandle } from "../BotModelPicker";
 import ChatModelValue from "../ChatModelValue";
+import { hasMentionToken } from "./groupMentions";
 import type { ChatIdentity } from "./identity";
 import type { ChatViewProps } from "./props";
 import type { ChatStatusView } from "./status";
 import { type ComposerController, type ComposerModelChoice, isImageFile } from "./useComposer";
 import VoiceDock from "./VoiceDock";
+import "./Composer.group.css";
 
 type ComposerProps = Pick<
   ChatViewProps,
@@ -76,6 +78,7 @@ type ComposerProps = Pick<
   identity: ChatIdentity;
   status: ChatStatusView;
   composer: ComposerController;
+  conversationId?: ChatViewProps["conversationId"];
   placeholder?: string;
   // When set, the Bot has no usable Model yet: the composer stays visible in
   // place but locked with this calm placeholder until a Model is ready.
@@ -736,22 +739,6 @@ export default function Composer(props: ComposerProps) {
     if (model.scope === "personal") return Boolean(props.allowPersonalProviders);
     return props.account.is_admin;
   };
-  const hasMentionToken = (text: string, token: string): boolean => {
-    const needle = `@${token.toLowerCase()}`;
-    const haystack = text.toLowerCase();
-    let offset = 0;
-    while (offset < haystack.length) {
-      const index = haystack.indexOf(needle, offset);
-      if (index < 0) return false;
-      const before = index > 0 ? haystack[index - 1] : undefined;
-      const after = haystack[index + needle.length];
-      const beforeOk = before === undefined || /[\s([{,，。：:;；!?！？]/.test(before);
-      const afterOk = after === undefined || /[\s)\]},，。：:;；!?！？]/.test(after);
-      if (beforeOk && afterOk) return true;
-      offset = index + 1;
-    }
-    return false;
-  };
   // In a 1:1 Chat we check the Chat's Bot; in a Group or Group Thread we check
   // any explicitly @-mentioned Bot (or all Bots on `@all` / when there is only
   // one or every Bot in the Group uses a text-only Model).
@@ -825,11 +812,28 @@ export default function Composer(props: ComposerProps) {
       props.onOpenPersonalModelsSettings?.();
     }
   };
+  // The main Group composer is the one mounted for the Group itself: ChatView
+  // gives it the Group's own Conversation id, while a Group Thread gives its
+  // composer the Thread-scoped id. A direct Chat or Task never sets `group`.
+  const mainGroup = () => props.group != null && props.conversationId === props.group.id;
+  // A Group draft moves its text above the controls; an idle or attachment-only
+  // composer stays one pill. Dictation replaces the field, so its strip keeps
+  // the base row.
+  const composedGroup = () => mainGroup() && props.draft.trim() !== "" && !dictating();
 
   return (
     <form
       ref={composer.setForm}
-      class={`composer${composer.dragging() ? " composer--dragging" : ""}${modelBlocked() ? " composer--blocked" : ""}${idlePrompt() ? " composer--idle" : ""}`}
+      class={[
+        "composer",
+        {
+          "composer--dragging": composer.dragging(),
+          "composer--blocked": modelBlocked(),
+          "composer--idle": idlePrompt(),
+          "composer--group": mainGroup(),
+          "composer--composed": composedGroup(),
+        },
+      ]}
       onSubmit={(event) => {
         if (dictating() || voiceOpen()) {
           event.preventDefault();

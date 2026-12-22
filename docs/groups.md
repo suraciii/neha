@@ -51,7 +51,9 @@ When a User loses access to a Bot, that Bot leaves every Group containing that U
 
 A Group shows its Messages oldest first. Every current member reads the same complete record, including Messages sent before that member joined.
 
-The roster row shows the Group's name, member pictures, latest Message, and your state for that Group. The stream names each Message's author. A Bot Message uses that Bot's picture and name, not one picture for the whole Group.
+The roster row shows the Group's name, member pictures, latest Message, and your state for that Group. In the stream, your Messages sit on the right. Other people and Bots appear on the left. The name, picture, and time identify each Message. Mentioned Bots keep their names in the text.
+
+Select the reply count under a Message to read its Thread. Hover over the count or focus it with the keyboard to preview the latest reply. On a phone, tap the count to open the Thread directly.
 
 Deleting a Bot removes it from the Group, but its Messages stay. The stream shows the Bot's name with a deleted marker, and its Group Files remain readable.
 

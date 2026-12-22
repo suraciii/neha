@@ -15,6 +15,7 @@ import { canReadRun } from "@/pages/chat/model/runAccess";
 import type {
   Approval,
   ApprovalAudienceView,
+  BotPicture,
   Commands,
   GroupApproval,
   Message,
@@ -69,6 +70,7 @@ import {
   QuestionCard,
   TakeoverCard,
 } from "@/shared/ui/AnswerCards";
+import Avatar from "@/shared/ui/Avatar";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
 import Icon, { type IconName } from "@/shared/ui/Icon";
@@ -90,6 +92,7 @@ import AppCard from "../AppCard";
 import ChatModelOnboarding from "./ChatModelOnboarding";
 import CreatedBotCard from "./CreatedBotCard";
 import { groupDocumentMessages } from "./fileGroups";
+import GroupMentionText from "./GroupMentionText";
 import type { ChatIdentity } from "./identity";
 import type { ChatViewProps } from "./props";
 import { startsAuthorRun, startsDay, startsTimeGroup } from "./rows";
@@ -199,6 +202,9 @@ type MessageTimelineProps = Pick<
   peopleEvents?: number;
   onOpenAction?: (target: ActionTarget) => Promise<string | null> | string | null;
 };
+
+type GroupAvatar =
+  { kind: "bot"; name: string; picture?: BotPicture | null } | { kind: "user"; name: string };
 
 // A pointer gets one-click actions on hover. A finger gets a single menu
 // target, without capturing a press on selectable Markdown, links or code.
@@ -620,6 +626,51 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   const summaries = createMemo(
     () => new Map((props.threadSummaries ?? []).map((summary) => [summary.thread.id, summary])),
   );
+  // Only the Group's main Stream carries the outside-avatar reading layout.
+  // A Thread keeps the timeline it already owns, and a one-to-one Chat keeps
+  // its header identity and aligned bubbles.
+  const groupStream = () => props.group != null && !props.thread;
+  const replyLabel = (count: number) =>
+    count > 0
+      ? t(count === 1 ? "group.threads.reply.one" : "group.threads.reply.other", { count })
+      : t("group.threads.draft");
+  const knownBot = (id: string) =>
+    props.identity.botOf(id) ?? (props.bot?.id === id ? props.bot : null);
+  const knownUser = (id: string) =>
+    id === props.account.id
+      ? { display_name: props.account.display_name }
+      : (props.users.find((known) => known.id === id) ?? null);
+  // The real person or Bot behind a Message, when the Space lists it. A
+  // deleted or unknown identity keeps no avatar; a Thread summary never
+  // invents a participant the Group does not know.
+  const groupAvatar = (
+    author: { kind: "user" | "bot"; id: string } | null | undefined,
+  ): GroupAvatar | null => {
+    if (!author) return null;
+    if (author.kind === "bot") {
+      const bot = knownBot(author.id);
+      return bot ? { kind: "bot", name: bot.name, picture: bot.picture } : null;
+    }
+    const user = knownUser(author.id);
+    return user ? { kind: "user", name: user.display_name } : null;
+  };
+  function GroupAvatarFace(avatarProps: { avatar: GroupAvatar }) {
+    return (
+      <Show
+        when={avatarProps.avatar.kind === "bot" ? avatarProps.avatar : null}
+        fallback={<Avatar name={avatarProps.avatar.name} />}
+      >
+        {(bot) => <BotAvatar name={bot().name} picture={bot().picture} size="md" />}
+      </Show>
+    );
+  }
+  // Only ids the wire recorded and the Space still resolves name a Bot
+  // mention; the renderer matches the exact literal `@name` token.
+  const groupMentionBots = (message: Message) =>
+    (message.mentions ?? []).flatMap((id) => {
+      const bot = props.identity.botOf(id);
+      return bot ? [{ name: bot.name, picture: bot.picture }] : [];
+    });
 
   function endedApproval(approval: GroupApproval) {
     const bot = () => props.identity.botOf(approval.bot);
@@ -1389,7 +1440,9 @@ export default function MessageTimeline(props: MessageTimelineProps) {
 
   const Stream = () => (
     <div
-      class={`chat__stream${props.conversationLoaded ? "" : " chat__stream--loading"}`}
+      class={`chat__stream${props.conversationLoaded ? "" : " chat__stream--loading"}${
+        groupStream() ? " chat__stream--group" : ""
+      }`}
       ref={(element) => {
         streamEl = element;
         props.timeline.setStream(element);
@@ -1687,16 +1740,23 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                 <div class={rowClass()} aria-hidden={hidden() ? "true" : undefined}>
                   <Show when={newDay()}>
                     <div class="chat__day">
-                      <time datetime={message.at}>
-                        <Show when={previous() || !isToday(new Date(message.at))}>
-                          {dayLabel(message.at, locale())}
-                          {" · "}
-                        </Show>
-                        {timeOfDay(message.at)}
-                      </time>
+                      {groupStream() ? (
+                        <span class="chat__day-label">
+                          <Icon name="calendar" size="sm" class="chat__day-calendar" />
+                          <time datetime={message.at}>{dayLabel(message.at, locale())}</time>
+                        </span>
+                      ) : (
+                        <time datetime={message.at}>
+                          <Show when={previous() || !isToday(new Date(message.at))}>
+                            {dayLabel(message.at, locale())}
+                            {" · "}
+                          </Show>
+                          {timeOfDay(message.at)}
+                        </time>
+                      )}
                     </div>
                   </Show>
-                  <Show when={!newDay() && newGroup()}>
+                  <Show when={!groupStream() && !newDay() && newGroup()}>
                     <div class="chat__time">
                       <time datetime={message.at}>{timeOfDay(message.at)}</time>
                     </div>
@@ -1709,7 +1769,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                     <span class="sr-only">{author()}</span>
                     <Show when={props.group}>
                       <div class="chat__author-line">
-                        <Show when={isBot()}>
+                        <Show when={isBot() && !groupStream()}>
                           <BotAvatar
                             name={author()}
                             picture={props.identity.botOf(message.author.id)?.picture}
@@ -1719,21 +1779,22 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                         <span class="chat__author" aria-hidden="true">
                           {author()}
                         </span>
-                        {/* The bar stays at the end of the author line: a Group's
-                          Reply and Promote never open a line under the bubble.
-                          The line wraps instead of letting the bar cover the
-                          author name on a narrow turn. */}
+                        <Show when={groupStream()}>
+                          <time class="chat__author-time" datetime={message.at}>
+                            {timeOfDay(message.at)}
+                          </time>
+                        </Show>
+                        {/* Keep the actions on the inner side of the author, so
+                          revealing them never shifts the author or time. */}
                         <div class="chat__turn-actions">
                           <Show when={!props.hideReply}>
-                            <button
-                              class="chat__turn-action chat__reply"
-                              type="button"
-                              aria-label={t("group.reply.to", { name: author() })}
-                              title={t("group.reply.to", { name: author() })}
+                            <IconButton
+                              class="chat__reply"
+                              icon="message"
+                              size="sm"
+                              label={t("group.reply.to", { name: author() })}
                               onClick={() => props.onReply(message)}
-                            >
-                              <Icon name="message" size="sm" />
-                            </button>
+                            />
                           </Show>
                           <Show
                             when={
@@ -1742,13 +1803,12 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                               canPostGroup(props.group!, props.account)
                             }
                           >
-                            <button
-                              class="chat__turn-action"
-                              type="button"
+                            <IconButton
+                              icon="kanban"
+                              size="sm"
+                              label={t("task.promote")}
                               onClick={() => props.onPromoteTask?.(message)}
-                            >
-                              {t("task.promote")}
-                            </button>
+                            />
                           </Show>
                         </div>
                       </div>
@@ -1773,6 +1833,13 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                       )}
                     </Show>
                     <div class="chat__body">
+                      <Show when={groupStream() ? groupAvatar(message.author) : null}>
+                        {(avatar) => (
+                          <span class="chat__author-avatar" aria-hidden="true">
+                            <GroupAvatarFace avatar={avatar()} />
+                          </span>
+                        )}
+                      </Show>
                       <Show when={isBot() ? message.automation : null}>
                         {(automation) => (
                           <p class="chat__automation" role="note">
@@ -1797,7 +1864,17 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                             >
                               <Show
                                 when={isBot()}
-                                fallback={<p class="chat__text">{message.text}</p>}
+                                fallback={
+                                  <p class="chat__text">
+                                    <Show when={groupStream()} fallback={message.text}>
+                                      <GroupMentionText
+                                        text={message.text}
+                                        bots={groupMentionBots(message)}
+                                        allBots={message.all_bots === true}
+                                      />
+                                    </Show>
+                                  </p>
+                                }
                               >
                                 <Markdown text={shownText()} />
                               </Show>
@@ -2005,33 +2082,40 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                           <button
                             class="group-thread-root"
                             type="button"
-                            aria-label={t("group.threads.openRow", {
-                              preview: plainPreview(summary().thread.preview),
-                            })}
+                            aria-label={`${replyLabel(summary().thread.reply_count)} · ${t(
+                              "group.threads.openRow",
+                              {
+                                preview: plainPreview(summary().thread.preview),
+                              },
+                            )}`}
                             onClick={() => props.onOpenThread?.(message.id)}
                           >
+                            <span class="group-thread-root__reply">
+                              <Show when={groupAvatar(summary().thread.latest?.author)}>
+                                {(avatar) => (
+                                  <span class="group-thread-root__avatar" aria-hidden="true">
+                                    <GroupAvatarFace avatar={avatar()} />
+                                  </span>
+                                )}
+                              </Show>
+                              <span class="group-thread-root__count">
+                                {replyLabel(summary().thread.reply_count)}
+                              </span>
+                            </span>
                             <Show when={summary().thread.latest}>
                               {(latest) => (
-                                <span class="group-thread-root__latest">
-                                  <span class="group-thread-root__author">
+                                <span class="group-thread-root__preview">
+                                  <b class="group-thread-root__author">
                                     {latest().author.kind === "bot"
                                       ? props.identity.botNameOf(latest().author.id)
                                       : props.identity.userNameOf(latest().author.id)}
+                                  </b>{" "}
+                                  <span class="group-thread-root__text">
+                                    {plainPreview(latest().preview)}
                                   </span>
-                                  <span>{plainPreview(latest().preview)}</span>
                                 </span>
                               )}
                             </Show>
-                            <span class="group-thread-root__count">
-                              {summary().thread.reply_count > 0
-                                ? t(
-                                    summary().thread.reply_count === 1
-                                      ? "group.threads.reply.one"
-                                      : "group.threads.reply.other",
-                                    { count: summary().thread.reply_count },
-                                  )
-                                : t("group.threads.draft")}
-                            </span>
                           </button>
                         </Show>
                       )}
@@ -2197,17 +2281,19 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     props.timeline.showLatest() ||
     props.timeline.readingNote() !== null;
 
-  // The header's audio pause entry depends on whether a playing control sits
-  // inside the stream's visible rect. Re-measure when the stream scrolls (its
-  // own handler), when a row or group changes height, or when the window
-  // changes size; observing direct rows catches an image finishing loading.
+  // Observe the stream and its rows once. Playback needs the visible rect;
+  // a Group also grows when a late reply count arrives or its draft wraps.
   onSettled(() => {
     const playback = props.playback;
     const element = streamEl;
-    if (!playback || !element) return;
-    const notify = () => playback.notifyViewport();
+    if (!element || (!playback && !groupStream())) return;
+    const notify = () => playback?.notifyViewport();
+    const onResize = () => {
+      if (groupStream()) props.timeline.onGroupResize();
+      notify();
+    };
     const observed = new Set<Element>();
-    const resizer = typeof ResizeObserver === "function" ? new ResizeObserver(notify) : null;
+    const resizer = typeof ResizeObserver === "function" ? new ResizeObserver(onResize) : null;
     const syncObserved = () => {
       if (!resizer) return;
       for (const known of observed) {
