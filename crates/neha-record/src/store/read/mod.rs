@@ -1,0 +1,553 @@
+//! Backend-neutral projection reads and their row-to-domain decoding.
+//!
+//! SQL backends return the authoritative projection rows. Commands apply the
+//! current Hot ACL after this snapshot read and recheck resource presence before
+//! answering, so a deletion that won the race fails closed.
+
+use crate::state::{
+    BotUsage, CompactionView, FileView, LastMessagePreview, MessageView, RunView,
+    StandingWorkFireView, TaskView, ThreadView,
+};
+use crate::store::StoreError;
+use neha::id::Id;
+use neha::record::{Event, EventKind};
+use neha::seq::Seq;
+use neha::surface::PageView;
+use neha::time::Timestamp;
+use std::collections::{BTreeMap, HashMap};
+
+mod decode;
+mod history;
+mod queries;
+
+pub use crate::state::wakeup::{PendingWaitExpiry, WakeupHydration, WakeupQuietRun};
+pub use decode::{
+    ActionImageRow, PageVersionReadRow, QuestionReadRow, RunIdentityRow, RunReadRow,
+    StandingHistoryRow, SubagentReadRow, boolean, bytes, corrupt, count, id, json, optional_id,
+    optional_seq, optional_timestamp, ordered_events, page_summary, read_limit, scalar,
+    search_like_pattern, seq, sorted_unique_ids, sqlite_fts_query, standing_baseline_runs,
+    timestamp, total,
+};
+pub use history::{
+    BotReplyQuery, HandoffBudgetRequest, HistoryAuthor, HistoryRequest, HistorySearchRequest,
+    HistorySnapshot, HistoryWindowRequest, StandingBaselineRequest, StandingOccurrence,
+    SteerMessages, WakeupHydrationRequest,
+};
+#[cfg(any(test, feature = "test-support"))]
+pub use history::{
+    HistorySnapshotHook, clear_history_snapshot_hook_for_test, run_history_snapshot_hook,
+    set_history_snapshot_hook_for_test,
+};
+pub use queries::{
+    ActionImageSnapshot, ActiveMainRun, ActiveSubagentRun, BotTemplateLinkRow,
+    DEFAULT_HISTORY_LIST_ROWS, DeliveryContext, DeliveryContextQuery, DigestWatermark, FileSearch,
+    FileSearchMatch, LaneRunQuery, LaneRuns, MAX_HISTORY_LIST_ROWS, MAX_PREVIEW_TEXT_BYTES,
+    MessagePageQuery, MessagePageRows, MessageSearch, PageCursor, PageLibraryRows,
+    PagePublicLinkRow, PageWindow, PendingDeliveryQuery, ProjectionMetrics, ProjectionRecentRun,
+    PushMessage, PushNotificationRequest, PushNotifications, PushRun, QueuePlaceQuery,
+    READ_BATCH_ROWS, RunActionTool, RunChildrenQuery, RunIdentity, RunListQuery, RunSnapshot,
+    RunSnapshotBatch, RunStatusCounts, SubagentBatch, SubagentQuery, SubagentRun, TaskAssignment,
+    ThreadActivity, ThreadActivityRequest, ThreadSnapshot, history_list_limit,
+    truncate_preview_text,
+};
+
+#[derive(Clone, Debug)]
+pub enum ReadRequest {
+    Messages {
+        chat: Id,
+        thread: Option<Id>,
+        after: Seq,
+        limit: Option<usize>,
+    },
+    MessagePage(MessagePageQuery),
+    LastMessagePreviews {
+        chats: Vec<Id>,
+    },
+    Threads {
+        group: Id,
+    },
+    FilesPage {
+        chat: Id,
+        before: Option<Seq>,
+        limit: usize,
+    },
+    FileBySha256 {
+        chat: Id,
+        sha256: String,
+        name: String,
+        media_type: String,
+    },
+    Tasks {
+        groups: Vec<Id>,
+        ready_only: bool,
+        after_task: Option<Id>,
+        limit: Option<usize>,
+    },
+    OutcomeTasks {
+        /// The readable containers to search; an empty list reads nothing.
+        groups: Vec<Id>,
+        floor: Option<Seq>,
+        /// The last `(changed_seq, task)` of the previous page.
+        after: Option<(Seq, Id)>,
+        limit: usize,
+    },
+    Task {
+        task: Id,
+    },
+    Message {
+        message: Id,
+    },
+    Run {
+        run: Id,
+    },
+    RunIdentity {
+        run: Id,
+    },
+    Runs(RunReadRequest),
+    Subagents(SubagentQuery),
+    BotUsages {
+        bot: Option<Id>,
+        now: Timestamp,
+    },
+    File {
+        file: Id,
+    },
+    ActionImage {
+        run: Id,
+        action: Id,
+    },
+    Page {
+        page: Id,
+    },
+    FilesByIds {
+        ids: Vec<Id>,
+        limit: Option<usize>,
+    },
+    PagesByIds {
+        ids: Vec<Id>,
+        limit: Option<usize>,
+    },
+    PagePublicLink {
+        page: Id,
+    },
+    PagePublicLinks,
+    BotTemplateLink {
+        bot: Id,
+    },
+    DigestWatermark {
+        user: Id,
+    },
+    LibraryPins {
+        user: Id,
+        scope: Id,
+    },
+    SearchPages {
+        needle_folded: String,
+        chat: Option<Id>,
+        bot: Option<Id>,
+        since: Option<Timestamp>,
+        until: Option<Timestamp>,
+        /// The last Page of the previous search page, as `(updated, id)`;
+        /// the read returns only matches strictly after it in
+        /// `updated DESC, page_id ASC`.
+        after: Option<(Timestamp, Id)>,
+        limit: usize,
+    },
+    PageLibrary {
+        bot: Id,
+    },
+    PluginEvents {
+        kinds: Vec<EventKind>,
+        after: Seq,
+        limit: Option<usize>,
+    },
+    SearchMessages(MessageSearch),
+    SearchFiles(FileSearch),
+    SearchConversationHistory(HistorySearchRequest),
+    ReadConversationWindow(HistoryWindowRequest),
+    GroupThreadActivity(ThreadActivityRequest),
+    HistorySnapshot(HistoryRequest),
+    BotReplied(BotReplyQuery),
+    HandoffCount(HandoffBudgetRequest),
+    StandingHistory {
+        work: Id,
+        limit: usize,
+    },
+    StandingBaseline(StandingBaselineRequest),
+    PushNotifications(PushNotificationRequest),
+    PendingDeliveries(PendingDeliveryQuery),
+    LaneRuns(LaneRunQuery),
+    ActiveSubagentRuns {
+        bot: Id,
+    },
+    ActiveMainRuns {
+        bot: Id,
+    },
+    ActiveLaneRunCount {
+        bot: Id,
+        chat: Id,
+    },
+    DeliveryContext(DeliveryContextQuery),
+    QueuePlace(QueuePlaceQuery),
+    ActiveTaskForRun {
+        run: Id,
+    },
+    SteerMessages {
+        chat: Id,
+        message_ids: Vec<Id>,
+    },
+    StandingActiveRuns {
+        work: Option<Id>,
+    },
+    StandingOccurrence {
+        work: Id,
+        scheduled_at: Timestamp,
+    },
+    StandingHandledOccurrences {
+        work: Id,
+        from: Timestamp,
+        until: Option<Timestamp>,
+    },
+    StandingUnfiredChecks,
+    StandingAdmissionsInWindow {
+        since: Timestamp,
+        until: Timestamp,
+        excluded: Option<Id>,
+    },
+    WakeupHydration(WakeupHydrationRequest),
+    Thread {
+        group: Option<Id>,
+        thread: Id,
+    },
+    FilesInScope {
+        chat: Id,
+        file_ids: Vec<Id>,
+    },
+    Compaction {
+        chat: Id,
+        thread: Option<Id>,
+        bot: Id,
+    },
+    Questions {
+        chat: Id,
+        /// Newest rows to read; `None` defaults to 200 and caps at 500.
+        limit: Option<usize>,
+    },
+    Question {
+        question: Id,
+    },
+    Approval {
+        approval: Id,
+    },
+    BotAffectedGroups {
+        bot: Id,
+    },
+    PendingQuestionIds {
+        chat: Id,
+    },
+    ActiveRunCount {
+        bot: Id,
+    },
+    TaskForThread {
+        group: Id,
+        thread: Id,
+    },
+    TaskForActiveRun {
+        run: Id,
+    },
+    TasksByIds {
+        ids: Vec<Id>,
+    },
+    TasksForActiveRuns {
+        runs: Vec<Id>,
+    },
+    TasksForThreads {
+        pairs: Vec<(Id, Id)>,
+    },
+    BoundTasks {
+        group: Option<Id>,
+        claimed_by: Option<Id>,
+    },
+    TasksByAssignee {
+        bot: Id,
+    },
+    TaskStateCounts {
+        groups: Vec<Id>,
+    },
+    WaitingDependents {
+        group: Id,
+        completed_task: Id,
+    },
+    PendingApprovals {
+        chat: Option<Id>,
+        with_expiry_only: bool,
+    },
+    ApprovalsForRun {
+        run: Id,
+    },
+    ApprovalForAction {
+        run: Id,
+        action: Id,
+    },
+    LatestApprovalsForRuns {
+        runs: Vec<Id>,
+    },
+    PagesByChat {
+        chat: Id,
+        after: Option<PageCursor>,
+        limit: usize,
+    },
+    PagesByOwner {
+        owner: Id,
+        after: Option<PageCursor>,
+        limit: usize,
+    },
+    PagesByBot {
+        bot: Id,
+        after: Option<PageCursor>,
+        limit: usize,
+    },
+    BotMemories {
+        bot: Id,
+        active_only: bool,
+    },
+    BotMemoriesWhere {
+        bot: Id,
+        active_only: bool,
+        kind: Option<neha::memory::MemoryKind>,
+        scope: Option<neha::memory::MemoryScope>,
+    },
+    BotMemoryCount {
+        bot: Id,
+        active_only: bool,
+        kind: neha::memory::MemoryKind,
+    },
+    OwnerMemoryCounts {
+        owner: Id,
+    },
+    Memory {
+        memory: Id,
+    },
+    VaultRequest {
+        request: Id,
+    },
+    VaultRequestsInChat {
+        acting: Id,
+        chat: Id,
+        /// Newest rows to read; `None` defaults to 200 and caps at 500.
+        limit: Option<usize>,
+    },
+    PendingVaultRequests {
+        acting: Option<Id>,
+        chat: Option<Id>,
+        with_expiry_only: bool,
+    },
+    VaultRequestsForRuns {
+        runs: Vec<Id>,
+    },
+    VaultUsesOnComputer {
+        computer: Id,
+    },
+    RunStatusCounts,
+    Metrics,
+}
+
+/// The body of one backend-neutral Run history read.
+#[derive(Clone, Debug)]
+pub enum RunReadRequest {
+    /// One Run of any status, with its full action rows.
+    One(Id),
+    /// The terminal page and active markers for one authorized list scope.
+    List(RunListQuery),
+    /// The Subagent Runs one parent trace lists.
+    Children(RunChildrenQuery),
+    /// The named Runs needed to fill Message summaries.
+    Ids(Vec<Id>),
+}
+
+#[derive(Debug)]
+pub enum ReadResponse {
+    Messages(Vec<MessageView>),
+    MessagePage(MessagePageRows),
+    LastMessagePreviews(BTreeMap<Id, LastMessagePreview>),
+    Threads(Vec<ThreadSnapshot>),
+    Files(Vec<FileView>),
+    Tasks(Vec<TaskView>),
+    TaskAssignments(Vec<TaskAssignment>),
+    Task(Box<Option<TaskView>>),
+    Message(Box<Option<MessageView>>),
+    Run(Box<Option<RunView>>),
+    RunIdentity(Box<Option<RunIdentity>>),
+    Runs(RunSnapshotBatch),
+    Subagents(SubagentBatch),
+    BotUsages(HashMap<Id, BotUsage>),
+    File(Option<FileView>),
+    ActionImage(Option<ActionImageSnapshot>),
+    Page(Option<PageView>),
+    Pages(Vec<PageView>),
+    PageWindow(PageWindow),
+    PagePublicLink(Option<PagePublicLinkRow>),
+    PagePublicLinks(Vec<PagePublicLinkRow>),
+    BotTemplateLink(Option<BotTemplateLinkRow>),
+    DigestWatermark(Option<DigestWatermark>),
+    LibraryPins(Vec<neha::surface::LibraryPinKey>),
+    PageLibrary(PageLibraryRows),
+    PluginEvents(Vec<Event>),
+    SearchMessages(Vec<MessageView>),
+    SearchFiles(Vec<FileSearchMatch>),
+    ThreadActivity(Vec<ThreadActivity>),
+    HistorySnapshot(HistorySnapshot),
+    BotReplied(bool),
+    HandoffCount(u64),
+    StandingHistory(Option<Vec<StandingWorkFireView>>),
+    StandingBaseline(Option<neha::computer::ShellOutput>),
+    PushNotifications(PushNotifications),
+    PendingDeliveries(Vec<RunView>),
+    LaneRuns(LaneRuns),
+    ActiveSubagentRuns(Vec<ActiveSubagentRun>),
+    ActiveMainRuns(Vec<ActiveMainRun>),
+    DeliveryContext(DeliveryContext),
+    QueuePlace(u32),
+    ActiveTaskForRun(Option<Id>),
+    SteerMessages(SteerMessages),
+    StandingActiveRuns(Vec<Id>),
+    StandingOccurrence(Box<StandingOccurrence>),
+    StandingHandledOccurrences(std::collections::BTreeSet<Timestamp>),
+    StandingUnfiredChecks(Vec<Id>),
+    StandingAdmissions(u64),
+    WakeupHydration(Box<WakeupHydration>),
+    Thread(Box<Option<ThreadView>>),
+    FilesInScope(HashMap<Id, FileView>),
+    Compaction(Box<Option<CompactionView>>),
+    Questions(Vec<crate::state::QuestionView>),
+    Question(Box<Option<crate::state::QuestionView>>),
+    Approval(Box<Option<crate::state::ApprovalView>>),
+    BotAffectedGroups(Vec<Id>),
+    PendingQuestionIds(Vec<Id>),
+    ActiveRunCount(u64),
+    TaskStateCounts(HashMap<Id, HashMap<neha::record::TaskState, usize>>),
+    Approvals(Vec<crate::state::ApprovalView>),
+    ApprovalsByRun(HashMap<Id, crate::state::ApprovalView>),
+    Memories(Vec<crate::state::MemoryView>),
+    MemoryCount(u64),
+    Memory(Box<Option<crate::state::MemoryView>>),
+    OwnerMemoryCounts(HashMap<Id, u32>),
+    VaultRequest(Box<Option<crate::state::VaultRequestView>>),
+    VaultRequests(Vec<crate::state::VaultRequestView>),
+    VaultUses(Vec<Id>),
+    RunStatusCounts(RunStatusCounts),
+    Metrics(ProjectionMetrics),
+}
+
+/// Generates the `ReadResponse` accessors. Each tuple names the accessor, the
+/// variant it unwraps, the returned type, and the text `wrong_response`
+/// reports for every other variant. A `boxed` variant dereferences the `Box`
+/// its payload is stored in.
+macro_rules! read_response_extractors {
+    (direct: $(($fn_name:ident, $Variant:ident, $Ret:ty, $expected:literal)),* $(,)?) => {
+        $(
+            pub fn $fn_name(self) -> Result<$Ret, StoreError> {
+                match self {
+                    Self::$Variant(value) => Ok(value),
+                    _ => Err(Self::wrong_response($expected)),
+                }
+            }
+        )*
+    };
+    (boxed: $(($fn_name:ident, $Variant:ident, $Ret:ty, $expected:literal)),* $(,)?) => {
+        $(
+            pub fn $fn_name(self) -> Result<$Ret, StoreError> {
+                match self {
+                    Self::$Variant(value) => Ok(*value),
+                    _ => Err(Self::wrong_response($expected)),
+                }
+            }
+        )*
+    };
+}
+
+impl ReadResponse {
+    fn wrong_response(expected: &str) -> StoreError {
+        StoreError::Corrupt(format!(
+            "the projection reader returned the wrong row kind for {expected}"
+        ))
+    }
+
+    read_response_extractors! {
+        direct:
+            (messages, Messages, Vec<MessageView>, "messages"),
+            (message_page, MessagePage, MessagePageRows, "message page"),
+            (last_message_previews, LastMessagePreviews, BTreeMap<Id, LastMessagePreview>, "last message previews"),
+            (pages, Pages, Vec<PageView>, "pages"),
+            (page_window, PageWindow, PageWindow, "page window"),
+            (page_public_link, PagePublicLink, Option<PagePublicLinkRow>, "page public link"),
+            (page_public_links, PagePublicLinks, Vec<PagePublicLinkRow>, "page public links"),
+            (bot_template_link, BotTemplateLink, Option<BotTemplateLinkRow>, "bot template link"),
+            (library_pins, LibraryPins, Vec<neha::surface::LibraryPinKey>, "library pins"),
+            (digest_watermark, DigestWatermark, Option<DigestWatermark>, "digest watermark"),
+            (threads, Threads, Vec<ThreadSnapshot>, "threads"),
+            (files, Files, Vec<FileView>, "files"),
+            (tasks, Tasks, Vec<TaskView>, "tasks"),
+            (task_assignments, TaskAssignments, Vec<TaskAssignment>, "task assignments"),
+            (runs, Runs, RunSnapshotBatch, "Run history"),
+            (subagents, Subagents, SubagentBatch, "Subagent history"),
+            (bot_usages, BotUsages, HashMap<Id, BotUsage>, "bot usages"),
+            (file, File, Option<FileView>, "file"),
+            (action_image, ActionImage, Option<ActionImageSnapshot>, "action image"),
+            (page, Page, Option<PageView>, "page"),
+            (page_library, PageLibrary, PageLibraryRows, "page library"),
+            (plugin_events, PluginEvents, Vec<Event>, "plugin events"),
+            (search_messages, SearchMessages, Vec<MessageView>, "Message search"),
+            (search_files, SearchFiles, Vec<FileSearchMatch>, "File search"),
+            (thread_activity, ThreadActivity, Vec<ThreadActivity>, "Group Thread activity"),
+            (history_snapshot, HistorySnapshot, HistorySnapshot, "history snapshot"),
+            (bot_replied_since, BotReplied, bool, "Bot reply"),
+            (handoff_count, HandoffCount, u64, "handoff count"),
+            (standing_history, StandingHistory, Option<Vec<StandingWorkFireView>>, "Standing Work history"),
+            (standing_baseline, StandingBaseline, Option<neha::computer::ShellOutput>, "Standing Work baseline"),
+            (standing_admissions, StandingAdmissions, u64, "Standing Work admissions"),
+            (push_notifications, PushNotifications, PushNotifications, "push notifications"),
+            (pending_deliveries, PendingDeliveries, Vec<RunView>, "pending deliveries"),
+            (lane_runs, LaneRuns, LaneRuns, "lane Runs"),
+            (active_subagent_runs, ActiveSubagentRuns, Vec<ActiveSubagentRun>, "active Subagent Runs"),
+            (active_main_runs, ActiveMainRuns, Vec<ActiveMainRun>, "active Main Runs"),
+            (delivery_context, DeliveryContext, DeliveryContext, "delivery context"),
+            (queue_place, QueuePlace, u32, "queue place"),
+            (active_task_for_run, ActiveTaskForRun, Option<Id>, "active Task for Run"),
+            (steer_messages, SteerMessages, SteerMessages, "steer Messages"),
+            (standing_active_runs, StandingActiveRuns, Vec<Id>, "active Standing Work Runs"),
+            (standing_handled_occurrences, StandingHandledOccurrences, std::collections::BTreeSet<Timestamp>, "handled Standing Work occurrences"),
+            (standing_unfired_checks, StandingUnfiredChecks, Vec<Id>, "unfired Standing Work checks"),
+            (files_in_scope, FilesInScope, HashMap<Id, FileView>, "Files in scope"),
+            (questions, Questions, Vec<crate::state::QuestionView>, "Questions"),
+            (bot_affected_groups, BotAffectedGroups, Vec<Id>, "Bot affected Groups"),
+            (pending_question_ids, PendingQuestionIds, Vec<Id>, "pending Questions"),
+            (active_run_count, ActiveRunCount, u64, "active Run count"),
+            (metrics, Metrics, ProjectionMetrics, "projection metrics"),
+            (run_status_counts, RunStatusCounts, RunStatusCounts, "Run status counts"),
+            (task_state_counts, TaskStateCounts, HashMap<Id, HashMap<neha::record::TaskState, usize>>, "Task state counts"),
+            (approvals, Approvals, Vec<crate::state::ApprovalView>, "Approvals"),
+            (approvals_by_run, ApprovalsByRun, HashMap<Id, crate::state::ApprovalView>, "latest Approvals by Run"),
+            (memories, Memories, Vec<crate::state::MemoryView>, "Memories"),
+            (memory_count, MemoryCount, u64, "MemoryCount"),
+            (owner_memory_counts, OwnerMemoryCounts, HashMap<Id, u32>, "Owner Memory counts"),
+            (vault_requests, VaultRequests, Vec<crate::state::VaultRequestView>, "Vault requests"),
+            (vault_uses, VaultUses, Vec<Id>, "Vault uses"),
+    }
+
+    read_response_extractors! {
+        boxed:
+            (task, Task, Option<TaskView>, "task"),
+            (message, Message, Option<MessageView>, "message"),
+            (run, Run, Option<RunView>, "run"),
+            (run_identity, RunIdentity, Option<RunIdentity>, "Run identity"),
+            (standing_occurrence, StandingOccurrence, StandingOccurrence, "Standing Work occurrence"),
+            (wakeup_hydration, WakeupHydration, WakeupHydration, "WakeupState hydration"),
+            (thread, Thread, Option<ThreadView>, "Thread"),
+            (compaction, Compaction, Option<CompactionView>, "Compaction"),
+            (question, Question, Option<crate::state::QuestionView>, "Question"),
+            (approval, Approval, Option<crate::state::ApprovalView>, "Approval"),
+            (memory, Memory, Option<crate::state::MemoryView>, "Memory"),
+            (vault_request, VaultRequest, Option<crate::state::VaultRequestView>, "Vault request"),
+    }
+}

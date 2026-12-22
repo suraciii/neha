@@ -1,0 +1,707 @@
+//! The cloneable reader handle over a record backend's read side.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use neha::id::Id;
+use neha::record::{Event, EventKind};
+use neha::seq::Seq;
+
+use super::{
+    DigestWatermark, EventPage, FileSearchMatch, PageLibraryRows, ReadBackend, Routing, RoutingIds,
+    StoreError, TaskCreatedOrigin, ThreadSnapshot, read,
+};
+use crate::state::{BotUsage, FileView, MessageView, PageView, RunView, cold_read};
+
+mod workflow;
+
+/// A cloneable reader over the record.
+#[derive(Clone)]
+pub struct StoreReader {
+    backend: Arc<dyn ReadBackend>,
+}
+
+impl StoreReader {
+    /// Reads a bounded page after a cursor.
+    pub async fn events_from(&self, cursor: Seq, limit: usize) -> Result<EventPage, StoreError> {
+        self.backend.events_from(cursor, limit).await
+    }
+
+    /// Sums the distinct File bytes retained by this Space.
+    pub async fn total_file_bytes(&self) -> Result<u64, StoreError> {
+        self.backend.total_file_bytes().await
+    }
+
+    /// Returns the current prompt and its author for one Standing Work.
+    ///
+    /// The Hot projection keeps both, so Auto review reads them there. This is
+    /// the fallback for a record written before the projection kept the author:
+    /// one bounded query that returns the latest creation or prompt-edit event.
+    pub async fn standing_prompt_source(
+        &self,
+        work: Id,
+    ) -> Result<Option<(String, Id)>, StoreError> {
+        self.backend.standing_prompt_source(work).await
+    }
+
+    /// Returns the origin facts one `TaskCreated` event recorded for a Task.
+    ///
+    /// The projection keeps only the Task row, without an origin Message or a
+    /// taint mark, so this reads the creating event's JSON payload once.
+    pub async fn task_created_origin(
+        &self,
+        task: Id,
+    ) -> Result<Option<TaskCreatedOrigin>, StoreError> {
+        self.backend.task_created_origin(task).await
+    }
+
+    /// Returns the UI locale recorded on the most recent `RunQueued` event for
+    /// `(chat, acting)`, if any.
+    ///
+    /// Terminal Runs leave Hot state and the `runs` projection keeps no locale
+    /// column, so this reads the durable `RunQueued` event payload once.
+    pub async fn last_run_locale(
+        &self,
+        chat: Id,
+        acting: Id,
+    ) -> Result<Option<String>, StoreError> {
+        self.backend.last_run_locale(chat, acting).await
+    }
+
+    /// Reads only the projection rows needed to route one record page.
+    pub async fn routing_for(&self, ids: &RoutingIds) -> Result<Routing, StoreError> {
+        self.backend.routing_for(ids).await
+    }
+
+    /// Reads the Files one commit batch may point-read from one snapshot.
+    pub async fn read_cold(
+        &self,
+        request: cold_read::ColdReadRequest,
+    ) -> Result<cold_read::ColdReadBatch, cold_read::ColdReadError> {
+        self.backend.read_cold(request).await
+    }
+
+    /// Reads the projection rows one notification batch needs in one snapshot.
+    pub async fn push_notifications(
+        &self,
+        request: read::PushNotificationRequest,
+    ) -> Result<read::PushNotifications, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::PushNotifications(request))
+            .await?
+            .push_notifications()
+    }
+
+    /// Reads Run status counts, recent Runs, and pending Approval count.
+    pub async fn projection_metrics(&self) -> Result<read::ProjectionMetrics, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::Metrics)
+            .await?
+            .metrics()
+    }
+
+    /// Reads only the active Run status counts exported by `/metrics`.
+    pub async fn run_status_counts(&self) -> Result<read::RunStatusCounts, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::RunStatusCounts)
+            .await?
+            .run_status_counts()
+    }
+
+    /// Reads the latest projected quiet check that owns a Standing Work firing.
+    pub async fn standing_baseline(
+        &self,
+        request: read::StandingBaselineRequest,
+    ) -> Result<Option<neha::computer::ShellOutput>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::StandingBaseline(request))
+            .await?
+            .standing_baseline()
+    }
+
+    /// Reads a Conversation's Messages after a cursor, oldest first.
+    ///
+    /// `None` preserves the command contract's unbounded history read. The
+    /// optional bound is for internal callers that explicitly want a page.
+    pub async fn messages_after(
+        &self,
+        chat: Id,
+        thread: Option<Id>,
+        after: Seq,
+        limit: Option<usize>,
+    ) -> Result<Vec<MessageView>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::Messages {
+                chat,
+                thread,
+                after,
+                limit,
+            })
+            .await?
+            .messages()
+    }
+
+    /// Reads a bounded page or single targeted Message for a Conversation.
+    pub async fn message_page(
+        &self,
+        query: read::MessagePageQuery,
+    ) -> Result<read::MessagePageRows, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::MessagePage(query))
+            .await?
+            .message_page()
+    }
+
+    /// Reads the latest Message preview for each named Conversation in one batched query.
+    pub async fn last_message_previews(
+        &self,
+        chats: &[Id],
+    ) -> Result<std::collections::BTreeMap<Id, crate::state::LastMessagePreview>, StoreError> {
+        if chats.is_empty() {
+            return Ok(std::collections::BTreeMap::new());
+        }
+        self.backend
+            .projection_read(read::ReadRequest::LastMessagePreviews {
+                chats: chats.to_vec(),
+            })
+            .await?
+            .last_message_previews()
+    }
+
+    /// Reads every Thread of a Group, most recently active first.
+    ///
+    /// The SQL read pages through every Thread in bounded keyset batches and
+    /// never truncates the result.
+    pub async fn threads_for_group(&self, group: Id) -> Result<Vec<ThreadSnapshot>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::Threads { group })
+            .await?
+            .threads()
+    }
+
+    /// Reads up to `limit` newest Files in a Conversation (strictly before `before` when set),
+    /// returned in chronological ascending `seq` order.
+    pub async fn files_page(
+        &self,
+        chat: Id,
+        before: Option<Seq>,
+        limit: usize,
+    ) -> Result<Vec<FileView>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::FilesPage {
+                chat,
+                before,
+                limit,
+            })
+            .await?
+            .files()
+    }
+
+    /// Reads the earliest File in one Conversation matching `(sha256, name, media_type)`.
+    pub async fn file_by_sha256(
+        &self,
+        chat: Id,
+        sha256: String,
+        name: String,
+        media_type: String,
+    ) -> Result<Option<FileView>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::FileBySha256 {
+                chat,
+                sha256,
+                name,
+                media_type,
+            })
+            .await?
+            .file()
+    }
+    /// Reads the Tasks of the named Groups in one projection snapshot.
+    pub async fn tasks_for_groups(
+        &self,
+        groups: &[Id],
+        ready_only: bool,
+    ) -> Result<Vec<crate::state::TaskView>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::Tasks {
+                groups: groups.to_vec(),
+                ready_only,
+                after_task: None,
+                limit: None,
+            })
+            .await?
+            .tasks()
+    }
+
+    /// Reads a keyset-bounded page of Tasks for the named Groups.
+    pub async fn tasks_page(
+        &self,
+        groups: &[Id],
+        after_task: Option<Id>,
+        limit: Option<usize>,
+    ) -> Result<Vec<crate::state::TaskView>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::Tasks {
+                groups: groups.to_vec(),
+                ready_only: false,
+                after_task,
+                limit,
+            })
+            .await?
+            .tasks()
+    }
+
+    /// Reads Pages by ID in a single batched query, sorted newest updated first.
+    pub async fn pages_by_ids(
+        &self,
+        ids: &[Id],
+        limit: Option<usize>,
+    ) -> Result<Vec<neha::surface::PageView>, StoreError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.backend
+            .projection_read(read::ReadRequest::PagesByIds {
+                ids: ids.to_vec(),
+                limit,
+            })
+            .await?
+            .pages()
+    }
+
+    /// Reads Files by ID in one batched query, sorted newest record cursor
+    /// first (`seq DESC, file_id DESC`).
+    pub async fn files_by_ids(
+        &self,
+        ids: &[Id],
+        limit: Option<usize>,
+    ) -> Result<Vec<FileView>, StoreError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.backend
+            .projection_read(read::ReadRequest::FilesByIds {
+                ids: ids.to_vec(),
+                limit,
+            })
+            .await?
+            .files()
+    }
+
+    /// Reads one Task from its projection row.
+    pub async fn task_by_id(&self, task: Id) -> Result<Option<crate::state::TaskView>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::Task { task })
+            .await?
+            .task()
+    }
+
+    /// Reads one Message from its projection row.
+    pub async fn message_by_id(&self, message: Id) -> Result<Option<MessageView>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::Message { message })
+            .await?
+            .message()
+    }
+
+    /// Reads one terminal Run from its projection row.
+    ///
+    /// Active Runs must come from Hot state: the projection cannot represent
+    /// their queue position or other process-local execution state.
+    pub async fn run_by_id(&self, run: Id) -> Result<Option<RunView>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::Run { run })
+            .await?
+            .run()
+    }
+
+    /// Reads only the identity, Thread anchor, and status used by Hot gates.
+    pub async fn run_identity(&self, run: Id) -> Result<Option<read::RunIdentity>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::RunIdentity { run })
+            .await?
+            .run_identity()
+    }
+
+    /// Reads one Run of any status with its projected actions and auxiliary
+    /// history fields from one SQL snapshot.
+    pub async fn run_snapshot(&self, run: Id) -> Result<Option<read::RunSnapshot>, StoreError> {
+        Ok(self
+            .backend
+            .projection_read(read::ReadRequest::Runs(read::RunReadRequest::One(run)))
+            .await?
+            .runs()?
+            .runs
+            .pop())
+    }
+
+    /// Reads the terminal page and active markers for one Run list scope.
+    pub async fn run_page(
+        &self,
+        query: read::RunListQuery,
+    ) -> Result<read::RunSnapshotBatch, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::Runs(read::RunReadRequest::List(query)))
+            .await?
+            .runs()
+    }
+
+    /// Reads the child Runs one trace header lists.
+    pub async fn run_children(
+        &self,
+        parent: Id,
+        acting: Id,
+        chat: Id,
+        limit: usize,
+    ) -> Result<read::RunSnapshotBatch, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::Runs(read::RunReadRequest::Children(
+                read::RunChildrenQuery {
+                    parent,
+                    acting,
+                    chat,
+                    limit,
+                },
+            )))
+            .await?
+            .runs()
+    }
+
+    /// Reads the named Runs needed to fill Message summaries in one batch.
+    pub async fn runs_by_ids(&self, runs: &[Id]) -> Result<read::RunSnapshotBatch, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::Runs(read::RunReadRequest::Ids(
+                runs.to_vec(),
+            )))
+            .await?
+            .runs()
+    }
+
+    /// Reads Subagent history without scanning Hot Runs or Messages.
+    pub async fn subagent_runs(
+        &self,
+        query: read::SubagentQuery,
+    ) -> Result<read::SubagentBatch, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::Subagents(query))
+            .await?
+            .subagents()
+    }
+
+    /// Aggregates every Bot's usage from projected Runs.
+    pub async fn bot_usages(
+        &self,
+        now: neha::time::Timestamp,
+    ) -> Result<HashMap<Id, BotUsage>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::BotUsages { bot: None, now })
+            .await?
+            .bot_usages()
+    }
+
+    /// Aggregates one Bot's usage from projected Runs.
+    pub async fn bot_usage(
+        &self,
+        bot: Id,
+        now: neha::time::Timestamp,
+    ) -> Result<BotUsage, StoreError> {
+        Ok(self
+            .backend
+            .projection_read(read::ReadRequest::BotUsages {
+                bot: Some(bot),
+                now,
+            })
+            .await?
+            .bot_usages()?
+            .remove(&bot)
+            .unwrap_or_default())
+    }
+
+    /// Counts admitted Standing Work firings and unfired quiet checks in `(since, until]`,
+    /// optionally excluding one Run ID (used when a quiet check transfers its slot).
+    pub async fn standing_admissions_in_window(
+        &self,
+        since: neha::time::Timestamp,
+        until: neha::time::Timestamp,
+        excluded: Option<Id>,
+    ) -> Result<u64, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::StandingAdmissionsInWindow {
+                since,
+                until,
+                excluded,
+            })
+            .await?
+            .standing_admissions()
+    }
+
+    /// Reads one File's immutable projection row.
+    pub async fn file_by_id(&self, file: Id) -> Result<Option<FileView>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::File { file })
+            .await?
+            .file()
+    }
+
+    /// Reads one Run action's picture digest with the Run identity and cursor
+    /// the route uses to choose between this snapshot and a later Hot read.
+    pub async fn action_image(
+        &self,
+        run: Id,
+        action: Id,
+    ) -> Result<Option<read::ActionImageSnapshot>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::ActionImage { run, action })
+            .await?
+            .action_image()
+    }
+
+    /// Reads one Page's current projection row.
+    pub async fn page_by_id(&self, page: Id) -> Result<Option<PageView>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::Page { page })
+            .await?
+            .page()
+    }
+
+    /// Reads one Page's active public link, or `None` when it has none.
+    ///
+    /// The caller checks the Page's ownership before using the digest: the
+    /// row itself names no reader.
+    pub async fn page_public_link(
+        &self,
+        page: Id,
+    ) -> Result<Option<read::PagePublicLinkRow>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::PagePublicLink { page })
+            .await?
+            .page_public_link()
+    }
+
+    /// Reads every active public link of the Space, by Page identifier.
+    pub async fn page_public_links(&self) -> Result<Vec<read::PagePublicLinkRow>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::PagePublicLinks)
+            .await?
+            .page_public_links()
+    }
+
+    /// Reads one Bot's public template link, active or tombstoned.
+    ///
+    /// The caller checks the Bot's ownership before using the digest: the row
+    /// itself names no reader.
+    pub async fn bot_template_link(
+        &self,
+        bot: Id,
+    ) -> Result<Option<read::BotTemplateLinkRow>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::BotTemplateLink { bot })
+            .await?
+            .bot_template_link()
+    }
+
+    /// Reads one User's pins in one Library scope, most recently pinned first,
+    /// then by item kind and identifier.
+    ///
+    /// A pin outlives the item it names: the caller filters the keys against
+    /// the Library items it can read right now.
+    pub async fn library_pins(
+        &self,
+        user: Id,
+        scope: Id,
+    ) -> Result<Vec<neha::surface::LibraryPinKey>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::LibraryPins { user, scope })
+            .await?
+            .library_pins()
+    }
+
+    /// Reads one User's persisted Attention Digest watermark, if they ever
+    /// marked the digest seen.
+    pub async fn digest_watermark(&self, user: Id) -> Result<Option<DigestWatermark>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::DigestWatermark { user })
+            .await?
+            .digest_watermark()
+    }
+
+    /// Reads up to `limit` Pages whose title holds `needle_folded`,
+    /// case-insensitively, newest update first (`updated DESC, page_id ASC`).
+    ///
+    /// `chat` narrows the read to one Conversation and `bot` narrows the read
+    /// to one authoring Bot. The caller applies the search fold and the Page
+    /// ACL to every row before showing it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn search_pages(
+        &self,
+        needle_folded: &str,
+        chat: Option<Id>,
+        bot: Option<Id>,
+        since: Option<neha::time::Timestamp>,
+        until: Option<neha::time::Timestamp>,
+        limit: usize,
+    ) -> Result<Vec<PageView>, StoreError> {
+        self.search_pages_after(needle_folded, chat, bot, since, until, None, limit)
+            .await
+    }
+
+    /// Reads up to `limit` Pages after `after` in the Page search order
+    /// (`updated DESC, page_id ASC`).
+    ///
+    /// `after` is the `(updated, page_id)` of the previous page's last row, so
+    /// a caller can walk every matching row without gaps or duplicates. The
+    /// cursor comparison matches the read's ordering in both store backends.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn search_pages_after(
+        &self,
+        needle_folded: &str,
+        chat: Option<Id>,
+        bot: Option<Id>,
+        since: Option<neha::time::Timestamp>,
+        until: Option<neha::time::Timestamp>,
+        after: Option<(neha::time::Timestamp, Id)>,
+        limit: usize,
+    ) -> Result<Vec<PageView>, StoreError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        self.backend
+            .projection_read(read::ReadRequest::SearchPages {
+                needle_folded: needle_folded.to_owned(),
+                chat,
+                bot,
+                since,
+                until,
+                after,
+                limit,
+            })
+            .await?
+            .pages()
+    }
+
+    /// Reads a Bot's Pages and delivered Files in their established order.
+    pub async fn page_library(&self, bot: Id) -> Result<PageLibraryRows, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::PageLibrary { bot })
+            .await?
+            .page_library()
+    }
+
+    /// Reads only the named record-event kinds, in sequence order.
+    pub async fn plugin_events(
+        &self,
+        kinds: &[EventKind],
+        after: Seq,
+        limit: Option<usize>,
+    ) -> Result<Vec<Event>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::PluginEvents {
+                kinds: kinds.to_vec(),
+                after,
+                limit,
+            })
+            .await?
+            .plugin_events()
+    }
+
+    /// Searches Message projections inside the caller-authorized Conversations.
+    ///
+    /// `query` is the shared case-folded needle.
+    /// `limit` includes the extra candidate used to report that older matches
+    /// exist. The caller rechecks the current Hot ACL and resource presence.
+    pub async fn search_messages(
+        &self,
+        query: &str,
+        chats: &[Id],
+        files_only: bool,
+        since: Option<neha::time::Timestamp>,
+        until: Option<neha::time::Timestamp>,
+        limit: usize,
+    ) -> Result<Vec<MessageView>, StoreError> {
+        self.search_messages_before(query, chats, files_only, since, until, None, limit)
+            .await
+    }
+
+    /// Searches Message projections inside the caller-authorized Conversations,
+    /// reading only matches strictly older than `before` in `(seq, id)` order.
+    ///
+    /// `query` is the shared case-folded needle.
+    /// `limit` includes the extra candidate used to report that older matches
+    /// exist. The caller rechecks the current Hot ACL and resource presence.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn search_messages_before(
+        &self,
+        query: &str,
+        chats: &[Id],
+        files_only: bool,
+        since: Option<neha::time::Timestamp>,
+        until: Option<neha::time::Timestamp>,
+        before: Option<(Seq, Id)>,
+        limit: usize,
+    ) -> Result<Vec<MessageView>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::SearchMessages(read::MessageSearch {
+                query: query.to_owned(),
+                chats: chats.to_vec(),
+                files_only,
+                since,
+                until,
+                before,
+                limit,
+            }))
+            .await?
+            .search_messages()
+    }
+
+    /// Searches File projections and resolves each File's first carrier Message.
+    ///
+    /// `query` is the shared case-folded needle.
+    /// `limit` includes the extra candidate used to report that older matches
+    /// exist. The caller rechecks the current Hot ACL and resource presence.
+    pub async fn search_files(
+        &self,
+        query: &str,
+        chats: &[Id],
+        since: Option<neha::time::Timestamp>,
+        until: Option<neha::time::Timestamp>,
+        limit: usize,
+    ) -> Result<Vec<FileSearchMatch>, StoreError> {
+        self.search_files_before(query, chats, since, until, None, limit)
+            .await
+    }
+
+    /// Searches File projections and resolves each File's first carrier
+    /// Message, reading only matches strictly older than `before` in
+    /// `(seq, id)` order.
+    ///
+    /// `query` is the shared case-folded needle.
+    /// `limit` includes the extra candidate used to report that older matches
+    /// exist. The caller rechecks the current Hot ACL and resource presence.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn search_files_before(
+        &self,
+        query: &str,
+        chats: &[Id],
+        since: Option<neha::time::Timestamp>,
+        until: Option<neha::time::Timestamp>,
+        before: Option<(Seq, Id)>,
+        limit: usize,
+    ) -> Result<Vec<FileSearchMatch>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::SearchFiles(read::FileSearch {
+                query: query.to_owned(),
+                chats: chats.to_vec(),
+                since,
+                until,
+                before,
+                limit,
+            }))
+            .await?
+            .search_files()
+    }
+
+    /// Wraps a read backend in the cloneable reader handle.
+    #[must_use]
+    pub fn from_backend(backend: Arc<dyn ReadBackend>) -> Self {
+        Self { backend }
+    }
+}
