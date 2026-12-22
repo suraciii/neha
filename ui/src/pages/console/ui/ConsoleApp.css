@@ -672,8 +672,41 @@
     overflow-wrap: anywhere;
   }
 
+  /* The Accounts table has seven columns. A full UUID is noise there and
+     squeezes the Account identifier beside it, so show its short prefix and
+     keep the full value in the title (and in the DOM text for copying). */
+  .host__account-id {
+    display: block;
+    max-width: 8ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    overflow-wrap: normal;
+  }
+
   .host__email {
     overflow-wrap: anywhere;
+  }
+
+  .host__table--accounts .host__email {
+    white-space: nowrap;
+  }
+
+  /* Accounts has seven columns. Tighter cells and wrapping headers keep every
+     column (including Action) visible in the Console's reading width without
+     letting the email or the compact ID break mid-word. */
+  .host__table--accounts th,
+  .host__table--accounts td {
+    padding-inline: 8px;
+  }
+
+  .host__table--accounts th {
+    white-space: normal;
+  }
+
+  .host__table--accounts .host__quota-value {
+    flex-wrap: nowrap;
+    gap: var(--sp-1);
   }
 
   .host__delete-time,
@@ -1424,6 +1457,23 @@
 
     .host__table .host__account-auth {
       white-space: normal;
+    }
+
+    .host__table--accounts .host__email {
+      white-space: normal;
+    }
+
+    .host__account-id {
+      display: inline;
+      max-width: none;
+      overflow: visible;
+      text-overflow: clip;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+
+    .host__table--accounts .host__quota-value {
+      flex-wrap: wrap;
     }
 
     .host__invitation {

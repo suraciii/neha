@@ -276,7 +276,7 @@ export default function AdminView(props: AdminViewProps) {
               }
             >
               <div class="host__table-wrap">
-                <table class="host__table">
+                <table class="host__table host__table--accounts">
                   <thead>
                     <tr>
                       <th scope="col">{t("console.admin.accounts.id")}</th>
@@ -299,7 +299,9 @@ export default function AdminView(props: AdminViewProps) {
                         return (
                           <tr>
                             <td data-label={t("console.admin.accounts.id")}>
-                              <code class="host__id">{entry.id}</code>
+                              <code class="host__id host__account-id" title={entry.id}>
+                                {entry.id}
+                              </code>
                             </td>
                             <td data-label={t("console.admin.accounts.email")}>
                               <span class="host__email">{identifier}</span>
