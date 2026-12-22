@@ -1819,7 +1819,7 @@ async fn stop_board_and_append(
     board: Id,
     task_state: TaskState,
     changes: Vec<EventDraft>,
-) -> Result<Outcome, ApiError> {
+) -> Result<(Outcome, Vec<Id>), ApiError> {
     let CommandEnvelope {
         context,
         account,
@@ -1952,7 +1952,10 @@ async fn stop_board_and_append(
     )
     .await?;
     if appended.existing {
-        return recorded_outcome(context.store, command_id).await;
+        return Ok((
+            recorded_outcome(context.store, command_id).await?,
+            Vec::new(),
+        ));
     }
     super::runs::release_ended_executions(context, &appended.events);
     // An archived or deleted Board keeps no background process: its Thread is
@@ -1960,12 +1963,48 @@ async fn stop_board_and_append(
     if let Some(cleanup) = crate::commands::bots::background_cleanup(context) {
         cleanup.chat(board).await;
     }
-    Ok(Outcome {
-        committed: appended.events.last().map(|event| event.seq),
-        result,
-        queued: Vec::new(),
-        events: appended.events,
-    })
+    // Cancelling Queued Main Runs frees concurrency slots for those Bots on
+    // other Boards. Running Runs wake via their pump's `Finished::Cancelled`
+    // settlement, while Queued Runs have no live pump settlement.
+    let mut freed_bots: Vec<Id> = runs
+        .iter()
+        .filter(|run| run.subagent.is_none() && run.status == neha_record::state::RunStatus::Queued)
+        .map(|run| run.bot)
+        .collect();
+    freed_bots.sort_unstable();
+    freed_bots.dedup();
+    Ok((
+        Outcome {
+            committed: appended.events.last().map(|event| event.seq),
+            result,
+            queued: Vec::new(),
+            events: appended.events,
+        },
+        freed_bots,
+    ))
+}
+
+/// Offers each freed Bot any Ready Tasks across its other open containers.
+///
+/// Callers MUST drop any held container, admit, or gate locks before calling
+/// this so global lock ordering (`groups -> admit -> gate`) is preserved.
+pub(crate) async fn schedule_freed_bots(context: &CommandContext<'_>, bots: &[Id]) -> Vec<Id> {
+    let mut queued = Vec::new();
+    for &bot in bots {
+        if let Ok(extra) = schedule_for_bot(
+            context.store,
+            context.state,
+            context.locks.groups(),
+            context.runs,
+            bot,
+            context.config.limits.max_concurrent_runs_per_bot,
+        )
+        .await
+        {
+            queued.extend(extra);
+        }
+    }
+    queued
 }
 
 pub(crate) async fn board_archive(
@@ -2004,7 +2043,13 @@ pub(crate) async fn board_archive(
         serde_json::to_value(BoardArchived { board, archived }).map_err(json_error)?,
     );
     if archived {
-        return stop_board_and_append(command, board, TaskState::Ready, vec![draft]).await;
+        let (mut outcome, freed_bots) =
+            stop_board_and_append(command, board, TaskState::Ready, vec![draft]).await?;
+        drop(_group);
+        outcome
+            .queued
+            .extend(schedule_freed_bots(context, &freed_bots).await);
+        return Ok(outcome);
     }
     let mut outcome =
         append_board_change(command, vec![draft], json!({"board": board}), None).await?;
@@ -2314,7 +2359,7 @@ pub(crate) async fn board_delete(
         })
         .map_err(json_error)?,
     );
-    stop_board_and_append(
+    let (mut outcome, freed_bots) = stop_board_and_append(
         CommandEnvelope {
             context,
             account,
@@ -2325,7 +2370,12 @@ pub(crate) async fn board_delete(
         TaskState::Canceled,
         vec![deletion],
     )
-    .await
+    .await?;
+    drop(_group_locks);
+    outcome
+        .queued
+        .extend(schedule_freed_bots(context, &freed_bots).await);
+    Ok(outcome)
 }
 
 /// Strips the Board's Canvas body for list responses while setting `canvas_present`.
@@ -2509,6 +2559,7 @@ pub(crate) async fn schedule_for_bot(
         .map_err(store_error)?;
     let targets = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        let mut seen = HashSet::new();
         let mut targets = Vec::new();
         for task in &ready {
             let candidate = match task.assignee {
@@ -2516,7 +2567,7 @@ pub(crate) async fn schedule_for_bot(
                 None => container_board(&state, task.group)
                     .is_some_and(|board| board.claimants.contains(&bot)),
             };
-            if candidate && !targets.contains(&task.group) {
+            if candidate && seen.insert(task.group) {
                 targets.push(task.group);
             }
         }
@@ -2718,112 +2769,128 @@ async fn schedule_container_locked(
         };
         // A Bot is eligible for this container when its lane in `group` is
         // idle and its total active Main lanes are below `max_concurrent_runs`.
-        // Spread work across multiple claimants by picking the eligible Bot
-        // with the fewest active Main lanes (`bots` is already sorted stably
-        // by Id, so ties break deterministically).
-        let mut chosen: Option<(Id, usize)> = None;
+        // Spread work across multiple claimants by trying eligible Bots in
+        // ascending `(total_lanes, bot)` order; if the top claimant concurrently
+        // became busy before `admit`, try the next idle eligible claimant
+        // instead of abandoning the Task for this pass.
+        let mut ranked: Vec<(usize, Id)> = Vec::new();
         for bot in bots {
             let (lane_active, total_lanes) = bot_main_load(store, bot, group).await?;
-            if lane_active == 0
-                && total_lanes < max_concurrent_runs as usize
-                && chosen.is_none_or(|(_, best)| total_lanes < best)
-            {
-                chosen = Some((bot, total_lanes));
+            if lane_active == 0 && total_lanes < max_concurrent_runs as usize {
+                ranked.push((total_lanes, bot));
             }
         }
-        let Some((bot, _)) = chosen else {
+        ranked.sort_unstable();
+        if ranked.is_empty() {
             // Every eligible Bot either holds this container's lane or is at
             // its concurrency limit; try the next ready Task and let a later
             // pass claim this one.
             candidates[index] = None;
             continue;
-        };
-        let task = candidates[index]
-            .take()
-            .ok_or_else(|| ApiError::internal("the Board candidate disappeared"))?;
-        let _admit = runs.admit(bot).await;
-        let (lane_active, total_lanes) = bot_main_load(store, bot, group).await?;
-        let current_task = store
-            .reader()
-            .task_by_id(task_id)
-            .await
-            .map_err(store_error)?;
-        {
-            let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-            if !current_task
-                .as_ref()
-                .is_some_and(|task| task.state == TaskState::Ready && task.active_run.is_none())
-                // Admission can wait. Recheck the archive bit before committing the Run.
-                || state.container_archived(group)
-                || !state.can_act_in_conversation(group, bot, task.owner)
-                || !state.bots.contains_key(&bot)
-                || lane_active != 0
-                || total_lanes >= max_concurrent_runs as usize
-            {
+        }
+        let mut claimed = false;
+        for (_, bot) in ranked {
+            let _admit = runs.admit(bot).await;
+            let (lane_active, total_lanes) = bot_main_load(store, bot, group).await?;
+            let current_task = store
+                .reader()
+                .task_by_id(task_id)
+                .await
+                .map_err(store_error)?;
+            let task_owner = match candidates[index].as_ref() {
+                Some(task) => task.owner,
+                None => break,
+            };
+            let (task_gone, bot_ready) = {
+                let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+                let task_gone = !current_task
+                    .as_ref()
+                    .is_some_and(|task| task.state == TaskState::Ready && task.active_run.is_none())
+                    // Admission can wait. Recheck the archive bit before committing the Run.
+                    || state.container_archived(group);
+                let bot_ready = !task_gone
+                    && state.can_act_in_conversation(group, bot, task_owner)
+                    && state.bots.contains_key(&bot)
+                    && lane_active == 0
+                    && total_lanes < max_concurrent_runs as usize;
+                (task_gone, bot_ready)
+            };
+            if task_gone {
+                break;
+            }
+            if !bot_ready {
                 continue;
             }
-        }
-        let run = Id::new();
-        let command = Id::new();
-        let position = lane_active
-            .checked_add(1)
-            .and_then(|position| u32::try_from(position).ok())
-            .ok_or_else(|| ApiError::internal("too many runs are active"))?;
-        let result = json!({
-            "task": task_id,
-            "run": run,
-            "bot": bot,
-            "position": position,
-        });
-        // A Task created in a Run that read external content passes its taint
-        // to the claiming Run, so the Run starts external from enqueue on.
-        let tainted = store
-            .reader()
-            .task_created_origin(task_id)
-            .await
-            .map_err(store_error)?
-            .is_some_and(|origin| origin.external_taint);
-        let mut queued_event = json!({
-            "run": run,
-            "chat": group,
-            "bot": bot,
-            "message": task.root_message,
-            "command": command,
-            "settles_command": false,
-            "allow_silent": false,
-            "origin": "board_task",
-        });
-        if tainted {
-            queued_event["external_taint"] = json!(true);
-        }
-        let appended = append(
-            store,
-            command,
-            format!("board.claim:{command}"),
-            vec![
-                EventDraft::new(
-                    EventKind::TaskStateChanged,
-                    Author::Bot(bot),
-                    serde_json::to_value(TaskStateChanged {
-                        task: task_id,
-                        state: TaskState::Claimed,
-                        run: Some(run),
-                        bot: Some(bot),
-                        by: task.owner,
-                        reason: None,
-                    })
-                    .map_err(json_error)?,
-                )
-                .acting(task.owner),
-                EventDraft::new(EventKind::RunQueued, Author::Bot(bot), queued_event)
+            let task = candidates[index]
+                .take()
+                .ok_or_else(|| ApiError::internal("the Board candidate disappeared"))?;
+            let run = Id::new();
+            let command = Id::new();
+            let position = lane_active
+                .checked_add(1)
+                .and_then(|position| u32::try_from(position).ok())
+                .ok_or_else(|| ApiError::internal("too many runs are active"))?;
+            let result = json!({
+                "task": task_id,
+                "run": run,
+                "bot": bot,
+                "position": position,
+            });
+            // A Task created in a Run that read external content passes its taint
+            // to the claiming Run, so the Run starts external from enqueue on.
+            let tainted = store
+                .reader()
+                .task_created_origin(task_id)
+                .await
+                .map_err(store_error)?
+                .is_some_and(|origin| origin.external_taint);
+            let mut queued_event = json!({
+                "run": run,
+                "chat": group,
+                "bot": bot,
+                "message": task.root_message,
+                "command": command,
+                "settles_command": false,
+                "allow_silent": false,
+                "origin": "board_task",
+            });
+            if tainted {
+                queued_event["external_taint"] = json!(true);
+            }
+            let appended = append(
+                store,
+                command,
+                format!("board.claim:{command}"),
+                vec![
+                    EventDraft::new(
+                        EventKind::TaskStateChanged,
+                        Author::Bot(bot),
+                        serde_json::to_value(TaskStateChanged {
+                            task: task_id,
+                            state: TaskState::Claimed,
+                            run: Some(run),
+                            bot: Some(bot),
+                            by: task.owner,
+                            reason: None,
+                        })
+                        .map_err(json_error)?,
+                    )
                     .acting(task.owner),
-            ],
-            Some(result),
-            None,
-        )
-        .await?;
-        if !appended.existing {
-            queued.push(bot);
+                    EventDraft::new(EventKind::RunQueued, Author::Bot(bot), queued_event)
+                        .acting(task.owner),
+                ],
+                Some(result),
+                None,
+            )
+            .await?;
+            if !appended.existing {
+                queued.push(bot);
+            }
+            claimed = true;
+            break;
+        }
+        if !claimed {
+            candidates[index] = None;
         }
     }
     Ok(queued)
@@ -2910,7 +2977,17 @@ async fn write_bot_tasks(
                         "command {command} was reused with different parameters"
                     )));
                 }
-                return Ok((record.result.unwrap_or_else(|| json!({})), Vec::new()));
+                drop(gate);
+                let queued = schedule_container(
+                    store,
+                    state,
+                    groups,
+                    runs,
+                    group,
+                    plane.standing.limits.max_concurrent_runs_per_bot,
+                )
+                .await?;
+                return Ok((record.result.unwrap_or_else(|| json!({})), queued));
             }
             (command, fingerprint)
         }
@@ -2945,12 +3022,13 @@ async fn write_bot_tasks(
                 "text must not be empty",
             ));
         }
-        if let Some(key) = item.key.as_deref() {
-            if key.trim().is_empty() {
+        if let Some(raw_key) = item.key.as_deref() {
+            let key = raw_key.trim();
+            if key.is_empty() {
                 return Err(plan_item_error(
                     &mode,
                     index,
-                    Some(key),
+                    Some(raw_key),
                     "key",
                     "key must not be empty",
                 ));
@@ -2969,8 +3047,9 @@ async fn write_bot_tasks(
 
     let mut external_need_ids: Vec<Id> = Vec::new();
     for (index, item) in tasks.iter().enumerate() {
-        for need in &item.needs {
-            if key_to_id.contains_key(need.as_str()) {
+        for raw_need in &item.needs {
+            let need = raw_need.trim();
+            if key_to_id.contains_key(need) {
                 continue;
             }
             let id = need.parse::<Id>().map_err(|_| {
@@ -2979,7 +3058,7 @@ async fn write_bot_tasks(
                     index,
                     item.key.as_deref(),
                     "needs",
-                    format!("{need:?} is not a key in this plan or a Task in the Group"),
+                    format!("{raw_need:?} is not a key in this plan or a Task in the Group"),
                 )
             })?;
             external_need_ids.push(id);
@@ -3052,7 +3131,8 @@ async fn write_bot_tasks(
             let mut resolved_needs = Vec::with_capacity(item.needs.len());
             let mut seen_needs = HashSet::with_capacity(item.needs.len());
             for need in &item.needs {
-                let need_id = if let Some(&planned_id) = key_to_id.get(need.as_str()) {
+                let need = need.trim();
+                let need_id = if let Some(&planned_id) = key_to_id.get(need) {
                     if planned_id == task_id {
                         return Err(plan_item_error(
                             &mode,
@@ -3107,7 +3187,7 @@ async fn write_bot_tasks(
             };
 
             prepared.push(PreparedTask {
-                key: item.key.clone(),
+                key: item.key.as_deref().map(|key| key.trim().to_owned()),
                 task: task_id,
                 message: message_id,
                 text: item.text.clone(),
@@ -3235,7 +3315,17 @@ async fn write_bot_tasks(
             .map_err(store_error)?
             .and_then(|record| record.result)
             .unwrap_or(result);
-        return Ok((stored, Vec::new()));
+        drop(gate);
+        let queued = schedule_container(
+            store,
+            state,
+            groups,
+            runs,
+            group,
+            plane.standing.limits.max_concurrent_runs_per_bot,
+        )
+        .await?;
+        return Ok((stored, queued));
     }
     drop(gate);
     let queued = schedule_container(

@@ -1252,7 +1252,7 @@ pub(crate) async fn finish_run_with(
     }))
     .await
     .map_err(ApiError::from);
-    if matches!(result, Ok(Finished::Waiting | Finished::SteersPending)) {
+    if matches!(result, Ok(Finished::SteersPending)) {
         screen_lease_guard.keep();
     }
     result

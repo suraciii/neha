@@ -1516,3 +1516,126 @@ async fn member_leave_cancels_a_claimed_task_in_the_stop_transaction() {
 
     fixture.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn member_leave_schedules_surviving_claimant_for_released_board_task() {
+    let (mut fixture, _outsider) = group_fixture(
+        &["OwnerBot"],
+        vec![
+            GroupReply::Hold("member bot working".to_owned()),
+            GroupReply::Text("owner bot finished released task".to_owned()),
+        ],
+    )
+    .await;
+    let owner_bot = fixture.bots[0];
+    // Create a second Bot owned by the departing Member so it can claim the
+    // Owner's Task on a shared standalone Board.
+    let member_bot = id(&command(
+        &mut fixture.member,
+        CommandCall::BotCreate(BotCreate {
+            name: "MemberBot".to_owned(),
+            description: None,
+            instructions: None,
+            model: None,
+            thinking: None,
+            computer: None,
+            picture: None,
+        }),
+    )
+    .await["bot"]["id"]);
+    command(
+        &mut fixture.member,
+        CommandCall::BotSharing(BotSharing {
+            bot: member_bot,
+            access: BotAccess::Everyone,
+        }),
+    )
+    .await;
+    let board = id(&command(
+        &mut fixture.owner,
+        CommandCall::BoardCreate {
+            description: None,
+            name: "Handoff Board".to_owned(),
+            users: vec![fixture.member_id],
+            bots: vec![member_bot],
+            claimants: vec![member_bot],
+            tags: Vec::new(),
+            public: false,
+        },
+    )
+    .await["board"]);
+
+    // Owner creates an unassigned Task; member_bot claims it and holds mid-turn.
+    let task = id(&command(
+        &mut fixture.owner,
+        CommandCall::TaskCreate {
+            group: board,
+            text: "surviving owner task".to_owned(),
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+        },
+    )
+    .await["task"]);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let shown = command(&mut fixture.owner, CommandCall::TaskShow { task }).await;
+            if shown["state"] == json!("claimed") && fixture.provider.requests() >= 1 {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("member_bot claims the Task and holds mid-turn");
+
+    // Add surviving owner_bot as a Board claimant before Member departs.
+    command(
+        &mut fixture.owner,
+        CommandCall::BoardGrantSet {
+            board,
+            principal: GroupPrincipal::Bot { id: owner_bot },
+            role: GroupRole::Post,
+        },
+    )
+    .await;
+    command(
+        &mut fixture.owner,
+        CommandCall::BoardUpdate {
+            board,
+            name: None,
+            claimants: Some(vec![member_bot, owner_bot]),
+            tags: None,
+            description: None,
+            clear_description: false,
+        },
+    )
+    .await;
+
+    // When Member leaves, member_bot's claim on Owner's Task is released to
+    // Ready, and member_leave must schedule the Board so surviving owner_bot
+    // automatically claims and completes it.
+    let leaving = neha_space::identity::Account {
+        id: fixture.member_id,
+        display_name: "Member".to_owned(),
+        role: neha::role::Role::Member,
+        is_admin: false,
+    };
+    neha_space::test_support::server::remove_account(&fixture.running, &leaving, 1)
+        .await
+        .unwrap();
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let shown = command(&mut fixture.owner, CommandCall::TaskShow { task }).await;
+            if shown["state"] == json!("completed") {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("surviving claimant claims and completes the released Task");
+
+    fixture.close().await;
+}

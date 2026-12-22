@@ -1497,6 +1497,7 @@ impl RunQueue {
     /// Wakes the other Main `(bot, chat)` lanes that hold queued or resumable
     /// work, after a Main Run releases a per-Bot concurrency slot.
     pub fn wake_queued_mains(&self, deps: &RunDeps, bot: Id, except: Option<Id>) {
+        let mut parked_running = Vec::new();
         let mut chats: Vec<Id> = deps
             .plane
             .state
@@ -1512,10 +1513,31 @@ impl RunQueue {
                             && Some(run.chat) != except
                             && matches!(run.status, RunStatus::Queued | RunStatus::Running)
                     })
-                    .map(|run| run.chat)
+                    .map(|run| {
+                        if run.status == RunStatus::Running
+                            && self.active_run(bot, run.chat) != Some(run.id)
+                        {
+                            parked_running.push(run.id);
+                        }
+                        run.chat
+                    })
                     .collect()
             })
             .unwrap_or_default();
+        if !parked_running.is_empty()
+            && let Ok(mut state) = deps.plane.state.write()
+        {
+            let now = deps.plane.expiry.clock().now();
+            for run in parked_running {
+                if state
+                    .runs
+                    .get(&run)
+                    .is_some_and(|view| view.status == RunStatus::Running)
+                {
+                    state.run_activity.insert(run, now);
+                }
+            }
+        }
         chats.sort_unstable();
         chats.dedup();
         for chat in chats {
@@ -4509,12 +4531,11 @@ async fn settle_main_lane(deps: &RunDeps, bot: Id, chat: Id) {
 /// Claims the ready Tasks one settlement unlocks, once its gate is released.
 ///
 /// A threaded container may have Tasks whose dependency just completed and can
-/// now be claimed by any idle Bot. The settling Bot itself may also be needed
-/// in another container (or may have just finished a Chat Run), so we always
-/// offer it the Ready Tasks it may claim if this container did not already
-/// claim it.
+/// now be claimed by any eligible Bot. The settling Bot itself may also still
+/// have free concurrency slots for other containers (or may have just finished
+/// a Chat Run), so we always offer it the Ready Tasks it may claim across open
+/// containers; `schedule_for_bot` returns early when the Bot is at its limit.
 async fn schedule_after_settlement(deps: &RunDeps, bot: Id, chat: Id) {
-    let mut bot_claimed = false;
     // Tasks share the Thread index across Groups and standalone Boards.
     let threaded =
         deps.plane.state.read().is_ok_and(|state| {
@@ -4523,7 +4544,6 @@ async fn schedule_after_settlement(deps: &RunDeps, bot: Id, chat: Id) {
     if threaded {
         match deps.plane.host.schedule_container(chat).await {
             Ok(queued) => {
-                bot_claimed = queued.contains(&bot);
                 for queued_bot in queued {
                     deps.plane.runs.enqueue_deps(deps, queued_bot);
                 }
@@ -4537,9 +4557,10 @@ async fn schedule_after_settlement(deps: &RunDeps, bot: Id, chat: Id) {
             ),
         }
     }
-    if !bot_claimed {
-        schedule_for_idle_bot(deps, bot).await;
-    }
+    // `schedule_for_bot` returns early when `bot` is already at
+    // `max_concurrent_runs_per_bot`, so always offer remaining slots across
+    // other containers even if `chat` claimed one Task for `bot`.
+    schedule_for_idle_bot(deps, bot).await;
 }
 
 /// Offers one Bot whose Main lane went idle the Ready Tasks it may claim.

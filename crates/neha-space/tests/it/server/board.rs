@@ -5666,3 +5666,173 @@ async fn board_spreads_ready_tasks_to_claimant_with_fewest_active_lanes() {
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_a_queued_board_task_run_lets_another_idle_claimant_claim_it() {
+    let (_dir, running, invite) =
+        running_with_config("[limits]\nmax_concurrent_runs_per_bot = 1\n").await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider, _gates, _recorded) = gated_provider(vec![text("claimed by bot b")]).await;
+    let (bot_a, _, _) = tool_bot(&mut socket, base).await;
+    let (bot_b, _, _) = hosted_bot(&mut socket).await;
+    let board = standalone_board(&mut socket, vec![bot_a], vec![bot_a], vec![]).await;
+
+    // Pause bot_a before its Board Task Run starts so it stays Queued.
+    let (reached, release) = neha_space::test_support::server::pause_start_for_test(bot_a);
+    let created = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::TaskCreate {
+            group: board,
+            text: "hand off to another claimant".to_owned(),
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+        },
+    )
+    .await;
+    let task = id_of(&created["task"]);
+    let run_a = id_of(&wait_task_state(&mut socket, task, "claimed").await["active_run"]);
+    reach_start_pause(&reached).await;
+    assert_eq!(show_run(&mut socket, run_a).await["status"], "queued");
+
+    // Replace claimants with bot_b so bot_a can no longer reclaim this Task.
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BoardGrantSet {
+            board,
+            principal: GroupPrincipal::Bot { id: bot_b },
+            role: GroupRole::Post,
+        },
+    )
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BoardUpdate {
+            board,
+            name: None,
+            claimants: Some(vec![bot_b]),
+            tags: None,
+            description: None,
+            clear_description: false,
+        },
+    )
+    .await;
+
+    // Stopping bot_a's Queued Run returns the Task to Ready and must schedule
+    // the Board so idle claimant bot_b picks it up immediately.
+    let stopped = command(&mut socket, Id::new(), CommandCall::RunStop { run: run_a }).await;
+    assert_eq!(stopped["status"], "cancelled");
+    release.notify_one();
+
+    wait_task_state(&mut socket, task, "completed").await;
+    assert_eq!(claimers(&running, task).await, [json!(bot_a), json!(bot_b)]);
+
+    provider.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fail_stale_runs_preserves_resumable_run_parked_at_concurrency_cap() {
+    use neha_space::test_support::expiry::{Clock, ManualClock};
+    use neha_space::test_support::server::start_with_clock;
+    use std::sync::Arc;
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "[limits]\nmax_concurrent_runs_per_bot = 1\n",
+    )
+    .unwrap();
+    let clock = Arc::new(ManualClock::default());
+    // Align ManualClock with wall-clock Timestamp::now() before any Run starts
+    // so both `chat_run`'s 24h budget_deadline and `canary_run`'s started_at
+    // share the same epoch.
+    let align_us = (neha::time::Timestamp::now().as_microseconds() - clock.now().as_microseconds())
+        .max(0) as u64;
+    clock.advance(Duration::from_micros(align_us));
+    let running = start_with_clock(test_home(dir.path()), 0, clock.clone())
+        .await
+        .unwrap();
+    let (mut socket, _owner) = admin(&running, "").await;
+
+    // Script:
+    // 0: Chat Run requests a shell tool that asks for Approval -> enters Waiting.
+    // 1: Board Task Run takes the Bot's single concurrency slot and holds mid-turn.
+    // 2: Chat Run resumes after Board Task finishes and completes.
+    let (base, provider, gates, recorded) = gated_provider(vec![
+        tool("shell", json!({"command": "printf ok"})),
+        hold("board holding the single concurrency slot"),
+        text("resumed chat completed"),
+    ])
+    .await;
+    let (bot, chat, _) = tool_bot(&mut socket, base).await;
+    let (canary_bot, canary_chat, _) = hosted_bot(&mut socket).await;
+    ask_before_shell(&mut socket, bot).await;
+    let board = standalone_board(&mut socket, vec![bot], vec![bot], vec![]).await;
+
+    // Step 1: Chat Run asks for Approval and enters Waiting, freeing the cap slot.
+    let chat_run = run_of(&submit(&mut socket, chat, "run shell", None).await);
+    wait_status(&mut socket, chat_run, "waiting").await;
+    let approval = child_approval(&mut socket, chat_run).await;
+
+    // Step 2: Board Task claims the Bot's single concurrency slot and holds mid-turn.
+    let (board_task, _, board_run) =
+        create_task_claimed(&mut socket, board, None, "hold cap").await;
+    wait_status(&mut socket, board_run, "running").await;
+    wait_for_requests(&recorded, 2).await;
+
+    // Step 3: Answering the Approval transitions chat_run to Running (Resumable),
+    // but max_concurrent_runs_per_bot = 1 parks it behind board_run.
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ApprovalDecide {
+            approval: id_of(&approval["approval"]),
+            allow: false,
+            lasting: false,
+            outgoing_draft: None,
+        },
+    )
+    .await;
+    wait_status(&mut socket, chat_run, "running").await;
+
+    // Seed a genuinely stale Running canary Run on canary_bot (no live pump)
+    // through the production append path so we have a deterministic signal
+    // that fail_stale_runs actually swept past RUN_STALE_AFTER.
+    let owner_id = {
+        let state = running.test_fields().state.read().unwrap();
+        state.chats[&canary_chat].owner
+    };
+    let canary_run = neha_space::test_support::server::record_active_run_for_test(
+        neha_space::test_support::server::server_for_test(&running),
+        canary_bot,
+        canary_chat,
+        owner_id,
+    )
+    .await;
+
+    // Advance ManualClock past RUN_STALE_AFTER (10m) while staying well inside
+    // `chat_run`'s 24h budget_deadline.
+    clock.advance(Duration::from_secs(11 * 60));
+    wait_status(&mut socket, canary_run, "failed").await;
+
+    // chat_run was parked behind board_run's concurrency slot and MUST survive.
+    assert_eq!(
+        show_run(&mut socket, chat_run).await["status"],
+        "running",
+        "fail_stale_runs must not kill a Resumable Run parked at max_concurrent_runs_per_bot"
+    );
+
+    // Releasing board_run frees the slot and wakes chat_run cleanly to completion.
+    gates[0].open();
+    wait_task_state(&mut socket, board_task, "completed").await;
+    wait_status(&mut socket, chat_run, "succeeded").await;
+
+    provider.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}

@@ -2357,8 +2357,8 @@ async fn user_takeover_takes_precedence_while_a_run_holds_the_local_screen_lease
 
 // One Bot running concurrently in two Conversations (1:1 Chat and a Group)
 // shares its Screen lease exclusively between Runs: the second Run gets a
-// non-blocking busy error naming the holding Conversation, and acquires the
-// Screen once the first Run ends.
+// non-blocking busy error that redacts the private Chat holder inside the
+// Group record, and acquires the Screen once the first Run ends.
 #[tokio::test(flavor = "multi_thread")]
 async fn same_bot_concurrent_runs_contend_on_screen_and_release_on_finish() {
     let (_dir, running, invite) = running().await;
@@ -2423,8 +2423,10 @@ async fn same_bot_concurrent_runs_contend_on_screen_and_release_on_finish() {
         .as_str()
         .unwrap_or_default();
     assert!(
-        busy_text.contains(&chat_run.to_string()) && busy_text.contains(&chat.to_string()),
-        "busy refusal names the holding Chat Run and Chat: {busy_text}"
+        !busy_text.contains(&chat_run.to_string())
+            && !busy_text.contains(&chat.to_string())
+            && busy_text.contains("another conversation"),
+        "busy refusal recorded in a Group redacts the private Chat Run and Chat: {busy_text}"
     );
 
     // 3. Finish Chat Run -> Group retry immediately acquires the Screen.

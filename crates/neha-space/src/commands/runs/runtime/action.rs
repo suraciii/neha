@@ -315,9 +315,13 @@ impl RedactingRuntime<'_> {
         // Fail fast before Vault resolution or Worker wake when another active
         // Run already holds this screen's Run-level lease.
         if screen_action
-            && let Err(refusal) =
-                self.screens
-                    .check_run_lease(target, self.bot, self.run, self.acting)
+            && let Err(refusal) = self.screens.check_run_lease(
+                target,
+                self.bot,
+                self.run,
+                self.run_chat(),
+                self.acting,
+            )
         {
             return neha_computer::ActionResult::failed(refusal.to_string());
         }
