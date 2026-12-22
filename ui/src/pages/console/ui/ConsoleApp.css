@@ -212,6 +212,24 @@
     color: var(--ink);
   }
 
+  /* The invitation's provider buttons lead; one quiet rule separates them from
+     the email form without adding another surface. */
+  .host__join-divider {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  .host__join-divider::before,
+  .host__join-divider::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: var(--line);
+  }
+
   .host__section-head {
     display: flex;
     align-items: center;
@@ -352,6 +370,52 @@
      width so long values ellipsize. */
   .host__space-main > .host__address {
     align-self: stretch;
+  }
+
+  /* The editable prefix and fixed domain read as one address control. On a
+     phone the domain moves to its own line and the complete URL wraps below. */
+  .host__address-field {
+    display: flex;
+    min-width: 0;
+  }
+
+  .host__address-input {
+    min-width: 0;
+    border-start-end-radius: 0;
+    border-end-end-radius: 0;
+  }
+
+  .host__address-domain {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    max-width: 55%;
+    padding: 0 var(--sp-3);
+    border: 1px solid var(--line-strong);
+    border-inline-start: 0;
+    border-start-start-radius: 0;
+    border-end-start-radius: 0;
+    border-start-end-radius: var(--r-md);
+    border-end-end-radius: var(--r-md);
+    background: var(--sunken);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .host__address-field--invalid .host__address-domain {
+    border-color: var(--danger);
+  }
+
+  .host__address-preview {
+    display: none;
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
   }
 
   .host__space-actions {
@@ -629,6 +693,29 @@
     display: grid;
     justify-items: end;
     gap: var(--sp-2);
+  }
+
+  .host__quota-value {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .host__quota-editor {
+    display: grid;
+    justify-items: start;
+    gap: var(--sp-2);
+    min-width: 160px;
+  }
+
+  .host__quota-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+    width: 100%;
   }
 
   .host__table .host__address {
@@ -1258,6 +1345,32 @@
   }
 
   @media (max-width: 560px) {
+    .host__address-field {
+      flex-direction: column;
+      gap: var(--sp-1);
+    }
+
+    .host__address-input {
+      border-radius: var(--r-md);
+    }
+
+    .host__address-domain {
+      max-width: none;
+      min-height: var(--h-ctl-sm);
+      border: 1px solid var(--line-strong);
+      border-radius: var(--r-md);
+      overflow-wrap: anywhere;
+      white-space: normal;
+    }
+
+    .host__address-field--invalid .host__address-domain {
+      border-color: var(--danger);
+    }
+
+    .host__address-preview {
+      display: block;
+    }
+
     .host__space-delete-actions .btn,
     .host__space-leave-actions .btn {
       flex: 1 1 140px;

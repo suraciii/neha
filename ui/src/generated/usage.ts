@@ -421,7 +421,13 @@ low_credit: boolean,
 /**
  * True when remaining is zero, suspended, or globally paused.
  */
-exhausted: boolean, };
+exhausted: boolean,
+/**
+ * The optional HTTPS or `mailto:` destination where a Space Owner or an
+ * Admin asks the Operator for more Deployment credit. Absent keeps every
+ * client's existing wording without an action.
+ */
+billing_support_url?: string, };
 
 /**
  * The parameters of `space_quota_default_set`.

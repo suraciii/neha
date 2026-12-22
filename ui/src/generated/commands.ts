@@ -1294,6 +1294,14 @@ space_limit: number,
  */
 space_used: number,
 /**
+ * The deployment's maximum per-User Desktop quota, when configured.
+ */
+max_desktops_per_user?: number,
+/**
+ * The deployment's maximum per-Space Desktop quota, when configured.
+ */
+max_desktops_per_space?: number,
+/**
  * Whether Desktops stay awake.
  */
 always_on: boolean,
@@ -3944,6 +3952,14 @@ desktops_per_user: number,
  * How many the Space may create.
  */
 desktops_per_space: number,
+/**
+ * The deployment's maximum per-User Desktop quota, when configured.
+ */
+max_desktops_per_user?: number,
+/**
+ * The deployment's maximum per-Space Desktop quota, when configured.
+ */
+max_desktops_per_space?: number,
 /**
  * The User who asked.
  */

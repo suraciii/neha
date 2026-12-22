@@ -1455,6 +1455,8 @@ mod tests {
             space_limit: 1,
             space_used: 0,
             always_on: false,
+            max_desktops_per_user: None,
+            max_desktops_per_space: None,
             compute_supported: None,
             compute_rate_micro_usd_per_hour: rate,
             compute_paused: paused,

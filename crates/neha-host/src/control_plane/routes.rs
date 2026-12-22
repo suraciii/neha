@@ -170,7 +170,7 @@ pub fn router(hosting: Arc<ControlPlane>) -> Router {
             post(redeem_desktop_handoff),
         )
         .route("/api/host/admin/accounts", get(admin_accounts))
-        .route("/api/host/admin/accounts/{id}", patch(set_account_disabled))
+        .route("/api/host/admin/accounts/{id}", patch(update_account))
         .route("/api/host/admin/spaces", get(admin_spaces))
         .route(
             "/api/host/admin/admission",
@@ -976,7 +976,15 @@ struct VerifyInvitationRequest {
 }
 
 #[derive(Deserialize)]
-pub struct SetDisabledRequest {
+pub struct UpdateAccountRequest {
+    #[serde(default)]
+    pub disabled: Option<bool>,
+    #[serde(default)]
+    pub space_quota: Option<u32>,
+}
+
+#[derive(Deserialize)]
+pub struct SetSpaceDisabledRequest {
     pub disabled: bool,
 }
 
@@ -1312,6 +1320,7 @@ async fn config(
         deployment_mode: Some(deployment_mode),
         connect_enabled: Some(hosting.connect_origin().is_some()),
         direct_access: Some(hosting.direct_access_enabled()),
+        billing_support_url: hosting.billing_support_url.clone(),
         password_login: hosting.password_login(),
         external_providers: hosting
             .external_providers()
@@ -2679,19 +2688,19 @@ async fn admin_accounts(
     Ok(Json(AdminAccountsResponse { accounts }))
 }
 
-async fn set_account_disabled(
+async fn update_account(
     State(hosting): State<Arc<ControlPlane>>,
     headers: HeaderMap,
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
-    Json(request): Json<SetDisabledRequest>,
+    Json(request): Json<UpdateAccountRequest>,
 ) -> Result<Json<AdminAccountView>, HostApiError> {
     require_admin_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
         .map_err(|_| HostApiError::not_found("no such Account"))?;
     let account = hosting
-        .set_account_disabled(&authed.account, id, request.disabled)
+        .update_account(&authed.account, id, request.disabled, request.space_quota)
         .await?;
     let has_authenticator = hosting.has_authenticator(account.id).await?;
     Ok(Json(AdminAccountView {

@@ -104,6 +104,7 @@ impl SupervisorClient {
     }
 
     pub fn with_http(config: &WorkerConfig, client: Arc<reqwest::Client>) -> Result<Self, String> {
+        config.validate_desktop_limits()?;
         Ok(Self {
             client,
             base: config.supervisor_url.clone(),

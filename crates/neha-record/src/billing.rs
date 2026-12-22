@@ -305,6 +305,7 @@ pub fn build_credit_summary_with_compute(
         global_paused,
         low_credit,
         exhausted,
+        billing_support_url: None,
     }
 }
 

@@ -334,6 +334,7 @@ pub(crate) async fn finish_quiet_run(
         granted: Mutex::new(HashMap::new()),
         last: Mutex::new(None),
         mcp_picture: Mutex::new(None),
+        mcp_file_reservations: Mutex::new(Vec::new()),
         plane: Some(plane),
     };
     // A quiet check reads no history: its own shell result taints it while it
@@ -1224,6 +1225,7 @@ pub(crate) async fn finish_run_with(
         granted: Mutex::new(HashMap::new()),
         last: Mutex::new(None),
         mcp_picture: Mutex::new(None),
+        mcp_file_reservations: Mutex::new(Vec::new()),
         plane: Some(plane),
     };
     let meter = meter.unwrap_or_else(|| build_run_usage_meter(plane, &pending));

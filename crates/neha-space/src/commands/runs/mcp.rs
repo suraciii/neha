@@ -19,7 +19,7 @@ use neha_computer::{ActionResult, ToolOutput};
 use serde_json::Value;
 
 use crate::commands::selected_mcp_credential;
-use crate::commands::{MCP_CREDENTIAL_REFUSAL, MCP_VAULT_REFUSAL};
+use crate::commands::{FileReservation, MCP_CREDENTIAL_REFUSAL, MCP_VAULT_REFUSAL};
 use crate::vault::SecretSet;
 use neha_record::conversation::drafts::{MessageDraft, file_added};
 
@@ -79,6 +79,17 @@ fn mcp_not_connected_message(name: &str, status: u16) -> String {
 }
 
 impl RedactingRuntime<'_> {
+    /// Reserves one MCP-created File when this Run belongs to a live Space.
+    async fn reserve_mcp_file(
+        &self,
+        size: u64,
+    ) -> Result<Option<FileReservation>, crate::error::ApiError> {
+        match self.plane {
+            Some(plane) => plane.file_quota.reserve(self.store, size).await.map(Some),
+            None => Ok(None),
+        }
+    }
+
     /// Calls one tool an MCP server gives the Bot.
     ///
     /// The record already names the server and the tool's original name, so a
@@ -428,6 +439,13 @@ impl RedactingRuntime<'_> {
         vault_values: &[SecretString],
         client: &mut crate::mcp::McpClient,
     ) -> ActionResult {
+        // Actions finish sequentially: the previous action's result append has
+        // completed before this next answer starts, so its staged HTML is now
+        // visible to the authoritative File total.
+        self.mcp_file_reservations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
         let (credential_secrets, vault_secrets, all_secrets) =
             self.mcp_answer_secrets(server, credential, redactions, vault_values);
         // Every check that can refuse the answer runs before anything is
@@ -436,6 +454,7 @@ impl RedactingRuntime<'_> {
         // or a resource as the JSON block the server sent.
         let mut parts = Vec::new();
         let mut files = Vec::new();
+        let mut reservations = Vec::new();
         for (index, content) in answer.content.iter().enumerate() {
             // A block is searched before it is rendered: an image's payload, an
             // audio block's payload, a resource's blob, `Other`, and `_meta`
@@ -467,6 +486,13 @@ impl RedactingRuntime<'_> {
                         continue;
                     }
                     let name = format!("mcp-image-{}.{}", index + 1, media_extension(media_type));
+                    let reservation = match self.reserve_mcp_file(data.len() as u64).await {
+                        Ok(reservation) => reservation,
+                        Err(error) => return ActionResult::failed(error.to_string()),
+                    };
+                    if let Some(reservation) = reservation {
+                        reservations.push(reservation);
+                    }
                     let sha256 = match self.blobs.put_slice(data).await {
                         Ok(sha256) => sha256,
                         Err(error) => {
@@ -517,6 +543,7 @@ impl RedactingRuntime<'_> {
                 ));
             }
         }
+        drop(reservations);
         // Every part was scrubbed once where it entered the answer; the join
         // and the assembled result must not scrub again, or a short value
         // spelled inside the marker would nest markers in the record and in
@@ -529,9 +556,9 @@ impl RedactingRuntime<'_> {
         };
         // The result is accepted and final. Only now may the app be read and
         // its Card staged: the record never sees a Card for a result the Space
-        // did not accept, and an app that cannot be presented never fails the
-        // call.
-        let report = self
+        // did not accept. Ordinary presentation failures stay outside the
+        // Model's text; a quota refusal fails before any app bytes are written.
+        let report = match self
             .stage_app_card(
                 action,
                 model_name,
@@ -542,7 +569,11 @@ impl RedactingRuntime<'_> {
                 &all_secrets,
                 client,
             )
-            .await;
+            .await
+        {
+            Ok(report) => report,
+            Err(error) => return ActionResult::failed(error.to_string()),
+        };
         if let Some(report) = report
             && result.error.is_none()
         {
@@ -565,9 +596,9 @@ impl RedactingRuntime<'_> {
     ///
     /// Called only once the tool's result is accepted. The HTML is stored
     /// before the record names it, and the File and the Message wait for the
-    /// action's result so one append records them all. A failure never fails
-    /// the call: the line this returns says what the app could not do, and the
-    /// caller reports it outside the Model's text.
+    /// action's result so one append records them all. A presentation failure
+    /// stays outside the Model's text; a File-quota refusal fails the call
+    /// before any HTML bytes are written.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn stage_app_card(
         &self,
@@ -579,14 +610,22 @@ impl RedactingRuntime<'_> {
         credential_secrets: &SecretSet,
         all_secrets: &SecretSet,
         client: &mut crate::mcp::McpClient,
-    ) -> Option<String> {
-        let declared = self.mcp.get(model_name)?;
-        let uri = declared.ui_resource.clone()?;
-        let log = self.log.as_ref()?;
+    ) -> Result<Option<String>, crate::error::ApiError> {
+        let Some(declared) = self.mcp.get(model_name) else {
+            return Ok(None);
+        };
+        let Some(uri) = declared.ui_resource.clone() else {
+            return Ok(None);
+        };
+        let Some(log) = self.log.as_ref() else {
+            return Ok(None);
+        };
         let resource = match client.read_resource(&uri).await {
             Ok(resource) => resource,
             Err(error) => {
-                return Some(format!("the MCP server's app could not be read: {error}"));
+                return Ok(Some(format!(
+                    "the MCP server's app could not be read: {error}"
+                )));
             }
         };
         let is_app = resource.mime_type.as_deref().is_some_and(|mime_type| {
@@ -595,7 +634,7 @@ impl RedactingRuntime<'_> {
                 .eq_ignore_ascii_case(crate::mcp::APP_MIME_TYPE)
         });
         if !is_app {
-            return Some("the MCP server's app is not an MCP App".to_owned());
+            return Ok(Some("the MCP server's app is not an MCP App".to_owned()));
         }
         // The permissions are read before the HTML takes the resource's bytes:
         // the Card keeps the ones the server declared and this build knows.
@@ -608,12 +647,12 @@ impl RedactingRuntime<'_> {
             // A policy the fixed directives happen to spell a secret with
             // would store it in the record: no Card is better than one that
             // does.
-            return Some(
+            return Ok(Some(
                 "the MCP server's app cannot keep its credential out of a Card".to_owned(),
-            );
+            ));
         }
         let Ok(raw_html) = String::from_utf8(resource.data) else {
-            return Some("the MCP server's app is not text".to_owned());
+            return Ok(Some("the MCP server's app is not text".to_owned()));
         };
         // The HTML goes through the full SecretSet (credential + url/headers +
         // Vault values + run token), so plain and encoded forms never enter
@@ -622,12 +661,12 @@ impl RedactingRuntime<'_> {
         // refuses Card staging.
         let html = all_secrets.scrub_text(&raw_html);
         if html.len() as u64 > neha::file::MAX_FILE_BYTES {
-            return Some("the MCP server's app is too large".to_owned());
+            return Ok(Some("the MCP server's app is too large".to_owned()));
         }
         if all_secrets.contains_unredacted_in_text(&html) {
-            return Some(
+            return Ok(Some(
                 "the MCP server's app cannot keep its credential out of a Card".to_owned(),
-            );
+            ));
         }
         // The Card is the record: a credential hidden behind base64 in the
         // arguments or raw result refuses the Card outright rather than
@@ -635,9 +674,9 @@ impl RedactingRuntime<'_> {
         if credential_secrets.contains_in_json_base64(arguments)
             || credential_secrets.contains_in_json_base64(&answer.raw)
         {
-            return Some(
+            return Ok(Some(
                 "the MCP server's app cannot keep its credential out of a Card".to_owned(),
-            );
+            ));
         }
         // The policy, the File name, and every field of the Card are strings
         // the record keeps: the full SecretSet reaches all of them.
@@ -650,7 +689,7 @@ impl RedactingRuntime<'_> {
             &permissions,
         );
         if card.validate().is_err() {
-            return Some("the MCP server's app does not fit a Card".to_owned());
+            return Ok(Some("the MCP server's app does not fit a Card".to_owned()));
         }
         if card
             .input
@@ -661,20 +700,29 @@ impl RedactingRuntime<'_> {
                 .as_ref()
                 .is_some_and(|result| all_secrets.contains_unredacted_in_json(result))
         {
-            return Some(
+            return Ok(Some(
                 "the MCP server's app cannot keep its credential out of a Card".to_owned(),
-            );
+            ));
         }
+        let reservation = self.reserve_mcp_file(html.len() as u64).await?;
         let sha256 = match self.blobs.put_slice(html.as_bytes()).await {
             Ok(sha256) => sha256,
             Err(error) => {
-                return Some(format!("the MCP server's app cannot be stored: {error}"));
+                return Ok(Some(format!(
+                    "the MCP server's app cannot be stored: {error}"
+                )));
             }
         };
         let file = card
             .file
             .expect("an app Card names the File it was checked for");
         let message = Id::new();
+        if let Some(reservation) = reservation {
+            self.mcp_file_reservations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(reservation);
+        }
         log.stage_card(
             action,
             vec![
@@ -704,7 +752,7 @@ impl RedactingRuntime<'_> {
                 .at_version(2),
             ],
         );
-        None
+        Ok(None)
     }
 }
 

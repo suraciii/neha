@@ -481,12 +481,12 @@ async fn host_set_account_disabled(
     if account.is_operator {
         return host_refused();
     }
-    account.status = if body["disabled"].as_bool().unwrap_or(false) {
-        "disabled"
-    } else {
-        "active"
+    if let Some(disabled) = body["disabled"].as_bool() {
+        account.status = if disabled { "disabled" } else { "active" }.to_owned();
     }
-    .to_owned();
+    if let Some(quota) = body["space_quota"].as_u64() {
+        account.space_quota = quota.try_into().unwrap_or(u32::MAX);
+    }
     Json(admin_account_json(account)).into_response()
 }
 
@@ -2587,6 +2587,31 @@ async fn operators_list_and_freeze_accounts_and_spaces() {
             .split_whitespace()
             .nth(4),
         Some("disabled")
+    );
+
+    take_admin_requests(&admin_requests).await;
+    let quota = cli(
+        &credential,
+        &["operator", "account", "quota", &member.id, "5"],
+        None,
+    );
+    assert!(quota.status.success(), "{quota:?}");
+    assert!(
+        String::from_utf8_lossy(&quota.stdout)
+            .contains("Set Space quota for Account member@example.com"),
+        "{quota:?}"
+    );
+    assert_eq!(
+        take_admin_requests(&admin_requests).await,
+        vec![format!("PATCH /api/host/admin/accounts/{}", member.id)]
+    );
+    let listed = cli(&credential, &["operator", "accounts"], None);
+    assert!(listed.status.success(), "{listed:?}");
+    assert_eq!(
+        listed_row(&String::from_utf8_lossy(&listed.stdout), &member.id)
+            .split_whitespace()
+            .nth(5),
+        Some("5")
     );
 
     take_admin_requests(&admin_requests).await;

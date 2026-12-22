@@ -657,16 +657,34 @@ impl ControlPlane {
         Ok(self.store.all_accounts().await?)
     }
 
-    /// Disables or restores one non-Operator Account.
-    pub async fn set_account_disabled(
+    /// Disables or restores one non-Operator Account and/or replaces its Space
+    /// quota. At least one field must be present; an unknown id changes
+    /// nothing.
+    pub async fn update_account(
         &self,
         operator: &HostAccount,
         target_id: Id,
-        disabled: bool,
+        disabled: Option<bool>,
+        space_quota: Option<u32>,
     ) -> Result<HostAccount, HostingError> {
         let operator = self
             .require_fresh_operator(operator, "only an Operator can administer Accounts")
             .await?;
+        if disabled.is_none() && space_quota.is_none() {
+            return Err(HostingError::Message(
+                "provide disabled or space_quota".to_owned(),
+            ));
+        }
+        if let Some(quota) = space_quota
+            && quota > 100
+        {
+            return Err(HostingError::Message(
+                "space_quota must be at most 100".to_owned(),
+            ));
+        }
+        if space_quota.is_some() {
+            self.reject_single_origin_mutation()?;
+        }
         // Freeze and Resume for an Account must not interleave: an older
         // freeze traversal must not cancel Runs created after Resume won.
         let _serial = self.account_changes.lock().await;
@@ -676,42 +694,54 @@ impl ControlPlane {
             .account(target_id)
             .await?
             .ok_or(HostingError::NotFound("no such Account"))?;
-        if account.id == operator.id {
-            return Err(HostingError::Forbidden(
-                "an Operator cannot disable their own Account",
-            ));
-        }
-        if account.is_operator {
-            return Err(HostingError::Forbidden(
-                "Operator Accounts cannot be disabled",
-            ));
-        }
-        if disabled {
-            self.store.disable_account(account.id).await?;
-            account.status = "disabled".to_owned();
-            // A frozen Account must stop consuming Providers now, not only
-            // lose its sessions. Each open Space cancels its Runs and its
-            // scheduler gates future Firing on the Account status.
-            if let Err(error) = self
-                .space_control()?
-                .notify_account_frozen(account.id)
-                .await
-            {
-                tracing::warn!(
-                    target: "neha::hosting",
-                    event = "hosting.account.freeze_incomplete",
-                    account = %account.id,
-                    error = %error,
-                    "the Account is disabled, but its Spaces could not cancel their Runs"
-                );
-                return Err(HostingError::FreezeIncomplete(
-                    super::routes::FREEZE_INCOMPLETE_MESSAGE.to_owned(),
+        if let Some(disabled) = disabled {
+            if account.id == operator.id {
+                return Err(HostingError::Forbidden(
+                    "an Operator cannot disable their own Account",
                 ));
             }
-        } else if self.store.set_account_status(account.id, "active").await? {
-            account.status = "active".to_owned();
-        } else {
-            return Err(HostingError::NotFound("no such Account"));
+            if account.is_operator {
+                return Err(HostingError::Forbidden(
+                    "Operator Accounts cannot be disabled",
+                ));
+            }
+            if disabled {
+                self.store.disable_account(account.id).await?;
+                account.status = "disabled".to_owned();
+                // A frozen Account must stop consuming Providers now, not only
+                // lose its sessions. Each open Space cancels its Runs and its
+                // scheduler gates future Firing on the Account status.
+                if let Err(error) = self
+                    .space_control()?
+                    .notify_account_frozen(account.id)
+                    .await
+                {
+                    tracing::warn!(
+                        target: "neha::hosting",
+                        event = "hosting.account.freeze_incomplete",
+                        account = %account.id,
+                        error = %error,
+                        "the Account is disabled, but its Spaces could not cancel their Runs"
+                    );
+                    return Err(HostingError::FreezeIncomplete(
+                        super::routes::FREEZE_INCOMPLETE_MESSAGE.to_owned(),
+                    ));
+                }
+            } else if self.store.set_account_status(account.id, "active").await? {
+                account.status = "active".to_owned();
+            } else {
+                return Err(HostingError::NotFound("no such Account"));
+            }
+        }
+        if let Some(quota) = space_quota {
+            if !self
+                .store
+                .update_account_space_quota(account.id, quota)
+                .await?
+            {
+                return Err(HostingError::NotFound("no such Account"));
+            }
+            account.space_quota = quota;
         }
         Ok(account)
     }

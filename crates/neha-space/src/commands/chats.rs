@@ -22,7 +22,7 @@ use serde_json::json;
 
 use crate::error::ApiError;
 use crate::identity::Account;
-use neha_blob::blobs::{Blobs, BlobsError};
+use neha_blob::blobs::BlobsError;
 use neha_record::conversation::access::require_group_bot_access;
 use neha_record::conversation::drafts::file_added;
 use neha_record::state::{
@@ -31,8 +31,9 @@ use neha_record::state::{
 use neha_record_sql::store::ProjectedStore;
 
 use super::{
-    CommandContext, FileUpload, Outcome, append, can_use_bot_or_not_found, fill_run_summaries,
-    json_error, read, recorded_outcome, replay_owned, stop_end_events, store_error,
+    CommandContext, FileReservation, FileUpload, Outcome, append, can_use_bot_or_not_found,
+    fill_run_summaries, json_error, read, recorded_outcome, replay_owned, stop_end_events,
+    store_error,
 };
 
 /// Creates a Group and its initial membership in one transaction.
@@ -849,17 +850,20 @@ async fn open_chat_outcome(
 }
 
 /// A validated File whose bytes are already in the store.
+#[derive(Debug)]
 pub(crate) struct PreparedFile {
     pub(crate) name: String,
     pub(crate) media_type: String,
     pub(crate) sha256: String,
     pub(crate) size: u64,
+    /// Held through `record_prepared_file`; Drop releases failed, cancelled,
+    /// and successful writes alike.
+    _reservation: FileReservation,
 }
 
 /// Checks and stores a File without holding any Conversation or Bot lock.
 pub(crate) async fn prepare_file(
-    state: neha_record::state::StateRef<'_>,
-    blobs: &Blobs,
+    context: &CommandContext<'_>,
     owner: Id,
     chat: Id,
     upload: FileUpload,
@@ -870,7 +874,10 @@ pub(crate) async fn prepare_file(
         bytes,
     } = upload;
     {
-        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
         require_file_post(&state, owner, chat)?;
     }
     // The name and type are refused before the bytes take any room.
@@ -880,13 +887,19 @@ pub(crate) async fn prepare_file(
     // The bytes are written before the record that names them, so the record
     // never names bytes the Space does not hold.
     let size = bytes.len() as u64;
-    let sha256 = blobs.put(bytes).await?;
+    let _reservation = context
+        .plane
+        .file_quota
+        .reserve(context.store, size)
+        .await?;
+    let sha256 = context.blobs.put(bytes).await?;
 
     Ok(PreparedFile {
         name,
         media_type,
         sha256,
         size,
+        _reservation,
     })
 }
 
@@ -897,8 +910,7 @@ pub(crate) async fn prepare_file(
 /// upload stops at the File size limit with a `413` instead of buffering the
 /// body. The bytes are written before the record that names them.
 pub(crate) async fn prepare_file_stream<S>(
-    state: neha_record::state::StateRef<'_>,
-    blobs: &Blobs,
+    context: &CommandContext<'_>,
     owner: Id,
     chat: Id,
     name: String,
@@ -909,15 +921,26 @@ where
     S: futures_util::Stream<Item = Result<bytes::Bytes, std::io::Error>> + Send,
 {
     {
-        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
         require_file_post(&state, owner, chat)?;
     }
     FileAdded::check_name(&name)
         .and_then(|()| FileAdded::check_media_type(&media_type))
         .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
-    let stored = match blobs.put_stream(stream, neha::file::MAX_FILE_BYTES).await {
+    let (_reservation, max_bytes) = context
+        .plane
+        .file_quota
+        .reserve_stream(context.store)
+        .await?;
+    let stored = match context.blobs.put_stream(stream, max_bytes).await {
         Ok(stored) => stored,
         Err(BlobsError::FileTooLarge) => {
+            if max_bytes < neha::file::MAX_FILE_BYTES {
+                return Err(context.plane.file_quota.quota_error());
+            }
             return Err(ApiError::new(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 ErrorCode::InvalidArgument,
@@ -937,6 +960,7 @@ where
         media_type,
         sha256: stored.sha256,
         size: stored.size,
+        _reservation,
     })
 }
 
@@ -961,6 +985,7 @@ pub(crate) async fn record_prepared_file(
         media_type,
         sha256,
         size,
+        _reservation,
     } = prepared;
     // A retried upload answers with the File it already recorded: the same
     // bytes, name, and type in the same Chat are the same File.

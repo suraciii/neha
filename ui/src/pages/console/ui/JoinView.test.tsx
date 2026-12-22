@@ -108,6 +108,31 @@ describe("JoinView external sign-in", () => {
 
   const providerUrl = "https://accounts.google.test/o/oauth2/auth?state=abc";
 
+  it("leads with external sign-in and separates the email form in invited-user language", () => {
+    const props = joinProps();
+    const view = render(() => <JoinView {...props} config={withProviders} />);
+    const provider = view.getByRole("button", { name: "Continue with Google" });
+    const divider = view.getByText("or continue with email");
+    const email = view.getByLabelText("Email");
+
+    expect(view.getByRole("heading", { name: "Accept your invitation" })).toBeTruthy();
+    expect(view.queryByText("Join this deployment")).toBeNull();
+    expect(provider.compareDocumentPosition(divider) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(
+      0,
+    );
+    expect(divider.compareDocumentPosition(email) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+  });
+
+  it("uses the same invited-user title and email divider in Chinese", () => {
+    setLocale("zh-CN");
+    const props = joinProps();
+    const view = render(() => <JoinView {...props} config={withProviders} />);
+
+    expect(view.getByRole("heading", { name: "接受你的邀请" })).toBeTruthy();
+    expect(view.getByText("或使用邮箱注册")).toBeTruthy();
+    expect(view.queryByText("加入这个部署")).toBeNull();
+  });
+
   it("carries the Account invitation into the provider start", async () => {
     const start = vi.spyOn(api, "startExternalSignIn").mockResolvedValue({ url: providerUrl });
     const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => {});

@@ -361,6 +361,23 @@ pub(super) async fn space_quotas_update(
             "Desktop quotas must be at least 1",
         ));
     }
+    let (max_desktops_per_user, max_desktops_per_space) = context
+        .worker
+        .map_or((None, None), |worker| worker.limit_ceilings());
+    if let Some(max) = max_desktops_per_user
+        && desktops_per_user > max
+    {
+        return Err(ApiError::invalid_argument(format!(
+            "the per-User Desktop quota cannot exceed the platform limit of {max}"
+        )));
+    }
+    if let Some(max) = max_desktops_per_space
+        && desktops_per_space > max
+    {
+        return Err(ApiError::invalid_argument(format!(
+            "the per-Space Desktop quota cannot exceed the platform limit of {max}"
+        )));
+    }
     if desktops_per_user > desktops_per_space {
         return Err(ApiError::invalid_argument(
             "the per-User Desktop quota cannot exceed the per-Space quota",
@@ -374,11 +391,17 @@ pub(super) async fn space_quotas_update(
             "desktops_per_space": desktops_per_space,
         }),
     );
-    let result = json!({
+    let mut result = json!({
         "desktops_per_user": desktops_per_user,
         "desktops_per_space": desktops_per_space,
         "user": account.id,
     });
+    if let Some(max) = max_desktops_per_user {
+        result["max_desktops_per_user"] = json!(max);
+    }
+    if let Some(max) = max_desktops_per_space {
+        result["max_desktops_per_space"] = json!(max);
+    }
     let appended = append(
         context.store,
         command_id,
@@ -470,4 +493,109 @@ pub(super) async fn user_list(context: &CommandContext<'_>) -> Result<Outcome, A
         let users: Vec<UserView> = members(state).into_iter().cloned().collect();
         serde_json::to_value(users).map_err(json_error)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use neha::error::ErrorCode;
+    use serde_json::json;
+
+    use super::*;
+    use crate::commands::fixtures::TestSpace;
+    use crate::workers::{WorkerConfig, WorkerRuntime};
+
+    fn worker(max_user: Option<u32>, max_space: Option<u32>) -> Arc<WorkerRuntime> {
+        let defaults = (
+            max_user.map_or(3, |max| max.min(3)),
+            max_space.map_or(10, |max| max.min(10)),
+        );
+        WorkerRuntime::new(
+            WorkerConfig::for_test(
+                "http://127.0.0.1:9",
+                "supervisor-secret",
+                false,
+                Duration::from_secs(60),
+            )
+            .with_desktop_limits(defaults.0, defaults.1)
+            .with_desktop_limit_ceilings(max_user, max_space),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn desktop_quota_updates_enforce_platform_ceilings_without_breaking_replay() {
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        space
+            .record(
+                Id::new(),
+                "owner",
+                vec![EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                )],
+                json!({}),
+            )
+            .await;
+        let account = Account {
+            id: owner,
+            display_name: "Ada".to_owned(),
+            is_admin: true,
+            role: neha::role::Role::Owner,
+        };
+        let runtime = worker(Some(2), Some(3));
+        let context = space.context_with_worker(&runtime);
+        let command_id = Id::new();
+
+        let saved = space_quotas_update(
+            &context,
+            &account,
+            command_id,
+            "desktop-quotas".to_owned(),
+            2,
+            3,
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved.result["desktops_per_user"], 2);
+        assert_eq!(saved.result["desktops_per_space"], 3);
+        assert_eq!(saved.result["max_desktops_per_user"], 2);
+        assert_eq!(saved.result["max_desktops_per_space"], 3);
+
+        for (per_user, per_space, limit) in [(3, 2, 2), (2, 4, 3)] {
+            let error = space_quotas_update(
+                &context,
+                &account,
+                Id::new(),
+                "desktop-quotas".to_owned(),
+                per_user,
+                per_space,
+            )
+            .await
+            .err()
+            .expect("an above-ceiling quota is refused");
+            assert_eq!(error.code(), ErrorCode::InvalidArgument);
+            assert!(error.message().contains(&limit.to_string()), "{error}");
+        }
+
+        // A retry returns the recorded answer even after the deployment lowers
+        // its ceiling below the values that this command originally saved.
+        let stricter = worker(Some(1), Some(1));
+        let replay_context = space.context_with_worker(&stricter);
+        let replayed = space_quotas_update(
+            &replay_context,
+            &account,
+            command_id,
+            "desktop-quotas".to_owned(),
+            2,
+            3,
+        )
+        .await
+        .unwrap();
+        assert_eq!(replayed.result, saved.result);
+    }
 }

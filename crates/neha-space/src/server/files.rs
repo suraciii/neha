@@ -130,8 +130,7 @@ pub(super) async fn file_upload(
     let Query(query) = query
         .map_err(|_| ApiError::invalid_argument("the upload needs a name and a media_type"))?;
     let prepared = commands::prepare_file_stream(
-        &server.state,
-        &server.blobs,
+        &context,
         account.id,
         chat,
         query.name,
@@ -627,8 +626,7 @@ pub(super) async fn bot_file_upload(
     let Query(query) = query
         .map_err(|_| ApiError::invalid_argument("the upload needs a name and a media_type"))?;
     let prepared = commands::prepare_file_stream(
-        &server.state,
-        &server.blobs,
+        &context,
         token.acting,
         token.chat,
         query.name,
@@ -1350,6 +1348,7 @@ pub(super) async fn bot_page_create(
         &server.state,
         &server.bot_runtime,
         &server.blobs,
+        &server.file_quota,
         &token,
         commands::PageSave {
             page: None,
@@ -1397,6 +1396,7 @@ pub(super) async fn bot_page_save(
         &server.state,
         &server.bot_runtime,
         &server.blobs,
+        &server.file_quota,
         &token,
         commands::PageSave {
             page: Some(page),

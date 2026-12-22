@@ -3,8 +3,8 @@
 import { type Accessor, createSignal, type Setter } from "solid-js";
 import { t } from "@/shared/i18n";
 import { browserLocation } from "@/shared/lib/navigation";
-import { call } from "./hostApi";
-import type { AdminSpace, Space, UrlResponse } from "./hostTypes";
+import { call, HostError } from "./hostApi";
+import type { AdminSpace, CreatedSpaceResponse, Space, UrlResponse } from "./hostTypes";
 
 export interface SpaceActionRefs {
   spacesHeading?: HTMLHeadingElement;
@@ -19,29 +19,112 @@ export interface SpaceActionDeps {
   setSpaces: Setter<Space[]>;
   setAdminSpaces: Setter<AdminSpace[]>;
   setNotice: (message: string | null) => void;
+  setError: (message: string | null) => void;
   loadSpaces: () => Promise<void>;
   refs: SpaceActionRefs;
 }
 
+function normalizeSpaceAddress(value: string): string {
+  return value.trim().replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+}
+
+/** The Control Plane's address syntax, before a create request leaves the page. */
+function validateSpaceAddress(value: string): string | null {
+  const address = normalizeSpaceAddress(value);
+  if (address === "") return null;
+  if (address.length < 3 || address.length > 48) return t("console.create.address_length");
+  const edge = /^[a-z0-9]$/;
+  if (!edge.test(address[0] ?? "")) return t("console.create.address_start");
+  if (!edge.test(address[address.length - 1] ?? "")) return t("console.create.address_end");
+  if (!/^[a-z0-9-]+$/.test(address)) return t("console.create.address_characters");
+  if (address.includes("--")) return t("console.create.address_hyphens");
+  return null;
+}
+
+function addressFailure(reason: unknown, address: string): string | null {
+  if (!(reason instanceof HostError) || address === "") return null;
+  if (reason.message === "that Space address is taken") return t("console.create.address_taken");
+  if (reason.message === "that address is reserved") return t("console.create.address_reserved");
+  return null;
+}
+
 export function createSpaceActions(deps: SpaceActionDeps) {
   const [spaceName, setSpaceName] = createSignal("");
-  const [spaceAddress, setSpaceAddress] = createSignal("");
+  const [spaceAddress, setSpaceAddressValue] = createSignal("");
+  const [spaceAddressError, setSpaceAddressError] = createSignal<string | null>(null);
   const [deletingSpace, setDeletingSpace] = createSignal<Space | null>(null);
   const [leavingSpace, setLeavingSpace] = createSignal<Space | null>(null);
 
+  function setSpaceAddress(value: string) {
+    setSpaceAddressValue(normalizeSpaceAddress(value));
+    setSpaceAddressError(null);
+  }
+
+  function resetCreate() {
+    setSpaceName("");
+    setSpaceAddressValue("");
+    setSpaceAddressError(null);
+  }
+
+  // Every entry into a Space uses the Control Plane's handoff answer. Creation
+  // and the list's Open action therefore cannot drift into different routing.
+  async function enterSpace(spaceId: string, destination?: "settings") {
+    const value = await call<UrlResponse>(
+      "POST",
+      `/api/host/spaces/${encodeURIComponent(spaceId)}/enter`,
+      destination === undefined ? undefined : { destination },
+    );
+    browserLocation.assign(value.url);
+  }
+
   async function create(event: SubmitEvent): Promise<boolean> {
     event.preventDefault();
+    const invalid = validateSpaceAddress(spaceAddress());
+    if (invalid !== null) {
+      setSpaceAddressError(invalid);
+      return false;
+    }
+    setSpaceAddressError(null);
+    let enterFailed = false;
     const ok = await deps.withBusy(async () => {
-      const address = spaceAddress().trim();
-      await call("POST", "/api/host/spaces", {
-        name: spaceName().trim(),
-        ...(address ? { address } : {}),
-      });
+      let spaceId: string;
+      try {
+        const created = await call<CreatedSpaceResponse>("POST", "/api/host/spaces", {
+          name: spaceName().trim(),
+          ...(spaceAddress() ? { address: spaceAddress() } : {}),
+        });
+        spaceId = created.space.id;
+      } catch (reason) {
+        const message = addressFailure(reason, spaceAddress());
+        if (message !== null) {
+          setSpaceAddressError(message);
+          return false;
+        }
+        if (reason instanceof HostError && reason.status === 503) {
+          deps.setError(t("console.create.unavailable"));
+          return false;
+        }
+        throw reason;
+      }
+      // The Space now exists. Clear the draft before entering so no failure can
+      // leave the user on a form that would create a second Space.
       setSpaceName("");
-      setSpaceAddress("");
-      await deps.loadSpaces();
+      setSpaceAddressValue("");
+      try {
+        await enterSpace(spaceId);
+      } catch {
+        enterFailed = true;
+        // A cold Space can refuse the first enter. Refresh the directory so the
+        // created Space is available to Open again; never repeat the create.
+        await deps.loadSpaces().catch(() => undefined);
+        return false;
+      }
       return true;
     });
+    if (enterFailed) {
+      deps.setError(t("console.create.enter_failed"));
+      queueMicrotask(() => deps.refs.spacesHeading?.focus());
+    }
     return ok === true;
   }
 
@@ -78,10 +161,7 @@ export function createSpaceActions(deps: SpaceActionDeps) {
   }
 
   function open(space: Space) {
-    void deps.withBusy(async () => {
-      const value = await call<UrlResponse>("POST", `/api/host/spaces/${space.id}/enter`);
-      browserLocation.assign(value.url);
-    });
+    void deps.withBusy(() => enterSpace(space.id));
   }
 
   // Opens one Space's Settings straight from Your Spaces. The Space decides how
@@ -89,12 +169,7 @@ export function createSpaceActions(deps: SpaceActionDeps) {
   // on a SingleOrigin deployment — so the URL is the answer's, not one built
   // here. The request names the destination so the answer lands on the dialog.
   function openSettings(space: Space) {
-    void deps.withBusy(async () => {
-      const value = await call<UrlResponse>("POST", `/api/host/spaces/${space.id}/enter`, {
-        destination: "settings",
-      });
-      browserLocation.assign(value.url);
-    });
+    void deps.withBusy(() => enterSpace(space.id, "settings"));
   }
 
   return {
@@ -102,6 +177,8 @@ export function createSpaceActions(deps: SpaceActionDeps) {
     setSpaceName,
     spaceAddress,
     setSpaceAddress,
+    spaceAddressError,
+    resetCreate,
     deletingSpace,
     setDeletingSpace,
     leavingSpace,

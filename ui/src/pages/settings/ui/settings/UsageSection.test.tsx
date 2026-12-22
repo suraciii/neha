@@ -147,6 +147,7 @@ function renderSection(
     kind?: UsageKind;
     status?: SettingsReadStatus;
     computeSupported?: boolean;
+    admin?: boolean;
     isLocalDeployment?: boolean;
     onOpenPersonalModels?: () => void;
   } = {},
@@ -162,6 +163,7 @@ function renderSection(
       summary={options.summary === undefined ? summary() : options.summary}
       status={options.status ?? "ready"}
       computeSupported={options.computeSupported ?? true}
+      admin={options.admin ?? true}
       isLocalDeployment={options.isLocalDeployment}
       onOpenPersonalModels={options.onOpenPersonalModels}
       onPeriod={onPeriod}
@@ -279,6 +281,7 @@ describe("UsageSection bill", () => {
         summary={data()}
         status="ready"
         computeSupported
+        admin
         onPeriod={async () => {}}
         onKind={async () => {}}
         onRefresh={async () => {}}
@@ -474,6 +477,48 @@ describe("UsageSection bill", () => {
 });
 
 describe("UsageSection scope and compute", () => {
+  it("offers the configured Operator credit link only while Deployment credit is low or exhausted", () => {
+    const credit = {
+      granted_micro_usd: 100_000_000,
+      spent_micro_usd: 90_000_000,
+      compute_spent_micro_usd: 0,
+      model_spent_micro_usd: 90_000_000,
+      remaining_micro_usd: 10_000_000,
+      suspended: false,
+      global_paused: false,
+      low_credit: true,
+      exhausted: false,
+      billing_support_url: "https://example.com/credits",
+    };
+    const low = renderSection({
+      summary: summary({ deployment_credit: credit }),
+    });
+    const link = low.container.querySelector<HTMLAnchorElement>(".usage-credit a");
+    expect(link?.textContent).toBe("Request more credit");
+    expect(link?.getAttribute("href")).toBe("https://example.com/credits");
+    cleanup();
+
+    const member = renderSection({
+      admin: false,
+      summary: summary({ deployment_credit: credit }),
+    });
+    expect(member.container.querySelector(".usage-credit a")).toBeNull();
+    cleanup();
+
+    const healthy = renderSection({
+      summary: summary({
+        deployment_credit: {
+          ...credit,
+          spent_micro_usd: 12_500_000,
+          model_spent_micro_usd: 10_000_000,
+          remaining_micro_usd: 87_500_000,
+          low_credit: false,
+        },
+      }),
+    });
+    expect(healthy.container.querySelector(".usage-credit a")).toBeNull();
+  });
+
   it("offers the family control only when Compute can answer and never traps it", () => {
     const hidden = renderSection({
       computeSupported: false,

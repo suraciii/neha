@@ -96,6 +96,7 @@ export default function ConsoleApp() {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [spaces, setSpaces] = createSignal<Space[]>([]);
+  const [spacesLoaded, setSpacesLoaded] = createSignal(false);
   // The Space this Console visit was opened from, remembered per Account in
   // this tab. It only ever names a Space the Space list confirms is active.
   const [returnAddress, setReturnAddress] = createSignal("");
@@ -225,6 +226,7 @@ export default function ConsoleApp() {
     selectAdminTab,
     protectedAccount,
     toggleAccount,
+    setAccountQuota,
     resetAccountAuthenticator,
     toggleSpace,
     restoreSpace,
@@ -403,6 +405,8 @@ export default function ConsoleApp() {
     setSpaceName,
     spaceAddress,
     setSpaceAddress,
+    spaceAddressError,
+    resetCreate,
     deletingSpace,
     setDeletingSpace,
     leavingSpace,
@@ -421,6 +425,7 @@ export default function ConsoleApp() {
     setSpaces,
     setAdminSpaces,
     setNotice,
+    setError,
     loadSpaces,
     refs: spaceActionRefs,
   });
@@ -482,6 +487,7 @@ export default function ConsoleApp() {
   function beginConfigSession(accountId: string | null = activeAccountId): number {
     activeAccountId = accountId;
     invalidateConfigRefresh();
+    setSpacesLoaded(false);
     return configEpoch;
   }
 
@@ -524,7 +530,11 @@ export default function ConsoleApp() {
       signedOut();
       return null;
     }
-    if (expectedAccountId !== null && nextAccountId !== expectedAccountId) return null;
+    if (expectedAccountId !== null && nextAccountId !== expectedAccountId) {
+      spacesGeneration += 1;
+      setSpacesLoaded(false);
+      return null;
+    }
     setConfig(value);
     activeAccountId = nextAccountId;
     return value;
@@ -577,6 +587,8 @@ export default function ConsoleApp() {
   function clearConsoleData(): void {
     reloadInvitationsInbox = undefined;
     spacesGeneration += 1;
+    setSpacesLoaded(false);
+    resetCreate();
     resetEmailVerification();
     setSpaces([]);
     setReturnAddress("");
@@ -766,26 +778,51 @@ export default function ConsoleApp() {
     const generation = ++spacesGeneration;
     const accountId = activeAccountId;
     const epoch = configEpoch;
-    const value = await call<SpacesResponse>("GET", "/api/host/spaces");
-    // A Spaces read that answers after a sign-out, Account switch, or a newer
-    // read belongs to an earlier session and must not publish rows into this
-    // one.
+    const current = () =>
+      generation === spacesGeneration &&
+      accountId !== null &&
+      activeAccountId === accountId &&
+      epoch === configEpoch &&
+      account()?.id === accountId;
+    setSpacesLoaded(false);
+    try {
+      const value = await call<SpacesResponse>("GET", "/api/host/spaces");
+      // A Spaces read that answers after a sign-out, Account switch, or a newer
+      // read belongs to an earlier session and must not publish rows into this
+      // one.
+      if (!current()) return;
+      setSpaces(value.spaces);
+      setSpacesLoaded(true);
+    } catch (reason) {
+      if (current()) setSpacesLoaded(false);
+      throw reason;
+    }
+  }
+
+  async function loadAccountData(
+    availableSpaces?: Space[],
+    accountId: string | null = activeAccountId,
+    epoch: number = configEpoch,
+    generation: number = spacesGeneration,
+  ) {
     if (
-      generation !== spacesGeneration ||
       accountId === null ||
       activeAccountId !== accountId ||
       epoch !== configEpoch ||
-      account()?.id !== accountId
+      account()?.id !== accountId ||
+      generation !== spacesGeneration
     ) {
       return;
     }
-    setSpaces(value.spaces);
-  }
-
-  async function loadAccountData(availableSpaces?: Space[]) {
-    if (availableSpaces !== undefined) setSpaces(availableSpaces);
-    const requests = availableSpaces === undefined ? [loadSpaces()] : [];
-    await Promise.all(requests);
+    if (availableSpaces !== undefined) {
+      // This explicit list came from a fresh read in the return flow; retire any
+      // older listing so it cannot overwrite the ready state afterwards.
+      spacesGeneration += 1;
+      setSpaces(availableSpaces);
+      setSpacesLoaded(true);
+      return;
+    }
+    await loadSpaces();
   }
 
   function clearSpaceReturn() {
@@ -801,6 +838,9 @@ export default function ConsoleApp() {
     spaceId: string = returnSpaceId(),
     failed: boolean = returnFailed(),
   ) {
+    const accountId = activeAccountId;
+    const epoch = configEpoch;
+    const generation = spacesGeneration;
     if (!spaceId || failed) {
       clearSpaceReturn();
       setError(failed ? t("console.login.return_failed") : null);
@@ -831,7 +871,7 @@ export default function ConsoleApp() {
       if (!target) {
         setError(t("console.login.return_unavailable"));
         clearSpaceReturn();
-        await loadAccountData(availableSpaces);
+        await loadAccountData(availableSpaces, accountId, epoch, generation);
         return;
       }
       try {
@@ -843,7 +883,7 @@ export default function ConsoleApp() {
       } catch (reason) {
         setError(errorText(reason));
         clearSpaceReturn();
-        await loadAccountData(availableSpaces);
+        await loadAccountData(availableSpaces, accountId, epoch, generation);
       }
     } finally {
       setReturning(false);
@@ -1068,6 +1108,9 @@ export default function ConsoleApp() {
     get spaces() {
       return spaces();
     },
+    get spacesLoaded() {
+      return spacesLoaded();
+    },
     get ownedSpaceCount() {
       return ownedSpaceCount();
     },
@@ -1085,6 +1128,9 @@ export default function ConsoleApp() {
     },
     get spaceAddress() {
       return spaceAddress();
+    },
+    get spaceAddressError() {
+      return spaceAddressError();
     },
     get emailVerification() {
       return config()?.email_delivery === true;
@@ -1526,6 +1572,7 @@ export default function ConsoleApp() {
                         onCancelReleaseAddress={() => setArmedReleaseAddress(null)}
                         protectedAccount={protectedAccount}
                         toggleAccount={toggleAccount}
+                        setAccountQuota={setAccountQuota}
                         resetAccountAuthenticator={resetAccountAuthenticator}
                         toggleSpace={toggleSpace}
                         restoreSpace={restoreSpace}

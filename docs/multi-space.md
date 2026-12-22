@@ -262,8 +262,18 @@ NEHA_HOME/
 
 A Hosted deployment reads `host/config.toml` for its `[storage]` table and its
 external sign-in `[auth]` table. A Cluster deployment can keep both tables in
-the root `config.toml` instead. Set `NEHA_STORAGE_*` to override the
-storage table.
+the root `config.toml` instead. Set `NEHA_STORAGE_*` to override the storage
+table.
+
+In the Cluster overlays, `neha-host` and `neha-space` mount the same
+`neha-space-config` ConfigMap at `/data/config.toml`. The Host reads the
+deployment-wide sections and ignores Space-level sections such as `[limits]`.
+Each time a Cluster Space opens, the deployment copies that root file into the
+Space home before loading it, so the Space applies `[limits]` and its other
+configuration sections. A shared file containing `[storage]`, `[auth]`, and
+`[limits]` is valid for both roles. Local and Standalone deployments keep their
+existing per-Space configuration behavior. See
+[Cluster operations](cluster.md#external-sign-in) for the ConfigMap example.
 
 A hosted Space's File objects live in the deployment store under
 `<prefix>/spaces/<space-id>/`, not in its home. The Space home still holds the
@@ -313,7 +323,9 @@ keeps the default `deploy/Caddyfile`. Without the wildcard certificate,
 browsers cannot reach individual Spaces.
 
 The deployment's `NEHA_MAX_SPACES` caps how many active Spaces the whole
-deployment holds, separately from each Account's Space quota. The Supervisor
+deployment holds, separately from each Account's Space quota. It is read by
+`neha-host`; `0` or unset means no deployment-wide cap, so a P1 production
+deployment should set a concrete value such as `100`. The Supervisor
 must mount `data/spaces` at `/spaces` read-only and set
 `NEHA_CONTAINER_SPACES_DIR=/spaces`; `deploy/compose.yml` does both. The
 Supervisor is trusted deployment infrastructure: its read-only mount can see
@@ -419,7 +431,10 @@ transport error or a transient reply (HTTP 5xx or SMTP 4xx); terminal replies
 In a Cluster deployment, these variables live on the `neha-host` Deployment,
 which owns registration and email delivery. The overlay leaves the mail values
 empty; [Cluster operations](cluster.md#prerequisites) covers the mail egress
-rules: HTTPS 443 for the HTTP gateway, or TCP 465/587 for the SMTP relay.
+rules. Use the optional
+[`saas-host-egress` component](../deploy/k8s/overlays/cluster/saas-host-egress/)
+for public HTTPS 443; its README has a separate opt-in SMTP 465/587 example.
+Neither the component nor SMTP is part of the default Cluster render.
 
 ## Admission policy (invite-only vs. open registration)
 

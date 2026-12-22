@@ -852,6 +852,12 @@ connect_enabled?: boolean,
  */
 direct_access?: boolean,
 /**
+ * The optional HTTPS or `mailto:` destination where a Space Owner or an
+ * Admin asks the Operator for more Deployment credit. Absent keeps every
+ * client's existing wording without an action.
+ */
+billing_support_url?: string,
+/**
  * Whether the deployment admits password sign-in. A server that predates
  * the field sends none, which reads as `true` so every earlier client
  * keeps offering the form it always offered.

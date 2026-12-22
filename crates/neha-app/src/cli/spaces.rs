@@ -329,6 +329,11 @@ async fn quotas(command: Option<SpaceQuotasCommand>) -> Result<()> {
             writeln!(output, "Hosted Computer limits saved.")?;
             writeln!(output, "  per User: {}", result.desktops_per_user)?;
             writeln!(output, "  per Space: {}", result.desktops_per_space)?;
+            write_desktop_limit_ceilings(
+                &mut output,
+                result.max_desktops_per_user,
+                result.max_desktops_per_space,
+            )?;
             Ok(())
         }
     }
@@ -361,7 +366,28 @@ pub(super) fn write_space_quotas(
         "  Hosted Computers per Space: {} ({} used)",
         capability.space_limit, capability.space_used
     )?;
+    write_desktop_limit_ceilings(
+        output,
+        capability.max_desktops_per_user,
+        capability.max_desktops_per_space,
+    )?;
 
+    Ok(())
+}
+
+/// Writes the deployment's optional Desktop ceilings without changing the
+/// longstanding quota lines when none are configured.
+fn write_desktop_limit_ceilings(
+    output: &mut impl Write,
+    per_user: Option<u32>,
+    per_space: Option<u32>,
+) -> Result<()> {
+    if let Some(max) = per_user {
+        writeln!(output, "  Platform limit per User: {max}")?;
+    }
+    if let Some(max) = per_space {
+        writeln!(output, "  Platform limit per Space: {max}")?;
+    }
     Ok(())
 }
 
@@ -1104,7 +1130,7 @@ mod tests {
     use crate::cli::{Cli, Top};
     use neha_space::commands::responses::{
         ComputerCapability, EffectiveReviewModel, PreferenceListResult, ReviewModelSource,
-        SpaceInfoComputers, SpaceInfoResult, SpaceInfoSsh,
+        SpaceInfoComputers, SpaceInfoResult, SpaceInfoSsh, SpaceQuotasUpdateResult,
     };
 
     /// The name and address the confirmations read.
@@ -1755,6 +1781,8 @@ mod tests {
             space_limit: 10,
             space_used: 4,
             always_on: false,
+            max_desktops_per_user: None,
+            max_desktops_per_space: None,
             compute_supported: None,
             compute_rate_micro_usd_per_hour: None,
             compute_paused: None,
@@ -1780,6 +1808,54 @@ mod tests {
                 "  Hosted Computers: this Space runs none, so no limit applies\n",
             )
         );
+
+        let mut capped = capability(true);
+        capped.max_desktops_per_user = Some(2);
+        capped.max_desktops_per_space = Some(5);
+        let mut output = Vec::new();
+        write_space_quotas(&mut output, &capped).unwrap();
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            concat!(
+                "Space quotas:\n",
+                "  Hosted Computers per User: 3 (1 used)\n",
+                "  Hosted Computers per Space: 10 (4 used)\n",
+                "  Platform limit per User: 2\n",
+                "  Platform limit per Space: 5\n",
+            )
+        );
+    }
+
+    #[test]
+    fn quota_responses_keep_platform_ceilings_optional_for_older_servers() {
+        let capability: ComputerCapability = serde_json::from_value(serde_json::json!({
+            "desktops": true,
+            "limit": 3,
+            "used": 1,
+            "space_limit": 10,
+            "space_used": 4,
+            "always_on": false,
+        }))
+        .unwrap();
+        assert_eq!(capability.max_desktops_per_user, None);
+        assert_eq!(capability.max_desktops_per_space, None);
+        let serialized = serde_json::to_value(&capability).unwrap();
+        let object = serialized.as_object().expect("a capability object");
+        assert!(!object.contains_key("max_desktops_per_user"));
+        assert!(!object.contains_key("max_desktops_per_space"));
+
+        let updated: SpaceQuotasUpdateResult = serde_json::from_value(serde_json::json!({
+            "desktops_per_user": 2,
+            "desktops_per_space": 5,
+            "user": Id::new(),
+        }))
+        .unwrap();
+        assert_eq!(updated.max_desktops_per_user, None);
+        assert_eq!(updated.max_desktops_per_space, None);
+        let serialized = serde_json::to_value(&updated).unwrap();
+        let object = serialized.as_object().expect("an update object");
+        assert!(!object.contains_key("max_desktops_per_user"));
+        assert!(!object.contains_key("max_desktops_per_space"));
     }
 
     #[test]

@@ -1284,6 +1284,7 @@ mod tests {
         let (events, _) = tokio::sync::broadcast::channel(8);
         let (revocations, _) = tokio::sync::broadcast::channel(8);
         let plane = Arc::new(CommandPlane {
+            file_quota: Arc::new(crate::commands::FileQuota::default()),
             store,
             state,
             runtime: crate::state::SharedRuntime::default(),

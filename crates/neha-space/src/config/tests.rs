@@ -2587,6 +2587,40 @@ fn deployment_plan_enforces_local_standalone_and_cluster_rules() {
 }
 
 #[test]
+fn worker_desktop_limit_ceilings_are_validated_during_startup() {
+    use super::{DeploymentMode, WorkerPlan};
+
+    for (variable, value) in [
+        ("NEHA_MAX_DESKTOPS_PER_USER", "0"),
+        ("NEHA_MAX_DESKTOPS_PER_SPACE", "invalid"),
+    ] {
+        let error =
+            WorkerPlan::from_env_lookup(DeploymentMode::Standalone, true, |name| match name {
+                "NEHA_WORKER_SUPERVISOR_URL" => Some("http://supervisor:8787".into()),
+                "NEHA_MAX_DESKTOPS_PER_USER" | "NEHA_MAX_DESKTOPS_PER_SPACE" => {
+                    (name == variable).then(|| value.into())
+                }
+                _ => None,
+            })
+            .unwrap_err();
+        assert!(error.to_string().contains(variable), "{error}");
+    }
+
+    let workers =
+        WorkerPlan::from_env_lookup(DeploymentMode::Standalone, true, |name| match name {
+            "NEHA_WORKER_SUPERVISOR_URL" => Some("http://supervisor:8787".into()),
+            "NEHA_DESKTOPS_PER_SPACE" => Some("4".into()),
+            "NEHA_MAX_DESKTOPS_PER_SPACE" => Some("4".into()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        workers.supervisor().unwrap().desktop_limit_ceilings(),
+        (Some(4), Some(4))
+    );
+}
+
+#[test]
 fn passivation_idle_keeps_default_and_positive_bounds() {
     use super::{DEFAULT_PASSIVATION_IDLE, DeploymentPlan};
 
@@ -3302,4 +3336,99 @@ fn features_reject_malformed_conflicting_and_strict_unknown_keys() {
         Some(std::ffi::OsString::from("production"))
     }));
     assert!(!super::strict_unknown_flags_from_env(|_| None));
+}
+
+fn load_with_limits_env(home: &Home, values: &[(&str, &str)]) -> Result<Config, ConfigError> {
+    Config::load_with_storage_lookup(home, None, || Ok(None), os_env_lookup(values))
+}
+
+#[test]
+fn file_storage_limit_defaults_and_zero_mean_unlimited() {
+    for document in ["", "[limits]\nmax_space_file_bytes = 0\n"] {
+        let (_dir, home) = home_with(document);
+        let config = load_with_limits_env(&home, &[]).unwrap();
+        assert_eq!(config.limits.max_space_file_bytes, None);
+        assert_eq!(
+            config
+                .runtime(DeploymentPolicy::default())
+                .limits
+                .max_space_file_bytes,
+            None
+        );
+    }
+}
+
+#[test]
+fn file_storage_limit_accepts_the_file_floor_and_rejects_smaller_values() {
+    let floor = neha::file::MAX_FILE_BYTES;
+    let (_dir, home) = home_with(&format!("[limits]\nmax_space_file_bytes = {floor}\n"));
+    let config = load_with_limits_env(&home, &[]).unwrap();
+    assert_eq!(config.limits.max_space_file_bytes, Some(floor));
+    assert_eq!(
+        config
+            .runtime(DeploymentPolicy::default())
+            .limits
+            .max_space_file_bytes,
+        Some(floor)
+    );
+
+    let (_dir, home) = home_with(&format!("[limits]\nmax_space_file_bytes = {}\n", floor - 1));
+    let error = load_with_limits_env(&home, &[]).unwrap_err();
+    assert!(
+        error.to_string().contains("limits.max_space_file_bytes"),
+        "{error}"
+    );
+}
+
+#[test]
+fn file_storage_limit_rejects_malformed_toml_and_names_the_key() {
+    for value in ["\"32 MiB\"", "-1", "18446744073709551616"] {
+        let (_dir, home) = home_with(&format!("[limits]\nmax_space_file_bytes = {value}\n"));
+        let error = load_with_limits_env(&home, &[]).unwrap_err();
+        assert!(
+            error.to_string().contains("limits.max_space_file_bytes"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn file_storage_limit_environment_overrides_toml_and_fails_closed() {
+    let (_dir, home) = home_with("[limits]\nmax_space_file_bytes = 1\n");
+    assert_eq!(
+        load_with_limits_env(&home, &[("NEHA_MAX_SPACE_FILE_BYTES", "67108864")])
+            .unwrap()
+            .limits
+            .max_space_file_bytes,
+        Some(64 * 1024 * 1024)
+    );
+    assert_eq!(
+        load_with_limits_env(&home, &[("NEHA_MAX_SPACE_FILE_BYTES", "0")])
+            .unwrap()
+            .limits
+            .max_space_file_bytes,
+        None
+    );
+
+    for value in ["", "nope", "-1", "1", "33554431", "18446744073709551616"] {
+        let error =
+            load_with_limits_env(&home, &[("NEHA_MAX_SPACE_FILE_BYTES", value)]).unwrap_err();
+        assert!(
+            error.to_string().contains("NEHA_MAX_SPACE_FILE_BYTES"),
+            "{error}"
+        );
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt as _;
+
+        let error = super::max_space_file_bytes_from_lookup(|_| {
+            Some(std::ffi::OsString::from_vec(vec![0xff]))
+        })
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("NEHA_MAX_SPACE_FILE_BYTES"),
+            "{error}"
+        );
+    }
 }

@@ -46,7 +46,7 @@ import {
   viewCardPlainText,
 } from "@/shared/lib/chat";
 import { isSoloOwnerGroup } from "@/shared/lib/domain";
-import { failureCodeOf, failureKey } from "@/shared/lib/errors";
+import { failureCodeOf, failureKey, quotaFailureKey, quotaFailureOf } from "@/shared/lib/errors";
 import { dayLabel, isToday, plainPreview, timeOfDay } from "@/shared/lib/format";
 import {
   type AudioPlaybackController,
@@ -181,6 +181,8 @@ type MessageTimelineProps = Pick<
   // The single Chat's playback registry, so inline audio registers there and
   // the header can pause a player that left the stream's view.
   playback?: AudioPlaybackController;
+  // The Operator contact link a Space Owner or Admin may use for more credit.
+  billingSupportUrl?: string | null;
   privateOwnBot?: boolean;
   allowPersonalProviders?: boolean;
   personalModelDisabled?: boolean;
@@ -1280,6 +1282,8 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         botName={bot()?.name ?? props.status.botName()}
         botPicture={bot()?.picture ?? props.bot?.picture}
         files={props.files}
+        viewerIsAdmin={props.account.role === "owner" || props.account.role === "admin"}
+        billingSupportUrl={props.billingSupportUrl}
         failed={!stopped && props.status.failed()}
         stopped={stopped}
         hasReply={hasReply(run())}
@@ -1669,6 +1673,18 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                 runActivity?.failed && runActivity.error !== null
                   ? failureCodeOf(runActivity.errorCode, runActivity.error)
                   : failureCodeOf(undefined, message.text);
+              const quota = quotaFailureOf(
+                runActivity?.failed ? runActivity.errorCode : undefined,
+                runActivity?.failed ? runActivity.error : message.text,
+              );
+              if (quota !== null) {
+                return t(
+                  quotaFailureKey(
+                    quota,
+                    props.account.role === "owner" || props.account.role === "admin",
+                  ),
+                );
+              }
               return code === null ? message.text : t(failureKey(code));
             };
             const summary = () => {

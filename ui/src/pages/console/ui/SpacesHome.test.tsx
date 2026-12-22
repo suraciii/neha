@@ -1,10 +1,10 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale, t } from "@/shared/i18n";
 import { browserLocation } from "@/shared/lib/navigation";
 import type { Account, Space } from "../model/hostTypes";
-import { createSpaceActions } from "../model/spaceActions";
+import { createSpaceActions, type SpaceActionDeps } from "../model/spaceActions";
 import SpacesHome, { type SpacesHomeActions, type SpacesHomeProps } from "./SpacesHome";
 
 const account: Account = {
@@ -41,12 +41,14 @@ function props(
     state: {
       account,
       spaces: [space],
+      spacesLoaded: true,
       ownedSpaceCount: 0,
       busy: false,
       canCreate: true,
       singleOrigin: false,
       spaceName: "",
       spaceAddress: "",
+      spaceAddressError: null,
       emailVerification: false,
       initialCreditEnabled: false,
       emailCode: "",
@@ -69,6 +71,25 @@ function answer(body: unknown): Response {
   });
 }
 
+function actionDeps(overrides: Partial<SpaceActionDeps> = {}): SpaceActionDeps {
+  return {
+    busy: () => false,
+    withBusy: (action) => action(),
+    ownsSpace: () => false,
+    setSpaces: () => {},
+    setAdminSpaces: () => {},
+    setNotice: () => {},
+    setError: () => {},
+    loadSpaces: async () => {},
+    refs: {},
+    ...overrides,
+  };
+}
+
+function spaceActions(overrides: Partial<SpaceActionDeps> = {}) {
+  return createSpaceActions(actionDeps(overrides));
+}
+
 beforeEach(() => {
   setLocale("en-US");
   history.replaceState({}, "", "/console/spaces");
@@ -82,16 +103,7 @@ afterEach(() => {
 
 describe("a Space card's settings action", () => {
   it("enters the Space at its Settings and follows the answer's URL", async () => {
-    const actions = createSpaceActions({
-      busy: () => false,
-      withBusy: (action) => action(),
-      ownsSpace: () => false,
-      setSpaces: () => {},
-      setAdminSpaces: () => {},
-      setNotice: () => {},
-      loadSpaces: async () => {},
-      refs: {},
-    });
+    const actions = spaceActions();
     const requests: { url: string; init?: RequestInit }[] = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       requests.push({ url: String(input), init });
@@ -122,16 +134,7 @@ describe("a Space card's owner menu", () => {
   };
 
   function ownerActions() {
-    const actions = createSpaceActions({
-      busy: () => false,
-      withBusy: (action) => action(),
-      ownsSpace: () => true,
-      setSpaces: () => {},
-      setAdminSpaces: () => {},
-      setNotice: () => {},
-      loadSpaces: async () => {},
-      refs: {},
-    });
+    const actions = spaceActions({ ownsSpace: () => true });
     return { ...spacesHomeActions(actions), ownsSpace: () => true };
   }
 
@@ -165,6 +168,254 @@ describe("a Space card's owner menu", () => {
   });
 });
 
+describe("first Space creation", () => {
+  const createdSpace: Space = {
+    ...space,
+    id: "space-new",
+    owner_account_id: account.id,
+    address: "ada",
+    name: "Ada's Space",
+    role: "owner",
+    url: "https://ada.example.test/",
+  };
+
+  function home(actions: ReturnType<typeof createSpaceActions>, spaces: Space[] = []) {
+    return render(() => (
+      <SpacesHome
+        {...props(spacesHomeActions(actions), {
+          spaces,
+          spacesLoaded: true,
+          spaceName: actions.spaceName(),
+          spaceAddress: actions.spaceAddress(),
+          spaceAddressError: actions.spaceAddressError(),
+        })}
+      />
+    ));
+  }
+
+  it("does not flash an empty state or a creation card before the list is ready", () => {
+    const actions = spaceActions();
+    const view = render(() => (
+      <SpacesHome
+        {...props(spacesHomeActions(actions), {
+          spaces: [],
+          spacesLoaded: false,
+          spaceName: actions.spaceName(),
+          spaceAddress: actions.spaceAddress(),
+          spaceAddressError: actions.spaceAddressError(),
+        })}
+      />
+    ));
+
+    expect(view.queryByText(t("console.spaces.empty"))).toBeNull();
+    expect(view.queryByRole("button", { name: t("console.create.start") })).toBeNull();
+    expect(view.baseElement.querySelector(".host__create")).toBeNull();
+  });
+
+  it("opens directly on a prefilled creation card without Cancel and keeps later edits", async () => {
+    const actions = spaceActions();
+    const [loaded, setLoaded] = createSignal(false);
+    const view = render(() => (
+      <SpacesHome
+        {...props(spacesHomeActions(actions), {
+          spaces: [],
+          spacesLoaded: loaded(),
+          spaceName: actions.spaceName(),
+          spaceAddress: actions.spaceAddress(),
+          spaceAddressError: actions.spaceAddressError(),
+        })}
+      />
+    ));
+
+    expect(view.baseElement.querySelector(".host__create")).toBeNull();
+    setLoaded(true);
+
+    const name = await waitFor(() => view.getByLabelText<HTMLInputElement>("Name"));
+    await waitFor(() => expect(name.value).toBe("Ada's Space"));
+    expect(view.queryByText(t("console.spaces.empty"))).toBeNull();
+    expect(view.queryByRole("button", { name: t("common.cancel") })).toBeNull();
+    expect(view.getByRole("button", { name: t("console.create.start") })).toBeTruthy();
+    expect(view.baseElement.querySelector(".host__address-domain")?.textContent).toBe(
+      ".example.test",
+    );
+
+    flush(() => fireEvent.input(name, { target: { value: "My own name" } }));
+    setLoaded(false);
+    setLoaded(true);
+    await waitFor(() => expect(name.value).toBe("My own name"));
+  });
+
+  it("normalizes the address and explains invalid syntax without losing focus", async () => {
+    const actions = spaceActions();
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const view = home(actions);
+    const address = view.getByLabelText<HTMLInputElement>("Address");
+    address.focus();
+    expect(address.hasAttribute("pattern")).toBe(false);
+
+    flush(() => fireEvent.input(address, { target: { value: "  My--Space  " } }));
+    await waitFor(() => expect(address.value).toBe("my--space"));
+    expect(view.getByText("https://my--space.example.test")).toBeTruthy();
+    flush(() => fireEvent.submit(address.closest("form") as HTMLFormElement));
+
+    const message = t("console.create.address_hyphens");
+    await waitFor(() => expect(view.getByText(message)).toBeTruthy());
+    expect(address.getAttribute("aria-invalid")).toBe("true");
+    const describedBy = address.getAttribute("aria-describedby") ?? "";
+    expect(describedBy).not.toBe("");
+    expect(document.getElementById(describedBy)?.textContent).toContain(message);
+    expect(document.activeElement).toBe(address);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("keeps the existing join empty state when the Account has no quota", () => {
+    const actions = spaceActions();
+    const view = render(() => (
+      <SpacesHome
+        {...props(spacesHomeActions(actions), {
+          account: { ...account, space_quota: 0 },
+          spaces: [],
+          spacesLoaded: true,
+          spaceName: actions.spaceName(),
+          spaceAddress: actions.spaceAddress(),
+          spaceAddressError: actions.spaceAddressError(),
+        })}
+      />
+    ));
+
+    expect(view.getByText(t("console.spaces.emptyJoin"))).toBeTruthy();
+    expect(view.baseElement.querySelector(".host__create")).toBeNull();
+    expect(view.queryByRole("button", { name: t("console.create.start") })).toBeNull();
+  });
+
+  it("creates once and enters the returned Space immediately", async () => {
+    const requests: { url: string; method: string }[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      requests.push({ url, method });
+      if (url === "/api/host/spaces" && method === "POST") {
+        return answer({ space: createdSpace });
+      }
+      if (url === "/api/host/spaces/space-new/enter" && method === "POST") {
+        return answer({ url: "https://ada.example.test/__auth?code=handoff" });
+      }
+      throw new Error(`unexpected request ${method} ${url}`);
+    });
+    const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
+    const view = home(spaceActions());
+
+    flush(() =>
+      fireEvent.submit(view.baseElement.querySelector(".host__create form") as HTMLFormElement),
+    );
+
+    await waitFor(() =>
+      expect(assign).toHaveBeenCalledWith("https://ada.example.test/__auth?code=handoff"),
+    );
+    expect(requests.filter((request) => request.url === "/api/host/spaces")).toHaveLength(1);
+    expect(requests).toContainEqual({
+      url: "/api/host/spaces/space-new/enter",
+      method: "POST",
+    });
+  });
+
+  it("falls back to the created Space after an enter failure without creating twice", async () => {
+    const [spaces, setSpaces] = createSignal<Space[]>([]);
+    const loadSpaces = vi.fn(async () => {
+      setSpaces([createdSpace]);
+    });
+    const setError = vi.fn();
+    const creates: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url === "/api/host/spaces" && method === "POST") {
+        creates.push(url);
+        return answer({ space: createdSpace });
+      }
+      if (url === "/api/host/spaces/space-new/enter" && method === "POST") {
+        return new Response(
+          JSON.stringify({ code: "unavailable", message: "the Space is still starting" }),
+          { status: 503, headers: { "content-type": "application/json" } },
+        );
+      }
+      throw new Error(`unexpected request ${method} ${url}`);
+    });
+    const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
+    const actions = spaceActions({ setSpaces, loadSpaces, setError });
+    const view = render(() => (
+      <SpacesHome
+        {...props(spacesHomeActions(actions), {
+          spaces: spaces(),
+          spacesLoaded: true,
+          spaceName: actions.spaceName(),
+          spaceAddress: actions.spaceAddress(),
+          spaceAddressError: actions.spaceAddressError(),
+        })}
+      />
+    ));
+
+    flush(() =>
+      fireEvent.submit(view.baseElement.querySelector(".host__create form") as HTMLFormElement),
+    );
+
+    await waitFor(() => expect(setError).toHaveBeenCalledWith(t("console.create.enter_failed")));
+    expect(creates).toHaveLength(1);
+    expect(loadSpaces).toHaveBeenCalledTimes(1);
+    expect(assign).not.toHaveBeenCalled();
+    expect(view.getByText("Ada's Space")).toBeTruthy();
+    expect(view.getByRole("button", { name: t("console.spaces.open") })).toBeTruthy();
+    expect(view.baseElement.querySelector(".host__create")).toBeNull();
+  });
+
+  it("keeps the draft and shows a taken address beside its field", async () => {
+    const creates: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === "/api/host/spaces" && init?.method === "POST") {
+        creates.push(url);
+        return new Response(
+          JSON.stringify({ code: "forbidden", message: "that Space address is taken" }),
+          { status: 403, headers: { "content-type": "application/json" } },
+        );
+      }
+      throw new Error(`unexpected request ${String(input)}`);
+    });
+    const view = home(spaceActions());
+    const name = view.getByLabelText<HTMLInputElement>("Name");
+    const address = view.getByLabelText<HTMLInputElement>("Address");
+    flush(() => fireEvent.input(address, { target: { value: "taken" } }));
+    flush(() => fireEvent.submit(address.closest("form") as HTMLFormElement));
+
+    await waitFor(() => expect(view.getByText(t("console.create.address_taken"))).toBeTruthy());
+    expect(name.value).toBe("Ada's Space");
+    expect(address.value).toBe("taken");
+    expect(creates).toHaveLength(1);
+  });
+
+  it("keeps the form and focus when creation is temporarily unavailable", async () => {
+    const setError = vi.fn();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({ code: "space_creation_unavailable", message: "try again later" }),
+        { status: 503, headers: { "content-type": "application/json" } },
+      ),
+    );
+    const view = home(spaceActions({ setError }));
+    const name = view.getByLabelText<HTMLInputElement>("Name");
+    const address = view.getByLabelText<HTMLInputElement>("Address");
+    flush(() => fireEvent.input(address, { target: { value: "My-Space" } }));
+    address.focus();
+    flush(() => fireEvent.submit(address.closest("form") as HTMLFormElement));
+
+    await waitFor(() => expect(setError).toHaveBeenCalledWith(t("console.create.unavailable")));
+    expect(view.baseElement.querySelector(".host__create form")).not.toBeNull();
+    expect(name.value).toBe("Ada's Space");
+    expect(address.value).toBe("my-space");
+    expect(document.activeElement).toBe(address);
+  });
+});
+
 // The card's settings action with the handlers the Console's other actions
 // leave alone: this test only reads the one it presses.
 function spacesHomeActions(actions: ReturnType<typeof createSpaceActions>): SpacesHomeActions {
@@ -174,7 +425,7 @@ function spacesHomeActions(actions: ReturnType<typeof createSpaceActions>): Spac
     setEmailCode: () => {},
     setEmailVerificationError: () => {},
     ownsSpace: () => false,
-    create: async () => false,
+    create: actions.create,
     requestEmailCode: async () => true,
     verifyEmail: () => {},
     requestDeleteSpace: () => {},

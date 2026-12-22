@@ -33,6 +33,7 @@ import { formatMicroUsd } from "@/shared/lib/usage";
 import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
 import Combobox, { type ComboboxOption } from "@/shared/ui/Combobox";
+import CreditSupportLink from "@/shared/ui/CreditSupportLink";
 import EmptyState from "@/shared/ui/EmptyState";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
@@ -533,6 +534,15 @@ export default function ModelSection(props: ModelSectionProps) {
                       tone={credit().exhausted ? "danger" : "accent"}
                       valueText={spentOfGrant()}
                     />
+                    <Show
+                      when={
+                        props.admin &&
+                        (credit().exhausted || credit().low_credit) &&
+                        credit().billing_support_url
+                      }
+                    >
+                      <CreditSupportLink href={credit().billing_support_url ?? null} />
+                    </Show>
                   </div>
                 );
               }}

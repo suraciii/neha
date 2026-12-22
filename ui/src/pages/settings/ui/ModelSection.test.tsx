@@ -487,6 +487,65 @@ describe("the default Model card", () => {
     expect(meter.getAttribute("aria-valuenow")).toBe("100");
     expect(meter.className).toContain("meter--danger");
   });
+
+  it("offers the configured Operator credit link only while the balance needs attention", () => {
+    const credit: SpaceCreditSummary = {
+      granted_micro_usd: 100_000_000,
+      spent_micro_usd: 25_000_000,
+      compute_spent_micro_usd: 0,
+      model_spent_micro_usd: 25_000_000,
+      remaining_micro_usd: 75_000_000,
+      low_credit: false,
+      exhausted: false,
+      suspended: false,
+      global_paused: false,
+      billing_support_url: "https://example.com/credits",
+    };
+    const healthy = renderSection({ deploymentCredit: credit });
+    expect(healthy.container.querySelector(".model-credit a")).toBeNull();
+    cleanup();
+
+    const low = renderSection({
+      deploymentCredit: {
+        ...credit,
+        spent_micro_usd: 90_000_000,
+        model_spent_micro_usd: 90_000_000,
+        remaining_micro_usd: 10_000_000,
+        low_credit: true,
+      },
+    });
+    const link = low.container.querySelector<HTMLAnchorElement>(".model-credit a");
+    expect(link?.textContent).toBe("Request more credit");
+    expect(link?.getAttribute("href")).toBe("https://example.com/credits");
+    expect(link?.getAttribute("target")).toBe("_blank");
+    expect(link?.getAttribute("rel")).toBe("noopener noreferrer");
+    cleanup();
+
+    const member = renderSection({
+      admin: false,
+      deploymentCredit: {
+        ...credit,
+        spent_micro_usd: 90_000_000,
+        model_spent_micro_usd: 90_000_000,
+        remaining_micro_usd: 10_000_000,
+        low_credit: true,
+      },
+    });
+    expect(member.container.querySelector(".model-credit a")).toBeNull();
+    cleanup();
+
+    const unconfigured = renderSection({
+      deploymentCredit: {
+        ...credit,
+        spent_micro_usd: 100_000_000,
+        model_spent_micro_usd: 100_000_000,
+        remaining_micro_usd: 0,
+        exhausted: true,
+        billing_support_url: undefined,
+      },
+    });
+    expect(unconfigured.container.querySelector(".model-credit a")).toBeNull();
+  });
 });
 
 describe("connected Providers", () => {

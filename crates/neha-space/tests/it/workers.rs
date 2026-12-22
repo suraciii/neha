@@ -2426,6 +2426,40 @@ async fn capabilities_report_a_space_that_keeps_desktops_awake() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn capabilities_and_quota_updates_report_the_platform_ceilings() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, _calls, _supervisor_task) = fake_supervisor().await;
+    let config = WorkerConfig::for_test(
+        supervisor,
+        "supervisor-secret",
+        false,
+        Duration::from_secs(3600),
+    )
+    .with_desktop_limits(1, 2)
+    .with_desktop_limit_ceilings(Some(1), Some(2));
+    let (running, mut socket) = worker_owner_with_config(&dir, config).await;
+
+    let capabilities = command(&mut socket, CommandCall::ComputerCapabilities).await;
+    assert_eq!(capabilities["limit"], 1);
+    assert_eq!(capabilities["space_limit"], 2);
+    assert_eq!(capabilities["max_desktops_per_user"], 1);
+    assert_eq!(capabilities["max_desktops_per_space"], 2);
+
+    let updated = command(
+        &mut socket,
+        CommandCall::SpaceQuotasUpdate {
+            desktops_per_user: 1,
+            desktops_per_space: 2,
+        },
+    )
+    .await;
+    assert_eq!(updated["max_desktops_per_user"], 1);
+    assert_eq!(updated["max_desktops_per_space"], 2);
+
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn desktop_quotas_are_a_space_setting() {
     let dir = tempfile::tempdir().unwrap();
     let (supervisor, _calls, _supervisor_task) = fake_supervisor().await;

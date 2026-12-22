@@ -598,6 +598,13 @@ pub(super) enum AccountCommand {
         /// The Account identifier or email.
         account: String,
     },
+    /// Set how many Spaces one Account may own (0 through 100).
+    Quota {
+        /// The Account identifier or email.
+        account: String,
+        /// How many Spaces the Account may own.
+        quota: u32,
+    },
 }
 
 #[derive(Subcommand)]
@@ -831,6 +838,20 @@ async fn account(credential: HostCredential, command: AccountCommand) -> Result<
         }
         AccountCommand::Disable { account } => (account, true),
         AccountCommand::Resume { account } => (account, false),
+        AccountCommand::Quota { account, quota } => {
+            let id = match account.parse::<Id>() {
+                Ok(id) => id.to_string(),
+                Err(_) => account_id(&credential, &account).await?,
+            };
+            let updated = host::set_account_quota(&credential, &id, quota).await?;
+            println!(
+                "Set Space quota for Account {} ({}) to {}.",
+                escape_text(host::identifier(&updated.account)),
+                updated.account.id,
+                updated.account.space_quota
+            );
+            return Ok(());
+        }
     };
     let id = match target.parse::<Id>() {
         Ok(id) => id.to_string(),
@@ -2806,6 +2827,17 @@ mod tests {
                     command: AccountCommand::Resume { account }
                 }
             } if account == "account-id"
+        ));
+
+        assert!(matches!(
+            Cli::try_parse_from(["neha", "operator", "account", "quota", "member@example.com", "5"])
+                .unwrap()
+                .command,
+            Top::Operator {
+                command: OperatorCommand::Account {
+                    command: AccountCommand::Quota { account, quota }
+                }
+            } if account == "member@example.com" && quota == 5
         ));
 
         assert!(matches!(

@@ -23,6 +23,7 @@ import {
 import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
+import CreditSupportLink from "@/shared/ui/CreditSupportLink";
 import Disclosure from "@/shared/ui/Disclosure";
 import EmptyState from "@/shared/ui/EmptyState";
 import { Input, Select } from "@/shared/ui/Field";
@@ -1258,6 +1259,13 @@ export default function SpaceUsageSection(props: {
                   <p class="panel__note space-usage__error">
                     {t("settings.models.deployment.suspended")}
                   </p>
+                </Show>
+                <Show
+                  when={
+                    (balance().exhausted || balance().low_credit) && balance().billing_support_url
+                  }
+                >
+                  <CreditSupportLink href={balance().billing_support_url ?? null} />
                 </Show>
               </div>
             );

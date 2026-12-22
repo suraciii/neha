@@ -1877,6 +1877,10 @@ mod tests {
     }
 
     impl neha_record_sql::store::ReadBackend for FakeBackend {
+        fn total_file_bytes(&self) -> futures_util::future::BoxFuture<'_, Result<u64, StoreError>> {
+            Box::pin(async { Ok(0) })
+        }
+
         fn events_from(
             &self,
             cursor: Seq,

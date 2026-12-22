@@ -74,6 +74,7 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
         &space.plane.state,
         &space.plane.bot_runtime,
         &space.plane.blobs,
+        &space.plane.file_quota,
         &token,
         super::super::PageSave {
             page: None,
@@ -111,6 +112,7 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
         &space.plane.state,
         &space.plane.bot_runtime,
         &space.plane.blobs,
+        &space.plane.file_quota,
         &token,
         super::super::PageSave {
             page: None,
@@ -139,6 +141,7 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
         &space.plane.state,
         &space.plane.bot_runtime,
         &space.plane.blobs,
+        &space.plane.file_quota,
         &token,
         super::super::PageSave {
             page: Some(page),
@@ -176,8 +179,7 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
     );
 
     let prepared = super::super::prepare_file(
-        &space.plane.state,
-        &space.plane.blobs,
+        &space.context(),
         token.acting,
         chat,
         super::super::FileUpload {
@@ -272,6 +274,78 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
     .await
     .unwrap();
     assert!(listed.result["pages"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_inline_page_save_uses_the_shared_file_quota() {
+    let space = TestSpace::open().await;
+    let fixture = public_page_fixture(&space).await;
+    space.plane.file_quota.set_limit_for_test(Some(10));
+    let prepared = super::super::prepare_file(
+        &space.context(),
+        fixture.owner,
+        fixture.token.chat,
+        super::super::FileUpload {
+            name: "fills-quota.txt".to_owned(),
+            media_type: "text/plain".to_owned(),
+            bytes: bytes::Bytes::from_static(b"0123456789"),
+        },
+    )
+    .await
+    .unwrap();
+    super::super::record_prepared_file(
+        space.plane.store.as_ref(),
+        &space.plane.state,
+        fixture.owner,
+        Author::User(fixture.owner),
+        fixture.token.chat,
+        prepared,
+    )
+    .await
+    .unwrap();
+
+    let html = b"<p>replacement</p>";
+    let error = super::super::bot_page_save(
+        space.plane.store.as_ref(),
+        &space.plane.state,
+        &space.plane.bot_runtime,
+        &space.plane.blobs,
+        &space.plane.file_quota,
+        &fixture.token,
+        super::super::PageSave {
+            page: Some(fixture.page),
+            title: None,
+            bytes: html.to_vec(),
+            command: Id::new(),
+        },
+    )
+    .await
+    .err()
+    .expect("a full File quota refuses the inline Page save");
+    assert_eq!(error.code(), ErrorCode::Quota);
+    assert_eq!(space.plane.file_quota.reserved_bytes(), 0);
+    assert_eq!(
+        space
+            .plane
+            .store
+            .reader()
+            .page_by_id(fixture.page)
+            .await
+            .unwrap()
+            .unwrap()
+            .current_version,
+        1,
+        "a refused inline save records no Page version"
+    );
+    assert!(
+        space
+            .plane
+            .blobs
+            .get(&neha::blob::digest(html))
+            .await
+            .is_err(),
+        "a refused inline save stores no HTML blob"
+    );
 }
 
 #[tokio::test]
@@ -377,6 +451,7 @@ async fn a_read_only_page_rejects_bot_saves_and_replay() {
         &space.plane.state,
         &space.plane.bot_runtime,
         &space.plane.blobs,
+        &space.plane.file_quota,
         &token,
         super::super::PageSave {
             page: Some(page),
@@ -510,6 +585,7 @@ async fn public_page_fixture(space: &TestSpace) -> PublicPageFixture {
         &space.plane.state,
         &space.plane.bot_runtime,
         &space.plane.blobs,
+        &space.plane.file_quota,
         &token,
         super::super::PageSave {
             page: None,
@@ -760,6 +836,7 @@ async fn a_public_link_publishes_refreshes_and_revokes_its_snapshot() {
         &space.plane.state,
         &space.plane.bot_runtime,
         &space.plane.blobs,
+        &space.plane.file_quota,
         &fixture.token,
         super::super::PageSave {
             page: Some(fixture.page),
@@ -923,6 +1000,7 @@ async fn save_page(space: &TestSpace, token: &neha_record::state::BotToken, titl
         &space.plane.state,
         &space.plane.bot_runtime,
         &space.plane.blobs,
+        &space.plane.file_quota,
         token,
         super::super::PageSave {
             page: None,
@@ -938,8 +1016,7 @@ async fn save_page(space: &TestSpace, token: &neha_record::state::BotToken, titl
 
 async fn deliver_file(space: &TestSpace, token: &neha_record::state::BotToken, chat: Id) -> Id {
     let prepared = super::super::prepare_file(
-        &space.plane.state,
-        &space.plane.blobs,
+        &space.context(),
         token.acting,
         chat,
         super::super::FileUpload {
@@ -1634,6 +1711,7 @@ async fn a_replayed_page_save_does_not_overwrite_a_newer_public_snapshot() {
     let state = space.plane.state.clone();
     let runtime = space.plane.bot_runtime.clone();
     let blobs = space.plane.blobs.clone();
+    let file_quota = space.plane.file_quota.clone();
     let token = fixture.token.clone();
     let paused = tokio::spawn(async move {
         super::super::bot_page_save(
@@ -1641,6 +1719,7 @@ async fn a_replayed_page_save_does_not_overwrite_a_newer_public_snapshot() {
             &state,
             &runtime,
             &blobs,
+            &file_quota,
             &token,
             super::super::PageSave {
                 page: Some(fixture.page),
@@ -1659,6 +1738,7 @@ async fn a_replayed_page_save_does_not_overwrite_a_newer_public_snapshot() {
         &space.plane.state,
         &space.plane.bot_runtime,
         &space.plane.blobs,
+        &space.plane.file_quota,
         &fixture.token,
         super::super::PageSave {
             page: Some(fixture.page),
@@ -1675,6 +1755,7 @@ async fn a_replayed_page_save_does_not_overwrite_a_newer_public_snapshot() {
         &space.plane.state,
         &space.plane.bot_runtime,
         &space.plane.blobs,
+        &space.plane.file_quota,
         &fixture.token,
         super::super::PageSave {
             page: Some(fixture.page),
@@ -2010,8 +2091,7 @@ async fn deleting_pages_files_boards_bots_and_users_cleans_up_library_pins() {
     // Pinning f.board_file on both f.board and f.bot, then deleting it with FileDeleted,
     // removes both pins via FileDelete and FileScopeDelete.
     let prepared_file_2 = super::super::prepare_file(
-        &space.plane.state,
-        &space.plane.blobs,
+        &space.context(),
         f.owner,
         f.board,
         super::super::FileUpload {

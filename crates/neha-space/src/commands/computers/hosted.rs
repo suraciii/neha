@@ -155,14 +155,29 @@ pub(crate) struct DesktopUsage {
 }
 
 /// Counts the Desktops one User and the whole Space hold against a worker's
-/// limits.
+/// limits and the deployment's optional platform ceilings.
 ///
 /// A Desktop is a Hosted Computer the Space provides rather than the Space
 /// Computer every User receives; one rule decides what counts against the
 /// quota for the capabilities a client reads and for the refusal that stops
 /// a creation.
-pub(crate) fn desktop_usage(state: &State, defaults: (u32, u32), owner: Id) -> DesktopUsage {
+pub(crate) fn desktop_usage(
+    state: &State,
+    defaults: (u32, u32),
+    ceilings: (Option<u32>, Option<u32>),
+    owner: Id,
+) -> DesktopUsage {
     let (user_limit, space_limit) = state.desktop_limits(defaults);
+    let (max_user, max_space) = ceilings;
+    let (user_limit, space_limit) = if max_user.is_none() && max_space.is_none() {
+        (user_limit, space_limit)
+    } else {
+        let space_limit = max_space.map_or(space_limit, |max| space_limit.min(max));
+        let user_limit = max_user
+            .map_or(user_limit, |max| user_limit.min(max))
+            .min(space_limit);
+        (user_limit, space_limit)
+    };
     let mut user_used = 0;
     let mut space_used = 0;
     for computer in state.computers.values() {
@@ -194,7 +209,7 @@ fn check_desktop_quota(context: &CommandContext<'_>, account: &Account) -> Resul
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        desktop_usage(&state, worker.limits(), account.id)
+        desktop_usage(&state, worker.limits(), worker.limit_ceilings(), account.id)
     };
     if usage.user_used >= usage.user_limit {
         return Err(ApiError::quota(format!(
@@ -519,4 +534,130 @@ pub(crate) async fn computer_create(
         queued: Vec::new(),
         events: appended.events,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn computer(owner: Id, kind: &str, space: bool) -> ComputerView {
+        serde_json::from_value(json!({
+            "id": Id::new(),
+            "owner": owner,
+            "kind": kind,
+            "online": false,
+            "workspace": "",
+            "name": "Test",
+            "sharing": "shared",
+            "space": space,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn desktop_usage_clamps_historical_quotas_without_removing_computers() {
+        let owner = Id::new();
+        let other = Id::new();
+        let mut state = State::default();
+        state.desktop_quotas = Some((4, 8));
+        for view in [
+            computer(owner, "hosted", false),
+            computer(owner, "hosted", false),
+            computer(other, "hosted", false),
+            computer(owner, "hosted", true),
+            computer(owner, "local", false),
+        ] {
+            state.computers.insert(view.id, view);
+        }
+
+        let unchanged = desktop_usage(&state, (3, 10), (None, None), owner);
+        assert_eq!((unchanged.user_limit, unchanged.space_limit), (4, 8));
+        assert_eq!((unchanged.user_used, unchanged.space_used), (2, 3));
+
+        let capped = desktop_usage(&state, (3, 10), (Some(2), Some(5)), owner);
+        assert_eq!((capped.user_limit, capped.space_limit), (2, 5));
+        assert_eq!((capped.user_used, capped.space_used), (2, 3));
+
+        // A per-Space ceiling supplies the implicit per-User ceiling too.
+        let space_capped = desktop_usage(&state, (3, 10), (Some(3), Some(3)), owner);
+        assert_eq!((space_capped.user_limit, space_capped.space_limit), (3, 3));
+        assert_eq!(state.computers.len(), 5);
+    }
+
+    #[tokio::test]
+    async fn a_lowered_platform_ceiling_blocks_new_desktops_but_keeps_existing_computers() {
+        use std::time::Duration;
+
+        use crate::commands::fixtures::TestSpace;
+        use crate::identity::Account;
+        use crate::workers::{WorkerConfig, WorkerRuntime};
+
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        space
+            .record(
+                Id::new(),
+                "owner",
+                vec![EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                )],
+                json!({}),
+            )
+            .await;
+        // Write the historical state directly: an older deployment allowed
+        // this quota before the platform ceiling was introduced.
+        space
+            .record(
+                Id::new(),
+                "historical-quotas",
+                vec![EventDraft::new(
+                    EventKind::SpaceQuotasUpdated,
+                    Author::User(owner),
+                    json!({"desktops_per_user": 3, "desktops_per_space": 10}),
+                )],
+                json!({}),
+            )
+            .await;
+        let existing = computer(owner, "hosted", false);
+        space
+            .record(
+                Id::new(),
+                "existing-computer",
+                vec![computer_created(owner, &existing)],
+                json!({}),
+            )
+            .await;
+        let runtime = WorkerRuntime::new(
+            WorkerConfig::for_test(
+                "http://127.0.0.1:9",
+                "supervisor-secret",
+                false,
+                Duration::from_secs(60),
+            )
+            .with_desktop_limits(1, 2)
+            .with_desktop_limit_ceilings(Some(1), Some(2)),
+        )
+        .unwrap();
+        let context = space.context_with_worker(&runtime);
+        let account = Account {
+            id: owner,
+            display_name: "Ada".to_owned(),
+            is_admin: true,
+            role: neha::role::Role::Owner,
+        };
+
+        let error = check_desktop_quota(&context, &account).unwrap_err();
+        assert_eq!(error.code(), ErrorCode::Quota);
+        assert!(error.message().contains('1'), "{error}");
+        assert!(
+            space
+                .state
+                .read()
+                .unwrap()
+                .computers
+                .contains_key(&existing.id)
+        );
+    }
 }

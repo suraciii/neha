@@ -26,5 +26,6 @@ patches:
   - path: delete-host-service.yaml
   - path: delete-host-pdb.yaml
   - path: delete-public-ingress.yaml
+  - path: delete-public-import-ingress.yaml
   - path: delete-public-certificate.yaml
   - path: delete-ingress-controller-policy.yaml

@@ -144,6 +144,10 @@ It is not a resource of this overlay; apply it separately with
 `kubectl apply -k deploy/k8s/overlays/cluster/saas-addons`, or compose it in a
 deployment-owned kustomization. See
 [Cold-start add-ons](../../../../docs/cluster.md#cold-start-add-ons-optional).
+`saas-host-egress/` is an optional Component for public Host HTTPS; it is not
+part of the default `cluster` or `cluster-single` render. See
+[Optional SaaS Host egress](saas-host-egress/README.md) for composition, the
+opt-in SMTP 465/587 example, and rollback.
 `saas-compute-pools/` holds the optional Edge Gateway and remote Pool Gateway
 components for cross-cluster compute pools. It is also not a resource of this
 overlay; see
@@ -170,5 +174,7 @@ Host Pods mount no S3 Secret and receive no Supervisor token. When
 for the mail provider's HTTPS destination on TCP 443; with `NEHA_SMTP_URL`,
 allow the relay's submission port instead (TCP 465 for implicit TLS, TCP 587 for
 STARTTLS). The default overlay does not add public egress for the Host; see the
-[Cluster operations guide](../../../../docs/cluster.md#prerequisites) for an
-example and the StorageClass/RuntimeClass prerequisites.
+[optional Host egress component](saas-host-egress/README.md) for a fail-closed
+public TCP 443 policy and SMTP example, and the
+[Cluster operations guide](../../../../docs/cluster.md#prerequisites) for the
+StorageClass/RuntimeClass prerequisites.

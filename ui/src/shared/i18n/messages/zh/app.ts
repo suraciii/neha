@@ -748,7 +748,25 @@ const app: Record<AppKey, string> = {
   "chat.failure.filtered": "回复被提供商的内容过滤拦截了。请调整提问内容后重试。",
   "chat.failure.provider_unavailable":
     "提供商暂时不可用或返回了异常响应。请稍后重试；如果持续失败，请检查提供商状态或切换模型。",
-  "chat.failure.quota_exceeded": "当前额度不足，暂时无法调用模型。请联系 Space 管理员或切换模型。",
+  "chat.failure.quota_exceeded":
+    "当前额度不足，暂时无法调用模型。请调整限额、联系 Space 所有者或管理员，或切换模型。",
+  "chat.failure.quota.member_limit":
+    "你的本月 Space 消费限额已用完。请联系 Space 管理员调整，或切换模型。",
+  "chat.failure.quota.deployment_credit_admin": "云端额度已用完。请申请补充额度，或切换模型。",
+  "chat.failure.quota.deployment_credit_member":
+    "当前 Space 的云端额度已用完，请联系 Space 所有者处理。",
+  "chat.failure.quota.deployment_paused_admin": "部署管理员已暂停部署模型。",
+  "chat.failure.quota.deployment_paused_member": "部署模型已暂停，请联系 Space 所有者处理。",
+  "chat.failure.quota.compute_member_limit":
+    "你的本月 Space 消费限额已用完，托管电脑已暂停。工作目录文件已完整保留；请联系 Space 管理员调整限额，调整后发送消息即可恢复。",
+  "chat.failure.quota.compute_credit_admin":
+    "云端额度已用完，托管电脑已暂停。工作目录文件已完整保留；申请补充额度后发送消息即可恢复。",
+  "chat.failure.quota.compute_credit_member":
+    "当前 Space 的云端额度已用完，托管电脑已暂停。工作目录文件已完整保留；请联系 Space 所有者处理。",
+  "chat.failure.quota.compute_paused_admin":
+    "部署管理员已暂停托管算力，这台电脑暂时无法唤醒。工作目录文件已完整保留。",
+  "chat.failure.quota.compute_paused_member":
+    "托管算力已暂停，这台电脑暂时无法唤醒。工作目录文件已完整保留；请联系 Space 所有者处理。",
   "chat.failure.rate_limited": "提供商正在限流，请稍等片刻后重试。",
   "chat.failure.request_rejected": "提供商拒绝了这个请求。请检查模型设置或稍后重试。",
   "chat.failure.stream_ended":
@@ -1058,14 +1076,20 @@ const app: Record<AppKey, string> = {
   "chat.queue.queued": "排队中",
   "chat.queue.waiting.many": "前面还有 {count} 个请求，排队中",
   "chat.queue.waiting.one": "前面还有 1 个请求，排队中",
-  "chat.quotaBanner.creditExhausted":
-    "这个 Space 的部署额度已用完。部署模型与计费中的托管电脑会停止，请联系部署管理员添加额度。",
+  "chat.quotaBanner.creditExhaustedAdmin": "云端额度已用完。请申请补充额度，或切换模型。",
+  "chat.quotaBanner.creditExhaustedMember":
+    "当前 Space 的云端额度已用完，请联系 Space 所有者处理。",
   "chat.quotaBanner.creditLow":
     "这个 Space 的部署额度余额偏少：可用 {remaining} / {granted}。额度归零后部署模型与计费的托管电脑会停止。",
-  "chat.quotaBanner.creditPaused": "部署管理员已暂停部署模型。",
-  "chat.quotaBanner.computeOwnerLimit": "这台托管电脑正在停止，即将关闭。工作目录里的文件会保留。",
+  "chat.quotaBanner.creditPausedAdmin": "部署管理员已暂停部署模型。",
+  "chat.quotaBanner.creditPausedMember": "部署模型已暂停，请联系 Space 所有者处理。",
+  "chat.quotaBanner.computeOwnerLimit":
+    "这台托管电脑因额度用完已暂停，工作目录文件已完整保留。补充额度后发送消息即可恢复。",
+  "chat.quotaBanner.computeFilesKept":
+    "这台托管电脑已暂停，工作目录文件已完整保留；补充额度后发送消息即可恢复。",
   "chat.quotaBanner.computePaused": "部署管理员已暂停托管算力，恢复前这台电脑无法唤醒。",
   "chat.quotaBanner.dismiss": "关闭",
+  "chat.quotaBanner.personalModelHint": "也可以切换到自己的模型。",
   "chat.quotaBanner.memberExhausted":
     "已达到本月 Space 限额（{spent} / {limit}）。模型与托管电脑会停止，请联系 Space 管理员。",
   "chat.quotaBanner.memberLow":
@@ -1118,6 +1142,7 @@ const app: Record<AppKey, string> = {
   "chat.waiting.takeover.short": "待接管",
   "common.add": "添加",
   "common.remove": "移除",
+  "credit.requestMore": "申请补充额度",
   "collaboration.localBotNote":
     "这个 Bot 运行在本地电脑上；其他成员的请求不会自动在那台电脑上执行。多人协作建议使用托管电脑。",
   "computer.appControl.access": "使用权限",
@@ -2362,6 +2387,7 @@ const app: Record<AppKey, string> = {
   "settings.computers.quotas.done": "托管电脑上限已保存",
   "settings.computers.quotas.perSpace": "整个 Space",
   "settings.computers.quotas.perUser": "每位成员",
+  "settings.computers.quotas.platformLimit": "最多 {count} 台",
   "settings.computers.quotas.range": "请输入 1 到 4294967295 之间的整数。",
   "settings.computers.quotas.relation": "每位成员的上限不能超过整个 Space 的上限。",
   "settings.computers.quotas.title": "托管电脑数量上限",

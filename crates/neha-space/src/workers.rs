@@ -1011,6 +1011,12 @@ impl WorkerRuntime {
         self.config.desktop_limits()
     }
 
+    /// Returns the deployment's optional per-User and per-Space Desktop ceilings.
+    #[must_use]
+    pub fn limit_ceilings(&self) -> (Option<u32>, Option<u32>) {
+        self.config.desktop_limit_ceilings()
+    }
+
     /// Whether this deployment keeps Desktops awake.
     #[must_use]
     pub fn always_on(&self) -> bool {

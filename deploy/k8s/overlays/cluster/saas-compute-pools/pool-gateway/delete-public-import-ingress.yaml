@@ -1,0 +1,8 @@
+# The Operator import route belongs to the Host, which a Pool Gateway does
+# not run; remove that public rule together with the main Ingress.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: neha-gateway-import
+  namespace: neha-system
+$patch: delete

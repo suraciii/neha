@@ -82,6 +82,35 @@ pub use self::route::{
 pub use self::snapshot::read_projection_snapshot;
 pub(crate) use self::standing::read_wakeup_hydration;
 
+/// Sums distinct File bytes in the active Space scope.
+///
+/// The inner query applies the same explicit `space_id` predicate as every
+/// other PostgreSQL Space read; forced RLS remains the second isolation boundary.
+/// SQLite has one Space per database, so its scoped builder adds no predicate.
+pub(crate) async fn total_file_bytes(exec: &mut DbExec<'_>) -> Result<u64, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT 1");
+    push_saturating_sum(
+        &mut q,
+        exec.dialect(),
+        "size",
+        "total_file_bytes",
+        "total_file_bytes_hi",
+        "total_file_bytes_lo",
+    );
+    q.push(" FROM (SELECT sha256, MAX(size) AS size FROM files WHERE ")
+        .where_space()
+        .push("1 = 1 GROUP BY sha256) AS dedup");
+    let row = exec.fetch_one(q).await?;
+    read_saturating_sum(
+        &row,
+        exec.dialect(),
+        "total_file_bytes",
+        "total_file_bytes_hi",
+        "total_file_bytes_lo",
+    )
+}
+
 use self::detail::{
     decode_approval_card, read_approval, read_bot_affected_groups, read_compaction,
     read_files_in_scope, read_question, read_questions_in, read_thread, read_waiting_dependents,

@@ -30,7 +30,7 @@ use neha_bot::run::RunQueue;
 use neha_record_sql::store::ProjectedStore;
 use neha_ssh::SshPool;
 
-use super::{CommandContext, Locks, McpToolsCache, PendingSignIn};
+use super::{CommandContext, FileQuota, Locks, McpToolsCache, PendingSignIn};
 
 /// Returns whether one local Account still belongs to its delegated Space.
 pub(crate) async fn member_active(
@@ -157,6 +157,8 @@ pub struct CommandPlane {
     pub(crate) local_process_managers: Arc<crate::commands::bot_ports::SpaceProcessManagers>,
     pub(crate) closed: Arc<AtomicBool>,
     pub(crate) config: Arc<SpaceConfig>,
+    /// The per-Space File byte quota and its in-flight reservations.
+    pub(crate) file_quota: Arc<FileQuota>,
     /// The path root of a process-local Hosted Computer; absent when a
     /// Supervisor supplies the Workspaces or the deployment keeps none.
     pub(crate) local_hosted: Option<LocalSandboxRoot>,

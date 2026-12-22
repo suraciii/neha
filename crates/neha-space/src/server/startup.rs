@@ -423,7 +423,8 @@ impl SpaceOptions {
         let deployment = DeploymentMode::from_env()?;
         let proxy = ProxyConfig::from_env(deployment).map_err(ServerError::TrustedProxies)?;
         let workers = WorkerPlan::from_parts(
-            crate::workers::WorkerConfig::from_env(),
+            crate::workers::WorkerConfig::from_env()
+                .map_err(|error| ServerError::Config(crate::config::ConfigError::Invalid(error)))?,
             crate::workers::workers_disabled_from_env(),
         );
         let kek = if deployment == DeploymentMode::Local {
@@ -1103,6 +1104,9 @@ impl SpaceServer {
             ownership,
             plane: Arc::new(crate::commands::plane::CommandPlane {
                 config: space_config.clone(),
+                file_quota: Arc::new(crate::commands::FileQuota::new(
+                    space_config.limits.max_space_file_bytes,
+                )),
                 local_hosted,
                 store: store.clone(),
                 closed: Arc::clone(&closed),
@@ -2093,7 +2097,8 @@ pub async fn start_with_external_origin(
 /// configuration.
 pub async fn prepare_start(port: u16, public_url: Option<String>) -> Result<Startup, ServerError> {
     let workers = WorkerPlan::from_parts(
-        crate::workers::WorkerConfig::from_env(),
+        crate::workers::WorkerConfig::from_env()
+            .map_err(|error| ServerError::Config(crate::config::ConfigError::Invalid(error)))?,
         crate::workers::workers_disabled_from_env(),
     );
     prepare_start_with(port, public_url, workers).await

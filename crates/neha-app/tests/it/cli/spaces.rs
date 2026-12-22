@@ -174,6 +174,8 @@ async fn space_policy_quota_and_review_model_commands_read_and_send_the_named_ch
             "space_limit": 10,
             "space_used": 4,
             "always_on": false,
+            "max_desktops_per_user": 2,
+            "max_desktops_per_space": 5,
         })),
         CommandCall::SpaceUpdate {
             welcome_bot,
@@ -195,6 +197,8 @@ async fn space_policy_quota_and_review_model_commands_read_and_send_the_named_ch
         } => Ok(json!({
             "desktops_per_user": desktops_per_user,
             "desktops_per_space": desktops_per_space,
+            "max_desktops_per_user": 2,
+            "max_desktops_per_space": 5,
             "user": Id::new(),
         })),
         CommandCall::SpaceReviewModelSet { model } => Ok(json!({"model": model})),
@@ -248,6 +252,8 @@ async fn space_policy_quota_and_review_model_commands_read_and_send_the_named_ch
             "Space quotas:\n",
             "  Hosted Computers per User: 3 (1 used)\n",
             "  Hosted Computers per Space: 10 (4 used)\n",
+            "  Platform limit per User: 2\n",
+            "  Platform limit per Space: 5\n",
         )
     );
 
@@ -293,6 +299,8 @@ async fn space_policy_quota_and_review_model_commands_read_and_send_the_named_ch
             "Hosted Computer limits saved.\n",
             "  per User: 2\n",
             "  per Space: 5\n",
+            "  Platform limit per User: 2\n",
+            "  Platform limit per Space: 5\n",
         )
     );
     assert_eq!(
