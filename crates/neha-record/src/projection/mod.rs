@@ -368,6 +368,7 @@ impl ProjectionTable {
                     | "usage_cache_write"
                     | "usage_output"
                     | "usage_reasoning"
+                    | "usage_web_search_requests"
                     | "delivered"
                     | "tainted"
                     | "finished_at"

@@ -8,6 +8,8 @@ import type {
   SpaceInvitation,
   UsagePeriod,
   User,
+  WebSearchConfigView,
+  WebSearchSettingsView,
 } from "@/shared/api";
 import type { FakeContext } from "./context";
 import { defaultSessions, defaultUsers } from "./fixtures";
@@ -36,6 +38,13 @@ export function workspaceState() {
     // tests that set it still compile; nothing reads it.
     welcomeBot: true,
     allowPersonalProviders: true,
+    // The Web search settings the Settings fold reads and writes; the
+    // engagement rule mirrors the Space (Personal applies only when allowed).
+    webSearch: {
+      space: { mode: "auto", provider: "auto", has_api_key: false } as WebSearchConfigView,
+      personal: null as WebSearchConfigView | null,
+      deployment: null as WebSearchConfigView | null,
+    },
     defaultMonthlyLimitMicroUsd: null as number | null,
     memberQuotaOverrides: {} as Record<
       string,
@@ -105,6 +114,11 @@ export function resetWorkspace(space: FakeSpace): void {
   space.invitationCreates = [];
   space.welcomeBot = true;
   space.allowPersonalProviders = true;
+  space.webSearch = {
+    space: { mode: "auto", provider: "auto", has_api_key: false },
+    personal: null,
+    deployment: null,
+  };
   space.defaultMonthlyLimitMicroUsd = null;
   space.memberQuotaOverrides = {};
   space.deploymentCredit = null;
@@ -131,6 +145,45 @@ export function resetWorkspace(space: FakeSpace): void {
         reason: "default",
       },
     ],
+  };
+}
+
+// The answer `web_search_get` and the two set commands share: the stored
+// configurations, the effective one (Personal → Space → Deployment → default),
+// and who may edit each scope.
+function webSearchSettings(space: FakeSpace): WebSearchSettingsView {
+  const personal = space.allowPersonalProviders ? space.webSearch.personal : null;
+  const effective = personal ?? space.webSearch.space;
+  return {
+    space: { ...space.webSearch.space },
+    ...(personal === null ? {} : { personal: { ...personal } }),
+    ...(space.webSearch.deployment === null
+      ? {}
+      : { deployment: { ...space.webSearch.deployment } }),
+    effective: { ...effective },
+    can_edit_space: space.account.is_admin,
+    can_edit_personal: space.allowPersonalProviders,
+    can_configure: space.account.is_admin || space.allowPersonalProviders,
+  };
+}
+
+// Applies one `{ config, api_key?, clear_api_key }` write to a stored
+// configuration, keeping the saved key unless the write replaces or clears it.
+function storedWebSearch(current: WebSearchConfigView, args: unknown): WebSearchConfigView {
+  const asked = (args ?? {}) as {
+    config?: { mode?: WebSearchConfigView["mode"]; provider?: WebSearchConfigView["provider"] };
+    api_key?: string | null;
+    clear_api_key?: boolean;
+  };
+  return {
+    mode: asked.config?.mode ?? current.mode,
+    provider: asked.config?.provider ?? current.provider,
+    has_api_key:
+      typeof asked.api_key === "string" && asked.api_key !== ""
+        ? true
+        : asked.clear_api_key === true
+          ? false
+          : current.has_api_key,
   };
 }
 
@@ -210,6 +263,28 @@ export function workspaceCommand(ctx: FakeContext, name: string, args: unknown):
         hosted: space.deploymentMode !== "local",
         solo_local: space.deploymentMode === "local" && space.users.length <= 1,
       } satisfies CommandResultMap["space_settings"];
+    case "web_search_get":
+      return webSearchSettings(space) satisfies CommandResultMap["web_search_get"];
+    case "space_web_search_set": {
+      if (!space.account.is_admin) {
+        throw refuseCommand(
+          "forbidden",
+          "only the Space Owner or an Admin changes the Space's web search",
+        );
+      }
+      space.webSearch.space = storedWebSearch(space.webSearch.space, args);
+      return webSearchSettings(space) satisfies CommandResultMap["space_web_search_set"];
+    }
+    case "personal_web_search_set": {
+      if (!space.allowPersonalProviders) {
+        throw refuseCommand("invalid_argument", "this Space does not allow personal web search");
+      }
+      const personal =
+        space.webSearch.personal ??
+        ({ mode: "auto", provider: "auto", has_api_key: false } satisfies WebSearchConfigView);
+      space.webSearch.personal = storedWebSearch(personal, args);
+      return webSearchSettings(space) satisfies CommandResultMap["personal_web_search_set"];
+    }
     case "space_update": {
       if (!space.account.is_admin) {
         throw refuseCommand(
@@ -284,7 +359,14 @@ export function workspaceCommand(ctx: FakeContext, name: string, args: unknown):
         compute_rate_micro_usd_per_hour: 0,
         hosted_compute_paused: false,
         cache_savings_micro_usd: 0,
-        usage: { uncached_input: 0, cache_read: 0, cache_write: 0, output: 0, reasoning: 0 },
+        usage: {
+          uncached_input: 0,
+          cache_read: 0,
+          cache_write: 0,
+          output: 0,
+          reasoning: 0,
+          web_search_requests: 0,
+        },
         run_count: 0,
         call_count: 0,
         unpriced_calls: 0,
@@ -321,6 +403,7 @@ export function workspaceCommand(ctx: FakeContext, name: string, args: unknown):
                     cache_write: 0,
                     output: 0,
                     reasoning: 0,
+                    web_search_requests: 0,
                   },
                   calls: 0,
                   compute_cost_micro_usd: 0,
@@ -374,7 +457,14 @@ export function workspaceCommand(ctx: FakeContext, name: string, args: unknown):
             period_spent_micro_usd: 0,
             space_cost_micro_usd: 0,
             deployment_cost_micro_usd: 0,
-            usage: { uncached_input: 0, cache_read: 0, cache_write: 0, output: 0, reasoning: 0 },
+            usage: {
+              uncached_input: 0,
+              cache_read: 0,
+              cache_write: 0,
+              output: 0,
+              reasoning: 0,
+              web_search_requests: 0,
+            },
             calls: 0,
             compute_cost_micro_usd: 0,
             compute_seconds: 0,

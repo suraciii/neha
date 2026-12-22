@@ -193,6 +193,7 @@ pub(super) async fn run_running(
             status: ActionStatus::Failed,
             output,
             error: Some("the command was cancelled".to_owned()),
+            usage: Box::new(neha::usage::Usage::default()),
         };
     }
     shell_result(output, &outcome)

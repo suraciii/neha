@@ -1611,7 +1611,7 @@ mod tests {
                 name: "Test Space".to_owned(),
                 address: "test".to_owned(),
                 schema_version: SCHEMA_VERSION,
-                host_schema_version: 17,
+                host_schema_version: 18,
             },
             meta: ExportMeta {
                 schema_version: SCHEMA_VERSION,

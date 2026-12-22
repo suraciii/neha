@@ -31,6 +31,7 @@ fn usage_from_sums(row: &DbRow) -> Result<Usage, sqlx::Error> {
         cache_write: u64::try_from(row.get_i64("cache_write")?.max(0)).unwrap_or(0),
         output: u64::try_from(row.get_i64("output")?.max(0)).unwrap_or(0),
         reasoning: u64::try_from(row.get_i64("reasoning")?.max(0)).unwrap_or(0),
+        web_search_requests: u64::try_from(row.get_i64("web_search_requests")?.max(0)).unwrap_or(0),
     })
 }
 
@@ -58,9 +59,9 @@ impl HostStore {
         let mut q = exec.sql();
         q.push(
             "SELECT managed_models_paused, default_initial_credit_micro_usd, \
-                    default_model_id, registration_mode, default_space_quota, updated_at, \
-                    hosted_compute_rate_micro_usd_per_hour, hosted_compute_rate_configured, \
-                    hosted_compute_paused \
+                     default_model_id, registration_mode, default_space_quota, updated_at, \
+                     hosted_compute_rate_micro_usd_per_hour, hosted_compute_rate_configured, \
+                     hosted_compute_paused, web_search_json \
              FROM host_deployment_config WHERE config_key = 'default'",
         );
         let row = exec.fetch_optional(q).await?;
@@ -77,6 +78,15 @@ impl HostStore {
         // An unconfigured rate is an environment default merged in on read;
         // persisting it here would freeze that default as an Operator choice.
         let config = config.clone().normalized_for_persistence();
+        let web_search_json = config
+            .web_search
+            .as_ref()
+            .map(|web_search| {
+                web_search.validate(true).map_err(HostError::Invalid)?;
+                serde_json::to_string(web_search)
+                    .map_err(|error| HostError::Invalid(error.to_string()))
+            })
+            .transpose()?;
         let mut tx = self.begin_write().await?;
         let mut exec = tx.exec();
         let mut q = exec.sql();
@@ -106,6 +116,7 @@ impl HostStore {
                 config.hosted_compute_rate_configured,
             )
             .col_flag("hosted_compute_paused", config.hosted_compute_paused)
+            .col("web_search_json", web_search_json)
             .finish()
             .push(
                 " ON CONFLICT (config_key) DO UPDATE SET \
@@ -117,8 +128,53 @@ impl HostStore {
                     updated_at = EXCLUDED.updated_at, \
                     hosted_compute_rate_micro_usd_per_hour = \
                         EXCLUDED.hosted_compute_rate_micro_usd_per_hour, \
-                    hosted_compute_rate_configured = EXCLUDED.hosted_compute_rate_configured, \
-                    hosted_compute_paused = EXCLUDED.hosted_compute_paused",
+                     hosted_compute_rate_configured = EXCLUDED.hosted_compute_rate_configured, \
+                     hosted_compute_paused = EXCLUDED.hosted_compute_paused, \
+                     web_search_json = EXCLUDED.web_search_json",
+            );
+        exec.execute(q).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Reads the Deployment web-search API key ciphertext from the internal
+    /// Control Plane store. It is never part of [`HostDeploymentConfig`] or any
+    /// public wire response.
+    pub async fn sealed_web_search_api_key(&self) -> Result<Option<Vec<u8>>, HostError> {
+        let mut read = self.begin_read().await?;
+        let mut exec = read.exec();
+        let mut q = exec.sql();
+        q.push(
+            "SELECT sealed_web_search_api_key FROM host_deployment_config \
+             WHERE config_key = 'default'",
+        );
+        let row = exec.fetch_optional(q).await?;
+        row.map(|row| row.get_opt_bytes("sealed_web_search_api_key"))
+            .transpose()
+            .map(|value| value.flatten())
+            .map_err(Into::into)
+    }
+
+    /// Atomically replaces or clears the Deployment web-search API key
+    /// ciphertext on the singleton config row. `None` clears the key without
+    /// changing the public web-search configuration.
+    pub async fn set_sealed_web_search_api_key(
+        &self,
+        sealed_api_key: Option<&[u8]>,
+    ) -> Result<(), HostError> {
+        let now = Timestamp::now().as_microseconds();
+        let mut tx = self.begin_write().await?;
+        let mut exec = tx.exec();
+        let mut q = exec.sql();
+        q.insert("host_deployment_config")
+            .col("config_key", "default")
+            .col("sealed_web_search_api_key", sealed_api_key)
+            .col("updated_at", now)
+            .finish()
+            .push(
+                " ON CONFLICT (config_key) DO UPDATE SET \
+                     sealed_web_search_api_key = EXCLUDED.sealed_web_search_api_key, \
+                     updated_at = EXCLUDED.updated_at",
             );
         exec.execute(q).await?;
         tx.commit().await?;
@@ -761,6 +817,10 @@ impl HostStore {
                 i64::try_from(debit.usage.reasoning).unwrap_or(i64::MAX),
             )
             .col(
+                "web_search_requests",
+                i64::try_from(debit.usage.web_search_requests).unwrap_or(i64::MAX),
+            )
+            .col(
                 "cost_micro_usd",
                 i64::try_from(debit.cost_micro_usd).unwrap_or(i64::MAX),
             )
@@ -813,7 +873,7 @@ impl HostStore {
         q.non_persistent();
         q.push(
             "SELECT id, idempotency_key, space_id, provider_id, model_id, model_name, \
-                    uncached_input, cache_read, cache_write, output, reasoning, \
+                    uncached_input, cache_read, cache_write, output, reasoning, web_search_requests, \
                     cost_micro_usd, cache_savings_micro_usd, created_at, month_key, day_key \
              FROM host_deployment_usage WHERE 1=1",
         );
@@ -850,6 +910,7 @@ impl HostStore {
                     CAST(COALESCE(SUM(cache_write), 0) AS BIGINT) AS cache_write, \
                     CAST(COALESCE(SUM(output), 0) AS BIGINT) AS output, \
                     CAST(COALESCE(SUM(reasoning), 0) AS BIGINT) AS reasoning, \
+                    CAST(COALESCE(SUM(web_search_requests), 0) AS BIGINT) AS web_search_requests, \
                     CAST(COALESCE(SUM(cost_micro_usd), 0) AS BIGINT) AS cost_micro_usd, \
                     CAST(COALESCE(SUM(cache_savings_micro_usd), 0) AS BIGINT) \
                         AS cache_savings_micro_usd \
@@ -896,6 +957,7 @@ impl HostStore {
                     CAST(COALESCE(SUM(cache_write), 0) AS BIGINT) AS cache_write, \
                     CAST(COALESCE(SUM(output), 0) AS BIGINT) AS output, \
                     CAST(COALESCE(SUM(reasoning), 0) AS BIGINT) AS reasoning, \
+                    CAST(COALESCE(SUM(web_search_requests), 0) AS BIGINT) AS web_search_requests, \
                     CAST(COALESCE(SUM(cost_micro_usd), 0) AS BIGINT) AS cost_micro_usd \
              FROM host_deployment_usage WHERE 1=1",
         );
@@ -924,6 +986,7 @@ impl HostStore {
                     CAST(COALESCE(SUM(cache_write), 0) AS BIGINT) AS cache_write, \
                     CAST(COALESCE(SUM(output), 0) AS BIGINT) AS output, \
                     CAST(COALESCE(SUM(reasoning), 0) AS BIGINT) AS reasoning, \
+                    CAST(COALESCE(SUM(web_search_requests), 0) AS BIGINT) AS web_search_requests, \
                     CAST(COALESCE(SUM(cost_micro_usd), 0) AS BIGINT) AS cost_micro_usd, \
                     CAST(COALESCE(SUM(cache_savings_micro_usd), 0) AS BIGINT) \
                         AS cache_savings_micro_usd \
@@ -1237,5 +1300,92 @@ impl HostStore {
             })
             .collect::<Result<Vec<_>, sqlx::Error>>()
             .map_err(Into::into)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use neha::id::Id;
+    use neha::surface::{StoredWebSearchConfig, WebSearchProviderKind};
+    use neha::usage::Usage;
+
+    use super::{DeploymentUsageDebit, HostDeploymentConfig, HostStore};
+
+    #[tokio::test]
+    async fn deployment_web_search_config_key_and_usage_round_trip_without_exposing_ciphertext() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let store = HostStore::open(directory.path())
+            .await
+            .expect("the Host store");
+        let web_search = StoredWebSearchConfig {
+            provider: WebSearchProviderKind::DeepSeek,
+            price_per_1k_micro_usd: Some(750),
+            ..StoredWebSearchConfig::default()
+        };
+        let mut config = HostDeploymentConfig {
+            web_search: Some(web_search.clone()),
+            updated_at: 1,
+            ..HostDeploymentConfig::default()
+        };
+        store.set_deployment_config(&config).await.unwrap();
+        assert_eq!(
+            store.deployment_config().await.unwrap().web_search,
+            Some(web_search)
+        );
+
+        let sealed = b"sealed-web-search-key".to_vec();
+        store
+            .set_sealed_web_search_api_key(Some(&sealed))
+            .await
+            .unwrap();
+        assert_eq!(
+            store.sealed_web_search_api_key().await.unwrap(),
+            Some(sealed.clone())
+        );
+        let public = serde_json::to_value(&config).expect("the public config JSON");
+        assert!(!public.to_string().contains("sealed_web_search_api_key"));
+        assert!(!public.to_string().contains("sealed-web-search-key"));
+
+        config.managed_models_paused = true;
+        config.updated_at = 2;
+        store.set_deployment_config(&config).await.unwrap();
+        assert_eq!(
+            store.sealed_web_search_api_key().await.unwrap(),
+            Some(sealed),
+            "an unrelated config write must preserve the sealed key"
+        );
+        store.set_sealed_web_search_api_key(None).await.unwrap();
+        assert_eq!(store.sealed_web_search_api_key().await.unwrap(), None);
+
+        let space = Id::new();
+        let debit = DeploymentUsageDebit {
+            idempotency_key: "web-search-usage".to_owned(),
+            space_id: space,
+            provider_id: Id::from_deterministic(0, &[b"deployment-web-search"]),
+            model_id: None,
+            model_name: "DeepSeek Search".to_owned(),
+            usage: Usage {
+                web_search_requests: 3,
+                ..Usage::default()
+            },
+            cost_micro_usd: 0,
+            cache_savings_micro_usd: 0,
+            created_at: 3,
+            month_key: "2026-12".to_owned(),
+            day_key: "2026-12-23".to_owned(),
+        };
+        assert!(store.record_deployment_usage(&debit).await.unwrap());
+        assert!(!store.record_deployment_usage(&debit).await.unwrap());
+        let rows = store
+            .list_deployment_usage(None, Some(space))
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].usage.web_search_requests, 3);
+        let aggregate = store
+            .deployment_model_usage_aggregate(None, Some(space))
+            .await
+            .unwrap();
+        assert_eq!(aggregate.usage.web_search_requests, 3);
     }
 }

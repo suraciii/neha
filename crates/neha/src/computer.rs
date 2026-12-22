@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use ts_rs::TS;
 
+use crate::usage::Usage;
+
 pub use crate::record::ShellOutput;
 pub use crate::vault::SecretString as SecretText;
 
@@ -235,6 +237,17 @@ pub struct ActionResult {
     pub output: ToolOutput,
     /// The failure, when the action failed or timed out.
     pub error: Option<String>,
+    /// Model-billable usage the action itself incurred, such as a Space-served
+    /// `web_search` request.
+    ///
+    /// The loop folds this into the step it records, so the Run's usage
+    /// summary and its billing ledger agree. The value is transient: an
+    /// adapter leaves it at zero, and its default keeps records written
+    /// before the field existed readable. It is boxed so the transient field
+    /// keeps [`ActionResult`] under the `result_large_err` lint threshold for
+    /// the adapters that return `Result<_, ActionResult>`.
+    #[serde(default)]
+    pub usage: Box<Usage>,
 }
 
 impl ActionResult {
@@ -245,6 +258,7 @@ impl ActionResult {
             status: ActionStatus::Succeeded,
             output,
             error: None,
+            usage: Box::new(Usage::default()),
         }
     }
 
@@ -256,7 +270,15 @@ impl ActionResult {
             status: ActionStatus::Failed,
             output: ToolOutput::full(message.clone()),
             error: Some(message),
+            usage: Box::new(Usage::default()),
         }
+    }
+
+    /// Returns this result carrying the usage the action itself incurred.
+    #[must_use]
+    pub fn with_usage(mut self, usage: Usage) -> Self {
+        self.usage = Box::new(usage);
+        self
     }
 
     /// Replaces embedded NUL bytes (`'\0'`) across output text, shell stdout,
@@ -2421,6 +2443,7 @@ pub fn shell_result(output: ToolOutput, outcome: &ShellOutcome) -> ActionResult 
             status: ActionStatus::TimedOut,
             output,
             error: Some("timed out".to_owned()),
+            usage: Box::new(Usage::default()),
         };
     }
     if outcome.exit.code() == Some(0) {
@@ -2435,6 +2458,7 @@ pub fn shell_result(output: ToolOutput, outcome: &ShellOutcome) -> ActionResult 
         status: ActionStatus::Failed,
         output,
         error: Some(reason),
+        usage: Box::new(Usage::default()),
     }
 }
 
@@ -2618,6 +2642,29 @@ mod tests {
         ToolOutput, render_file, render_shell, truncate,
     };
     use zeroize::{Zeroize, ZeroizeOnDrop};
+
+    #[test]
+    fn a_result_without_usage_reads_as_zero_and_round_trips_its_usage() {
+        // A daemon or record written before the transient field existed omits
+        // `usage`; it must read as zero instead of failing.
+        let old: ActionResult = serde_json::from_value(serde_json::json!({
+            "status": "succeeded",
+            "output": {"text": "ok", "truncated": false, "omitted_bytes": 0},
+            "error": null,
+        }))
+        .expect("an older ActionResult still reads");
+        assert_eq!(*old.usage, crate::usage::Usage::default());
+
+        let used =
+            ActionResult::succeeded(ToolOutput::full("ok")).with_usage(crate::usage::Usage {
+                web_search_requests: 2,
+                ..crate::usage::Usage::default()
+            });
+        let value = serde_json::to_value(&used).expect("serialize");
+        assert_eq!(value["usage"]["web_search_requests"], 2);
+        let round: ActionResult = serde_json::from_value(value).expect("deserialize");
+        assert_eq!(*round.usage, *used.usage);
+    }
 
     #[test]
     fn the_old_coordinate_scroll_schema_still_round_trips_and_target_scroll_omits_coordinates() {
@@ -2986,6 +3033,7 @@ mod tests {
                 })),
             },
             error: Some("err\0msg".to_owned()),
+            usage: Box::new(crate::usage::Usage::default()),
         };
         let clean = dirty.sanitize_nul();
         assert_eq!(clean.output.text, "out\u{FFFD}here");

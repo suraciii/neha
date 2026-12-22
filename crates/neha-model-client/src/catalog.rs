@@ -563,11 +563,16 @@ impl Catalog {
                 } = provider;
                 let id = if id.is_empty() { key } else { id };
                 let name = if name.is_empty() { id.clone() } else { name };
+                let native_search_per_1k = match id.as_str() {
+                    "deepseek" => Some(0),
+                    "openai" | "anthropic" => Some(10_000_000),
+                    _ => None,
+                };
                 let models = models
                     .into_iter()
                     .filter_map(|(key, value)| {
                         let model = serde_json::from_value::<WireModel>(value).ok()?;
-                        let model = model.into_catalog_model(key);
+                        let model = model.into_catalog_model(key, native_search_per_1k);
                         Some((model.id.clone(), model))
                     })
                     .collect();
@@ -651,6 +656,7 @@ impl Catalog {
                             context_over_200k: None,
                             audio_input_per_minute: Some(6_000),
                             tts_per_million_chars: None,
+                            web_search_per_1k: None,
                         }),
                         None,
                     )
@@ -718,6 +724,7 @@ fn token_pricing(input: u64, output: u64) -> ModelPricing {
         context_over_200k: None,
         audio_input_per_minute: None,
         tts_per_million_chars: None,
+        web_search_per_1k: None,
     }
 }
 
@@ -732,6 +739,7 @@ fn character_pricing(tts_per_million_chars: u64) -> ModelPricing {
         context_over_200k: None,
         audio_input_per_minute: None,
         tts_per_million_chars: Some(tts_per_million_chars),
+        web_search_per_1k: None,
     }
 }
 
@@ -1529,7 +1537,7 @@ struct WireModel {
 
 impl WireModel {
     /// Turns one wire model into the catalog's Model.
-    fn into_catalog_model(self, key: String) -> CatalogModel {
+    fn into_catalog_model(self, key: String, native_search_per_1k: Option<u64>) -> CatalogModel {
         let Self {
             id,
             name,
@@ -1547,7 +1555,6 @@ impl WireModel {
         let name = if name.is_empty() { id.clone() } else { name };
         let context_limit = limit.context.filter(|limit| *limit > 0);
         let max_output = limit.output.filter(|limit| *limit > 0);
-        let pricing = cost.and_then(WireCost::into_pricing);
         let speech = match kind
             .as_deref()
             .map(str::trim)
@@ -1559,6 +1566,13 @@ impl WireModel {
             Some("realtime") => None,
             _ => speech_role_for_name(&id),
         };
+        let mut pricing = cost.and_then(WireCost::into_pricing);
+        if speech.is_none()
+            && let Some(rate) = native_search_per_1k
+            && let Some(pricing) = pricing.as_mut()
+        {
+            pricing.web_search_per_1k = Some(rate);
+        }
 
         CatalogModel {
             reasoning_options,
@@ -1636,6 +1650,7 @@ impl WireCost {
             context_over_200k,
             audio_input_per_minute: None,
             tts_per_million_chars: None,
+            web_search_per_1k: None,
         })
     }
 }

@@ -1,0 +1,83 @@
+@layer primitives {
+  /* A source list is a quiet reading aid: one line per page, its title the
+     link, its host or excerpt only when the surface asks for detail. It keeps
+     the dialog's ink hierarchy and never draws its own card. */
+  .web-sources {
+    display: grid;
+    gap: var(--sp-1);
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .web-sources__item {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .web-sources__link,
+  .web-sources__title {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+    color: var(--ink);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+    text-decoration: none;
+  }
+
+  .web-sources__link:hover .web-sources__title {
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .web-sources__link:focus-visible {
+    border-radius: var(--r-sm);
+    box-shadow: var(--focus-ring);
+  }
+
+  .web-sources__title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .web-sources__icon {
+    flex: none;
+    color: var(--ink-4);
+  }
+
+  .web-sources__meta {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+    padding-inline-start: var(--sp-1);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+
+  .web-sources__url {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink-4);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .web-sources__snippet {
+    min-width: 0;
+    color: var(--ink-2);
+    overflow-wrap: anywhere;
+  }
+
+  .web-sources__more {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+}

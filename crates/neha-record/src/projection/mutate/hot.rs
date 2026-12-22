@@ -349,6 +349,7 @@ fn collect_config_entities(
             .value
             .as_ref()
             .map(|t| t.seq),
+        delta.space_web_search.value.as_ref().map(|t| t.seq),
         delta.desktop_quotas.value.as_ref().map(|t| t.seq),
         delta.user_order.seq,
         delta.computer_order.seq,
@@ -369,6 +370,7 @@ fn collect_config_entities(
             allow_personal_providers_setting: delta
                 .allow_personal_providers_setting
                 .get(&state.allow_personal_providers_setting),
+            web_search: delta.space_web_search.get(&state.space_web_search),
             desktop_quotas: delta.desktop_quotas.get(&state.desktop_quotas),
             used_bot_workspace_dirs: state.used_bot_workspace_dirs.iter().cloned().collect(),
             user_order: apply_order(&delta.user_order, &state.user_order),
@@ -493,6 +495,9 @@ fn collect_config_entities(
     for (user, _) in &delta.primary_bots.changes {
         touched_pref_users.insert(*user);
     }
+    for (user, _) in &delta.user_web_search.changes {
+        touched_pref_users.insert(*user);
+    }
     for (user, _, _) in &delta.primary_bot_initialized.changes {
         touched_pref_users.insert(*user);
     }
@@ -517,10 +522,16 @@ fn collect_config_entities(
             &delta.primary_bot_initialized.changes,
             &user,
         );
+        let web_search = changed_value(
+            state.user_web_search.get(&user),
+            &delta.user_web_search.changes,
+            &user,
+        );
         if in_flight_mode.is_none()
             && approval_mode.is_none()
             && primary_bot.is_none()
             && !primary_bot_initialized
+            && web_search.is_none()
         {
             output.delete(ProjectionMutation::UserPreferenceDelete(user));
         } else {
@@ -531,6 +542,7 @@ fn collect_config_entities(
                     approval_mode,
                     primary_bot,
                     primary_bot_initialized,
+                    web_search.as_ref(),
                 )?,
                 false,
             )?;

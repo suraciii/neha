@@ -3,7 +3,7 @@ import type { ProcessSessionStatus } from "./ProcessSessionStatus";
 import type { ProcessSessionView } from "./ProcessSessionView";
 import type { ErrorCode } from "./error";
 import type { Role } from "./identity";
-import type { ActionStatus, AppContextEntry, ApprovalMode, Author, BotAccess, ComputerSharing, Event, GroupBotSubscription, GroupMemberRef, GroupPrincipal, GroupRole, InFlightMode, LocalExecutionPolicy, McpScope, MemoryKind, MemoryScope, NotificationScope, OAuthTokenAuthMethod, OutgoingDraftValues, PageAccess, QuestionDecision, RuleEffect, RunOrigin, RunStatus, ScreenGeometry, SkillLibrary, StandingTrigger, StandingWorkUpdate, VaultBots, VaultKind, VaultSchema, VaultTemplate } from "./record";
+import type { ActionStatus, AppContextEntry, ApprovalMode, Author, BotAccess, ComputerSharing, Event, GroupBotSubscription, GroupMemberRef, GroupPrincipal, GroupRole, InFlightMode, LocalExecutionPolicy, McpScope, MemoryKind, MemoryScope, NotificationScope, OAuthTokenAuthMethod, OutgoingDraftValues, PageAccess, QuestionDecision, RuleEffect, RunOrigin, RunStatus, ScreenGeometry, SkillLibrary, StandingTrigger, StandingWorkUpdate, VaultBots, VaultKind, VaultSchema, VaultTemplate, WebActivityRecord } from "./record";
 import type { ComputerMcpServerConfigInput } from "./state";
 import type { ModelPricing, ProviderScope, SpaceQuotaDefaultSet, SpaceQuotaMemberSet, Usage, UsageSummaryRequest } from "./usage";
 
@@ -1515,7 +1515,31 @@ user: string,
 /**
  * The role it takes: an Admin or a Member.
  */
-role: Role, } } | { "name": "user_transfer", "args": {
+role: Role, } } | { "name": "web_search_get" } | { "name": "space_web_search_set", "args": {
+/**
+ * The configuration to store; an absent mode keeps the current one.
+ */
+config: StoredWebSearchConfig,
+/**
+ * A replacement Search API key; absent keeps the stored key.
+ */
+api_key?: string | null,
+/**
+ * Whether to remove the stored Search API key.
+ */
+clear_api_key: boolean, } } | { "name": "personal_web_search_set", "args": {
+/**
+ * The configuration to store; an absent mode keeps the current one.
+ */
+config: StoredWebSearchConfig,
+/**
+ * A replacement Search API key; absent keeps the stored key.
+ */
+api_key?: string | null,
+/**
+ * Whether to remove the stored Search API key.
+ */
+clear_api_key: boolean, } } | { "name": "user_transfer", "args": {
 /**
  * The User who becomes the Owner.
  */
@@ -3972,6 +3996,33 @@ text?: string,
 omitted_bytes: number, };
 
 /**
+ * The web search configuration a Space, User, or Deployment stores.
+ *
+ * The API key is never part of this value: it lives sealed in
+ * `space_secrets` (Space/Personal) or the Deployment's internal config, and
+ * [`WebSearchConfigView::has_api_key`] is derived when read.
+ */
+export type StoredWebSearchConfig = {
+/**
+ * How this scope chooses its web search supply.
+ */
+mode: WebSearchMode,
+/**
+ * The dedicated backend this scope names, or `Auto`.
+ */
+provider: WebSearchProviderKind,
+/**
+ * The SearXNG base URL; only SearXNG uses one.
+ */
+base_url?: string,
+/**
+ * The Deployment's per-call price for hosted standalone search, in
+ * micro-USD per 1,000 successful calls; `Some(0)` means free. Only a
+ * Deployment sets it.
+ */
+price_per_1k_micro_usd?: number, };
+
+/**
  * The thinking levels a Model offers, each with the value it sends.
  *
  * A level that is absent from the list is one the Model does not accept. The
@@ -4160,6 +4211,10 @@ usage?: Usage,
  * The reasoning the Provider returned, when it returned any.
  */
 reasoning?: TraceReasoning,
+/**
+ * The web searches and page reads the Provider ran inside this step.
+ */
+web_activities?: Array<WebActivityRecord>,
 /**
  * The external tool calls the step requested.
  */
@@ -4496,5 +4551,75 @@ values?: Record<string, unknown> | null,
  */
 expected_bots?: VaultBots | null, };
 
+/**
+ * The web search configuration a client reads.
+ */
+export type WebSearchConfigView = {
+/**
+ * How this scope chooses its web search supply.
+ */
+mode: WebSearchMode,
+/**
+ * The dedicated backend this scope names, or `Auto`.
+ */
+provider: WebSearchProviderKind,
+/**
+ * The SearXNG base URL, when one is set.
+ */
+base_url?: string,
+/**
+ * Whether a Search API key is stored for this scope. Derived on every
+ * read, so an export or copy can never carry a stale flag.
+ */
+has_api_key: boolean,
+/**
+ * The Deployment's per-call hosted search price, when one is set.
+ */
+price_per_1k_micro_usd?: number, };
+
+/**
+ * How a Space, User, or Deployment chooses its web search supply.
+ */
+export type WebSearchMode = "auto" | "prefer_native" | "off";
+
+/**
+ * Which dedicated search backend a configuration names.
+ */
+export type WebSearchProviderKind = "auto" | "deepseek" | "tavily" | "brave" | "searxng";
+
+/**
+ * The web search configuration a client reads and edits from Settings.
+ */
+export type WebSearchSettingsView = {
+/**
+ * The Space's stored configuration.
+ */
+space: WebSearchConfigView,
+/**
+ * The caller's personal configuration, when the Space allows Personal Providers.
+ */
+personal?: WebSearchConfigView,
+/**
+ * The Deployment's hosted search configuration, when published.
+ */
+deployment?: WebSearchConfigView,
+/**
+ * The configuration a Run in the caller's own container uses.
+ */
+effective: WebSearchConfigView,
+/**
+ * Whether the caller may change the Space configuration.
+ */
+can_edit_space: boolean,
+/**
+ * Whether the caller may change a personal configuration.
+ */
+can_edit_personal: boolean,
+/**
+ * Whether the caller can configure any search source here: an Admin, or
+ * a caller whose own container allows Personal Providers.
+ */
+can_configure: boolean, };
+
 /** The protocol version this client states in its hello frame. */
-export const PROTOCOL_VERSION = 44;
+export const PROTOCOL_VERSION = 45;

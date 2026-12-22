@@ -292,7 +292,7 @@ fn number_target(number: &serde_json::Number, key: &str) -> Option<Target> {
 }
 
 /// Returns the host of one whole http(s) URL, with any port dropped.
-fn http_host(input: &str) -> Option<String> {
+pub(crate) fn http_host(input: &str) -> Option<String> {
     let url = url::Url::parse(input.trim()).ok()?;
     if !matches!(url.scheme(), "http" | "https") {
         return None;
@@ -440,7 +440,7 @@ fn address_char(character: char) -> bool {
 }
 
 /// Returns the exact http(s) hosts and bare domain names the owner wrote.
-fn owner_sites(text: &str) -> HashSet<String> {
+pub(crate) fn owner_sites(text: &str) -> HashSet<String> {
     let mut sites = HashSet::new();
     let mut without_links = text.to_owned();
     for prefix in ["https://", "http://"] {

@@ -833,6 +833,8 @@ mod tests {
             usage: None,
             decision: None,
             consumed_deliveries: Vec::new(),
+
+            web_activities: Vec::new(),
         }
     }
 

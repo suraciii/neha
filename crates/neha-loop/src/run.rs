@@ -22,7 +22,10 @@ use neha::usage::Usage;
 use serde_json::Value;
 use thiserror::Error;
 
-use crate::model::{Continuation, Message, Model, ReasoningCapture, RunFailureCode, ToolSpec};
+use crate::model::{
+    Continuation, Message, Model, NativeWebSearchSpec, ReasoningCapture, RunFailureCode, ToolSpec,
+    WebActivityRecord,
+};
 use crate::tools::{self, SpaceCall};
 
 mod calls;
@@ -97,6 +100,9 @@ pub struct RunRequest {
     pub allow_empty: bool,
     /// Whether pending Steer attachments may inject image pixels.
     pub reads_images: bool,
+    /// The vendor-native web tools each Model step of this Run enables, when the
+    /// Space's web routing chose native search over its own web tools.
+    pub native_web_search: Option<NativeWebSearchSpec>,
 }
 
 impl RunRequest {
@@ -118,6 +124,7 @@ impl RunRequest {
             allow_silent: false,
             allow_empty: false,
             reads_images: false,
+            native_web_search: None,
         }
     }
 
@@ -182,6 +189,19 @@ impl RunRequest {
     #[must_use]
     pub fn with_reads_images(mut self, reads_images: bool) -> Self {
         self.reads_images = reads_images;
+        self
+    }
+
+    /// Sets the vendor-native web tools each Model step of this Run enables.
+    ///
+    /// Only a conversational Run step whose routing chose native search sets
+    /// one; private calls such as compaction never inherit it.
+    #[must_use]
+    pub fn with_native_web_search(
+        mut self,
+        native_web_search: Option<NativeWebSearchSpec>,
+    ) -> Self {
+        self.native_web_search = native_web_search;
         self
     }
 
@@ -268,6 +288,9 @@ pub struct Resume {
     pub observation_recorded: bool,
     /// Provider-native state the reply produced.
     pub continuation: Option<Continuation>,
+    /// The web searches and page reads the reply recorded, so the resumed step
+    /// keeps the same activity the finished reply carries.
+    pub web_activities: Vec<WebActivityRecord>,
 }
 
 /// A tool call as the record keeps it.
@@ -492,18 +515,25 @@ pub trait Recorder {
     ///
     /// `skipped` names the calls whose results the step recorded without
     /// running them, after a handoff changed the screen under them.
+    /// `web_activities` carries the web searches and page reads the step's
+    /// reply already recorded, so a finished Run keeps them after its reply
+    /// history is released.
     fn step(
         &mut self,
         step: u32,
         usage: Usage,
         tool_calls: u32,
         skipped: Vec<neha::record::SkippedCall>,
+        web_activities: Vec<WebActivityRecord>,
     ) -> impl Future<Output = Result<(), LoopError>> + Send;
 
     /// Records a Model reply before any of its calls runs.
     ///
     /// `reasoning` is normalized text and redaction; provider-native state
     /// stays in `continuation`.
+    /// `web_activities` lists the vendor-native web searches and page reads
+    /// the reply ran; a non-empty list taints the Run before any of its calls
+    /// asks approval.
     #[allow(clippy::too_many_arguments)]
     fn reply(
         &mut self,
@@ -515,6 +545,7 @@ pub trait Recorder {
         steers: Vec<Id>,
         deliveries: Vec<Id>,
         continuation: Option<Continuation>,
+        web_activities: Vec<WebActivityRecord>,
     ) -> impl Future<Output = Result<(), LoopError>> + Send;
 
     /// Returns the User Messages that steered this Run and that no reply has
@@ -982,7 +1013,8 @@ pub trait Runtime: ComputerRuntime {
 /// script to the Computer as an action, so it must stand aside for a User who
 /// holds the screen exactly like one. A `screen_act` batch runs its commands
 /// there too. A skill's body, a takeover request, an MCP call, a memory write,
-/// and a plan write are served by the Space and run nothing on the Computer.
+/// a plan write, and the web tools are served by the Space and run nothing on
+/// the Computer.
 fn runs_on_computer(call: &Result<tools::Call, String>) -> bool {
     matches!(
         call,
@@ -1124,6 +1156,7 @@ where
         allow_silent,
         allow_empty,
         reads_images,
+        native_web_search,
     } = request;
     // A load appends schemas to the run's tools; the earlier declarations
     // keep their order so the prompt prefix stays stable.
@@ -1186,6 +1219,7 @@ where
             handoff,
             resumed_skips,
             replayed_observed,
+            web_activities,
         } = match resume.take() {
             // The reply was recorded before the run waited, so it is not
             // recorded again; its finished calls already have their results.
@@ -1202,6 +1236,7 @@ where
                     allow_silent,
                     reads_images,
                     failure_hint: failure_streak.take_hint(),
+                    native_web_search,
                 };
                 let state = RequestState {
                     messages: &mut messages,
@@ -1231,6 +1266,11 @@ where
         // built-in screenshot succeeded and its picture reached the record.
         let observing = observe_before_input;
         let mut observed = replayed_observed;
+        // Usage the calls this step serves carry themselves, such as the
+        // Space-served `web_search` requests. It joins the reply's usage in
+        // the recorded step and the run's usage; a replayed call is never
+        // served, so a resume counts it nothing.
+        let mut step_tool_usage = Usage::default();
         // A recovered step whose calls all have their recorded results has no
         // action left to run; record the step and continue with the next one.
         if !(all_done && from >= calls.len()) {
@@ -1421,7 +1461,7 @@ where
                 // earlier Action is in flight. Check again at every dispatch:
                 // the step-top check alone would let the rest of this reply
                 // run past the budget.
-                if let Some(outcome) = budget_outcome(recorder, usage).await {
+                if let Some(outcome) = budget_outcome(recorder, usage + step_tool_usage).await {
                     return Ok(outcome);
                 }
                 // A run stands aside before its next Computer action: the
@@ -1515,7 +1555,7 @@ where
                 }
                 // Approval and screen-yield checks can wait. Recheck the
                 // deadline after authorization and before the Action starts.
-                if let Some(outcome) = budget_outcome(recorder, usage).await {
+                if let Some(outcome) = budget_outcome(recorder, usage + step_tool_usage).await {
                     return Ok(outcome);
                 }
                 let effective_arguments = dispatched
@@ -1617,6 +1657,10 @@ where
                     }
                     (None, false, Err(error)) => ActionResult::failed(error),
                 };
+                // A call the Space served carries its own billable usage. Add
+                // it before the early exits below so a run that stops on the
+                // result still reports what the step spent.
+                step_tool_usage += *result.usage;
                 // Only an action that actually ran feeds the failure streak: a
                 // call refused by approval or by parsing is not a tool failure,
                 // and a success clears the streak. The third consecutive failure
@@ -1673,7 +1717,7 @@ where
                     // and the run ends here instead of resuming it blindly.
                     return Ok(RunOutcome::Reply {
                         text: "I lost my Computer before the action returned.".to_owned(),
-                        usage,
+                        usage: usage + step_tool_usage,
                         succeeded: false,
                         error_code: None,
                         error: None,
@@ -1689,8 +1733,15 @@ where
         }
         // A step completes only after all of its actions were recorded.
         recorder
-            .step(step, reply_usage, tool_calls, skipped)
+            .step(
+                step,
+                reply_usage + step_tool_usage,
+                tool_calls,
+                skipped,
+                web_activities,
+            )
             .await?;
+        usage += step_tool_usage;
         step = step
             .checked_add(1)
             .expect("a run cannot take u32::MAX steps");

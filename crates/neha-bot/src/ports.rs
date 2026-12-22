@@ -511,6 +511,10 @@ pub struct PrivateModelCall<'a> {
     pub model: &'a str,
     /// The Provider identifier.
     pub provider: &'a str,
+    /// The catalog vendor the Provider came from, or the vendor whose metadata
+    /// its custom Models inherit. The Model adapter reads it to decide which
+    /// vendor-native web search shape the endpoint understands.
+    pub vendor: Option<&'a str>,
     /// The Provider's ownership scope.
     pub provider_scope: ProviderScope,
     /// The protocol the Provider speaks.
@@ -529,6 +533,20 @@ pub struct PrivateModelCall<'a> {
     pub meter: Option<Arc<dyn UsageMeter>>,
 }
 
+/// The web tools one Run was planned to receive.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RunWebSearchPlan {
+    /// The vendor-native web tools every Model step enables, when any.
+    pub native_web_search: Option<neha::model::NativeWebSearchSpec>,
+    /// Whether the built-in `web_search` tool is offered.
+    pub offer_web_search: bool,
+    /// Whether the built-in `web_fetch` tool is offered.
+    pub offer_web_fetch: bool,
+    /// A one-line factual note for the Run's system instruction, when the Run
+    /// has no search source or its configured one is unavailable.
+    pub note: Option<String>,
+}
+
 /// The resolved Model a Run starts with.
 #[derive(Debug)]
 pub struct ResolvedRunModel {
@@ -540,6 +558,8 @@ pub struct ResolvedRunModel {
     pub api_key: String,
     /// The resolved thinking level.
     pub thinking: Option<neha::surface::ThinkingLevel>,
+    /// The web tools this Run was planned to receive.
+    pub web_search: RunWebSearchPlan,
 }
 
 /// The Model adapter a Run and its Auto review call.

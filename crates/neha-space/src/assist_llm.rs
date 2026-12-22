@@ -480,6 +480,12 @@ impl Assist {
                 allow_empty: false,
                 cache_key: None,
                 disable_tools: false,
+                vendor: target
+                    .provider
+                    .vendor
+                    .as_deref()
+                    .or(target.provider.metadata_vendor.as_deref()),
+                native_web_search: None,
                 on_text_delta: None,
                 on_text_restart: None,
             };
@@ -1231,6 +1237,8 @@ mod tests {
                     default_model_id,
                     funded: true,
                     ever_funded: true,
+
+                    web_search: Default::default(),
                 })
             })
         }
@@ -1283,7 +1291,9 @@ mod tests {
         );
         let (events, _) = tokio::sync::broadcast::channel(8);
         let (revocations, _) = tokio::sync::broadcast::channel(8);
+        let model_client = Arc::new(ModelClient::new(SecurityPolicy::default()).unwrap());
         let plane = Arc::new(CommandPlane {
+            model: Arc::clone(&model_client),
             file_quota: Arc::new(crate::commands::FileQuota::default()),
             store,
             state,
@@ -1301,9 +1311,7 @@ mod tests {
             ),
             secrets: Arc::clone(&secrets),
             channels: None,
-            assist: Assist::new(Arc::new(
-                ModelClient::new(SecurityPolicy::default()).unwrap(),
-            )),
+            assist: Assist::new(Arc::clone(&model_client)),
             suggestions: crate::commands::suggestions::SuggestionCache::new(),
             digests: crate::commands::attention::DigestCache::new(),
             identity: crate::identity::Identity::open(&home).await.unwrap(),

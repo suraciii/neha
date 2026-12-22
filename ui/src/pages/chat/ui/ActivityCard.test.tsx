@@ -731,6 +731,7 @@ describe("ActivityCard details affordance", () => {
       cache_write: 0,
       output: 0,
       reasoning: 0,
+      web_search_requests: 0,
     };
     const { view, expanded, onExpandChange } = renderCard(activity({ usage }));
     expect(view.container.querySelector("button.activity__head")).toBeNull();
@@ -1841,5 +1842,92 @@ describe("ActivityCard failure codes", () => {
       },
     );
     expect(offline.view.queryByRole("button", { name: "继续" })).toBeNull();
+  });
+});
+
+describe("ActivityCard web activity", () => {
+  it("folds a web search action's safe sources behind Sources", () => {
+    const { view } = renderCard(
+      activity({
+        actions: [
+          toolAction({
+            tool: "web_search",
+            summary: "weather in Lisbon",
+            resultHint: "2 sources",
+            sources: [
+              { title: "Lisbon weather", url: "https://weather.example/lisbon", snippet: "Sunny" },
+              { title: "Plain page", url: "http://plain.example/page" },
+              { title: "Script", url: "javascript:alert(1)" },
+            ],
+          }),
+        ],
+      }),
+      { expanded: true },
+    );
+    const row = view.container.querySelector<HTMLElement>('[data-action="a1"]');
+    expect(row?.textContent).toContain("Web search · weather in Lisbon");
+    expect(row?.textContent).toContain("2 sources");
+    const fold = view.container.querySelector<HTMLElement>(".activity__sources");
+    expect(fold).toBeTruthy();
+    fireEvent.click(fold?.querySelector("summary") as HTMLElement);
+    const links = Array.from(
+      view.container.querySelectorAll<HTMLAnchorElement>(".activity__sources a"),
+    );
+    expect(links).toHaveLength(1);
+    expect(links[0]?.getAttribute("href")).toBe("https://weather.example/lisbon");
+    expect(links[0]?.getAttribute("target")).toBe("_blank");
+    expect(links[0]?.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(fold?.textContent).toContain("Plain page");
+    expect(fold?.textContent).not.toContain("Script");
+  });
+
+  it("shows native web activities before their step's actions without duplicating", () => {
+    const { view } = renderCard(
+      activity({
+        actions: [
+          toolAction({
+            action: "a1",
+            step: 1,
+            tool: "web_fetch",
+            summary: "https://example.com/page",
+          }),
+          toolAction({ action: "a2", step: 2, tool: "read_file", summary: "notes.md" }),
+        ],
+        webActivities: [
+          {
+            step: 1,
+            activities: [
+              {
+                kind: "search",
+                queries: ["lisbon weather"],
+                sources: [{ title: "Lisbon", url: "https://example.com/lisbon" }],
+              },
+            ],
+          },
+          {
+            step: 2,
+            activities: [{ kind: "fetch", url: "https://example.com/page" }],
+          },
+        ],
+      }),
+      { expanded: true },
+    );
+    const rows = Array.from(
+      view.container.querySelectorAll<HTMLElement>(
+        ".activity__flow [data-web-activity], .activity__flow [data-action]",
+      ),
+    );
+    expect(
+      rows.map((entry) =>
+        entry.dataset.webActivity
+          ? `web:${entry.dataset.webActivity}`
+          : `action:${entry.dataset.action}`,
+      ),
+    ).toEqual(["web:search", "action:a1", "web:fetch", "action:a2"]);
+    expect(rows[0]?.textContent).toContain("Web search · lisbon weather");
+    expect(rows[0]?.textContent).toContain("1 source");
+    const fold = view.container.querySelector<HTMLElement>(".activity__sources");
+    fireEvent.click(fold?.querySelector("summary") as HTMLElement);
+    expect(fold?.querySelector("a")?.getAttribute("href")).toBe("https://example.com/lisbon");
   });
 });

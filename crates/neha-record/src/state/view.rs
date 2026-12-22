@@ -1145,6 +1145,13 @@ pub struct StepView {
     pub usage: Option<Usage>,
     /// How many tool calls the step requested.
     pub tool_calls: u32,
+    /// The web searches and page reads the Provider ran inside this step.
+    ///
+    /// The same records ride the step's reply, so a reader sees web activity
+    /// before the step's actions run; this copy keeps it after a finished Run
+    /// releases its reply history.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub web_activities: Vec<neha::model::WebActivityRecord>,
     /// The calls the step did not run, with what the Model read in place of
     /// their results.
     ///

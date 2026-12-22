@@ -251,6 +251,7 @@ export default function ModelWorkbench(
           onSearchCatalog={props.onSearchCatalog}
           onPreviewProvider={props.onPreviewProvider}
           onTestProvider={props.onTestProvider}
+          commands={props.commands}
           embedded
         />
       </Show>
@@ -264,6 +265,8 @@ export default function ModelWorkbench(
           vendors={props.vendors}
           providersStatus={props.providersStatus}
           allowPersonalProviders={props.allowPersonalProviders}
+          commands={props.commands}
+          onNote={props.onNote}
           busy={props.busy}
           failure={props.failure}
           onRefreshProviders={props.onRefreshProviders}

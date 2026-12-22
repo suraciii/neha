@@ -2555,9 +2555,9 @@ mod tests {
                  space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, origin, \
                  quiet, standing_work_id, standing_scheduled_at, status, seq, usage_seq, \
                  cwd_writable, usage_uncached_input, usage_cache_read, usage_cache_write, \
-                 usage_output, usage_reasoning, steps_json, plan_json\
+                 usage_output, usage_reasoning, usage_web_search_requests, steps_json, plan_json\
                  ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'standing_work', $8, $9, $10, $11, \
-                 $12, 0, 0, 0, 0, 0, 0, 0, '[]', '[]')",
+                 $12, 0, 0, 0, 0, 0, 0, 0, 0, '[]', '[]')",
             )
             .bind(*space.as_uuid())
             .bind(seed.run.to_string())
@@ -2581,10 +2581,10 @@ mod tests {
                  quiet, standing_work_id, standing_scheduled_at, standing_command, \
                  standing_interval, standing_generation, standing_manual, status, seq, \
                  usage_seq, cwd_writable, usage_uncached_input, usage_cache_read, \
-                 usage_cache_write, usage_output, usage_reasoning, steps_json, \
+                 usage_cache_write, usage_output, usage_reasoning, usage_web_search_requests, steps_json, \
                  plan_json\
                  ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'standing_work', $8, $9, $10, $11, \
-                 $12, $13, $14, $15, $16, 0, 0, 0, 0, 0, 0, 0, '[]', '[]')",
+                 $12, $13, $14, $15, $16, 0, 0, 0, 0, 0, 0, 0, 0, '[]', '[]')",
             )
             .bind(*space.as_uuid())
             .bind(seed.run.to_string())
@@ -2802,11 +2802,11 @@ mod tests {
                  space_id, run_id, chat_id, thread_id, bot_id, acting_id, command_id,\
                  message_id, origin, quiet, status, seq, usage_seq, cwd_writable,\
                  usage_uncached_input, usage_cache_read, usage_cache_write, usage_output,\
-                 usage_reasoning, steps_json, plan_json, delivered,\
+                 usage_reasoning, usage_web_search_requests, steps_json, plan_json, delivered,\
                  subagent_title\
-             ) VALUES (\
-                 $1, $2, $3, NULL, $4, $5, $6, $7, 'user', 0, 'running', 1, 0, 0,\
-                 0, 0, 0, 0, 0, '[]', '[]', 0, $8\
+              ) VALUES (\
+                  $1, $2, $3, NULL, $4, $5, $6, $7, 'user', 0, 'running', 1, 0, 0,\
+                  0, 0, 0, 0, 0, 0, '[]', '[]', 0, $8\
              )",
         )
         .bind(*space.as_uuid())
@@ -5420,9 +5420,10 @@ mod tests {
                      space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, \
                      origin, quiet, status, seq, usage_seq, cwd_writable, usage_uncached_input, \
                      usage_cache_read, usage_cache_write, usage_output, usage_reasoning, \
+                     usage_web_search_requests, \
                      steps_json, plan_json, delivered\
                  ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'user', 0, $8, $9, 0, 0, \
-                   0, 0, 0, 0, 0, '[]', '[]', 0)",
+                    0, 0, 0, 0, 0, 0, '[]', '[]', 0)",
             )
             .bind(*space.as_uuid())
             .bind(run.to_string())
@@ -5445,9 +5446,10 @@ mod tests {
                      space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, \
                      origin, quiet, status, seq, usage_seq, cwd_writable, usage_uncached_input, \
                      usage_cache_read, usage_cache_write, usage_output, usage_reasoning, \
+                     usage_web_search_requests, \
                      steps_json, plan_json, delivered\
                  ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'user', 0, 'failed', 5, 0, 0, \
-                   0, 0, 0, 0, 0, '[]', '[]', 0)",
+                    0, 0, 0, 0, 0, 0, '[]', '[]', 0)",
             )
             .bind(*first.as_uuid())
             .bind(old_run.to_string())
@@ -5721,6 +5723,7 @@ mod tests {
                 cache_write: 0,
                 output: 5,
                 reasoning: 0,
+                web_search_requests: 0,
             },
             cost_micro_usd: 100,
             cache_savings_micro_usd: 0,
@@ -5996,9 +5999,9 @@ mod runtime_read_tests {
                  space_id, run_id, chat_id, thread_id, bot_id, acting_id, command_id, \
                  message_id, origin, quiet, status, seq, usage_seq, cwd_writable, \
                  usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, \
-                 usage_reasoning, steps_json, plan_json, subagent, delivered\
+                 usage_reasoning, usage_web_search_requests, steps_json, plan_json, subagent, delivered\
              ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0, $10, $11, 0, 0, \
-                       0, 0, 0, 0, 0, '[]', '[]', $12, $13)",
+                        0, 0, 0, 0, 0, 0, '[]', '[]', $12, $13)",
         )
         .bind(*space.as_uuid())
         .bind(run.to_string())
@@ -6251,8 +6254,9 @@ mod runtime_read_tests {
                  space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, \
                  origin, quiet, status, seq, usage_seq, cwd_writable, usage_uncached_input, \
                  usage_cache_read, usage_cache_write, usage_output, usage_reasoning, \
+                 usage_web_search_requests, \
                  steps_json, plan_json, delivered\
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, $9, $10, 0, 0, 0, 0, 0, 0, 0, \
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, $9, $10, 0, 0, 0, 0, 0, 0, 0, 0, \
                        '[]', '[]', 0)",
         )
         .bind(*space.as_uuid())
@@ -6782,10 +6786,10 @@ mod runtime_read_tests {
                      space_id, run_id, chat_id, bot_id, acting_id, command_id, message_id, \
                      origin, standing_work_id, quiet, standing_scheduled_at, status, seq, \
                      usage_seq, cwd_writable, usage_uncached_input, usage_cache_read, \
-                     usage_cache_write, usage_output, usage_reasoning, steps_json, \
+                     usage_cache_write, usage_output, usage_reasoning, usage_web_search_requests, steps_json, \
                      plan_json, delivered\
                  ) VALUES ($1, $2, $3, $4, $5, 'cmd', 'm', 'standing_work', $6, $7, $8, $9, $10, \
-                           0, 0, 0, 0, 0, 0, 0, '[]', '[]', 0)",
+                            0, 0, 0, 0, 0, 0, 0, 0, '[]', '[]', 0)",
             )
             .bind(*target_space.as_uuid())
             .bind(run.to_string())

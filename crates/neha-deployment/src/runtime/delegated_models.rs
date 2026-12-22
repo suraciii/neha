@@ -11,6 +11,7 @@ use neha::usage::ComputePolicy;
 
 use super::seam::{DeploymentCatalog, ResolvedDeploymentModel};
 use super::*;
+use neha_record::billing::DeploymentWebSearchRuntime;
 use neha_record::state::{ModelView, ProviderView, legacy_thinking_levels};
 use neha_space::server::{
     BoxFuture, ComputeUsageDebit, DelegatedModels, DeploymentModelCatalog, DeploymentModelRuntime,
@@ -33,6 +34,7 @@ impl DeploymentRuntime {
             default_model_id: catalog.default_model_id,
             funded: catalog.funded,
             ever_funded: catalog.ever_funded,
+            web_search: catalog.web_search,
         }
     }
 
@@ -41,6 +43,18 @@ impl DeploymentRuntime {
             provider: host_provider_to_view(&resolved.provider),
             model: host_model_to_view(&resolved.model, false),
             api_key: resolved.api_key,
+        }
+    }
+
+    fn web_search_runtime(
+        resolved: super::seam::ResolvedDeploymentWebSearch,
+    ) -> DeploymentWebSearchRuntime {
+        DeploymentWebSearchRuntime {
+            provider_id: Id::from_deterministic(0, &[b"deployment-web-search"]),
+            provider_name: resolved.provider_name,
+            base_url: resolved.base_url,
+            api_key: resolved.api_key,
+            price_per_1k_micro_usd: resolved.price_per_1k_micro_usd,
         }
     }
 }
@@ -61,6 +75,16 @@ impl DelegatedModels for DeploymentRuntime {
         Box::pin(async move {
             let resolved = self.cp.delegated_resolve_runtime(model_id).await?;
             Ok(resolved.map(Self::resolved_view))
+        })
+    }
+
+    fn resolve_web_search_runtime(
+        &self,
+        _space_id: Id,
+    ) -> BoxFuture<'_, Result<Option<DeploymentWebSearchRuntime>, String>> {
+        Box::pin(async move {
+            let resolved = self.cp.delegated_web_search_runtime().await?;
+            Ok(resolved.map(Self::web_search_runtime))
         })
     }
 
@@ -150,6 +174,25 @@ fn host_model_to_view(model: &HostModelRecord, is_default: bool) -> ModelView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deployment_search_uses_the_deterministic_ledger_provider() {
+        let runtime = DeploymentRuntime::web_search_runtime(
+            super::super::seam::ResolvedDeploymentWebSearch {
+                base_url: "https://api.deepseek.com/v1".to_owned(),
+                api_key: "sk-test".to_owned(),
+                provider_name: "DeepSeek Search".to_owned(),
+                price_per_1k_micro_usd: Some(750_000),
+            },
+        );
+        assert_eq!(
+            runtime.provider_id,
+            Id::from_deterministic(0, &[b"deployment-web-search"])
+        );
+        assert_eq!(runtime.provider_name, "DeepSeek Search");
+        assert_eq!(runtime.base_url, "https://api.deepseek.com/v1");
+        assert_eq!(runtime.price_per_1k_micro_usd, Some(750_000));
+    }
 
     fn provider(name: &str, vendor: Option<&str>) -> HostProviderRecord {
         HostProviderRecord {

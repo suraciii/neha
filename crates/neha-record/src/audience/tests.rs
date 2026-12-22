@@ -710,6 +710,7 @@ fn reference_rule(kind: EventKind) -> Kind {
         | EventKind::NotificationMuted
         | EventKind::UserInFlightMode
         | EventKind::UserApprovalMode
+        | EventKind::UserWebSearchSet
         | EventKind::UserPrimaryBotSet
         | EventKind::ApprovalExceptionAdded
         | EventKind::ApprovalExceptionRemoved
@@ -719,7 +720,7 @@ fn reference_rule(kind: EventKind) -> Kind {
 
 #[test]
 fn every_event_kind_has_one_reference_rule() {
-    assert_eq!(EventKind::ALL.len(), 132);
+    assert_eq!(EventKind::ALL.len(), 133);
     for kind in EventKind::ALL {
         assert_eq!(of(*kind), reference_rule(*kind), "{kind:?}");
     }

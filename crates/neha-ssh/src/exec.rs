@@ -431,6 +431,7 @@ fn unknown(message: impl Into<String>) -> ActionResult {
         status: ActionStatus::Unknown,
         output: ToolOutput::full(message.clone()),
         error: Some(message),
+        usage: Box::new(neha::usage::Usage::default()),
     }
 }
 

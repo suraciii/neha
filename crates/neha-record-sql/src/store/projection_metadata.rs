@@ -281,23 +281,30 @@ pub async fn verify_space_record(exec: &mut DbExec<'_>) -> Result<SpaceVerifyRep
 pub async fn load_hot_projection_rows(
     exec: &mut DbExec<'_>,
 ) -> Result<HotProjectionRows, StoreError> {
-    load_hot_projection_rows_inner(exec, false, false).await
+    load_hot_projection_rows_inner(exec, false, false, true).await
 }
 
 async fn load_hot_projection_rows_inner(
     exec: &mut DbExec<'_>,
     skip_approval_exceptions: bool,
     skip_labs_overrides: bool,
+    include_web_search: bool,
 ) -> Result<HotProjectionRows, StoreError> {
     let mut rows = HotProjectionRows::default();
     Box::pin(load_hot_run_children(exec, &mut rows)).await?;
     Box::pin(load_hot_runtime_entities(exec, &mut rows)).await?;
-    Box::pin(load_hot_config_entities(exec, &mut rows)).await?;
+    Box::pin(load_hot_config_entities(
+        exec,
+        &mut rows,
+        include_web_search,
+    ))
+    .await?;
     Box::pin(load_hot_pref_and_consent_entities(
         exec,
         &mut rows,
         skip_approval_exceptions,
         skip_labs_overrides,
+        include_web_search,
     ))
     .await?;
     Box::pin(load_hot_active_run_entities(exec, &mut rows)).await?;
@@ -659,15 +666,21 @@ async fn load_hot_runtime_entities(
 async fn load_hot_config_entities(
     exec: &mut DbExec<'_>,
     rows: &mut HotProjectionRows,
+    include_web_search: bool,
 ) -> Result<(), StoreError> {
     let mut space_settings_q = exec.sql();
     space_settings_q
         .push(
             "SELECT singleton, default_thinking, review_model_id, welcome_bot_setting, \
              standing_work_paused, allow_personal_providers_setting, desktop_quotas_json, \
-             user_order_json, computer_order_json, group_order_json, updated_seq \
-             FROM space_settings",
+             user_order_json, computer_order_json, group_order_json, updated_seq",
         )
+        .push(if include_web_search {
+            ", web_search_json"
+        } else {
+            ""
+        })
+        .push(" FROM space_settings")
         .where_space_only()
         .push(" ORDER BY singleton ASC");
     let space_settings = exec
@@ -688,6 +701,11 @@ async fn load_hot_config_entities(
                 computer_order_json: row.get_str("computer_order_json")?,
                 group_order_json: row.get_str("group_order_json")?,
                 updated_seq: row.get_i64("updated_seq")?,
+                web_search_json: if include_web_search {
+                    row.get_opt_str("web_search_json")?
+                } else {
+                    None
+                },
             })
         })
         .collect::<Result<Vec<_>, sqlx::Error>>()?;
@@ -963,13 +981,20 @@ async fn load_hot_pref_and_consent_entities(
     rows: &mut HotProjectionRows,
     skip_approval_exceptions: bool,
     skip_labs_overrides: bool,
+    include_web_search: bool,
 ) -> Result<(), StoreError> {
     let mut user_prefs_q = exec.sql();
     user_prefs_q
         .push(
             "SELECT user_id, in_flight_mode, approval_mode, primary_bot_id, \
-             primary_bot_initialized FROM user_preferences",
+             primary_bot_initialized",
         )
+        .push(if include_web_search {
+            ", web_search_json"
+        } else {
+            ""
+        })
+        .push(" FROM user_preferences")
         .where_space_only()
         .push(" ORDER BY user_id ASC");
     let user_preferences = exec
@@ -983,6 +1008,11 @@ async fn load_hot_pref_and_consent_entities(
                 approval_mode: row.get_opt_str("approval_mode")?,
                 primary_bot_id: row.get_opt_str("primary_bot_id")?,
                 primary_bot_initialized: row.get_int("primary_bot_initialized")?,
+                web_search_json: if include_web_search {
+                    row.get_opt_str("web_search_json")?
+                } else {
+                    None
+                },
             })
         })
         .collect::<Result<Vec<_>, sqlx::Error>>()?;
@@ -1366,7 +1396,7 @@ pub async fn read_projection_metadata(
         .into_iter()
         .map(|row| row.col_str(0))
         .collect::<Result<HashSet<String>, sqlx::Error>>()?;
-    // A current schema 65 Space requires every projection table. The offline
+    // A current schema 66 Space requires every projection table. The offline
     // migrator also reads trusted schema 64 SQLite sources, whose projections
     // predate the additive schema 65 `bot_template_links` table: that table
     // starts empty on the target and must not fail the source read.
@@ -1402,6 +1432,8 @@ pub async fn read_projection_metadata(
                 exec,
                 skip_approval_exceptions,
                 skip_labs_overrides,
+                sqlite_version
+                    .is_none_or(|version| version >= neha::schema::WEB_SEARCH_SCHEMA_VERSION),
             ))
             .await?,
         );

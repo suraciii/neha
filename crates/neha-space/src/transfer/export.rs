@@ -2584,7 +2584,7 @@ mod tests {
             name: "Source Space".to_owned(),
             address: "source".to_owned(),
             schema_version: SCHEMA_VERSION,
-            host_schema_version: 17,
+            host_schema_version: 18,
         }
     }
 
@@ -3999,7 +3999,7 @@ mod tests {
             name: "Source Space".to_owned(),
             address: "source".to_owned(),
             schema_version: SCHEMA_VERSION,
-            host_schema_version: 17,
+            host_schema_version: 18,
         };
         let raw = |manifest: Option<&str>| RawSourceMeta {
             schema_version: SCHEMA_VERSION,
@@ -4136,7 +4136,7 @@ mod tests {
             name: String::new(),
             address: String::new(),
             schema_version: SCHEMA_VERSION,
-            host_schema_version: 17,
+            host_schema_version: 18,
         };
         let summary = export_sqlite_snapshot(&db_path, &dir.path().join("absent"), &meta, &out)
             .await
@@ -4316,7 +4316,7 @@ mod tests {
                 name: "PG Space".to_owned(),
                 address: String::new(),
                 schema_version: SCHEMA_VERSION,
-                host_schema_version: 17,
+                host_schema_version: 18,
             };
             let summary = export_postgres_snapshot(pool.as_ref(), space_id, &blobs, &meta, &out)
                 .await

@@ -2,12 +2,13 @@
 
 use neha::id::Id;
 use neha::seq::Seq;
+use neha::surface::StoredWebSearchConfig;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::RegistrationMode;
 
-/// Global Deployment hosted-Model billing and admission configuration.
+/// Global Deployment web-search, hosted-Model billing, and admission configuration.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "host.ts")]
 pub struct HostDeploymentConfig {
@@ -33,6 +34,11 @@ pub struct HostDeploymentConfig {
     pub registration_mode: Option<RegistrationMode>,
     /// Operator override for the Space quota granted to self-registered Accounts.
     pub default_space_quota: Option<u32>,
+    /// Deployment web-search configuration. The sealed API key is deliberately
+    /// absent from this public wire shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub web_search: Option<StoredWebSearchConfig>,
     /// Last update timestamp in Unix microseconds.
     pub updated_at: i64,
 }

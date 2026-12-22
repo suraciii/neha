@@ -54,8 +54,9 @@ pub const CROSS_SPACE_SCAN_FUNCTIONS: [&str; 3] = [
 ///
 /// The supported rollout window is N-2: every supported baseline already
 /// contains the contracted schema 62 tables and index plus the schema 63
-/// `digest_watermarks` table, so only the additive schema 64 `p2p_peers` and
-/// schema 65 `bot_template_links` tables are installed by `--expand`.
+/// `digest_watermarks` table and schema 64 `p2p_peers` table, so only the
+/// additive schema 65 `bot_template_links` objects and schema 66 web-search
+/// columns are installed by `--expand`.
 pub const OLDEST_SUPPORTED_SPACE_VERSION: i64 = SCHEMA_VERSION - 2;
 
 /// Every retired Space table that may still exist on pre-contract databases.
@@ -629,12 +630,21 @@ const V65_SCHEMA: &[&str] = &[
     "CREATE UNIQUE INDEX IF NOT EXISTS bot_template_links_token ON bot_template_links(space_id, token_hash)",
     "ALTER TABLE bots ADD COLUMN IF NOT EXISTS starter_prompts_json TEXT",
 ];
+
+/// The additive schema 66 web-search configuration and usage columns, also
+/// used by `--expand`. API keys never enter these JSON columns.
+const V66_SCHEMA: &[&str] = &[
+    "ALTER TABLE space_settings ADD COLUMN IF NOT EXISTS web_search_json TEXT",
+    "ALTER TABLE user_preferences ADD COLUMN IF NOT EXISTS web_search_json TEXT",
+    "ALTER TABLE runs ADD COLUMN IF NOT EXISTS usage_web_search_requests BIGINT NOT NULL DEFAULT 0",
+    "ALTER TABLE usage_records ADD COLUMN IF NOT EXISTS web_search_requests BIGINT NOT NULL DEFAULT 0",
+];
 /// Every baseline DDL group installed by a fresh Space schema at the oldest
 /// supported core baseline (schema 62).
 ///
-/// The schema 63 `digest_watermarks`, schema 64 `p2p_peers`, and schema 65
-/// `bot_template_links` tables stay additive so `--expand` can install them on
-/// an N-1/N-2 database.
+/// The schema 63 `digest_watermarks` and schema 64 `p2p_peers` tables plus the
+/// schema 65 `bot_template_links` objects stay additive so `--expand` can
+/// install the schema 65/66 rollout objects on an N-1/N-2 database.
 static BASELINE_SPACE_DDL: &[&[&str]] = &[
     SPACE_SCHEMA,
     V37_SCHEMA,
@@ -1225,6 +1235,9 @@ static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
         push(statement);
     }
     for statement in V65_SCHEMA {
+        push(statement);
+    }
+    for statement in V66_SCHEMA {
         push(statement);
     }
     for statement in BASELINE_SPACE_INDEXES {
@@ -1859,12 +1872,13 @@ pub async fn verify_existing_space_objects_in_tx(
     if !v63_schema_present(connection).await?
         || !v64_schema_present(connection).await?
         || !v65_schema_present(connection).await?
+        || !v66_schema_present(connection).await?
         || !clean_space_indexes_valid(connection).await?
     {
         return Err(SchemaError::Database(
             sqlx::Error::Configuration(
                 format!(
-                    "the PostgreSQL schema {space} baseline is missing schema 63/64/65 objects or valid clean indexes; run migrate-schema --expand before startup"
+                    "the PostgreSQL schema {space} baseline is missing schema 63/64/65/66 objects or valid clean indexes; run migrate-schema --expand before startup"
                 )
                 .into(),
             )
@@ -1882,6 +1896,7 @@ pub async fn upgrade_space_tables_in_tx(connection: &mut PgConnection) -> Result
     ensure_v63_schema(connection).await?;
     ensure_v64_schema(connection).await?;
     ensure_v65_schema(connection).await?;
+    ensure_v66_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -1907,6 +1922,7 @@ pub async fn expand_space_in_tx(connection: &mut PgConnection) -> Result<(), Sch
     ensure_v63_schema(connection).await?;
     ensure_v64_schema(connection).await?;
     ensure_v65_schema(connection).await?;
+    ensure_v66_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -1930,6 +1946,7 @@ pub async fn converge_space_tables_in_tx(connection: &mut PgConnection) -> Resul
     ensure_v63_schema(connection).await?;
     ensure_v64_schema(connection).await?;
     ensure_v65_schema(connection).await?;
+    ensure_v66_schema(connection).await?;
     for statement in BASELINE_SPACE_INDEXES {
         sqlx::query(statement)
             .execute(&mut *connection)
@@ -2648,8 +2665,9 @@ pub async fn table_version(
 ///
 /// The additive schema 63 `digest_watermarks`, schema 64 `p2p_peers`, and
 /// schema 65 `bot_template_links` tables are gated separately by
-/// [`v63_schema_present`], [`v64_schema_present`], and [`v65_schema_present`]
-/// so unexpanded N-1/N-2 databases report the exact rollout requirement.
+/// [`v63_schema_present`], [`v64_schema_present`], and [`v65_schema_present`];
+/// schema 66 columns are gated by [`v66_schema_present`] so unexpanded
+/// N-1/N-2 databases report the exact rollout requirement.
 pub async fn space_tables_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
     let mut required: Vec<&str> = SPACE_TABLES
         .iter()
@@ -2971,6 +2989,37 @@ pub async fn v65_schema_present(connection: &mut PgConnection) -> Result<bool, S
         return Ok(false);
     }
     unique_index_valid(connection, "bot_template_links", "bot_template_links_token").await
+}
+
+/// Creates the additive schema 66 web-search configuration and usage columns
+/// without changing the physical baseline version.
+pub(super) async fn ensure_v66_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    if !table_exists(connection, "events").await? {
+        return Ok(());
+    }
+    for statement in V66_SCHEMA {
+        sqlx::query(*statement)
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
+    Ok(())
+}
+
+/// Checks whether all four schema 66 columns are present and accessible to the
+/// active role.
+pub async fn v66_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
+    for (table, column) in [
+        ("space_settings", "web_search_json"),
+        ("user_preferences", "web_search_json"),
+        ("runs", "usage_web_search_requests"),
+        ("usage_records", "web_search_requests"),
+    ] {
+        if !column_exists(connection, table, column).await? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 pub async fn check_version(
@@ -3835,7 +3884,7 @@ mod tests {
         V45_SCHEMA, V46_APPROVALS_RUN_INDEX, V46_FILE_SCOPES_NAME_TRGM_INDEX,
         V46_FILES_NAME_TRGM_INDEX, V46_MESSAGES_TEXT_TRGM_INDEX, V46_RUNS_CHAT_THREAD_INDEX,
         V46_RUNS_SUBAGENT_PARENT_INDEX, V50_SCHEMA, V51_SCHEMA, V52_SCHEMA, V56_SCHEMA, V58_SCHEMA,
-        V59_SCHEMA, V60_SCHEMA, V61_SCHEMA, V63_SCHEMA, V64_SCHEMA, V65_SCHEMA,
+        V59_SCHEMA, V60_SCHEMA, V61_SCHEMA, V63_SCHEMA, V64_SCHEMA, V65_SCHEMA, V66_SCHEMA,
     };
 
     type RlsSnapshotRow = (String, String, String, bool, bool, String, String, String);
@@ -3879,8 +3928,8 @@ mod tests {
 
     /// One isolated schema verifies fresh-baseline RLS/retirement invariants
     /// and confirms that an unexpanded oldest-supported baseline refuses
-    /// startup until `expand_space_in_tx` installs the missing schema 62 index
-    /// and schema 64/65 tables.
+    /// startup until `expand_space_in_tx` installs the missing schema 65
+    /// objects and schema 66 columns.
     #[tokio::test]
     async fn postgres_version_contracts_guard_expand_and_preserve_legacy_baselines() {
         let Some(url) = crate::postgres::test_database_url() else {
@@ -3893,6 +3942,7 @@ mod tests {
 
         assert_v51_core_tables_rls_and_cursor_retirement(&admin).await;
         assert_missing_expanded_objects_require_expand(&runtime, &admin).await;
+        assert_v66_probe_refuses_gaps(&admin).await;
         assert_v65_probe_refuses_gaps(&admin).await;
         assert_baseline_catalog_probe_refuses_gaps(&runtime, &admin).await;
 
@@ -3992,6 +4042,7 @@ mod tests {
                 .chain(V63_SCHEMA)
                 .chain(V64_SCHEMA)
                 .chain(V65_SCHEMA)
+                .chain(V66_SCHEMA)
                 .find(|statement| {
                     let prefix = format!("CREATE TABLE IF NOT EXISTS {table} (");
                     statement.starts_with(&prefix)
@@ -4147,6 +4198,7 @@ mod tests {
             .chain(V63_SCHEMA)
             .chain(V64_SCHEMA)
             .chain(V65_SCHEMA)
+            .chain(V66_SCHEMA)
             .copied()
             .collect();
         let mut postgres_space_tables = postgres_tables(&pg_table_statements);
@@ -4386,11 +4438,7 @@ mod tests {
             .execute(&mut *connection)
             .await
             .unwrap();
-        sqlx::query("DROP INDEX IF EXISTS runs_active_bot_chat")
-            .execute(&mut *connection)
-            .await
-            .unwrap();
-        for table in V64_TABLES.into_iter().chain(V65_TABLES) {
+        for table in V65_TABLES {
             sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
                 .execute(&mut *connection)
                 .await
@@ -4400,6 +4448,17 @@ mod tests {
             .execute(&mut *connection)
             .await
             .unwrap();
+        for statement in [
+            "ALTER TABLE space_settings DROP COLUMN web_search_json",
+            "ALTER TABLE user_preferences DROP COLUMN web_search_json",
+            "ALTER TABLE runs DROP COLUMN usage_web_search_requests",
+            "ALTER TABLE usage_records DROP COLUMN web_search_requests",
+        ] {
+            sqlx::query(statement)
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+        }
         drop(connection);
         let error = crate::postgres::verify_schema_versions(runtime)
             .await
@@ -4420,25 +4479,29 @@ mod tests {
         let mut connection = admin.acquire().await.unwrap();
         assert!(
             super::space_tables_present(&mut connection).await.unwrap(),
-            "startup must leave the schema 63 baseline tables in place"
+            "startup must leave the schema 64 baseline tables in place"
         );
         assert!(
             super::baseline_space_catalog_present(&mut connection)
                 .await
                 .unwrap(),
-            "startup must leave the schema 63 baseline catalog in place"
+            "startup must leave the schema 64 baseline catalog in place"
         );
         assert!(
             super::v63_schema_present(&mut connection).await.unwrap(),
             "startup must keep the schema 63 digest_watermarks table"
         );
         assert!(
-            !super::v64_schema_present(&mut connection).await.unwrap(),
-            "startup must not add the missing schema 64 table"
+            super::v64_schema_present(&mut connection).await.unwrap(),
+            "startup must keep the schema 64 p2p_peers table"
         );
         assert!(
             !super::v65_schema_present(&mut connection).await.unwrap(),
             "startup must not add the missing schema 65 objects"
+        );
+        assert!(
+            !super::v66_schema_present(&mut connection).await.unwrap(),
+            "startup must not add the missing schema 66 columns"
         );
 
         // The explicit owner-side expand remains the repair path. It must not
@@ -4451,11 +4514,51 @@ mod tests {
         assert!(super::v63_schema_present(&mut connection).await.unwrap());
         assert!(super::v64_schema_present(&mut connection).await.unwrap());
         assert!(super::v65_schema_present(&mut connection).await.unwrap());
+        assert!(super::v66_schema_present(&mut connection).await.unwrap());
         assert!(
             super::clean_space_indexes_valid(&mut connection)
                 .await
                 .unwrap()
         );
+    }
+
+    async fn assert_v66_probe_refuses_gaps(admin: &sqlx::PgPool) {
+        let mut connection = admin.acquire().await.unwrap();
+        for (table, column, definition) in [
+            ("space_settings", "web_search_json", "TEXT"),
+            ("user_preferences", "web_search_json", "TEXT"),
+            (
+                "runs",
+                "usage_web_search_requests",
+                "BIGINT NOT NULL DEFAULT 0",
+            ),
+            (
+                "usage_records",
+                "web_search_requests",
+                "BIGINT NOT NULL DEFAULT 0",
+            ),
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "ALTER TABLE {table} DROP COLUMN {column}"
+            )))
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+            assert!(
+                !super::v66_schema_present(&mut connection).await.unwrap(),
+                "schema 66 probe accepted missing {table}.{column}"
+            );
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "ALTER TABLE {table} ADD COLUMN {column} {definition}"
+            )))
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+            assert!(
+                super::v66_schema_present(&mut connection).await.unwrap(),
+                "schema 66 probe rejected restored {table}.{column}"
+            );
+        }
     }
 
     async fn assert_v65_probe_refuses_gaps(admin: &sqlx::PgPool) {

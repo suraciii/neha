@@ -2734,6 +2734,8 @@ fn a_replayed_step_names_the_tool_as_the_model_did() {
         }],
         usage: None,
         decision: None,
+
+        web_activities: Vec::new(),
     };
     let action = neha_record::state::ActionView {
         id: Id::new(),
@@ -2841,6 +2843,8 @@ fn a_replayed_step_replays_a_servers_plan_named_tool_as_an_action() {
         }],
         usage: None,
         decision: None,
+
+        web_activities: Vec::new(),
     };
     let action = neha_record::state::ActionView {
         id: Id::new(),
@@ -2920,6 +2924,8 @@ fn a_completed_step_replays_the_calls_it_did_not_run() {
         ],
         usage: None,
         decision: None,
+
+        web_activities: Vec::new(),
     };
     let screenshot = neha_record::state::ActionView {
         id: Id::new(),
@@ -3009,6 +3015,8 @@ fn a_replayed_step_replays_a_plan_call_from_before_the_tool_existed() {
         }],
         usage: None,
         decision: None,
+
+        web_activities: Vec::new(),
     };
     let action = neha_record::state::ActionView {
         id: Id::new(),
@@ -3912,6 +3920,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
             api_key: String::new(),
             model: "test-model".to_owned(),
             provider: "test-provider".to_owned(),
+            vendor: None,
             provider_scope: neha::usage::ProviderScope::Space,
             protocol: neha::surface::ProviderProtocol::ChatCompletions,
             thinking: None,
@@ -7487,6 +7496,8 @@ mod read_details {
                 usage: None,
                 tool_calls: 1,
                 skipped: Vec::new(),
+
+                web_activities: Vec::new(),
             });
         }
         details.replace_run(&run);
@@ -8013,6 +8024,8 @@ mod read_details {
                 usage: None,
                 tool_calls: 250,
                 skipped: Vec::new(),
+
+                web_activities: Vec::new(),
             });
         }
         details.replace_run(&run);
@@ -8074,6 +8087,8 @@ mod read_details {
             usage: None,
             tool_calls: 250,
             skipped: Vec::new(),
+
+            web_activities: Vec::new(),
         });
         details.replace_run(&run);
 
@@ -8261,6 +8276,8 @@ mod read_details {
                 cache_write: 3,
                 output: 4,
                 reasoning: 5,
+
+                web_search_requests: 0,
             });
             details
                 .record_run_at(
@@ -9017,6 +9034,8 @@ mod read_details {
             cache_write: 30,
             output: 40,
             reasoning: 50,
+
+            web_search_requests: 0,
         });
         details.record_run(&run, true).await;
 
@@ -9244,7 +9263,8 @@ mod read_details {
                         cache_write: 30,
                         output: 40,
                         reasoning: 50,
-                    },
+
+                        web_search_requests: 0,},
                     "error": null,
                 }),
             )
@@ -9404,6 +9424,7 @@ mod read_details {
                 "cache_write": 30,
                 "output": 40,
                 "reasoning": 50,
+                "web_search_requests": 0,
             }),
             "the trace carries the Run's usage breakdown for the header's token detail"
         );
@@ -9553,6 +9574,8 @@ mod read_details {
             usage: None,
             tool_calls: 1,
             skipped: Vec::new(),
+
+            web_activities: Vec::new(),
         });
         // A closing Step that only wrote the reply's text records no call.
         run.steps.push(StepView {
@@ -9560,6 +9583,8 @@ mod read_details {
             usage: None,
             tool_calls: 0,
             skipped: Vec::new(),
+
+            web_activities: Vec::new(),
         });
         details.replace_run(&run);
         let trace = details
@@ -9724,6 +9749,8 @@ mod read_details {
             usage: None,
             tool_calls: 250,
             skipped: Vec::new(),
+
+            web_activities: Vec::new(),
         });
         details.replace_run(&run);
 

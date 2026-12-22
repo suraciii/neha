@@ -1066,6 +1066,7 @@ fn unknown(message: impl Into<String>) -> ActionResult {
         status: ActionStatus::Unknown,
         output: ToolOutput::full(message.clone()),
         error: Some(message),
+        usage: Box::new(neha::usage::Usage::default()),
     }
 }
 
@@ -1076,6 +1077,7 @@ fn timed_out(message: impl Into<String>) -> ActionResult {
         status: ActionStatus::TimedOut,
         output: ToolOutput::full(message.clone()),
         error: Some(message),
+        usage: Box::new(neha::usage::Usage::default()),
     }
 }
 

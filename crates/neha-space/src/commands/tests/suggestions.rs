@@ -1168,6 +1168,8 @@ impl DelegatedModels for HostedVisionModels {
                 default_model_id,
                 funded: true,
                 ever_funded: true,
+
+                web_search: Default::default(),
             })
         })
     }

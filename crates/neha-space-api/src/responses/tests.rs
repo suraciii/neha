@@ -59,6 +59,19 @@ fn every_command_variant_has_a_declared_result() {
                     .expect("the map answers space_review_model_set");
                 "space_review_model_set"
             }
+            CommandCall::WebSearchGet => {
+                result_type("web_search_get").expect("the map answers web_search_get");
+                "web_search_get"
+            }
+            CommandCall::SpaceWebSearchSet { .. } => {
+                result_type("space_web_search_set").expect("the map answers space_web_search_set");
+                "space_web_search_set"
+            }
+            CommandCall::PersonalWebSearchSet { .. } => {
+                result_type("personal_web_search_set")
+                    .expect("the map answers personal_web_search_set");
+                "personal_web_search_set"
+            }
             CommandCall::PresenceReport { .. } => {
                 result_type("presence_report").expect("the map answers presence_report");
                 "presence_report"

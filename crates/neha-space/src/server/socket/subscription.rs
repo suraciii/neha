@@ -1289,6 +1289,7 @@ mod tests {
             EventKind::NotificationMuted,
             EventKind::UserInFlightMode,
             EventKind::UserApprovalMode,
+            EventKind::UserWebSearchSet,
             EventKind::UserPrimaryBotSet,
             EventKind::ApprovalExceptionAdded,
             EventKind::ApprovalExceptionRemoved,

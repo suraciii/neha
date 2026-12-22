@@ -492,6 +492,9 @@ export class FakeCommands {
       case "space_quota_default_set":
       case "space_quota_member_set":
       case "space_quotas_update":
+      case "web_search_get":
+      case "space_web_search_set":
+      case "personal_web_search_set":
       case "user_set_role":
       case "user_transfer":
       case "subagent_list":

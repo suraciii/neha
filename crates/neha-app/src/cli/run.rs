@@ -738,6 +738,7 @@ mod tests {
             usage: None,
             reasoning: None,
             actions,
+            web_activities: Vec::new(),
         }
     }
 
@@ -791,6 +792,8 @@ mod tests {
             cache_write,
             output,
             reasoning: 0,
+
+            web_search_requests: 0,
         }
     }
 

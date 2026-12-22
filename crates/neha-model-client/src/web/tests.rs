@@ -1,0 +1,378 @@
+use std::time::Duration;
+
+use neha::model::{NativeWebSearchSpec, WebActivityKind};
+use neha::surface::ProviderProtocol;
+use serde_json::json;
+
+use super::activity::{WebActivityCollector, reported_search_requests};
+use super::*;
+use crate::{ChatRequest, ModelError, tests::request};
+
+fn native_request(
+    vendor: &'static str,
+    base_url: &'static str,
+    protocol: ProviderProtocol,
+    model: &'static str,
+) -> ChatRequest<'static> {
+    let mut request = request(base_url, "sk-test");
+    request.vendor = Some(vendor);
+    request.protocol = protocol;
+    request.model = model;
+    request.provider = Box::leak(vendor.to_owned().into_boxed_str());
+    request.native_web_search = Some(NativeWebSearchSpec {
+        enable_search: true,
+        enable_fetch: true,
+        max_uses: 6,
+    });
+    request
+}
+
+#[test]
+fn native_capability_matrix_requires_an_official_direct_host() {
+    let cases = [
+        (
+            "deepseek",
+            "https://api.deepseek.com/v1",
+            "deepseek-flash",
+            ProviderProtocol::ChatCompletions,
+            true,
+            true,
+            NativeSearchCost::Free,
+            NativeSearchStrategy::ServerTools,
+        ),
+        (
+            "openai",
+            "https://api.openai.com/v1",
+            "gpt-5",
+            ProviderProtocol::OpenAiResponses,
+            true,
+            false,
+            NativeSearchCost::Paid,
+            NativeSearchStrategy::ServerTools,
+        ),
+        (
+            "anthropic",
+            "https://api.anthropic.com/v1",
+            "claude-sonnet-4",
+            ProviderProtocol::AnthropicMessages,
+            true,
+            false,
+            NativeSearchCost::Paid,
+            NativeSearchStrategy::ServerTools,
+        ),
+        (
+            "alibaba-cn",
+            "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            "qwen3-max",
+            ProviderProtocol::ChatCompletions,
+            true,
+            false,
+            NativeSearchCost::Paid,
+            NativeSearchStrategy::TopLevel,
+        ),
+        (
+            "zai",
+            "https://open.bigmodel.cn/api/paas/v4",
+            "glm-4.7",
+            ProviderProtocol::ChatCompletions,
+            true,
+            false,
+            NativeSearchCost::Paid,
+            NativeSearchStrategy::ServerTools,
+        ),
+        (
+            "moonshotai",
+            "https://api.moonshot.cn/v1",
+            "kimi-k2",
+            ProviderProtocol::ChatCompletions,
+            true,
+            false,
+            NativeSearchCost::Paid,
+            NativeSearchStrategy::SeparateApi,
+        ),
+    ];
+    for (vendor, base, model, protocol, search, fetch, cost, strategy) in cases {
+        let capability = native_search_capability(protocol, Some(vendor), None, base, model);
+        assert_eq!(capability.supports_search, search, "{vendor}");
+        assert_eq!(capability.supports_fetch, fetch, "{vendor}");
+        assert_eq!(capability.per_call_cost, cost, "{vendor}");
+        assert_eq!(capability.strategy, strategy, "{vendor}");
+        let proxied = native_search_capability(
+            protocol,
+            Some(vendor),
+            None,
+            "https://proxy.example/v1",
+            model,
+        );
+        assert_eq!(proxied, NativeSearchCapability::default(), "{vendor}");
+    }
+
+    assert!(
+        native_search_capability(
+            ProviderProtocol::OpenAiResponses,
+            None,
+            Some("openai"),
+            "https://api.openai.com/v1",
+            "gpt-5",
+        )
+        .supports_search,
+    );
+    assert_eq!(
+        native_search_capability(
+            ProviderProtocol::AnthropicMessages,
+            Some("deepseek"),
+            None,
+            "https://api.deepseek.com/anthropic/v1",
+            "deepseek-flash",
+        ),
+        NativeSearchCapability::default(),
+        "the Anthropic-shaped DeepSeek endpoint is not ratified yet"
+    );
+
+    let kimi = native_request(
+        "moonshotai",
+        "https://api.moonshot.cn/v1",
+        ProviderProtocol::ChatCompletions,
+        "kimi-k2",
+    );
+    assert_eq!(
+        capability_for(&kimi).strategy,
+        NativeSearchStrategy::SeparateApi
+    );
+    assert!(
+        native_tools(&kimi).is_empty(),
+        "Kimi never gets a recursive $web_search tool"
+    );
+    assert!(!native_fields_enabled(&kimi));
+}
+
+#[test]
+fn native_fields_are_never_offered_when_tools_are_disabled() {
+    for (vendor, base, protocol, model) in [
+        (
+            "deepseek",
+            "https://api.deepseek.com/v1",
+            ProviderProtocol::ChatCompletions,
+            "deepseek-flash",
+        ),
+        (
+            "openai",
+            "https://api.openai.com/v1",
+            ProviderProtocol::OpenAiResponses,
+            "gpt-5",
+        ),
+        (
+            "anthropic",
+            "https://api.anthropic.com/v1",
+            ProviderProtocol::AnthropicMessages,
+            "claude-sonnet-4",
+        ),
+        (
+            "alibaba-cn",
+            "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            ProviderProtocol::ChatCompletions,
+            "qwen3-max",
+        ),
+        (
+            "zhipuai",
+            "https://open.bigmodel.cn/api/paas/v4",
+            ProviderProtocol::ChatCompletions,
+            "glm-4.7",
+        ),
+    ] {
+        let mut request = native_request(vendor, base, protocol, model);
+        request.disable_tools = true;
+        assert!(!native_fields_enabled(&request), "{vendor}");
+        assert!(native_tools(&request).is_empty(), "{vendor}");
+        assert!(!native_top_level_enabled(&request), "{vendor}");
+    }
+}
+
+#[test]
+fn a_native_refusal_is_remembered_per_provider_base_and_model() {
+    let request = native_request(
+        "deepseek",
+        "https://api.deepseek.com/v1",
+        ProviderProtocol::ChatCompletions,
+        "deepseek-flash",
+    );
+    let error = ModelError::Request {
+        status: 400,
+        detail: "other tools cannot be used together with deepseek_web_search".to_owned(),
+        body: json!({
+            "error": {
+                "code": "invalid_request_error",
+                "message": "other tools cannot be used together with deepseek_web_search, deepseek_read_url yet"
+            }
+        })
+        .to_string(),
+    };
+    assert!(rejects_native_fields(&error, &request));
+    assert!(!rejects_native_fields(&error, &{
+        let mut unrelated = native_request(
+            "deepseek",
+            "https://api.deepseek.com/v1",
+            ProviderProtocol::ChatCompletions,
+            "deepseek-flash",
+        );
+        unrelated.native_web_search = None;
+        unrelated
+    }));
+
+    remember_native_refusal(&request);
+    assert!(native_search_is_blocked(
+        "deepseek",
+        "https://api.deepseek.com/v1/",
+        "deepseek-flash"
+    ));
+    assert!(!native_fields_enabled(&request));
+    assert!(!native_search_is_blocked(
+        "deepseek",
+        "https://api.deepseek.com/v1",
+        "deepseek-chat"
+    ));
+    assert!(!native_search_is_blocked(
+        "another-provider",
+        "https://api.deepseek.com/v1",
+        "deepseek-flash"
+    ));
+    clear_native_search_block("deepseek", "https://api.deepseek.com/v1", "deepseek-flash");
+    assert!(native_fields_enabled(&request));
+
+    block_native_search(
+        "ttl-test",
+        "https://api.deepseek.com",
+        "model",
+        Duration::ZERO,
+    );
+    assert!(native_search_is_blocked(
+        "ttl-test",
+        "https://api.deepseek.com",
+        "model"
+    ));
+    clear_native_search_block("ttl-test", "https://api.deepseek.com", "model");
+}
+
+#[test]
+fn deepseek_tools_urls_normalize_a_single_v1_suffix() {
+    for base in [
+        "https://api.deepseek.com",
+        "https://api.deepseek.com/",
+        "https://api.deepseek.com/v1",
+        "https://api.deepseek.com/v1/",
+    ] {
+        assert_eq!(
+            deepseek::deepseek_tools_url(base, deepseek::DeepSeekTool::Search).unwrap(),
+            "https://api.deepseek.com/v1/tools/search"
+        );
+        assert_eq!(
+            deepseek::deepseek_tools_url(base, deepseek::DeepSeekTool::Fetch).unwrap(),
+            "https://api.deepseek.com/v1/tools/fetch"
+        );
+    }
+    assert!(
+        deepseek::deepseek_tools_url("http://api.deepseek.com/v1", deepseek::DeepSeekTool::Search)
+            .is_err()
+    );
+    assert!(
+        deepseek::deepseek_tools_url(
+            "https://user:password@api.deepseek.com/v1",
+            deepseek::DeepSeekTool::Search
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn native_blocks_and_citations_become_taint_records_without_client_tool_calls() {
+    let mut collector = WebActivityCollector::default();
+    collector.observe(&json!({
+        "type": "server_tool_use",
+        "id": "srv-1",
+        "name": "deepseek_web_search",
+        "input": {"action": "search", "queries": ["one", "two"]},
+        "kind": "search",
+    }));
+    collector.observe(&json!({
+        "type": "web_search_tool_result",
+        "tool_use_id": "srv-1",
+        "content": [{
+            "type": "web_search_result",
+            "title": "Result",
+            "url": "https://example.com/result",
+            "snippet": "A source",
+        }],
+    }));
+    collector.observe(&json!({
+        "type": "text",
+        "text": "Answer",
+        "citations": [{
+            "type": "web_search_result_location",
+            "title": "Result",
+            "url": "https://example.com/result",
+        }],
+    }));
+    let records = collector.into_records(0);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].kind, WebActivityKind::Search);
+    assert_eq!(records[0].queries, ["one", "two"]);
+    assert_eq!(records[0].sources.len(), 1);
+    assert_eq!(records[0].sources[0].url, "https://example.com/result");
+}
+
+#[test]
+fn qwen_search_info_reads_queries_and_singular_results() {
+    let mut collector = WebActivityCollector::default();
+    collector.observe(&json!({
+        "search_info": {
+            "search_queries": "first",
+            "query": "second",
+            "search_result": {
+                "type": "web_search_result",
+                "title": "Result",
+                "url": "https://example.com/result",
+            },
+        },
+    }));
+
+    let records = collector.into_records(1);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].kind, WebActivityKind::Search);
+    assert_eq!(records[0].queries, ["first", "second"]);
+    assert_eq!(records[0].sources.len(), 1);
+    assert_eq!(records[0].sources[0].url, "https://example.com/result");
+}
+
+#[test]
+fn search_taint_requires_a_search_result_shape_not_an_unrelated_query_field() {
+    let mut collector = WebActivityCollector::default();
+    collector.observe(&json!({
+        "type": "tool_use",
+        "input": {"queries": ["ordinary tool input"]},
+        "search_info": {"search_results": "not a result collection"},
+    }));
+
+    assert!(collector.into_records(0).is_empty());
+}
+
+#[test]
+fn reported_search_requests_understands_qwen_usage_shapes() {
+    for (value, expected) in [
+        (json!({"usage": {"x_tools": {"search": {"count": 2}}}}), 2),
+        (
+            json!({"usage": {"x_tools": {"web_search": {"count": 3}}}}),
+            3,
+        ),
+        (json!({"usage": {"plugins": {"search": 4}}}), 4),
+        (
+            json!({"response": {"usage": {"x_tools": {"search": 5}}}}),
+            5,
+        ),
+        (
+            json!({"message": {"usage": {"plugins": {"search": {"count": 6}}}}}),
+            6,
+        ),
+    ] {
+        assert_eq!(reported_search_requests(&value), Some(expected), "{value}");
+    }
+}

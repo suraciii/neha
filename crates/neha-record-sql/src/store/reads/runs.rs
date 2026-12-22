@@ -765,7 +765,7 @@ pub(super) async fn read_metrics(exec: &mut DbExec<'_>) -> Result<ProjectionMetr
         .push(
             "SELECT run_id, bot_id, status, seq, started_seq, usage_seq, \
              usage_uncached_input, usage_cache_read, usage_cache_write, \
-             usage_output, usage_reasoning FROM runs",
+             usage_output, usage_reasoning, usage_web_search_requests FROM runs",
         )
         .where_space_only()
         .push(" ORDER BY seq DESC LIMIT 10");

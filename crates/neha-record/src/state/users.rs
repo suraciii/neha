@@ -375,6 +375,12 @@ where
     if let Some(allow) = data.allow_personal_providers {
         state.set_allow_personal_providers_setting(Some(allow));
     }
+    if let Some(web_search) = data.web_search {
+        web_search
+            .validate(false)
+            .map_err(|reason| format!("invalid web search configuration: {reason}"))?;
+        state.set_space_web_search(Some(web_search));
+    }
     if was_paused && !data.standing_work_paused {
         let now = event.at;
         state.update_standing_work_where(

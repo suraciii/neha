@@ -814,6 +814,9 @@ fn unrecorded_usage(total: Usage, recorded: Usage) -> Usage {
         cache_write: total.cache_write.saturating_sub(recorded.cache_write),
         output: total.output.saturating_sub(recorded.output),
         reasoning: total.reasoning.saturating_sub(recorded.reasoning),
+        web_search_requests: total
+            .web_search_requests
+            .saturating_sub(recorded.web_search_requests),
     }
 }
 
@@ -1022,6 +1025,19 @@ pub struct State {
     pub standing_work_paused: bool,
     /// Whether Members may configure Personal Providers. `None` reads as enabled.
     pub allow_personal_providers_setting: Option<bool>,
+    /// The Space's web search configuration, when an Admin saved one.
+    ///
+    /// Absent reads as automatic mode with no dedicated backend. The API key
+    /// is never part of it: the key lives sealed in `space_secrets`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_web_search: Option<neha::surface::StoredWebSearchConfig>,
+    /// Each User's personal web search configuration, when they saved one.
+    ///
+    /// A personal configuration is usable only in the owner's own container
+    /// and only while the Space allows Personal Providers. The API key is
+    /// never part of it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub user_web_search: BTreeMap<Id, neha::surface::StoredWebSearchConfig>,
     /// The Space's Desktop quotas, when an Admin set them. `None` reads the
     /// deployment defaults.
     pub desktop_quotas: Option<(u32, u32)>,
@@ -1895,6 +1911,18 @@ pub fn apply_event<S: StateAccess, C: ColdAccess>(
                     return Err("a User changes only their own approval mode".to_owned());
                 }
                 state.insert_approval_mode(data.user, data.approval_mode);
+            }
+            EventData::UserWebSearchSet(data) => {
+                let Author::User(author) = event.author else {
+                    return Err("a web search configuration is written by a User".to_owned());
+                };
+                if author != data.user || state.user(&author).is_none() {
+                    return Err("a User changes only their own web search configuration".to_owned());
+                }
+                data.web_search
+                    .validate(false)
+                    .map_err(|reason| format!("invalid web search configuration: {reason}"))?;
+                state.insert_user_web_search(data.user, data.web_search);
             }
             EventData::ApprovalExceptionAdded(data) => {
                 approval_exceptions::apply_added(state, event, data)?

@@ -9,6 +9,7 @@ import {
   ApiError,
   api,
   type Bot,
+  type Commands,
   type Computer,
   type DeploymentConfig,
   type Model,
@@ -16,6 +17,7 @@ import {
   type Session,
   type SpaceMember,
   type User,
+  type WebSearchSettingsView,
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/interaction";
@@ -1134,6 +1136,60 @@ describe("SettingsDialog section boundaries", () => {
     );
   });
 
+  it("mounts the Web search fold in both Models scopes and reports a save through the dialog note", async () => {
+    let settings: WebSearchSettingsView = {
+      space: { mode: "auto", provider: "deepseek", has_api_key: true },
+      personal: { mode: "off", provider: "auto", has_api_key: false },
+      effective: { mode: "auto", provider: "deepseek", has_api_key: true },
+      can_edit_space: true,
+      can_edit_personal: true,
+      can_configure: true,
+    };
+    const command = vi.fn(async (name: string, args?: unknown) => {
+      if (name === "web_search_get") return settings;
+      if (name !== "space_web_search_set") throw new Error(`unexpected command ${name}`);
+      const request = args as {
+        config: {
+          mode: WebSearchSettingsView["space"]["mode"];
+          provider: WebSearchSettingsView["space"]["provider"];
+        };
+      };
+      const stored = { ...settings.space, ...request.config };
+      settings = { ...settings, space: stored, effective: stored };
+      return settings;
+    });
+    const view = renderDialog("models", {
+      state: { users, allowPersonalProviders: true },
+      commands: { command } as unknown as Commands,
+    });
+    const summary = (scope: "space" | "personal") =>
+      view.baseElement.querySelector<HTMLElement>(`[data-web-search-summary="${scope}"]`)
+        ?.textContent ?? "";
+
+    await waitFor(() => expect(summary("space")).toBe("Automatic · DeepSeek Search · key saved"));
+    const trigger = view.baseElement.querySelector<HTMLElement>(
+      ".web-search__fold .disclosure__trigger",
+    );
+    if (!trigger) throw new Error("missing Web search fold");
+    flush(() => fireEvent.click(trigger));
+    const off = view.baseElement.querySelector<HTMLInputElement>(
+      'input[name="web_search_mode_space"][value="off"]',
+    );
+    if (!off) throw new Error("missing Off mode");
+    flush(() => fireEvent.click(off));
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "Save" })));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector(".dialog__note")?.textContent).toBe(
+        "Web search settings saved.",
+      ),
+    );
+    expect(summary("space")).toBe("Off");
+
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "My models" })));
+    await waitFor(() => expect(summary("personal")).toBe("Off"));
+    expect(command).toHaveBeenCalledWith("web_search_get");
+  });
+
   it("opens the legacy Personal Models anchor on the Personal scope", () => {
     const view = renderDialog("personal-models", {
       state: { users, allowPersonalProviders: true },
@@ -1218,6 +1274,7 @@ describe("SettingsDialog section boundaries", () => {
       cache_write: 0,
       output: 0,
       reasoning: 0,
+      web_search_requests: 0,
     };
     const quotaConfig = {
       month_key: "2026-12",

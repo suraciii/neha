@@ -3,7 +3,7 @@
 use neha::id::Id;
 use neha::usage::Usage;
 
-use crate::model::{Message, ToolSpec};
+use crate::model::{Message, ToolSpec, WebActivityRecord};
 use crate::tools;
 
 use super::calls::{StepCall, model_calls, resumed_calls};
@@ -19,6 +19,7 @@ pub(super) struct PreparedStep {
     pub(super) handoff: bool,
     pub(super) resumed_skips: Vec<neha::record::SkippedCall>,
     pub(super) replayed_observed: bool,
+    pub(super) web_activities: Vec<WebActivityRecord>,
 }
 
 /// Rebuilds one resumed step without recording its reply or rerunning finished
@@ -38,6 +39,7 @@ pub(super) fn prepare_resume(
         handoff,
         skipped,
         observation_recorded,
+        web_activities,
         ..
     } = resume;
     let calls = resumed_calls(calls, offered)?;
@@ -79,5 +81,6 @@ pub(super) fn prepare_resume(
         handoff,
         resumed_skips: skipped,
         replayed_observed,
+        web_activities,
     })
 }

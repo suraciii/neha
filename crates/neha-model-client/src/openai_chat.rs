@@ -8,10 +8,14 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::web::activity::{
+    WebActivityCollector, native_search_request_count, reported_search_requests,
+};
 use super::{
     ChatImage, ChatReply, ChatRequest, ChatRole, ChatToolCall, ModelClient, ModelError, Reasoning,
     ReasoningCapture, Usage, carries_tool_round, image_data_url, refuses_parameter,
     rejects_named_field, rejects_tool_choice, says_input_too_long, send, text_says_input_too_long,
+    web,
 };
 
 pub(super) async fn chat_completions(
@@ -28,7 +32,20 @@ pub(super) async fn chat_completions(
     // where Chat Completions reads images from.
     let mut messages: Vec<WireMessage> = Vec::with_capacity(request.messages.len());
     let mut pictures: Vec<(Option<&str>, Vec<&ChatImage>)> = Vec::new();
-    for message in &request.messages {
+    let native_continuation = request.continuation_state(request.protocol);
+    let native_assistant = request
+        .messages
+        .iter()
+        .rposition(|message| message.role == ChatRole::Assistant)
+        .filter(|index| {
+            request
+                .messages
+                .get(index + 1)
+                .is_some_and(|message| message.role == ChatRole::Tool)
+        });
+    let server_tool_calls = native_continuation.and_then(|state| state.get("server_tool_calls"));
+    let annotations = native_continuation.and_then(|state| state.get("annotations"));
+    for (index, message) in request.messages.iter().enumerate() {
         if message.role != ChatRole::Tool {
             push_tool_pictures(&mut messages, &mut pictures);
         }
@@ -58,6 +75,16 @@ pub(super) async fn chat_completions(
                 Some(message.tool_calls.iter().map(WireToolCall::from).collect())
             },
             tool_call_id: message.tool_call_id.as_deref(),
+            server_tool_calls: if Some(index) == native_assistant {
+                server_tool_calls
+            } else {
+                None
+            },
+            annotations: if Some(index) == native_assistant {
+                annotations
+            } else {
+                None
+            },
         });
         if !message.images.is_empty() && message.role == ChatRole::Tool {
             pictures.push((
@@ -69,6 +96,7 @@ pub(super) async fn chat_completions(
     push_tool_pictures(&mut messages, &mut pictures);
     let mut include_cache_key = sends_prompt_cache_key(request);
     let mut include_disabled_tools = request.disable_tools && !request.tools.is_empty();
+    let mut include_native = web::native_fields_enabled(request);
     // Each optional control degrades at most once, in the order the endpoint
     // names them; two refused fields still produce a request without both.
     let response = loop {
@@ -78,6 +106,7 @@ pub(super) async fn chat_completions(
             messages.clone(),
             include_cache_key,
             include_disabled_tools,
+            include_native,
         );
         match send(
             client
@@ -97,11 +126,16 @@ pub(super) async fn chat_completions(
                 let rejected_cache_key =
                     include_cache_key && rejects_named_field(&error, "prompt_cache_key");
                 let rejected_tools = include_disabled_tools && rejects_tool_choice(&error);
-                if !rejected_cache_key && !rejected_tools {
+                let rejected_native = include_native && web::rejects_native_fields(&error, request);
+                if !rejected_cache_key && !rejected_tools && !rejected_native {
                     return Err(error);
                 }
                 include_cache_key &= !rejected_cache_key;
                 include_disabled_tools &= !rejected_tools;
+                if rejected_native {
+                    include_native = false;
+                    web::remember_native_refusal(request);
+                }
             }
             Err(error) => return Err(error),
         }
@@ -113,6 +147,8 @@ pub(super) async fn chat_completions(
     let mut calls: std::collections::BTreeMap<u32, ChatToolCall> =
         std::collections::BTreeMap::new();
     let mut usage = Usage::default();
+    let mut activities = WebActivityCollector::default();
+    let mut native_state = serde_json::Map::new();
     let mut reported_cost_micro_usd: Option<u64> = None;
     let mut finished = false;
     let mut finish_failure: Option<ModelError> = None;
@@ -134,10 +170,27 @@ pub(super) async fn chat_completions(
             finished = true;
             break;
         }
-        let chunk: Chunk = serde_json::from_str(data).map_err(|_| ModelError::Protocol {
+        let raw: Value = serde_json::from_str(data).map_err(|_| ModelError::Protocol {
             usage,
             reported_cost_micro_usd,
         })?;
+        let chunk: Chunk =
+            serde_json::from_value(raw.clone()).map_err(|_| ModelError::Protocol {
+                usage,
+                reported_cost_micro_usd,
+            })?;
+        activities.observe(&raw);
+        if let Some(count) = reported_search_requests(&raw) {
+            usage.web_search_requests = count;
+        }
+        for key in ["server_tool_calls", "annotations"] {
+            if let Some(value) = raw
+                .pointer("/choices/0/delta")
+                .and_then(|delta| delta.get(key))
+            {
+                native_state.insert(key.to_owned(), value.clone());
+            }
+        }
         if let Some(error) = &chunk.error {
             // Only the error's own protocol fields decide what a frame
             // means; an over-long input asks for a compaction, anything
@@ -220,6 +273,9 @@ pub(super) async fn chat_completions(
             usage = reported.normalize();
         }
     }
+    if usage.web_search_requests == 0 {
+        usage.web_search_requests = activities.search_call_count();
+    }
     if let Some(mut failure) = finish_failure {
         match &mut failure {
             ModelError::Truncated {
@@ -262,12 +318,25 @@ pub(super) async fn chat_completions(
             redacted: false,
         })
     };
-    if text.is_empty() && tool_calls.is_empty() && !request.allow_empty {
+    let web_activities = activities.into_records(usage.web_search_requests);
+    if text.is_empty() && tool_calls.is_empty() && web_activities.is_empty() && !request.allow_empty
+    {
         return Err(ModelError::Empty {
             usage,
             reported_cost_micro_usd,
         });
     }
+
+    let continuation = if tool_calls.is_empty() && native_state.is_empty() {
+        None
+    } else {
+        Some(neha::Continuation {
+            protocol: super::protocol_wire(request.protocol),
+            provider: request.provider.to_owned(),
+            model: request.model.to_owned(),
+            state: Value::Object(native_state),
+        })
+    };
 
     Ok(ChatReply {
         text,
@@ -275,7 +344,8 @@ pub(super) async fn chat_completions(
         tool_calls,
         usage,
         reported_cost_micro_usd,
-        continuation: None,
+        continuation,
+        web_activities,
     })
 }
 
@@ -299,6 +369,7 @@ fn request_body<'a>(
     messages: Vec<WireMessage<'a>>,
     include_cache_key: bool,
     include_disabled_tools: bool,
+    include_native: bool,
 ) -> RequestBody<'a> {
     // A private call that an endpoint refused keeps its tools off: without
     // `tool_choice: none` the Model could call one. The tool table leaves the
@@ -308,25 +379,27 @@ fn request_body<'a>(
     // a tool and the caller's refusal of any returned call stand guard.
     let tools_off = request.disable_tools && !request.tools.is_empty();
     let drop_tools = tools_off && !include_disabled_tools && !carries_tool_round(&request.messages);
+    let mut tools: Vec<Value> = request
+        .tools
+        .iter()
+        .map(|tool| {
+            serde_json::json!({
+                "type": "function",
+                "function": {
+                    "name": tool.name,
+                    "description": tool.description,
+                    "parameters": tool.parameters,
+                }
+            })
+        })
+        .collect();
+    if include_native {
+        tools.extend(web::native_tools(request));
+    }
     RequestBody {
         model: request.model,
         messages,
-        tools: if drop_tools {
-            Vec::new()
-        } else {
-            request
-                .tools
-                .iter()
-                .map(|tool| WireTool {
-                    kind: "function",
-                    function: WireToolDefinition {
-                        name: &tool.name,
-                        description: &tool.description,
-                        parameters: &tool.parameters,
-                    },
-                })
-                .collect()
-        },
+        tools: if drop_tools { Vec::new() } else { tools },
         tool_choice: (tools_off && include_disabled_tools).then_some("none"),
         prompt_cache_key: if include_cache_key {
             request.cache_key.as_deref()
@@ -339,6 +412,7 @@ fn request_body<'a>(
         },
         max_tokens: request.max_output,
         reasoning_effort: reasoning.effort(),
+        enable_search: (include_native && web::native_top_level_enabled(request)).then_some(true),
     }
 }
 
@@ -347,7 +421,7 @@ struct RequestBody<'a> {
     model: &'a str,
     messages: Vec<WireMessage<'a>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    tools: Vec<WireTool<'a>>,
+    tools: Vec<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tool_choice: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -358,6 +432,8 @@ struct RequestBody<'a> {
     max_tokens: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reasoning_effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    enable_search: Option<bool>,
 }
 
 #[derive(Clone, Serialize)]
@@ -369,6 +445,10 @@ struct WireMessage<'a> {
     tool_calls: Option<Vec<WireToolCall<'a>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tool_call_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    server_tool_calls: Option<&'a Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    annotations: Option<&'a Value>,
 }
 
 /// What one Chat Completions Message says: its text, or its text and images.
@@ -416,6 +496,8 @@ fn push_tool_pictures<'a>(
             content: Some(WireContent::Parts(parts)),
             tool_calls: None,
             tool_call_id: None,
+            server_tool_calls: None,
+            annotations: None,
         });
     }
 }
@@ -445,20 +527,6 @@ impl<'a> From<&'a ChatToolCall> for WireToolCall<'a> {
 struct WireFunction<'a> {
     name: &'a str,
     arguments: &'a str,
-}
-
-#[derive(Serialize)]
-struct WireTool<'a> {
-    #[serde(rename = "type")]
-    kind: &'static str,
-    function: WireToolDefinition<'a>,
-}
-
-#[derive(Serialize)]
-struct WireToolDefinition<'a> {
-    name: &'a str,
-    description: &'a str,
-    parameters: &'a serde_json::Value,
 }
 
 #[derive(Serialize)]
@@ -560,6 +628,22 @@ struct ReportedUsage {
     completion_tokens_details: CompletionDetails,
     #[serde(default)]
     cost: Option<f64>,
+    #[serde(default)]
+    server_tool_use: Option<ServerToolUsage>,
+    #[serde(default)]
+    web_search_requests: Option<u64>,
+    #[serde(default)]
+    x_tools: Option<Value>,
+    #[serde(default)]
+    plugins: Option<Value>,
+}
+
+#[derive(Deserialize, Default)]
+struct ServerToolUsage {
+    #[serde(default)]
+    tool_search: u64,
+    #[serde(default)]
+    web_search_requests: u64,
 }
 
 #[derive(Deserialize, Default)]
@@ -583,6 +667,15 @@ impl ReportedUsage {
             cache_write: 0,
             output: self.completion_tokens,
             reasoning: self.completion_tokens_details.reasoning_tokens,
+            web_search_requests: self
+                .web_search_requests
+                .or_else(|| {
+                    self.server_tool_use
+                        .map(|usage| usage.web_search_requests.max(usage.tool_search))
+                })
+                .or_else(|| self.x_tools.as_ref().and_then(native_search_request_count))
+                .or_else(|| self.plugins.as_ref().and_then(native_search_request_count))
+                .unwrap_or(0),
         }
     }
 }

@@ -3360,6 +3360,7 @@ fn shell_stdout_is_redacted_before_its_fingerprint_is_recorded() {
             })),
         },
         error: None,
+        usage: Box::new(neha::usage::Usage::default()),
     };
     let scrubbed = super::super::Scrubbed::new(None, &[secret.to_owned()]);
     let first = super::super::redacted_result(make(), &scrubbed);
@@ -4808,10 +4809,14 @@ async fn reasoning_redaction_erases_current_and_historical_values_before_reads()
             Vec::new(),
             Vec::new(),
             None,
+            Vec::new(),
         )
         .await
         .unwrap();
-    recorder.step(1, usage, 0, Vec::new()).await.unwrap();
+    recorder
+        .step(1, usage, 0, Vec::new(), Vec::new())
+        .await
+        .unwrap();
 
     let stored = space.plane.store.reasoning(run, 1).await.unwrap().unwrap();
     let text = stored.row.text.unwrap();
@@ -4948,10 +4953,14 @@ async fn reasoning_that_reassembles_a_vault_value_is_hidden_before_reads() {
                 Vec::new(),
                 Vec::new(),
                 None,
+                Vec::new(),
             )
             .await
             .unwrap();
-        recorder.step(step, usage, 0, Vec::new()).await.unwrap();
+        recorder
+            .step(step, usage, 0, Vec::new(), Vec::new())
+            .await
+            .unwrap();
         let stored = space
             .plane
             .store
@@ -5074,6 +5083,7 @@ async fn unreadable_historical_reasoning_is_hidden_without_losing_the_reply() {
             Vec::new(),
             Vec::new(),
             None,
+            Vec::new(),
         )
         .await
         .unwrap();
@@ -5125,6 +5135,7 @@ async fn reasoning_truncates_after_redaction_and_a_retry_removes_stale_text() {
             Vec::new(),
             Vec::new(),
             None,
+            Vec::new(),
         )
         .await
         .unwrap();
@@ -5145,6 +5156,7 @@ async fn reasoning_truncates_after_redaction_and_a_retry_removes_stale_text() {
             Vec::new(),
             Vec::new(),
             None,
+            Vec::new(),
         )
         .await
         .unwrap();
@@ -7981,6 +7993,7 @@ async fn a_summary_carrying_a_vault_secret_is_dropped_from_recorded_events() {
             Vec::new(),
             Vec::new(),
             None,
+            Vec::new(),
         )
         .await
         .unwrap();
@@ -8232,6 +8245,7 @@ async fn a_process_start_label_with_a_vault_secret_is_scrubbed_before_dispatch()
             Vec::new(),
             Vec::new(),
             None,
+            Vec::new(),
         )
         .await
         .unwrap();

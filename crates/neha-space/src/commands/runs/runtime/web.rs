@@ -1,0 +1,547 @@
+//! The Space-served `web_search` and `web_fetch` calls.
+//!
+//! Both run without touching a Computer. `web_search` sends the query to the
+//! Run's active dedicated search supply (a DeepSeek key or the Deployment's
+//! hosted backend) and bills the successful requests to the Run's usage ledger.
+//! `web_fetch` reads one public page through the safe fetcher under the
+//! dedicated SSRF policy, refuses a URL that carries a Vault secret, and hands
+//! the Run's taint and grounded hosts to the fetcher so a tainted Run cannot
+//! follow a redirect to an unapproved host.
+
+use std::sync::Arc;
+
+use neha::billing::{CallEstimate, UsageMeter as _};
+use neha::computer::{ActionResult, ToolOutput};
+use neha::model::WebSource;
+use neha::surface::WebSearchMode;
+use neha::usage::{ModelPricing, Usage, UsageCallKind};
+use neha_bot::run::auto_review::{grounded_web_hosts, grounded_web_hosts_for_log, run_taint};
+use neha_model_client::web::WebSearchResultItem;
+use neha_model_client::web::fetch::WebFetchOptions;
+use neha_record::billing::RunUsageMeter;
+use neha_record::state::StateAccess as _;
+use serde_json::json;
+
+use super::RedactingRuntime;
+use crate::model::web_search::{
+    ClientSearchScope, ResolvedClientSearch, WebSearchScope, effective_web_search,
+    resolve_client_search,
+};
+
+/// The most results one `web_search` output lists.
+const MAX_WEB_SEARCH_RESULTS: usize = 10;
+/// The longest result URL one `web_search` output keeps, in UTF-8 bytes.
+const MAX_WEB_SEARCH_URL_BYTES: usize = 1024;
+/// The most summary bytes one result keeps, in UTF-8.
+const MAX_WEB_SEARCH_SUMMARY_BYTES: usize = 600;
+/// The largest `web_search` JSON payload one call returns, in bytes.
+///
+/// It stays strictly below the Space's head-and-tail truncation limit so the
+/// Model and the approval gate read one whole JSON document. Truncating the
+/// middle would drop result URLs, and a gate that cannot parse the output
+/// would lose the grounding the search earned.
+const MAX_WEB_SEARCH_PAYLOAD_BYTES: usize =
+    neha::computer::HEAD_BYTES + neha::computer::TAIL_BYTES - 1;
+/// The sentence the Model reads beside the results.
+const WEB_SEARCH_NOTE: &str = "Use only these result URLs as sources; never invent links.";
+
+impl RedactingRuntime<'_> {
+    /// Builds the usage meter one standalone search request is billed through.
+    ///
+    /// The row carries `UsageCallKind::WebSearch`, attributes the search
+    /// supply's scope, Provider, and per-1k price, and shares the Space's
+    /// in-flight quota reservations so concurrent searches cannot overspend.
+    pub(super) async fn web_search_meter(
+        &self,
+        plane: &crate::commands::plane::CommandPlane,
+        resolved: &ResolvedClientSearch,
+    ) -> Arc<RunUsageMeter> {
+        let bot_name = self
+            .state
+            .read()
+            .ok()
+            .and_then(|state| state.bots.get(&self.bot).map(|bot| bot.name.clone()))
+            .unwrap_or_default();
+        let (space_id, delegated_models) = match plane.delegated_models() {
+            Some((space_id, delegated)) => (Some(space_id), Some(Arc::clone(delegated))),
+            None => (plane.space_id.parse().ok(), None),
+        };
+        let pricing = Some(ModelPricing {
+            web_search_per_1k: Some(resolved.price_per_1k_micro_usd),
+            ..ModelPricing::free()
+        });
+        let mut meter = RunUsageMeter::new(
+            plane.store.record().clone(),
+            plane.expiry.clock(),
+            delegated_models,
+            space_id,
+            self.acting,
+            self.bot,
+            bot_name,
+            self.run,
+            UsageCallKind::WebSearch,
+            resolved.scope,
+            resolved.provider_id,
+            resolved.provider_name.clone(),
+            resolved.provider_id,
+            resolved.provider_name.clone(),
+            pricing,
+        )
+        .with_reservations(Arc::clone(&plane.quota_reservations));
+        if let Some(worker) = plane.worker_runtime.as_ref() {
+            meter = meter.with_billing_notifier(crate::workers::billing_notifier_weak(worker));
+        }
+        Arc::new(meter)
+    }
+
+    /// Executes one `web_search` call through the Run's active search supply.
+    pub(crate) async fn web_search_call(&self, query: &str) -> ActionResult {
+        let Some(plane) = self.plane else {
+            return ActionResult::failed("the Space's web search runtime is gone".to_owned());
+        };
+        let Some(secrets) = self.secrets else {
+            return ActionResult::failed("the Space cannot open its sealed search key".to_owned());
+        };
+        let deployment = match plane.delegated_models() {
+            Some((space_id, delegated)) => delegated
+                .catalog(space_id)
+                .await
+                .ok()
+                .map(|catalog| catalog.web_search),
+            None => None,
+        };
+        let (solo, effective, scope, search_scope) = {
+            let Ok(state) = self.state.read() else {
+                return ActionResult::failed("the Space state is locked".to_owned());
+            };
+            let Some(run) = state.runs.get(&self.run) else {
+                return ActionResult::failed("the run is gone".to_owned());
+            };
+            let solo = state.is_solo_owner_container(run.chat, self.acting);
+            let (effective, scope) =
+                effective_web_search(&state, self.acting, solo, deployment.as_ref());
+            let search_scope = ClientSearchScope::from_state(
+                &state,
+                self.acting,
+                solo && matches!(scope, WebSearchScope::Personal | WebSearchScope::Default),
+            );
+            (solo, effective, scope, search_scope)
+        };
+        if effective.mode == WebSearchMode::Off {
+            return ActionResult::failed("web search is turned off for this Space".to_owned());
+        }
+        let resolved = resolve_client_search(
+            &search_scope,
+            secrets,
+            plane.delegated_models(),
+            self.acting,
+            solo,
+            scope,
+            effective.provider,
+        )
+        .await;
+        let Some(resolved) = resolved else {
+            return ActionResult::failed(
+                "no web search source is connected for this Run; ask a Space Admin to connect a Search backend or a DeepSeek Provider in Settings -> Models".to_owned(),
+            );
+        };
+        let meter = self.web_search_meter(plane, &resolved).await;
+        let guard = match meter
+            .begin_attempt(CallEstimate {
+                web_search_requests: 1,
+                ..CallEstimate::default()
+            })
+            .await
+        {
+            Ok(guard) => guard,
+            Err(refusal) => return ActionResult::failed(refusal),
+        };
+        let result = neha_model_client::web::deepseek::search(
+            &plane.model,
+            &resolved.base_url,
+            &resolved.api_key,
+            query,
+        )
+        .await;
+        match result {
+            Ok(found) => {
+                let tool_usage = Usage {
+                    web_search_requests: found.billable_requests,
+                    ..Usage::default()
+                };
+                if found.billable_requests > 0 {
+                    meter.record_attempt(1, tool_usage, None).await;
+                }
+                drop(guard);
+                let secrets = neha::redact::SecretSet::single(&resolved.api_key);
+                let text = web_search_payload(&found.results, |value| secrets.scrub_text(value));
+                if secrets.contains_unredacted_in_text(&text) {
+                    ActionResult::failed(
+                        "web_search refused: the Provider response exposed its API key".to_owned(),
+                    )
+                } else {
+                    ActionResult::succeeded(neha::computer::truncate(text)).with_usage(tool_usage)
+                }
+            }
+            Err(error) => {
+                drop(guard);
+                ActionResult::failed(format!("web_search failed: {error}"))
+            }
+        }
+    }
+
+    /// Executes one `web_fetch` call through the safe page fetcher.
+    pub(crate) async fn web_fetch_call(
+        &self,
+        url: &str,
+        offset: Option<usize>,
+        max_chars: Option<usize>,
+    ) -> ActionResult {
+        let Some(plane) = self.plane else {
+            return ActionResult::failed("the Space's web fetch runtime is gone".to_owned());
+        };
+        let target = match neha_loop::tools::validate_web_fetch_url(url) {
+            Ok(target) => target,
+            Err(error) => return ActionResult::failed(error),
+        };
+        let deployment = match plane.delegated_models() {
+            Some((space_id, delegated)) => delegated
+                .catalog(space_id)
+                .await
+                .ok()
+                .map(|catalog| catalog.web_search),
+            None => None,
+        };
+        let offline = {
+            let Ok(state) = self.state.read() else {
+                return ActionResult::failed("the Space state is locked".to_owned());
+            };
+            let Some(run) = state.runs.get(&self.run) else {
+                return ActionResult::failed("the run is gone".to_owned());
+            };
+            let solo = state.is_solo_owner_container(run.chat, self.acting);
+            effective_web_search(&state, self.acting, solo, deployment.as_ref())
+                .0
+                .mode
+                == WebSearchMode::Off
+        };
+        if offline {
+            return ActionResult::failed("web fetch is turned off for this Space".to_owned());
+        }
+        // A URL that carries a secret from the Run's Vault must never leave the
+        // Space. Match both the spelling the Model wrote and its percent-decoded
+        // form so an encoded copy cannot slip past.
+        let selection = match self.vault_selection().await {
+            Ok(selection) => selection,
+            Err(error) => return ActionResult::failed(error),
+        };
+        if let Some(unreadable) = selection.unreadable.first() {
+            return ActionResult::failed(format!(
+                "web_fetch refused: the Vault entry \"{}\" cannot be read, so no URL was fetched",
+                unreadable.name
+            ));
+        }
+        let mut builder = neha::redact::SecretSet::builder();
+        if let Some(token) = self.secret.as_deref() {
+            builder.add_secret(token);
+        }
+        for value in &selection.values {
+            builder.add_secret(value.as_str());
+        }
+        let secret_set = builder.build();
+        let decoded = percent_decode(&target.url);
+        if secret_set.contains_in_text(&target.url) || secret_set.contains_in_text(&decoded) {
+            return ActionResult::failed(
+                "web_fetch refused: the URL carries a Vault secret, so it was not fetched"
+                    .to_owned(),
+            );
+        }
+        // The approval gate is the RunRecorder's: it decides this URL before
+        // the loop reaches the runtime, and neither a one-time approval nor
+        // Auto review's allow extends the grounded set. The fetcher still
+        // enforces the taint gate on a cross-host redirect, so it receives the
+        // Run's taint and grounded hosts instead of the runtime refusing the
+        // first URL.
+        let external_taint = run_taint(&plane.store, self.state, self.run).await.external;
+        let grounded: std::collections::HashSet<String> = match self.log.as_ref() {
+            Some(log) => grounded_web_hosts_for_log(log).await,
+            None => {
+                let Ok(state) = self.state.read() else {
+                    return ActionResult::failed("the Space state is locked".to_owned());
+                };
+                state
+                    .runs
+                    .get(&self.run)
+                    .map(|run| grounded_web_hosts(&state, run))
+                    .unwrap_or_default()
+            }
+        };
+        let options = web_fetch_options(offset, max_chars, grounded, external_taint);
+        match neha_model_client::web::fetch::fetch(&plane.model, &target.url, options).await {
+            Ok(page) => {
+                let payload = json!({
+                    "title": page.title,
+                    "url": page.final_url,
+                    "offset": page.offset,
+                    "total_chars": page.total_chars,
+                    "next_offset": page.next_offset,
+                    "content": page.content,
+                });
+                ActionResult::succeeded(ToolOutput::full(payload.to_string()))
+            }
+            Err(error) => ActionResult::failed(format!("web_fetch failed: {error}")),
+        }
+    }
+}
+
+/// Builds the fetcher controls, carrying the Run's taint gate for redirects.
+///
+/// The loop already authorized the initial URL through the RunRecorder's
+/// gate, so this function never refuses it: a one-time approval or Auto
+/// review's allow does not add the host to `grounded`, and re-checking the
+/// initial URL here would undo that decision. The fetcher uses the taint and
+/// the grounded hosts to block a cross-host redirect, which the approval did
+/// not cover.
+fn web_fetch_options(
+    offset: Option<usize>,
+    max_chars: Option<usize>,
+    grounded: std::collections::HashSet<String>,
+    external_taint: bool,
+) -> WebFetchOptions {
+    WebFetchOptions {
+        offset: offset.unwrap_or(0),
+        max_chars: max_chars.unwrap_or(0),
+        headers: Vec::new(),
+        grounded_hosts: grounded.into_iter().collect(),
+        external_taint,
+    }
+}
+
+/// Builds the bounded JSON output one `web_search` call hands the Model and
+/// the approval gate.
+///
+/// `scrub` runs over each value before it is clipped, so a secret can neither
+/// leak nor grow the bounds. A result whose URL is not a plain http(s) URL or
+/// is longer than [`MAX_WEB_SEARCH_URL_BYTES`] is skipped rather than clipped:
+/// a truncated URL would name the wrong page. Title and snippet pass through
+/// [`WebSource::new`], the summary is clipped to
+/// [`MAX_WEB_SEARCH_SUMMARY_BYTES`], only the first
+/// [`MAX_WEB_SEARCH_RESULTS`] survive, and trailing results are dropped until
+/// the serialized document fits under [`MAX_WEB_SEARCH_PAYLOAD_BYTES`].
+fn web_search_payload(results: &[WebSearchResultItem], scrub: impl Fn(&str) -> String) -> String {
+    let mut kept: Vec<serde_json::Value> = Vec::new();
+    for item in results {
+        if kept.len() == MAX_WEB_SEARCH_RESULTS {
+            break;
+        }
+        let url = scrub(&item.url);
+        if url.len() > MAX_WEB_SEARCH_URL_BYTES
+            || neha_loop::tools::validate_web_fetch_url(&url).is_err()
+        {
+            continue;
+        }
+        let source = WebSource::new(scrub(&item.title), url, item.snippet.as_deref().map(&scrub));
+        let summary = item
+            .summary
+            .as_deref()
+            .map(|summary| clip_bytes(&scrub(summary), MAX_WEB_SEARCH_SUMMARY_BYTES));
+        kept.push(json!({
+            "title": source.title,
+            "url": source.url,
+            "snippet": source.snippet,
+            "summary": summary,
+        }));
+    }
+    loop {
+        let payload = json!({"results": kept, "note": WEB_SEARCH_NOTE}).to_string();
+        if payload.len() <= MAX_WEB_SEARCH_PAYLOAD_BYTES || kept.is_empty() {
+            return payload;
+        }
+        kept.pop();
+    }
+}
+
+/// Keeps at most `max_bytes` leading UTF-8 bytes along a character boundary.
+fn clip_bytes(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_owned()
+}
+
+/// Decodes `%XX` escapes without interpreting `+`, so an encoded secret is
+/// matched in its plain spelling too.
+fn percent_decode(value: &str) -> String {
+    fn hex(byte: u8) -> Option<u8> {
+        match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            b'A'..=b'F' => Some(byte - b'A' + 10),
+            _ => None,
+        }
+    }
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && index + 2 < bytes.len()
+            && let (Some(high), Some(low)) = (hex(bytes[index + 1]), hex(bytes[index + 2]))
+        {
+            decoded.push((high << 4) | low);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fetch_options_carry_the_taint_gate_without_refusing_the_first_host() {
+        // A tainted Run reading a host its approval allowed: the loop's gate
+        // already decided the call, so the runtime hands the gate to the
+        // fetcher instead of refusing the initial URL itself.
+        let ungrounded =
+            web_fetch_options(Some(10), Some(100), std::collections::HashSet::new(), true);
+        assert!(ungrounded.external_taint);
+        assert!(ungrounded.grounded_hosts.is_empty());
+        assert_eq!(ungrounded.offset, 10);
+        assert_eq!(ungrounded.max_chars, 100);
+
+        let grounded = std::collections::HashSet::from(["grounded.example".to_owned()]);
+        let options = web_fetch_options(None, None, grounded, true);
+        assert!(options.external_taint);
+        assert_eq!(options.grounded_hosts, ["grounded.example"]);
+        assert_eq!(options.offset, 0);
+        assert_eq!(options.max_chars, 0);
+
+        let clean = web_fetch_options(None, None, std::collections::HashSet::new(), false);
+        assert!(!clean.external_taint);
+        assert!(clean.grounded_hosts.is_empty());
+    }
+
+    fn item(
+        title: &str,
+        url: &str,
+        snippet: Option<&str>,
+        summary: Option<&str>,
+    ) -> WebSearchResultItem {
+        WebSearchResultItem {
+            title: title.to_owned(),
+            url: url.to_owned(),
+            snippet: snippet.map(str::to_owned),
+            summary: summary.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn web_search_payload_keeps_only_bounded_structured_results() {
+        let title = "t".repeat(300);
+        let snippet = "s".repeat(400);
+        let summary = "要".repeat(900);
+        let overlong = format!(
+            "https://long.example/{}",
+            "a".repeat(MAX_WEB_SEARCH_URL_BYTES)
+        );
+        let mut results = vec![
+            item(
+                &title,
+                "https://first.example/a",
+                Some(&snippet),
+                Some(&summary),
+            ),
+            item("scheme", "ftp://files.example/a", None, None),
+            item("credentials", "https://user@secret.example/a", None, None),
+            item("overlong", &overlong, None, None),
+        ];
+        for index in 1..12 {
+            results.push(item(
+                &format!("Result {index}"),
+                &format!("https://result-{index}.example/page"),
+                Some("snippet"),
+                Some("summary"),
+            ));
+        }
+
+        let text = web_search_payload(&results, str::to_owned);
+
+        assert!(
+            text.len() <= MAX_WEB_SEARCH_PAYLOAD_BYTES,
+            "{} bytes would be truncated",
+            text.len()
+        );
+        let parsed: serde_json::Value =
+            serde_json::from_str(&text).expect("one whole JSON document");
+        let kept = parsed["results"].as_array().expect("a results array");
+        assert_eq!(kept.len(), MAX_WEB_SEARCH_RESULTS);
+        assert_eq!(kept[0]["url"], "https://first.example/a");
+        assert_eq!(
+            kept[0]["title"].as_str().unwrap().len(),
+            neha::model::MAX_WEB_SOURCE_TITLE_BYTES
+        );
+        assert_eq!(
+            kept[0]["snippet"].as_str().unwrap().len(),
+            neha::model::MAX_WEB_SOURCE_SNIPPET_BYTES
+        );
+        assert_eq!(
+            kept[0]["summary"].as_str().unwrap().len(),
+            MAX_WEB_SEARCH_SUMMARY_BYTES
+        );
+        assert_eq!(parsed["note"], WEB_SEARCH_NOTE);
+        assert!(
+            kept.iter().all(|result| {
+                let url = result["url"].as_str().expect("a URL");
+                url == "https://first.example/a" || url.starts_with("https://result-")
+            }),
+            "the ftp, credential, and overlong URLs are skipped: {kept:?}"
+        );
+    }
+
+    #[test]
+    fn web_search_payload_drops_trailing_results_until_the_document_fits() {
+        // Control characters expand sixfold in JSON, so ten maximally long
+        // results exceed the head-and-tail truncation limit. The payload keeps
+        // the longest prefix that still serializes whole; a truncated document
+        // would parse as nothing and drop every host.
+        let results: Vec<WebSearchResultItem> = (0..10)
+            .map(|index| {
+                let prefix = format!("https://r{index}.example/");
+                let url = format!(
+                    "{prefix}{}",
+                    "a".repeat(MAX_WEB_SEARCH_URL_BYTES - prefix.len())
+                );
+                item(
+                    &"\u{1}".repeat(200),
+                    &url,
+                    Some(&"\u{2}".repeat(300)),
+                    Some(&"\u{3}".repeat(600)),
+                )
+            })
+            .collect();
+
+        let text = web_search_payload(&results, str::to_owned);
+
+        assert!(text.len() <= MAX_WEB_SEARCH_PAYLOAD_BYTES);
+        let parsed: serde_json::Value =
+            serde_json::from_str(&text).expect("one whole JSON document");
+        let kept = parsed["results"].as_array().expect("a results array");
+        assert!(!kept.is_empty(), "some results still fit");
+        assert!(
+            kept.len() < MAX_WEB_SEARCH_RESULTS,
+            "the hostile payload is larger than the bound: {kept:?}"
+        );
+        for (index, result) in kept.iter().enumerate() {
+            assert_eq!(result["url"], results[index].url, "results stay a prefix");
+        }
+    }
+}

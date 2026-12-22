@@ -17,9 +17,11 @@ import type {
   ScreenIntent,
   Usage,
   VaultList,
+  WebActivityStep,
 } from "@/shared/api";
 import { isGroup } from "@/shared/api";
 import { isAudienceApproval, mergeApprovals, mergeGroupApprovals } from "@/shared/lib/chat";
+import { webActionSources, webActivitiesOf } from "@/shared/lib/tools";
 import { hasUsage } from "@/shared/lib/usage";
 import { liveActionResultHint, liveActionSummary } from "./actionIntent";
 import { mergeRefreshedMessages, previewOf, unpackMessagePage } from "./messages";
@@ -517,6 +519,13 @@ export function createRunRuntime(deps: RunDeps) {
     const steps = view.steps ?? [];
     const usage = adopted.usage;
     const errorCode = view.status === "failed" ? viewErrorCode(view) : null;
+    // The native web activities a restored step keeps after the Run released
+    // its reply history. A step older than the field contributes nothing.
+    const webActivities: WebActivityStep[] = [];
+    for (const step of steps) {
+      const activities = webActivitiesOf(step.web_activities);
+      if (activities.length > 0) webActivities.push({ step: step.index, activities });
+    }
     const actions = (view.actions ?? []).map((action) => {
       // A reopened Chat's run_show can carry each action's arguments, so the
       // same safe intent the live event derives is available before any
@@ -538,6 +547,7 @@ export function createRunRuntime(deps: RunDeps) {
           omittedBytes: action.omitted_bytes,
           exitCode: null,
         });
+      const sources = webActionSources(action.tool, action.server ?? null, action.output);
       return {
         action: action.id,
         step: action.step,
@@ -555,6 +565,7 @@ export function createRunRuntime(deps: RunDeps) {
         ...(screen ? { screen } : {}),
         ...(summary ? { summary } : {}),
         ...(resultHint ? { resultHint } : {}),
+        ...(sources.length > 0 ? { sources } : {}),
       };
     });
     // An unfinished Run's plan also fills the Chat list badge, so its read
@@ -569,6 +580,7 @@ export function createRunRuntime(deps: RunDeps) {
     if (
       steps.length === 0 &&
       actions.length === 0 &&
+      webActivities.length === 0 &&
       !error &&
       !errorCode &&
       plan.length === 0 &&
@@ -602,6 +614,11 @@ export function createRunRuntime(deps: RunDeps) {
         bot: view.bot,
         step: steps.reduce((highest, step) => Math.max(highest, step.index), mine?.step ?? 0),
         actions: merged,
+        ...(webActivities.length > 0
+          ? { webActivities }
+          : mine?.webActivities
+            ? { webActivities: mine.webActivities }
+            : {}),
         plan: plan.map((entry) => ({ ...entry })),
         files: mine ? mine.files : [],
         error: error ?? mine?.error ?? null,

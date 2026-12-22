@@ -19,6 +19,7 @@ fn screen_act_failure(result: ActionResult, context: String) -> ActionResult {
         status: result.status,
         output: ToolOutput::full(message.clone()),
         error: Some(message),
+        usage: result.usage,
     }
 }
 

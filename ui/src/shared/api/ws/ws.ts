@@ -125,6 +125,7 @@ const UNIT_COMMAND_NAMES = [
   "preference_list",
   "quota_status",
   "space_quota_get",
+  "web_search_get",
 ] as const satisfies readonly UnitVariantName[];
 
 const ARGUMENT_COMMAND_NAMES = [
@@ -305,6 +306,8 @@ const ARGUMENT_COMMAND_NAMES = [
   "usage_summary",
   "space_quota_default_set",
   "space_quota_member_set",
+  "space_web_search_set",
+  "personal_web_search_set",
 ] as const satisfies readonly ArgumentVariantName[];
 
 /** A command whose frame carries no `args` object. */

@@ -436,6 +436,8 @@ mod approval {
                 usage: None,
                 decision: None,
                 consumed_deliveries: vec![child.id],
+
+                web_activities: Vec::new(),
             }],
         );
     }
@@ -472,6 +474,8 @@ mod approval {
                 usage: None,
                 decision: None,
                 consumed_deliveries: Vec::new(),
+
+                web_activities: Vec::new(),
             }],
         );
     }
@@ -2730,6 +2734,8 @@ mod approval {
                 usage: None,
                 decision: None,
                 consumed_deliveries: vec![clean_child],
+
+                web_activities: Vec::new(),
             }],
         );
         {
@@ -3726,6 +3732,8 @@ mod resolution {
             default_model_id: Some(dep_model),
             funded: true,
             ever_funded: true,
+
+            web_search: Default::default(),
         };
         let delegated: Arc<dyn DelegatedModels> = Arc::new(DeploymentStub {
             catalog: catalog.clone(),
@@ -3832,6 +3840,8 @@ mod resolution {
                 default_model_id: Some(dep_model),
                 funded: true,
                 ever_funded: true,
+
+                web_search: Default::default(),
             },
             runtime: None,
         });
@@ -4603,6 +4613,8 @@ mod execute {
             usage: None,
             decision: None,
             consumed_deliveries: Vec::new(),
+
+            web_activities: Vec::new(),
         };
         let mut state = State::default();
         state
@@ -4694,6 +4706,8 @@ mod execute {
             usage: None,
             decision: None,
             consumed_deliveries: Vec::new(),
+
+            web_activities: Vec::new(),
         };
         let restore = |replies: Vec<RunReply>| {
             let mut state = State::default();
@@ -4757,6 +4771,8 @@ mod execute {
             usage: None,
             decision: None,
             consumed_deliveries: Vec::new(),
+
+            web_activities: Vec::new(),
         };
         let mut state = State::default();
         state.replies.insert(
@@ -5060,6 +5076,7 @@ mod journal {
                 api_key: String::new(),
                 model: "test-model".to_owned(),
                 provider: "test-provider".to_owned(),
+                vendor: None,
                 provider_scope: neha::usage::ProviderScope::Space,
                 protocol: neha::surface::ProviderProtocol::ChatCompletions,
                 thinking: None,
@@ -5640,6 +5657,8 @@ mod lifecycle {
             },
             api_key: String::new(),
             thinking: None,
+
+            web_search: Default::default(),
         }
     }
 

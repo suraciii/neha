@@ -22,6 +22,7 @@ fn lost_result(message: String) -> neha_computer::ActionResult {
         status: neha_computer::ActionStatus::Unknown,
         output: ToolOutput::full(message.clone()),
         error: Some(message),
+        usage: Box::new(neha::usage::Usage::default()),
     }
 }
 
@@ -31,6 +32,7 @@ fn timed_out_result(message: String) -> neha_computer::ActionResult {
         status: neha_computer::ActionStatus::TimedOut,
         output: ToolOutput::full(message.clone()),
         error: Some(message),
+        usage: Box::new(neha::usage::Usage::default()),
     }
 }
 

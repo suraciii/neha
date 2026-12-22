@@ -280,7 +280,15 @@ audio_input_per_minute?: number,
  * Speech synthesis rate in micro-USD per 1,000,000 input characters, when
  * the Model bills text-to-speech by text length instead of tokens.
  */
-tts_per_million_chars?: number, };
+tts_per_million_chars?: number,
+/**
+ * Vendor-native web search rate in micro-USD per 1,000 successful calls,
+ * when the Model bills server-side search per request.
+ *
+ * `Some(0)` marks free native search (DeepSeek), distinct from a Model
+ * whose native search rate is unknown (`None`).
+ */
+web_search_per_1k?: number, };
 
 /**
  * Usage aggregated by Provider scope and Model.
@@ -549,12 +557,17 @@ output: number,
 /**
  * Output tokens that were reasoning.
  */
-reasoning: number, };
+reasoning: number,
+/**
+ * Successful web search or page read requests the Provider billed per
+ * request (vendor-native server-side search, or a hosted search backend).
+ */
+web_search_requests: number, };
 
 /**
  * What kind of Model call produced a usage ledger entry.
  */
-export type UsageCallKind = "chat" | "group" | "automation" | "board_task" | "subagent" | "compaction" | "review" | "transcribe" | "speech";
+export type UsageCallKind = "chat" | "group" | "automation" | "board_task" | "subagent" | "compaction" | "review" | "transcribe" | "speech" | "web_search";
 
 /**
  * Which usage families a summary or trend includes.

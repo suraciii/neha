@@ -8030,6 +8030,7 @@ async fn int4_projections_cold_read_metadata_and_aux_parity<F: ContractFixture>(
                                 "cache_write": 5,
                                 "output": 40,
                                 "reasoning": 10,
+                                "web_search_requests": 2,
                             },
                             "error": null,
                         }),
@@ -8231,6 +8232,7 @@ async fn int4_projections_cold_read_metadata_and_aux_parity<F: ContractFixture>(
         cache_write: 5,
         output: 40,
         reasoning: 10,
+        web_search_requests: 2,
     };
     let usages = reader.bot_usages(history_at(60)).await.unwrap();
     assert_eq!(usages[&bot].total, expected_usage);
@@ -11601,6 +11603,7 @@ async fn usage_summary_sql_aggregates_match_row_aggregation<F: ContractFixture>(
                 cache_write: 5,
                 output: 30,
                 reasoning: 40,
+                web_search_requests: 2,
             },
             1_000,
             100,
@@ -11623,6 +11626,7 @@ async fn usage_summary_sql_aggregates_match_row_aggregation<F: ContractFixture>(
                 cache_write: 5,
                 output: 20,
                 reasoning: 15,
+                web_search_requests: 3,
             },
             500,
             50,
@@ -11709,6 +11713,7 @@ async fn usage_summary_sql_aggregates_match_row_aggregation<F: ContractFixture>(
                 cache_write: 25,
                 output: 75,
                 reasoning: 120,
+                web_search_requests: 4,
             },
             900,
             30,
@@ -11774,6 +11779,7 @@ async fn usage_summary_sql_aggregates_match_row_aggregation<F: ContractFixture>(
                 cache_write: 1,
                 output: 1,
                 reasoning: 1,
+                web_search_requests: 1,
             },
             300,
             0,
@@ -11966,6 +11972,7 @@ async fn usage_summary_sql_aggregates_match_row_aggregation<F: ContractFixture>(
     assert_eq!(space.compute_sessions, 4);
     assert_eq!(space.usage.reasoning, 192);
     assert_eq!(space.usage.uncached_input, 695);
+    assert_eq!(space.usage.web_search_requests, 9);
     let day = |day: &str| space.daily.iter().find(|point| point.day == day).unwrap();
     assert_eq!(day("2026-12-10").tokens, 480);
     assert_eq!(day("2026-12-11").tokens, 500);

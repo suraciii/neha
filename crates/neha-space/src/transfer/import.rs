@@ -225,6 +225,28 @@ fn cell_is_null(row: &Row, schema: &TableSchema, name: &str) -> Result<bool, Tra
     Ok(matches!(row.cells.get(index), Some(Cell::Null)))
 }
 
+/// Validates an imported scope's web search configuration.
+///
+/// The configuration carries no secret: the strict struct refuses any unknown
+/// field such as a stray `api_key` or a persisted `has_api_key`, and the
+/// ordinary validation keeps a Space or User configuration free of the
+/// Deployment-only price and of a malformed SearXNG address.
+fn validate_imported_web_search(
+    row: &Row,
+    schema: &TableSchema,
+    table: &str,
+) -> Result<(), TransferError> {
+    let Some(text) = optional_text(row, schema, "web_search_json")? else {
+        return Ok(());
+    };
+    let config: neha::surface::StoredWebSearchConfig = serde_json::from_str(text)
+        .map_err(|error| archive_error(format!("{table}.web_search_json is invalid: {error}")))?;
+    config
+        .validate(false)
+        .map_err(|reason| archive_error(format!("{table}.web_search_json is invalid: {reason}")))?;
+    Ok(())
+}
+
 fn quote_ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
@@ -1572,6 +1594,10 @@ fn apply_inline_transform(
             let order = serde_json::to_string(&[state.new_computer_id.to_string()])
                 .map_err(|error| archive_error(format!("cannot encode computer order: {error}")))?;
             set_text(row, schema, "computer_order_json", order)?;
+            validate_imported_web_search(row, schema, "space_settings")?;
+        }
+        "user_preferences" => {
+            validate_imported_web_search(row, schema, "user_preferences")?;
         }
         _ => {}
     }
@@ -2883,7 +2909,7 @@ mod tests {
     #[test]
     fn marker_versions_match_the_export_contract() {
         assert_eq!(neha_record::projection::HOT_STATE_MANIFEST_VERSION, "32");
-        assert_eq!(neha_record_sql::schema::SCHEMA_VERSION, 65);
+        assert_eq!(neha_record_sql::schema::SCHEMA_VERSION, 66);
     }
 
     #[test]

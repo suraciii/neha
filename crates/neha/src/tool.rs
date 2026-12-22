@@ -82,6 +82,12 @@ pub const SCREENSHOT: &str = "screenshot";
 pub const SCREEN_ACT: &str = "screen_act";
 /// The tool that asks the User to take control of the Bot's screen.
 pub const REQUEST_TAKEOVER: &str = "request_takeover";
+/// The built-in tool that searches the public web.
+pub const WEB_SEARCH: &str = "web_search";
+/// The built-in tool that reads one public web page as clean Markdown.
+pub const WEB_FETCH: &str = "web_fetch";
+/// The built-in web tools, in the order they are offered.
+pub const WEB_NAMES: [&str; 2] = [WEB_SEARCH, WEB_FETCH];
 /// The tool that opens an http(s) URL in the Bot's Hosted browser.
 pub const BROWSER_NAVIGATE: &str = "browser_navigate";
 /// The tool that reads a bounded semantic snapshot of the Hosted browser page.
@@ -322,6 +328,15 @@ pub fn is_screen(name: &str) -> bool {
 #[must_use]
 pub fn is_browser(name: &str) -> bool {
     BROWSER_NAMES.contains(&name)
+}
+
+/// Returns whether a tool searches or reads the open web from the Space.
+///
+/// Both tools return page content the Space never produced, so every successful
+/// call is an external read.
+#[must_use]
+pub fn is_web_tool(name: &str) -> bool {
+    WEB_NAMES.contains(&name)
 }
 
 /// Parses the arguments of a `plan` call into the whole list it writes.

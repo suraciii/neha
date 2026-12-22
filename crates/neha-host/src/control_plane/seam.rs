@@ -37,6 +37,25 @@ pub struct DeploymentCatalog {
     pub funded: bool,
     /// Whether this Space has ever received Deployment credit or been suspended.
     pub ever_funded: bool,
+    /// The Deployment's hosted web search configuration and key presence.
+    ///
+    /// The key itself stays sealed in the Control Plane store; this view only
+    /// states whether one is stored or reusable.
+    pub web_search: neha::surface::WebSearchConfigView,
+}
+
+/// One resolved Deployment hosted standalone search backend, with its
+/// transiently unsealed API key.
+#[derive(Clone)]
+pub struct ResolvedDeploymentWebSearch {
+    /// The upstream search backend's base address.
+    pub base_url: String,
+    /// The unsealed upstream API key, held only in memory for one call.
+    pub api_key: String,
+    /// The backend name the usage ledger snapshots.
+    pub provider_name: String,
+    /// The Operator's published per-1,000-call price in micro-USD, when set.
+    pub price_per_1k_micro_usd: Option<u64>,
 }
 
 /// One resolved Deployment Model with its transiently unsealed upstream key.
@@ -48,6 +67,18 @@ pub struct ResolvedDeploymentModel {
     pub model: HostModelRecord,
     /// Unsealed upstream API key, held only in memory for one Run.
     pub api_key: String,
+}
+
+impl std::fmt::Debug for ResolvedDeploymentWebSearch {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ResolvedDeploymentWebSearch")
+            .field("base_url", &self.base_url)
+            .field("api_key", &"<redacted>")
+            .field("provider_name", &self.provider_name)
+            .field("price_per_1k_micro_usd", &self.price_per_1k_micro_usd)
+            .finish()
+    }
 }
 
 /// The live-Space operations the Control Plane asks of a running Deployment.
