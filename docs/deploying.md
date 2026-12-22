@@ -22,7 +22,7 @@ This guide runs the Space directly on the host, with its Hosted Computers in the
 Run the Space with its home, its client, and the domain users reach:
 
 ```bash
-NEHA_HOME=/srv/neha/home NEHA_DEPLOYMENT_MODE=standalone target/debug/neha serve \
+NEHA_HOME=/srv/neha/home NEHA_DEPLOYMENT_MODE=standalone neha serve \
   --domain neha.example.com \
   --ui ui/dist
 ```
@@ -181,10 +181,6 @@ turning password sign-in off.
 - **Backup.** Stop the Deployment and run `neha deployment backup` before an upgrade; [Upgrade a Space](upgrading.md#back-up-the-deployment) covers the snapshot, `verify`, and `restore`. Keep each Space's master key or the deployment KEK with the home, and copy the objects in an S3-compatible File store separately; [Storage](storage.md#backup) covers the File store. A KEK-enabled Standalone or Cluster restore needs the same KEK. The same homes hold sealed notification keys and device subscriptions, so a backup restores notifications too.
 - **Notifications.** The Space reaches each browser's push service over outbound HTTPS, directly or through a configured outbound proxy. A phone must install the browser client from the public origin; on iOS and iPadOS, Web Push works only from the Space's Home Screen app. See [Notifications](notifications.md).
 - **Logs.** The Space writes JSON diagnostics to stderr; read them from the service manager, for example `journalctl -u neha -o cat | jq .`. [Diagnostics](diagnostics.md) covers `NEHA_LOG`, the fields, and the report a failed start leaves.
-
-## Old flat data
-
-A root that still contains a previous-release Space home — including `db/neha.sqlite3`, `db.sqlite`, `home.json`, `attachments/`, `pages/`, `space.json`, `identity.db`, or its `db/` directory — is refused before startup. Archive it and point `NEHA_HOME` at an empty directory; Neha does not migrate the old flat layout. The desktop app archives its old alpha home automatically.
 
 ## Work limits
 

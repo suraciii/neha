@@ -26,7 +26,7 @@ NEHA_FEATURE_VOICE_REALTIME=force_off
 
 ## Experimental features in Settings
 
-Neha currently ships the following personal experimental features (off by default):
+Neha ships the following personal experimental features (off by default):
 
 - `voice_realtime` — 1:1 real-time voice conversations in Chat (voice dictation and read-aloud stay always available).
 - `local_app_control` — native desktop app inspection and control tools (`app_windows`, `app_observe`, `app_act`) on your paired Local Computer.

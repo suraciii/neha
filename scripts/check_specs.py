@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""Check durable documentation links, structure, and spec presentation.
+"""Check durable documentation links, structure, spec presentation, and product-doc hygiene.
 
 Errors reject broken links or anchors, malformed headings (including missing
 blank lines), modal case (specs uppercase, other durable docs lowercase),
 non-monotonic `## Laws` numbering, non-bullet `## Gaps` entries, and non-English
-prose in `specs/`. Presentation warnings report violations of the length,
-file-budget, and code-cache limits in `specs/AGENTS.md`; `--strict` turns both
-presentation and term warnings into errors. Transient warnings report release-relative language in
-`specs/` and `CONTEXT.md`; single-line bullets under `## Gaps` are exempt.
+prose in `specs/`, `docs/`, and `README.md`. Presentation warnings report
+violations of the length, file-budget, and code-cache limits in `specs/AGENTS.md`
+as well as developer paths, internal version numbers, internal storage tables,
+and transient release-delta phrasing in `README.md` and `docs/` (`docs/AGENTS.md`);
+`--strict` turns both presentation and term warnings into errors. Transient
+warnings report release-relative language in `specs/` and `CONTEXT.md`;
+single-line bullets under `## Gaps` are exempt.
 """
 
 from __future__ import annotations
@@ -41,6 +44,37 @@ VERSION_NUMBER_LITERAL = re.compile(
 RUST_PATH_LITERAL = re.compile(r"\b[A-Z][A-Za-z0-9_]*::[A-Za-z_][A-Za-z0-9_]*\b")
 DOTFILE_PATH_LITERAL = re.compile(r"~/\.[A-Za-z0-9_./-]+")
 NUMBERED_ITEM = re.compile(r"^(\d+)\.\s+")
+
+PRODUCT_DEV_PATH = re.compile(r"\btarget/debug/neha\b")
+PRODUCT_INTERNAL_VERSION = re.compile(
+    r"\b(?:"
+    r"schema\s+(?:version\s+|v)?\d+(?:/\d+)?"
+    r"|protocol\s+(?:version\s+|v)?\d+"
+    r"|channel\s+(?:version\s+|v)\d+"
+    r"|(?:protocol|schema|channel|serves|accepts|supports)\s+versions?\s+\d+\s+through\s+\d+"
+    r"|(?:SCHEMA_VERSION|PROTOCOL_VERSION|MIN_PROTOCOL_VERSION|CHANNEL_VERSION)\s*=\s*\d+"
+    r"|min_reader_version|hot_state_manifest_version|neha_schema|host_schema"
+    r")\b",
+    re.IGNORECASE,
+)
+PRODUCT_TRANSIENT = re.compile(
+    r"\b(?:"
+    r"in this build|changed in this build|this build has no"
+    r"|in this version|this version has no|in this release"
+    r"|before this change|created before readable folder names|saved before this change"
+    r"|first public preview|first preview"
+    r"|until the first Stable|until one is published"
+    r"|P\d+\s+(?:deployment|production|release|milestone)"
+    r"|No General section exists"
+    r"|Old flat data"
+    r")\b",
+    re.IGNORECASE,
+)
+PRODUCT_INTERNAL_SQL = re.compile(
+    r"\b(?:space_next_wakeups|proj_[a-z0-9_]+|library_pins|page_public_links"
+    r"|computer_workspace_archives|space_entities|space_snapshots|digest_watermarks"
+    r"|meta\.floor_seq)\b"
+)
 
 PARAGRAPH_SENTENCES = 3
 PARAGRAPH_WORDS = 60
@@ -395,12 +429,18 @@ def check_gaps(root: Path, files: list[Path]) -> list[str]:
     return problems
 
 
+def is_product_doc(relative: Path) -> bool:
+    return relative.parts[0] == "docs" or relative == Path("README.md")
+
+
 def check_non_english(root: Path, files: list[Path]) -> list[str]:
-    """Reject non-English (CJK) prose outside code spans in `specs/`."""
+    """Reject non-English (CJK) prose outside code spans in `specs/`, `docs/`, and `README.md`."""
     problems = []
     for path in files:
         relative = path.relative_to(root)
-        if not governed(path, root) or relative.parts[0] != "specs":
+        if not governed(path, root) or (
+            relative.parts[0] != "specs" and not is_product_doc(relative)
+        ):
             continue
         fence = ""
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
@@ -408,9 +448,48 @@ def check_non_english(root: Path, files: list[Path]) -> list[str]:
             if skip:
                 continue
             if CJK.search(strip_inline_code(line)):
+                scope = "specs" if relative.parts[0] == "specs" else "product docs"
                 problems.append(
-                    f"{relative}:{number}: write active prose in specs in English"
+                    f"{relative}:{number}: write active prose in {scope} in English"
                 )
+    return problems
+
+
+def check_product_docs(root: Path, files: list[Path]) -> list[tuple[str, int, str]]:
+    """Reject developer paths, internal version numbers, and transient deltas in product docs."""
+    problems = []
+    for path in files:
+        relative = path.relative_to(root)
+        if not governed(path, root) or not is_product_doc(relative) or relative.name == "AGENTS.md":
+            continue
+        fence = ""
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if PRODUCT_DEV_PATH.search(line):
+                problems.append((
+                    str(relative), number,
+                    "developer build path 'target/debug/neha' in product doc (use 'neha')",
+                ))
+            fence, skip = update_fence(fence, line)
+            if skip:
+                continue
+            match = PRODUCT_INTERNAL_VERSION.search(line)
+            if match:
+                problems.append((
+                    str(relative), number,
+                    f"internal schema/protocol/channel version in product doc: {match.group(0)}",
+                ))
+            match = PRODUCT_INTERNAL_SQL.search(line)
+            if match:
+                problems.append((
+                    str(relative), number,
+                    f"internal storage table/column in product doc: {match.group(0)}",
+                ))
+            match = PRODUCT_TRANSIENT.search(strip_inline_code(line))
+            if match:
+                problems.append((
+                    str(relative), number,
+                    f"transient or release-delta phrasing in product doc: {match.group(0)}",
+                ))
     return problems
 
 
@@ -744,6 +823,7 @@ def main() -> int:
     errors = [problem for problem in errors if selected(problem.split(":", 1)[0])]
 
     presentation = [item for item in check_presentation(root, files) if selected(item[0])]
+    presentation.extend(item for item in check_product_docs(root, files) if selected(item[0]))
     transient = [item for item in check_transient(root, files) if selected(item[0])]
     terms = [item for item in check_context_terms(root, files) if selected(item[0])]
 

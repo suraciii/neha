@@ -717,6 +717,244 @@ async fn a_plan_enforces_limits_keys_and_existing_needs_and_historical_tasks_rep
     assert_eq!(planned_ready["tasks"][0]["state"], json!("ready"));
 }
 
+#[tokio::test]
+async fn a_plan_trims_key_and_need_whitespace_and_replays_schedule_ready_tasks() {
+    let scope = TaskSpace::open().await;
+    let run = scope.run_in(scope.board).await;
+    let helper = Some(scope.helper);
+
+    // Trimmed duplicate keys are rejected before any Task is created.
+    let dup = scope
+        .plan(
+            run,
+            "trimmed-dup",
+            vec![
+                planned(" step1 ", &[], helper),
+                planned("step1", &[], helper),
+            ],
+        )
+        .await
+        .expect_err("whitespace-equivalent keys must collide");
+    invalid(&dup);
+    assert!(scope.tasks(scope.board).await.is_empty());
+
+    // Keys and needs with surrounding whitespace match consistently, and the
+    // normalized key is returned.
+    let (created, queued) = scope
+        .plan(
+            run,
+            "trimmed-ok",
+            vec![
+                planned(" step1 ", &[], helper),
+                planned("step2", &["step1"], helper),
+                planned("step3", &[" step2 "], helper),
+            ],
+        )
+        .await
+        .unwrap();
+    assert_eq!(created["tasks"][0]["key"], json!("step1"));
+    assert_eq!(queued, vec![scope.helper]);
+
+    // If a Ready Task remained unclaimed (e.g. a crash or busy claimant after
+    // append), replaying the same plan command re-runs schedule_container.
+    let t1 = scope.task(&created["tasks"][0]["task"]).await;
+    assert_eq!(t1.state, neha::record::TaskState::Claimed);
+    let busy_run = t1.active_run.expect("first task claimed");
+    // Cancel the first claim back to Ready and end its Run so helper is idle.
+    scope
+        .space
+        .record(
+            Id::new(),
+            "board-tasks:release-for-replay",
+            vec![
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(scope.helper),
+                    json!({"run": busy_run, "status": "cancelled"}),
+                )
+                .acting(scope.owner.id),
+                EventDraft::new(
+                    EventKind::TaskStateChanged,
+                    Author::User(scope.owner.id),
+                    json!({
+                        "task": t1.task,
+                        "state": "ready",
+                        "run": null,
+                        "bot": null,
+                        "by": scope.owner.id,
+                    }),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    assert_eq!(
+        scope.task(&created["tasks"][0]["task"]).await.state,
+        neha::record::TaskState::Ready
+    );
+
+    let (replayed, replayed_queued) = scope
+        .plan(
+            run,
+            "trimmed-ok",
+            vec![
+                planned(" step1 ", &[], helper),
+                planned("step2", &["step1"], helper),
+                planned("step3", &[" step2 "], helper),
+            ],
+        )
+        .await
+        .unwrap();
+    assert_eq!(replayed, created);
+    assert_eq!(replayed_queued, vec![scope.helper]);
+    assert_eq!(
+        scope.task(&created["tasks"][0]["task"]).await.state,
+        neha::record::TaskState::Claimed,
+        "replaying a committed task_plan schedules its Ready Tasks"
+    );
+}
+
+#[tokio::test]
+async fn archiving_a_board_schedules_queued_bots_other_ready_boards() {
+    let scope = TaskSpace::open().await;
+    // Create a second standalone Board sharing the same claimant Bot.
+    let board_b: Id = serde_json::from_value(
+        scope
+            .user(CommandCall::BoardCreate {
+                name: "Board B".to_owned(),
+                description: None,
+                users: Vec::new(),
+                bots: vec![scope.helper],
+                claimants: vec![scope.helper],
+                tags: Vec::new(),
+                public: false,
+            })
+            .await
+            .unwrap()["board"]
+            .clone(),
+    )
+    .unwrap();
+    // Fill all 3 default per-Bot Main lanes: scope.group (Running), a third
+    // Board C (Running), and scope.board (Queued).
+    let board_c: Id = serde_json::from_value(
+        scope
+            .user(CommandCall::BoardCreate {
+                name: "Board C".to_owned(),
+                description: None,
+                users: Vec::new(),
+                bots: vec![scope.helper],
+                claimants: vec![scope.helper],
+                tags: Vec::new(),
+                public: false,
+            })
+            .await
+            .unwrap()["board"]
+            .clone(),
+    )
+    .unwrap();
+    let msg_g = scope.root(scope.group, "busy g").await;
+    let msg_c = scope.root(board_c, "busy c").await;
+    let msg_a = scope.root(scope.board, "queued a").await;
+    let run_g = Id::new();
+    let run_c = Id::new();
+    let run_a = Id::new();
+    let by_bot = Author::Bot(scope.helper);
+    scope
+        .space
+        .record(
+            Id::new(),
+            "board-tasks:fill-lanes-before-archive",
+            vec![
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    by_bot,
+                    json!({"run": run_g, "chat": scope.group, "bot": scope.helper,
+                           "message": msg_g, "command": Id::new(), "settles_command": false}),
+                )
+                .acting(scope.owner.id),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    by_bot,
+                    json!({"run": run_g, "chat": scope.group, "bot": scope.helper,
+                           "message": msg_g, "command": Id::new()}),
+                )
+                .acting(scope.owner.id),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    by_bot,
+                    json!({"run": run_c, "chat": board_c, "bot": scope.helper,
+                           "message": msg_c, "command": Id::new(), "settles_command": false}),
+                )
+                .acting(scope.owner.id),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    by_bot,
+                    json!({"run": run_c, "chat": board_c, "bot": scope.helper,
+                           "message": msg_c, "command": Id::new()}),
+                )
+                .acting(scope.owner.id),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    by_bot,
+                    json!({"run": run_a, "chat": scope.board, "bot": scope.helper,
+                           "message": msg_a, "command": Id::new(), "settles_command": false}),
+                )
+                .acting(scope.owner.id),
+            ],
+            json!({}),
+        )
+        .await;
+
+    // While all 3 lanes are occupied, Board B's Task stays Ready.
+    let created_b = scope
+        .user(CommandCall::TaskCreate {
+            group: board_b,
+            text: "waiting for freed slot".to_owned(),
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        scope.task(&created_b["task"]).await.state,
+        neha::record::TaskState::Ready
+    );
+
+    // Archiving scope.board cancels its Queued Run (dropping lanes from 3 to 2)
+    // and must immediately claim Board B's Ready Task for scope.helper.
+    let session = crate::identity::Session {
+        id: Id::new(),
+        kind: "web".to_owned(),
+        name: String::new(),
+        created_at: 0,
+        last_seen: 0,
+        credential_source: None,
+    };
+    let outcome = crate::commands::execute(
+        &scope.space.context(),
+        &scope.owner,
+        &session,
+        Id::new(),
+        CommandCall::BoardArchive {
+            board: scope.board,
+            archived: true,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        outcome.queued.contains(&scope.helper),
+        "archiving a Board with a Queued Run must schedule the freed Bot: {:?}",
+        outcome.queued
+    );
+    assert_eq!(
+        scope.task(&created_b["task"]).await.state,
+        neha::record::TaskState::Claimed,
+        "Board B's Ready Task must be claimed once Board A's Queued Run is cancelled"
+    );
+}
+
 fn done_id_string(id: Id) -> String {
     id.to_string()
 }

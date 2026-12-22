@@ -120,7 +120,7 @@ You need:
 
 ## Neha Relay
 
-Self-hosting is the supported path in this build. The official hosted relay is not configured in this build, so `neha serve --relay official` stops with `the official Neha relay is not configured in this build; pass the relay URL`. Neither the desktop app nor the command prefills an official address; enter the relay URL you run.
+Self-hosting is the supported path for Neha Relay: pass the HTTPS URL of a relay you run (`--relay https://relay.example.com`). Neither the desktop app nor the CLI prefills a hosted relay address.
 
 Store the relay's invite token in an owner-only file:
 
@@ -302,5 +302,5 @@ The Home Screen name follows the Space name, which for a Local Space defaults to
 | A relay subdomain shows a certificate warning or `503` | The relay answered `403` to Caddy's on-demand ask because no tunnel is online, or DNS lacks the wildcard `A` record. See [Run a Neha Relay](relay.md#troubleshooting). |
 | `neha connect-qr` says the Space has no remote address | The Space has neither Direct access nor a web address. Start it with `--direct`, or with `--relay`, `--domain`, or `NEHA_PUBLIC_URL`, and restart it after a tunnel address changes. |
 | The phone says the computer may be offline or asleep | The Local Space is not running or the computer slept. Open the desktop app or start `neha serve` again, then retry. |
-| `--relay official` is refused | This build has no official relay. Pass your self-hosted relay URL. |
+| `--relay official` is refused | No official hosted relay is configured; pass your self-hosted relay URL instead. |
 | The phone's request never appears in the dialog | The QR link expired after five minutes, or the phone opened a link from an older run. Show a new QR code. |

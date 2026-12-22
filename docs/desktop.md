@@ -1,0 +1,74 @@
+# Use Neha Desktop
+
+Neha Desktop brings Neha to macOS and Windows as a local-first app. It can run a Local Space directly on your computer, connect to Hosted Spaces or Spaces on other machines, and pair your machine as a Local Computer so Bots can work with your local files and tools.
+
+## Install
+
+Download the installer for your platform from [GitHub Releases](https://github.com/suraciii/neha/releases):
+
+- **macOS**: `Neha-<version>-mac-arm64.dmg` (Apple Silicon) or `Neha-<version>-mac-x64.dmg` (Intel). Requires macOS 13 or later. Open the disk image and drag **Neha** to **Applications**.
+- **Windows**: `Neha-Setup-<version>.exe`. Run the installer to install Neha for your user account.
+
+If an experimental preview installer is not code-signed, macOS Gatekeeper or Windows SmartScreen may ask you to confirm before opening it. Download installers only from the official Releases page, and verify build provenance as shown in [Install Neha](install.md#verify-downloads).
+
+## First launch
+
+On first launch, Neha opens the welcome screen (**Neha is here**):
+
+- **Start on this computer** — Creates a Local Space stored on this machine, sets up your account automatically, and signs you in. If you later want to sign in from another browser or terminal, set a password in **Settings → Devices & security → Password & sign-in**.
+- **Connect to Neha remotely** — Join a Space hosted on a server or another computer by pasting its `https://` address, an invitation link, or a Direct Access connect code (`neha-connect/1:…`).
+
+## Switch between Spaces
+
+Neha Desktop keeps your Local Space and any other Spaces you connect to in one list.
+
+- Open **Spaces** from the chip at the top of the sidebar or press `Cmd+Shift+K` (`Ctrl+Shift+K` on Windows).
+- Choose **Add a Space…** to connect another hosted URL, invitation link, or Direct Access code.
+- Rename a saved Space to set a personal label on this computer (this never renames the Space for other Members).
+- Choose **Remove from this app** to sign out and forget a saved Space on this machine without leaving or deleting the Space.
+
+Opening another Space never starts your Local Space automatically.
+
+## Your Local Computer
+
+When you open your Local Space in Neha Desktop, Neha automatically starts and pairs your machine as a Local Computer:
+
+- **Explicit consent first**: New Local Computers start in **Ask once** mode. The first time a Bot tries to run a command or use file tools on your computer, Neha asks in Chat whether to allow only that Bot (**Only `<Bot>`**) or all your Bots (**Allow all my Bots** / **Allow all Bots on `<Computer>`**). You can change this policy at any time in **Settings → Approvals** or **Settings → Computers**.
+- **Working directory**: Bots on your Local Computer work in their own folders under `~/.neha/local` (macOS) or `%USERPROFILE%\.neha\local` (Windows). You can change the working directory root in **Settings → Computers**.
+- **Adding this computer to a Hosted Space**: Open that Space, go to **Settings → Computers**, and choose **Add this computer**. Neha asks for confirmation before pairing.
+- **Status**: The **Local Computer** menu and menu bar or system tray icon show whether your machine is online, idle, or being watched or controlled by a Bot.
+
+For details on execution policies and security boundaries, see [Computers](computer.md#the-execution-policy) and [SECURITY.md](../SECURITY.md#a-local-computer-runs-with-the-machine-users-rights).
+
+## Background behavior and tray
+
+By default, closing the Neha window hides it to the macOS Dock/menu bar or the Windows system tray so your Local Space, Automations, and Local Computer keep running in the background.
+
+- Click the Dock icon, menu bar item, or system tray icon to bring the window back.
+- Choose **Quit Neha** from the menu or tray icon to stop your Local Space and take your Local Computer offline.
+- Enable **Neha → Quit when window closes** if you prefer closing the window to quit the app immediately.
+
+## Remote Access and Direct Access
+
+To reach your desktop Local Space from a phone or another laptop:
+
+1. Open **Remote Access** from the app menu or tray menu and choose **Remote Access Settings…**.
+2. **Direct access** is enabled by default so another Neha app on your local network or Tailscale can pair with a one-time connect code without exposing any web port.
+3. Turn on **Enable Remote Access** to expose your Local Space over HTTPS through a self-hosted [Neha Relay](relay.md) or your own reverse proxy / Tailscale Serve, then scan the phone pairing QR code.
+4. Keep **Keep this computer awake while Remote Access is on** enabled so your phone can still connect while the display sleeps.
+
+See [Reach a Local Space from a phone or another computer](remote-access.md) for full setup and troubleshooting.
+
+## Updates and release channels
+
+Packaged builds check [GitHub Releases](https://github.com/suraciii/neha/releases) for updates automatically and notify you in the menu and the **Spaces** footer.
+
+- Before installing an update, Neha stops your Local Space and Local Computer cleanly and backs up the local databases automatically.
+- Choose **Restart to Update** when you are ready; closing the window never triggers an unexpected install.
+- Use the **Receive Beta previews** toggle in the **Spaces** footer to opt in to or out of Beta releases. Turning Beta off never downgrades an installed app; it simply waits for the next Stable release.
+
+## Language, time zone, and logs
+
+- **Language and time zone**: Set your preferred language (English or Simplified Chinese) and time zone under **Settings → Preferences → This app**. Neha Desktop keeps these choices across restarts and updates.
+- **Open in browser**: Choose **Open Local Space in Browser** from the menu or tray to open your Local Space in your default web browser.
+- **Logs**: Open **Neha → Open Logs Folder** to inspect `neha-desktop.log` when troubleshooting startup or connection problems. Logs stay on your machine and are never uploaded. See [Diagnostics](diagnostics.md#desktop-logs) for log paths and how to generate a redacted support report.

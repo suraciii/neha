@@ -1,6 +1,6 @@
 # Building and verification
 
-The Command surface protocol is version 43 (the Space serves versions 33 through 43). Standalone Board commands and views require the CLI, browser client, and Space to use a compatible version together. `just wire-types` regenerates the browser's wire types from Rust and fails if the committed TypeScript drifts.
+Keep the CLI, browser client, and Space built from the same commit or release. `just wire-types` regenerates the browser's TypeScript wire types from Rust and fails if the committed types drift.
 
 ## Requirements
 

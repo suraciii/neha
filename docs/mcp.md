@@ -14,10 +14,10 @@ covers their configuration, CLI, and ready-to-copy templates.
 ## Connect a server
 
 ```bash
-target/debug/neha mcp add docs https://docs.example.com/mcp
-NEHA_MCP_TOKEN=… target/debug/neha mcp add docs https://docs.example.com/mcp
-NEHA_MCP_TOKEN=… target/debug/neha mcp add docs https://docs.example.com/mcp --scope user
-target/debug/neha mcp list
+neha mcp add docs https://docs.example.com/mcp
+NEHA_MCP_TOKEN=… neha mcp add docs https://docs.example.com/mcp
+NEHA_MCP_TOKEN=… neha mcp add docs https://docs.example.com/mcp --scope user
+neha mcp list
 ```
 
 The name is unique in the Space, and holds letters, digits, and `-` only. The
@@ -93,9 +93,9 @@ the OAuth client below.
 An Admin configures the Space's client for one server:
 
 ```bash
-NEHA_MCP_OAUTH_SECRET=… target/debug/neha mcp oauth set <server> --client-id <id> --scopes "<scope>"
-target/debug/neha mcp oauth show <server>
-target/debug/neha mcp oauth clear <server>
+NEHA_MCP_OAUTH_SECRET=… neha mcp oauth set <server> --client-id <id> --scopes "<scope>"
+neha mcp oauth show <server>
+neha mcp oauth clear <server>
 ```
 
 `mcp oauth set` takes `--auth-method none|client-secret-basic|client-secret-post`
@@ -244,8 +244,8 @@ attaches a credential to a `stdio` server any more.
 ## Give the tools to a Bot
 
 ```bash
-target/debug/neha bot mcp enable <bot-id> <server-id>
-target/debug/neha bot mcp disable <bot-id> <server-id>
+neha bot mcp enable <bot-id> <server-id>
+neha bot mcp disable <bot-id> <server-id>
 ```
 
 The Bot calls a server's tool as `mcp__<server>__<tool>`. A name the Model could
@@ -327,7 +327,7 @@ for that server's tool, and every Bot the User owns that has the server enabled
 uses it.
 
 ```bash
-target/debug/neha rule add --bot <bot-id> --effect ask --tool search --server docs
+neha rule add --bot <bot-id> --effect ask --tool search --server docs
 ```
 
 An Approval rule for a server's tool names the server and the tool's original name, and carries

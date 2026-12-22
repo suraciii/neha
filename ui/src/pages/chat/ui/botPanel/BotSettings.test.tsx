@@ -968,13 +968,14 @@ describe("the Bot settings home", () => {
 
   it("revokes the public template link after a two-step confirmation", async () => {
     const [link, setLink] = createSignal<BotTemplateStatusResult | null>(activeTemplateLink());
+    const onShareAsTemplate = vi.fn();
     const onTemplateLinkChanged = vi.fn(async () => {
       setLink(revokedTemplateLink());
     });
     const view = renderPanel({
       publicPagesEnabled: true,
       templateLink: () => link(),
-      onShareAsTemplate: vi.fn(),
+      onShareAsTemplate,
       onTemplateLinkChanged,
     });
     const section = () => view.container.querySelector<HTMLElement>("[data-bot-template-link]");
@@ -1018,8 +1019,15 @@ describe("the Bot settings home", () => {
     expect(section()?.querySelector(".copy-button")).toBeNull();
     expect(section()?.textContent).toContain("Revoked");
     expect(section()?.textContent).toContain(
-      "This Bot's public template link was revoked. Share it as a template again to publish a new link.",
+      "This link no longer works. Prepare a new copy to publish a fresh link.",
     );
+    // The revoked card offers a direct way to prepare a new copy.
+    const prepareNew = [...(section()?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find(
+      (button) => button.textContent === "Prepare new copy",
+    );
+    expect(prepareNew).toBeTruthy();
+    flush(() => fireEvent.click(prepareNew!));
+    expect(onShareAsTemplate).toHaveBeenCalledWith(space.bot);
     // The Share sheet remains the way to publish again.
     expect(view.container.querySelector("[data-bot-share]")).toBeTruthy();
   });

@@ -61,14 +61,14 @@ run <run-id> is waiting for approval <approval-id>; answer with `neha approval a
 List the approvals that wait for you:
 
 ```bash
-target/debug/neha approval list
+neha approval list
 ```
 
 Each line gives one approval's id, run, Bot, tool, reason, and summary, and `neha run show <run>` shows the run behind one. Several approvals can wait at once, so the Bot and the run name the one you mean; put that approval's id in the shell:
 
 ```bash
 APPROVAL_ID="<the approval you mean>"
-target/debug/neha approval show "$APPROVAL_ID"
+neha approval show "$APPROVAL_ID"
 ```
 
 `neha approval show <approval-id>` prints where the action sits, the directory its run works in when the run named one, and its full arguments. The directory its run works in is read exactly as the run recorded it, so a name that ends in a space keeps it and a relative path is matched against that same directory. `neha approval allow <approval-id> --always` also makes the action's kind a lasting Allow rule. A Local Computer's first-use card is different: the owner's lasting answer sets that machine's policy to Run directly, while a non-owner can only allow it once. In a shared Group or Board, `--always` is refused except on a first-use card answered by the machine owner; the owner of a single-owner private Group or standalone, unarchived Board may use it for any card.
@@ -76,11 +76,11 @@ target/debug/neha approval show "$APPROVAL_ID"
 Answer it one way or the other, never both:
 
 ```bash
-target/debug/neha approval allow "$APPROVAL_ID"
+neha approval allow "$APPROVAL_ID"
 ```
 
 ```bash
-target/debug/neha approval deny "$APPROVAL_ID"
+neha approval deny "$APPROVAL_ID"
 ```
 
 A Deny rejects that one action; the run continues. The Bot receives a result that says the action was denied and must not retry it, so it may take another approach or explain. A second call in the same Run that repeats the denied action is refused without showing another card.
@@ -120,19 +120,19 @@ A path the Space cannot name matches no rule, so that card offers no Always allo
 List, add, and remove lasting Approval rules. `neha rule list --all` lists the rules of every Bot you own, across Bots, MCP servers, and Computers, and `--bot <bot-id>` lists one Bot's rules. The commands that add a rule use the Bot's id in `BOT_ID`:
 
 ```bash
-target/debug/neha rule list --all
-BOT_ID=$(target/debug/neha bot list | awk '$2 == "Runner" {print $1; exit}')
-target/debug/neha rule add --bot "$BOT_ID" --effect ask --tool shell --command-prefix rm
-target/debug/neha rule add --bot "$BOT_ID" --effect allow --tool read_file --path-prefix /home/ada/docs
-target/debug/neha rule add --bot "$BOT_ID" --effect ask --tool write_file --path-prefix /home/ada/reports
-target/debug/neha rule add --bot "$BOT_ID" --effect ask --tool run_skill_script --skill weekly-report --script collect.sh
+neha rule list --all
+BOT_ID=$(neha bot list | awk '$2 == "Runner" {print $1; exit}')
+neha rule add --bot "$BOT_ID" --effect ask --tool shell --command-prefix rm
+neha rule add --bot "$BOT_ID" --effect allow --tool read_file --path-prefix /home/ada/docs
+neha rule add --bot "$BOT_ID" --effect ask --tool write_file --path-prefix /home/ada/reports
+neha rule add --bot "$BOT_ID" --effect ask --tool run_skill_script --skill weekly-report --script collect.sh
 ```
 
 `neha rule add` prints the Approval rule it recorded as `Added rule <rule-id> …`, so the command that adds an Approval rule also names it. Remove an Approval rule by the id its own `rule add` printed, not by the first line of `rule list`, whose top row can belong to another Bot:
 
 ```bash
-RULE_ID=$(target/debug/neha rule add --bot "$BOT_ID" --effect allow --tool shell --command-prefix ls | awk '{print $3; exit}')
-target/debug/neha rule remove "$RULE_ID"
+RULE_ID=$(neha rule add --bot "$BOT_ID" --effect allow --tool shell --command-prefix ls | awk '{print $3; exit}')
+neha rule remove "$RULE_ID"
 ```
 
 An Ask rule makes the Bot ask before that kind of action, and an Allow rule lets it proceed without asking. A `run_skill_script` Approval rule names a skill and a script instead of a prefix, so `--skill` and `--script` go with `--tool run_skill_script`. An Approval rule for an MCP server's tool names the server and the tool's original name, so `--server` goes with `--tool <tool>` and no prefix; without `--server`, an MCP tool's name matches every enabled server that offers that tool, and a name no enabled server that the acting User can reach lists is refused as unknown. `neha rule list` shows an Approval rule's server by name, and a script Approval rule's skill and script, so two servers that offer the same tool are told apart and a script Approval rule never reads as covering every script.
@@ -152,7 +152,7 @@ A path made only of whitespace is ambiguous when the tool has an Approval rule. 
 Create an Ask rule for every shell command:
 
 ```bash
-target/debug/neha rule add --bot "$BOT_ID" --effect ask --tool shell
+neha rule add --bot "$BOT_ID" --effect ask --tool shell
 ```
 
 Before the Bot runs `printf 'hello'`, the approval asks. Choose Always allow: Neha adds an Allow rule for `shell` with the command's first word, `printf`. The Ask rule has no prefix, so the new Allow rule does not cover it: other shell commands still ask, and `printf` commands no longer ask because the longer prefix wins.
@@ -162,7 +162,7 @@ Before the Bot runs `printf 'hello'`, the approval asks. Choose Always allow: Ne
 Instead, make the Ask rule name only `printf` commands:
 
 ```bash
-target/debug/neha rule add --bot "$BOT_ID" --effect ask --tool shell --command-prefix printf
+neha rule add --bot "$BOT_ID" --effect ask --tool shell --command-prefix printf
 ```
 
 Choose Always allow on that approval: the new Allow rule has the same `printf` prefix. It covers the Ask rule, so Neha removes the Ask rule, and `printf` commands no longer ask.
@@ -219,9 +219,9 @@ After an answer or Skip, the run continues. An unattended Question can expire, a
 List the Questions that wait for you, or narrow the list to one Chat or Group:
 
 ```bash
-target/debug/neha question list
-target/debug/neha question list --chat "$CHAT_ID"
-target/debug/neha question list --group "$GROUP_ID"
+neha question list
+neha question list --chat "$CHAT_ID"
+neha question list --group "$GROUP_ID"
 ```
 
 Each row identifies the Question and its run. It names the Bot and shows the Question text with numbered options. An expiry adds the remaining minutes. Use `neha question show <question-id>` to read the supporting text and the Question's state.
@@ -229,9 +229,9 @@ Each row identifies the Question and its run. It names the Bot and shows the Que
 Answer with text, an option, or both:
 
 ```bash
-target/debug/neha question answer "$QUESTION_ID" "Use staging"
-target/debug/neha question answer "$QUESTION_ID" --option 1
-target/debug/neha question answer "$QUESTION_ID" --option 1 "Only this account"
+neha question answer "$QUESTION_ID" "Use staging"
+neha question answer "$QUESTION_ID" --option 1
+neha question answer "$QUESTION_ID" --option 1 "Only this account"
 ```
 
 Option numbers start at one. With both an option and text, the answer carries the option's text followed by your text on a new line, as the browser Card does. Use `neha question skip <question-id>` to continue without an answer Message.
@@ -249,8 +249,8 @@ Settings → Approvals also holds **Approval exceptions**: your own plain-langua
 The choice belongs to you and applies to every client. Record it from a terminal instead:
 
 ```bash
-target/debug/neha preference approval-mode never-ask
-target/debug/neha preference show
+neha preference approval-mode never-ask
+neha preference show
 ```
 
 ## Manage approval settings
@@ -331,7 +331,7 @@ Reviewing needs a Model call, so it adds latency to the calls it judges. A Run t
 One command lists every request that waits for you across the Space, in Chats and in Groups:
 
 ```bash
-target/debug/neha attention
+neha attention
 ```
 
 Each row names the request id, its kind (`approval`, `question`, `credential`, or `takeover`), the Bot, the Chat or Group, the waiting Run, and a one-line summary. Rows are oldest first. A request with an unattended expiry also shows the remaining minutes.

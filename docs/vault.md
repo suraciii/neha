@@ -202,7 +202,7 @@ Use a scoped, revocable key where the service offers one, so you can replace or 
 
 ```bash
 REQUEST_ID="<the request's id>"
-target/debug/neha vault submit "$REQUEST_ID"
+neha vault submit "$REQUEST_ID"
 ```
 
 The command asks for the request's fields. Set a readable field with `--field <field>=<value>` and a secret field with `--secret-file <field>=<path>`, or answer the prompts. A request whose schema has no secret field needs no secret file. The terminal prints no secret value.
@@ -211,7 +211,7 @@ To answer with an entry you already hold:
 
 ```bash
 ENTRY_ID="<the entry's id>"
-target/debug/neha vault submit "$REQUEST_ID" --grant-entry "$ENTRY_ID"
+neha vault submit "$REQUEST_ID" --grant-entry "$ENTRY_ID"
 ```
 
 Add `--ephemeral` to grant the entry for this Run only. Without it, the Bot keeps the entry from now on. `--persistent` names that default when you also pass `--grant-entry`.
@@ -221,7 +221,7 @@ Add `--ephemeral` without `--grant-entry` to keep a newly filled entry for this 
 To decline:
 
 ```bash
-target/debug/neha vault decline "$REQUEST_ID"
+neha vault decline "$REQUEST_ID"
 ```
 
 The Run continues without the entry, and the Bot receives the refusal. A request that has expired is refused with a message, and its Run has already continued.
@@ -233,14 +233,14 @@ You can create an entry without a Chat. The command names the entry's name, labe
 A single-value entry reads its value from `NEHA_VAULT_VALUE` or a prompt that hides it. Without `--template`, the command saves the `secret` template:
 
 ```bash
-NEHA_VAULT_VALUE=… target/debug/neha vault set weather-api-key \
+NEHA_VAULT_VALUE=… neha vault set weather-api-key \
   --label "Weather API" --hint "Use to read the forecast."
 ```
 
 An SSH entry names its readable fields with `--field` and its secret fields with `--secret-file`:
 
 ```bash
-target/debug/neha vault set prod-bastion \
+neha vault set prod-bastion \
   --label "Production bastion" --hint "Reach the production host" \
   --template ssh \
   --field host=10.0.1.5 --field username=ubuntu \
@@ -252,7 +252,7 @@ The `ssh` schema defaults `port` to 22, so the entry records `22` without `--fie
 A database or login entry uses the same flags:
 
 ```bash
-target/debug/neha vault set acme-db \
+neha vault set acme-db \
   --label "ACME database" --hint "Read the ERP data" \
   --template database \
   --field engine=postgres --field host=db.internal --field port=5432 \
@@ -263,7 +263,7 @@ target/debug/neha vault set acme-db \
 A contact entry declares its public fields with `--field`, and needs no secret file:
 
 ```bash
-target/debug/neha vault set ada-contact \
+neha vault set ada-contact \
   --label "Ada Lovelace" --hint "Reach Ada about the project" \
   --template contact \
   --field contact="Ada Lovelace" --field phone="+15550100" \
@@ -288,7 +288,7 @@ A custom entry takes its schema from a local JSON file:
 Save that file as `acme-schema.json`, then create the entry:
 
 ```bash
-target/debug/neha vault set acme-custom \
+neha vault set acme-custom \
   --label "ACME custom" --hint "Use with the ACME tool" \
   --template custom --schema-file ./acme-schema.json \
   --field region=eu-west --secret-file token=/run/secrets/acme-token
@@ -299,7 +299,7 @@ A custom schema file may declare public fields alone; then the command saves the
 By default the entry is offered to every Bot that acts for you. `--all-bots` states that explicitly, and a repeated `--bot <id>` offers the entry to those Bots only:
 
 ```bash
-target/debug/neha vault set weather-api-key \
+neha vault set weather-api-key \
   --label "Weather API" --hint "Use to read the forecast." \
   --bot "$BOT_ID"
 ```
@@ -307,7 +307,7 @@ target/debug/neha vault set weather-api-key \
 `--no-bots` saves the entry with no Bot, so it stays paused until you grant it to one. It cannot be combined with `--all-bots` or `--bot`:
 
 ```bash
-target/debug/neha vault set archive-key \
+neha vault set archive-key \
   --label "Archive key" --hint "Use to read the archive" \
   --no-bots
 ```
@@ -349,7 +349,7 @@ A grant for one Run stays in the Chat's Credential request Card and ends with th
 ## List entries from the CLI
 
 ```bash
-target/debug/neha vault list
+neha vault list
 ```
 
 The command prints one row per entry: its id, label, template, name, hint, the Bots that may use it, its readable values, the environment variables that carry its secret values, and when a Bot last used it. It prints the Bots as `bots all`, `bots <ids>`, or `bots none`, so a paused entry reads `bots none`. An entry the Space cannot read is marked `needs attention`.
@@ -360,7 +360,7 @@ Remove an entry by its id:
 
 ```bash
 ENTRY_ID="<the entry's id>"
-target/debug/neha vault remove "$ENTRY_ID"
+neha vault remove "$ENTRY_ID"
 ```
 
 ## Change an entry from the CLI
@@ -371,12 +371,12 @@ An entry's name, kind, and schema never change; the name derives the environment
 
 ```bash
 ENTRY_ID="<the entry's id>"
-target/debug/neha vault edit "$ENTRY_ID" --label "Weather API" --hint "Use to read the forecast."
-target/debug/neha vault edit "$ENTRY_ID" --field host=10.0.2.7
-target/debug/neha vault edit "$ENTRY_ID" --clear-field database
-target/debug/neha vault edit "$ENTRY_ID" --all-bots
-target/debug/neha vault edit "$ENTRY_ID" --bot "$BOT_ID"
-target/debug/neha vault edit "$ENTRY_ID" --no-bots
+neha vault edit "$ENTRY_ID" --label "Weather API" --hint "Use to read the forecast."
+neha vault edit "$ENTRY_ID" --field host=10.0.2.7
+neha vault edit "$ENTRY_ID" --clear-field database
+neha vault edit "$ENTRY_ID" --all-bots
+neha vault edit "$ENTRY_ID" --bot "$BOT_ID"
+neha vault edit "$ENTRY_ID" --no-bots
 ```
 
 `--all-bots` offers the entry to every Bot, a repeated `--bot` offers it to those Bots only, and `--no-bots` pauses it with no Bot. Without any of them, the Bots do not change. The next action of a Bot that may use a secret entry gets the values under the same variables. The Bot reads the new hint the next time it lists your entries.
@@ -391,14 +391,14 @@ You can replace an entry's secret values without changing its name, so its varia
 
 ```bash
 ENTRY_ID="<the entry's id>"
-NEHA_VAULT_VALUE=… target/debug/neha vault replace "$ENTRY_ID"
+NEHA_VAULT_VALUE=… neha vault replace "$ENTRY_ID"
 ```
 
 For a single-value entry, the value comes from `NEHA_VAULT_VALUE`, `--secret-file value=<path>`, or a prompt that hides it. For a structured entry, name each field you want to change with `--secret-file <field>=<path>`, or answer the prompts:
 
 ```bash
-target/debug/neha vault replace "$ENTRY_ID" --secret-file password=/run/secrets/new-password
-target/debug/neha vault replace "$ENTRY_ID" --clear-secret passphrase
+neha vault replace "$ENTRY_ID" --secret-file password=/run/secrets/new-password
+neha vault replace "$ENTRY_ID" --clear-secret passphrase
 ```
 
 `--clear-secret <key>` clears an optional secret field, and the option repeats. A required, non-secret, or unknown field is refused, and the Space refuses clearing the entry's last secret. The option combines with `--secret-file` to change other fields.

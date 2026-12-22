@@ -8,8 +8,10 @@
 //! `bot-templates/` prefix, so no File route can read one by an arbitrary
 //! digest and the upload is not a general blob store.
 //!
-//! Uploading writes shared state, so a Member who left is refused before the
-//! body is read. Downloading requires the same current Member check.
+//! Uploading writes shared state: the route caps the buffered request body at
+//! 2 MiB before the handler checks current Membership and write admission, and
+//! a Member who left is refused before parsing or storing anything. Downloading
+//! requires the same current Member check.
 
 use std::sync::Arc;
 

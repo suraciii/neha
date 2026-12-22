@@ -16,7 +16,7 @@ A File is a file sent in a Chat: an image, a document, a spreadsheet, or anythin
 
 ```bash
 printf 'remember the milk\n' > notes.txt
-target/debug/neha chat send --file notes.txt "Summarize this file."
+neha chat send --file notes.txt "Summarize this file."
 ```
 
 After the reply and the run, the CLI prints a `file` line with the id and name of each File you sent.
@@ -25,14 +25,14 @@ The text is optional. A Message can carry Files and no text:
 
 ```bash
 printf 'buy milk\n' > todo.txt
-target/debug/neha chat send --file todo.txt
+neha chat send --file todo.txt
 ```
 
 Without a Primary Bot, several Chats need the Chat or the Bot named, as for any `chat send`:
 
 ```bash
-BOT_ID=$(target/debug/neha bot list | awk '$2 == "Scout" {print $1; exit}')
-target/debug/neha chat send --file notes.txt --bot "$BOT_ID" "Summarize this file."
+BOT_ID=$(neha bot list | awk '$2 == "Scout" {print $1; exit}')
+neha chat send --file notes.txt --bot "$BOT_ID" "Summarize this file."
 ```
 
 The Space records a File as soon as it has the file's bytes; the Message carries it after that. When a Message then fails to send, the File is in the Chat's list already, and `neha chat files` shows it.
@@ -44,7 +44,7 @@ Sending the same file to the same Chat again adds no File. The Space answers wit
 List the Files of a Chat, in the order the Space recorded them. The Primary Bot's Chat, or the only Chat, needs no identifier:
 
 ```bash
-target/debug/neha chat files
+neha chat files
 ```
 
 ```text
@@ -57,8 +57,8 @@ Each line shows one File's id, name, size, and media type. `neha chat read <chat
 Download a File:
 
 ```bash
-FILE_ID=$(target/debug/neha chat files | awk '$2 == "notes.txt" {print $1; exit}')
-target/debug/neha file get "$FILE_ID"
+FILE_ID=$(neha chat files | awk '$2 == "notes.txt" {print $1; exit}')
+neha file get "$FILE_ID"
 ```
 
 The command prints the path it wrote. Where the File goes follows `--out`:
@@ -68,7 +68,7 @@ The command prints the path it wrote. Where the File goes follows `--out`:
 - With an existing directory, the File is written inside it under the name the Space gave it.
 
 ```bash
-target/debug/neha file get "$FILE_ID" --out summary.md
+neha file get "$FILE_ID" --out summary.md
 ```
 
 ## Send and download in the browser and desktop app
@@ -81,13 +81,13 @@ For PNG, JPEG, WebP, and GIF files in a single Chat, consecutive images share a 
 
 Choose an image in the group to open the original in one viewer for the whole Message, including images from another group in the same Message: use the arrow keys or the on-screen arrows to move between them in their original order. Press **Esc** to close the viewer. Closing returns to the image that opened it, or to the same group's visible action if that image failed while the viewer was open; it never jumps to the foot of the Chat or touches the draft. If you use the keyboard, the outline follows the opened image. In a browser, press **Tab** to reach the download control; other file types download directly. In the Neha desktop app, the image card and the image viewer offer **Open** and **Save as…**. Group Chats, Threads, and task dialogs keep the original image grid and File cards.
 
-In a single Chat, consecutive ordinary documents (PDF, Word, spreadsheet, presentation, plain text, Markdown, CSV, RTF, JSON, or OpenDocument) share one quiet paper list. One to three documents list every row directly with no folder header. Four or more show a light header row with a folder icon, the first two rows, and **View all N files** naming the total. When every name starts with the same short prefix before the spaced middle dot ` · ` (for example 西湖晨读 in 西湖晨读 · 学生版.pdf), the header names that prefix; otherwise it says **Files**. Choosing the whole header expands every row in place and changes the action to **Collapse**; on a long list the header stays at the top only while its own group is on screen and never hides a focused row. A themed group may shorten row labels by removing the shared prefix and the extension, while the full File name stays on the title, the accessible name, and the download name, and the second line states the real type and size.
+In a single Chat, consecutive ordinary documents (PDF, Word, spreadsheet, presentation, plain text, Markdown, CSV, RTF, JSON, or OpenDocument) share one quiet paper list. One to three documents list every row directly with no folder header. Four or more show a light header row with a folder icon, the first two rows, and **View all N files** naming the total. When every name starts with the same short prefix before the spaced middle dot ` · ` (for example `Morning Reading` in `Morning Reading · Student.pdf`), the header names that prefix; otherwise it says **Files**. Choosing the whole header expands every row in place and changes the action to **Collapse**; on a long list the header stays at the top only while its own group is on screen and never hides a focused row. A themed group may shorten row labels by removing the shared prefix and the extension, while the full File name stays on the title, the accessible name, and the download name, and the second line states the real type and size.
 
 Each document row keeps its own actions. A PDF's main area opens the same isolated preview dialog, with a single download control on the right in a browser; other document types show their real actions instead of a made-up preview: download in a browser, or **Open** and **Save as…** in the desktop app. Consecutive Bot Messages in the same Chat that each carry only ordinary documents, from the same Bot and acting User in the same non-empty Run, join one continuous paper list in their first Message when no date or time group, Card, activity row, Automation or run-detail entry, reply quote, or unloaded history gap separates them. Each Message keeps its place and its own Files keep their Message identity; the header appears in the first Message below its date and time, and the later Messages add no second sheet or gap. Total counts are never cut off at ten. Unknown or risky File types, failed previews, and Files whose metadata has not arrived yet stay independent safe rows and later settle into their group when the metadata arrives. When a fourth document arrives in a group, a row you are working in stays visible.
 
 An audio attachment (MP3, M4A, WAV, OGG, WebM, or AAC) plays in the Chat. Play or pause, drag the progress bar, choose `1.0x`, `1.25x`, or `1.5x`, and download the original file. A PDF attachment opens in a preview dialog over the Chat, with its download and desktop-open controls, so you can read it without saving a copy first. When a Model does not read images, the composer says so beside image attachments before you send.
 
-When audio plays while you scroll away from its player, the Chat header shows one control named **Pause** for the actual player, for example **Pause 朗读.mp3**. With several players playing out of view at once, the header still shows one control, names the count, and pauses each of those off-screen players; players still on screen are not touched. Scrolling the player back into view, pausing, finishing, a playback error, leaving the Chat, or closing the view removes the control. It pauses the real player and never changes its progress, speed, or download.
+When audio plays while you scroll away from its player, the Chat header shows one control named **Pause** for the actual player, for example **Pause reading.mp3**. With several players playing out of view at once, the header still shows one control, names the count, and pauses each of those off-screen players; players still on screen are not touched. Scrolling the player back into view, pausing, finishing, a playback error, leaving the Chat, or closing the view removes the control. It pauses the real player and never changes its progress, speed, or download.
 
 In a single Chat, a Library or Page File row shows a **Show in conversation** entry with its own name only when exactly one Message loaded in that Chat carries that File id or its Page Card. The entry is separate from the row's open, download, and pin actions. Choosing it opens a folded group when needed, scrolls the real row or Page Card into view, briefly highlights it, and moves keyboard focus there; a Message whose article is only a hidden document continuation lands on its real row. It never guesses by name, time, Bot, or Run, and it offers nothing for a stored-only File, a pending attachment, a Message in another Chat or Thread, or history that has not loaded.
 
@@ -122,7 +122,7 @@ Create a small file and send it with a request:
 
 ```bash
 printf 'a,b\n1,2\n' > rows.csv
-target/debug/neha chat send --file rows.csv "Count the rows in the attached file and send me the result as count.csv."
+neha chat send --file rows.csv "Count the rows in the attached file and send me the result as count.csv."
 ```
 
 The Bot gets `rows.csv` into its own directory, writes `count.csv`, and sends it back with a Bot Message. The Chat then holds both Files; `neha chat files` lists them and `neha file get <file-id> --out count.csv` downloads the result.

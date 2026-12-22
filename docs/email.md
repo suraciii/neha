@@ -6,6 +6,8 @@ official remote MCP plugins. Every path keeps the credential boundary: the
 password or token lives in the Space's Vault, not in the Chat, the Record, or a
 Computer's files.
 
+![Inbox Bot showing a structured email reply draft Card and one-tap confirmation Card](assets/email-card.webp)
+
 | Mailbox | Path |
 | --- | --- |
 | QQ, 163, 126, iCloud, Fastmail, Zoho, a school or company IMAP/SMTP server | Built-in **Email** Plugin (`himalaya`) |
@@ -213,7 +215,7 @@ the Run after it finishes. To require a card before every read, add an Ask
 rule for the skill and script (use `mail-read.ps1` on Windows):
 
 ```bash
-target/debug/neha rule add --bot "$BOT_ID" --effect ask \
+neha rule add --bot "$BOT_ID" --effect ask \
   --tool run_skill_script --skill email --script mail-read.sh
 ```
 
@@ -261,7 +263,7 @@ expires. On a public HTTPS Space, register the Redirect URI that
 `neha mcp oauth show fastmail-mcp` prints at Fastmail and set the client:
 
 ```bash
-NEHA_MCP_OAUTH_SECRET=… target/debug/neha mcp oauth set fastmail-mcp \
+NEHA_MCP_OAUTH_SECRET=… neha mcp oauth set fastmail-mcp \
   --client-id '<client-id>'
 ```
 
@@ -286,7 +288,7 @@ project and does not accept a static bearer token.
    **Authorized redirect URIs**:
 
    ```bash
-   target/debug/neha mcp oauth show gmail-mcp
+   neha mcp oauth show gmail-mcp
    ```
 
    The URI ends in `/api/mcp/signin/<issuer-key>/callback` under the Space's
@@ -297,7 +299,7 @@ project and does not accept a static bearer token.
    personal mailbox choose **Only me**, not the Space:
 
    ```bash
-   NEHA_MCP_OAUTH_SECRET=… target/debug/neha mcp oauth set gmail-mcp \
+   NEHA_MCP_OAUTH_SECRET=… neha mcp oauth set gmail-mcp \
      --client-id '<client-id>.apps.googleusercontent.com' \
      --scopes 'https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.drafts'
    ```

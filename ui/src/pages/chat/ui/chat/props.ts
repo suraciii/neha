@@ -41,7 +41,7 @@ import type {
   ProviderConnectFormProps,
   ProviderConnectInput,
 } from "@/widgets/provider-connect";
-import type { BotTemplateCardReference } from "../../model/botTemplate";
+import type { BotTemplateCardReference, BotTemplateCardStatus } from "../../model/botTemplate";
 import type { ChatQuote } from "../../model/chatQuote";
 import type { GroupMembersRequest } from "../../model/groupView";
 import type { ChatLocateRequest } from "../../model/libraryOrigin";
@@ -299,7 +299,11 @@ export interface ChatViewProps {
   onCreatedBot?: (bot: Bot, destination: "chat" | "settings") => void;
   // Opens the template review drawer for a `bot_template` Card, either a draft
   // in its Bot's Chat or an import prompt in the Primary Bot's Chat.
-  onOpenTemplateCard?: (reference: BotTemplateCardReference, bot: string) => void;
+  onOpenTemplateCard?: (
+    reference: BotTemplateCardReference,
+    bot: string,
+    status?: BotTemplateCardStatus,
+  ) => void;
   // A request to prepare a copy the Chat could not auto-send: a light notice
   // above the composer, not a Message in the stream.
   templateShareHint?: string | null;

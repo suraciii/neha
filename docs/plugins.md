@@ -119,9 +119,9 @@ ambient proxy variables, and uses any configured Deployment outbound proxy.
 ## Install
 
 ```bash
-target/debug/neha plugin install \
+neha plugin install \
   https://github.com/acme/reports@3f2a1c9d8e4b5a6f7c8d9e0f1a2b3c4d5e6f7a8b
-target/debug/neha plugin install ./reports-plugin
+neha plugin install ./reports-plugin
 ```
 
 A repository source is `<url>@<commit>[#<subdir>]`: the commit is required,
@@ -232,8 +232,8 @@ An Admin can install one remote Streamable HTTP MCP server by its address,
 with no index or repository:
 
 ```bash
-target/debug/neha plugin preview-url https://mcp.example.com/mcp
-target/debug/neha plugin install-url https://mcp.example.com/mcp \
+neha plugin preview-url https://mcp.example.com/mcp
+neha plugin install-url https://mcp.example.com/mcp \
   --name drawio --yes
 ```
 
@@ -356,7 +356,7 @@ handshake connects it and offers its tools. Otherwise it remains listed as not
 connected.
 
 An Admin attaches a Space-wide token with
-`NEHA_MCP_TOKEN=… target/debug/neha mcp add <server-name> <server-url>`, or
+`NEHA_MCP_TOKEN=… neha mcp add <server-name> <server-url>`, or
 signs in from the Plugins view in the browser. A User can connect their own
 credential there. Once attached, the token reaches the server with the
 configured headers and never comes from the Plugin.
@@ -432,8 +432,8 @@ object whose fields are optional:
 A Bot uses a Plugin's servers and Skills only when its owner enables them:
 
 ```bash
-target/debug/neha bot mcp enable <bot-id> <server-id>
-target/debug/neha bot skill enable <bot-id> <skill-id>
+neha bot mcp enable <bot-id> <server-id>
+neha bot skill enable <bot-id> <skill-id>
 ```
 
 The Primary Bot can bind installed Plugins and Skills to a Bot it creates or
@@ -768,10 +768,10 @@ configuration and the Redirect URI.
 ## Manage
 
 ```bash
-target/debug/neha plugin list
-target/debug/neha plugin enable <plugin-id>
-target/debug/neha plugin disable <plugin-id>
-target/debug/neha plugin remove <plugin-id>
+neha plugin list
+neha plugin enable <plugin-id>
+neha plugin disable <plugin-id>
+neha plugin remove <plugin-id>
 ```
 
 `plugin list` prints each Plugin, its digest, its commit, whether the Space

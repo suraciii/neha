@@ -245,7 +245,8 @@ async fn remove_account_inner(
     };
     // Stop every Run that acts for the departing Member or runs on one of
     // their Bots before any resource cleanup can yield to another operation.
-    stop_member_runs(&context, account.id, generation, &orphan_containers).await?;
+    let mut stopped_work =
+        stop_member_runs(&context, account.id, generation, &orphan_containers).await?;
     // Background processes the Member started can outlive their Run and even
     // live on another Member's Bot, so stop them by acting User before any
     // resource they write to is disposed.
@@ -275,7 +276,7 @@ async fn remove_account_inner(
         .into_iter()
         .collect();
     for board in &solo_boards {
-        super::board::board_delete(
+        let outcome = super::board::board_delete(
             &context,
             account,
             command("board", account.id, *board, generation),
@@ -283,6 +284,9 @@ async fn remove_account_inner(
             *board,
         )
         .await?;
+        for bot in outcome.queued {
+            server.runs.enqueue_deps(&server.run_deps(), bot);
+        }
     }
 
     // Pages move before their author Bot is deleted: Bot deletion removes its
@@ -561,7 +565,9 @@ async fn remove_account_inner(
             .map_err(|_| ApiError::internal("state lock"))?;
         crate::space_backend::departure_orphan_task_containers(&state, account.id)
     };
-    stop_member_runs(&context, account.id, generation, &final_orphan_containers).await?;
+    stopped_work.extend(
+        stop_member_runs(&context, account.id, generation, &final_orphan_containers).await?,
+    );
     // Waiting/Ready Tasks the departing Member owns in a container they will
     // lose Post permission in would stay permanently unclaimable. Bound claims
     // were already canceled by the stop transaction; recompute the current
@@ -585,7 +591,13 @@ async fn remove_account_inner(
     if !appended.existing && had_secret_writes {
         context.mcp_tools.invalidate();
     }
+    drop(_groups);
+    drop(_decisions);
+    drop(_roles);
     server.channels.forget_user_locale(account.id).await;
+    for bot in schedule_stopped_work(&context, stopped_work).await {
+        server.runs.enqueue_deps(&server.run_deps(), bot);
+    }
     Ok(())
 }
 
@@ -1052,12 +1064,51 @@ pub(crate) fn affected_work_drafts(
         .collect()
 }
 
+/// Containers whose Tasks were returned to Ready and Bots whose Queued Main
+/// Runs were cancelled while stopping an Account's work.
+#[derive(Default)]
+struct StoppedWork {
+    released_containers: Vec<Id>,
+    freed_bots: Vec<Id>,
+}
+
+impl StoppedWork {
+    fn extend(&mut self, other: Self) {
+        self.released_containers.extend(other.released_containers);
+        self.freed_bots.extend(other.freed_bots);
+    }
+}
+
+async fn schedule_stopped_work(context: &CommandContext<'_>, mut work: StoppedWork) -> Vec<Id> {
+    work.released_containers.sort_unstable();
+    work.released_containers.dedup();
+    work.freed_bots.sort_unstable();
+    work.freed_bots.dedup();
+    let mut queued = Vec::new();
+    for container in work.released_containers {
+        if let Ok(extra) = crate::commands::schedule_container(
+            context.store,
+            context.state,
+            context.locks.groups(),
+            context.runs,
+            container,
+            context.config.limits.max_concurrent_runs_per_bot,
+        )
+        .await
+        {
+            queued.extend(extra);
+        }
+    }
+    queued.extend(crate::commands::board::schedule_freed_bots(context, &work.freed_bots).await);
+    queued
+}
+
 async fn stop_member_runs(
     context: &CommandContext<'_>,
     account: Id,
     generation: i64,
     orphan_containers: &HashSet<Id>,
-) -> Result<(), ApiError> {
+) -> Result<StoppedWork, ApiError> {
     stop_runs(
         context,
         account,
@@ -1088,12 +1139,14 @@ fn claiming_bot_owner(
         .map(|bot| bot.owner)
 }
 
-/// Stops every Run that acts for one disabled Account or uses one of its Bots.
+/// Stops every Run that acts for one disabled Account or uses one of its Bots,
+/// then schedules any containers whose Tasks returned to Ready or Bots whose
+/// Queued Main Runs freed concurrency slots.
 pub(crate) async fn stop_account_runs(
     context: &CommandContext<'_>,
     account: Id,
-) -> Result<(), ApiError> {
-    stop_runs(
+) -> Result<Vec<Id>, ApiError> {
+    let stopped = stop_runs(
         context,
         account,
         Timestamp::now().as_microseconds(),
@@ -1101,7 +1154,8 @@ pub(crate) async fn stop_account_runs(
         "account-freeze-runs",
         None,
     )
-    .await
+    .await?;
+    Ok(schedule_stopped_work(context, stopped).await)
 }
 
 /// Stops every Run that acts for `account` or uses one of its Bots and releases
@@ -1115,7 +1169,7 @@ async fn stop_runs(
     command_seed: &[u8],
     fingerprint_prefix: &str,
     orphan_containers: Option<&HashSet<Id>>,
-) -> Result<(), ApiError> {
+) -> Result<StoppedWork, ApiError> {
     // The cluster control endpoint, its retry task, and the departure cleanup
     // reach this without having entered a root. A test that calls the shared
     // entry must see it seeded before admits and gates are taken.
@@ -1175,7 +1229,7 @@ async fn stop_runs(
     #[cfg(feature = "test-support")]
     pause_claim_release(account).await;
     if bots.is_empty() {
-        return Ok(());
+        return Ok(StoppedWork::default());
     }
     let mut admits = Vec::with_capacity(bots.len());
     for bot in &bots {
@@ -1226,6 +1280,7 @@ async fn stop_runs(
                         .any(|owner| owner == account))
                 .then_some((
                     *task,
+                    current.group,
                     current.owner,
                     orphan_containers.is_some_and(|containers| {
                         crate::space_backend::departure_task_is_orphan(current, containers, account)
@@ -1236,10 +1291,10 @@ async fn stop_runs(
         (runs, released)
     };
     if runs.is_empty() && released.is_empty() {
-        return Ok(());
+        return Ok(StoppedWork::default());
     }
     let mut drafts = Vec::new();
-    for (task, owner, canceled) in &released {
+    for (task, _, owner, canceled) in &released {
         if *canceled {
             drafts.extend(cancel_task_drafts(account, *task, *owner)?);
         } else {
@@ -1272,7 +1327,7 @@ async fn stop_runs(
     // dropped, or kept, is a different stop.
     let mut released_ids = released
         .iter()
-        .map(|(task, _, _)| *task)
+        .map(|(task, _, _, _)| *task)
         .collect::<Vec<_>>();
     released_ids.sort_unstable();
     for task in &released_ids {
@@ -1298,6 +1353,20 @@ async fn stop_runs(
     .await?;
     if !appended.existing {
         super::runs::release_ended_executions(context, &appended.events);
+        return Ok(StoppedWork {
+            released_containers: released
+                .iter()
+                .filter(|(_, _, _, canceled)| !*canceled)
+                .map(|(_, group, _, _)| *group)
+                .collect(),
+            freed_bots: runs
+                .iter()
+                .filter(|run| {
+                    run.subagent.is_none() && run.status == neha_record::state::RunStatus::Queued
+                })
+                .map(|run| run.bot)
+                .collect(),
+        });
     }
-    Ok(())
+    Ok(StoppedWork::default())
 }

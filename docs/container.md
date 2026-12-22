@@ -36,12 +36,11 @@ The Space trusts the `caddy` service as its TLS proxy (`NEHA_TRUSTED_PROXIES=cad
 
 | `NEHA_IMAGE_TAG` | Channel |
 | --- | --- |
-| `latest` | Stable, the default |
-| `beta` | Public preview |
+| `latest` | Stable |
+| `beta` | Beta preview |
 | `2026.12.0` or `2026.12.0-beta.1` | One exact release |
 
-The first public preview has no `:latest` release yet, so use `beta` or one
-exact Beta version until the first Stable release exists.
+Use `latest` for Stable, `beta` for Beta previews, or pin an exact release version when a deployment should not move until an Operator upgrades it.
 
 ```bash
 cd deploy

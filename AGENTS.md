@@ -5,7 +5,7 @@
 Neha is a Rust workspace. Human-ratified product context (vision, user stories, domain charters, taste) lives in [specs/](specs/); the domain model and ubiquitous language live in [CONTEXT.md](CONTEXT.md).
 
 - [specs/](specs/AGENTS.md#topic-index) — slow-variable product context and authoring rules; default PRs do not edit `specs/`.
-- [docs/](docs/README.md) — user-facing guidance.
+- [docs/](docs/README.md) — user-facing product documentation and [authoring rules](docs/AGENTS.md).
 - [eng/](eng/) — engineering practices: [architecture](eng/architecture.md), [testing](eng/testing.md), [documentation language](eng/documentation-language.md).
 - [CODING_STANDARDS.md](CODING_STANDARDS.md) — reviewer judgment rules.
 
@@ -35,7 +35,7 @@ Push every repeatable check as high up the deterministic pyramid as it will go (
 | Core security, redaction, billing, path-fence, OIDC, and state-replay invariants | Workspace `proptest` suites (`just test`) |
 | Cluster lease/fencing/epoch/purge and Board claim-chain settlement invariants | Exhaustive BFS models (`crates/neha-space/src/formal_models.rs`, `just test`) |
 | Dependency licenses, advisories, single-wrapper bans, and `unsafe_code = "forbid"` | `cargo deny check` (`deny.toml`), `cargo clippy -- -D warnings` |
-| Spec hygiene, links, domain terms, and anti-code-cache budgets | `just check-specs` (`scripts/check_specs.py --strict`) |
+| Spec and product-doc hygiene, links, domain terms, and anti-code-cache budgets | `just check-specs` (`scripts/check_specs.py --strict`) |
 
 ## Verification
 

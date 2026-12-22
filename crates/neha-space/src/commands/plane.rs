@@ -353,7 +353,7 @@ impl CommandPlane {
     /// revocation, and a departure cleanup. Those callers run in control
     /// request and retry tasks that entered no root, so the entry seeds one
     /// before the stop takes the Bots' admits and gates.
-    pub(crate) async fn stop_account_runs(&self, account: Id) -> Result<(), ApiError> {
+    pub(crate) async fn stop_account_runs(&self, account: Id) -> Result<Vec<Id>, ApiError> {
         crate::commands::command_root(async {
             let context = self.context(Id::new());
             crate::commands::member_leave::stop_account_runs(&context, account).await

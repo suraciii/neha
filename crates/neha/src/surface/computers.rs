@@ -1,0 +1,393 @@
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+use zeroize::Zeroize;
+
+use crate::id::Id;
+use crate::record::{ComputerSharing, ScreenGeometry};
+use crate::time::Timestamp;
+
+/// The parameters of `computer_create`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct ComputerCreate {
+    /// The Computer's name for its owner.
+    pub name: String,
+    /// Who may use it.
+    pub sharing: ComputerSharing,
+}
+
+/// The parameters of `computer_update`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct ComputerUpdate {
+    /// The Computer to change.
+    pub computer: Id,
+    /// Who may use it now; absent leaves it unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sharing: Option<ComputerSharing>,
+    /// A Local Computer's working directory or an SSH Computer's default
+    /// remote directory; absent leaves it unchanged.
+    ///
+    /// A Local Computer's change is applied by its daemon on the machine, so
+    /// the Space refuses it while the Computer is offline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    /// The Hosted Computer's desktop resolution after the change; absent
+    /// changes only who may use it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_geometry: Option<ScreenGeometry>,
+}
+
+/// A credential a create, update, or probe command carries. The Record never
+/// keeps it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+pub enum SshAuthInput {
+    /// A private key, with an optional passphrase.
+    PrivateKey {
+        /// The private key in OpenSSH or PEM form.
+        private_key: String,
+        /// The passphrase that decrypts the key, when it is encrypted.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        passphrase: Option<String>,
+    },
+    /// A password.
+    Password {
+        /// The password that signs in.
+        password: String,
+    },
+}
+
+// A credential must never reach a log through a derived form, so the Debug
+// output names the variant and nothing it carries.
+impl std::fmt::Debug for SshAuthInput {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let variant = match self {
+            Self::PrivateKey { .. } => "PrivateKey",
+            Self::Password { .. } => "Password",
+        };
+        write!(formatter, "{variant}(<redacted>)")
+    }
+}
+
+impl Drop for SshAuthInput {
+    fn drop(&mut self) {
+        match self {
+            Self::PrivateKey {
+                private_key,
+                passphrase,
+            } => {
+                private_key.zeroize();
+                if let Some(passphrase) = passphrase {
+                    passphrase.zeroize();
+                }
+            }
+            Self::Password { password } => password.zeroize(),
+        }
+    }
+}
+
+/// The parameters of `computer_ssh_probe`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct ComputerSshProbe {
+    /// An existing SSH Computer to re-test; absent tests a new host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer: Option<Id>,
+    /// The host to dial.
+    pub host: String,
+    /// The TCP port to dial.
+    pub port: u16,
+    /// The account that signs in.
+    pub username: String,
+    /// The credential to test; absent stops after the host key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<SshAuthInput>,
+    /// The host key fingerprint the caller confirmed; absent stops before
+    /// credentials.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_key_fingerprint: Option<String>,
+}
+
+/// The parameters of `computer_ssh_create`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct ComputerSshCreate {
+    /// The Computer's name for its owner.
+    pub name: String,
+    /// The host to dial.
+    pub host: String,
+    /// The TCP port to dial.
+    pub port: u16,
+    /// The account that signs in.
+    pub username: String,
+    /// The credential to store, sealed beside the Record.
+    pub auth: SshAuthInput,
+    /// The host key fingerprint the owner confirmed.
+    pub host_key_fingerprint: String,
+    /// The default remote directory; absent or empty uses the login directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    /// Who may use it.
+    pub sharing: ComputerSharing,
+    /// Whether the Space refuses every action that runs or writes there.
+    #[serde(default)]
+    pub read_only: bool,
+}
+
+/// The parameters of `computer_ssh_update`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct ComputerSshUpdate {
+    /// The Computer to change.
+    pub computer: Id,
+    /// Its new name; absent leaves it unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Its new host; absent leaves it unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    /// Its new TCP port; absent leaves it unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    /// Its new sign-in account; absent leaves it unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    /// Its new credential; absent keeps the stored one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<SshAuthInput>,
+    /// Its new host key fingerprint; absent keeps the stored one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_key_fingerprint: Option<String>,
+    /// Its new default remote directory; an empty value clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    /// Who may use it now; absent leaves it unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sharing: Option<ComputerSharing>,
+    /// Whether every action that runs or writes there is refused; absent
+    /// leaves it unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_only: Option<bool>,
+}
+
+/// The parameters of `process_session_list`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export_to = "surface.ts")]
+pub struct ProcessSessionList {
+    /// Only this Chat's or Group's processes, when named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub chat: Option<Id>,
+    /// Only this Group Thread's processes, when named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub thread: Option<Id>,
+    /// Only processes on this Computer, when named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub computer: Option<Id>,
+}
+
+/// The parameters of `process_session_inspect`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export_to = "surface.ts")]
+pub struct ProcessSessionInspect {
+    /// The Computer that runs the session.
+    pub computer: Id,
+    /// The Computer's session id.
+    pub session_id: String,
+    /// The stream view, or the rendered terminal screen.
+    #[serde(default)]
+    pub view: ProcessSessionView,
+}
+
+/// The parameters of `process_session_stop`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export_to = "surface.ts")]
+pub struct ProcessSessionStop {
+    /// The Computer that runs the session.
+    pub computer: Id,
+    /// The Computer's session id.
+    pub session_id: String,
+}
+
+/// Whether one background process still runs or has ended.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ProcessSessionStatus {
+    /// The process is running.
+    #[default]
+    Running,
+    /// The process ended.
+    Exited,
+}
+
+/// Which answer an inspection asks the Computer for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ProcessSessionView {
+    /// The raw stdout and stderr streams.
+    #[default]
+    Stream,
+    /// The rendered terminal screen.
+    Screen,
+}
+
+/// One background process as the list reports it.
+///
+/// A process the caller may inspect carries its Conversation, label, command,
+/// and working directory. A Computer's owner sees only the resource line for
+/// another User's process: those fields are absent, never empty strings.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct ProcessSessionItem {
+    /// The Computer's session id.
+    pub session_id: String,
+    /// The Computer that runs the session.
+    pub computer: Id,
+    /// The Bot whose access authorized it.
+    pub bot: Id,
+    /// Whether it still runs.
+    pub status: ProcessSessionStatus,
+    /// When it started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub started_at: Option<Timestamp>,
+    /// Its exit code, when it ended normally.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub exit_code: Option<i32>,
+    /// Whether the caller may read the terminal.
+    pub can_inspect: bool,
+    /// Whether the caller may stop it.
+    pub can_stop: bool,
+    /// The Chat or Group it belongs to, when the caller may inspect it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub chat: Option<Id>,
+    /// The Group Thread it belongs to, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub thread: Option<Id>,
+    /// The label its starter gave, when any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub label: Option<String>,
+    /// The scrubbed command line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub command: Option<String>,
+    /// Its working directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cwd: Option<String>,
+    /// Whether it runs a terminal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pty: Option<bool>,
+    /// Whether a silence watch is armed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub watch_armed: Option<bool>,
+}
+
+/// The list answer.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct ProcessSessionListResult {
+    /// The processes the caller may see.
+    pub sessions: Vec<ProcessSessionItem>,
+}
+
+/// One rendered terminal screen.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct ProcessSessionScreen {
+    /// The screen's width in cells.
+    pub columns: u16,
+    /// The screen's height in rows.
+    pub rows: u16,
+    /// The zero-based row the cursor sits on.
+    pub cursor_row: u16,
+    /// The zero-based column the cursor sits on.
+    pub cursor_col: u16,
+    /// The rendered logical lines.
+    pub content: String,
+}
+
+/// One raw stream page.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct ProcessSessionStream {
+    /// The text the Computer answered.
+    pub text: String,
+    /// The first stdout byte this page starts at.
+    pub stdout_cursor: u64,
+    /// The first stdout byte the next read starts at.
+    pub next_stdout_cursor: u64,
+    /// Bytes the Computer dropped before this page.
+    pub lost_bytes: u64,
+    /// Whether the retained output ended here.
+    pub at_end: bool,
+}
+
+/// The stop answer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct ProcessSessionStopResult {
+    /// The Computer's session id.
+    pub session_id: String,
+    /// Whether the caller may treat it as stopping.
+    pub stopped: bool,
+}
+
+/// The inspect answer.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct ProcessSessionSnapshot {
+    /// The Computer's session id.
+    pub session_id: String,
+    /// The Computer that runs it.
+    pub computer: Id,
+    /// The Bot whose access authorized it.
+    pub bot: Id,
+    /// Whether it still runs.
+    pub status: ProcessSessionStatus,
+    /// Whether it runs a terminal.
+    pub pty: bool,
+    /// Whether the caller may stop it.
+    pub can_stop: bool,
+    /// The label its starter gave, when any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub label: Option<String>,
+    /// The scrubbed command line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub command: Option<String>,
+    /// Its working directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cwd: Option<String>,
+    /// When it started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub started_at: Option<Timestamp>,
+    /// Its exit code, when it ended normally.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub exit_code: Option<i32>,
+    /// The rendered screen, when the caller asked for it and the session has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub screen: Option<ProcessSessionScreen>,
+    /// The raw stream page, when the caller asked for the streams.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub stream: Option<ProcessSessionStream>,
+}

@@ -12,13 +12,69 @@ use neha::computer::{
 };
 use serde_json::{Map, Value, json};
 
-use super::{BrowserBatch, BrowserStep, ToolSpec};
+use super::ToolSpec;
 
 /// The most actions one `browser_act` call runs.
 pub const MAX_BROWSER_ACTIONS: usize = 24;
 
 /// The longest `@eN` ref a browser action accepts.
 const MAX_BROWSER_TARGET_BYTES: usize = 16;
+
+/// One step inside a `browser_act` batch.
+///
+/// Ordinary actions map straight to a [`neha::computer::BrowserAction`];
+/// `FillSecret` names a Vault entry and optional field key so the Space
+/// resolves and fills the secret without ever recording plaintext.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BrowserStep {
+    /// A plain browser action.
+    Action(neha::computer::BrowserAction),
+    /// Blindly fill one secret field of a permitted Vault entry.
+    FillSecret {
+        /// The control ref from the latest browser snapshot.
+        target: String,
+        /// The Vault entry name.
+        entry: String,
+        /// The optional secret field key; defaults to the entry's sole secret.
+        field: Option<String>,
+    },
+}
+
+impl BrowserStep {
+    /// Whether this step sends input or changes the page.
+    #[must_use]
+    pub fn is_input(&self) -> bool {
+        true
+    }
+
+    /// The readable action kind, as a stopped batch reports it.
+    #[must_use]
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Action(neha::computer::BrowserAction::Click { .. }) => "click",
+            Self::Action(neha::computer::BrowserAction::Fill { .. }) => "fill",
+            Self::Action(neha::computer::BrowserAction::Type { .. }) => "type",
+            Self::Action(neha::computer::BrowserAction::Select { .. }) => "select",
+            Self::Action(neha::computer::BrowserAction::Press { .. }) => "press",
+            Self::Action(neha::computer::BrowserAction::Scroll { .. }) => "scroll",
+            Self::Action(neha::computer::BrowserAction::Upload { .. }) => "upload",
+            Self::Action(neha::computer::BrowserAction::FillSecret { .. }) => "fill_secret",
+            Self::Action(neha::computer::BrowserAction::SwitchTab { .. }) => "switch_tab",
+            Self::Action(neha::computer::BrowserAction::Back) => "back",
+            Self::FillSecret { .. } => "fill_secret",
+        }
+    }
+}
+
+/// The browser actions one `browser_act` call runs, in order.
+///
+/// The Space resolves every secret step before it runs and records the whole
+/// batch as one Action.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrowserBatch {
+    /// The steps, in the order the Model wrote them.
+    pub actions: Vec<BrowserStep>,
+}
 
 /// Returns the Hosted browser schemas.
 pub(super) fn specs() -> Vec<ToolSpec> {

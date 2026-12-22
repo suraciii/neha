@@ -93,8 +93,7 @@
   }
 
   .bot-share-copy__hint,
-  .bot-share-copy__privacy,
-  .bot-share-copy__scope {
+  .bot-share-copy__privacy {
     display: flex;
     align-items: flex-start;
     gap: var(--gap-cluster);
@@ -106,7 +105,6 @@
   }
 
   .bot-share-copy__privacy .icon,
-  .bot-share-copy__scope .icon,
   .bot-share-copy__done .icon {
     flex: none;
     margin-top: var(--sp-1);

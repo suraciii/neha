@@ -360,19 +360,43 @@ async fn fail_stale_runs(server: &CommandPlane, deps: &RunDeps, halt: Option<&St
         let Some(current) = current else {
             continue;
         };
-        if server.runs.has_active_run(current.id)
-            || !stale_candidate(
-                &current,
-                server
-                    .state
-                    .read()
-                    .ok()
-                    .and_then(|state| state.run_activity.get(&current.id).copied())
-                    .or(current.started_at),
-                server.expiry.clock().now(),
-                RUN_STALE_AFTER,
-            )
+        if current.status != neha_record::state::RunStatus::Running
+            || server.runs.has_active_run(current.id)
         {
+            continue;
+        }
+        let parked_behind_capacity = current.subagent.is_none()
+            && (server
+                .runs
+                .active_run(current.bot, current.chat)
+                .is_some_and(|active| active != current.id)
+                || server
+                    .runs
+                    .executing_main_count(current.bot, Some(current.id))
+                    >= server.standing.limits.max_concurrent_runs_per_bot as usize);
+        if parked_behind_capacity {
+            // A resumed Main Run legitimately parked behind another active
+            // Run in its lane or behind `max_concurrent_runs_per_bot` is not
+            // stalled; refresh its activity timestamp so freeing the slot
+            // leaves a full grace window for its pump to resume.
+            if let Ok(mut state) = server.state.write() {
+                state
+                    .run_activity
+                    .insert(current.id, server.expiry.clock().now());
+            }
+            continue;
+        }
+        if !stale_candidate(
+            &current,
+            server
+                .state
+                .read()
+                .ok()
+                .and_then(|state| state.run_activity.get(&current.id).copied())
+                .or(current.started_at),
+            server.expiry.clock().now(),
+            RUN_STALE_AFTER,
+        ) {
             continue;
         }
         tracing::warn!(
@@ -394,6 +418,7 @@ async fn fail_stale_runs(server: &CommandPlane, deps: &RunDeps, halt: Option<&St
         .map_err(|error| error.to_string());
         match result {
             Ok(_) => {
+                server.screens.release_run_lease(current.id);
                 server.runs.clear_active_run(
                     current.bot,
                     current.chat,
@@ -858,6 +883,144 @@ mod tests {
             status,
             Some(RunStatus::Running),
             "fail_stale_runs must never fail a cleanly drained Run"
+        );
+        running.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn fail_stale_runs_releases_screen_lease_of_failed_stale_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let home =
+            crate::home::Home::open_with_ticket_directory(dir.path(), dir.path().join("tickets"))
+                .unwrap();
+        let clock = Arc::new(ManualClock::default());
+        let running = crate::server::start_with_clock(home, 0, clock.clone())
+            .await
+            .unwrap();
+
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let message = Id::new();
+        let run = Id::new();
+        let run_command = Id::new();
+        let started_at = clock.now();
+        running
+            .server
+            .store
+            .append(
+                AppendRequest::new(
+                    Id::new(),
+                    format!("test.stale.lease:{run}"),
+                    vec![
+                        EventDraft::new(
+                            EventKind::UserJoined,
+                            Author::User(owner),
+                            serde_json::json!({
+                                "display_name": "Owner",
+                                "is_admin": true,
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::ComputerCreated,
+                            Author::User(owner),
+                            serde_json::json!({
+                                "computer": computer,
+                                "owner": owner,
+                                "kind": "hosted",
+                                "workspace": "/tmp/workspace",
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::BotCreated,
+                            Author::User(owner),
+                            serde_json::json!({
+                                "bot": bot,
+                                "owner": owner,
+                                "name": "Worker",
+                                "computer": computer,
+                                "chat": chat,
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::ChatCreated,
+                            Author::User(owner),
+                            serde_json::json!({
+                                "chat": chat,
+                                "owner": owner,
+                                "bot": bot,
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::MessageAdded,
+                            Author::User(owner),
+                            serde_json::json!({
+                                "message": message,
+                                "chat": chat,
+                                "text": "stale screen run",
+                                "mentions": [],
+                                "all_bots": false,
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::RunQueued,
+                            Author::Bot(bot),
+                            serde_json::json!({
+                                "run": run,
+                                "chat": chat,
+                                "bot": bot,
+                                "message": message,
+                                "command": run_command,
+                                "settles_command": true,
+                            }),
+                        )
+                        .acting(owner),
+                        EventDraft::new(
+                            EventKind::RunStarted,
+                            Author::Bot(bot),
+                            serde_json::json!({
+                                "run": run,
+                                "chat": chat,
+                                "bot": bot,
+                                "command": run_command,
+                                "message": message,
+                            }),
+                        )
+                        .acting(owner),
+                    ],
+                )
+                .with_at(started_at),
+            )
+            .await
+            .unwrap();
+
+        let key = running
+            .server
+            .plane
+            .screens
+            .acquire_run_lease(computer, bot, run, chat, owner)
+            .expect("stale Run acquires screen lease");
+        assert!(running.server.plane.screens.run_lease_holder(key).is_some());
+
+        clock.advance(Duration::from_secs(11 * 60));
+        fail_stale_runs(&running.server.plane, &running.server.run_deps(), None).await;
+
+        assert_eq!(
+            running
+                .server
+                .store
+                .reader()
+                .run_by_id(run)
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            RunStatus::Failed
+        );
+        assert!(
+            running.server.plane.screens.run_lease_holder(key).is_none(),
+            "fail_stale_runs explicitly clears the failed Run's screen lease"
         );
         running.shutdown().await;
     }

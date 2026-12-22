@@ -1,7 +1,7 @@
 //! The Local Computer's application-control tools:
 //! `app_windows`, `app_observe`, and `app_act`.
 
-use super::{Action, AppBatch, AppStep, MAX_TYPE_CHARS, ScreenCommand, SpaceCall, ToolSpec};
+use super::{Action, MAX_TYPE_CHARS, ScreenCommand, SpaceCall, ToolSpec};
 use neha::computer::{AppAction, AppModifier, AppMouseButton, AppSelectionType, ScrollDirection};
 use neha::tool::{APP_ACT, APP_OBSERVE, APP_TYPE_SECRET, APP_WINDOWS};
 use serde_json::{Map, Value, json};
@@ -39,6 +39,59 @@ const MAX_COORDINATE: u32 = 1_000_000;
 const MAX_WAIT_MS: u64 = 25_000;
 /// The largest serialized `perform_action` argument.
 const MAX_ACTION_ARGUMENT_BYTES: usize = 4096;
+
+/// One step inside an `app_act` batch.
+///
+/// An ordinary accessibility or input action maps to one
+/// [`neha::computer::AppAction`]; `TypeSecret` names a Vault entry and optional
+/// field key so the Space resolves and blindly types the secret without ever
+/// recording plaintext.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AppStep {
+    /// A normalized application action.
+    Command(neha::computer::AppAction),
+    /// Blindly type one secret field of a permitted Vault entry into an
+    /// observed element target.
+    TypeSecret {
+        /// The element ref from the latest `app_observe`.
+        target: String,
+        /// The Vault entry name.
+        entry: String,
+        /// The optional secret field key; defaults to the entry's sole secret.
+        field: Option<String>,
+    },
+}
+
+impl AppStep {
+    /// Whether this step sends keyboard or pointer input.
+    #[must_use]
+    pub fn is_input(&self) -> bool {
+        match self {
+            Self::Command(action) => !matches!(action, neha::computer::AppAction::Wait { .. }),
+            Self::TypeSecret { .. } => true,
+        }
+    }
+
+    /// Whether this step blindly types a Vault secret.
+    #[must_use]
+    pub fn is_type_secret(&self) -> bool {
+        matches!(self, Self::TypeSecret { .. })
+    }
+}
+
+/// The application actions one `app_act` call runs, in order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppBatch {
+    /// The application reference from `app_windows`, when the call names one.
+    pub app: Option<String>,
+    /// The window id from `app_windows`, when the call names one.
+    pub window: Option<String>,
+    /// The ordered steps the Space runs one at a time.
+    pub steps: Vec<AppStep>,
+    /// Whether the Space appends a fresh `app_observe` text result after every
+    /// step succeeds.
+    pub observe: bool,
+}
 
 fn string(max_length: usize) -> Value {
     json!({"type":"string","minLength":1,"maxLength":max_length})

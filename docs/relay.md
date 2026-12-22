@@ -2,7 +2,7 @@
 
 A Neha Relay gives a Local Space a public HTTPS address of the form `https://<slug>.<relay-domain>`. The computer that runs the Space opens an outbound tunnel to the relay, so it needs no inbound port, no port forward, and no public IP address.
 
-Self-hosting is the supported path in this build. The official hosted relay is not configured in this build, so `neha serve --relay official` stops with `the official Neha relay is not configured in this build; pass the relay URL`. Neither the desktop app nor the command prefills an official address; enter the relay URL you run.
+Self-hosting is the supported path for Neha Relay: pass the HTTPS URL of a relay you run (`--relay https://relay.example.com`). Neither the desktop app nor the CLI prefills a hosted relay address.
 
 This guide deploys the relay with Docker Compose and Caddy, describes the `relay.toml` settings and invite tokens, shows a single-binary systemd service, and connects a computer with `neha serve --relay`. [Reach a Local Space from a phone or another computer](remote-access.md) covers the phone side and the QR connection.
 
@@ -284,7 +284,7 @@ NEHA_HOME=/srv/neha/home neha serve \
 `NEHA_RELAY_URL` sets the relay origin and `NEHA_RELAY_TOKEN` supplies the token value through the environment. There is no `--relay-token` flag, so the token stays out of shell history and process arguments.
 
 - The relay URL must be an `https://` origin with no path, query, fragment, or credentials. A bare host such as `relay.example.com` is treated as `https://relay.example.com`.
-- `--relay official` fails in this build because no official relay is configured; pass your self-hosted relay URL instead.
+- `--relay official` is refused when no official relay is configured; pass your self-hosted relay URL instead.
 - `--relay` is available only for a Local single-Space and cannot be combined with `--domain`, `NEHA_PUBLIC_URL`, or a non-empty `NEHA_TRUSTED_PROXIES`: the relay forwards the visitor address itself, so trusting forwarded headers would let the internet choose it.
 - On first use the Space writes an Ed25519 key to `$NEHA_HOME/host/relay.key` with mode `0600`. Its public key derives the stable 16-character slug, so the computer keeps `https://<slug>.<relay-domain>` across restarts and relay changes. Neither `host/relay.key` nor the desktop app's `host/relay-token` is stored in the Space database or its backup (deployment backup skips both, and a forced restore keeps the target home's existing copies); keep them with the home.
 - The Space keeps its loopback listener on `--port`. Start it with `--port 0` (the desktop app does) so the loopback port stays random while the external relay origin is fixed.
@@ -328,7 +328,7 @@ The relay's public listener carries plain HTTP and expects a TLS proxy in front.
 | A `https://<slug>.relay.example.com` certificate fails | Caddy's on-demand ask returned `403` because the slug has no online tunnel, or DNS lacks the wildcard `A` record. Check the relay's standard error logs and the wildcard record. |
 | The relay container exits at startup | Read `docker compose logs relay`. Token mode needs `NEHA_RELAY_TOKEN` or `NEHA_RELAY_TOKENS_FILE`, and the domain must be a host without a scheme or path. With `NEHA_RELAY_TOKENS_FILE`, `tokens.toml` must exist and be readable by UID 10001. |
 | The relay container starts, but `/healthz` fails | Caddy could not reach `relay:8080`. Check that both services share the Compose network and that Caddy serves the configured `NEHA_RELAY_DOMAIN`. |
-| `--relay official` is refused | This build has no official relay. Pass your self-hosted relay URL, such as `--relay https://relay.example.com`. |
+| `--relay official` is refused | No official relay is configured. Pass your self-hosted relay URL, such as `--relay https://relay.example.com`. |
 | `--relay` is refused beside `--domain` | A Space has one external origin. Use the relay or the proxy path, not both. |
 | A token cannot add another computer | The token reached its active-tunnel limit: two for the single `NEHA_RELAY_TOKEN`, or the `max_active_tunnels` in its `tokens.toml` entry (default `2`). Restart or remove an unused computer, or generate another token. |
 | Editing `tokens.toml` does not remove a live tunnel | The file reloads for new connections only. Restart the relay to drop connected tunnels; valid computers reconnect automatically. |
@@ -343,7 +343,7 @@ relay above: `neha-p2p-relay --config <p2p-relay.toml>` (feature
 `relay-server`), with the example configuration and Docker Compose template in
 `deploy/relay/`.
 
-The relay speaks iroh relay protocol v3 only and supports three access modes:
+The relay uses the iroh relay protocol and supports three access modes:
 
 - `off` — no bearer credential; use only on a trusted network or behind your
   own access control.
