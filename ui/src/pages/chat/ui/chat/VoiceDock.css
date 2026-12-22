@@ -1,16 +1,22 @@
 @layer pages {
-  /* The 1:1 Chat's empty-composer entry: the primary send position becomes a
-     quiet way into a live voice conversation. */
+  /* The 1:1 Chat's empty-composer entry: a dark Talk pill starts a live
+     conversation, while the microphone beside it says Dictate so the two
+     spoken actions never read as the same button. */
   .composer__voice {
-    display: grid;
-    place-items: center;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     flex: none;
-    width: var(--h-ctl-md);
+    gap: var(--sp-1);
     height: var(--h-ctl-md);
-    padding: 0;
-    border-radius: 50%;
+    padding: 0 var(--sp-3);
+    border-radius: var(--r-pill);
     background: var(--ink);
     color: var(--bg);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
     transition:
       background-color var(--dur-fast) var(--ease-soft),
       color var(--dur-fast) var(--ease-soft);
@@ -28,18 +34,24 @@
   }
 
   .composer__voice .icon {
+    flex: none;
     width: 16px;
     height: 16px;
   }
 
+  .composer__voice-label {
+    display: inline;
+  }
+
   .chat--single .composer__voice {
-    width: var(--h-ctl-lg);
     height: var(--h-ctl-lg);
+    padding-inline: var(--sp-3);
   }
 
   /* The Inline Voice Dock replaces the ordinary composer controls in place.
-     One monochrome row carries the state, a small level meter, and the
-     controls; waiting briefs and failure rows sit quietly beneath it. */
+     One compact row carries the monochrome wave, the named state with its
+     auto-send or interrupt hint, and the controls; a paused input leaves only
+     the keyboard and hang-up controls. Failure rows sit quietly beneath. */
   .voice-dock {
     display: flex;
     flex: 1;
@@ -51,6 +63,7 @@
   .voice-dock__row {
     display: flex;
     flex: 1;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--gap-cluster);
     min-width: 0;
@@ -61,24 +74,31 @@
     min-height: var(--h-ctl-lg);
   }
 
-  .voice-dock__state {
-    flex: 1;
-    min-width: 0;
-    margin: 0;
-    overflow: hidden;
-    color: var(--ink);
-    font-size: var(--text-md);
-    line-height: 1.35;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .voice-dock__level {
+  .voice-dock__indicator {
     display: flex;
     flex: none;
     align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 20px;
+    color: var(--ink);
+  }
+
+  .voice-dock__indicator .icon {
+    flex: none;
+    width: 18px;
+    height: 18px;
+  }
+
+  .voice-dock__indicator .spinner {
+    flex: none;
+  }
+
+  .voice-dock__wave {
+    display: flex;
+    align-items: center;
     gap: var(--sp-1);
-    width: 28px;
+    width: 36px;
     height: 20px;
   }
 
@@ -92,12 +112,50 @@
     transition: height var(--dur-fast) var(--ease-soft);
   }
 
+  .voice-dock__caption {
+    display: flex;
+    flex: 1 1 16ch;
+    flex-direction: column;
+    align-items: flex-start;
+    min-width: 0;
+  }
+
+  .voice-dock__status {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .voice-dock__state {
+    margin: 0;
+    color: var(--ink);
+    font-size: var(--text-md);
+    font-weight: 500;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+
+  .voice-dock__hint {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+
+  .voice-dock__jump {
+    align-self: flex-start;
+  }
+
   .voice-dock__controls {
     display: flex;
     flex: none;
+    flex-wrap: wrap;
     align-items: center;
+    justify-content: flex-end;
     gap: var(--gap-detail);
     margin-inline-start: auto;
+    min-width: 0;
   }
 
   .voice-dock__control {
@@ -130,14 +188,20 @@
     cursor: not-allowed;
   }
 
-  .voice-dock__control[aria-pressed="true"] {
-    background: var(--sunken);
-    color: var(--ink);
+  .voice-dock__mute[aria-pressed="true"] {
+    background: var(--ink);
+    color: var(--bg);
+  }
+
+  .voice-dock__mute[aria-pressed="true"]:hover:not(:disabled) {
+    background: var(--ink-2);
+    color: var(--bg);
   }
 
   .voice-dock__talk {
     background: var(--ink);
     color: var(--bg);
+    padding-inline: var(--sp-3);
     touch-action: none;
     user-select: none;
     -webkit-user-select: none;
@@ -154,6 +218,12 @@
     color: var(--bg);
   }
 
+  .voice-dock__talk:disabled {
+    background: var(--sunken);
+    color: var(--ink-4);
+    opacity: 0.8;
+  }
+
   .voice-dock__note {
     display: flex;
     flex-wrap: wrap;
@@ -166,15 +236,6 @@
     flex: 1 1 100%;
     margin: 0;
     color: var(--ink-2);
-    font-size: var(--text-sm);
-    line-height: 1.45;
-    overflow-wrap: anywhere;
-  }
-
-  .voice-dock__note-hint {
-    flex: 1 1 100%;
-    margin: 0;
-    color: var(--ink-3);
     font-size: var(--text-sm);
     line-height: 1.45;
     overflow-wrap: anywhere;
@@ -198,8 +259,8 @@
 
   @media (max-width: 900px) {
     .composer__voice {
-      width: var(--h-ctl-md);
       height: var(--h-ctl-md);
+      padding-inline: var(--sp-2);
     }
   }
 
@@ -208,17 +269,26 @@
       gap: var(--gap-detail);
     }
 
-    .voice-dock__state {
-      white-space: normal;
-    }
-
-    .voice-dock__label {
-      display: none;
-    }
-
     .voice-dock__control {
-      width: var(--h-ctl-md);
-      padding: 0;
+      padding-inline: var(--sp-1);
+    }
+
+    .voice-dock__talk {
+      padding-inline: var(--sp-2);
+    }
+  }
+
+  @media (max-width: 360px) {
+    .voice-dock__state {
+      font-size: var(--text-md);
+    }
+
+    .voice-dock__hint {
+      font-size: var(--text-sm);
+    }
+
+    .composer__voice {
+      padding-inline: var(--sp-2);
     }
   }
 }

@@ -21,26 +21,40 @@ function fakeSession() {
   };
 }
 
-function mount(options: { mode?: VoiceSessionMode; phase?: VoiceSessionPhase } = {}) {
+function mount(
+  options: {
+    mode?: VoiceSessionMode;
+    phase?: VoiceSessionPhase;
+    botName?: string;
+    canAnswerAloud?: boolean;
+  } = {},
+) {
   const [phase, setPhase] = createSignal<VoiceSessionPhase>(options.phase ?? "listening");
   const [mode, setMode] = createSignal<VoiceSessionMode>(options.mode ?? "hands_free");
   const [muted, setMuted] = createSignal(false);
   const [waiting, setWaiting] = createSignal<VoiceSessionWait | null>(null);
   const [error, setError] = createSignal<VoiceSessionFailure | null>(null);
   const [level, setLevel] = createSignal<VoiceSessionLevel>({ rms: 0, peak: 0 });
+  const [waitInView, setWaitInView] = createSignal(false);
   const session = fakeSession();
   const onExit = vi.fn();
   const onOpenModelsSettings = vi.fn();
   const onRetry = vi.fn();
+  const onJumpToWait = vi.fn();
   const view = render(() => (
     <VoiceDock
       session={session}
+      botName={options.botName ?? "Scout"}
       phase={phase()}
       mode={mode()}
       muted={muted()}
       level={level()}
       waiting={waiting()}
       error={error()}
+      canAnswerAloud={options.canAnswerAloud}
+      waitInView={() => waitInView()}
+      canJumpToWait={() => true}
+      onJumpToWait={onJumpToWait}
       onExit={onExit}
       onOpenModelsSettings={onOpenModelsSettings}
       onRetry={onRetry}
@@ -52,12 +66,14 @@ function mount(options: { mode?: VoiceSessionMode; phase?: VoiceSessionPhase } =
     onExit,
     onOpenModelsSettings,
     onRetry,
+    onJumpToWait,
     setPhase: (value: VoiceSessionPhase) => flush(() => setPhase(value)),
     setMode: (value: VoiceSessionMode) => flush(() => setMode(value)),
     setMuted: (value: boolean) => flush(() => setMuted(value)),
     setWaiting: (value: VoiceSessionWait | null) => flush(() => setWaiting(value)),
     setError: (value: VoiceSessionFailure | null) => flush(() => setError(value)),
     setLevel: (value: VoiceSessionLevel) => flush(() => setLevel(value)),
+    setWaitInView: (value: boolean) => flush(() => setWaitInView(value)),
   };
 }
 
@@ -71,44 +87,70 @@ afterEach(() => {
 });
 
 describe("VoiceDock", () => {
-  it("names the five states and the connecting state", () => {
+  it("names the Bot in every live state and adds the true send or interrupt hint", () => {
     const dock = mount();
-    const status = () => dock.view.container.querySelector(".voice-dock__state")?.textContent;
-    expect(status()).toBe("Listening");
-    for (const [phase, text] of [
-      ["thinking", "Thinking"],
-      ["speaking", "Speaking"],
-      ["working", "Working in background"],
-      ["waiting", "Waiting for you"],
-      ["connecting", "Connecting…"],
-      ["listening", "Listening"],
-      ["failed", "Voice conversation ended"],
+    const state = () => dock.view.container.querySelector(".voice-dock__state")?.textContent;
+    const hint = () => dock.view.container.querySelector(".voice-dock__hint")?.textContent ?? null;
+
+    expect(state()).toBe("Scout is listening");
+    expect(hint()).toBe("Sent when you finish speaking");
+
+    for (const [phase, text, hintText] of [
+      ["speaking", "Scout is speaking", "Interrupting stops this task"],
+      ["thinking", "Scout is thinking", "Interrupting stops this task"],
+      ["working", "Scout is working in the background", "Interrupting stops this task"],
+      ["connecting", "Connecting…", null],
+      ["waiting", "Waiting for you", null],
+      ["listening", "Scout is listening", "Sent when you finish speaking"],
+      ["failed", "Voice conversation ended", null],
     ] as const) {
       dock.setPhase(phase);
-      expect(status()).toBe(text);
+      expect(state()).toBe(text);
+      expect(hint()).toBe(hintText);
     }
+
+    flush(() => setLocale("zh-CN"));
+    dock.setPhase("listening");
+    expect(state()).toBe("Scout 在听");
+    expect(hint()).toBe("说完就会发送");
   });
 
-  it("switches mode, mutes, and holds to talk in push-to-talk mode", () => {
+  it("switches mode with a distinct hands-free control, mutes with a microphone, and holds to talk", () => {
     const dock = mount();
     const modeButton = () =>
-      dock.view.getByRole<HTMLButtonElement>("button", { name: /Switch to hold-to-talk/ });
+      dock.view.getByRole<HTMLButtonElement>("button", { name: /Hands-free/ });
     expect(modeButton().textContent).toContain("Hands-free");
+    expect(modeButton().getAttribute("aria-pressed")).toBe("true");
     expect(dock.view.queryByRole("button", { name: "Hold to talk" })).toBeNull();
 
     fireEvent.click(modeButton());
     expect(dock.session.setMode).toHaveBeenCalledWith("push_to_talk");
 
     dock.setMode("push_to_talk");
-    expect(
-      dock.view.getByRole<HTMLButtonElement>("button", { name: /Switch to hands-free/ })
-        .textContent,
-    ).toContain("Hold to talk");
-    const talk = dock.view.getByRole<HTMLButtonElement>("button", { name: "Hold to talk" });
+    const handsFree = dock.view.getByRole<HTMLButtonElement>("button", {
+      name: "Switch to hands-free",
+    });
+    expect(handsFree.textContent).toContain("Hands-free");
+    expect(handsFree.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(handsFree);
+    expect(dock.session.setMode).toHaveBeenLastCalledWith("hands_free");
+
+    // The hold control is the only one named Hold to talk, and pressing it
+    // changes its own label to Release to send.
+    const talk = dock.view.getByRole<HTMLButtonElement>("button", {
+      name: "Hold to talk",
+    });
+    expect(dock.view.getByRole("button", { name: /Hold to talk/ })).toBe(talk);
+    expect(dock.view.container.querySelector(".voice-dock__hint")?.textContent).toBe(
+      "Hold to talk, release to send",
+    );
     flush(() => fireEvent.pointerDown(talk));
     expect(dock.session.pressStart).toHaveBeenCalledTimes(1);
     expect(talk.getAttribute("aria-pressed")).toBe("true");
     expect(talk.getAttribute("aria-label")).toBe("Release to send");
+    expect(dock.view.container.querySelector(".voice-dock__hint")?.textContent).toBe(
+      "Release to send",
+    );
     flush(() => fireEvent.pointerUp(talk));
     expect(dock.session.pressEnd).toHaveBeenCalledTimes(1);
     expect(talk.getAttribute("aria-pressed")).toBe("false");
@@ -119,16 +161,24 @@ describe("VoiceDock", () => {
     flush(() => fireEvent.keyUp(talk, { key: "Enter" }));
     expect(dock.session.pressEnd).toHaveBeenCalledTimes(2);
 
-    // Mute toggles the device capture and disables the hold control.
+    // Mute toggles capture, shows the microphone-off icon (not a speaker),
+    // and disables the hold control.
     const mute = dock.view.getByRole<HTMLButtonElement>("button", { name: "Mute microphone" });
+    expect(mute.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-mic");
     fireEvent.click(mute);
     expect(dock.session.setMuted).toHaveBeenCalledWith(true);
     dock.setMuted(true);
-    expect(
-      dock.view.getByRole<HTMLButtonElement>("button", { name: "Unmute microphone" }),
-    ).toBeTruthy();
+    const unmute = dock.view.getByRole<HTMLButtonElement>("button", {
+      name: "Unmute microphone",
+    });
+    expect(unmute.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-mic-off");
+    expect(unmute.getAttribute("aria-pressed")).toBe("true");
     expect(talk.disabled).toBe(true);
-    fireEvent.click(dock.view.getByRole("button", { name: "Unmute microphone" }));
+    expect(dock.view.container.querySelector(".voice-dock__state")?.textContent).toBe("Muted");
+    expect(dock.view.container.querySelector(".voice-dock__hint")?.textContent).toBe(
+      "You can still hear replies",
+    );
+    fireEvent.click(unmute);
     expect(dock.session.setMuted).toHaveBeenLastCalledWith(false);
   });
 
@@ -148,42 +198,122 @@ describe("VoiceDock", () => {
     expect(unmounted.session.hangUp).toHaveBeenCalledTimes(1);
   });
 
-  it("briefs an approval wait without offering any voice approval control", () => {
+  it("pauses voice input for a card wait with only keyboard, hang-up, and an out-of-view jump", () => {
     const dock = mount();
     dock.setPhase("waiting");
     dock.setWaiting({ kind: "approval", summary: "Run the deployment script" });
 
-    expect(dock.view.getByText("Run the deployment script")).toBeTruthy();
-    expect(dock.view.getByText(/An approval is waiting on screen/)).toBeTruthy();
-    // No button in the waiting brief, and none that could allow or decline it.
-    const waiting = dock.view.container.querySelector(".voice-dock__waiting");
-    expect(waiting).toBeTruthy();
-    expect(within(waiting as HTMLElement).queryAllByRole("button")).toHaveLength(0);
+    const state = () => dock.view.container.querySelector(".voice-dock__state")?.textContent;
+    const hint = () => dock.view.container.querySelector(".voice-dock__hint")?.textContent;
+    expect(state()).toBe("Voice input paused");
+    expect(hint()).toBe("Approve or decline on the card");
+    expect(
+      dock.view.container.querySelector(".voice-dock__indicator use")?.getAttribute("href"),
+    ).toBe("/sprite.svg#i-mic-off");
+    expect(dock.view.container.textContent).not.toContain("Run the deployment script");
+    // No decision control and no unused mode, hold, or mute control.
     expect(
       dock.view.queryByRole("button", { name: /allow|approve|deny|decline|accept/i }),
     ).toBeNull();
+    expect(dock.view.container.querySelector(".voice-dock__mode")).toBeNull();
+    expect(dock.view.container.querySelector(".voice-dock__mute")).toBeNull();
+    expect(dock.view.queryByRole("button", { name: "Switch to keyboard" })).toBeTruthy();
+    expect(dock.view.queryByRole("button", { name: "Hang up" })).toBeTruthy();
 
-    for (const [kind, pattern] of [
-      ["credential", /A credential is waiting on the card on screen/],
-      ["takeover", /Control is waiting on screen/],
+    // The jump appears only while the card's actions are out of view.
+    expect(dock.view.queryByRole("button", { name: "View card" })).toBeTruthy();
+    dock.setWaitInView(true);
+    expect(dock.view.queryByRole("button", { name: "View card" })).toBeNull();
+    dock.setWaitInView(false);
+    fireEvent.click(dock.view.getByRole("button", { name: "View card" }));
+    expect(dock.onJumpToWait).toHaveBeenCalledWith("approval");
+
+    for (const [kind, text] of [
+      ["credential", "Fill in the credential on the card"],
+      ["takeover", "Take over on the card"],
     ] as const) {
-      dock.setWaiting({ kind, summary: "On screen" });
-      expect(dock.view.getByText(pattern)).toBeTruthy();
+      dock.setWaiting({ kind, summary: "On the card" });
+      expect(hint()).toBe(text);
     }
 
     dock.setWaiting({ kind: "question", summary: "Which file should I open?" });
-    expect(dock.view.getByText(/answer aloud/i)).toBeTruthy();
+    expect(state()).toBe("Your turn");
+    expect(hint()).toBe("Answer aloud, or choose on the card");
     expect(
-      within(
-        dock.view.container.querySelector(".voice-dock__waiting") as HTMLElement,
-      ).queryAllByRole("button"),
+      within(dock.view.container).queryAllByRole("button", { name: /allow|deny/i }),
     ).toHaveLength(0);
+    fireEvent.click(dock.view.getByRole("button", { name: "View card" }));
+    expect(dock.onJumpToWait).toHaveBeenLastCalledWith("question");
 
     dock.setWaiting(null);
-    expect(dock.view.container.querySelector(".voice-dock__waiting")).toBeNull();
+    expect(dock.view.container.querySelector(".voice-dock__jump")).toBeNull();
   });
 
-  it("explains a missing model with the model settings shortcut", () => {
+  it("keeps hold-to-talk for a sole question, guards multiple waits, and clears a hold on pause", () => {
+    const held = mount({ mode: "push_to_talk", phase: "waiting" });
+    held.setWaiting({ kind: "question", summary: "Which one?" });
+    const talk = held.view.getByRole<HTMLButtonElement>("button", {
+      name: "Hold to talk",
+    });
+    expect(talk.disabled).toBe(false);
+
+    const guarded = mount({ mode: "push_to_talk", phase: "waiting", canAnswerAloud: false });
+    guarded.setWaiting({ kind: "question", summary: "Which one?" });
+    expect(guarded.view.container.querySelector(".voice-dock__hint")?.textContent).toBe(
+      "Only a sole question can be answered aloud. Use the card.",
+    );
+    expect(
+      guarded.view.getByRole<HTMLButtonElement>("button", { name: "Hold to talk" }).disabled,
+    ).toBe(true);
+
+    // Pressing hold and then receiving a card wait ends the hold and releases
+    // the button so it cannot stay pressed after the wait clears.
+    const paused = mount({ mode: "push_to_talk" });
+    const press = paused.view.getByRole<HTMLButtonElement>("button", {
+      name: "Hold to talk",
+    });
+    flush(() => fireEvent.pointerDown(press));
+    expect(paused.session.pressStart).toHaveBeenCalledTimes(1);
+    paused.setPhase("waiting");
+    paused.setWaiting({ kind: "approval", summary: "Approve the write" });
+    expect(paused.session.pressEnd).toHaveBeenCalledTimes(1);
+    expect(paused.view.container.querySelector(".voice-dock__talk")).toBeNull();
+    paused.setWaiting(null);
+    paused.setPhase("listening");
+    const released = paused.view.getByRole<HTMLButtonElement>("button", {
+      name: "Hold to talk",
+    });
+    expect(released.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("does not invite a spoken answer while muted and keeps muted states truthful", () => {
+    const dock = mount({ mode: "push_to_talk", phase: "waiting" });
+    dock.setMuted(true);
+    dock.setWaiting({ kind: "question", summary: "Which one?" });
+    expect(dock.view.container.querySelector(".voice-dock__state")?.textContent).toBe("Your turn");
+    expect(dock.view.container.querySelector(".voice-dock__hint")?.textContent).toBe(
+      "Unmute to answer aloud, or choose on the card",
+    );
+    expect(
+      dock.view.getByRole<HTMLButtonElement>("button", { name: "Hold to talk" }).disabled,
+    ).toBe(true);
+
+    dock.setWaiting(null);
+    dock.setPhase("working");
+    expect(dock.view.container.querySelector(".voice-dock__state")?.textContent).toBe("Muted");
+    expect(dock.view.container.querySelector(".voice-dock__hint")?.textContent).toBe(
+      "You can still hear replies",
+    );
+    dock.setPhase("speaking");
+    expect(dock.view.container.querySelector(".voice-dock__state")?.textContent).toBe(
+      "Scout is speaking",
+    );
+    expect(dock.view.container.querySelector(".voice-dock__hint")?.textContent).toBe(
+      "You can still hear replies",
+    );
+  });
+
+  it("explains a missing model with the model settings shortcut and points back to typing", () => {
     const dock = mount();
     dock.setPhase("failed");
     dock.setError({ kind: "no-model", recoverable: false });
@@ -192,6 +322,10 @@ describe("VoiceDock", () => {
       "No speech-to-text Model is connected yet. Add one in Settings → Models.",
     );
     expect(dock.view.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(dock.view.queryByRole("button", { name: "Switch to keyboard" })).toBeTruthy();
+    expect(dock.view.queryByRole("button", { name: "Hang up" })).toBeTruthy();
+    expect(dock.view.container.querySelector(".voice-dock__mode")).toBeNull();
+    expect(dock.view.container.querySelector(".voice-dock__mute")).toBeNull();
     fireEvent.click(dock.view.getByRole("button", { name: "Open model settings" }));
     expect(dock.onOpenModelsSettings).toHaveBeenCalledTimes(1);
 
@@ -226,7 +360,9 @@ describe("VoiceDock", () => {
     // A quiet, recoverable notice stays a status line while the session lives.
     dock.setPhase("listening");
     dock.setError({ kind: "no-speech", recoverable: true });
-    expect(dock.view.container.querySelector(".voice-dock__state")?.textContent).toBe("Listening");
+    expect(dock.view.container.querySelector(".voice-dock__state")?.textContent).toBe(
+      "Scout is listening",
+    );
     expect(dock.view.container.querySelector(".voice-dock__failure")?.getAttribute("role")).toBe(
       "status",
     );

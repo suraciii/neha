@@ -40,6 +40,7 @@ export type IconName =
   | "paperclip"
   | "at"
   | "mic"
+  | "mic-off"
   | "terminal"
   | "file"
   | "image"

@@ -30,6 +30,7 @@ import {
   type VoiceSessionMode,
   type VoiceSessionPhase,
   type VoiceSessionWait,
+  type VoiceSessionWaitKind,
   voiceSessionMode,
 } from "@/shared/audio";
 import { type MessageKey, t } from "@/shared/i18n";
@@ -96,6 +97,19 @@ type ComposerProps = Pick<
   // The Bot's Model cannot run but another can be chosen: the draft stays
   // editable and pressing send opens the chooser without sending anything.
   modelChoice?: ComposerModelChoice;
+  // The single Chat's scoped wait target, so the Dock can move focus to the
+  // Card that waits and know whether that Card is already in view.
+  onJumpToWait?: (kind?: VoiceSessionWaitKind) => void;
+  canJumpToWait?: (kind?: VoiceSessionWaitKind) => boolean;
+  waitInView?: (kind: VoiceSessionWaitKind) => boolean;
+  // Tells the Chat when the live conversation has replaced the composer, so
+  // the jobline and status rows never repeat what the Dock already says.
+  onVoiceActiveChange?: (active: boolean) => void;
+  // Names the wait kind the live conversation is paused on, so the timeline
+  // observes only that pending Card for the Dock's jump affordance.
+  onVoiceWaitChange?: (kind: VoiceSessionWaitKind | null) => void;
+  // Whether a waiting Question is the Chat's only pending wait.
+  canAnswerAloud?: boolean;
 };
 
 interface DictationRestore {
@@ -199,6 +213,23 @@ export default function Composer(props: ComposerProps) {
     !status.waitingForAnswer() &&
     !status.myQuestionWaiting() &&
     !dictating();
+
+  createEffect(
+    () => ({ open: voiceOpen(), onChange: props.onVoiceActiveChange }),
+    ({ open, onChange }) => {
+      onChange?.(open);
+    },
+  );
+
+  createEffect(
+    () => ({
+      kind: voiceOpen() ? (voiceWaiting()?.kind ?? null) : null,
+      onChange: props.onVoiceWaitChange,
+    }),
+    ({ kind, onChange }) => {
+      onChange?.(kind);
+    },
+  );
 
   function resetVoiceView() {
     setVoicePhase("idle");
@@ -387,6 +418,9 @@ export default function Composer(props: ComposerProps) {
     }
     if (dictation.locked() && dictation.phase() === "recording") {
       return "chatActions.dictation.lockedHint";
+    }
+    if (dictating()) {
+      return "chatActions.dictation.draftOnly";
     }
     return null;
   };
@@ -1009,7 +1043,7 @@ export default function Composer(props: ComposerProps) {
           </Show>
         </div>
       </Show>
-      <Show when={statusLine()}>
+      <Show when={statusLine() && !voiceOpen()}>
         <div class="composer__status">
           <Show when={status.queueLabel()}>
             {(label) => (
@@ -1141,6 +1175,11 @@ export default function Composer(props: ComposerProps) {
                       when={dictation.phase() === "transcribing"}
                       fallback={
                         <>
+                          <Show when={dictation.phase() === "recording"}>
+                            <span class="composer__dictation-label">
+                              {t("chatActions.dictation.recording")}
+                            </span>
+                          </Show>
                           <span class="composer__dictation-level" aria-hidden="true">
                             <For each={DICTATION_WAVE_BAR_FACTORS}>
                               {(factor) => (
@@ -1309,15 +1348,18 @@ export default function Composer(props: ComposerProps) {
                 </Show>
                 <Show when={voiceSupported()}>
                   <button
-                    class="composer__mic"
+                    class={`composer__mic${voiceEntryVisible() ? " composer__mic--label" : ""}`}
                     type="button"
                     aria-label={t("chatActions.dictation.start")}
-                    title={t("chatActions.dictation.start")}
+                    title={t("chatActions.dictation.startTitle")}
                     disabled={micDisabled()}
                     onPointerDown={onMicPointerDown}
                     onClick={onMicClick}
                   >
                     <Icon name="mic" size="sm" />
+                    <Show when={voiceEntryVisible()}>
+                      <span class="composer__mic-label">{t("chatActions.dictation.label")}</span>
+                    </Show>
                   </button>
                 </Show>
                 <Show
@@ -1342,10 +1384,11 @@ export default function Composer(props: ComposerProps) {
                     class="composer__voice"
                     type="button"
                     aria-label={t("chatActions.voiceDock.open")}
-                    title={t("chatActions.voiceDock.open")}
+                    title={t("chatActions.voiceDock.openTitle")}
                     onClick={openVoiceDock}
                   >
                     <Icon name="voice" size="sm" />
+                    <span class="composer__voice-label">{t("chatActions.voiceDock.label")}</span>
                   </button>
                 </Show>
               </div>
@@ -1355,12 +1398,17 @@ export default function Composer(props: ComposerProps) {
           {(session) => (
             <VoiceDock
               session={session}
+              botName={props.bot?.name ?? props.chat?.bot_name ?? t("chat.title")}
               phase={voicePhase()}
               mode={voiceMode()}
               muted={voiceMuted()}
               level={voiceLevel()}
               waiting={voiceWaiting()}
               error={voiceError()}
+              canAnswerAloud={props.canAnswerAloud ?? true}
+              waitInView={props.waitInView}
+              canJumpToWait={props.canJumpToWait}
+              onJumpToWait={props.onJumpToWait}
               onOpenModelsSettings={openModelSettings()}
               onRetry={retryVoiceDock}
               onExit={exitVoiceDock}

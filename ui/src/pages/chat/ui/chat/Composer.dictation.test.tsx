@@ -310,6 +310,13 @@ describe("the composer's voice dictation", () => {
     expect(strip.querySelector(".composer__dictation-bar")).toBeTruthy();
     expect(strip.querySelector(".composer__dictation-time")?.textContent).toBe("0:00");
     expect(strip.querySelector(".composer__dictation-done")).toBeTruthy();
+    expect(strip.querySelector(".composer__dictation-label")?.textContent).toBe(
+      t("chatActions.dictation.recording"),
+    );
+    expect(need(screen.container, ".composer__dictation-hint").textContent).toBe(
+      t("chatActions.dictation.draftOnly"),
+    );
+    expect(screen.container.querySelector(".composer__voice")).toBeNull();
     expect(query(screen.container, ".composer__mic")).toBeNull();
     expect(query(screen.container, ".composer__input")).toBeNull();
 

@@ -14,6 +14,7 @@ import {
 import { type MessageKey, t } from "@/shared/i18n";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
+import Spinner from "@/shared/ui/Spinner";
 import "./VoiceDock.css";
 
 // The voice session surface the dock drives. A View passes its live session;
@@ -25,12 +26,23 @@ export type VoiceDockSession = Pick<
 
 export interface VoiceDockProps {
   session: VoiceDockSession;
+  // The Bot the conversation is with, named by the live state labels.
+  botName: string;
   phase: VoiceSessionPhase;
   mode: VoiceSessionMode;
   muted: boolean;
   level: VoiceSessionLevel;
   waiting: VoiceSessionWait | null;
   error: VoiceSessionFailure | null;
+  // Whether a waiting Question is the only pending wait, so a spoken answer
+  // can be accepted; otherwise the Card is the only answer.
+  canAnswerAloud?: boolean;
+  // Whether the pending Card for this wait kind is currently in view.
+  waitInView?: (kind: VoiceSessionWaitKind) => boolean;
+  // Whether a Card for this wait kind exists to jump to.
+  canJumpToWait?: (kind?: VoiceSessionWaitKind) => boolean;
+  // Moves focus to the waiting Card through the Chat's own scoped locate.
+  onJumpToWait?: (kind?: VoiceSessionWaitKind) => void;
   // Opens Settings → Models so a reader missing a speech Model can add one.
   onOpenModelsSettings?: () => void;
   // Starts a fresh session after a connection or permission failure.
@@ -39,31 +51,16 @@ export interface VoiceDockProps {
   onExit: (reason: "keyboard" | "hangup") => void;
 }
 
-function stateLabelKey(phase: VoiceSessionPhase): MessageKey {
-  switch (phase) {
-    case "connecting":
-      return "chatActions.voiceDock.connecting";
-    case "thinking":
-      return "chatActions.voiceDock.thinking";
-    case "speaking":
-      return "chatActions.voiceDock.speaking";
-    case "working":
-      return "chatActions.voiceDock.working";
-    case "waiting":
-      return "chatActions.voiceDock.waiting";
-    case "failed":
-    case "closed":
-      return "chatActions.voiceDock.ended";
-    default:
-      return "chatActions.voiceDock.listening";
-  }
-}
-
 const WAITING_HINT_KEYS: Record<Exclude<VoiceSessionWaitKind, "question">, MessageKey> = {
   approval: "chatActions.voiceDock.waitingApproval",
   credential: "chatActions.voiceDock.waitingCredential",
   takeover: "chatActions.voiceDock.waitingTakeover",
 };
+
+function waitingHint(wait: VoiceSessionWait): string {
+  if (wait.kind === "question") return t("chatActions.voiceDock.answerAloudHint");
+  return t(WAITING_HINT_KEYS[wait.kind]);
+}
 
 function failureMessageKey(kind: VoiceSessionFailureKind): MessageKey {
   switch (kind) {
@@ -109,32 +106,104 @@ function failureCanRetry(kind: VoiceSessionFailureKind): boolean {
   return kind === "permission" || kind === "recording" || kind === "network" || kind === "timeout";
 }
 
-// The Inline Voice Dock: the Composer pill in place, speaking the live state of
-// one voice conversation and holding its controls. Approvals, credentials, and
-// screen control are briefed here but can only be answered on screen; only an
-// ordinary Question accepts a spoken answer.
+// The Inline Voice Dock: the Composer pill in place, naming the live state of
+// one voice conversation beside its controls. Approvals, credentials, and
+// screen control stay on their original Cards; only an ordinary Question
+// accepts a spoken answer. The Dock only moves focus to the Card that waits.
 export default function VoiceDock(props: VoiceDockProps) {
   const [holding, setHolding] = createSignal(false);
   let dock: HTMLDivElement | undefined;
   let talkButton: HTMLButtonElement | undefined;
 
-  const controlsDisabled = () => props.phase === "failed" || props.phase === "closed";
+  const ended = () => props.phase === "failed" || props.phase === "closed";
+  const connecting = () => props.phase === "connecting";
+  const pausedWait = () => props.waiting !== null && props.waiting.kind !== "question";
+  const questionWait = () => props.waiting?.kind === "question";
+  const controlsDisabled = () => ended();
+  const answerAloud = () => questionWait() && props.canAnswerAloud !== false;
   const talkDisabled = () =>
     props.muted ||
     props.phase === "connecting" ||
-    props.phase === "failed" ||
-    props.phase === "closed" ||
-    (props.waiting !== null && props.waiting.kind !== "question");
+    ended() ||
+    (props.waiting !== null && (props.waiting.kind !== "question" || !answerAloud()));
   const nextMode = (): VoiceSessionMode =>
     props.mode === "hands_free" ? "push_to_talk" : "hands_free";
   const modeActionKey = (): MessageKey =>
     props.mode === "hands_free"
       ? "chatActions.voiceDock.switchToPushToTalk"
       : "chatActions.voiceDock.switchToHandsFree";
-  const modeCurrentKey = (): MessageKey =>
-    props.mode === "hands_free"
-      ? "chatActions.voiceDock.handsFree"
-      : "chatActions.voiceDock.pushToTalk";
+  // Active states wear the monochrome wave; a paused or muted conversation
+  // wears the microphone-off glyph so it never reads as listening.
+  const showWave = () =>
+    !connecting() && !ended() && !pausedWait() && (props.phase === "speaking" || !props.muted);
+  const showMicOff = () =>
+    !connecting() && !ended() && (pausedWait() || (props.muted && props.phase !== "speaking"));
+
+  function stateText(): string {
+    if (ended()) return t("chatActions.voiceDock.ended");
+    if (connecting()) return t("chatActions.voiceDock.connecting");
+    if (pausedWait()) return t("chatActions.voiceDock.inputPaused");
+    if (questionWait()) return t("chatActions.voiceDock.yourTurn");
+    if (props.phase === "waiting") return t("chatActions.voiceDock.waiting");
+    if (props.phase === "speaking") {
+      return t("chatActions.voiceDock.speaking", { name: props.botName });
+    }
+    if (props.muted) return t("chatActions.voiceDock.muted");
+    if (props.phase === "thinking") {
+      return t("chatActions.voiceDock.thinking", { name: props.botName });
+    }
+    if (props.phase === "working") {
+      return t("chatActions.voiceDock.working", { name: props.botName });
+    }
+    if (props.mode === "push_to_talk") {
+      return holding()
+        ? t("chatActions.voiceDock.listening", { name: props.botName })
+        : t("chatActions.voiceDock.holdReady");
+    }
+    return t("chatActions.voiceDock.listening", { name: props.botName });
+  }
+
+  function hintText(): string | null {
+    if (ended() || connecting()) return null;
+    if (pausedWait() && props.waiting !== null) return waitingHint(props.waiting);
+    if (questionWait()) {
+      if (!answerAloud()) return t("chatActions.voiceDock.answerSoleHint");
+      return props.muted
+        ? t("chatActions.voiceDock.mutedAnswerHint")
+        : t("chatActions.voiceDock.answerAloudHint");
+    }
+    if (props.phase === "waiting") return null;
+    if (props.phase === "speaking") {
+      return props.muted
+        ? t("chatActions.voiceDock.mutedHint")
+        : t("chatActions.voiceDock.interruptHint");
+    }
+    if (props.muted) return t("chatActions.voiceDock.mutedHint");
+    if (props.phase === "thinking" || props.phase === "working") {
+      return t("chatActions.voiceDock.interruptHint");
+    }
+    if (props.mode === "push_to_talk") {
+      return holding()
+        ? t("chatActions.voiceDock.releaseToSend")
+        : t("chatActions.voiceDock.holdHint");
+    }
+    return t("chatActions.voiceDock.listeningHint");
+  }
+
+  // The Card to reveal is the one of this wait kind, and the jump appears only
+  // while that Card's actions are out of the stream view.
+  function jumpKind(): VoiceSessionWaitKind | null {
+    const wait = props.waiting;
+    if (wait === null || props.onJumpToWait === undefined) return null;
+    if (props.canJumpToWait !== undefined && !props.canJumpToWait(wait.kind)) return null;
+    if (props.waitInView?.(wait.kind) === true) return null;
+    return wait.kind;
+  }
+
+  function jumpToCard() {
+    const kind = jumpKind();
+    if (kind !== null) props.onJumpToWait?.(kind);
+  }
 
   function toggleMode() {
     if (controlsDisabled()) return;
@@ -164,7 +233,12 @@ export default function VoiceDock(props: VoiceDockProps) {
   // primary action when it is available; otherwise the Dock itself takes focus
   // so opening it never starts a hold.
   function focusPrimary() {
-    if (props.mode === "push_to_talk" && talkButton && !talkButton.disabled) {
+    if (
+      props.mode === "push_to_talk" &&
+      talkButton &&
+      talkButton.isConnected &&
+      !talkButton.disabled
+    ) {
       talkButton.focus();
       return;
     }
@@ -187,10 +261,43 @@ export default function VoiceDock(props: VoiceDockProps) {
     (talkReady) => {
       if (!talkReady || document.activeElement !== dock) return;
       queueMicrotask(() => {
-        if (document.activeElement === dock && talkButton && !talkButton.disabled) {
+        if (
+          document.activeElement === dock &&
+          talkButton &&
+          talkButton.isConnected &&
+          !talkButton.disabled
+        ) {
           talkButton.focus();
         }
       });
+    },
+  );
+
+  // A wait pauses input and retires the unused controls. If focus was on one
+  // of them, keep the keyboard inside the Dock instead of dropping it to the
+  // page body.
+  let previousPaused = false;
+  createEffect(
+    () => pausedWait() || ended(),
+    (paused) => {
+      if (paused && !previousPaused) {
+        queueMicrotask(() => {
+          if (!(pausedWait() || ended()) || !dock) return;
+          if (document.activeElement === document.body) dock.focus();
+        });
+      }
+      previousPaused = paused;
+    },
+  );
+
+  // A non-Question wait also closes any hold already in progress, so the
+  // hidden hold control never stays pressed when the wait clears.
+  createEffect(
+    () => ({ paused: pausedWait() || ended(), held: holding() }),
+    ({ paused, held }) => {
+      if (!paused || !held) return;
+      setHolding(false);
+      props.session.pressEnd();
     },
   );
 
@@ -244,80 +351,118 @@ export default function VoiceDock(props: VoiceDockProps) {
   });
 
   return (
-    <div class="voice-dock" data-phase={props.phase} ref={bindDock} tabindex="-1">
+    <div
+      class="voice-dock"
+      data-phase={props.phase}
+      data-wait={pausedWait() ? "paused" : questionWait() ? "question" : undefined}
+      ref={bindDock}
+      tabindex="-1"
+    >
       <div class="voice-dock__row">
-        <p class="voice-dock__state" role="status" aria-live="polite">
-          {t(stateLabelKey(props.phase))}
-        </p>
-        <span class="voice-dock__level" aria-hidden="true">
-          <For each={DICTATION_WAVE_BAR_FACTORS}>
-            {(factor) => (
-              <span
-                class="voice-dock__bar"
-                style={{ height: dictationBarHeight(props.level.rms, factor) }}
-              />
-            )}
-          </For>
+        <span class="voice-dock__indicator" aria-hidden="true">
+          <Show when={connecting()}>
+            <Spinner size="sm" class="voice-dock__spin" />
+          </Show>
+          <Show when={ended()}>
+            <Icon name="alert" size="sm" />
+          </Show>
+          <Show when={showWave()}>
+            <span class="voice-dock__wave">
+              <For each={DICTATION_WAVE_BAR_FACTORS}>
+                {(factor) => (
+                  <span
+                    class="voice-dock__bar"
+                    style={{ height: dictationBarHeight(props.level.rms, factor) }}
+                  />
+                )}
+              </For>
+            </span>
+          </Show>
+          <Show when={showMicOff()}>
+            <Icon name="mic-off" size="sm" />
+          </Show>
         </span>
+        <div class="voice-dock__caption">
+          <div class="voice-dock__status" role="status" aria-live="polite">
+            <p class="voice-dock__state">{stateText()}</p>
+            <Show when={hintText()}>{(hint) => <p class="voice-dock__hint">{hint()}</p>}</Show>
+          </div>
+          <Show when={jumpKind() !== null}>
+            <Button variant="link" size="sm" class="voice-dock__jump" onClick={jumpToCard}>
+              {t("chatActions.voiceDock.goToCard")}
+            </Button>
+          </Show>
+        </div>
         <div class="voice-dock__controls">
-          <button
-            class="voice-dock__control voice-dock__mode"
-            type="button"
-            aria-label={`${t(modeCurrentKey())} · ${t(modeActionKey())}`}
-            title={t(modeActionKey())}
-            data-mode={props.mode}
-            disabled={controlsDisabled()}
-            onClick={toggleMode}
-          >
-            <Icon name={props.mode === "hands_free" ? "mic" : "voice"} size="sm" />
-            <span class="voice-dock__label">{t(modeCurrentKey())}</span>
-          </button>
-          <Show when={props.mode === "push_to_talk"}>
+          <Show when={!ended() && !pausedWait()}>
             <button
-              ref={talkButton}
-              class="voice-dock__control voice-dock__talk"
+              class="voice-dock__control voice-dock__mode"
               type="button"
               aria-label={
-                holding()
-                  ? t("chatActions.voiceDock.releaseToSend")
-                  : t("chatActions.voiceDock.holdToTalk")
+                props.mode === "hands_free"
+                  ? `${t("chatActions.voiceDock.handsFree")} · ${t(
+                      "chatActions.voiceDock.switchToPushToTalk",
+                    )}`
+                  : t("chatActions.voiceDock.switchToHandsFree")
               }
-              title={
-                holding()
-                  ? t("chatActions.voiceDock.releaseToSend")
-                  : t("chatActions.voiceDock.holdToTalk")
-              }
-              aria-pressed={holding() ? "true" : "false"}
-              disabled={talkDisabled()}
-              onPointerDown={onTalkPointerDown}
-              onPointerUp={onTalkPointerUp}
-              onPointerCancel={onTalkPointerUp}
-              onLostPointerCapture={endHold}
-              onKeyDown={onTalkKeyDown}
-              onKeyUp={onTalkKeyUp}
-              onBlur={endHold}
+              title={t(modeActionKey())}
+              aria-pressed={props.mode === "hands_free" ? "true" : "false"}
+              data-mode={props.mode}
+              disabled={controlsDisabled()}
+              onClick={toggleMode}
             >
-              <Icon name="mic" size="sm" />
-              <span class="voice-dock__label">
-                {holding()
-                  ? t("chatActions.voiceDock.releaseToSend")
-                  : t("chatActions.voiceDock.holdToTalk")}
-              </span>
+              <Icon name={props.mode === "hands_free" ? "voice" : "mic"} size="sm" />
+              <span class="voice-dock__label">{t("chatActions.voiceDock.handsFree")}</span>
+            </button>
+            <Show when={props.mode === "push_to_talk"}>
+              <button
+                ref={(element) => {
+                  talkButton = element;
+                }}
+                class="voice-dock__control voice-dock__talk"
+                type="button"
+                aria-label={
+                  holding()
+                    ? t("chatActions.voiceDock.releaseToSend")
+                    : t("chatActions.voiceDock.holdToTalk")
+                }
+                title={
+                  holding()
+                    ? t("chatActions.voiceDock.releaseToSend")
+                    : t("chatActions.voiceDock.holdToTalk")
+                }
+                aria-pressed={holding() ? "true" : "false"}
+                disabled={talkDisabled()}
+                onPointerDown={onTalkPointerDown}
+                onPointerUp={onTalkPointerUp}
+                onPointerCancel={onTalkPointerUp}
+                onLostPointerCapture={endHold}
+                onKeyDown={onTalkKeyDown}
+                onKeyUp={onTalkKeyUp}
+                onBlur={endHold}
+              >
+                <Icon name="mic" size="sm" />
+                <span class="voice-dock__label">
+                  {holding()
+                    ? t("chatActions.voiceDock.releaseToSend")
+                    : t("chatActions.voiceDock.holdToTalk")}
+                </span>
+              </button>
+            </Show>
+            <button
+              class="voice-dock__control voice-dock__mute"
+              type="button"
+              aria-label={t(
+                props.muted ? "chatActions.voiceDock.unmute" : "chatActions.voiceDock.mute",
+              )}
+              title={t(props.muted ? "chatActions.voiceDock.unmute" : "chatActions.voiceDock.mute")}
+              aria-pressed={props.muted ? "true" : "false"}
+              disabled={controlsDisabled()}
+              onClick={() => props.session.setMuted(!props.muted)}
+            >
+              <Icon name={props.muted ? "mic-off" : "mic"} size="sm" />
             </button>
           </Show>
-          <button
-            class="voice-dock__control voice-dock__mute"
-            type="button"
-            aria-label={t(
-              props.muted ? "chatActions.voiceDock.unmute" : "chatActions.voiceDock.mute",
-            )}
-            title={t(props.muted ? "chatActions.voiceDock.unmute" : "chatActions.voiceDock.mute")}
-            aria-pressed={props.muted ? "true" : "false"}
-            disabled={controlsDisabled()}
-            onClick={() => props.session.setMuted(!props.muted)}
-          >
-            <Icon name={props.muted ? "volume-off" : "volume"} size="sm" />
-          </button>
           <button
             class="voice-dock__control voice-dock__keyboard"
             type="button"
@@ -338,22 +483,6 @@ export default function VoiceDock(props: VoiceDockProps) {
           </button>
         </div>
       </div>
-      <Show when={props.waiting}>
-        {(waiting) => (
-          <div class="voice-dock__note voice-dock__waiting" role="status">
-            <Show when={waiting().summary !== ""}>
-              <p class="voice-dock__note-text">{waiting().summary}</p>
-            </Show>
-            <p class="voice-dock__note-hint">
-              {waiting().kind === "question"
-                ? `${t("chatActions.voiceDock.answerQuestion")} ${t(
-                    "chatActions.voiceDock.tapToAnswer",
-                  )}`
-                : t(WAITING_HINT_KEYS[waiting().kind as Exclude<VoiceSessionWaitKind, "question">])}
-            </p>
-          </div>
-        )}
-      </Show>
       <Show when={props.error}>
         {(failure) => (
           <div

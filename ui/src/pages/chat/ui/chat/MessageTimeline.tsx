@@ -170,6 +170,9 @@ type MessageTimelineProps = Pick<
   timeline: MessageTimelineController;
   thread?: string;
   modelReadiness?: BotModelReadiness;
+  // The live conversation owns the composer: the single Chat's jobline keeps
+  // Stop and opens Run details without repeating the Dock's state words.
+  voiceActive?: boolean;
   // Whether the page has read the Space's Model list. Suggestions wait for
   // it: the empty Chat must not spend a Model call before it knows one exists.
   modelsLoaded?: boolean;
@@ -1289,6 +1292,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         hasReply={hasReply(run())}
         showBot={!!props.group}
         jobline={jobline}
+        voiceJobline={voiceJobline()}
         onOpenSettingsModels={
           props.onOpenModelsSettings
             ? () => props.onOpenModelsSettings?.(bot()?.model ?? "__default__")
@@ -1339,6 +1343,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   // the work is and, when the Run can be stopped, offers Stop. A Group keeps
   // its own header Stop and live strip.
   const singleChat = () => !props.group;
+  const voiceJobline = () => props.voiceActive === true;
   const waitingOnUser = () =>
     props.status.waitingForAnswer() ||
     props.status.questionWaiting() ||
@@ -1403,16 +1408,12 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   );
 
   const WaitJobline = () => (
-    <div class="chat__jobline chat__jobline--wait" data-jobline="wait">
-      <Show
-        when={waitJobRun()}
-        fallback={
-          <div class="activity__head chat__job-head">
-            <Icon name={waitJobIcon()} size="sm" />
-            <span class="activity__title">{props.status.attention().long}</span>
-          </div>
-        }
-      >
+    <div
+      class={`chat__jobline chat__jobline--wait${voiceJobline() ? " chat__jobline--voice" : ""}`}
+      data-jobline="wait"
+      data-voice={voiceJobline() ? "true" : undefined}
+    >
+      <Show when={waitJobRun()}>
         {(run) => (
           <Button
             variant="ghost"
@@ -1420,24 +1421,38 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             onClick={(event) => props.onOpenRun?.(run(), event.currentTarget)}
           >
             <Icon name={waitJobIcon()} size="sm" />
-            <span class="activity__title">{props.status.attention().long}</span>
+            <span class="activity__title">
+              {voiceJobline() ? t("runDetails.viewProcess") : props.status.attention().long}
+            </span>
             <Icon name="chevron-right" size="sm" class="activity__chev chat__job-chev" />
           </Button>
         )}
+      </Show>
+      <Show when={waitJobRun() === null && !voiceJobline()}>
+        <div class="activity__head chat__job-head">
+          <Icon name={waitJobIcon()} size="sm" />
+          <span class="activity__title">{props.status.attention().long}</span>
+        </div>
       </Show>
       <JobStop />
     </div>
   );
 
   const WorkJobline = () => (
-    <div class="chat__jobline chat__jobline--work" data-jobline="work">
+    <div
+      class={`chat__jobline chat__jobline--work${voiceJobline() ? " chat__jobline--voice" : ""}`}
+      data-jobline="work"
+      data-voice={voiceJobline() ? "true" : undefined}
+    >
       {/* No activity snapshot has arrived yet: the work has no run card to
           open, and the newest request may be a queued successor while Stop
           ends its predecessor, so this row names the work without linking. */}
-      <div class="activity__head chat__job-head">
-        <Spinner size="sm" class="activity__job-spin" />
-        <span class="activity__title">{t("chat.working")}</span>
-      </div>
+      <Show when={!voiceJobline()}>
+        <div class="activity__head chat__job-head">
+          <Spinner size="sm" class="activity__job-spin" />
+          <span class="activity__title">{t("chat.working")}</span>
+        </div>
+      </Show>
       <JobStop />
     </div>
   );

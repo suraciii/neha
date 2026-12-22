@@ -3,15 +3,23 @@ import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type Account as AccountType,
+  type Approval,
   api,
   type Bot,
   type Chat,
+  type ChatStatus,
   type Commands,
   type Group,
   type Model,
   type Provider,
+  type QuestionView,
+  type VaultRequest,
 } from "@/shared/api";
-import type { VoiceSessionCallbacks, VoiceSessionOptions } from "@/shared/audio";
+import type {
+  VoiceSessionCallbacks,
+  VoiceSessionOptions,
+  VoiceSessionWaitKind,
+} from "@/shared/audio";
 import { t } from "@/shared/i18n";
 import Composer from "./Composer";
 import { createChatIdentity } from "./identity";
@@ -125,6 +133,13 @@ function mount(
     group?: Group | null;
     modelBlockedPlaceholder?: string;
     onOpenModelsSettings?: () => void;
+    status?: ChatStatus;
+    approvals?: Approval[];
+    credentials?: VaultRequest[];
+    questions?: Record<string, QuestionView>;
+    canAnswerAloud?: boolean;
+    waitInView?: (kind: VoiceSessionWaitKind) => boolean;
+    onJumpToWait?: (kind?: VoiceSessionWaitKind) => void;
   } = {},
 ) {
   const [draft, setDraft] = createSignal(options.draft ?? "");
@@ -137,6 +152,12 @@ function mount(
   const [retiring, setRetiring] = createSignal(false);
   const [featureFlags, setFeatureFlags] = createSignal<Record<string, boolean>>(
     options.featureFlags ?? { voice_realtime: true },
+  );
+  const [statusValue, setStatusValue] = createSignal<ChatStatus>(options.status ?? "idle");
+  const [approvals, setApprovals] = createSignal<Approval[]>(options.approvals ?? []);
+  const [credentials, setCredentials] = createSignal<VaultRequest[]>(options.credentials ?? []);
+  const [questions, setQuestions] = createSignal<Record<string, QuestionView>>(
+    options.questions ?? {},
   );
   const edits = { count: 0 };
   const onOpenModelsSettings = options.onOpenModelsSettings ?? vi.fn();
@@ -164,10 +185,18 @@ function mount(
         group: group(),
         bot: bot(),
         chat: chat(),
-        approvals: [],
-        credentials: [],
-        questions: {},
-        status: "idle",
+        get approvals() {
+          return approvals();
+        },
+        get credentials() {
+          return credentials();
+        },
+        get questions() {
+          return questions();
+        },
+        get status() {
+          return statusValue();
+        },
         queue: null,
         waiting: null,
         waitingRun: null,
@@ -224,6 +253,10 @@ function mount(
         onOpenPersonalModelsSettings={onOpenPersonalModelsSettings}
         commands={commands}
         featureFlags={featureFlags()}
+        canAnswerAloud={options.canAnswerAloud}
+        waitInView={options.waitInView}
+        canJumpToWait={() => true}
+        onJumpToWait={options.onJumpToWait}
         retiring={retiring()}
         modelBlockedPlaceholder={options.modelBlockedPlaceholder}
         identity={identity}
@@ -241,6 +274,10 @@ function mount(
     setBusy,
     setRetiring,
     setFeatureFlags,
+    setStatus: (value: ChatStatus) => flush(() => setStatusValue(value)),
+    setApprovals: (value: Approval[]) => flush(() => setApprovals(value)),
+    setCredentials: (value: VaultRequest[]) => flush(() => setCredentials(value)),
+    setQuestions: (value: Record<string, QuestionView>) => flush(() => setQuestions(value)),
     onOpenModelsSettings,
   };
 }
@@ -287,16 +324,26 @@ afterEach(() => {
 describe("the composer's voice conversation entry", () => {
   it("replaces an empty 1:1 send for a capable Space only", () => {
     const empty = mount();
-    expect(query(empty.container, ".composer__voice")).not.toBeNull();
+    const talk = need<HTMLButtonElement>(empty.container, ".composer__voice");
+    const dictate = need<HTMLButtonElement>(empty.container, ".composer__mic");
     expect(query(empty.container, ".composer__send")).toBeNull();
-    expect(query(empty.container, ".composer__mic")).not.toBeNull();
-    expect(need(empty.container, ".composer__voice").getAttribute("aria-label")).toBe(
-      t("chatActions.voiceDock.open"),
+    expect(need(empty.container, ".composer__voice-label").textContent).toBe(
+      t("chatActions.voiceDock.label"),
     );
+    expect(talk.getAttribute("aria-label")).toBe(t("chatActions.voiceDock.open"));
+    expect(talk.getAttribute("aria-label")).toContain(t("chatActions.voiceDock.label"));
+    expect(talk.getAttribute("title")).toBe(t("chatActions.voiceDock.openTitle"));
+    expect(need(dictate, ".composer__mic-label").textContent).toBe(
+      t("chatActions.dictation.label"),
+    );
+    expect(dictate.getAttribute("aria-label")).toBe(t("chatActions.dictation.start"));
+    expect(dictate.getAttribute("aria-label")).toContain(t("chatActions.dictation.label"));
+    expect(dictate.getAttribute("title")).toBe(t("chatActions.dictation.startTitle"));
     empty.view.unmount();
 
     const typed = mount({ draft: "Hello" });
     expect(query(typed.container, ".composer__voice")).toBeNull();
+    expect(query(typed.container, ".composer__mic-label")).toBeNull();
     expect(query(typed.container, ".composer__send")).not.toBeNull();
     typed.view.unmount();
 
@@ -320,6 +367,7 @@ describe("the composer's voice conversation entry", () => {
 
     const group = mount({ group: baseGroup, chat: null });
     expect(query(group.container, ".composer__voice")).toBeNull();
+    expect(query(group.container, ".composer__mic-label")).toBeNull();
     group.view.unmount();
   });
 
@@ -349,14 +397,16 @@ describe("the composer's voice conversation entry", () => {
     const callbacks = options.callbacks as VoiceSessionCallbacks;
 
     flush(() => callbacks.onPhase?.("speaking"));
-    expect(dockState(screen.container)).toBe(t("chatActions.voiceDock.speaking"));
+    expect(dockState(screen.container)).toBe(
+      t("chatActions.voiceDock.speaking", { name: "Scout" }),
+    );
 
     flush(() => {
       callbacks.onWaiting?.({ kind: "question", summary: "Which file?" });
       callbacks.onPhase?.("waiting");
     });
-    expect(screen.container.textContent).toContain("Which file?");
-    expect(dockState(screen.container)).toBe(t("chatActions.voiceDock.waiting"));
+    expect(screen.container.textContent).toContain(t("chatActions.voiceDock.answerAloudHint"));
+    expect(dockState(screen.container)).toBe(t("chatActions.voiceDock.yourTurn"));
 
     flush(() => {
       callbacks.onMode?.("push_to_talk");
@@ -382,6 +432,49 @@ describe("the composer's voice conversation entry", () => {
     flush(() => fireEvent.click(screen.view.getByRole("button", { name: "Switch to keyboard" })));
     await waitFor(() => expect(query(screen.container, ".composer__input")).not.toBeNull());
     expect(query(screen.container, ".voice-dock")).toBeNull();
+  });
+
+  it("keeps composer wait notices quiet while the dock is live and restores them on exit", async () => {
+    const screen = mount();
+    await openDock(screen.container);
+    const approval = {
+      approval: "a1",
+      run: "r1",
+      bot: "b1",
+      chat: "chat1",
+      action: "act1",
+      step: 1,
+      tool: "shell",
+      summary: "printf hi > a.txt",
+      reason: "first_use_local",
+      rule: null,
+    } as Approval;
+    screen.setApprovals([approval]);
+    screen.setStatus("waiting");
+    expect(query(screen.container, ".composer__pending")).toBeNull();
+
+    flush(() => fireEvent.click(screen.view.getByRole("button", { name: "Switch to keyboard" })));
+    await waitFor(() => expect(query(screen.container, ".composer__input")).not.toBeNull());
+    expect(need(screen.container, ".composer__pending").textContent).toContain(
+      t("chat.composer.approvalNotice"),
+    );
+  });
+
+  it("offers the card jump only outside the stream view and names the wait kind", async () => {
+    const [inView, setInView] = createSignal(false);
+    const onJumpToWait = vi.fn();
+    const screen = mount({ waitInView: () => inView(), onJumpToWait });
+    const { options } = await openDock(screen.container);
+    const callbacks = options.callbacks as VoiceSessionCallbacks;
+    flush(() => {
+      callbacks.onWaiting?.({ kind: "approval", summary: "Approve the write" });
+      callbacks.onPhase?.("waiting");
+    });
+    flush(() => fireEvent.click(screen.view.getByRole("button", { name: "View card" })));
+    expect(onJumpToWait).toHaveBeenCalledWith("approval");
+
+    flush(() => setInView(true));
+    expect(screen.view.queryByRole("button", { name: "View card" })).toBeNull();
   });
 
   it("switches back to the keyboard and hangs up from the dock", async () => {
