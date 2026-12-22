@@ -132,7 +132,7 @@ pub mod board;
 pub mod bot_templates;
 pub mod labs;
 pub mod overlay;
-pub use approvals::{ApprovalRefusal, GroupApprovalFacts, LocalTrustTier};
+pub use approvals::{ApprovalRefusal, EXPIRED_TOOL_RESULT, GroupApprovalFacts, LocalTrustTier};
 pub use board::forms_cycle;
 pub mod bots;
 pub mod chats;

@@ -2539,8 +2539,8 @@ async fn a_process_local_computer_serves_its_own_sessions() {
                 run,
                 ProcessCall::Read {
                     session: started.session.clone(),
-                    stdout_cursor: cursors.stdout,
-                    stderr_cursor: cursors.stderr,
+                    stdout_cursor: Some(cursors.stdout),
+                    stderr_cursor: Some(cursors.stderr),
                     wait_ms: 5_000,
                     wait_for_exit: false,
                     view: neha_computer::channel::ProcessReadView::Stream,

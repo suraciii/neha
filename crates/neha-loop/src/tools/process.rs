@@ -49,20 +49,25 @@ pub const DEFAULT_PROCESS_WATCH_MAX_SECS: u32 = 600;
 pub(super) fn process_specs(shell: ShellTarget) -> Vec<ToolSpec> {
     let start_description = match shell {
         ShellTarget::Posix => {
-            "Start a process or terminal session; it ends with this Run unless background."
+            "Start a process; ends with Run unless background. Pass cwd instead of cd; stream \
+             to stdout/stderr. For background + notify_on_exit, reply briefly and end your turn \
+             to wake on exit or silence instead of polling."
         }
         ShellTarget::PowerShell => {
-            "Start a PowerShell process session; it ends with this Run unless background."
+            "Start a PowerShell process; ends with Run unless background. Pass cwd instead of \
+             cd; stream to stdout/stderr. For background + notify_on_exit, reply briefly and end \
+             your turn to wake on exit or silence instead of polling."
         }
         ShellTarget::Mixed => {
-            "Start a process or terminal session in the target Computer's shell; it ends with \
-             this Run unless background."
+            "Start a process in target shell; ends with Run unless background. Pass cwd instead \
+             of cd; stream to stdout/stderr. For background + notify_on_exit, reply briefly and \
+             end your turn to wake on exit or silence instead of polling."
         }
     };
     let start_command_description = match shell {
-        ShellTarget::Posix => "Command line to run.",
-        ShellTarget::PowerShell => "PowerShell command line to run.",
-        ShellTarget::Mixed => "Command line in the target Computer's shell.",
+        ShellTarget::Posix => "Command.",
+        ShellTarget::PowerShell => "PowerShell command.",
+        ShellTarget::Mixed => "Shell command.",
     };
     vec![
         ToolSpec {
@@ -72,37 +77,37 @@ pub(super) fn process_specs(shell: ShellTarget) -> Vec<ToolSpec> {
                 "type": "object",
                 "properties": {
                     "command": {"type": "string", "description": start_command_description},
-                    "cwd": {"type": "string", "description": "Working directory."},
+                    "cwd": {"type": "string", "description": "Working dir."},
                     "pty": {
                         "type": "boolean",
-                        "description": "Use a pseudo-terminal (one combined stream)."
+                        "description": "Use PTY."
                     },
                     "wait_ms": {
                         "type": "integer",
                         "minimum": 0,
                         "maximum": MAX_PROCESS_START_WAIT_MS,
-                        "description": "Wait for first output, in ms. Default 1000."
+                        "description": "Wait ms. Default 1000."
                     },
                     "background": {
                         "type": "boolean",
-                        "description": "Keep it running after this Run ends."
+                        "description": "Outlive this Run."
                     },
                     "label": {"type": "string", "description": "Short intent phrase shown live on the user's progress bar, process list, and approval cards. Write it in the user's current language; never include a raw command or secret."},
                     "notify_on_exit": {
                         "type": "boolean",
-                        "description": "Wake this chat on exit. Default true."
+                        "description": "Wake on exit. Default true."
                     },
                     "watch_idle_secs": {
                         "type": "integer",
                         "minimum": MIN_PROCESS_WATCH_IDLE_SECS,
                         "maximum": MAX_PROCESS_WATCH_IDLE_SECS,
-                        "description": "Wake this chat after output silence."
+                        "description": "Wake after silence."
                     },
                     "watch_max_secs": {
                         "type": "integer",
                         "minimum": MIN_PROCESS_WATCH_MAX_SECS,
                         "maximum": MAX_PROCESS_WATCH_MAX_SECS,
-                        "description": "Longest silence wait. Default 600."
+                        "description": "Max silence. Default 600."
                     }
                 },
                 "required": ["command"],
@@ -112,7 +117,7 @@ pub(super) fn process_specs(shell: ShellTarget) -> Vec<ToolSpec> {
         ToolSpec {
             name: PROCESS_READ.to_owned(),
             description: format!(
-                "Read session output by cursor, waiting up to {} ms; `screen` renders the terminal.",
+                "Read output, waiting up to {} ms; `screen` renders terminal.",
                 MAX_PROCESS_WAIT_MS
             ),
             parameters: json!({
@@ -122,33 +127,33 @@ pub(super) fn process_specs(shell: ShellTarget) -> Vec<ToolSpec> {
                     "stdout_cursor": {
                         "type": "integer",
                         "minimum": 0,
-                        "description": "Last stdout cursor; omit for 0."
+                        "description": "Optional cursor from a previous read; omit to continue from the last position."
                     },
                     "stderr_cursor": {
                         "type": "integer",
                         "minimum": 0,
-                        "description": "Last stderr cursor."
+                        "description": "Optional cursor from a previous read; omit to continue from the last position."
                     },
                     "wait_ms": {
                         "type": "integer",
                         "minimum": 0,
                         "maximum": MAX_PROCESS_WAIT_MS,
-                        "description": "Max wait in ms. Default 1000."
+                        "description": "Max wait ms. Default 1000."
                     },
                     "wait_for_exit": {
                         "type": "boolean",
-                        "description": "Wait for exit or wait_ms."
+                        "description": "Wait for exit."
                     },
                     "view": {
                         "type": "string",
                         "enum": ["stream", "screen"],
-                        "description": "`screen` renders the terminal."
+                        "description": "`screen` renders terminal."
                     },
                     "watch_idle_secs": {
                         "type": "integer",
                         "minimum": 0,
                         "maximum": MAX_PROCESS_WATCH_IDLE_SECS,
-                        "description": "Rearm silence wake; 0 cancels. Background only."
+                        "description": "Silence wake; 0 cancels."
                     }
                 },
                 "required": ["session_id"],
@@ -157,27 +162,26 @@ pub(super) fn process_specs(shell: ShellTarget) -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: PROCESS_WRITE.to_owned(),
-            description: "Write text or one signal: interrupt is Ctrl-C, eof closes input."
-                .to_owned(),
+            description: "Write text or signal (interrupt = Ctrl-C, eof closes input).".to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "session_id": {"type": "string", "description": "The session to write into."},
+                    "session_id": {"type": "string", "description": "Session id."},
                     "input": {
                         "type": "string",
                         "maxLength": MAX_PROCESS_INPUT_BYTES,
-                        "description": "Text to deliver."
+                        "description": "Text."
                     },
                     "signal": {
                         "type": "string",
                         "enum": ["interrupt", "eof"],
-                        "description": "One signal instead of text."
+                        "description": "Signal."
                     },
                     "watch_idle_secs": {
                         "type": "integer",
                         "minimum": 0,
                         "maximum": MAX_PROCESS_WATCH_IDLE_SECS,
-                        "description": "Rearm silence wake after writing; 0 cancels."
+                        "description": "Silence wake; 0 cancels."
                     }
                 },
                 "required": ["session_id"],
@@ -186,11 +190,11 @@ pub(super) fn process_specs(shell: ShellTarget) -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: PROCESS_STOP.to_owned(),
-            description: "Stop a session and its process tree.".to_owned(),
+            description: "Stop a session and its tree.".to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "session_id": {"type": "string", "description": "The session to stop."}
+                    "session_id": {"type": "string", "description": "Session id."}
                 },
                 "required": ["session_id"],
                 "additionalProperties": false
@@ -198,7 +202,7 @@ pub(super) fn process_specs(shell: ShellTarget) -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: PROCESS_LIST.to_owned(),
-            description: "List this Run's sessions and your background processes.".to_owned(),
+            description: "List Run and background sessions.".to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {},
@@ -375,8 +379,8 @@ pub(super) fn process_call(
             let watch = arguments.watch_idle_secs.map(process_watch_idle);
             Ok(neha::computer::ProcessCall::Read {
                 session: arguments.session_id,
-                stdout_cursor: arguments.stdout_cursor.unwrap_or(0),
-                stderr_cursor: arguments.stderr_cursor.unwrap_or(0),
+                stdout_cursor: arguments.stdout_cursor,
+                stderr_cursor: arguments.stderr_cursor,
                 wait_ms: arguments
                     .wait_ms
                     .unwrap_or(if watch.is_some() { 0 } else { 1_000 })

@@ -2798,6 +2798,8 @@ fn the_process_tools_are_offered_and_bounded() {
     )
     .unwrap();
     let Call::Process(neha::computer::ProcessCall::Read {
+        stdout_cursor,
+        stderr_cursor,
         wait_ms,
         wait_for_exit,
         ..
@@ -2805,8 +2807,25 @@ fn the_process_tools_are_offered_and_bounded() {
     else {
         panic!("a read parses");
     };
+    assert_eq!(stdout_cursor, None);
+    assert_eq!(stderr_cursor, None);
     assert_eq!(wait_ms, MAX_PROCESS_WAIT_MS);
     assert!(wait_for_exit);
+    let explicit_read = parse(
+        PROCESS_READ,
+        r#"{"session_id":"process-1","stdout_cursor":42,"stderr_cursor":7}"#,
+    )
+    .unwrap();
+    let Call::Process(neha::computer::ProcessCall::Read {
+        stdout_cursor,
+        stderr_cursor,
+        ..
+    }) = explicit_read
+    else {
+        panic!("an explicit cursor read parses");
+    };
+    assert_eq!(stdout_cursor, Some(42));
+    assert_eq!(stderr_cursor, Some(7));
     // A write is text or one signal, exactly.
     assert!(
         parse(
@@ -2992,7 +3011,7 @@ fn a_screen_read_names_no_cursor_and_returns_at_once_when_rearming() {
         panic!("a screen read parses");
     };
     assert_eq!(view, neha::computer::ProcessReadView::Screen);
-    assert_eq!(stdout_cursor, 0);
+    assert_eq!(stdout_cursor, None);
     assert_eq!(watch_idle_secs, Some(20));
     assert_eq!(wait_ms, 0, "arming a watch answers at once");
     assert!(

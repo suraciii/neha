@@ -152,7 +152,7 @@ fn every_official_package_is_valid_embeddable_package_data() {
         );
 
         if coding {
-            assert_eq!(package.version, "1.3.2");
+            assert_eq!(package.version, "1.3.3");
             assert_eq!(package.category, "development");
             assert!(
                 !package_files.contains_key("mcp.json"),

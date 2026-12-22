@@ -609,17 +609,20 @@ fn settle_completion(
         return Ok((String::new(), true));
     }
     let presented_card = state.run_presented_view_card(run);
-    // An Automation checks its condition with shell or browser tools, so a
-    // visible action does not force a reply: the check itself is the work,
-    // and `NO_REPLY` ends it quietly. This matches `view_may_end_silently`.
-    let standing_work = state
-        .runs
-        .get(&run)
-        .is_some_and(|view| view.origin == neha::record::RunOrigin::StandingWork);
+    // An Automation or ProcessEvent wake checks its condition with shell,
+    // process, or browser tools, so a visible action does not force a reply:
+    // the check itself is the work, and `NO_REPLY` ends it quietly. This
+    // matches `view_may_end_silently`.
+    let quiet_origin = state.runs.get(&run).is_some_and(|view| {
+        matches!(
+            view.origin,
+            neha::record::RunOrigin::StandingWork | neha::record::RunOrigin::ProcessEvent
+        )
+    });
     let may_end_silently = presented_card
         || (allow_silent
             && !state.run_addressed_by_steer(run)
-            && (standing_work || !state.run_has_visible_side_effect(run)));
+            && (quiet_origin || !state.run_has_visible_side_effect(run)));
     // An empty reply has nothing to post: it stays silent only while the
     // record still permits silence. The loop already fails an empty reply on a
     // Run that must answer; this is the recovered final's own guard.
@@ -2275,6 +2278,39 @@ mod tests {
             (String::new(), true)
         );
         // An addressed Run must still answer.
+        shared.write().unwrap().addressed_by_steer_runs.insert(run);
+        assert_eq!(
+            settle_completion(&shared, run, true, "NO_REPLY".to_owned(), true).unwrap(),
+            ("NO_REPLY".to_owned(), false)
+        );
+    }
+
+    #[test]
+    fn a_process_event_reply_after_a_visible_action_may_still_end_silently() {
+        let run = Id::new();
+        let mut state = State::default();
+        let mut view = run_view(run);
+        view.origin = neha::record::RunOrigin::ProcessEvent;
+        view.actions.push(
+            serde_json::from_value(json!({
+                "id": Id::new(),
+                "step": 1,
+                "tool": "shell",
+                "arguments": {"command": "git status"},
+                "status": "succeeded",
+                "output": "ok",
+                "truncated": false,
+                "omitted_bytes": 0,
+            }))
+            .unwrap(),
+        );
+        state.runs.insert(run, view);
+        let shared = shared_state(state);
+
+        assert_eq!(
+            settle_completion(&shared, run, true, "NO_REPLY".to_owned(), true).unwrap(),
+            (String::new(), true)
+        );
         shared.write().unwrap().addressed_by_steer_runs.insert(run);
         assert_eq!(
             settle_completion(&shared, run, true, "NO_REPLY".to_owned(), true).unwrap(),

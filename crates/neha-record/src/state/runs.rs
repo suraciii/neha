@@ -1469,12 +1469,15 @@ impl State {
         }
         view.allow_silent
             && !self.run_addressed_by_steer(view.id)
-            // An Automation checks its work with tools (shell, browser, MCP)
-            // that leave no Action the silent rule recognizes, then answers
-            // NO_REPLY when nothing needs the User. Its own `allow_silent`
-            // admission and a newer steer are the whole silence rule.
-            && (view.origin == neha::record::RunOrigin::StandingWork
-                || !self.run_has_visible_side_effect(view.id))
+            // An Automation or ProcessEvent wake checks its work with tools
+            // (shell, browser, process_*, MCP) that leave no Action the silent
+            // rule recognizes, then answers NO_REPLY when nothing needs the
+            // User. Its own `allow_silent` admission and a newer steer are the
+            // whole silence rule.
+            && (matches!(
+                view.origin,
+                neha::record::RunOrigin::StandingWork | neha::record::RunOrigin::ProcessEvent
+            ) || !self.run_has_visible_side_effect(view.id))
     }
 
     /// Whether one Action leaves nothing for a silent reply to hide.
