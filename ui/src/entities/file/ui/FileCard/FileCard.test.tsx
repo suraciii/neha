@@ -672,8 +672,9 @@ describe("FileCard context menus", () => {
     const browser = renderFile(() => <FileCard id="f1" file={pdf()} variant="row" />);
     await openMenu(element(browser.container, ".file-card-row__open"));
     expect(menuActions()).toEqual(["preview", "download"]);
-    expect(document.querySelector('[role="menu"]')?.textContent).toContain("View PDF report.pdf");
-    expect(document.querySelector('[role="menu"]')?.textContent).toContain("Download");
+    expect(menuItem("preview").textContent?.trim()).toBe("Preview");
+    expect(menuItem("preview").getAttribute("aria-label")).toBe("View PDF report.pdf");
+    expect(menuItem("download").textContent?.trim()).toBe("Download");
     cleanup();
     forgetShortcutLayers();
 
@@ -726,7 +727,7 @@ describe("FileCard context menus", () => {
     expect(actions.pin).toHaveBeenCalledTimes(1);
   });
 
-  it("leaves the browser's own menu on an image or a single-action File", () => {
+  it("leaves the browser's own menu on an image or a single-action File", async () => {
     const imageCard = renderFile(() => <FileCard id="f1" file={image()} />);
     const imageCardEvent = rightClick(element(imageCard.container, ".file-card--preview"));
     expect(imageCardEvent.defaultPrevented).toBe(false);
@@ -737,7 +738,11 @@ describe("FileCard context menus", () => {
     const imageRowEvent = rightClick(element(imageRow.container, ".file-card-row__preview"));
     expect(imageRowEvent.defaultPrevented).toBe(false);
     expect(document.querySelector('[role="menu"]')).toBeNull();
+    // Clicking the filename text area (no rendered <img>) still offers the File menu.
+    await openMenu(element(imageRow.container, ".file-card-row__open--named"));
+    expect(menuActions()).toEqual(["preview", "download"]);
     cleanup();
+    forgetShortcutLayers();
 
     const zipCard = renderFile(() => <FileCard id="f1" file={zip()} />);
     const zipCardEvent = rightClick(element(zipCard.container, ".file-card"));
@@ -772,6 +777,28 @@ describe("FileCard context menus", () => {
     await waitFor(() => expect(document.querySelector(".file-lightbox__image")).toBeTruthy());
     flush(() => fireEvent.keyDown(document, { key: "Escape" }));
     await waitFor(() => expect(document.activeElement).toBe(named));
+    cleanup();
+    forgetShortcutLayers();
+
+    // Non-previewable row bodies are clickable too, and desktop Open/Save
+    // notices still appear on row variants.
+    desktopShell({ open: { ok: true, revealed: true } });
+    const shellRow = renderFile(() => (
+      <FileCard
+        id="f1"
+        file={fileOf({ name: "tool.sh", media_type: "application/x-sh" })}
+        variant="row"
+      />
+    ));
+    const openFileButton = element<HTMLButtonElement>(
+      shellRow.container,
+      ".file-card-row__open--file",
+    );
+    flush(() => fireEvent.click(openFileButton));
+    await waitFor(() =>
+      expect(shellRow.container.textContent).toContain("Showed the file in the file manager"),
+    );
+    expect(shellRow.container.querySelector('[role="status"]')).not.toBeNull();
   });
 
   it("runs preview, open, save, and download through the visible controls' handlers", async () => {
@@ -826,7 +853,8 @@ describe("FileCard context menus", () => {
     flush(() => trigger.focus());
     flush(() => fireEvent.keyDown(trigger, { key: "F10", shiftKey: true }));
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
-    expect(document.activeElement?.textContent?.trim()).toBe("View PDF report.pdf");
+    expect(document.activeElement?.textContent?.trim()).toBe("Preview");
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("View PDF report.pdf");
     flush(() => fireEvent.keyDown(document, { key: "Escape" }));
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(trigger));

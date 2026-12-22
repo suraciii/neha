@@ -1,4 +1,124 @@
 @layer pages {
+  /* The Library: kind filters over hairline rows, grouped by when the Space last
+     reported the item. A row is the item's own control with its pin beside it. */
+
+  .bot-library {
+    display: grid;
+    gap: var(--sp-5);
+    min-width: 0;
+  }
+
+  /* The narrowing tools stack: the search takes the drawer's full width over
+     the kind filters, so neither squeezes the other in a narrow column. */
+  .bot-library__tools {
+    display: grid;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
+  .bot-library__filters {
+    justify-self: start;
+    max-width: 100%;
+    overflow-x: auto;
+  }
+
+  .bot-library__group {
+    display: grid;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .bot-library__group-title {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-weight: 500;
+  }
+
+  .bot-library__rows {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .bot-library__row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .bot-library__row + .bot-library__row {
+    border-top: 1px solid var(--line);
+  }
+
+  .bot-library__item {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: var(--sp-3);
+    min-width: 0;
+    padding: 10px 0;
+    color: var(--ink);
+    text-align: left;
+    text-decoration: none;
+  }
+
+  .bot-library__glyph {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 34px;
+    height: 34px;
+    border-radius: var(--r-md);
+    background: var(--sunken);
+    color: var(--ink-2);
+  }
+
+  .bot-library__text {
+    display: grid;
+    flex: 1;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .bot-library__name {
+    overflow: hidden;
+    font-size: var(--text-md);
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .bot-library__meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  .bot-library__dot {
+    color: var(--line-strong);
+  }
+
+  .bot-library__chevron {
+    flex: none;
+    color: var(--ink-4);
+  }
+
+  .bot-library__pin.is-pinned {
+    background: var(--accent-soft);
+    color: var(--ink);
+  }
+
+  .bot-library__empty {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
   /* The Library's desktop File row: the whole line is the Open control, and a
      compact save control sits beside it on the same control grid as the row's
      pin. The open control's negative block margin reaches the row's own
@@ -102,6 +222,17 @@
   }
 
   @media (max-width: 900px) {
+    /* The Library's pin keeps a finger's target; the row's own control spans
+       the remaining width. */
+    .bot-library__item {
+      min-height: var(--h-ctl-lg);
+    }
+
+    .bot-library__pin {
+      width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
+    }
+
     .bot-library__locate,
     .bot-library__preview {
       width: var(--h-ctl-lg);

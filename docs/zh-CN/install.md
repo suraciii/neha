@@ -1,0 +1,176 @@
+# 安装 Neha
+
+[English](../install.md) | [简体中文](install.md)
+
+Neha 既可以在你的个人电脑上本地运行，也可以自托管部署到你掌控的服务器上。本指南对比各种安装路径，说明发布通道与下载校验方式，并明确列出 Neha 的隐私策略与已知限制。
+
+每次升级前请先备份数据；备份、校验与回滚步骤见[升级与回滚](../upgrading.md)。
+
+## 选择安装方式
+
+| 方式 | 适用场景 | 支持级别 |
+| --- | --- | --- |
+| [Docker Compose](#docker-compose) | Linux 服务器（或 Apple Silicon Mac），需要自动 HTTPS、PostgreSQL 与隔离的托管电脑 | 正式支持 |
+| [Linux 压缩包](#linux-压缩包) | 不使用 Docker 的 Linux 服务器、单二进制本地运行或安装 `neha` CLI | 正式支持 |
+| [Android APK](#android-apk) | 手机或平板连接本地或托管 Space | 正式支持 |
+| [macOS 安装包（实验性）](#macos-安装包实验性) | 在 Mac 上运行本地 Space、桌面客户端与本地电脑 | 实验性 |
+| [Windows 安装包（实验性）](#windows-安装包实验性) | 在 Windows 电脑上运行本地 Space、桌面客户端与本地电脑 | 实验性 |
+| [从源码构建](#从源码构建) | 二次开发、定制构建或源码审计 | — |
+
+多节点 Kubernetes 集群部署见[运行 Neha 集群](../cluster.md)。
+
+## 发布通道
+
+[GitHub Releases](https://github.com/suraciii/neha/releases) 提供两个发布通道：
+
+- **Stable**（`YYYY.M.N`，如 `2026.12.0`）：稳定版，容器镜像标签为 `:latest`。
+- **Beta**（`YYYY.M.N-beta.K`，如 `2026.12.0-beta.1`）：预览版，容器镜像标签为 `:beta`。
+
+桌面端与 Android 应用均内置**接收 Beta 预览版**开关。关闭该开关后会停止推送 Beta 更新，且不会降级已安装的应用；下一个 Stable 版本发布时应用会自动回到 Stable 通道。详见[切回 Stable 通道](../upgrading.md#return-to-the-stable-track)。
+
+## 校验下载包
+
+每个发布压缩包、桌面安装包与 Android APK 都附带 GitHub 构建来源证明（attestation）。Linux 压缩包同时附带 `.sha256` 校验文件。
+
+安装前可按如下方式校验下载包：
+
+```bash
+sha256sum -c neha-v<version>-linux-x86_64.tar.gz.sha256
+gh attestation verify neha-v<version>-linux-x86_64.tar.gz --repo suraciii/neha
+```
+
+macOS `.dmg`/`.zip`、Windows `.exe` 与 Android `.apk` 同样可使用 `gh attestation verify <file> --repo suraciii/neha` 进行校验。
+
+## Docker Compose
+
+适用于已安装 Docker Engine、Compose v2、具备公网域名并开放 80 与 443 端口的 Linux 服务器。基础 `compose.yml` 会从 `ghcr.io/suraciii` 拉取已发布的多架构镜像（`linux/amd64` 与 `linux/arm64`）。
+
+1. 从 [GitHub Releases](https://github.com/suraciii/neha/releases) 下载源码压缩包，或克隆仓库并切换到对应发布标签。
+2. 进入 `deploy/`，将 `.env.example` 复制为 `.env` 并填写必填项：
+   - `NEHA_DOMAIN` — 你的公网域名。
+   - `NEHA_HOST_DATA_DIR` — Docker 宿主机上 `deploy/data` 的绝对路径（例如在 `deploy/` 目录内使用 `$(pwd)/data`）。
+   - `NEHA_SUPERVISOR_TOKEN` — Space 与 Supervisor API 之间使用的长随机共享密钥。
+   - `NEHA_POSTGRES_PASSWORD` — 内置 PostgreSQL 服务使用的 URL 安全长随机密码。
+   - `NEHA_IMAGE_TAG` — 稳定版填 `latest`，Beta 预览版填 `beta`，或填写具体版本号（如 `2026.12.0`）。
+3. 在 `deploy/` 目录下拉取镜像并启动服务栈：
+
+   ```bash
+   docker compose pull
+   docker compose up -d
+   docker compose logs space
+   ```
+
+4. 打开日志中打印的一次性 `Setup:` 链接，创建 Space 所有者账号并接入模型提供商。
+
+关于 TLS 配置、macOS Compose 覆盖文件、Worker 出网控制、备份与升级见[容器化部署](../container.md)；公网加固清单见 [SECURITY.md](../../SECURITY.md#harden-a-deployment-on-the-internet)。
+
+## Linux 压缩包
+
+发布版本提供适用于 `x86_64` 与 `aarch64`（`arm64`）的预编译 Linux 压缩包：`neha-v<version>-linux-x86_64.tar.gz` 与 `neha-v<version>-linux-aarch64.tar.gz`。每个压缩包包含 `neha` 二进制文件及其内置浏览器客户端（位于 `./ui`）。
+
+1. 下载与 `uname -m` 匹配的压缩包并校验：
+
+   ```bash
+   sha256sum -c neha-v<version>-linux-x86_64.tar.gz.sha256
+   tar -xzf neha-v<version>-linux-x86_64.tar.gz
+   ```
+
+2. 指定独立数据目录并启动 Space：
+
+   ```bash
+   cd neha-<version>-linux-x86_64
+   NEHA_HOME="$HOME/.local/state/neha" ./neha serve
+   ```
+
+3. 打开启动日志中打印的一次性 `Setup:` 链接。
+
+如需在 Caddy 或 Nginx 后配合 systemd 常驻运行，见[绑定域名对外提供服务](../deploying.md)。如需在 Linux 上为进程内托管电脑启用沙箱隔离，请安装 `bubblewrap`（见[构建与验证](../building.md#a-computer-sandbox)）。
+
+## Android APK
+
+Android 应用可连接到你运行的或加入的任意本地或托管 Space。
+
+1. 从 [GitHub Releases](https://github.com/suraciii/neha/releases) 下载 `Neha-<version>-release.apk`，按系统提示允许安装来自该来源的应用。
+2. 输入你的 Space `https://` 地址、粘贴邀请链接，或点击**扫描二维码**与本地或托管 Space 配对。
+3. 后续更新会在应用内顶部横幅提示；应用会在调用系统安装前自动校验下载包大小与 SHA-256 摘要。
+
+关于通过 UnifiedPush（如 ntfy 或 NextPush）接收原生推送、直连访问及完整操作说明，见[Android 使用指南](android.md)。
+
+## macOS 安装包（实验性）
+
+macOS 桌面应用打包了桌面客户端、本地 Space 运行时与本地电脑守护进程，需要 macOS 13 或更高版本。
+
+1. 从 [GitHub Releases](https://github.com/suraciii/neha/releases) 下载 `Neha-<version>-mac-arm64.dmg`（Apple Silicon）或 `Neha-<version>-mac-x64.dmg`（Intel）。
+2. 打开 `.dmg` 镜像，将 **Neha** 拖入 **应用程序（Applications）**。
+3. 首次启动选择**在这台电脑上开始**即可立即打开本地 Space，或选择**连接到远程 Neha** 加入已有 Space。
+
+本地电脑授权、托盘后台运行、远程访问与自动更新详见[桌面端使用指南](desktop.md)。
+
+## Windows 安装包（实验性）
+
+Windows 桌面安装包打包了桌面客户端、本地 Space 运行时与本地电脑守护进程。
+
+1. 从 [GitHub Releases](https://github.com/suraciii/neha/releases) 下载 `Neha-Setup-<version>.exe`。
+2. 运行安装程序。若未签名的预览构建触发 Windows SmartScreen 提示，请在确认文件来自官方 Releases 页面后再点击**更多信息** → **仍要运行**。
+3. 首次启动选择**在这台电脑上开始**以运行本地 Space，或选择**连接到远程 Neha** 加入已有 Space。
+
+完整桌面端说明见[桌面端使用指南](desktop.md)。
+
+## 从源码构建
+
+检查本地构建工具、编译 `neha` 及前端客户端并安装到 `~/.local`：
+
+```bash
+just doctor
+just install
+NEHA_HOME="$HOME/.local/state/neha" neha serve
+```
+
+若未安装 `just`，可运行 `python3 scripts/install.py`。请将 `NEHA_HOME` 与 `~/.local/share/neha` 保持分开，`just install` 会将 Web 客户端安装到 `~/.local/share/neha/ui`。
+
+安装到自定义前缀、拉取代码后更新或卸载（不会删除 `NEHA_HOME` 数据）：
+
+```bash
+just install "$HOME/opt/neha" release
+git pull && just install
+just uninstall
+```
+
+完整工具链要求与测试套件见[构建与验证](../building.md)；首次对话引导见[快速上手](quickstart.md)。
+
+## 升级
+
+升级步骤为：停止服务、创建并校验备份、替换为新版本并重新启动。Docker Compose 部署除了运行 `docker compose pull` 外，还需同步拉取对应版本的 `neha-worker` 镜像，确保新创建的 Worker 使用更新后的镜像。完整步骤与回滚指南见[升级与回滚](../upgrading.md)。
+
+## 隐私说明
+
+Neha 不采集任何遥测数据、使用统计或崩溃报告。诊断信息仅以本地 JSON 日志输出到 stderr，可选的 `GET /metrics` 端点默认关闭。
+
+Neha 仅在你显式配置或启用对应功能时才会发起对外网络请求：
+
+- **模型提供商**：仅在 Bot 使用已配置的模型提供商运行时调用；移除提供商即停止调用。
+- **MCP 服务器**：仅在 Bot 调用其工具时连接；停用或移除服务器即停止连接。
+- **对象存储（S3）**：仅在配置了 S3 兼容存储用于文件或归档工作区时调用；留空则全部文件保存在本地。
+- **邮件发送**：仅在配置 `NEHA_MAIL_URL` 或 `NEHA_SMTP_URL` 用于邮箱验证、邀请、密码重置或邮箱 OTP 时调用。
+- **外部身份提供商（OIDC）**：仅在 `[auth]` 中配置并用于登录时连接。
+- **模型目录（`models.dev`）**：默认每 24 小时后台刷新一次。在 Space 的 `config.toml` 中将 `[catalog]` 下的 `refresh_hours = 0` 即可关闭自动刷新。
+- **更新检查**：打包发布的桌面端与 Android 应用会检查 GitHub Releases 是否有新版本，且不上传任何账号或聊天数据。
+- **本地电脑运行时与自动化辅助工具**：启用或配对本地电脑时，Neha 会下载对应平台的应用控制助手（macOS 与 Windows `x64` 为 `dsh-cua`，其余平台及回退路径为 `agent-desktop`）并按内置校验和验证。Neha 桌面端在准备本地办公工具时，还会在 `~/.neha/runtime/` 中下载受管的本地 Python 办公运行时（`uv`、Python 3.12 及文档/PDF/图表依赖包）。
+- **自托管中继与 P2P 中继**：仅在你为远程访问或直连访问配置了中继地址时连接。
+- **推送通知**：仅在你于设备上开启通知后，才向浏览器厂商的 Web Push 服务（或 Android 上你选定的 UnifiedPush 分发器）发送端到端加密载荷。
+- **聊天渠道**：仅在你在**设置 → 渠道**中绑定账号后，才向外连接微信或 Telegram。
+- **外部插件**：仅在管理员从明确允许的来源安装或更新插件时连接。
+- **Bot 命令**：遵循该 Bot 所在电脑配置的网络访问策略（托管电脑遵循 Worker 出网规则，本地电脑使用你机器的网络）。
+
+Space 提供的 Web 客户端不加载任何第三方脚本或外部字体，也不发送任何统计埋点。完整安全边界与漏洞上报方式见 [SECURITY.md](../../SECURITY.md)。
+
+## 已知限制
+
+- **不支持降级**：升级会就地向前迁移 Space 数据；更新前请务必先备份。
+- **容器而非虚拟机**：由 Worker 承载的托管电脑提供容器级隔离而非虚拟机隔离，且共享同一台电脑的多个 Bot 共用其工作目录。
+- **非流式聊天回复**：Bot 工作期间界面会实时展示进度、计划与工具调用步骤，完成后呈现最终回复。
+- **搜索窗口**：搜索按类型返回最新 20 条匹配结果（放宽后最多 100 条），不再向更早分页。
+- **远程屏幕剪贴板**：剪贴板同步为手动触发——使用**粘贴**（`Ctrl/Cmd+Shift+V`）将文本发送到 Bot 屏幕；屏幕内文本不会自动同步回本地剪贴板。
+- **凭证库作用范围**：凭证库中的密钥可供 Shell 命令与技能脚本使用，不会直接注入内置文件工具。
+- **进程内托管电脑**：在未装 Docker 的 Linux 单二进制安装上，托管电脑在进程内运行，不提供按需启停或实时屏幕观看。
+- **桌面端平台**：macOS 与 Windows 桌面安装包目前为实验性支持；预览构建是否包含代码签名取决于发布签名配置。

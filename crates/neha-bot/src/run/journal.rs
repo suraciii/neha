@@ -148,6 +148,8 @@ pub struct PromptParts {
     pub unavailable_mcps: Vec<crate::run::UnavailableMcp>,
     /// Preloaded evidence for completed prerequisite Board Tasks.
     pub prerequisite_evidence: HashMap<Id, super::prompt::PrerequisiteEvidence>,
+    /// Model and tool capabilities that shape the static prompt sections.
+    pub capabilities: super::prompt::PromptCapabilities,
     /// Process-local prompt consumption and credential state.
     pub runtime: SharedRuntime,
 }

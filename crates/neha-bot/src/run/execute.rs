@@ -40,7 +40,7 @@ use super::lifecycle::{ContinuePlan, PendingRun, RecoveryPlan, known_usage, run_
 use super::prompt::{
     attach_current_turn_pictures, compaction_span_from_snapshot, current_turn_user_indices,
     history_has_file_pointer, history_messages_from_snapshot, load_history_snapshot,
-    prompt_for_with_previews_and_memories_and_locale,
+    prompt_for_with_previews_and_memories_and_locale_and_capabilities,
 };
 
 /// The action capabilities the execution loop needs from its Computer adapter.
@@ -161,20 +161,26 @@ pub async fn compact_history(
         .bot_memories(pending.bot.id, true)
         .await
         .unwrap_or_default();
-    let system = LoopMessage::system(prompt_for_with_previews_and_memories_and_locale(
-        state,
-        &pending.bot.name,
-        pending.bot.id,
-        pending.chat.id(),
-        pending.run,
-        pending.acting,
-        &offered.skills,
-        &offered.mcp.prompt_catalog(),
-        &offered.unavailable_mcps,
-        Some(log.links()),
-        &bot_memories,
-        pending.locale.as_deref(),
-    ));
+    let system = LoopMessage::system(
+        prompt_for_with_previews_and_memories_and_locale_and_capabilities(
+            state,
+            &pending.bot.name,
+            pending.bot.id,
+            pending.chat.id(),
+            pending.run,
+            pending.acting,
+            &offered.skills,
+            &offered.mcp.prompt_catalog(),
+            &offered.unavailable_mcps,
+            Some(log.links()),
+            &bot_memories,
+            pending.locale.as_deref(),
+            super::PromptCapabilities {
+                reads_images: pending.model.reads_images,
+                screens: offered.screens,
+            },
+        ),
+    );
     if neha_loop::estimate_tokens_with_system(Some(&system), &history, &offered.tools) < threshold {
         return (history, history_cursors);
     }
@@ -1138,7 +1144,7 @@ pub fn browsers_offered_in(computer: &ComputerView, links: &dyn BotLinksPort) ->
 }
 
 /// The model tool family permitted on the run's Computer.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ScreenOffer {
     #[default]
     None,
@@ -1204,6 +1210,8 @@ pub struct OfferedTools {
     /// authorization becomes "reconnect it in Plugins", never "I have no such
     /// tool". The list carries no address, header, token, or upstream text.
     pub unavailable_mcps: Vec<UnavailableMcp>,
+    /// The screen, browser, desktop app, and takeover tools offered to this Run.
+    pub screens: ScreenOffer,
 }
 
 /// One enabled MCP server a Run could not use, and the fixed reason why.

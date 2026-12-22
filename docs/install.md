@@ -1,5 +1,7 @@
 # Install Neha
 
+[English](install.md) | [简体中文](zh-CN/install.md)
+
 Neha runs locally on your own computer or self-hosted on a server you control. This guide compares the installation paths, explains release channels and download verification, and states Neha's privacy posture and known limitations.
 
 Back up your data before every upgrade; [Upgrade a Space](upgrading.md) covers backup, verification, and rollback.

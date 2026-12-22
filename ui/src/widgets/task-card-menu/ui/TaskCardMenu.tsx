@@ -62,9 +62,7 @@ export default function TaskCardMenu(props: TaskCardMenuProps) {
       setConfirmOpen(false);
       props.onChanged?.(task);
     } catch (reason) {
-      const message = messageFor(reason);
-      setConfirmError(message);
-      props.onError?.(message, task);
+      setConfirmError(messageFor(reason));
     } finally {
       setBusy(false);
     }

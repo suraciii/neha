@@ -33,6 +33,11 @@ describe("shouldYieldToNativeContextMenu", () => {
     editable.innerHTML = "<span>text</span>";
     document.body.append(editable);
     expect(contextMenu(row, editable.querySelector("span")!)).toBe(true);
+    const plaintext = document.createElement("div");
+    plaintext.setAttribute("contenteditable", "plaintext-only");
+    plaintext.innerHTML = "<span>plain</span>";
+    document.body.append(plaintext);
+    expect(contextMenu(row, plaintext.querySelector("span")!)).toBe(true);
   });
 
   it("yields on links unless the caller opts in, and on code unless opted in", () => {

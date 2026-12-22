@@ -401,6 +401,18 @@ export default function App() {
     action: "archive" | "delete";
   } | null>(null);
   const allBoards = () => [...boards.active(), ...boards.archived()];
+  // Open Group and Board sheets belong to the signed-in session that opened
+  // them; switching or ending the session clears them so they never leak across.
+  createEffect(
+    () => shellState.account?.id ?? null,
+    () => {
+      setGroupSettings(null);
+      setPendingGroupAction(null);
+      setBoardSettings(null);
+      setBoardInfo(null);
+      setBoardConfirm(null);
+    },
+  );
   // Pending one-shot focus and add requests belong to one signed-in surface;
   // leaving that surface or the session drops them instead of replaying later.
   createEffect(

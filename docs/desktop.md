@@ -1,5 +1,7 @@
 # Use Neha Desktop
 
+[English](desktop.md) | [简体中文](zh-CN/desktop.md)
+
 Neha Desktop brings Neha to macOS and Windows as a local-first app. It can run a Local Space directly on your computer, connect to Hosted Spaces or Spaces on other machines, and pair your machine as a Local Computer so Bots can work with your local files and tools.
 
 ## Install

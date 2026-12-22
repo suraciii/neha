@@ -289,7 +289,11 @@ function DraftCopyReview(props: {
             {(current) => (
               <section class="bot-share-copy__link" data-template-link="active">
                 <h3 class="bot-share-copy__link-title">{t("bot.template.link.title")}</h3>
-                <BotTemplateLink url={current().url ?? ""} publishedAt={current().published_at} />
+                <BotTemplateLink
+                  url={current().url ?? ""}
+                  publishedAt={current().published_at}
+                  showQr={publishedForDraft()}
+                />
               </section>
             )}
           </Show>
@@ -300,10 +304,10 @@ function DraftCopyReview(props: {
             >
               <h3 class="bot-share-copy__link-title">{t("bot.template.link.title")}</h3>
               <p class="bot-share-copy__link-status">{t("bot.template.link.revoked")}</p>
-              <p class="bot-share-copy__hint">{t("bot.template.link.revokedHint")}</p>
+              <p class="bot-share-copy__hint">{t("bot.template.drawer.revokedHint")}</p>
             </section>
           </Show>
-          <Show when={showPublish()}>
+          <Show when={showPublish() && revokedLink() === null}>
             <p class="bot-share-copy__hint" data-template-publish-hint>
               {activeLink() !== null
                 ? t("bot.template.drawer.updateHint")
@@ -455,10 +459,6 @@ function DraftCopyReview(props: {
             <span>{t("bot.template.drawer.published")}</span>
           </p>
         </Show>
-        <p class="bot-share-copy__scope">
-          <Icon name="file" size="sm" />
-          <span>{t("bot.sendCopy.irreversible")}</span>
-        </p>
         <Show when={showPublish()}>
           <Button
             class="bot-share-copy__save"
