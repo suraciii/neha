@@ -17,6 +17,7 @@ use std::fmt;
 use std::net::SocketAddr;
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use neha_p2p::codec::PeerGrant;
 use neha_p2p::proxy::{ProxyEnv, proxy_for_target};
 use neha_p2p::tls::ca_tls_config_from_pins;
 use neha_p2p::{EndpointAddr, EndpointId, EndpointOptions, RelayUrl, TransportAddr, relay_entry};
@@ -209,6 +210,22 @@ impl DirectTarget {
 }
 
 const TARGET_MALFORMED: &str = "the direct target JSON is malformed or has a wrong field type";
+const GRANT_INVALID: &str = "the relay token is not a Neha relay grant";
+
+/// Validates a relay grant the Space handed the shell for this device.
+///
+/// Only a `neha-grant/1:` token that parses is accepted; anything else (a
+/// static relay token, a bootstrap ticket, damaged text) is refused without
+/// echoing it.
+pub(crate) fn parse_grant_token(token: &str) -> Result<String, String> {
+    let token = token.trim();
+    if token.len() > MAX_RELAY_TOKEN_BYTES || !token.starts_with(neha_p2p::codec::PEER_GRANT_PREFIX)
+    {
+        return Err(GRANT_INVALID.to_owned());
+    }
+    PeerGrant::decode_token(token).map_err(|_| GRANT_INVALID.to_owned())?;
+    Ok(token.to_owned())
+}
 
 fn validate_relay_url(url: &str) -> Result<(), String> {
     if url.len() > MAX_RELAY_URL_BYTES {
@@ -438,5 +455,30 @@ mod tests {
         let error = DirectTarget::from_json(&value.to_string()).unwrap_err();
         assert!(!error.contains("secret"), "{error}");
         assert!(DirectTarget::from_json(&" ".repeat(MAX_TARGET_BYTES + 1)).is_err());
+    }
+
+    #[test]
+    fn only_a_parsable_grant_is_a_relay_grant() {
+        let grant = PeerGrant::issue_until(
+            &P2pIdentity::from_bytes([9; 32]).secret_key(),
+            1_800_000_000 + 30 * 24 * 60 * 60,
+            [2; 16],
+        )
+        .encode_token();
+        assert_eq!(parse_grant_token(&format!("  {grant}\n")).unwrap(), grant);
+        for refused in [
+            "relay-static-token".to_owned(),
+            neha_p2p::codec::AdminBootstrapTicket::issue(
+                &P2pIdentity::from_bytes([9; 32]).secret_key(),
+                1_800_000_000,
+            )
+            .encode_token(),
+            "neha-grant/1:abc".to_owned(),
+            format!("neha-grant/1:{}", "a".repeat(MAX_RELAY_TOKEN_BYTES)),
+            String::new(),
+        ] {
+            let error = parse_grant_token(&refused).unwrap_err();
+            assert_eq!(error, GRANT_INVALID, "refused {refused:?}");
+        }
     }
 }

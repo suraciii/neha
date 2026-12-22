@@ -4,8 +4,10 @@ import android.content.Context;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Log;
 import android.webkit.CookieManager;
 import java.io.File;
+import java.io.IOException;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -56,6 +58,7 @@ final class DirectSession implements DirectLifecycle.Host {
         void refused(int messageRes);
     }
 
+    private static final String TAG = "NehaDirect";
     private static final String IDENTITY_FILE = "p2p-peer.key";
 
     private final Context context;
@@ -74,6 +77,8 @@ final class DirectSession implements DirectLifecycle.Host {
     };
     private final String identityPath;
     private final Runnable graceTimer = this::onGraceTimer;
+    /** A foreground bridge's next grant check; canceled with the bridge. */
+    private Runnable renewalTimer;
 
     private View view;
     private BridgeInfo active;
@@ -306,6 +311,7 @@ final class DirectSession implements DirectLifecycle.Host {
         queuedStart = null;
         failBridgeCallback();
         main.removeCallbacks(graceTimer);
+        cancelRenewalTimer();
         lifecycle.leave();
         // Queue the stop behind any start already in flight. Shutting the
         // executor down first would leave a late bridge with no way to stop it.
@@ -419,7 +425,107 @@ final class DirectSession implements DirectLifecycle.Host {
         }
         deliverBridgeCallback();
         loadCurrentPage();
+        renewRelayGrant(bridge, record);
         drain();
+    }
+
+    /** How long one relay grant renewal through the bridge may take. */
+    private static final int RENEW_TIMEOUT_MS = 15_000;
+    /** The longest wait between foreground checks, so a sleeping device or a
+     * wall-clock jump cannot skip the renewal threshold. */
+    private static final long RENEW_CHECK_MS = 12L * 60 * 60 * 1000;
+    /** Retry delay after a failed renewal; the bridge itself keeps running. */
+    private static final long RENEW_RETRY_MS = 15L * 60 * 1000;
+
+    /**
+     * Renews a relay grant close to expiry without disturbing the running bridge.
+     *
+     * <p>The Space is asked through the bridge that just came up, with the
+     * cookies a page of that Space carries. A renewed grant is saved to the
+     * record first and then applied to the live bridge, so the next start and
+     * the current connection both use it. A grant that is not due yet schedules
+     * the next check while the app stays in the foreground. Failure is noted at
+     * debug level and retried later; the bridge and the page keep running.
+     */
+    private void renewRelayGrant(BridgeInfo bridge, DirectRecord record) {
+        cancelRenewalTimer();
+        long now = System.currentTimeMillis() / 1000;
+        String token = record.target().relayToken();
+        if (!DirectGrant.needsRenewal(token, now)) {
+            long delay = DirectGrant.renewalDelayMillis(token, now);
+            if (delay > 0) scheduleRenewal(bridge, delay);
+            return;
+        }
+        String cookies = BridgeGate.requestCookieHeader(bridge, record, bridge.url());
+        String origin = activeOrigin;
+        io.execute(
+            () -> {
+                String renewed;
+                try {
+                    renewed = DirectGrant.renew(
+                        bridge, cookies, BridgeHttp.loopbackOpener(), RENEW_TIMEOUT_MS);
+                } catch (IOException | RuntimeException failed) {
+                    Log.d(TAG, "relay grant not renewed: " + failed.getClass().getSimpleName());
+                    retryRenewal(bridge, record, origin);
+                    return;
+                }
+                if (renewed == null) {
+                    Log.d(TAG, "the Space issued no renewed relay grant");
+                    retryRenewal(bridge, record, origin);
+                    return;
+                }
+                DirectRecord updated = record.withTarget(record.target().withRelayToken(renewed));
+                if (!store.replaceDirectRecord(updated)) {
+                    Log.d(TAG, "the renewed relay grant was not saved");
+                    retryRenewal(bridge, record, origin);
+                    return;
+                }
+                facade.applyGrant(updated.target().toJson(), renewed);
+                main.post(() -> {
+                    if (origin == null || !origin.equals(activeOrigin)) return;
+                    activeRecord = updated;
+                    long delay = DirectGrant.renewalDelayMillis(
+                        renewed, System.currentTimeMillis() / 1000);
+                    if (delay > 0) scheduleRenewal(bridge, delay);
+                });
+            }
+        );
+    }
+
+    /** Schedules the next grant check for the currently active bridge. */
+    private void scheduleRenewal(BridgeInfo bridge, long delayMs) {
+        cancelRenewalTimer();
+        if (closed || delayMs <= 0) return;
+        String origin = activeOrigin;
+        Runnable task = new Runnable() {
+            @Override
+            public void run() {
+                renewalTimer = null;
+                if (closed || active != bridge) return;
+                if (origin == null || !origin.equals(activeOrigin) || activeRecord == null) return;
+                renewRelayGrant(bridge, activeRecord);
+            }
+        };
+        renewalTimer = task;
+        // A foreground bridge is checked at least twice a day; a sleeping
+        // device simply re-evaluates the wall clock on the next check.
+        main.postDelayed(task, Math.min(delayMs, RENEW_CHECK_MS));
+    }
+
+    private void retryRenewal(BridgeInfo bridge, DirectRecord record, String origin) {
+        if (DirectGrant.grantExpiry(record.target().relayToken()) == null) return;
+        main.post(
+            () -> {
+                if (closed || active != bridge) return;
+                if (origin != null && origin.equals(activeOrigin)) scheduleRenewal(bridge, RENEW_RETRY_MS);
+            }
+        );
+    }
+
+    private void cancelRenewalTimer() {
+        Runnable pending = renewalTimer;
+        renewalTimer = null;
+        if (pending != null) main.removeCallbacks(pending);
     }
 
     private void notifyBridgeFailed(String origin) {
@@ -471,6 +577,7 @@ final class DirectSession implements DirectLifecycle.Host {
 
     /** Expires the bridge cookies on the main thread; the gate always, the session when forgotten. */
     private void expireActive(boolean session) {
+        cancelRenewalTimer();
         if (active == null) return;
         if (session) BridgeGate.clearAll(active, activeRecord, jar);
         else BridgeGate.clearGate(active, jar);

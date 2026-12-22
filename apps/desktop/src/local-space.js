@@ -50,9 +50,12 @@ function remoteAccessMode(remoteAccess) {
  *
  * Direct access is a Local Space's own default capability, independent of
  * Remote Access: every launch passes `--direct` unless the saved record turns
- * it off, and a saved direct relay origin adds `--direct-relay`.
+ * it off, and a saved direct relay origin adds `--direct-relay`, with the
+ * fingerprint that pins that relay's certificate as `--direct-ca-sha256`.
+ * Both are public addresses, never secrets, so they ride the command line;
+ * no token does.
  *
- * @param {{ enabled?: boolean, mode?: string, relayUrl?: string, externalOrigin?: string, port?: number, trustedProxies?: string, direct?: boolean, directRelayUrl?: string } | undefined} remoteAccess
+ * @param {{ enabled?: boolean, mode?: string, relayUrl?: string, externalOrigin?: string, port?: number, trustedProxies?: string, direct?: boolean, directRelayUrl?: string, directCaSha256?: string } | undefined} remoteAccess
  * @param {string} uiDir
  * @param {string} [relayTokenFile]
  * @returns {{ args: string[], env: Record<string, string> }}
@@ -65,6 +68,12 @@ function spaceLaunch(remoteAccess, uiDir, relayTokenFile) {
     const directRelay = remoteAccess?.directRelayUrl;
     if (typeof directRelay === "string" && directRelay.trim() !== "") {
       directArgs.push("--direct-relay", selection.normalizeDirectRelayUrl(directRelay));
+      // A fingerprint only names the relay it was saved for, so it is passed
+      // inside the same branch and dropped when the relay address is empty.
+      const directCa = remoteAccess?.directCaSha256;
+      if (typeof directCa === "string" && directCa.trim() !== "") {
+        directArgs.push("--direct-ca-sha256", selection.normalizeDirectCaSha256(directCa));
+      }
     }
   }
   if (remoteAccess?.enabled !== true) {

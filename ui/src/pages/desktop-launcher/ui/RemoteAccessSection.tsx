@@ -12,6 +12,7 @@ import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
 import CommandSnippet from "@/shared/ui/CommandSnippet";
+import Disclosure from "@/shared/ui/Disclosure";
 import { Field, Input } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import PageHeader from "@/shared/ui/PageHeader";
@@ -24,6 +25,9 @@ const PORT_MIN = 1024;
 const PORT_MAX = 65535;
 const DEFAULT_MODE: RemoteAccessMode = "relay";
 const DEFAULT_TRUSTED_PROXIES = "127.0.0.1,::1";
+// A relay certificate fingerprint, as the reader may type it: 64 hexadecimal
+// digits in either case.
+const DIRECT_CA_SHA256 = /^[0-9a-fA-F]{64}$/;
 
 // What one failed probe says, in the reader's words.
 const TEST_REASON_KEY = {
@@ -84,6 +88,11 @@ function viewDirectRelayUrl(view: RemoteAccessView | null | undefined): string {
   return typeof value === "string" ? value : "";
 }
 
+function viewDirectCaSha256(view: RemoteAccessView | null | undefined): string {
+  const value = (view as { directCaSha256?: unknown } | null | undefined)?.directCaSha256;
+  return typeof value === "string" ? value : "";
+}
+
 // A shell from before the 15-second probe omits the field. Its connected relay
 // had already been reported as reachable, so a missing status stays "ok".
 function viewRelayProbeStatus(view: RemoteAccessView | null | undefined): RelayProbeViewState {
@@ -116,6 +125,7 @@ function sameSavedConfig(left: RemoteAccessView, right: RemoteAccessView): boole
     viewTrustedProxies(left) === viewTrustedProxies(right) &&
     viewDirect(left) === viewDirect(right) &&
     viewDirectRelayUrl(left) === viewDirectRelayUrl(right) &&
+    viewDirectCaSha256(left) === viewDirectCaSha256(right) &&
     (left.hasRelayToken === true) === (right.hasRelayToken === true)
   );
 }
@@ -154,6 +164,26 @@ function validRelayUrl(value: string): boolean {
   return canonicalRelayUrl(value) !== null;
 }
 
+// The self-hosted relay direct access dials is a bare https origin. Unlike
+// public web relay, it may name an IP address or a private host, because the
+// reader runs it themselves; the shell (`selection.js`) owns the rule and
+// repeats it, so this only keeps an unusable draft from crossing the bridge.
+function canonicalDirectRelayUrl(value: string): string | null {
+  const raw = value.trim();
+  if (raw === "" || !raw.includes("://")) return null;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:") return null;
+  if (url.username !== "" || url.password !== "") return null;
+  if (url.search !== "" || url.hash !== "") return null;
+  if (url.pathname !== "/") return null;
+  return url.origin;
+}
+
 export interface RemoteAccessSectionProps {
   launcher: LauncherBridge;
   // The shell opened this page for Remote Access; focus the heading on entry.
@@ -186,6 +216,12 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
   const [relayUrlError, setRelayUrlError] = createSignal<string | null>(null);
   const [tokenError, setTokenError] = createSignal<string | null>(null);
   const [portError, setPortError] = createSignal<string | null>(null);
+  // The direct relay draft. Both fields save only through the form, so a
+  // refused save leaves what the reader typed.
+  const [directRelayUrl, setDirectRelayUrl] = createSignal("");
+  const [directCaSha256, setDirectCaSha256] = createSignal("");
+  const [directRelayUrlError, setDirectRelayUrlError] = createSignal<string | null>(null);
+  const [directCaError, setDirectCaError] = createSignal<string | null>(null);
   // The draft a warning left behind: "Try again" resubmits exactly these
   // settings, which is how the shell retries an unchanged enabled Space.
   const [pendingRetry, setPendingRetry] = createSignal<RemoteAccessConfig | null>(null);
@@ -229,6 +265,11 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
   };
   const relayPanel = () =>
     enabled() && savedEnabled() && savedMode() === "relay" && mode() === "relay";
+  // The direct relay draft differs from what the shell saved. A fingerprint
+  // is saved in lower case, so a draft that differs only in case is clean.
+  const directRelayDirty = () =>
+    directRelayUrl().trim() !== viewDirectRelayUrl(view()) ||
+    directCaSha256().trim().toLowerCase() !== viewDirectCaSha256(view());
   // The QR action is the one primary action while the relay is reachable and
   // answers the shell's 15-second probe; the Save button takes over otherwise.
   const pairingAvailable = () =>
@@ -254,9 +295,10 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
   // configuration form whenever the switch is on.
   const dirty = () => {
     const current = view();
-    if (!current) return enabled() || !direct();
+    if (!current) return enabled() || !direct() || directRelayDirty();
     return (
       direct() !== viewDirect(current) ||
+      directRelayDirty() ||
       enabled() !== current.enabled ||
       mode() !== viewMode(current) ||
       relayUrl().trim() !== viewRelayUrl(current) ||
@@ -269,7 +311,8 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
   };
   // The Save row appears for a dirty Direct switch even while Remote Access
   // stays off; otherwise it belongs to the web and relay controls.
-  const showActions = () => enabled() || savedEnabled() || direct() !== viewDirect(view());
+  const showActions = () =>
+    enabled() || savedEnabled() || direct() !== viewDirect(view()) || directRelayDirty();
 
   function apply(next: RemoteAccessView): void {
     setView(next);
@@ -289,6 +332,10 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
     setPortError(null);
     setRelayUrlError(null);
     setTokenError(null);
+    setDirectRelayUrl(viewDirectRelayUrl(next));
+    setDirectCaSha256(viewDirectCaSha256(next));
+    setDirectRelayUrlError(null);
+    setDirectCaError(null);
     setPairingError(null);
     setTestMessage(null);
     setTestFailed(false);
@@ -312,6 +359,10 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
       setPortError(null);
       setRelayUrlError(null);
       setTokenError(null);
+      setDirectRelayUrl("");
+      setDirectCaSha256("");
+      setDirectRelayUrlError(null);
+      setDirectCaError(null);
     }
     setSaveError(null);
     setSaveWarning(null);
@@ -350,6 +401,8 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
       setPortError(null);
       setRelayUrlError(null);
       setTokenError(null);
+      setDirectRelayUrlError(null);
+      setDirectCaError(null);
       setPairingError(null);
     }
     if (!savedChanged) {
@@ -421,6 +474,10 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
     setSaveError(null);
     setSaveNote(null);
     setPairingError(null);
+    // The relay fold belongs to the switch: its draft stays for when Direct
+    // access comes back on, but a stale refusal about it does not.
+    setDirectRelayUrlError(null);
+    setDirectCaError(null);
   }
 
   // The segmented control is the one connection-method switch. Changing it
@@ -490,12 +547,17 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
         return;
       }
       // The note follows the shell's own restart rule: an on/off change, a
-      // mode change, a relay address or invite token change in relay mode, or
-      // a change to what a running, enabled Space listens on in proxy mode. A
-      // draft saved while Remote Access is off (or only the sleep setting
-      // changed) restarts nothing.
+      // mode change, a relay address or invite token change in relay mode, a
+      // change to what a running, enabled Space listens on in proxy mode, the
+      // Direct switch, or the direct relay address or fingerprint beside a
+      // Direct switch that stays on. A draft saved while Remote Access is off
+      // (or only the sleep setting changed) restarts nothing else.
       const previousMode = previous ? viewMode(previous) : null;
       const nextMode = viewMode(result.view);
+      const directRelayChanged =
+        viewDirect(result.view) === true &&
+        (viewDirectRelayUrl(previous) !== viewDirectRelayUrl(result.view) ||
+          viewDirectCaSha256(previous) !== viewDirectCaSha256(result.view));
       const relayChanged =
         nextMode === "relay" &&
         (viewRelayUrl(previous) !== viewRelayUrl(result.view) ||
@@ -511,6 +573,7 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
         previous !== null &&
         previous.running === true &&
         (directChanged ||
+          directRelayChanged ||
           previous.enabled !== result.view.enabled ||
           (result.view.enabled && (previousMode !== nextMode || relayChanged || proxyChanged)));
       setSaveNote(t(restart ? "desktop.remoteAccess.savedRestart" : "desktop.remoteAccess.saved"));
@@ -529,11 +592,15 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
     setPortError(null);
     setRelayUrlError(null);
     setTokenError(null);
+    setDirectRelayUrlError(null);
+    setDirectCaError(null);
 
     const current = view();
     const nextEnabled = enabled();
     const nextMode = mode();
     const savedRelay = viewRelayUrl(current);
+    const savedDirectRelay = viewDirectRelayUrl(current);
+    const savedDirectCa = viewDirectCaSha256(current);
     const savedOrigin = viewExternalOrigin(current);
     const savedPort = typeof current?.port === "number" ? current.port : DEFAULT_PORT;
     const savedProxies = current ? viewTrustedProxies(current) : DEFAULT_TRUSTED_PROXIES;
@@ -544,6 +611,37 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
     let proxiesValue = savedProxies;
     let token: string | undefined;
     let clearToken = false;
+
+    // The direct relay is its own setting beside Direct access. Its fold is
+    // hidden while Direct access is off, so a save then keeps what the shell
+    // saved instead of reading a draft the reader cannot see.
+    let directRelayValue = savedDirectRelay;
+    let directCaValue = savedDirectCa;
+    if (direct()) {
+      const relayDraft = directRelayUrl().trim();
+      if (relayDraft === "") {
+        // A fingerprint pins one relay's certificate: with no relay address
+        // there is nothing to pin, so it is cleared whatever its field holds.
+        directRelayValue = "";
+        directCaValue = "";
+      } else {
+        const canonical = canonicalDirectRelayUrl(relayDraft);
+        if (canonical === null) {
+          setDirectRelayUrlError(t("desktop.remoteAccess.directRelay.urlError"));
+          return;
+        }
+        directRelayValue = canonical;
+        const caDraft = directCaSha256().trim();
+        if (caDraft === "") {
+          directCaValue = "";
+        } else if (!DIRECT_CA_SHA256.test(caDraft)) {
+          setDirectCaError(t("desktop.remoteAccess.directRelay.caError"));
+          return;
+        } else {
+          directCaValue = caDraft.toLowerCase();
+        }
+      }
+    }
 
     if (nextMode === "relay") {
       const candidate = relayUrl().trim();
@@ -607,7 +705,8 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
 
     const config: RemoteAccessConfig = {
       direct: direct(),
-      directRelayUrl: viewDirectRelayUrl(current),
+      directRelayUrl: directRelayValue,
+      directCaSha256: directCaValue,
       enabled: nextEnabled,
       mode: nextMode,
       relayUrl: relayUrlValue,
@@ -636,6 +735,7 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
     const config: RemoteAccessConfig = {
       direct: viewDirect(current),
       directRelayUrl: viewDirectRelayUrl(current),
+      directCaSha256: viewDirectCaSha256(current),
       enabled: disabling ? false : current.enabled,
       mode: savedMode,
       relayUrl: canonicalRelayUrl(savedRelay) ?? savedRelay,
@@ -755,8 +855,12 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
         />
 
         <form class="desktop__remote-form" onSubmit={(event) => void save(event)}>
+          {/* The hairline closes the whole Direct group: it moves from the
+              switch to the relay fold while that fold is shown. */}
           <Checkbox
-            class="desktop__remote-enable desktop__remote-direct"
+            class={
+              direct() ? "desktop__remote-enable" : "desktop__remote-enable desktop__remote-direct"
+            }
             name="remote_access_direct"
             checked={direct()}
             ariaLabel={t("desktop.remoteAccess.direct")}
@@ -769,6 +873,85 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
               </span>
             </span>
           </Checkbox>
+
+          <Show when={direct()}>
+            {/* Direct access needs no web address, so pairing is offered as
+                soon as the Space runs with it. The relay panel's own pairing
+                action, when it shows, is the same dialog and stands alone. */}
+            <Show when={viewDirect(view()) && view()?.running === true && !pairingAvailable()}>
+              <Button
+                variant="primary"
+                class="desktop__remote-pairing"
+                type="button"
+                disabled={pairingBusy()}
+                onClick={() => void openPairing()}
+              >
+                {pairingBusy() ? t("common.working") : t("desktop.remoteAccess.connectDevice")}
+              </Button>
+              <Show when={pairingError()}>
+                {(message) => <Banner tone="error">{message()}</Banner>}
+              </Show>
+            </Show>
+            <Disclosure
+              class="desktop__remote-direct"
+              title={t("desktop.remoteAccess.directRelay.title")}
+            >
+              <div class="desktop__remote-proxy">
+                <p class="desktop__remote-hint">{t("desktop.remoteAccess.directRelay.hint")}</p>
+                <Field
+                  label={t("desktop.remoteAccess.directRelay.url")}
+                  hint={t("desktop.remoteAccess.directRelay.urlHint")}
+                  error={directRelayUrlError() ?? undefined}
+                >
+                  <Input
+                    class="mono"
+                    name="remote_access_direct_relay_url"
+                    inputmode="url"
+                    autocomplete="off"
+                    autocapitalize="off"
+                    spellcheck={false}
+                    placeholder={t("desktop.remoteAccess.directRelay.urlPlaceholder")}
+                    value={directRelayUrl()}
+                    onInput={(event) => {
+                      setDirectRelayUrl(event.currentTarget.value);
+                      setDirectRelayUrlError(null);
+                      // A fingerprint pins one relay's certificate: clearing
+                      // the address leaves nothing to pin, so its refusal goes.
+                      if (event.currentTarget.value.trim() === "") setDirectCaError(null);
+                      setSaveError(null);
+                    }}
+                    onKeyDown={submitOnEnter}
+                  />
+                </Field>
+                <Field
+                  label={t("desktop.remoteAccess.directRelay.ca")}
+                  hint={
+                    directRelayUrl().trim() === ""
+                      ? t("desktop.remoteAccess.directRelay.caIdleHint")
+                      : t("desktop.remoteAccess.directRelay.caHint")
+                  }
+                  error={directCaError() ?? undefined}
+                >
+                  <Input
+                    class="mono"
+                    name="remote_access_direct_ca_sha256"
+                    autocomplete="off"
+                    autocapitalize="characters"
+                    spellcheck={false}
+                    maxlength={64}
+                    placeholder={t("desktop.remoteAccess.directRelay.caPlaceholder")}
+                    value={directCaSha256()}
+                    onInput={(event) => {
+                      setDirectCaSha256(event.currentTarget.value);
+                      setDirectCaError(null);
+                      setSaveError(null);
+                    }}
+                    onKeyDown={submitOnEnter}
+                  />
+                </Field>
+              </div>
+            </Disclosure>
+          </Show>
 
           <Checkbox
             class="desktop__remote-enable"

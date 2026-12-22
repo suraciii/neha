@@ -94,6 +94,22 @@ final class DirectTarget {
         return relayToken;
     }
 
+    /** The same target with {@code token} as its relay grant. */
+    DirectTarget withRelayToken(String token) {
+        return new DirectTarget(
+            endpointId,
+            hints,
+            relayUrl,
+            caSha256,
+            qadPort,
+            token,
+            cookieName,
+            spaceId,
+            spaceAddress,
+            spaceName
+        );
+    }
+
     String cookieName() {
         return cookieName;
     }

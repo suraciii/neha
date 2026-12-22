@@ -22,6 +22,7 @@ const {
   singleOriginRootFor,
   savedViews,
   normalizeExternalOrigin,
+  normalizeDirectCaSha256,
   normalizeDirectRelayUrl,
   normalizeRelayUrl,
   needsSpaceRestart,
@@ -220,6 +221,103 @@ test("Direct access is on by default and its own changes restart a Local Space",
   assert.equal(normalizeDirectRelayUrl("https://127.0.0.1:8443"), "https://127.0.0.1:8443");
 });
 
+test("A direct relay fingerprint is saved in lower case, belongs to its relay, and restarts with it", () => {
+  const off = emptyRemoteAccess();
+  assert.equal(off.directCaSha256, "");
+  const FINGERPRINT = "AB12CD34EF56AB12CD34EF56AB12CD34EF56AB12CD34EF56AB12CD34EF56AB12";
+  assert.equal(normalizeDirectCaSha256(` ${FINGERPRINT} `), FINGERPRINT.toLowerCase());
+  // Only 64 hexadecimal digits in one piece: shorter, longer, non-hex, spaced
+  // out, or not text at all.
+  for (const bad of ["", "ab", "z".repeat(64), `${"ab".repeat(31)} `, "ab ".repeat(32), 42, null]) {
+    assert.throws(() => normalizeDirectCaSha256(bad), /64 hexadecimal/, String(bad));
+  }
+
+  const pinned = validateRemoteAccess({
+    ...off,
+    directRelayUrl: "https://relay.example.com",
+    directCaSha256: FINGERPRINT,
+  });
+  assert.equal(pinned.ok, true);
+  assert.equal(pinned.config.directCaSha256, FINGERPRINT.toLowerCase());
+  // A fingerprint that is not 64 hexadecimal digits is refused while a relay
+  // is named, in the shell's own words.
+  for (const bad of ["not-a-fingerprint", "ab".repeat(63), 42]) {
+    const refused = validateRemoteAccess({
+      ...off,
+      directRelayUrl: "https://relay.example.com",
+      directCaSha256: bad,
+    });
+    assert.equal(refused.ok, false, String(bad));
+  }
+
+  // Clearing the relay address clears its fingerprint, and whatever the page
+  // left in the field is neither validated nor refused.
+  const cleared = validateRemoteAccess(
+    { ...off, directRelayUrl: "", directCaSha256: "not-a-fingerprint" },
+    pinned.config,
+  );
+  assert.equal(cleared.ok, true);
+  assert.equal(cleared.config.directRelayUrl, "");
+  assert.equal(cleared.config.directCaSha256, "");
+  // A page that sends no fingerprint keeps the saved one beside its relay; an
+  // empty one drops the pin.
+  const { directCaSha256: _omitted, ...beforeTheField } = off;
+  const kept = validateRemoteAccess(
+    { ...beforeTheField, directRelayUrl: "https://relay.example.com" },
+    pinned.config,
+  );
+  assert.equal(kept.config.directCaSha256, FINGERPRINT.toLowerCase());
+  const dropped = validateRemoteAccess(
+    { ...off, directRelayUrl: "https://relay.example.com", directCaSha256: " " },
+    pinned.config,
+  );
+  assert.equal(dropped.config.directCaSha256, "");
+
+  // The saved file round-trips the fingerprint; a hand-edited unusable one,
+  // or one beside no relay, reads as none instead of refusing the launch.
+  const model = withRemoteAccess(emptyModel(), pinned.config);
+  assert.equal(readModel(serialize(model)).remoteAccess.directCaSha256, FINGERPRINT.toLowerCase());
+  assert.equal(readRemoteAccess({ ...pinned.config, directCaSha256: "nope" }).directCaSha256, "");
+  assert.equal(readRemoteAccess({ ...pinned.config, directRelayUrl: "" }).directCaSha256, "");
+
+  // A changed fingerprint restarts a running Local Space the way its relay
+  // address does, and only while Direct access is on.
+  const a = "ab".repeat(32);
+  const b = "cd".repeat(32);
+  const withRelay = { ...off, directRelayUrl: "https://relay.example.com" };
+  assert.equal(
+    needsSpaceRestart({ ...withRelay, directCaSha256: a }, { ...withRelay, directCaSha256: b }),
+    true,
+  );
+  assert.equal(
+    needsSpaceRestart({ ...withRelay, directCaSha256: a }, { ...withRelay, directCaSha256: a }),
+    false,
+  );
+  assert.equal(
+    needsSpaceRestart(
+      { ...withRelay, direct: false, directCaSha256: a },
+      { ...withRelay, direct: false, directCaSha256: b },
+    ),
+    false,
+  );
+  assert.equal(
+    sameRemoteAccess({ ...withRelay, directCaSha256: a }, { ...withRelay, directCaSha256: b }),
+    false,
+  );
+  assert.equal(
+    sameRemoteAccess({ ...withRelay, directCaSha256: a }, { ...withRelay, directCaSha256: a }),
+    true,
+  );
+  // Case alone is no difference: the saved form is lower case either way.
+  assert.equal(
+    sameRemoteAccess(
+      { ...withRelay, directCaSha256: a },
+      { ...withRelay, directCaSha256: a.toUpperCase() },
+    ),
+    true,
+  );
+});
+
 test("Remote Access is off with fixed defaults and old files read them", () => {
   assert.deepEqual(emptyRemoteAccess(), {
     enabled: false,
@@ -231,6 +329,7 @@ test("Remote Access is off with fixed defaults and old files read them", () => {
     trustedProxies: "127.0.0.1,::1",
     direct: true,
     directRelayUrl: "",
+    directCaSha256: "",
   });
   assert.deepEqual(emptyModel().remoteAccess, REMOTE_ACCESS_DEFAULTS);
   // A file written before Remote Access existed reads the off defaults at
@@ -271,6 +370,7 @@ test("Remote Access settings round-trip through the saved file", () => {
     trustedProxies: "10.0.0.0/8,fd00::/8",
     direct: true,
     directRelayUrl: "",
+    directCaSha256: "",
   });
   const body = serialize(model);
   assert.deepEqual(body.remoteAccess, {
@@ -284,6 +384,7 @@ test("Remote Access settings round-trip through the saved file", () => {
     trustedProxies: "10.0.0.0/8,fd00::/8",
     direct: true,
     directRelayUrl: "",
+    directCaSha256: "",
   });
   assert.deepEqual(readModel(body), model);
 });
@@ -306,6 +407,7 @@ test("saved Remote Access records without a valid mode migrate by enabled state"
     trustedProxies: "10.0.0.0/8",
     direct: true,
     directRelayUrl: "",
+    directCaSha256: "",
   });
   const disabled = readModel({
     version: 3,
@@ -345,6 +447,7 @@ test("saved Remote Access records without a valid mode migrate by enabled state"
     trustedProxies: "127.0.0.1,::1",
     direct: true,
     directRelayUrl: "",
+    directCaSha256: "",
   });
 });
 
@@ -737,6 +840,7 @@ test("turning Remote Access off keeps the last address for the next enable", () 
     trustedProxies: "127.0.0.1,::1",
     direct: true,
     directRelayUrl: "",
+    directCaSha256: "",
   });
 
   // A disabled form may still carry a half-typed address; it must not erase
@@ -775,6 +879,7 @@ test("a hand-edited Remote Access record never reaches a start with bad values",
     trustedProxies: "127.0.0.1,::1",
     direct: true,
     directRelayUrl: "",
+    directCaSha256: "",
   });
 });
 

@@ -338,9 +338,25 @@ const core: Record<CoreKey, string> = {
   "desktop.remoteAccess.clearToken": "清除已保存的邀请令牌",
   "desktop.remoteAccess.clearTokenHint":
     "从这台电脑移除已保存的邀请令牌；如果中继远程访问已开启，也会一并关闭。",
+  "desktop.remoteAccess.connectDevice": "连接设备",
   "desktop.remoteAccess.direct": "直连访问",
   "desktop.remoteAccess.directHint":
     "其他设备可用连接码连接这个本地 Space。同一网络即可使用，也可通过你自己的直连中继。",
+  "desktop.remoteAccess.directRelay.ca": "中继证书指纹",
+  "desktop.remoteAccess.directRelay.caError": "请输入 64 个字符的指纹（数字和 A-F），或留空。",
+  "desktop.remoteAccess.directRelay.caHint":
+    "可选。中继使用你自己的证书时，填写该证书的指纹：64 个字符，由数字和 A-F 组成，大小写不限。",
+  "desktop.remoteAccess.directRelay.caIdleHint": "可选。请先填写中继地址，指纹只对该地址生效。",
+  "desktop.remoteAccess.directRelay.caPlaceholder": "64 个字符（数字和 A-F）",
+  "desktop.remoteAccess.directRelay.hint":
+    "自建中继可让设备从其他网络访问这个 Space；不填时，设备只能通过本地网络或 Tailscale 连接。",
+  "desktop.remoteAccess.directRelay.title": "外出访问时的中继（可选）",
+  "desktop.remoteAccess.directRelay.url": "中继地址",
+  "desktop.remoteAccess.directRelay.urlError":
+    "请输入不带路径的 HTTPS 中继地址，例如 https://relay.example.com。",
+  "desktop.remoteAccess.directRelay.urlHint":
+    "你自己运行的中继的 HTTPS 地址。留空则只在本地网络内连接。",
+  "desktop.remoteAccess.directRelay.urlPlaceholder": "https://relay.example.com",
   "desktop.remoteAccess.enable": "开启远程访问",
   "desktop.remoteAccess.enableHint":
     "在回环地址之外增加一个外部 HTTPS 地址，让手机和其他电脑访问这个本地 Space。",
@@ -706,11 +722,18 @@ const core: Record<CoreKey, string> = {
   "settings.account.phone.approved": "手机已连接",
   "settings.account.phone.approved.hint": "手机已登录，可在「登录会话」中查看。",
   "settings.account.phone.cantScan": "无法扫码？",
-  "settings.account.phone.directHint":
-    "请用 Android、iOS 或其他电脑上的 Neha 扫描。要在手机浏览器中打开，请在远程访问中配置网页地址。",
-  "settings.account.phone.directAction": "显示直连码",
+  "settings.account.phone.directCheckFailed": "暂时无法确认设备是否已连接，正在重试。",
+  "settings.account.phone.directConnected": "设备已连接",
+  "settings.account.phone.directConnected.hint": "现在可以在 Neha 应用中打开这个 Space。",
+  "settings.account.phone.directCopy": "复制连接码",
+  "settings.account.phone.directCopied": "连接码已复制",
+  "settings.account.phone.directCopyFailed": "无法复制连接码，请手动选择并复制。",
+  "settings.account.phone.directNote": "用手机上的 Neha 扫描连接码，即可把它连接到这个 Space。",
+  "settings.account.phone.directOnce": "这个连接码只能使用一次，{minutes} 分钟内有效。",
   "settings.account.phone.directQr": "直连连接码",
-  "settings.account.phone.directFailed": "直连暂不可用。",
+  "settings.account.phone.directScan": "请用手机或其他电脑上的 Neha 扫描。",
+  "settings.account.phone.directWebHint":
+    "如需改用手机浏览器打开这个 Space，请在远程访问中添加网页地址。",
   "settings.account.phone.close": "关闭",
   "settings.account.phone.deny": "拒绝",
   "settings.account.phone.denied": "请求已被拒绝",

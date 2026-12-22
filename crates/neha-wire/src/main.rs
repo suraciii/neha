@@ -520,6 +520,8 @@ fn main() {
         neha_host_api::ConnectPairState,
         neha_host_api::routes::DirectPairRequest,
         neha_host_api::routes::DirectPairResponse,
+        neha_host_api::routes::DirectPairState,
+        neha_host_api::routes::DirectRenewGrantResponse,
         neha_host_api::ConsoleAccountCapability,
         neha_host_api::ConsoleAdminCapabilities,
         neha_host_api::ConsoleCapabilities,

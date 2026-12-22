@@ -241,25 +241,35 @@ User runs. The trusted launcher edits it
 button that asks the shell to open the settings. No official relay address is
 prefilled. The record is saved with the Space list and reads as off for a file
 written before the feature existed:
-`{ enabled, mode, relayUrl, externalOrigin, port, preventSleep, trustedProxies, direct, directRelayUrl }`,
+`{ enabled, mode, relayUrl, externalOrigin, port, preventSleep, trustedProxies, direct, directRelayUrl, directCaSha256 }`,
 defaulting to off, mode `relay`, an empty relay URL and proxy origin, port
 `7337`, sleep prevention on, `127.0.0.1,::1`, Direct access on, and an empty
-direct relay origin. A record that omits Direct access reads as on, so an older
-shell keeps the default. A saved record without a mode
-migrates to `proxy` when Remote Access was on, so an old proxy setup keeps
-working.
+direct relay origin and CA fingerprint. A record that omits Direct access
+reads as on, so an older shell keeps the default. A saved record without a
+mode migrates to `proxy` when Remote Access was on, so an old proxy setup
+keeps working.
 
 The launcher's Remote Access view shows **Direct access** at the top as the
-Local Space's own switch (on by default); **Enable Remote Access** and the web
-or relay controls sit below it as an optional fold for public access. Turning
-Direct access off, or changing its saved direct relay origin
-(`directRelayUrl`, one canonical `https://` origin saved when present), restarts
-a running Local Space even while Remote Access is off. Direct access needs no
-Remote Access enable: unless the saved record sets `direct: false`, every
-Local Space start passes `--direct` (and `--direct-relay <origin>` when
-`directRelayUrl` is set), and inherited direct-relay environment variables are
-removed. A direct relay origin has no launcher field yet; it is stored and
-validated in the saved record for callers that set it.
+Local Space's own switch (on by default). Under the switch, **Connect a
+device** appears while the Local Space runs and opens its Account pairing
+view, and, while Direct access is on, the **Relay for access away from home
+(Optional)** fold, collapsed by default, holds **Relay address**
+(`directRelayUrl`, one canonical `https://` origin saved when present; unlike
+the public web relay it may name an IP address or a private host) and the
+optional **Relay certificate fingerprint** (`directCaSha256`, the 64
+hexadecimal digits of the SHA-256 of the relay's CA certificate, saved in
+lowercase). The fingerprint applies only while an origin is set: saving with
+the origin cleared drops the saved fingerprint and ignores the fingerprint
+draft. **Enable Remote Access** and the web or relay controls sit below as an
+optional fold for public access. Turning Direct access off, or changing its
+saved direct relay origin or fingerprint, restarts a running Local Space even
+while Remote Access is off. Direct access needs no Remote Access enable:
+unless the saved record sets `direct: false`, every Local Space start passes
+`--direct`, `--direct-relay <origin>` when `directRelayUrl` is set, and
+`--direct-ca-sha256 <hex>` when a fingerprint is saved beside it, and
+inherited direct-relay environment variables are removed. The launcher passes
+no static token for the direct relay, so that relay runs in `signed_ticket`
+mode.
 
 The shell validates the record before saving it. In relay mode, `relayUrl` must
 be one canonical `https:` origin for a public DNS hostname, with no credentials,

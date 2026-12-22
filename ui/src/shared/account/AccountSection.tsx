@@ -193,7 +193,11 @@ export default function AccountSection(props: {
   const inlinePhone = () => props.onHead !== undefined;
   // Both are memoized so a deployment refresh that repeats the same answer
   // does not re-run the auto-open, head, and shortcut-layer effects.
-  const phoneConnectAvailable = createMemo(() => props.deployment?.connect_enabled === true);
+  // A web address or self-hosted direct access each complete a pairing, so
+  // either keeps the subview; only a Space with neither has nothing to open.
+  const phoneConnectAvailable = createMemo(
+    () => props.deployment?.connect_enabled === true || props.deployment?.direct_access === true,
+  );
   const phonePaneOpen = createMemo(
     () => inlinePhone() && props.shown && phoneOpen() && phoneConnectAvailable(),
   );

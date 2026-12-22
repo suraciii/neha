@@ -209,6 +209,100 @@ test("Direct access is on by default and a saved relay origin is passed as an or
   );
 });
 
+test("A direct relay fingerprint rides the launch only beside its relay address", () => {
+  const FINGERPRINT = "ab".repeat(32);
+  const pin = { directRelayUrl: "https://relay.example.com", directCaSha256: FINGERPRINT };
+  const pinned = { ...emptyRemoteAccess(), ...pin };
+  const pinnedRelay = { ...relay(), ...pin };
+  const pinnedProxy = { ...enabled(), ...pin };
+  // The fingerprint is public data, so it travels on the command line after
+  // the relay it pins, in every Remote Access mode.
+  assert.deepEqual(spaceLaunch(pinned, "/ui").args, [
+    "serve",
+    "--port",
+    "0",
+    "--ui",
+    "/ui",
+    "--direct",
+    "--direct-relay",
+    "https://relay.example.com",
+    "--direct-ca-sha256",
+    FINGERPRINT,
+  ]);
+  assert.deepEqual(spaceLaunch(pinnedRelay, "/ui", "/data/relay-token").args, [
+    "serve",
+    "--port",
+    "0",
+    "--ui",
+    "/ui",
+    "--relay",
+    RELAY_ORIGIN,
+    "--relay-token-file",
+    "/data/relay-token",
+    "--direct",
+    "--direct-relay",
+    "https://relay.example.com",
+    "--direct-ca-sha256",
+    FINGERPRINT,
+  ]);
+  const proxy = spaceLaunch(pinnedProxy, "/ui");
+  assert.deepEqual(proxy.args.slice(-5), [
+    "--direct",
+    "--direct-relay",
+    "https://relay.example.com",
+    "--direct-ca-sha256",
+    FINGERPRINT,
+  ]);
+  // The relay token stays in its file: the only token argument names the file,
+  // and no argument or variable carries a secret.
+  const relayLaunch = spaceLaunch(pinnedRelay, "/ui", "/data/relay-token");
+  assert.deepEqual(
+    relayLaunch.args.filter((arg) => arg.startsWith("--") && /token/i.test(arg)),
+    ["--relay-token-file"],
+  );
+  for (const launch of [spaceLaunch(pinned, "/ui"), spaceLaunch(pinnedProxy, "/ui"), relayLaunch]) {
+    assert.equal(
+      launch.args.some((arg) => /neha-grant|invite-token/.test(arg)),
+      false,
+    );
+    assert.equal(
+      Object.keys(launch.env).some((name) => /token|secret/i.test(name)),
+      false,
+    );
+  }
+  assert.deepEqual(spaceLaunch(pinned, "/ui").env, {});
+  assert.deepEqual(relayLaunch.env, {});
+  // Without a relay address there is nothing to pin: the fingerprint is not
+  // passed, and the Space is not refused over it.
+  for (const remoteAccess of [
+    { ...emptyRemoteAccess(), directCaSha256: FINGERPRINT },
+    { ...emptyRemoteAccess(), directCaSha256: "not-a-fingerprint" },
+  ]) {
+    assert.deepEqual(spaceLaunch(remoteAccess, "/ui").args, [
+      "serve",
+      "--port",
+      "0",
+      "--ui",
+      "/ui",
+      "--direct",
+    ]);
+  }
+  // A disabled Direct switch passes neither the relay nor its fingerprint.
+  assert.deepEqual(spaceLaunch({ ...pinned, direct: false }, "/ui").args, [
+    "serve",
+    "--port",
+    "0",
+    "--ui",
+    "/ui",
+  ]);
+  // A saved record reaches the launch normalized; a raw unusable fingerprint
+  // beside a relay is refused rather than pinned silently.
+  assert.throws(
+    () => spaceLaunch({ ...pinned, directCaSha256: "not-a-fingerprint" }, "/ui"),
+    /64 hexadecimal/,
+  );
+});
+
 test("Remote Access never falls back to a random port when enabled", () => {
   for (const port of [undefined, 0, 80, 1023, 65536, 7337.5, "7337", Number.NaN]) {
     assert.throws(() => spaceLaunch(enabled({ port }), "/ui"), /port/, String(port));

@@ -1,5 +1,6 @@
 //! Three-ALPN echo tests: pair frames, HTTP peer transport, computer
-//! admission, kick and pair rejection paths.
+//! admission, kick and pair rejection paths, the pairing window's concurrency
+//! limit, frame deadline and connection release, and per-ALPN routers.
 
 use std::sync::{
     Arc,
@@ -12,13 +13,14 @@ use axum::{Router, extract::Extension, routing::get};
 use neha_p2p::{
     ALPN_COMPUTER, ALPN_HTTP, ALPN_PAIR, AdmissionGate, EndpointOptions, P2pClient, P2pServer,
     PairHandler, PeerTransport, pair_handler,
+    server::{MAX_PAIR_CONCURRENT, PAIR_CLOSE_GRACE},
 };
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     time::timeout,
 };
 
-use crate::support::{expect_closed_403, hex, identity, wait_until};
+use crate::support::{expect_closed, expect_refused, hex, identity, wait_until};
 
 const PAIR_FRAME_LIMIT: usize = 16 * 1024;
 
@@ -65,6 +67,19 @@ async fn get_hello(
     Ok(String::from_utf8_lossy(&response).into_owned())
 }
 
+/// Sends one `neha-pair/1` frame on a fresh pairing stream and returns the
+/// handler's response.
+async fn pair_roundtrip(
+    client: &P2pClient,
+    addr: &neha_p2p::EndpointAddr,
+    message: &[u8],
+) -> Result<Vec<u8>> {
+    let (mut send, mut recv) = client.open_bi(addr.clone(), ALPN_PAIR).await?;
+    send.write_all(message).await?;
+    send.finish()?;
+    Ok(recv.read_to_end(1024).await?)
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn three_alpns_peer_transport_kick_and_dynamic_admission() -> Result<()> {
     let server_identity = identity(7);
@@ -98,6 +113,32 @@ async fn three_alpns_peer_transport_kick_and_dynamic_admission() -> Result<()> {
     let client = P2pClient::start(&client_identity, options).await?;
     let addr = server.addr();
 
+    // neha-http/1 serves the router and injects the raw peer key. Its
+    // connection outlives the response, so revocation is exercised here: the
+    // server releases a served pairing connection itself (see
+    // `a_served_pair_connection_is_released_after_the_grace_period`).
+    let response = get_hello(&client, &addr, ALPN_HTTP).await?;
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(
+        response.contains(&format!("hello {}", hex(&client_identity.public_bytes()))),
+        "PeerTransport extension missing from HTTP ALPN: {response}"
+    );
+    let http_conn = client.dial(addr.clone(), ALPN_HTTP).await?;
+    wait_until(Duration::from_secs(5), || {
+        server.registry().active_for(client.id()) == 1
+    })
+    .await
+    .context("the HTTP connection was not registered")?;
+
+    // Revocation closes the peer's active connection with code 403.
+    assert_eq!(server.kick(client.id()), 1);
+    expect_closed(&http_conn, 403).await?;
+    wait_until(Duration::from_secs(5), || {
+        server.registry().active_for(client.id()) == 0
+    })
+    .await
+    .context("the kicked connection stayed registered")?;
+
     // neha-pair/1: one bounded request frame, answered by the handler.
     let pair_conn = client.dial(addr.clone(), ALPN_PAIR).await?;
     assert_eq!(pair_conn.alpn(), ALPN_PAIR);
@@ -105,20 +146,7 @@ async fn three_alpns_peer_transport_kick_and_dynamic_admission() -> Result<()> {
     send.write_all(b"hello-pair").await?;
     send.finish()?;
     assert_eq!(recv.read_to_end(1024).await?, b"pair-ack:10");
-    wait_until(Duration::from_secs(5), || {
-        server.registry().active_for(client.id()) >= 1
-    })
-    .await
-    .context("the pair connection was not registered")?;
-
-    // Revocation closes the peer's active connection with code 403.
-    assert_eq!(server.kick(client.id()), 1);
-    expect_closed_403(&pair_conn).await?;
-    wait_until(Duration::from_secs(5), || {
-        server.registry().active_for(client.id()) == 0
-    })
-    .await
-    .context("the kicked connection stayed registered")?;
+    pair_conn.close(0u32.into(), b"done");
 
     // neha-computer/1 goes through the same router, but the admission closure
     // sees its ALPN and keeps it closed until the computer gate opens.
@@ -128,7 +156,7 @@ async fn three_alpns_peer_transport_kick_and_dynamic_admission() -> Result<()> {
     )
     .await?
     {
-        expect_closed_403(&conn).await?;
+        expect_closed(&conn, 403).await?;
     }
     computer_open.store(true, Ordering::Release);
     let response = get_hello(&client, &addr, ALPN_COMPUTER).await?;
@@ -138,27 +166,19 @@ async fn three_alpns_peer_transport_kick_and_dynamic_admission() -> Result<()> {
         "PeerTransport extension missing from computer ALPN: {response}"
     );
 
-    // neha-http/1 serves the same router and injects the raw peer key.
-    let response = get_hello(&client, &addr, ALPN_HTTP).await?;
-    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-    assert!(
-        response.contains(&format!("hello {}", hex(&client_identity.public_bytes()))),
-        "PeerTransport extension missing from HTTP ALPN: {response}"
-    );
-
     // Closing the whole gate rejects new pair connections with 403; reopening
     // admits them again.
     open.store(false, Ordering::Release);
     if let Ok(conn) = timeout(Duration::from_secs(5), client.dial(addr.clone(), ALPN_PAIR)).await? {
-        expect_closed_403(&conn).await?;
+        expect_closed(&conn, 403).await?;
     }
     open.store(true, Ordering::Release);
     // `open_bi` evicts a cached connection that the server just rejected and
     // dials once more, so reopening the gate is enough to succeed.
-    let (mut send, mut recv) = client.open_bi(addr.clone(), ALPN_PAIR).await?;
-    send.write_all(b"again").await?;
-    send.finish()?;
-    assert_eq!(recv.read_to_end(1024).await?, b"pair-ack:5");
+    assert_eq!(
+        pair_roundtrip(&client, &addr, b"again").await?,
+        b"pair-ack:5"
+    );
 
     client.close().await;
     server.shutdown().await?;
@@ -184,14 +204,14 @@ async fn pair_handler_rejections_and_a_disabled_pairer_close_with_403() -> Resul
     let (mut send, _recv) = conn.open_bi().await?;
     send.write_all(b"reject").await?;
     send.finish()?;
-    expect_closed_403(&conn).await?;
+    expect_closed(&conn, 403).await?;
 
     // Handler returns a response larger than the 16 KiB frame limit: 403.
     let conn = client.dial(addr.clone(), ALPN_PAIR).await?;
     let (mut send, _recv) = conn.open_bi().await?;
     send.write_all(b"oversize").await?;
     send.finish()?;
-    expect_closed_403(&conn).await?;
+    expect_closed(&conn, 403).await?;
 
     // The accepted path still works after the rejections.
     let conn = client.dial(addr.clone(), ALPN_PAIR).await?;
@@ -216,7 +236,9 @@ async fn pair_handler_rejections_and_a_disabled_pairer_close_with_403() -> Resul
     let client = P2pClient::start(&identity(14), options).await?;
     let addr = server.addr();
     match timeout(Duration::from_secs(5), client.dial(addr, ALPN_PAIR)).await {
-        Ok(Ok(conn)) => expect_closed_403(&conn).await?,
+        Ok(Ok(conn)) => {
+            expect_closed(&conn, 403).await?;
+        }
         Ok(Err(_)) => {}
         Err(error) => return Err(error).context("pairing without a handler hangs"),
     }
@@ -224,6 +246,135 @@ async fn pair_handler_rejections_and_a_disabled_pairer_close_with_403() -> Resul
         server.registry().active_for(client.id()) == 0
     })
     .await?;
+    client.close().await;
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_pair_connection_over_the_concurrency_limit_is_refused_with_429() -> Result<()> {
+    let options = loopback_options();
+    let server = P2pServer::start(
+        &identity(21),
+        options.clone(),
+        app(),
+        AdmissionGate::allow_all(),
+        Some(ack_handler()),
+    )
+    .await?;
+    let client = P2pClient::start(&identity(22), options).await?;
+    let addr = server.addr();
+
+    // Pairing connections that never open a stream hold every slot until
+    // their frame deadline.
+    let mut idle = Vec::with_capacity(MAX_PAIR_CONCURRENT);
+    for _ in 0..MAX_PAIR_CONCURRENT {
+        idle.push(client.endpoint().connect(addr.clone(), ALPN_PAIR).await?);
+    }
+    wait_until(Duration::from_secs(5), || {
+        server.pair_in_flight() == MAX_PAIR_CONCURRENT
+    })
+    .await
+    .context("the idle pairing connections were not all accepted")?;
+
+    // The next one is refused at once instead of queueing behind them.
+    expect_refused(
+        client.endpoint().connect(addr.clone(), ALPN_PAIR).await,
+        429,
+    )
+    .await?;
+
+    // A slot frees as soon as a pairing connection ends, and pairing
+    // works again.
+    drop(idle);
+    wait_until(Duration::from_secs(5), || server.pair_in_flight() == 0).await?;
+    assert_eq!(
+        pair_roundtrip(&client, &addr, b"after").await?,
+        b"pair-ack:5"
+    );
+
+    client.close().await;
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_served_pair_connection_is_released_after_the_grace_period() -> Result<()> {
+    let options = loopback_options();
+    let server = P2pServer::start(
+        &identity(31),
+        options.clone(),
+        app(),
+        AdmissionGate::allow_all(),
+        Some(ack_handler()),
+    )
+    .await?;
+    let client = P2pClient::start(&identity(32), options).await?;
+    let conn = client.dial(server.addr(), ALPN_PAIR).await?;
+    let (mut send, mut recv) = conn.open_bi().await?;
+    send.write_all(b"keep-open").await?;
+    send.finish()?;
+    assert_eq!(recv.read_to_end(1024).await?, b"pair-ack:9");
+
+    // The client keeps its side open. The connection outlives the response by
+    // the grace period, so a slow peer still collects what it was sent ...
+    assert!(
+        timeout(PAIR_CLOSE_GRACE / 2, conn.closed()).await.is_err(),
+        "the server closed the pairing connection before the grace period"
+    );
+    // ... and is then released by the server instead of idling until the
+    // transport times out.
+    let close = timeout(PAIR_CLOSE_GRACE, conn.closed())
+        .await
+        .context("the server kept the served pairing connection open")?;
+    let close = crate::support::expect_application_close(close, 0)?;
+    assert_eq!(close.reason.as_ref(), b"pair complete");
+    wait_until(Duration::from_secs(5), || {
+        server.registry().active_for(client.id()) == 0
+    })
+    .await
+    .context("the released pairing connection stayed registered")?;
+
+    client.close().await;
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn start_routed_serves_each_http_alpn_from_its_own_router() -> Result<()> {
+    let options = loopback_options();
+    let server = P2pServer::start_routed(
+        &identity(41),
+        options.clone(),
+        Router::new().route("/hello", get(|| async { "http-router" })),
+        Router::new().route("/hello", get(|| async { "computer-router" })),
+        AdmissionGate::allow_all(),
+        None,
+    )
+    .await?;
+    let client = P2pClient::start(&identity(42), options).await?;
+    let addr = server.addr();
+    assert!(
+        get_hello(&client, &addr, ALPN_HTTP)
+            .await?
+            .ends_with("http-router")
+    );
+    assert!(
+        get_hello(&client, &addr, ALPN_COMPUTER)
+            .await?
+            .ends_with("computer-router")
+    );
+    // A route only the HTTP router knows stays unknown to computer peers.
+    let (send, recv) = client.open_bi(addr.clone(), ALPN_COMPUTER).await?;
+    let mut stream = neha_p2p::bridge::BiStream::new(send, recv);
+    stream
+        .write_all(b"GET /only-http HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n")
+        .await?;
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await?;
+    let response = String::from_utf8_lossy(&response);
+    assert!(response.starts_with("HTTP/1.1 404"), "{response}");
+
     client.close().await;
     server.shutdown().await?;
     Ok(())

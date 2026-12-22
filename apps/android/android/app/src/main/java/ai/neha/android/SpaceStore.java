@@ -171,6 +171,17 @@ final class SpaceStore {
         }
     }
 
+    /** Updates an existing direct record without resurrecting a forgotten one. */
+    boolean replaceDirectRecord(DirectRecord record) {
+        if (record == null) return false;
+        synchronized (LOCK) {
+            Map<String, DirectRecord> records = readDirect();
+            if (!records.containsKey(record.peerOrigin())) return false;
+            records.put(record.peerOrigin(), record);
+            return writeDirect(records);
+        }
+    }
+
     /** Removes one direct Space's record; whether there was one. */
     boolean forgetDirectRecord(String peerOrigin) {
         synchronized (LOCK) {

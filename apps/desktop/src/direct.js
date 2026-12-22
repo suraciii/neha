@@ -192,6 +192,7 @@ function bridgeEnv(ctx, env) {
     "NEHA_DIRECT_RELAY_TOKEN",
     "NEHA_DIRECT_CA_SHA256",
     "NEHA_DIRECT_QAD_PORT",
+    "NEHA_DIRECT_SESSION_FILE",
     "NEHA_DESKTOP_LOCAL_AUTH",
   ]) {
     delete next[name];
@@ -318,6 +319,50 @@ function createDirect({ ctx, electron, lib }) {
   }
 
   /**
+   * Replaces one private file atomically. The bridge child reads the session
+   * copy only to renew a relay grant; it never appears on argv or in a log.
+   * @param {string} file
+   * @param {string} text
+   */
+  function writeSessionFile(file, text) {
+    const staging = `${file}.${process.pid}.tmp`;
+    removePrivateFile(staging);
+    writePrivateFile(staging, text);
+    fs.renameSync(staging, file);
+  }
+
+  /**
+   * The Host session the bridge may renew its Space's relay grant with.
+   *
+   * It is already in the Space's Electron partition; the bridge child gets a
+   * private copy because it has no Electron cookie store of its own. This
+   * only applies to a direct pairing whose bridge is already running.
+   * @param {{ slug: string, stateFile: string }} paths
+   */
+  async function sessionTokenForBridge(paths) {
+    try {
+      const state = JSON.parse(fs.readFileSync(paths.stateFile, "utf8"));
+      const name = state?.cookie_name;
+      if (typeof name !== "string" || !COOKIE_NAME_PATTERN.test(name)) return null;
+      const store = partitionSessionFor(paths.slug)?.cookies;
+      if (!store || typeof store.get !== "function") return null;
+      const cookies = await store.get({
+        name,
+        url: `http://neha-peer-${paths.slug}.localhost/`,
+      });
+      const cookie = Array.isArray(cookies)
+        ? cookies.find((candidate) => candidate.name === name)
+        : null;
+      if (!cookie || typeof cookie.value !== "string" || !COOKIE_VALUE_PATTERN.test(cookie.value)) {
+        return null;
+      }
+      return cookie.value;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * Reads one descriptor the bridge wrote atomically, refusing a link or a
    * file other accounts could read.
    * @param {string} file
@@ -393,10 +438,10 @@ function createDirect({ ctx, electron, lib }) {
    * The code, when present, has already been written to a private file; only
    * paths ride on argv. stdout and stderr are drained, never echoed.
    *
-   * @param {{ args: string[], descriptorFile: string, timeoutMs: number }} options
+   * @param {{ args: string[], descriptorFile: string, timeoutMs: number, sessionFile?: string | null }} options
    * @returns {Promise<{ child: any, descriptor: BridgeDescriptor }>}
    */
-  function spawnBridgeChild({ args, descriptorFile, timeoutMs }) {
+  function spawnBridgeChild({ args, descriptorFile, timeoutMs, sessionFile = null }) {
     return new Promise((resolve, reject) => {
       const binary = ctx.binaryPath();
       if (!fs.existsSync(binary)) {
@@ -407,7 +452,11 @@ function createDirect({ ctx, electron, lib }) {
       try {
         const invocation = cliInvocation(binary, args);
         child = spawn(invocation.command, invocation.args, {
-          env: { ...bridgeEnv(ctx, process.env), ...invocation.env },
+          env: {
+            ...bridgeEnv(ctx, process.env),
+            ...invocation.env,
+            ...(sessionFile === null ? {} : { NEHA_DIRECT_SESSION_FILE: sessionFile }),
+          },
           stdio: ["ignore", "pipe", "pipe"],
           windowsHide: true,
         });
@@ -587,7 +636,10 @@ function createDirect({ ctx, electron, lib }) {
     await stopChild(handle.child);
     children.delete(handle.child);
     removePrivateFile(handle.descriptorFile);
-    if (removeState) removePrivateFile(handle.stateFile);
+    if (removeState) {
+      removePrivateFile(handle.stateFile);
+      removePrivateFile(path.join(path.dirname(handle.stateFile), `${handle.slug}.session`));
+    }
   }
 
   /** @param {string} key */
@@ -604,6 +656,7 @@ function createDirect({ ctx, electron, lib }) {
    * Reads the saved pairing's state path, refusing anything outside the
    * shell's own direct directory or whose name does not name its Space.
    * @param {{ stateFile: string, peerOrigin: string }} direct
+   * @returns {{ slug: string, dir: string, stateFile: string, descriptorFile: string, sessionFile: string }}
    */
   function statePaths(direct) {
     const dir = directDirectory();
@@ -624,6 +677,7 @@ function createDirect({ ctx, electron, lib }) {
       dir,
       stateFile,
       descriptorFile: path.join(dir, `${slug}.descriptor.json`),
+      sessionFile: path.join(dir, `${slug}.session`),
     };
   }
 
@@ -644,6 +698,9 @@ function createDirect({ ctx, electron, lib }) {
       );
     }
     removePrivateFile(paths.descriptorFile);
+    const sessionToken = await sessionTokenForBridge(paths);
+    if (sessionToken !== null) writeSessionFile(paths.sessionFile, sessionToken);
+    else removePrivateFile(paths.sessionFile);
     let started;
     try {
       started = await spawnBridgeChild({
@@ -656,6 +713,7 @@ function createDirect({ ctx, electron, lib }) {
         ],
         descriptorFile: paths.descriptorFile,
         timeoutMs: timeoutFor("DIRECT_BRIDGE_TIMEOUT_MS", START_TIMEOUT_MS),
+        sessionFile: sessionToken === null ? null : paths.sessionFile,
       });
     } catch (error) {
       removePrivateFile(paths.descriptorFile);
@@ -826,6 +884,10 @@ function createDirect({ ctx, electron, lib }) {
       handle.tokenSet = true;
       bridges.set(handle.key, handle);
       attachCloseHandler(handle);
+      const sessionFile = path.join(dir, `${descriptor.slug}.session`);
+      if (typeof descriptor.token === "string" && descriptor.token !== "") {
+        writeSessionFile(sessionFile, descriptor.token);
+      }
       let name = descriptor.space.name;
       if (!name && typeof descriptor.account?.display_name === "string") {
         name = descriptor.account.display_name;
@@ -864,7 +926,7 @@ function createDirect({ ctx, electron, lib }) {
     const direct = savedDirect(key);
     const handle = bridges.get(key);
     let slug = handle?.slug ?? null;
-    /** @type {{ slug: string, stateFile: string, descriptorFile: string } | null} */
+    /** @type {{ slug: string, dir: string, stateFile: string, descriptorFile: string, sessionFile: string } | null} */
     let paths = null;
     if (direct && typeof direct.stateFile === "string") {
       try {
@@ -883,6 +945,7 @@ function createDirect({ ctx, electron, lib }) {
     } else if (paths !== null) {
       removePrivateFile(paths.stateFile);
       removePrivateFile(paths.descriptorFile);
+      removePrivateFile(paths.sessionFile);
     }
     const base = slug !== null ? `http://neha-peer-${slug}.localhost/` : null;
     const store = slug !== null ? partitionSessionFor(slug)?.cookies : null;

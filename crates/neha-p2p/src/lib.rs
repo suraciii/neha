@@ -12,8 +12,9 @@
 //!   bi-stream;
 //! * [`ALPN_HTTP`] — HTTP/1.1 (including WebSocket upgrades) served by the
 //!   application's axum router;
-//! * [`ALPN_COMPUTER`] — the same router for Remote Local Computer traffic,
-//!   admitted separately by the caller's [`AdmissionGate`].
+//! * [`ALPN_COMPUTER`] — HTTP/1.1 for Remote Local Computer traffic, served
+//!   from its own router and admitted separately by the caller's
+//!   [`AdmissionGate`].
 //!
 //! The local browser reaches a peer through [`LocalBridge`](bridge::LocalBridge):
 //! it validates the loopback `Host`, `Origin` and gate cookie, rewrites the

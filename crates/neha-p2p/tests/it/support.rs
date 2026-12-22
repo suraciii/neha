@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use iroh::endpoint::ConnectionError;
+use iroh::endpoint::{ApplicationClose, ConnectError, Connection, ConnectionError};
 use neha_p2p::{EndpointAddr, P2pIdentity};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use tokio::time::timeout;
@@ -30,21 +30,47 @@ pub async fn wait_until<F: Fn() -> bool>(limit: Duration, condition: F) -> Resul
     Ok(())
 }
 
-/// Asserts that the peer closed the connection with application code 403.
-pub async fn expect_closed_403(conn: &iroh::endpoint::Connection) -> Result<()> {
-    match timeout(Duration::from_secs(5), conn.closed())
-        .await
-        .context("the connection was not closed in time")?
-    {
+/// Asserts that the server closed the connection with application `code`
+/// and returns the close frame so callers can inspect its reason.
+pub async fn expect_closed(conn: &Connection, code: u32) -> Result<ApplicationClose> {
+    expect_application_close(
+        timeout(Duration::from_secs(5), conn.closed())
+            .await
+            .context("the connection was not closed in time")?,
+        code,
+    )
+}
+
+/// Asserts that the server refused a dialed connection with application
+/// `code`.
+///
+/// A refusal sent right after the handshake reaches the client either before
+/// its dial resolves (then it surfaces as a [`ConnectError`]) or afterwards
+/// (then as an application close on the returned connection).
+pub async fn expect_refused(dial: Result<Connection, ConnectError>, code: u32) -> Result<()> {
+    let error = match dial {
+        Ok(conn) => timeout(Duration::from_secs(5), conn.closed())
+            .await
+            .context("the refused connection was not closed in time")?,
+        Err(ConnectError::Connection { source, .. }) => source,
+        Err(other) => anyhow::bail!("expected a refusal with {code}, got {other:?}"),
+    };
+    expect_application_close(error, code).map(|_| ())
+}
+
+/// Asserts that `error` is the server's application close with `code` and
+/// returns the close frame so callers can inspect its reason.
+pub fn expect_application_close(error: ConnectionError, code: u32) -> Result<ApplicationClose> {
+    match error {
         ConnectionError::ApplicationClosed(close) => {
             assert_eq!(
                 close.error_code.into_inner(),
-                403,
-                "expected the connection to be closed with 403"
+                u64::from(code),
+                "expected an application close with {code}"
             );
-            Ok(())
+            Ok(close)
         }
-        other => anyhow::bail!("expected an application close with 403, got {other:?}"),
+        other => anyhow::bail!("expected an application close with {code}, got {other:?}"),
     }
 }
 

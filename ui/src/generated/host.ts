@@ -901,7 +901,49 @@ code: string,
 /**
  * How long the code stays usable, in seconds.
  */
+expires_in: number,
+/**
+ * The opaque handle the issuing Account polls for this code's state.
+ *
+ * It reveals nothing about the code and is readable only by the Account
+ * that minted it. A Space that predates the field sends none; clients
+ * then skip state polling.
+ */
+pair_id: string, };
+
+/**
+ * The state of one self-hosted direct pairing code, for the Account that
+ * minted it.
+ */
+export type DirectPairState = {
+/**
+ * `waiting`, `paired`, or `expired`.
+ *
+ * `paired` is final: a device completed the pairing. `expired` means the
+ * code lapsed unused; an unknown handle answers `404` instead, which a
+ * client may treat the same way.
+ */
+state: string,
+/**
+ * The code's remaining lifetime, in seconds; `0` once it is `expired`.
+ */
 expires_in: number, };
+
+/**
+ * A fresh relay grant for one paired device.
+ *
+ * Only a deployment whose relay issues signed tickets answers with this
+ * body; a static-token relay answers `204` and the device keeps its token.
+ */
+export type DirectRenewGrantResponse = {
+/**
+ * The `neha-grant/1:` token the device presents to the relay.
+ */
+relay_token: string,
+/**
+ * When the grant stops being accepted, in Unix seconds.
+ */
+expires_at: number, };
 
 /**
  * The answer to a request to change the Account's email address.

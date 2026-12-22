@@ -28,6 +28,9 @@ const CHANNELS = __CHANNELS__;
  *   relayUrl?: unknown,
  *   relayToken?: unknown,
  *   clearRelayToken?: unknown,
+ *   direct?: unknown,
+ *   directRelayUrl?: unknown,
+ *   directCaSha256?: unknown,
  * }} RemoteAccessInput
  *
  * @typedef {{ initial?: unknown }} LocaleOptions
@@ -168,6 +171,17 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
       if (typeof config?.relayUrl === "string") payload.relayUrl = config.relayUrl;
       if (typeof config?.relayToken === "string") payload.relayToken = config.relayToken;
       if (config?.clearRelayToken === true) payload.clearRelayToken = true;
+      // Direct access and its optional relay are the same kind of setting.
+      // Both are public addresses, never secrets. An older page omits them,
+      // which leaves the saved switch and relay in place; an empty relay
+      // address is a real value and crosses as one.
+      if (config?.direct !== undefined) payload.direct = config.direct === true;
+      if (typeof config?.directRelayUrl === "string") {
+        payload.directRelayUrl = config.directRelayUrl;
+      }
+      if (typeof config?.directCaSha256 === "string") {
+        payload.directCaSha256 = config.directCaSha256;
+      }
       return ipcRenderer.invoke(CHANNELS.remoteAccessSet, payload);
     },
     testRemoteAccess: (origin) =>

@@ -1148,6 +1148,33 @@ pub async fn connect_pair_state(
         .context("the deployment did not answer with JSON")
 }
 
+/// Reports what became of one self-hosted direct pairing code.
+///
+/// Only the session that minted the code may read it: the Space answers 404
+/// for an unknown, foreign, or already cleaned-up code, which a watcher treats
+/// as an expired code.
+pub async fn direct_pair_state(
+    credential: &HostCredential,
+    pair_id: &str,
+) -> Result<neha_host_api::routes::DirectPairState> {
+    let pair_id = path_segment(pair_id)?;
+    let response = client()
+        .get(format!(
+            "{}/api/host/direct/pair/{}",
+            credential.url, pair_id
+        ))
+        .bearer_auth(&credential.token)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
 /// Declines a pending terminal or browser sign-in.
 pub async fn deny_device(credential: &HostCredential, code: &str) -> Result<()> {
     let response = client()

@@ -606,6 +606,51 @@ pub struct DirectPairResponse {
     pub code: String,
     /// How long the code stays usable, in seconds.
     pub expires_in: u64,
+    /// The opaque handle the issuing Account polls for this code's state.
+    ///
+    /// It reveals nothing about the code and is readable only by the Account
+    /// that minted it. A Space that predates the field sends none; clients
+    /// then skip state polling.
+    #[serde(default)]
+    pub pair_id: String,
+}
+
+/// The state of one self-hosted direct pairing code, for the Account that
+/// minted it.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct DirectPairState {
+    /// `waiting`, `paired`, or `expired`.
+    ///
+    /// `paired` is final: a device completed the pairing. `expired` means the
+    /// code lapsed unused; an unknown handle answers `404` instead, which a
+    /// client may treat the same way.
+    pub state: String,
+    /// The code's remaining lifetime, in seconds; `0` once it is `expired`.
+    pub expires_in: u64,
+}
+
+/// A fresh relay grant for one paired device.
+///
+/// Only a deployment whose relay issues signed tickets answers with this
+/// body; a static-token relay answers `204` and the device keeps its token.
+#[derive(Clone, Serialize, Deserialize, TS)]
+#[ts(export_to = "host.ts")]
+pub struct DirectRenewGrantResponse {
+    /// The `neha-grant/1:` token the device presents to the relay.
+    pub relay_token: String,
+    /// When the grant stops being accepted, in Unix seconds.
+    pub expires_at: u64,
+}
+
+impl std::fmt::Debug for DirectRenewGrantResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The relay token is a way in and never belongs in a log line.
+        f.debug_struct("DirectRenewGrantResponse")
+            .field("relay_token", &"<redacted>")
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
 }
 
 /// The state of one desktop pairing nonce.
@@ -690,7 +735,7 @@ pub struct BrowserConnectPolled {
 
 #[cfg(test)]
 mod tests {
-    use super::BrowserConnectStart;
+    use super::{BrowserConnectStart, DirectPairResponse, DirectRenewGrantResponse};
 
     #[test]
     fn browser_connect_start_debug_redacts_the_space_invitation() {
@@ -704,5 +749,33 @@ mod tests {
         assert!(debug.contains("<redacted>"), "{debug}");
         assert!(debug.contains("pair-nonce"), "{debug}");
         assert!(debug.contains("desktop"), "{debug}");
+    }
+
+    /// A Space that predates the pairing handle sends no `pair_id`; the
+    /// client then reads an empty handle and skips state polling instead of
+    /// failing to decode the code it asked for. The wire decode itself is
+    /// exercised where a JSON decoder is available, in the deployment's
+    /// direct-access tests.
+    #[test]
+    fn a_direct_pair_response_carries_its_pair_id() {
+        let minted = DirectPairResponse {
+            code: "neha-connect/1:abc".to_owned(),
+            expires_in: 600,
+            pair_id: "handle".to_owned(),
+        };
+        assert_eq!(minted.pair_id, "handle");
+        assert_eq!(minted.code, "neha-connect/1:abc");
+    }
+
+    #[test]
+    fn a_renewed_grant_debug_redacts_the_relay_token() {
+        let grant = DirectRenewGrantResponse {
+            relay_token: "neha-grant/1:secret".to_owned(),
+            expires_at: 42,
+        };
+        let debug = format!("{grant:?}");
+        assert!(!debug.contains("secret"), "{debug}");
+        assert!(debug.contains("<redacted>"), "{debug}");
+        assert!(debug.contains("42"), "{debug}");
     }
 }

@@ -20,6 +20,7 @@ public final class NativeDirectBridgeFacadeTest {
         static String identityPath;
         static String relayToken;
         static String targetJson;
+        static String grantTargetJson;
         static int stops;
         static int forgets;
         static String forgottenPath;
@@ -44,6 +45,12 @@ public final class NativeDirectBridgeFacadeTest {
             stops++;
         }
 
+        public static String applyGrant(String targetJson, String relayToken) {
+            FakeNative.grantTargetJson = targetJson;
+            FakeNative.relayToken = relayToken;
+            return "{\"updated\":true}";
+        }
+
         public static String status() {
             return "{\"state\":\"test\"}";
         }
@@ -63,6 +70,7 @@ public final class NativeDirectBridgeFacadeTest {
             identityPath = null;
             relayToken = null;
             targetJson = null;
+            grantTargetJson = null;
             stops = 0;
             forgets = 0;
             forgottenPath = null;
@@ -107,6 +115,9 @@ public final class NativeDirectBridgeFacadeTest {
 
         facade.stop();
         assertEquals("{\"state\":\"test\"}", facade.status());
+        facade.applyGrant("{\"endpoint_id\":\"key\"}", "neha-grant/1:renewed");
+        assertEquals("{\"endpoint_id\":\"key\"}", FakeNative.grantTargetJson);
+        assertEquals("neha-grant/1:renewed", FakeNative.relayToken);
         facade.forgetPeer("/private/identity");
         assertEquals(1, FakeNative.stops);
         assertEquals(1, FakeNative.forgets);

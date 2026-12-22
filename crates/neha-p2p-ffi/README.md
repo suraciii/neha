@@ -21,6 +21,7 @@ The Java shell should call the stable JVM facade
 | `pair(String, String, String, String)` | `pairConnectCode` | Pair with a Space and return JSON; `relayToken` is nullable in Kotlin |
 | `start(String, String)` | `startBridge` | Start one bridge and return JSON |
 | `stop()` | `stopBridge` | Stop the process-wide bridge |
+| `applyGrant(String, String)` | `applyRelayGrant` | Hand a renewed relay grant to the running bridge |
 | `status()` | `bridgeStatus` | Return bridge status JSON |
 | `forget(String)` | `forgetPeer` | Stop a matching bridge and delete its identity file |
 
@@ -93,6 +94,32 @@ The shell sets `gate_cookie` on the exact bridge origin with `CookieManager`
 before loading `url`. Requests without the gate cookie receive HTTP 403 before
 any tunnel opens. The gate value changes on every start.
 
+### `applyGrant(targetJson, relayToken)`
+
+A Space behind a signed-ticket relay hands a paired device a `neha-grant/1:`
+grant that lasts 30 days. Inside its last ten days the shell asks the Space
+for a new one through the running bridge (`POST /api/host/direct/renew-grant`
+with the gate cookie and the paired session; the answer is
+`{"relay_token":"neha-grant/1:...","expires_at":<unix_secs>}`, or `204` when
+the relay does not use signed tickets), saves it into its record, and hands
+it here. `targetJson` is the saved `direct` object and `relayToken` the
+renewed grant it carries; the two must agree, so the record the shell saved
+and the grant the bridge dials with are one fact. The endpoint keeps its
+connections and addresses; its next relay (re)connection presents the new
+token, so the bridge survives the old grant's expiry without a restart.
+Success:
+
+```json
+{"updated": true}
+```
+
+`{"updated":false,"reason":"no_bridge"}` means no bridge runs, and
+`"another_space"` that the running bridge serves another Space; the saved
+record is still updated for the next start. Only a token that parses as a
+grant is accepted, and only when it is the grant the target carries
+(`InvalidArgument` otherwise); a target without a relay is refused
+(`InvalidTarget`).
+
 ### `stop()`, `status()`, and `forget(identityPath)`
 
 `stop` is idempotent. Status is `{"running":false}` or
@@ -114,8 +141,9 @@ saved direct target and session token remain under shell control.
 - The local gate cookie is a fresh capability for each bridge start. The shell
   must treat it as a secret and must not log or persist it.
 - Relay credentials are optional for pure-LAN Spaces. A relay peer grant issued
-  by the Space expires after 30 days; after expiry the user must pair again to
-  obtain a fresh grant.
+  by the Space expires after 30 days; the shell renews it through the Space
+  before then and applies the renewed one with `applyGrant`. Without a renewal
+  the user must pair again after expiry.
 
 ## Build and regenerate bindings
 
@@ -171,7 +199,9 @@ cp crates/neha-p2p-ffi/android/kotlin/ai/neha/android/p2p/neha_p2p_ffi.kt \
   one, and lifecycle/background policy belongs to the shell.
 - The library does not persist direct targets, reconnect automatically, or run
   a background service. The shell owns saved Spaces and process lifecycle.
-- A 30-day relay grant cannot be renewed locally; pair again after expiry.
+- A 30-day relay grant is renewed by the shell, which asks the Space through
+  the running bridge and applies the answer with `applyGrant`; this library
+  never carries the paired session and so never asks the Space itself.
 - The Android shell currently passes no static relay token. A static-`token`
   relay is therefore not supported on Android in this milestone.
 - The local bridge serves one ordinary HTTP/1.1 request per local connection

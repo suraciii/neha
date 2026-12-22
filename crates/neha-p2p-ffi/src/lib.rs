@@ -12,7 +12,9 @@
 //!   `_neha_bridge_gate` cookie; [`bridge_status`] and [`stop_bridge`] observe
 //!   and end it;
 //! * [`forget_peer`] stops a bridge that uses the given identity and deletes
-//!   that identity file.
+//!   that identity file;
+//! * [`apply_relay_grant`] hands a renewed relay grant to the running bridge
+//!   without restarting it.
 //!
 //! All functions block while they work (pairing for up to 30 seconds) and
 //! must be called off the Android main thread. The shell owns the identity
@@ -102,4 +104,25 @@ pub fn bridge_status() -> String {
 #[uniffi::export]
 pub fn forget_peer(identity_path: String) -> Result<String, FfiError> {
     runtime::block_on(runtime::forget_peer(&identity_path))
+}
+
+/// Replaces the relay grant the running bridge for `target_json` dials its
+/// relay with.
+///
+/// A Space behind a signed-ticket relay hands a paired device a grant that
+/// lasts a month. When it is close to expiry the shell asks the Space for a
+/// new one through the running bridge (`POST /api/host/direct/renew-grant`
+/// with the bridge gate cookie and the paired session), saves it, and hands
+/// it here. The endpoint keeps its connections; its next relay (re)connection
+/// presents the new token.
+///
+/// `target_json` is the saved `direct` object and `relay_token` the renewed
+/// `neha-grant/1:` token it carries; the two must agree, so the record the
+/// shell saved and the grant the bridge dials with are one fact. Returns
+/// `{"updated":true}`, or `{"updated":false,"reason":"no_bridge"}` when no
+/// bridge runs and `"another_space"` when it runs for another Space. Nothing
+/// is written to disk, and the token never reaches an error or a log.
+#[uniffi::export]
+pub fn apply_relay_grant(target_json: String, relay_token: String) -> Result<String, FfiError> {
+    runtime::block_on(runtime::apply_relay_grant(&target_json, &relay_token))
 }

@@ -864,11 +864,17 @@ function createRemoteAccessShell({ ctx, electron, lib }) {
    * navigation, which the web client reads at mount. A fresh Space's `/setup`
    * page keeps its own bootstrap token instead: setup comes first.
    *
+   * Direct access pairs a device over the encrypted tunnel with no web
+   * address, so the dialog opens with Remote Access off as long as Direct
+   * access is on. With both off there is nothing a phone could reach, and the
+   * action says so instead of opening a dialog no phone can answer.
+   *
    * Every refusal is reported as `{ ok: false, message }` so the trusted page
    * can explain it instead of assuming the dialog opened.
    */
   async function connectPhoneFromMenu() {
-    if (!selection.remoteAccessConfig(ctx.model).enabled) {
+    const config = selection.remoteAccessConfig(ctx.model);
+    if (!config.enabled && !config.direct) {
       return { ok: false, message: "Remote Access is off." };
     }
     const status = remoteAccessStatus();

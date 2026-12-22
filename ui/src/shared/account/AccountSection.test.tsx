@@ -997,6 +997,31 @@ describe("AccountSection Local loopback mode", () => {
       "Set a password so you can sign in from another browser with this username and password.",
     );
   });
+
+  it("opens the Connect phone subview on a direct-only Space the shell asked for", async () => {
+    const mint = vi.spyOn(api, "directPair").mockResolvedValue({
+      code: "neha-connect/1:AQDtSSjGKNHCxurpAziQWZVhKVknOlxj-TY2wUYUrIc30QE",
+      expires_in: 600,
+      pair_id: "pair-1",
+    });
+    const webPair = vi.spyOn(api, "connectPair");
+    vi.spyOn(api, "directPairState").mockResolvedValue({ state: "waiting", expires_in: 590 });
+    const onHead = vi.fn();
+    const view = renderSection(
+      { ...soloLocalDeployment, direct_access: true },
+      { onHead, autoOpenPhoneConnect: true },
+    );
+    await settle();
+
+    // The pane replaces the Account body the way the web pairing does, and
+    // mints a direct code rather than asking for a web address.
+    expect(view.container.querySelector(".phone-connect-page")).toBeTruthy();
+    expect(view.container.querySelector(".settings-account__group")).toBeNull();
+    expect(mint).toHaveBeenCalledOnce();
+    expect(webPair).not.toHaveBeenCalled();
+    expect(onHead).toHaveBeenCalled();
+    expect(view.queryByText(/Remote access is off/)).toBeNull();
+  });
 });
 
 describe("AccountSection sign-out self-lockout guard", () => {

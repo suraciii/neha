@@ -8,7 +8,7 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::{ConnectInfo, State};
 use axum::http::header::{HOST, LOCATION, ORIGIN, REFERER};
-use axum::http::{HeaderValue, Request, StatusCode};
+use axum::http::{HeaderValue, Method, Request, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use neha::id::Id;
@@ -134,6 +134,27 @@ impl DeploymentRuntime {
                 }
             },
         ))
+    }
+
+    /// Returns the router a Remote Local Computer's `neha-computer/1` streams
+    /// serve: the peer router behind [`computer_peer_path_allowed`], so a
+    /// paired Computer reaches the Computer channel and the Bot Shell and
+    /// nothing else of the deployment.
+    pub(in crate::runtime) fn computer_peer_router(
+        self: &Arc<Self>,
+        internal_origin: &str,
+        peer_origin: &str,
+    ) -> Router {
+        self.peer_router(internal_origin, peer_origin)
+            .layer(middleware::from_fn(
+                |request: Request<Body>, next: Next| async move {
+                    if computer_peer_path_allowed(request.method(), request.uri().path()) {
+                        next.run(request).await
+                    } else {
+                        StatusCode::FORBIDDEN.into_response()
+                    }
+                },
+            ))
     }
 
     /// The explicit readiness answer before the default Space exists.
@@ -788,6 +809,29 @@ fn internal_space_id(path: &str) -> Option<Id> {
         .and_then(|(id, _)| id.parse::<Id>().ok())
 }
 
+/// Whether a `neha-computer/1` peer may reach one request path: the Computer
+/// channel, the Space socket, Chat and File downloads, and the Bot Shell.
+///
+/// `POST /api/host/direct/renew-grant` is the one deliberate exception
+/// outside those routes. A Remote Local Computer renews its relay grant
+/// through its active bridge, and that bridge speaks only this ALPN; the
+/// route itself demands the peer transport, an active pairing row, and the
+/// Computer's own credential, and returns only that peer's grant, so it opens
+/// nothing else on the Host API. Every other path, including the rest of
+/// `/api/host/*`, `/api/login*`, `/api/space/*`, and `/api/computer/ticket`,
+/// answers `403` before any Host or Space route runs.
+pub(crate) fn computer_peer_path_allowed(method: &Method, path: &str) -> bool {
+    let segments: Vec<&str> = path.split('/').skip(1).collect();
+    match segments.as_slice() {
+        ["api", "computer", "socket" | "screen"] | ["api", "socket"] => true,
+        ["api", "chats", chat, "files"] => !chat.is_empty(),
+        ["api", "files", id] => !id.is_empty(),
+        ["api", "bot", ..] => true,
+        ["api", "host", "direct", "renew-grant"] => *method == Method::POST,
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod channel_inbound_route_tests {
     use std::net::SocketAddr;
@@ -978,6 +1022,145 @@ mod channel_inbound_route_tests {
             send(&hosting, &path, inbound_body(Id::new())).await,
             StatusCode::MISDIRECTED_REQUEST,
         );
+    }
+}
+
+#[cfg(test)]
+mod computer_peer_router_tests {
+    use std::net::SocketAddr;
+
+    use axum::body::Body;
+    use axum::extract::ConnectInfo;
+    use axum::http::header::HOST;
+    use axum::http::{Method, Request, StatusCode};
+    use neha_space::config::Storage;
+
+    use super::*;
+
+    /// A Local single-Space deployment with no Space opened yet: the Computer
+    /// channel's own routes answer from it, while every refused path never
+    /// gets that far.
+    async fn local_hosting(directory: &std::path::Path) -> Arc<DeploymentRuntime> {
+        let store = HostStore::open(directory).await.expect("the Host store");
+        Hosting::for_test(
+            Config {
+                root: directory.to_path_buf(),
+                storage: Storage::Local,
+                domain: "localhost".to_owned(),
+                origin: "http://localhost".to_owned(),
+                external_origin: None,
+                ui: None,
+                multi_space: false,
+                worker_config: None,
+                mailer: None,
+            },
+            store,
+        )
+    }
+
+    async fn send(
+        router: &Router,
+        method: &Method,
+        path: &str,
+        peer_origin: &str,
+    ) -> (StatusCode, String) {
+        let mut request = Request::builder()
+            .method(method.clone())
+            .uri(path)
+            .header(HOST, peer_origin)
+            .body(Body::empty())
+            .expect("the request");
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40_003))));
+        let response = router
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("the router answers");
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .expect("the body");
+        (status, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    /// The whitelist is a path decision; the table pins both sides of it,
+    /// including the single renewal exception and its method.
+    #[test]
+    fn computer_peer_paths_admit_the_channel_and_refuse_everything_else() {
+        for path in [
+            "/api/computer/socket",
+            "/api/computer/screen",
+            "/api/socket",
+            "/api/chats/abc/files",
+            "/api/files/abc",
+            "/api/bot",
+            "/api/bot/messages",
+            "/api/bot/files/abc",
+        ] {
+            assert!(
+                computer_peer_path_allowed(&Method::GET, path),
+                "{path} belongs to the Computer channel"
+            );
+        }
+        for (method, path) in [
+            (Method::GET, "/api/host/direct/renew-grant"),
+            (Method::GET, "/api/host/config"),
+            (Method::POST, "/api/host/config"),
+            (Method::POST, "/api/host/direct/pair"),
+            (Method::POST, "/api/host/login"),
+            (Method::POST, "/api/login"),
+            (Method::POST, "/api/computer/ticket"),
+            (Method::GET, "/api/space/bootstrap"),
+            (Method::GET, "/api/socket/"),
+            (Method::GET, "/api/chats/files"),
+            (Method::GET, "/api/chats/a/b/files"),
+            (Method::GET, "/api/files"),
+            (Method::GET, "/api//socket"),
+            (Method::GET, "/"),
+            (Method::GET, "/healthz"),
+        ] {
+            assert!(
+                !computer_peer_path_allowed(&method, path),
+                "{} {path} stays behind the whitelist",
+                method
+            );
+        }
+        assert!(
+            computer_peer_path_allowed(&Method::POST, "/api/host/direct/renew-grant"),
+            "the renewal route is the one exception, for POST only"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_computer_peer_router_refuses_the_host_api_and_sign_in_before_any_route_runs() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let hosting = local_hosting(directory.path()).await;
+        let internal_origin = hosting.cp.public_origin();
+        let peer_origin = "https://0123456789abcdef.p2p.neha.invalid";
+        let router = hosting.computer_peer_router(&internal_origin, peer_origin);
+        for (method, path) in [
+            (Method::GET, "/api/host/config"),
+            (Method::POST, "/api/host/config"),
+            (Method::POST, "/api/host/direct/pair"),
+            (Method::POST, "/api/host/login"),
+            (Method::POST, "/api/login"),
+            (Method::GET, "/api/space/bootstrap"),
+            (Method::POST, "/api/computer/ticket"),
+        ] {
+            let (status, body) = send(&router, &method, path, peer_origin).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}");
+            assert!(
+                body.is_empty(),
+                "{method} {path} never reached a route: {body}"
+            );
+        }
+        // The path table above proves the Computer channel passes the
+        // whitelist; this router fixture has no P2P transport marker, so the
+        // Space's own guard is expected to refuse a bare request. The real
+        // `ALPN_COMPUTER` transport path is exercised in
+        // `runtime::direct::tests` with a live P2P server.
     }
 }
 

@@ -86,7 +86,11 @@ function bridgeSpawner({ fail = false } = {}) {
     const paired = entry.codeFile !== null;
     setImmediate(() => {
       if (paired) {
-        fs.writeFileSync(entry.stateFile, JSON.stringify({ endpoint_id: SLUG }), { mode: 0o600 });
+        fs.writeFileSync(
+          entry.stateFile,
+          JSON.stringify({ endpoint_id: SLUG, cookie_name: "neha_host" }),
+          { mode: 0o600 },
+        );
       }
       port += 1;
       const descriptor = {
@@ -226,7 +230,10 @@ test("pairs a direct Space, sets exact-origin bridge cookies, and restarts from 
   const stateFile = path.join(directDir, `${SLUG}.state.json`);
   assert.equal(fs.existsSync(stateFile), true);
   if (process.platform !== "win32") assert.equal(fs.statSync(stateFile).mode & 0o777, 0o600);
-  assert.deepEqual(fs.readdirSync(directDir), [`${SLUG}.state.json`]);
+  const sessionFile = path.join(directDir, `${SLUG}.session`);
+  assert.deepEqual(fs.readdirSync(directDir).sort(), [`${SLUG}.session`, `${SLUG}.state.json`]);
+  assert.equal(fs.readFileSync(sessionFile, "utf8"), "host-session-token");
+  if (process.platform !== "win32") assert.equal(fs.statSync(sessionFile).mode & 0o777, 0o600);
 
   const saved = context.model.remotes[0];
   assert.equal(saved.url, SPACE_URL);
@@ -289,6 +296,8 @@ test("pairs a direct Space, sets exact-origin bridge cookies, and restarts from 
   assert.equal(spawner.spawns.length, 2);
   const second = spawner.spawns[1];
   assert.equal(second.codeFile, null);
+  assert.equal(second.options.env.NEHA_DIRECT_SESSION_FILE, sessionFile);
+  assert.equal(fs.readFileSync(sessionFile, "utf8"), "host-session-token");
   const secondBridge = second.args.indexOf("bridge");
   assert.ok(secondBridge >= 0);
   assert.deepEqual(second.args.slice(secondBridge), [
@@ -321,6 +330,7 @@ test("pairs a direct Space, sets exact-origin bridge cookies, and restarts from 
   assert.equal(spawner.spawns[2].child.killed, true);
   assert.equal(context.hasDirectBridges(), false);
   assert.equal(fs.existsSync(stateFile), false);
+  assert.equal(fs.existsSync(sessionFile), false);
   assert.equal(fs.existsSync(path.join(directDir, `${SLUG}.descriptor.json`)), false);
   assert.equal(context.model.remotes.length, 0);
   assert.deepEqual(partition.cookies.size, 0, "removal clears the Space's partition cookies");

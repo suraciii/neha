@@ -476,3 +476,83 @@ fn bridge_lifecycle_and_forget_peer_manage_the_identity_files() {
         "a bad target never creates an identity"
     );
 }
+
+#[test]
+fn a_renewed_relay_grant_reaches_the_running_bridge_of_its_space() {
+    // This thread owns no tokio runtime, which is the Android calling path.
+    let _guard = bridge_lock();
+    let dir = tempfile::tempdir().unwrap();
+    let identity_path = dir.path().join("a.key");
+    let identity = identity_path.to_str().unwrap().to_owned();
+    let grant = || {
+        neha_p2p::PeerGrant::issue_until(
+            &P2pIdentity::from_bytes([31; 32]).secret_key(),
+            1_800_000_000 + 30 * 24 * 60 * 60,
+            [3; 16],
+        )
+        .encode_token()
+    };
+    let relay_target = |seed: u8| {
+        json!({
+            "endpoint_id": label(&P2pIdentity::from_bytes([seed; 32])),
+            "hints": ["127.0.0.1:9"],
+            "relay_url": "https://relay.invalid:8443/",
+            "qad_port": 443,
+            "relay_token": grant(),
+        })
+        .to_string()
+    };
+
+    // Without a bridge there is nothing to apply to, and that is not an error.
+    let answer: Value =
+        serde_json::from_str(&neha_p2p_ffi::apply_relay_grant(relay_target(31), grant()).unwrap())
+            .unwrap();
+    assert_eq!(answer, json!({"updated": false, "reason": "no_bridge"}));
+    // Only a grant is applied, and a refusal never echoes what was passed in.
+    let error =
+        neha_p2p_ffi::apply_relay_grant(relay_target(31), "static-relay-token".into()).unwrap_err();
+    assert!(
+        matches!(error, neha_p2p_ffi::FfiError::InvalidArgument { .. }),
+        "{error}"
+    );
+    assert!(!error.to_string().contains("static-relay-token"), "{error}");
+    // A grant other than the one the target saved never reaches the bridge.
+    let other = neha_p2p::PeerGrant::issue_until(
+        &P2pIdentity::from_bytes([31; 32]).secret_key(),
+        1_800_000_000 + 30 * 24 * 60 * 60,
+        [4; 16],
+    )
+    .encode_token();
+    assert!(matches!(
+        neha_p2p_ffi::apply_relay_grant(relay_target(31), other.clone()),
+        Err(neha_p2p_ffi::FfiError::InvalidArgument { .. })
+    ));
+    let lan_only = json!({
+        "endpoint_id": label(&P2pIdentity::from_bytes([31; 32])),
+        "hints": ["127.0.0.1:9"],
+    })
+    .to_string();
+    assert!(matches!(
+        neha_p2p_ffi::apply_relay_grant(lan_only, grant()),
+        Err(neha_p2p_ffi::FfiError::InvalidTarget { .. })
+    ));
+
+    // The running bridge takes the renewed grant in place: same bridge, no restart.
+    let started: Value =
+        serde_json::from_str(&neha_p2p_ffi::start_bridge(relay_target(31), identity).unwrap())
+            .unwrap();
+    let answer: Value =
+        serde_json::from_str(&neha_p2p_ffi::apply_relay_grant(relay_target(31), grant()).unwrap())
+            .unwrap();
+    assert_eq!(answer, json!({"updated": true}));
+    let status: Value = serde_json::from_str(&neha_p2p_ffi::bridge_status()).unwrap();
+    assert_eq!(status["url"], started["url"]);
+    assert_eq!(status["running"], true);
+    // A grant for another Space never reaches this bridge.
+    let answer: Value =
+        serde_json::from_str(&neha_p2p_ffi::apply_relay_grant(relay_target(32), grant()).unwrap())
+            .unwrap();
+    assert_eq!(answer, json!({"updated": false, "reason": "another_space"}));
+    neha_p2p_ffi::stop_bridge();
+    assert_port_closed(port_of(started["url"].as_str().unwrap()));
+}

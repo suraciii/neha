@@ -68,6 +68,8 @@ use computer_socket::{computer_screen, computer_socket};
 pub(crate) use computer_socket::{
     pause_attach_for_test, pause_claim_for_test, pause_inherit_for_test, pause_restate_for_test,
 };
+#[doc(hidden)]
+pub use direct::direct_peers_notify;
 pub use directory::{SpaceDirectory, SpaceDirectoryError, SpaceTransferLock};
 pub use directory::{
     SpaceDirectoryInvitation, SpaceDirectoryInvitationCreated, SpaceDirectoryInvitationUrl,
