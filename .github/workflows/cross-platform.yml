@@ -2,16 +2,21 @@ name: Cross-platform
 
 # Platform verification for macOS, Windows, and MSRV. Every pull request,
 # merge-queue group, and main push runs the classifier and only the affected
-# platform jobs. `Platform checks` is the required aggregate job: Preflight
-# must succeed and every platform job must succeed or be skipped by its own
-# preflight output. The macOS and Windows jobs always run their platform
-# workspace compile and tests when selected; the headless frame probe runs only
-# when the classifier's `platform_runtime` output is true, using the lightweight
-# `headless_screen_probe` example from `neha-computer` so scarce macOS runners
-# are not held for four extra minutes during main merge bursts (`nightly.yml`
-# owns full macOS/Windows `neha` binary builds and packaging). Keeping this in
-# its own workflow and concurrency group means those runners never stall main's
-# Linux checks, Tests, or Cargo cache updates in ci.yml.
+# platform jobs. `Windows check` and `Minimum supported Rust` run on pull
+# requests, merge-queue groups, and main pushes whenever selected; `macOS check`
+# runs on main pushes and manual dispatches whenever `platform` is true, and on
+# pull requests only when the `run-macos` label is already attached when opened,
+# pushed, or reopened, so scarce GitHub-hosted macOS arm64 runners do not block
+# everyday pull requests. `Platform checks` is the required aggregate job:
+# Preflight must succeed and every platform job must succeed or be skipped by
+# its own preflight output. The macOS and Windows jobs always run their
+# platform workspace compile and tests when selected; the headless frame probe
+# runs only when the classifier's `platform_runtime` output is true, using the
+# lightweight `headless_screen_probe` example from `neha-computer` so scarce
+# macOS runners are not held for four extra minutes during main merge bursts
+# (`nightly.yml` owns full macOS/Windows `neha` binary builds and packaging).
+# Keeping this in its own workflow and concurrency group means those runners
+# never stall main's Linux checks, Tests, or Cargo cache updates in ci.yml.
 on:
   push:
     branches: [main]
@@ -43,6 +48,7 @@ jobs:
       desktop: ${{ steps.classify.outputs.desktop }}
       platform: ${{ steps.classify.outputs.platform }}
       platform_runtime: ${{ steps.classify.outputs.platform_runtime }}
+      macos: ${{ steps.classify.outputs.macos }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,15 +61,18 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           HEAD_SHA: ${{ github.sha }}
           MERGE_BASE: ${{ github.event.merge_group.base_sha }}
+          FORCE_MACOS: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-macos') }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          out="$RUNNER_TEMP/ci-changes.out"
+          : > "$out"
           case "$EVENT_NAME" in
             pull_request)
               python3 scripts/ci_changes.py \
                 --base HEAD^1 --head HEAD --require-merge-head \
-                --github-output "$GITHUB_OUTPUT"
+                --github-output "$out"
               ;;
             push)
               # Diff against the last successful cross-platform main run rather
@@ -78,26 +87,40 @@ jobs:
                 python3 scripts/ci_changes.py \
                   --base "$last" --head "$HEAD_SHA" \
                   --force-platform-runtime \
-                  --github-output "$GITHUB_OUTPUT"
+                  --github-output "$out"
               else
                 python3 scripts/ci_changes.py --all --force-platform-runtime \
-                  --github-output "$GITHUB_OUTPUT"
+                  --github-output "$out"
               fi
               ;;
             merge_group)
               python3 scripts/ci_changes.py \
                 --base "$MERGE_BASE" --head "$HEAD_SHA" \
-                --github-output "$GITHUB_OUTPUT"
+                --github-output "$out"
               ;;
             *)
-              python3 scripts/ci_changes.py --all --github-output "$GITHUB_OUTPUT"
+              python3 scripts/ci_changes.py --all --github-output "$out"
               ;;
           esac
+          cat "$out" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            if [ "$FORCE_MACOS" = "true" ]; then
+              echo "macos=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "macos=false" >> "$GITHUB_OUTPUT"
+            fi
+          elif [ "$EVENT_NAME" = "merge_group" ]; then
+            echo "macos=false" >> "$GITHUB_OUTPUT"
+          elif grep -qx 'platform=true' "$out"; then
+            echo "macos=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "macos=false" >> "$GITHUB_OUTPUT"
+          fi
 
   macos:
     name: macOS check
     needs: preflight
-    if: needs.preflight.outputs.platform == 'true'
+    if: needs.preflight.outputs.macos == 'true'
     runs-on: macos-latest
     timeout-minutes: 35
     env:
@@ -296,10 +319,10 @@ jobs:
         run: cargo check --locked --workspace
 
   # Required gate aggregating the platform jobs. Keeps the branch-protection
-  # check stable while each platform job still skips cleanly when its changed
-  # paths do not select it. A skipped job only passes when its own preflight
-  # condition was false; a failed or cancelled job, or a failed Preflight,
-  # always fails this gate.
+  # check stable while each platform job still skips cleanly when Preflight does
+  # not select it. A skipped job only passes when its own preflight condition
+  # was false; a failed or cancelled job, or a failed Preflight, always fails
+  # this gate.
   platform-checks:
     name: Platform checks
     needs: [preflight, macos, windows, msrv]
@@ -314,6 +337,7 @@ jobs:
           DESKTOP: ${{ needs.preflight.outputs.desktop }}
           RUST: ${{ needs.preflight.outputs.rust }}
           PLATFORM_RUNTIME: ${{ needs.preflight.outputs.platform_runtime }}
+          MACOS: ${{ needs.preflight.outputs.macos }}
           MACOS_RESULT: ${{ needs.macos.result }}
           WINDOWS_RESULT: ${{ needs.windows.result }}
           MSRV_RESULT: ${{ needs.msrv.result }}
@@ -327,7 +351,8 @@ jobs:
             "platform:$PLATFORM" \
             "desktop:$DESKTOP" \
             "rust:$RUST" \
-            "platform_runtime:$PLATFORM_RUNTIME"; do
+            "platform_runtime:$PLATFORM_RUNTIME" \
+            "macos:$MACOS"; do
             name="${pair%%:*}"
             value="${pair#*:}"
             case "$value" in
@@ -338,8 +363,7 @@ jobs:
                 ;;
             esac
           done
-          expected_macos=false
-          if [ "$PLATFORM" = "true" ]; then expected_macos=true; fi
+          expected_macos="$MACOS"
           expected_windows=false
           if [ "$PLATFORM" = "true" ] || [ "$DESKTOP" = "true" ]; then expected_windows=true; fi
           expected_msrv=false

@@ -86,11 +86,10 @@ ARCH_SCRIPTS = {
 # Paths that change the `neha` binary or its platform runtime behaviour: the
 # crates it is built from (including the domain library's Computer runtime
 # seam), the build and toolchain configuration, and the headless probe itself.
-# The macOS and Windows jobs run their workspace compile and platform tests for
-# every Rust change, but only build the binary and probe headless capture when
-# `platform_runtime` is true. Pure service crates (neha-space, neha-host,
-# neha-gateway, and the like) stay false; unknown paths and full runs fail
-# closed to true.
+# When selected, the macOS and Windows jobs run their workspace compile and
+# platform tests, and only build the binary probe when `platform_runtime` is
+# true. Pure service crates (neha-space, neha-host, neha-gateway, and the like)
+# stay false; unknown paths and full runs fail closed to true.
 PLATFORM_RUNTIME_CRATE_PREFIXES = (
     "crates/neha/",
     "crates/neha-computer/",
