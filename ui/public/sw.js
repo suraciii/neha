@@ -6,7 +6,7 @@
  * served from the cache first, and a stable name revalidates.
  */
 
-const SHELL = "neha-shell-v10";
+const SHELL = "neha-shell-v11";
 let retiredForHostRoot = false;
 
 // Web Push payloads carry what happened, not a sentence: the device picks the
@@ -208,7 +208,9 @@ self.addEventListener("install", (event) => {
         "/sprite.svg",
         "/theme-boot.js",
         "/fonts/GeistMono-latin.woff2",
-        "/fonts/NotoSansSC-subset.woff2",
+        "/fonts/NehaSansSC-Regular-core.woff2",
+        "/fonts/NehaSansSC-Medium-core.woff2",
+        "/fonts/NehaSansSC-SemiBold-core.woff2",
         "/fonts/Inter-latin.woff2",
         "/favicon.ico",
         "/icons/icon-192.png",

@@ -3376,9 +3376,9 @@ describe("the stylesheet invariants", () => {
   });
 
   it("keeps font weight on the 400/500/600 scale", () => {
-    // The bundled Chinese face carries 400; intermediate or synthetic weights
-    // blur the hierarchy, so every style rule stays on the strict
-    // {400, 500, 600, inherit} allowlist (excluding @font-face declarations).
+    // The bundled Chinese face carries 400, 500, and 600; intermediate or
+    // synthetic weights blur the hierarchy, so every style rule stays on the
+    // strict {400, 500, 600, inherit} allowlist (excluding @font-face rules).
     expect(fontWeightFindings(flat)).toEqual([]);
 
     const fixture = fixtureEntries(`

@@ -2,6 +2,7 @@
    token list both themes share, the reset, the visual primitives, and the
    last-layer rules the page layers must not reopen. */
 @import "./layers.css";
+@import "./fonts.css";
 @import "./tokens.css";
 @import "./reset.css";
 @import "./primitives.css";
