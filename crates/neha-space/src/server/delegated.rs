@@ -484,6 +484,10 @@ impl SpaceServer {
         // Revoke command sockets before any cleanup that can wait on a screen
         // guard or a Record append. A stalled release must not leave a departed
         // Member's command socket usable while cleanup is pending.
+        // A paired Client may never have opened a socket and therefore never
+        // entered the session fanout. Withdraw every peer owned by the Account
+        // first; the ledger also covers a failed database stamp.
+        self.revoke_p2p_peers_for_owner(account).await?;
         self.session_liveness.evict_account(account);
         let sessions = self.fanout.sessions_for_account(account);
         for session in sessions {

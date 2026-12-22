@@ -56,6 +56,11 @@ fn peer_is_withdrawn(peer: &P2pPeer) -> bool {
             .map(|computers| computers.contains(&computer))
             .unwrap_or(true)
     });
+    // Session and Computer ids are never reused, so their ledger entries stay
+    // for the process lifetime: that also covers a pair that inserts an active
+    // row after the revocation stamp. An Account id can be reused when a
+    // Member rejoins, so owners are expanded into per-peer ids below instead
+    // of keeping a permanent owner marker.
     session_withdrawn || computer_withdrawn
 }
 
@@ -256,6 +261,36 @@ impl SpaceServer {
                 "this endpoint is already paired as a different kind of device",
             ));
         }
+        Ok(())
+    }
+
+    /// Stamps every active Client peer owned by one Account as revoked.
+    ///
+    /// A Member leaving may have paired Clients that never opened a socket and
+    /// are absent from the session fanout; the account-wide stamp closes those
+    /// too. The ledger is updated first so the transport withdraws even when
+    /// this database write fails.
+    pub(crate) async fn revoke_p2p_peers_for_owner(&self, owner: Id) -> Result<(), ApiError> {
+        // Expand the Account into its current peers' non-reused Session and
+        // Computer ids before stamping. A Member who leaves and rejoins keeps
+        // the same local Account id, so the owner id itself must not become a
+        // permanent revocation marker.
+        let peers = self.store.p2p_peers().await.map_err(store_error)?;
+        for peer in peers
+            .into_iter()
+            .filter(|peer| peer.owner_user_id == owner && peer.revoked_at.is_none())
+        {
+            if let Some(session) = peer.session_id {
+                note_revoked_session(session);
+            }
+            if let Some(computer) = peer.computer_id {
+                note_revoked_computer(computer);
+            }
+        }
+        self.store
+            .revoke_p2p_peers_for_owner(owner, Timestamp::now())
+            .await
+            .map_err(store_error)?;
         Ok(())
     }
 

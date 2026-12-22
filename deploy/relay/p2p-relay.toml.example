@@ -60,10 +60,12 @@ mode = "token"
 token_file = "tokens.txt"
 # tokens = ["<64-hex-random-token>"]
 
-# Signed-ticket alternative (bootstrap only: the relay admits a ticket nonce for
-# one endpoint until the ticket expires; the same endpoint may reconnect with
-# it, any other endpoint replaying it is denied). Use the Space's P2P endpoint
-# id (the public key printed for the Space, base32 or hex):
+# Signed-ticket alternative: a connect code carries a 10-minute bootstrap
+# ticket and a completed pair receives a 30-day PeerGrant from the same Space
+# key. The relay binds each credential nonce to one endpoint until it expires;
+# the same endpoint may reconnect, any other endpoint replaying it is denied.
+# Use the Space's P2P endpoint id (the public key printed for the Space, base32
+# or hex):
 #
 # [access]
 # mode = "signed_ticket"
