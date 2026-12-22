@@ -5,6 +5,7 @@ import { ApiError, type BotTemplateStatusResult, type Commands, type Computer } 
 import { setLocale } from "@/shared/i18n";
 import type {
   BotTemplateCardReference,
+  BotTemplateCardStatus,
   BotTemplateExportResult,
   BotTemplateImportResult,
   BotTemplatePreviewResult,
@@ -280,6 +281,7 @@ afterAll(() => {
 
 function mountDrawer(options: {
   reference?: BotTemplateCardReference;
+  cardStatus?: BotTemplateCardStatus;
   plan?: FetchPlan;
   commands?: ReturnType<typeof commandsFor>["commands"];
   computers?: Computer[];
@@ -299,6 +301,7 @@ function mountDrawer(options: {
   const view = render(() => (
     <BotTemplateDrawer
       reference={options.reference ?? referenceOf()}
+      cardStatus={options.cardStatus}
       bot="b1"
       commands={commands}
       computers={options.computers ?? []}
@@ -381,7 +384,7 @@ describe("BotTemplateDrawer in draft mode", () => {
     expect(view.baseElement.textContent).toContain("Share a copy");
     expect(view.baseElement.textContent).toContain("Copy contents");
     expect(view.baseElement.textContent).toContain("No chats, files, or accounts.");
-    expect(view.baseElement.textContent).toContain("A shared file can't be taken back.");
+    expect(view.baseElement.textContent).not.toContain("A shared file can't be taken back.");
     expect(view.baseElement.textContent).toContain("Answer in Chinese.");
     expect(view.baseElement.textContent).toContain("This template includes skill scripts.");
     expect(view.baseElement.textContent).not.toContain("Possible personal details");
@@ -749,6 +752,9 @@ describe("BotTemplateDrawer public template link", () => {
     expect(
       root.querySelector('[data-template-link="active"] .bot-template-link__address')?.textContent,
     ).toBe("https://pages.example/t/token-1");
+    // While reviewing a newer draft to update an existing link, keep the review
+    // compact without showing the full QR code until the update is published.
+    expect(root.querySelector('[data-template-link="active"] .bot-template-link__qr')).toBeNull();
 
     click(primaryButton());
     await waitFor(() => expect(harness.onPublished).toHaveBeenCalled());
@@ -759,6 +765,7 @@ describe("BotTemplateDrawer public template link", () => {
     expect(
       root.querySelector('[data-template-link="active"] .bot-template-link__address')?.textContent,
     ).toBe("https://pages.example/t/token-1");
+    expect(root.querySelector('[data-template-link="active"] .bot-template-link__qr')).toBeTruthy();
   });
 
   it("waits for the export scan's soft-warning confirmation before publishing", async () => {
@@ -871,6 +878,7 @@ describe("BotTemplateDrawer public template link", () => {
     });
     await waitForDraftLoaded(harness.view);
     const root = harness.view.baseElement;
+    expect(root.querySelector(".dialog__title")?.textContent).toBe("Copy details");
     const link = root.querySelector<HTMLElement>('[data-template-link="active"]');
     expect(link?.querySelector(".bot-template-link__address")?.textContent).toBe(
       "https://pages.example/t/token-1",
@@ -918,6 +926,10 @@ describe("BotTemplateDrawer public template link", () => {
     const root = harness.view.baseElement;
     expect(primaryButton().textContent).toBe("Publish");
     expect(root.querySelector('[data-template-link="revoked"]')?.textContent).toContain("Revoked");
+    expect(root.querySelector('[data-template-link="revoked"]')?.textContent).toContain(
+      "The previous public link was revoked. Publishing creates a new link.",
+    );
+    expect(root.querySelector("[data-template-publish-hint]")).toBeNull();
     expect(root.querySelector(".bot-template-link")).toBeNull();
 
     fireEvent.click(primaryButton());
@@ -1214,5 +1226,22 @@ describe("BotTemplateDrawer in import mode", () => {
     );
     expect(available?.disabled).toBe(true);
     expect(available?.checked).toBe(false);
+  });
+
+  it("titles the drawer Copy details for replaced and revoked cards", async () => {
+    for (const cardStatus of ["replaced", "revoked"] as const) {
+      const { view } = mountDrawer({
+        reference: referenceOf({ mode: "draft" }),
+        cardStatus,
+        publicPagesEnabled: true,
+        plan: { preview: previewOf() },
+      });
+      await waitForDraftLoaded(view);
+      expect(view.baseElement.querySelector(".dialog__title")?.textContent?.trim()).toBe(
+        "Copy details",
+      );
+      cleanup();
+      document.body.replaceChildren();
+    }
   });
 });

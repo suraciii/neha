@@ -622,7 +622,6 @@ const app = {
   "bot.share.title": "Share {name}",
   "bot.sendCopy.contents": "Copy contents",
   "bot.sendCopy.edit": "Edit copy name and description",
-  "bot.sendCopy.irreversible": "A shared file can't be taken back.",
   "bot.sendCopy.loadFailed": "This copy could not be read.",
   "bot.sendCopy.loading": "Reading the copy…",
   "bot.sendCopy.noDraft": "No copy is ready yet.",
@@ -659,6 +658,7 @@ const app = {
   "bot.template.card.template": "Template",
   "bot.template.card.updateLink": "Update link",
   "bot.template.card.viewDetails": "View details",
+  "bot.template.drawer.detailsTitle": "Copy details",
   "bot.template.drawer.draftTitle": "Share a copy",
   "bot.template.drawer.excludeHint": "Uncheck anything that should not be shared.",
   "bot.template.drawer.importAction": "Import Bot",
@@ -669,9 +669,11 @@ const app = {
   "bot.template.drawer.loadFailed": "This template could not be read.",
   "bot.template.drawer.loading": "Reading the template…",
   "bot.template.drawer.publishHint":
-    "Publishing creates a public link anyone can import from. The Bot itself stays private.",
+    "Publishing creates a public link anyone can import from. The Bot itself stays private, and you can revoke the link anytime.",
   "bot.template.drawer.published": "Published. The link now shows this template.",
   "bot.template.drawer.publishing": "Publishing…",
+  "bot.template.drawer.revokedHint":
+    "The previous public link was revoked. Publishing creates a new link.",
   "bot.template.drawer.scriptsWarning":
     "This template includes skill scripts. They do not run on import; when run later, they follow your approval settings.",
   "bot.template.drawer.skill.open": "Read {name}",
@@ -686,6 +688,7 @@ const app = {
   "bot.template.link.copyFailed": "Copy failed",
   "bot.template.link.hint":
     "Anyone with the link can view this template and import it as a new Bot.",
+  "bot.template.link.prepareNew": "Prepare new copy",
   "bot.template.link.publishedAt": "Published {time}",
   "bot.template.link.qr": "QR code for the public template link",
   "bot.template.link.revoke": "Revoke link",
@@ -695,7 +698,7 @@ const app = {
     "The link stops working for anyone who has it. The Bot and its template draft stay.",
   "bot.template.link.revoked": "Revoked",
   "bot.template.link.revokedHint":
-    "This Bot's public template link was revoked. Share it as a template again to publish a new link.",
+    "This link no longer works. Prepare a new copy to publish a fresh link.",
   "bot.template.link.title": "Public template link",
   "bot.template.link.update": "Update template",
   "bot.template.plugin.disabledHint":

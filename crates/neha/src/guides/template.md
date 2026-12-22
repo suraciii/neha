@@ -19,11 +19,10 @@ say a template can only be prepared in the Bot's 1:1 Chat with its owner.
    credential returns the offending paths; rewrite those fields and stage
    again. A passed template becomes one Bot Template Card in this Chat, and
    any older draft Card here is replaced.
-4. Tell the User the draft card is ready, summarize what it includes (name,
-   counts, and any excluded items), and mention that `View details` lets them
-   edit the name or description, drop individual items, and download the
-   `.neha-bot` file. Never stage again without a change the User asked for:
-   repeated stages replace the previous draft.
+4. Tell the User the draft card is ready, summarize what it includes and left
+   out, and note that opening it lets them edit, drop items, publish or update
+   a public link (where enabled), or save `.neha-bot`. Stage again only when
+   the User asks for a change.
 
 `bot_template_inspect` never reads notes, user, group, or Board memory, chat
 history, Files, Pages, Working directory, Computer MCP state, Vault entries,

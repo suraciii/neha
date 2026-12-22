@@ -1814,6 +1814,19 @@ export default function BotPanel(props: BotPanelProps) {
                                 <p class="bot-settings__row-help">
                                   {t("bot.template.link.revokedHint")}
                                 </p>
+                                <Show when={props.onShareAsTemplate}>
+                                  <div class="bot-template-link-panel__actions">
+                                    <Button
+                                      variant="quiet"
+                                      size="sm"
+                                      icon="share"
+                                      disabled={props.busy}
+                                      onClick={() => props.onShareAsTemplate?.(bot())}
+                                    >
+                                      {t("bot.template.link.prepareNew")}
+                                    </Button>
+                                  </div>
+                                </Show>
                               </div>
                             </div>
                           </Show>

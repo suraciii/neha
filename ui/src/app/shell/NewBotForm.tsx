@@ -321,9 +321,9 @@ export default function NewBotForm(props: {
   // Checks a public template link: the Space fetches and scans it, and a clean
   // preview's canonical bytes are read back for the full contents. A blocked
   // preview never fetches the bytes and keeps every raw field out of the DOM.
-  async function previewTemplateUrl(): Promise<void> {
+  async function previewTemplateUrl(urlOverride?: string): Promise<void> {
     if (sending() || templateBusy()) return;
-    const sourceUrl = templateUrl().trim();
+    const sourceUrl = (urlOverride ?? templateUrl()).trim();
     const current = ++uploadGeneration;
     setTemplateError(null);
     setRefused(null);
@@ -593,6 +593,19 @@ export default function NewBotForm(props: {
               setTemplateUrl(event.currentTarget.value);
               setRefused(null);
               resetTemplate();
+            }}
+            onPaste={(event) => {
+              if (sending() || templateBusy()) return;
+              const pasted = event.clipboardData?.getData("text")?.trim() ?? "";
+              if (pasted === "") return;
+              const loopbackHttp =
+                /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?\/t\/\S+$/i.test(pasted);
+              const httpsTemplate = /^https:\/\/[^/\s]+\/t\/\S+$/i.test(pasted);
+              if (!httpsTemplate && !loopbackHttp) return;
+              event.preventDefault();
+              setTemplateUrl(pasted);
+              setRefused(null);
+              void previewTemplateUrl(pasted);
             }}
             onKeyDown={(event) => {
               if (event.isComposing || event.keyCode === 229) return;
