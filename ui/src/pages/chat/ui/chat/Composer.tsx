@@ -51,6 +51,7 @@ import type { ChatIdentity } from "./identity";
 import type { ChatViewProps } from "./props";
 import type { ChatStatusView } from "./status";
 import { type ComposerController, type ComposerModelChoice, isImageFile } from "./useComposer";
+import { useComposerFit } from "./useComposerFit";
 import VoiceDock from "./VoiceDock";
 import "./Composer.group.css";
 
@@ -201,13 +202,22 @@ export default function Composer(props: ComposerProps) {
   const canPost = () =>
     !modelBlocked() && (!props.group || canPostGroup(props.group, props.account));
   const { composer, identity, status } = props;
+  const [fitForm, setFitForm] = createSignal<HTMLFormElement>();
+  const [fitInput, setFitInput] = createSignal<HTMLTextAreaElement>();
   let inputEl: HTMLTextAreaElement | undefined;
   let inputTouched = false;
   let pendingSelection: { start: number; end: number } | undefined;
   const setInput = (element: HTMLTextAreaElement | undefined) => {
     inputEl = element;
     composer.setComposer(element);
+    setFitInput(element);
   };
+  // The phone pill stays one compact row until the draft truly wraps.
+  const draftMultiline = useComposerFit({
+    draft: () => props.draft,
+    form: fitForm,
+    input: fitInput,
+  });
   const [restore, setRestore] = createSignal<DictationRestore | null>(null);
   const [pressActive, setPressActive] = createSignal(false);
   const [pressZone, setPressZone] = createSignal<"none" | "cancel" | "lock">("none");
@@ -928,7 +938,10 @@ export default function Composer(props: ComposerProps) {
 
   return (
     <form
-      ref={composer.setForm}
+      ref={(element) => {
+        composer.setForm(element);
+        setFitForm(element);
+      }}
       class={[
         "composer",
         {
@@ -937,6 +950,7 @@ export default function Composer(props: ComposerProps) {
           "composer--idle": idlePrompt(),
           "composer--group": mainGroup(),
           "composer--composed": composedGroup(),
+          "composer--multiline": draftMultiline(),
           "composer--quoting": quoting(),
         },
       ]}

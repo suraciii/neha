@@ -3465,8 +3465,6 @@
   }
 
   @media (max-width: 560px) {
-    /* The Bot identity floats alone. Back and More keep their full touch
-       targets without painting two more surfaces beside the title. */
     .chat__head {
       flex-wrap: nowrap;
       min-height: 56px;
@@ -3481,7 +3479,50 @@
     }
 
     .chat--single .chat__head {
-      padding: var(--sp-1) var(--sp-2);
+      padding: var(--sp-2) var(--chat-gutter);
+    }
+
+    .chat--single .chat__stream {
+      padding-block: var(--sp-4);
+    }
+
+    /* A compact identity, even when a request or failure needs a place beside
+       it. Only the name shrinks; the picture and the other actions stay put. */
+    .chat--single .chat__identity {
+      flex: 0 1 auto;
+      width: fit-content;
+      min-width: 0;
+      height: var(--h-ctl-lg);
+      justify-self: center;
+    }
+
+    .chat--single .chat__head:not(.chat__head--quiet) .chat__identity {
+      margin-inline: auto;
+    }
+
+    .chat--single .chat__titles h1 {
+      font-size: var(--text-title);
+      font-weight: 600;
+    }
+
+    .chat--single .chat__head .chat__avatar .bav {
+      --bav-size: 32px;
+    }
+
+    .chat--single .chat__back,
+    .chat--single .chat__more {
+      background-color: var(--raised);
+      color: var(--ink);
+      box-shadow: var(--elev-composer);
+    }
+
+    .chat--single .chat__back:focus-visible,
+    .chat--single .chat__more:focus-visible {
+      box-shadow: var(--focus-ring);
+    }
+
+    .chat--single .chat__head :is(.chat__back, .chat__more):active {
+      background-color: var(--sunken);
     }
 
     /* Match Back even when More is absent. If off-screen audio adds a
@@ -3495,7 +3536,7 @@
       margin-inline-end: calc(var(--h-ctl-lg) + var(--gap-detail));
     }
 
-    .chat--single .chat__back .icon {
+    .chat--single .chat__head :is(.chat__back, .chat__more) .icon {
       width: 24px;
       height: 24px;
     }
@@ -3524,11 +3565,16 @@
       padding: 0 12px 0 5px;
     }
 
-    .chat__head--quiet .chat__name {
-      /* Balance the 28px picture and 15px chevron around the name. */
+    .chat--single .chat__name {
+      /* Balance the picture and the smaller chevron around the name. */
       justify-content: center;
-      padding-inline: 6px 19px;
+      padding-inline: var(--sp-2) var(--sp-6);
       min-height: var(--h-ctl-lg);
+    }
+
+    .chat--single .chat__name-chev {
+      width: 16px;
+      height: 16px;
     }
 
     /* A Group's description lives in its members and details surfaces on a
@@ -3622,12 +3668,19 @@
       gap: var(--gap-cluster);
     }
 
-    .chat--single .composer__attach {
-      background-color: transparent;
+    /* Inset the painted circles without reducing the touch targets. */
+    .chat--single .composer__attach,
+    .chat--single .composer__mic {
+      padding: var(--sp-1);
+      background: var(--accent-wash) content-box;
     }
 
     .chat--single .composer__attach .icon,
-    .chat--single .composer__mic .icon,
+    .chat--single .composer__mic .icon {
+      width: 22px;
+      height: 22px;
+    }
+
     .chat--single .composer__voice .icon,
     .chat--single .composer__send:not(.composer__send--word) .icon {
       width: 20px;
@@ -3643,19 +3696,14 @@
       opacity: 0.55;
     }
 
-    /* Keep the empty composer on one line. Give the draft its own line as
-       soon as it competes with the tools, without remounting the textarea. */
+    /* Keep the empty composer on one line. Give the draft its own line only
+       when it truly needs a second one, without remounting the textarea. */
     .chat--single .composer__pill {
       grid-template-columns: auto minmax(0, 1fr) auto auto;
     }
 
-    .chat--single
-      .composer__pill:has(
-        .composer__input:not(:placeholder-shown),
-        .composer__quote,
-        .composer__send--word,
-        .bot-model__trigger--choose
-      ) {
+    .chat--single .composer--multiline .composer__pill,
+    .chat--single .composer__pill:has(.composer__quote, .bot-model__trigger--choose) {
       --draft-inset: var(--sp-3);
       display: grid;
       border-radius: var(--r-sheet);
@@ -3668,8 +3716,10 @@
     .chat--single .composer__input {
       grid-column: 1 / -1;
       grid-row: 1;
-      min-width: 5em;
       padding-inline: var(--draft-inset, 2px);
+      /* Keep the measured and painted insets in sync. Even the short global
+         reduced-motion transition would defer one side of the layout read. */
+      transition-property: none;
     }
 
     /* A long Bot name shouldn't grow an empty draft into multiple lines. */
@@ -3679,10 +3729,10 @@
       white-space: nowrap;
     }
 
-    /* Reserve the remaining width for the empty field when the voice action
-       stands beside the microphone. */
-    .chat--single .composer__pill:has(.composer__voice) .composer__input {
-      min-width: 0;
+    /* Queue and Join can replace the arrow while the Bot is working. Keep
+       the label, without adding an empty draft row as soon as the Run starts. */
+    .chat--single .composer .btn.composer__send.composer__send--word {
+      padding-inline: var(--sp-2);
     }
 
     .chat--single .chat-model {
@@ -3709,18 +3759,25 @@
     .chat--single .composer__send {
       grid-column: 4;
     }
-  }
 
-  /* At 320px a named Model and the microphone would leave only one or
-     two letters of the Model name. The default glyph still fits inline. */
-  @media (max-width: 360px) {
-    .chat--single
-      .composer__pill:has(.chat-model):not(
-        :has(.bot-model__trigger--compact, .chat-model__value--compact)
-      ) {
-      --draft-inset: var(--sp-3);
-      display: grid;
-      border-radius: var(--r-sheet);
+    /* Read the compact row, never the wider layout that it can trigger. */
+    .chat--single .composer--measuring .composer__pill {
+      display: flex;
+      flex-wrap: nowrap;
+      --draft-inset: 2px;
+    }
+
+    /* Fixed to the one-row box so the overflow, not the current autosized
+       height, answers whether the draft still fits in the compact row. */
+    .chat--single .composer--measuring .composer__input {
+      field-sizing: fixed;
+    }
+
+    .chat--single .composer--measuring .composer__quote {
+      /* Out of the measured row; keeping it displayed means its reveal does
+         not restart when the measurement ends. */
+      position: absolute;
+      visibility: hidden;
     }
   }
 

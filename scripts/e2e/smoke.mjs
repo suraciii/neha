@@ -494,12 +494,30 @@ async function withBrowser(options, mock, home, username, password) {
       (buttons) => buttons.map((button) => button.getBoundingClientRect().toJSON()),
     );
     if (!navigation.length || navigation.some((rect) => rect.width < 44 || rect.height < 44)) {
-      fail("unframed phone navigation must keep full touch targets");
+      fail("phone navigation must keep full touch targets");
     }
     const idle = await identity.boundingBox();
+    const pill = page.locator(".composer__pill");
+    const compact = await pill.boundingBox();
+    // Use the browser's actual line wrapping. Typing, deleting and pasting a
+    // short draft should leave the text beside Send, not above an empty row.
+    const nextPaint = () => page.evaluate(() => new Promise((done) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => done())),
+    ));
+    for (const value of ["Hi", "Hi\nthere", "Hi"]) {
+      await composer.fill(value);
+      await nextPaint();
+      const bounds = await pill.boundingBox();
+      if (!compact || !bounds || (value.includes("\n")
+          ? bounds.height <= compact.height
+          : Math.abs(bounds.height - compact.height) > 1)) {
+        fail(`the phone composer must grow only for multiple lines: ${JSON.stringify({ value, compact, bounds })}`);
+      }
+    }
+    await composer.fill("");
     await composer.click();
     await composer.pressSequentially("Create smoke.txt for the release gate.", { delay: 15 });
-    await page.waitForTimeout(300);
+    await nextPaint();
     if ((await composer.inputValue()) === "") {
       fail("the composer dropped the typed Message");
     }
@@ -515,6 +533,10 @@ async function withBrowser(options, mock, home, username, password) {
       await page.locator('button[aria-label="Send Message"]').click({ timeout: 60_000 });
       await page.locator(".chat__live .activity__title").waitFor();
       await page.locator(".chat__stop").waitFor();
+      const cleared = await pill.boundingBox();
+      if (!compact || !cleared || Math.abs(cleared.height - compact.height) > 1) {
+        fail(`a sent draft must collapse even while working: ${JSON.stringify({ compact, cleared })}`);
+      }
       const working = await identity.boundingBox();
       if (!idle || !working || Math.abs(idle.width - working.width) > 1 ||
           Math.abs(working.x + working.width / 2 - phone.width / 2) > 1 ||

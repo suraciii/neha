@@ -82,7 +82,9 @@ neha model default <model-id>
 
 Every Member has a built-in Primary Bot (**Neha**) at the top of the sidebar. Your Primary Bot can chat, use tools, and help manage your Bots, Groups, and Boards (with Approvals for destructive or sensitive changes).
 
-Send your first message in the browser, or from the CLI:
+Send your first message in the browser. On a phone, a short draft stays beside Send. When you insert a line break or the text wraps, the draft expands above the controls. Delete back to one line to bring them alongside it again.
+
+Or send a message from the CLI:
 
 ```bash
 neha chat send "Hello! Summarize what you can do."
