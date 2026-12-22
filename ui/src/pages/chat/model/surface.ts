@@ -35,6 +35,7 @@ import {
 } from "@/shared/lib/domain";
 import type { ActionTarget } from "@/shared/lib/navigation";
 import type { ProviderPreviewInput } from "@/widgets/provider-connect";
+import type { BotTemplateImportResult } from "./botTemplate";
 import type { GroupMembersRequest } from "./groupView";
 import type { BotPanelEntry } from "./panels";
 import type { ChatRuntime } from "./runtime";
@@ -148,6 +149,13 @@ export interface ChatShellPorts {
     // A Group's Members sheet opened from outside the Chat.
     groupMembersRequest: Accessor<GroupMembersRequest | null>;
     clearGroupMembersRequest: () => void;
+    // A Share as template click navigates to the Bot's Chat and leaves one
+    // request here; the page sends the curation prompt only when the composer,
+    // Run, and draft state allow it, then clears the request.
+    templateSharePrompt: Accessor<{ bot: string; chat: string } | null>;
+    clearTemplateSharePrompt: () => void;
+    // Opens the Chat of a Bot created from a template in a Card's drawer.
+    onTemplateImported: (result: BotTemplateImportResult) => Promise<void> | void;
   };
 }
 

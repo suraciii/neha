@@ -39,6 +39,7 @@ use neha_bot::run::{McpCatalog, ReasoningRedactor, RunActionRuntime, RunLog};
 mod access;
 mod action;
 mod agent;
+pub(crate) mod bot_template;
 mod mcp;
 mod process;
 mod redaction;

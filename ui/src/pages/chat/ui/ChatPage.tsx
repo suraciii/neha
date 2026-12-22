@@ -5,6 +5,13 @@ import { t } from "@/shared/i18n";
 import { isFeatureEnabled } from "@/shared/lib/flags";
 import Button from "@/shared/ui/Button";
 import EmptyState from "@/shared/ui/EmptyState";
+import {
+  type BotTemplateCardReference,
+  botTemplateCardReference,
+  canShareTemplateNow,
+  downloadBotTemplateFile,
+  templateErrorText,
+} from "../model/botTemplate";
 import { computerCanControl } from "../model/computer";
 import { primaryBotChatId } from "../model/digest";
 import type { ChatLocateRequest, LibraryOrigin } from "../model/libraryOrigin";
@@ -12,6 +19,7 @@ import type { FrozenChat } from "../model/panes";
 import type { SubagentItem, SubagentListItem } from "../model/runtime";
 import { setDraft, setQuestionDraft, setThreadDraft } from "../model/store";
 import { type ChatPageDeps, type ChatShellPorts, createChatPageSurface } from "../model/surface";
+import BotTemplateDrawer from "./BotTemplateDrawer";
 import ChatSidebar from "./ChatSidebar";
 import ChatView from "./ChatView";
 import ComputerPanel from "./ComputerPanel";
@@ -148,6 +156,84 @@ export default function ChatPage(props: ChatPageProps) {
     groupMembersRequest,
     clearGroupMembersRequest,
   } = props.shell.navigate;
+  const [templateDrawer, setTemplateDrawer] = createSignal<{
+    reference: BotTemplateCardReference;
+    bot: string;
+  } | null>(null);
+  const [templateHint, setTemplateHint] = createSignal<{
+    chat: string;
+    text: string;
+  } | null>(null);
+
+  // A Share as template click opened this Chat and left one request. Send the
+  // curation prompt only when the composer is empty, no Run is active, and no
+  // draft template Card already waits in view; anything else keeps the reader's
+  // work and shows a quiet hint above the composer instead.
+  createEffect(
+    () => {
+      const request = props.shell.navigate.templateSharePrompt();
+      const active = chat.activeChat;
+      return {
+        request,
+        activeId: active?.id ?? null,
+        activeBot: active?.bot ?? null,
+        group: chat.activeGroup !== null,
+        loaded: chat.conversationLoaded,
+        draft: request === null ? "" : (chat.drafts[request.chat] ?? ""),
+        messages: chat.messages,
+        busy: busyChat(),
+      };
+    },
+    (state) => {
+      const request = state.request;
+      if (request === null) return;
+      // The reader moved to another Conversation before the request landed:
+      // forget it instead of sending later when they return here.
+      if (state.group || state.activeId !== request.chat || state.activeBot !== request.bot) {
+        props.shell.navigate.clearTemplateSharePrompt();
+        return;
+      }
+      if (!state.loaded) return;
+      const hasDraftTemplate = state.messages.some(
+        (message) => botTemplateCardReference(message.card)?.mode === "draft",
+      );
+      props.shell.navigate.clearTemplateSharePrompt();
+      if (
+        canShareTemplateNow({
+          draft: state.draft,
+          busy: state.busy,
+          hasDraftCard: hasDraftTemplate,
+        })
+      ) {
+        setTemplateHint(null);
+        queueMicrotask(() => {
+          void sendMessage(t("bot.template.sharePrompt"), [], undefined, undefined);
+        });
+        return;
+      }
+      setTemplateHint({ chat: request.chat, text: t("bot.template.shareBlocked") });
+    },
+  );
+
+  createEffect(
+    () => chat.activeChat?.id ?? null,
+    (id, previous) => {
+      if (previous !== undefined && previous !== id) setTemplateHint(null);
+    },
+  );
+
+  async function downloadTemplateCard(
+    reference: BotTemplateCardReference,
+    botId: string,
+  ): Promise<string | null> {
+    try {
+      await downloadBotTemplateFile(commands, botId, reference.file);
+      return null;
+    } catch (reason) {
+      return templateErrorText(reason);
+    }
+  }
+
   const [pairing, setPairing] = createSignal<{ computer: string; localId: string | null }>();
   const localComputerId = () => {
     const answer = pairing();
@@ -643,6 +729,14 @@ export default function ChatPage(props: ChatPageProps) {
                 threadRequest={threadRequest()}
                 onCreateBoard={onCreateBoard}
                 onCreatedBot={onCreatedBot}
+                onOpenTemplateCard={(reference, botId) =>
+                  setTemplateDrawer({ reference, bot: botId })
+                }
+                onDownloadTemplateCard={downloadTemplateCard}
+                templateShareHint={
+                  templateHint()?.chat === pane.id ? (templateHint()?.text ?? null) : null
+                }
+                onDismissTemplateShareHint={() => setTemplateHint(null)}
                 onOpenBoardTask={onOpenBoardTask}
                 onOpenRun={onOpenRun}
                 onOpenPlugins={onOpenPlugins}
@@ -959,6 +1053,21 @@ export default function ChatPage(props: ChatPageProps) {
         >
           {failure}
         </Show>
+      </Show>
+      <Show when={templateDrawer()}>
+        {(open) => (
+          <BotTemplateDrawer
+            reference={open().reference}
+            bot={open().bot}
+            commands={commands}
+            computers={chat.computers}
+            onClose={() => setTemplateDrawer(null)}
+            onImported={(result) => {
+              setTemplateDrawer(null);
+              void props.shell.navigate.onTemplateImported(result);
+            }}
+          />
+        )}
       </Show>
     </Show>
   );

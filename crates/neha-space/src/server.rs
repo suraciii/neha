@@ -20,6 +20,7 @@ use axum::routing::{any, get, patch, post};
 use neha::file::MAX_FILE_BYTES;
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind, MAX_PAGE_BYTES};
+use neha::template::MAX_BOT_TEMPLATE_BYTES;
 use serde_json::Value;
 use thiserror::Error;
 use tokio::net::TcpListener;
@@ -51,6 +52,7 @@ use crate::secrets::SecretsError;
 use crate::space::Running;
 pub use auth::{Authenticated, DelegatedCredentialSource, Session, SessionClient};
 pub use auth::{BoxFuture, DELEGATED_ISSUER, DelegatedIdentity, DelegatedSignIn, SessionAuthority};
+use bot_templates::{download_bot_template, upload_bot_template};
 use card_sandbox::mcp_card_sandbox;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use card_sandbox::{CARD_SANDBOX_CSP, CARD_SANDBOX_PAGE};
@@ -133,6 +135,7 @@ use viewer::screen;
 
 mod attention;
 mod auth;
+mod bot_templates;
 mod card_sandbox;
 mod client;
 mod computer_socket;

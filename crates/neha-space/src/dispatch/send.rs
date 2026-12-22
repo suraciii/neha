@@ -192,6 +192,29 @@ pub(crate) async fn message_send(
         }
     };
 
+    // A `.neha-bot` File sent to the acting User's Primary Bot is an import
+    // offer, not a prompt: a valid, clean template becomes a Primary Bot
+    // `bot_template` Card in the same append as the User Message, and no Run
+    // is queued. An invalid, unreadable, or hard-blocked File falls through to
+    // the ordinary send path so the attachment still reaches the Bot.
+    if !is_group
+        && let Some((primary_bot, card)) =
+            prepare_primary_template_import(context, account.id, arguments.chat, &lookups.files)
+                .await?
+    {
+        return send_template_import(
+            context,
+            account,
+            &arguments,
+            command_id,
+            fingerprint,
+            &mut plan,
+            primary_bot,
+            card,
+        )
+        .await;
+    }
+
     // A candidate cloned before the gates may have been answered by another
     // device while this command waited. Only still-pending Questions are
     // answered here; a lost candidate falls back to its Bot's normal route.
@@ -253,6 +276,156 @@ pub(crate) async fn message_send(
         committed: appended.events.last().map(|event| event.seq),
         result,
         queued: recorded.queued,
+        events: appended.events,
+    })
+}
+
+/// Reads the first `.neha-bot` File sent to the acting User's Primary Bot.
+///
+/// Returns the Primary Bot and its import Card only when the File's bytes
+/// parse as a valid `BotTemplate` with no hard-blocked credential and the
+/// Card validates. Any other outcome returns `None` so the send continues as
+/// an ordinary message: a malformed or unsafe attachment is never silently
+/// turned into an import offer.
+async fn prepare_primary_template_import(
+    context: &CommandContext<'_>,
+    account: Id,
+    chat: Id,
+    files: &[neha_record::state::FileView],
+) -> Result<Option<(Id, neha::record::CardData)>, ApiError> {
+    let (primary_bot, file) = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let Some(primary_bot) = state.primary_bot(account) else {
+            return Ok(None);
+        };
+        let Some(chat_view) = state.chats.get(&chat) else {
+            return Ok(None);
+        };
+        if chat_view.owner != account || chat_view.bot != primary_bot {
+            return Ok(None);
+        }
+        let Some(file) = files.iter().find(|file| {
+            file.name
+                .ends_with(neha::template::BOT_TEMPLATE_FILE_SUFFIX)
+        }) else {
+            return Ok(None);
+        };
+        (primary_bot, file.clone())
+    };
+    let Ok(bytes) = context.blobs.get(&file.sha256).await else {
+        return Ok(None);
+    };
+    let Ok(template) = neha::template::parse_bot_template(&bytes) else {
+        return Ok(None);
+    };
+    let scan = neha::template::scan_template_secrets(&template);
+    if scan.hard_blocked() {
+        return Ok(None);
+    }
+    let Ok(canonical) = template.to_canonical_bytes() else {
+        return Ok(None);
+    };
+    let digest = neha::blob::digest(&canonical);
+    context
+        .blobs
+        .put_bot_template(&digest, &canonical)
+        .await
+        .map_err(|error| ApiError::internal(error.to_string()))?;
+    let reference = neha::record::BotTemplateCardReference {
+        mode: neha::record::BotTemplateCardMode::Import,
+        summary: neha::template::BotTemplateSummary::of(&template, &scan),
+        file: digest,
+        size: canonical.len() as u64,
+        excluded_notes: 0,
+        excluded_plugins: 0,
+    };
+    if reference.validate().is_err() {
+        return Ok(None);
+    }
+    let input = serde_json::to_value(&reference).map_err(json_error)?;
+    let card = neha::record::CardData {
+        kind: neha::record::BOT_TEMPLATE_CARD_KIND.to_owned(),
+        file: None,
+        input: Some(input),
+        result: None,
+        csp: None,
+        server: None,
+        permissions: None,
+        question: None,
+    };
+    if card.validate().is_err() {
+        return Ok(None);
+    }
+    Ok(Some((primary_bot, card)))
+}
+
+/// Records one Primary Bot template import offer in a single append.
+///
+/// The User Message and the Primary Bot's Import Card commit together with
+/// the command result, and no Run is queued.
+#[allow(clippy::too_many_arguments)]
+async fn send_template_import(
+    context: &CommandContext<'_>,
+    account: &Account,
+    arguments: &MessageSend,
+    command_id: Id,
+    fingerprint: String,
+    plan: &mut LockPlan,
+    primary_bot: Id,
+    card: neha::record::CardData,
+) -> Result<Outcome, ApiError> {
+    let message = Id::new();
+    let mut message_draft =
+        MessageDraft::user_send(account.id, arguments.chat, message, arguments.text.clone())
+            .run(None)
+            .runs(Vec::new())
+            .mentions(Vec::new())
+            .all_bots(false)
+            .app_context(arguments.app_context.clone())
+            .files(arguments.files.clone());
+    if let Some(reply) = arguments.reply_to {
+        message_draft = message_draft.reply_to(reply);
+    }
+    let card_draft = MessageDraft::bot_card(
+        primary_bot,
+        account.id,
+        arguments.chat,
+        Id::new(),
+        String::new(),
+        None,
+        card,
+    )
+    .into_draft();
+    let result = serde_json::to_value(MessageSendResult {
+        message,
+        sender: account.id,
+        targets: Vec::new(),
+    })
+    .map_err(json_error)?;
+    let appended = append_confirming(
+        context.store,
+        command_id,
+        fingerprint,
+        vec![message_draft.into_draft(), card_draft],
+        Some(result.clone()),
+        Vec::new(),
+    )
+    .await?;
+    if appended.existing {
+        plan.release();
+        return recorded_outcome(context.store, command_id).await;
+    }
+    // The User's Message still lifts a process wake budget even though it
+    // starts no Run of its own.
+    neha_bot::process_events::clear_auto_wakes(context.store, arguments.chat, None, account.id)
+        .await;
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
         events: appended.events,
     })
 }
@@ -1550,6 +1723,407 @@ pub(crate) async fn bot_handoff_message(
 
 #[cfg(test)]
 mod tests {
+    use neha::record::{
+        Author, BotTemplateCardMode, BotTemplateCardReference, EventDraft, EventKind,
+    };
+    use serde_json::json;
+
+    use crate::commands::Outcome;
+    use crate::commands::fixtures::TestSpace;
+    use crate::identity::Account;
+
+    use super::{MessageSend, MessageSendResult};
+
+    fn account(owner: neha::id::Id) -> Account {
+        Account {
+            id: owner,
+            display_name: "Ada".to_owned(),
+            is_admin: true,
+            role: neha::role::Role::Owner,
+        }
+    }
+
+    /// Seeds one owner, Computer, Primary Bot, and its 1:1 Chat.
+    async fn primary_fixture() -> (TestSpace, neha::id::Id, neha::id::Id, neha::id::Id) {
+        let space = TestSpace::open().await;
+        let owner = neha::id::Id::new();
+        let computer = neha::id::Id::new();
+        let bot = neha::id::Id::new();
+        let chat = neha::id::Id::new();
+        space
+            .record(
+                neha::id::Id::new(),
+                "send-primary-fixture",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": computer,
+                            "owner": owner,
+                            "kind": "hosted",
+                            "workspace": "/tmp/workspace",
+                            "sharing": "shared",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": bot,
+                            "owner": owner,
+                            "name": "Neha",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::UserPrimaryBotSet,
+                        Author::User(owner),
+                        json!({"user": owner, "bot": bot}),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        (space, owner, bot, chat)
+    }
+
+    async fn add_file(
+        space: &TestSpace,
+        owner: neha::id::Id,
+        chat: neha::id::Id,
+        name: &str,
+        bytes: &[u8],
+    ) -> neha::id::Id {
+        let file = neha::id::Id::new();
+        let sha256 = space
+            .plane
+            .blobs
+            .put(bytes::Bytes::copy_from_slice(bytes))
+            .await
+            .unwrap();
+        space
+            .record(
+                neha::id::Id::new(),
+                "send-add-file",
+                vec![EventDraft::new(
+                    EventKind::FileAdded,
+                    Author::User(owner),
+                    json!({
+                        "file": file,
+                        "chat": chat,
+                        "name": name,
+                        "media_type": "application/json",
+                        "size": bytes.len(),
+                        "sha256": sha256,
+                    }),
+                )],
+                json!({}),
+            )
+            .await;
+        file
+    }
+
+    fn send_arguments(chat: neha::id::Id, files: Vec<neha::id::Id>, text: &str) -> MessageSend {
+        MessageSend {
+            chat,
+            text: text.to_owned(),
+            file: None,
+            files,
+            cwd: None,
+            cwd_writable: None,
+            mentions: Vec::new(),
+            all_bots: false,
+            reply_to: None,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+            locale: None,
+        }
+    }
+
+    async fn send(
+        space: &TestSpace,
+        account: &Account,
+        fingerprint: &str,
+        arguments: MessageSend,
+    ) -> Outcome {
+        let context = space.context();
+        crate::dispatch::send::message_send(
+            &context,
+            account,
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+            fingerprint.to_owned(),
+            arguments,
+        )
+        .await
+        .expect("the send is accepted")
+    }
+
+    fn template_bytes(guidelines: &[&str]) -> Vec<u8> {
+        json!({
+            "format": "neha-bot-template",
+            "version": 1,
+            "name": "Trip Scout",
+            "description": "Plans trips and compares options.",
+            "guidelines": guidelines,
+            "starter_prompts": ["Plan a weekend in Kyoto."],
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    #[tokio::test]
+    async fn a_template_file_sent_to_the_primary_bot_stages_only_an_import_card() {
+        let (space, owner, bot, chat) = primary_fixture().await;
+        let bytes = template_bytes(&["Prefer trains to flights."]);
+        let file = add_file(&space, owner, chat, "trip.neha-bot", &bytes).await;
+        let account = account(owner);
+        let outcome = send(
+            &space,
+            &account,
+            "template-send",
+            send_arguments(chat, vec![file], "Import this template."),
+        )
+        .await;
+        let result: MessageSendResult =
+            serde_json::from_value(outcome.result.clone()).expect("send result");
+        assert!(
+            result.targets.is_empty(),
+            "no Run is queued for a clean template import: {:?}",
+            result.targets
+        );
+        assert!(outcome.queued.is_empty(), "no queue wake for the import");
+        assert!(
+            !outcome
+                .events
+                .iter()
+                .any(|event| event.kind == EventKind::RunQueued),
+            "the import starts no Run"
+        );
+        let message_events: Vec<_> = outcome
+            .events
+            .iter()
+            .filter(|event| event.kind == EventKind::MessageAdded)
+            .collect();
+        assert_eq!(message_events.len(), 2, "the User Message and one Card");
+        let card_event = message_events
+            .iter()
+            .find(|event| event.data.get("card").is_some())
+            .expect("the Primary Bot's Card message");
+        assert_eq!(
+            card_event.data["card"]["kind"],
+            neha::record::BOT_TEMPLATE_CARD_KIND
+        );
+        let card_message_id: neha::id::Id =
+            serde_json::from_value(card_event.data["message"].clone()).unwrap();
+        let message = space
+            .plane
+            .store
+            .reader()
+            .message_by_id(card_message_id)
+            .await
+            .unwrap()
+            .expect("the recorded Card message");
+        assert_eq!(message.author, Author::Bot(bot));
+        assert_eq!(message.acting, Some(owner));
+        assert_eq!(message.run, None, "the import Card belongs to no Run");
+        assert_eq!(message.chat, chat);
+        let card = message.card.expect("the recorded Card");
+        assert_eq!(card.kind, neha::record::BOT_TEMPLATE_CARD_KIND);
+        let reference: BotTemplateCardReference =
+            serde_json::from_value(card.input.expect("the Card input")).unwrap();
+        assert_eq!(reference.mode, BotTemplateCardMode::Import);
+        assert_eq!(reference.summary.name, "Trip Scout");
+        assert_eq!(reference.excluded_notes, 0);
+        assert_eq!(reference.excluded_plugins, 0);
+        // The stored file is the canonical template under its digest.
+        let parsed = neha::template::parse_bot_template(&bytes).unwrap();
+        let canonical = parsed.to_canonical_bytes().unwrap();
+        assert_eq!(reference.file, neha::blob::digest(&canonical));
+        assert_eq!(reference.size as usize, canonical.len());
+        assert_eq!(
+            space
+                .plane
+                .blobs
+                .get_bot_template(&reference.file)
+                .await
+                .unwrap()
+                .expect("the canonical template is stored"),
+            canonical
+        );
+        // The User Message carries the attachment and starts no Run.
+        let user_message = space
+            .plane
+            .store
+            .reader()
+            .message_by_id(result.message)
+            .await
+            .unwrap()
+            .expect("the recorded User Message");
+        assert_eq!(user_message.text, "Import this template.");
+        assert_eq!(user_message.file, Some(file));
+        assert_eq!(user_message.run, None);
+        assert!(user_message.runs.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_invalid_or_unsafe_template_falls_through_to_the_normal_run() {
+        let (space, owner, _bot, chat) = primary_fixture().await;
+        let account = account(owner);
+        // Not a template at all.
+        let bad = add_file(&space, owner, chat, "notes.neha-bot", b"not json").await;
+        let outcome = send(
+            &space,
+            &account,
+            "invalid-template",
+            send_arguments(chat, vec![bad], "Look at this file."),
+        )
+        .await;
+        assert_eq!(
+            outcome.result["targets"].as_array().map(Vec::len),
+            Some(1),
+            "an unreadable template still starts the ordinary Run"
+        );
+        assert!(
+            outcome
+                .events
+                .iter()
+                .any(|event| event.kind == EventKind::RunQueued)
+        );
+        assert!(!outcome.events.iter().any(|event| {
+            event.kind == EventKind::MessageAdded && event.data.get("card").is_some()
+        }));
+
+        // A valid schema carrying a high-confidence credential: no offer, no
+        // stored template, the attachment continues to the ordinary Run.
+        let secret = "ghp_0123456789abcdefghijklmnopqrstuvwxyz";
+        let hard_bytes = template_bytes(&[&format!("Use {secret} for the map API.")]);
+        let hard = add_file(&space, owner, chat, "secret.neha-bot", &hard_bytes).await;
+        let outcome = send(
+            &space,
+            &account,
+            "hard-blocked-template",
+            send_arguments(chat, vec![hard], "Import this template."),
+        )
+        .await;
+        assert_eq!(
+            outcome.result["targets"].as_array().map(Vec::len),
+            Some(1),
+            "a hard-blocked template falls through to the ordinary Run"
+        );
+        assert!(
+            outcome
+                .events
+                .iter()
+                .any(|event| event.kind == EventKind::RunQueued)
+        );
+        assert!(!outcome.events.iter().any(|event| {
+            event.kind == EventKind::MessageAdded && event.data.get("card").is_some()
+        }));
+        let canonical = neha::template::parse_bot_template(&hard_bytes)
+            .unwrap()
+            .to_canonical_bytes()
+            .unwrap();
+        assert_eq!(
+            space
+                .plane
+                .blobs
+                .get_bot_template(&neha::blob::digest(&canonical))
+                .await
+                .unwrap(),
+            None,
+            "no hard-blocked template bytes are stored"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_template_file_sent_to_another_bot_keeps_the_normal_run() {
+        let (space, owner, primary, primary_chat) = primary_fixture().await;
+        let scout = neha::id::Id::new();
+        let scout_chat = neha::id::Id::new();
+        let computer = {
+            let state = space.plane.state.read().unwrap();
+            state.bots.get(&primary).unwrap().computer
+        };
+        space
+            .record(
+                neha::id::Id::new(),
+                "send-secondary-bot",
+                vec![
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": scout,
+                            "owner": owner,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": scout_chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": scout_chat, "owner": owner, "bot": scout}),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        let bytes = template_bytes(&["Prefer trains to flights."]);
+        let file = add_file(&space, owner, scout_chat, "trip.neha-bot", &bytes).await;
+        let account = account(owner);
+        let outcome = send(
+            &space,
+            &account,
+            "secondary-template-send",
+            send_arguments(scout_chat, vec![file], "Import this template."),
+        )
+        .await;
+        assert_eq!(
+            outcome.result["targets"].as_array().map(Vec::len),
+            Some(1),
+            "only the Primary Bot intercepts a .neha-bot attachment"
+        );
+        assert!(
+            outcome
+                .events
+                .iter()
+                .any(|event| event.kind == EventKind::RunQueued)
+        );
+        assert!(!outcome.events.iter().any(|event| {
+            event.kind == EventKind::MessageAdded && event.data.get("card").is_some()
+        }));
+        let canonical = neha::template::parse_bot_template(&bytes)
+            .unwrap()
+            .to_canonical_bytes()
+            .unwrap();
+        assert_eq!(
+            space
+                .plane
+                .blobs
+                .get_bot_template(&neha::blob::digest(&canonical))
+                .await
+                .unwrap(),
+            None,
+            "a secondary Bot's Chat stores no import template"
+        );
+        // Keep the Primary Bot's chat referenced so the fixture stays honest.
+        assert_ne!(primary_chat, scout_chat);
+    }
+
     #[test]
     fn app_context_vault_fields_are_clearing_owners() {
         fn clearing<T: zeroize::Zeroize + zeroize::ZeroizeOnDrop>() {}

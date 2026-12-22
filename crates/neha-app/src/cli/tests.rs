@@ -253,6 +253,109 @@ fn bot_delete_parses_and_requires_an_explicit_confirmation() {
     }
 }
 
+#[test]
+fn bot_template_export_parses_its_arguments() {
+    let bot = Id::new();
+    let bot_text = bot.to_string();
+    let command = parse(&[
+        "bot",
+        "template",
+        "export",
+        &bot_text,
+        "--raw",
+        "--out",
+        "cart.neha-bot",
+    ]);
+    let Top::Bot {
+        command:
+            super::bot::BotCommand::Template {
+                command:
+                    super::bot::TemplateCommand::Export {
+                        bot: shown,
+                        raw,
+                        out,
+                    },
+            },
+    } = command
+    else {
+        panic!("expected bot template export");
+    };
+    assert_eq!(shown, bot_text);
+    assert!(raw);
+    assert_eq!(out, std::path::PathBuf::from("cart.neha-bot"));
+
+    let Top::Bot {
+        command:
+            super::bot::BotCommand::Template {
+                command: super::bot::TemplateCommand::Export { raw, .. },
+            },
+    } = parse(&[
+        "bot",
+        "template",
+        "export",
+        &bot_text,
+        "--out",
+        "cart.neha-bot",
+    ])
+    else {
+        panic!("expected bot template export");
+    };
+    assert!(!raw);
+    assert!(
+        Cli::try_parse_from(["neha", "bot", "template", "export", &bot_text]).is_err(),
+        "--out is required for an export"
+    );
+}
+
+#[test]
+fn bot_import_parses_its_options() {
+    let computer = Id::new();
+    let computer_text = computer.to_string();
+    let command = parse(&[
+        "bot",
+        "import",
+        "cart.neha-bot",
+        "--name",
+        "Cart",
+        "--computer",
+        &computer_text,
+        "--yes",
+    ]);
+    let Top::Bot {
+        command:
+            super::bot::BotCommand::Import {
+                file,
+                name,
+                computer: shown,
+                yes,
+            },
+    } = command
+    else {
+        panic!("expected bot import");
+    };
+    assert_eq!(file, "cart.neha-bot");
+    assert_eq!(name.as_deref(), Some("Cart"));
+    assert_eq!(shown.as_deref(), Some(computer_text.as_str()));
+    assert!(yes);
+
+    let Top::Bot {
+        command:
+            super::bot::BotCommand::Import {
+                file,
+                name,
+                computer,
+                yes,
+            },
+    } = parse(&["bot", "import", "cart.neha-bot"])
+    else {
+        panic!("expected bot import");
+    };
+    assert_eq!(file, "cart.neha-bot");
+    assert_eq!(name, None);
+    assert_eq!(computer, None);
+    assert!(!yes);
+}
+
 /// A card for one tool; absent Space fields exercise the local fallbacks.
 fn approval_card(tool: &str, reason: ApprovalReason) -> ApprovalCard {
     ApprovalCard {
@@ -3983,6 +4086,9 @@ fn cli_exposes_every_user_facing_command_call() {
             BotMove { .. },
             BotList,
             BotShow { .. },
+            BotTemplateExport(_),
+            BotTemplatePreview(_),
+            BotTemplateImport(_),
             ChatList,
             ConversationList,
             GroupCreate(_),

@@ -18,6 +18,7 @@ import type {
   BotPicture,
   Chat,
   ChatStatus,
+  Commands,
   Computer,
   Group,
   Model,
@@ -166,6 +167,16 @@ interface RosterProps {
     picture?: BotPicture,
     instructions?: string,
     description?: string,
+  ) => Promise<string | null>;
+  // The command transport the New Bot form's template preview reads.
+  commands?: Commands;
+  // Creates a Bot from a `.neha-bot` digest the New Bot form uploaded and
+  // previewed, and opens its Chat. Answers a refusal for the form to show.
+  onCreateFromTemplate?: (
+    file: string,
+    name: string,
+    computer?: string,
+    plugins?: string[],
   ) => Promise<string | null>;
   // Opens the Chat a row's Bot names.
   onChat: (chat: Chat, waiting?: AttentionEntry) => void;
@@ -888,10 +899,12 @@ export default function Roster(props: RosterProps) {
           <Show when={naming()}>
             <NewBotForm
               computers={props.computers}
+              commands={props.commands}
               defaultPersonalModelLabel={props.defaultPersonalModelLabel}
               onCreate={(name, computer, picture, instructions, description) =>
                 props.onCreateBot(name, computer, picture, instructions, description)
               }
+              onCreateFromTemplate={props.onCreateFromTemplate}
               onCancel={() => {
                 setNaming(false);
                 focusNewBotTrigger();

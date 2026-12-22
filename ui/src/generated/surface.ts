@@ -164,6 +164,63 @@ bot: string,
 access: BotAccess, };
 
 /**
+ * The parameters of `bot_template_export`.
+ *
+ * The caller names the Bot whose template it exports. With `raw` the Space
+ * builds the template from the Bot's current curated fields; with `file` it
+ * exports the stored template with that digest; with neither it exports the
+ * owner's newest `bot_template` Draft Card. `raw` and `file` cannot be
+ * combined.
+ */
+export type BotTemplateExport = {
+/**
+ * The Bot whose template is exported.
+ */
+bot: string,
+/**
+ * Builds the template from the Bot's current curated fields.
+ */
+raw: boolean,
+/**
+ * The digest of a stored template to export instead of the source draft.
+ */
+file?: string | null, };
+
+/**
+ * The parameters of `bot_template_import`.
+ */
+export type BotTemplateImport = {
+/**
+ * The digest of the stored `.neha-bot` template to import.
+ */
+file: string,
+/**
+ * The name for the new Bot; absent uses the template's own name.
+ */
+name?: string | null,
+/**
+ * The Computer the new Bot works on; absent offers the default Computer.
+ */
+computer?: string | null,
+/**
+ * The recommended plugin identifiers to enable for the new Bot.
+ *
+ * Absent enables every recommended plugin the Space already has
+ * installed. An explicit empty list enables none, so a person who
+ * unchecks every plugin keeps the Space from enabling any.
+ */
+plugins?: Array<string> | null, };
+
+/**
+ * The parameters of `bot_template_preview`.
+ */
+export type BotTemplatePreview = {
+/**
+ * The digest of the stored `.neha-bot` template to preview.
+ */
+file: string, };
+
+/**
  * The parameters of `bot_update`.
  *
  * An update changes access one way: it replaces the grant list, or adds one
@@ -553,7 +610,7 @@ computer: string, } } | { "name": "bot_list" } | { "name": "bot_show", "args": {
 /**
  * The Bot.
  */
-bot: string, } } | { "name": "chat_list" } | { "name": "conversation_list" } | { "name": "group_create", "args": GroupCreate } | { "name": "group_update", "args": GroupUpdate } | { "name": "group_list" } | { "name": "group_show", "args": {
+bot: string, } } | { "name": "bot_template_export", "args": BotTemplateExport } | { "name": "bot_template_preview", "args": BotTemplatePreview } | { "name": "bot_template_import", "args": BotTemplateImport } | { "name": "chat_list" } | { "name": "conversation_list" } | { "name": "group_create", "args": GroupCreate } | { "name": "group_update", "args": GroupUpdate } | { "name": "group_list" } | { "name": "group_show", "args": {
 /**
  * The Group.
  */

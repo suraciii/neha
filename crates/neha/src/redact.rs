@@ -1287,6 +1287,25 @@ pub fn mask(text: &str) -> String {
     masked
 }
 
+/// Returns the ordered, disjoint byte ranges of every recognized credential
+/// in `text`.
+///
+/// The scan follows the same rules as [`mask`]: it resumes at the end of each
+/// match, so a range never overlaps the previous one. A caller that needs the
+/// matched bytes (for example a template secret scan that classifies the
+/// credential) reads `&text[range]`; the range always stops at the matched
+/// credential, never including surrounding prose.
+#[must_use]
+pub fn credential_spans(text: &str) -> Vec<Range<usize>> {
+    let mut spans = Vec::new();
+    let mut cursor = 0;
+    while let Some(found) = find(text, cursor) {
+        cursor = found.end;
+        spans.push(found);
+    }
+    spans
+}
+
 /// Returns whether `text` carries a PEM private-key block.
 pub fn has_private_key(text: &str) -> bool {
     find_at(text, 0, private_key_at).is_some()
@@ -2450,7 +2469,7 @@ mod proptests {
 
 #[cfg(test)]
 mod credential_scan_tests {
-    use super::{has_credential, has_private_key, mask};
+    use super::{credential_spans, has_credential, has_private_key, mask};
 
     #[test]
     fn a_scheme_credential_is_masked() {
@@ -2709,5 +2728,41 @@ mod credential_scan_tests {
         // A bearer token is masked from a review, but it is not refused by
         // `remember`: only shapes that name a credential block the write.
         assert!(!has_credential("Authorization: Bearer abcdefghijklmnop"));
+    }
+
+    #[test]
+    fn credential_spans_name_every_match_in_order_without_overlap() {
+        // A key, a URL password, and a Bearer token in one text: every
+        // credential gets its own disjoint range, and masking replaces exactly
+        // those ranges.
+        let key = "sk-proj-Abc123defGHI456jkl";
+        let url = "https://alice:hunter2@example.com/x";
+        let token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+        let text = format!("key {key} then {url} and {token} done");
+        let spans = credential_spans(&text);
+        assert_eq!(spans.len(), 3, "{spans:?}");
+        assert_eq!(&text[spans[0].clone()], key);
+        assert_eq!(&text[spans[1].clone()], "alice:hunter2");
+        assert_eq!(&text[spans[2].clone()], token);
+        for pair in spans.windows(2) {
+            assert!(pair[0].end <= pair[1].start, "{spans:?}");
+        }
+        let mut masked = text.clone();
+        for range in spans.iter().rev() {
+            masked.replace_range(range.clone(), "[redacted]");
+        }
+        assert_eq!(masked, mask(&text));
+        // A private-key block is one range covering the whole block.
+        let pem = "-----BEGIN PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END PRIVATE KEY-----";
+        let spans = credential_spans(pem);
+        assert_eq!(spans, vec![0..pem.len()]);
+        // Ordinary prose and non-credential URLs have no ranges.
+        for text in [
+            "sk-learn is a popular library",
+            "see https://example.com/Users/alice/page",
+            "version 10.2.3 and cost 1,299",
+        ] {
+            assert!(credential_spans(text).is_empty(), "{text}");
+        }
     }
 }

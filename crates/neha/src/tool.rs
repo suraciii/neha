@@ -120,6 +120,10 @@ pub const SPACE_ADD_GROUP_MEMBER: &str = "space_add_group_member";
 pub const PRESENT_CARD: &str = "present_card";
 /// The tool that asks the acting User a Question.
 pub const ASK_USER: &str = "ask_user";
+/// The Record tool that reads a Bot's whitelisted template source.
+pub const BOT_TEMPLATE_INSPECT: &str = "bot_template_inspect";
+/// The Record tool that validates, scans, and stages a Bot template draft Card.
+pub const BOT_TEMPLATE_STAGE: &str = "bot_template_stage";
 
 /// The MCP arguments a summary reads first, in priority order.
 pub const MCP_ARGUMENT_KEYS: &[&str] = &[

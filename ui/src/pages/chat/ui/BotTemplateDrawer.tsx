@@ -1,0 +1,432 @@
+import { createEffect, createSignal, createUniqueId, For, onCleanup, Show } from "solid-js";
+import type { Commands, Computer } from "@/shared/api";
+import { t } from "@/shared/i18n";
+import { isCurrentComputer } from "@/shared/lib/computers";
+import Checkbox from "@/shared/ui/Checkbox";
+import DialogShell from "@/shared/ui/DialogShell";
+import { Field, Input, Select } from "@/shared/ui/Field";
+import {
+  type BotTemplate,
+  type BotTemplateCardReference,
+  type BotTemplateImportResult,
+  type BotTemplatePreviewResult,
+  botTemplateImport,
+  buildEditedBotTemplate,
+  countTemplateScripts,
+  downloadBotTemplateBytes,
+  downloadBotTemplateFile,
+  hardTemplateWarnings,
+  parseBotTemplateBytes,
+  previewBotTemplate,
+  serializeBotTemplate,
+  softTemplateWarnings,
+  templateErrorText,
+  uploadBotTemplateBytes,
+} from "../model/botTemplate";
+import { computerIsOwnMachine, computerLabel } from "../model/computer";
+import {
+  BotTemplateImportPlugins,
+  BotTemplateInstructionsOnlyNote,
+  BotTemplateRecommendedPlugins,
+  BotTemplateScriptWarning,
+  BotTemplateSections,
+  BotTemplateWarnings,
+} from "./BotTemplateDetails";
+import "./BotTemplateDrawer.css";
+
+// The template review surface. In a draft, the owner edits the name and
+// description, unchecks anything that should not be shared, confirms soft
+// warnings, and downloads the `.neha-bot` the Space re-validated. In import
+// mode, the same contents are read-only while the name override, Computer, and
+// plugin choices are made before the Space creates the new Bot.
+export interface BotTemplateDrawerProps {
+  reference: BotTemplateCardReference;
+  // The Bot whose draft this is; `bot_template_export` checks ownership.
+  bot: string;
+  commands: Commands;
+  // The receiver's own Computers, so a new Bot may land on another one.
+  computers?: Computer[];
+  onClose: () => void;
+  onImported?: (result: BotTemplateImportResult) => void;
+}
+
+function toggleKey<T>(current: ReadonlySet<T>, key: T, checked: boolean): ReadonlySet<T> {
+  const next = new Set(current);
+  if (checked) next.delete(key);
+  else next.add(key);
+  return next;
+}
+
+function toggleSelected(
+  current: ReadonlySet<string>,
+  pluginId: string,
+  checked: boolean,
+): ReadonlySet<string> {
+  const next = new Set(current);
+  if (checked) next.add(pluginId);
+  else next.delete(pluginId);
+  return next;
+}
+
+export default function BotTemplateDrawer(props: BotTemplateDrawerProps) {
+  const mode = () => props.reference.mode;
+  const [loading, setLoading] = createSignal(true);
+  const [loadError, setLoadError] = createSignal<string | null>(null);
+  const [template, setTemplate] = createSignal<BotTemplate | null>(null);
+  const [preview, setPreview] = createSignal<BotTemplatePreviewResult | null>(null);
+  const [name, setName] = createSignal("");
+  const [description, setDescription] = createSignal("");
+  const [excludedGuidelines, setExcludedGuidelines] = createSignal<ReadonlySet<number>>(
+    new Set<number>(),
+  );
+  const [excludedSkills, setExcludedSkills] = createSignal<ReadonlySet<number>>(new Set<number>());
+  const [excludedPlugins, setExcludedPlugins] = createSignal<ReadonlySet<string>>(
+    new Set<string>(),
+  );
+  const [selectedPlugins, setSelectedPlugins] = createSignal<ReadonlySet<string>>(
+    new Set<string>(),
+  );
+  const [confirmed, setConfirmed] = createSignal(false);
+  const [working, setWorking] = createSignal(false);
+  const [actionError, setActionError] = createSignal<string | null>(null);
+  const [downloadedName, setDownloadedName] = createSignal<string | null>(null);
+  const [computer, setComputer] = createSignal("");
+  const nameId = createUniqueId();
+  const descriptionId = createUniqueId();
+  const computerId = createUniqueId();
+
+  let generation = 0;
+  onCleanup(() => {
+    generation += 1;
+  });
+
+  // Read the file bytes and the Space's preview together: the bytes carry the
+  // template for review, while the preview carries the scan findings and the
+  // receiving Space's plugin states.
+  createEffect(
+    () => ({ file: props.reference.file, commands: props.commands }),
+    ({ file }) => {
+      const current = ++generation;
+      setLoading(true);
+      setLoadError(null);
+      setTemplate(null);
+      setPreview(null);
+      setActionError(null);
+      setDownloadedName(null);
+      setConfirmed(false);
+      setWorking(false);
+      setExcludedGuidelines(new Set<number>());
+      setExcludedSkills(new Set<number>());
+      setExcludedPlugins(new Set<string>());
+      setSelectedPlugins(new Set<string>());
+      setComputer("");
+      void (async () => {
+        try {
+          const [bytes, checked] = await Promise.all([
+            downloadBotTemplateBytes(file),
+            previewBotTemplate(props.commands, file),
+          ]);
+          if (current !== generation) return;
+          const parsed = parseBotTemplateBytes(bytes);
+          if (parsed === null) {
+            setLoadError(t("bot.template.drawer.loadFailed"));
+            return;
+          }
+          setPreview(checked);
+          setTemplate(parsed);
+          setName(parsed.name);
+          setDescription(parsed.description);
+          setSelectedPlugins(
+            new Set<string>(
+              checked.plugins
+                .filter((plugin) => plugin.state === "installed")
+                .map((plugin) => plugin.plugin_id),
+            ),
+          );
+        } catch (reason) {
+          if (current !== generation) return;
+          setLoadError(templateErrorText(reason));
+        } finally {
+          if (current === generation) setLoading(false);
+        }
+      })();
+    },
+  );
+
+  const warnings = () => preview()?.warnings ?? [];
+  const hardBlocked = () =>
+    preview()?.hard_blocked === true || hardTemplateWarnings(warnings()).length > 0;
+  const softWarnings = () => softTemplateWarnings(warnings());
+  const instructionsOnly = () => preview()?.skills_instructions_only === true;
+  const scripts = () => {
+    const checked = preview();
+    if (checked !== null) return checked.template.skill_scripts;
+    const current = template();
+    return current === null ? 0 : countTemplateScripts(current);
+  };
+  // A new Bot may use another Computer its owner operates, the way the New Bot
+  // form offers them; the Space's default stays the empty choice.
+  const machines = () =>
+    (props.computers ?? []).filter(
+      (known) => !known.space && computerIsOwnMachine(known) && isCurrentComputer(known),
+    );
+  const unavailableComputer = () =>
+    computer() !== "" && !machines().some((known) => known.id === computer() && known.online);
+  const nameMissing = () => name().trim() === "";
+
+  const canSubmit = () => {
+    if (loading() || working() || template() === null) return false;
+    if (mode() === "import" && preview() === null) return false;
+    if (nameMissing()) return false;
+    if (hardBlocked()) return false;
+    if (softWarnings().length > 0 && !confirmed()) return false;
+    if (mode() === "import" && unavailableComputer()) return false;
+    return true;
+  };
+
+  function editedTemplate(): BotTemplate | null {
+    const current = template();
+    if (current === null) return null;
+    return buildEditedBotTemplate(current, {
+      name: name(),
+      description: description(),
+      excludedGuidelines: excludedGuidelines(),
+      excludedSkills: excludedSkills(),
+      excludedPlugins: excludedPlugins(),
+    });
+  }
+
+  function selectedPluginIds(): string[] {
+    const checked = preview();
+    if (checked === null) return [];
+    const chosen = selectedPlugins();
+    return checked.plugins
+      .filter(
+        (plugin) =>
+          chosen.has(plugin.plugin_id) &&
+          (plugin.state === "installed" || (plugin.state === "available" && plugin.can_install)),
+      )
+      .map((plugin) => plugin.plugin_id);
+  }
+
+  async function runDownload(): Promise<void> {
+    const current = editedTemplate();
+    if (current === null || working()) return;
+    setWorking(true);
+    setActionError(null);
+    setDownloadedName(null);
+    try {
+      const uploaded = await uploadBotTemplateBytes(serializeBotTemplate(current));
+      const exported = await downloadBotTemplateFile(props.commands, props.bot, uploaded.file);
+      setDownloadedName(exported.file_name);
+    } catch (reason) {
+      setActionError(templateErrorText(reason));
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  async function runImport(): Promise<void> {
+    if (working() || preview() === null) return;
+    setWorking(true);
+    setActionError(null);
+    try {
+      const result = await botTemplateImport(props.commands, {
+        file: props.reference.file,
+        name: name().trim(),
+        computer: computer() === "" ? undefined : computer(),
+        plugins: selectedPluginIds(),
+      });
+      setWorking(false);
+      props.onImported?.(result);
+      props.onClose();
+    } catch (reason) {
+      setWorking(false);
+      setActionError(templateErrorText(reason));
+    }
+  }
+
+  function submit(): void {
+    if (!canSubmit()) return;
+    if (mode() === "import") void runImport();
+    else void runDownload();
+  }
+
+  const title = () =>
+    mode() === "import"
+      ? t("bot.template.drawer.importTitle")
+      : t("bot.template.drawer.draftTitle");
+  const confirmLabel = () => {
+    if (mode() === "import") {
+      return working() ? t("bot.template.drawer.importing") : t("bot.template.drawer.importAction");
+    }
+    return working() ? t("bot.template.drawer.downloading") : t("bot.template.card.download");
+  };
+
+  return (
+    <DialogShell
+      title={title()}
+      closeLabel={t("common.close")}
+      size="xl"
+      class="bot-template-drawer"
+      bodyClass="bot-template-drawer__body"
+      busy={working()}
+      onClose={props.onClose}
+      onSubmit={(event) => {
+        event.preventDefault();
+        submit();
+      }}
+      footer={{
+        cancel: { label: t("common.close"), onClick: props.onClose, disabled: working() },
+        confirm: { label: confirmLabel(), disabled: !canSubmit() },
+      }}
+    >
+      <Show when={loading()}>
+        <p class="bot-template-drawer__status" role="status">
+          {t("bot.template.drawer.loading")}
+        </p>
+      </Show>
+      <Show when={loadError()}>
+        {(message) => (
+          <p class="field__error" role="alert">
+            {message()}
+          </p>
+        )}
+      </Show>
+      <Show when={template()}>
+        {(current) => (
+          <>
+            <Show when={mode() === "draft"}>
+              <p class="bot-template-drawer__hint">{t("bot.template.drawer.excludeHint")}</p>
+            </Show>
+            <Field
+              forId={nameId}
+              label={t("setup.bot.name")}
+              error={nameMissing() ? t("bots.new.nameRequired") : undefined}
+            >
+              <Input
+                id={nameId}
+                name="template_name"
+                type="text"
+                maxlength={120}
+                value={name()}
+                disabled={working()}
+                onInput={(event) => setName(event.currentTarget.value)}
+              />
+            </Field>
+            <Field forId={descriptionId} label={t("bot.settings.description")}>
+              <Input
+                id={descriptionId}
+                name="template_description"
+                type="text"
+                maxlength={280}
+                value={description()}
+                readonly={mode() === "import"}
+                disabled={working()}
+                onInput={(event) => {
+                  if (mode() === "draft") setDescription(event.currentTarget.value);
+                }}
+              />
+            </Field>
+            <Show when={mode() === "import"}>
+              <Show when={machines().length > 0 || computer() !== ""}>
+                <Field
+                  forId={computerId}
+                  label={t("bots.new.computer")}
+                  error={unavailableComputer() ? t("bots.new.computer.offline") : undefined}
+                >
+                  <Select
+                    id={computerId}
+                    name="template_computer"
+                    value={computer()}
+                    disabled={working()}
+                    onChange={(event) => setComputer(event.currentTarget.value)}
+                  >
+                    <option value="">{t("computer.space")}</option>
+                    <For each={machines()}>
+                      {(known) => (
+                        <option value={known.id} disabled={!known.online}>
+                          {computerLabel(known, props.computers ?? [])}
+                        </option>
+                      )}
+                    </For>
+                  </Select>
+                </Field>
+              </Show>
+            </Show>
+            <BotTemplateScriptWarning count={scripts()} />
+            <Show when={instructionsOnly()}>
+              <BotTemplateInstructionsOnlyNote />
+            </Show>
+            <BotTemplateSections
+              template={current()}
+              excludedGuidelines={excludedGuidelines()}
+              excludedSkills={excludedSkills()}
+              onToggleGuideline={
+                mode() === "draft"
+                  ? (index, checked) =>
+                      setExcludedGuidelines((set) => toggleKey(set, index, checked))
+                  : undefined
+              }
+              onToggleSkill={
+                mode() === "draft"
+                  ? (index, checked) => setExcludedSkills((set) => toggleKey(set, index, checked))
+                  : undefined
+              }
+              disabled={working()}
+            />
+            <Show when={mode() === "draft"}>
+              <BotTemplateRecommendedPlugins
+                plugins={current().recommended_plugins ?? []}
+                excluded={excludedPlugins()}
+                onToggle={(pluginId, checked) =>
+                  setExcludedPlugins((set) => toggleKey(set, pluginId, checked))
+                }
+                disabled={working()}
+              />
+            </Show>
+            <Show when={mode() === "import" ? preview() : null}>
+              {(checked) => (
+                <BotTemplateImportPlugins
+                  plugins={checked().plugins}
+                  canInstallPlugins={checked().can_install_plugins}
+                  selected={selectedPlugins()}
+                  onToggle={(pluginId, checked) =>
+                    setSelectedPlugins((set) => toggleSelected(set, pluginId, checked))
+                  }
+                  disabled={working()}
+                />
+              )}
+            </Show>
+            <BotTemplateWarnings warnings={warnings()} hardBlocked={hardBlocked()} />
+            <Show when={softWarnings().length > 0}>
+              <Checkbox
+                class="bot-template-drawer__confirm"
+                name="template_confirm"
+                checked={confirmed()}
+                disabled={working()}
+                onChange={(checked) => setConfirmed(checked)}
+              >
+                <span>{t("bot.template.warnings.confirm")}</span>
+              </Checkbox>
+            </Show>
+            <Show when={actionError()}>
+              {(message) => (
+                <p class="field__error" role="alert" data-template-action-error>
+                  {message()}
+                </p>
+              )}
+            </Show>
+            <Show when={downloadedName()}>
+              {(fileName) => (
+                <p class="bot-template-drawer__done" role="status">
+                  {t("bot.template.drawer.downloaded", { name: fileName() })}
+                </p>
+              )}
+            </Show>
+          </>
+        )}
+      </Show>
+    </DialogShell>
+  );
+}

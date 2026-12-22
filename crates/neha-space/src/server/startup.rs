@@ -1764,6 +1764,14 @@ impl SpaceServer {
                 post(file_upload).layer(DefaultBodyLimit::max(MAX_FILE_BYTES as usize)),
             )
             .route("/api/files/{id}", get(file_download))
+            .route(
+                "/api/bot-template/files",
+                post(upload_bot_template).layer(DefaultBodyLimit::max(MAX_BOT_TEMPLATE_BYTES)),
+            )
+            .route(
+                "/api/bot-template/files/{digest}",
+                get(download_bot_template),
+            )
             .route("/api/voice/config", get(crate::server::voice::config))
             .route(
                 "/api/voice/session",

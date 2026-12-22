@@ -26,6 +26,7 @@ use neha::surface::{
     ProviderProtocol, Thinking, ThinkingLevel,
 };
 pub use neha::surface::{McpOAuthClientSource, McpOAuthClientView};
+use neha::template::{BotTemplateSummary, TemplateSecretHit};
 use neha::time::Timestamp;
 use neha::usage::{ProviderScope, Usage};
 use neha::vault::{VaultBots, VaultKind, VaultSchema, VaultTemplate, VaultVariable};
@@ -119,6 +120,9 @@ macro_rules! with_command_results {
             "bot_move" => $crate::responses::BotMoveResult,
             "bot_list" => ::std::vec::Vec<$crate::responses::BotListEntry>,
             "bot_show" => $crate::responses::BotShowResult,
+            "bot_template_export" => $crate::responses::BotTemplateExportResult,
+            "bot_template_preview" => $crate::responses::BotTemplatePreviewResult,
+            "bot_template_import" => $crate::responses::BotTemplateImportResult,
             "chat_list" => ::std::vec::Vec<$crate::state::ChatListEntry>,
             "conversation_list" => ::std::vec::Vec<$crate::state::ConversationView>,
             "group_create" => $crate::responses::GroupCreateResult,
@@ -3830,6 +3834,99 @@ pub enum McpOAuthInfoReason {
     AuthUnavailable,
 }
 
+/// How one recommended plugin of a template stands in this Space.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum BotTemplatePluginState {
+    /// The plugin is installed in the Space and enabled.
+    Installed,
+    /// The plugin is installable but not enabled for the Space.
+    Available,
+    /// The plugin identifier names no plugin this Space knows.
+    Unknown,
+}
+
+/// One recommended plugin of a template as `bot_template_preview` matches it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct BotTemplatePluginStatus {
+    /// The plugin identifier the template recommends.
+    pub plugin_id: String,
+    /// The plugin's display name from the template.
+    pub name: String,
+    /// Why the template recommends the plugin.
+    pub reason: String,
+    /// Whether the Space has the plugin installed, can install it, or cannot
+    /// resolve it.
+    pub state: BotTemplatePluginState,
+    /// The installed plugin a matching enabled or disabled plugin names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub installed_plugin: Option<Id>,
+    /// Whether the caller may enable or install the plugin now.
+    pub can_install: bool,
+}
+
+/// The answer of `bot_template_preview`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct BotTemplatePreviewResult {
+    /// The template file's lowercase hex SHA-256 digest.
+    pub file: String,
+    /// The template file's size in bytes.
+    pub size: u64,
+    /// The template's bounded summary and counts.
+    pub template: BotTemplateSummary,
+    /// Each recommended plugin's standing in this Space.
+    pub plugins: Vec<BotTemplatePluginStatus>,
+    /// Whether the caller may install recommended plugins into the Space.
+    pub can_install_plugins: bool,
+    /// Whether this Space keeps skills as instructions only and never runs
+    /// their scripts.
+    pub skills_instructions_only: bool,
+    /// Every scan hit, both blocking and soft.
+    pub warnings: Vec<TemplateSecretHit>,
+    /// Whether a hard-blocked credential keeps the template from importing.
+    pub hard_blocked: bool,
+}
+
+/// The answer of `bot_template_export`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct BotTemplateExportResult {
+    /// The stored `.neha-bot` file's lowercase hex SHA-256 digest.
+    pub file: String,
+    /// A safe file name ending in `.neha-bot`.
+    pub file_name: String,
+    /// The template's name.
+    pub name: String,
+    /// The stored template's size in bytes.
+    pub size: u64,
+    /// Every scan hit, both blocking and soft.
+    pub warnings: Vec<TemplateSecretHit>,
+}
+
+/// The answer of `bot_template_import`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct BotTemplateImportResult {
+    /// The new Bot.
+    pub bot: Id,
+    /// The new Bot's Chat with its owner.
+    pub chat: Id,
+    /// The Computer the new Bot works on.
+    pub computer: Id,
+    /// The name the new Bot was created with.
+    pub name: String,
+    /// Every scan hit, both blocking and soft.
+    pub warnings: Vec<TemplateSecretHit>,
+    /// The recommended plugins the import enabled for the new Bot.
+    pub enabled_plugins: Vec<String>,
+    /// The recommended plugins the import skipped.
+    pub skipped_plugins: Vec<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -4155,6 +4252,21 @@ mod tests {
                 CommandCall::BotShow { .. } => {
                     result_type("bot_show").expect("the map answers bot_show");
                     "bot_show"
+                }
+                CommandCall::BotTemplateExport(..) => {
+                    result_type("bot_template_export")
+                        .expect("the map answers bot_template_export");
+                    "bot_template_export"
+                }
+                CommandCall::BotTemplatePreview(..) => {
+                    result_type("bot_template_preview")
+                        .expect("the map answers bot_template_preview");
+                    "bot_template_preview"
+                }
+                CommandCall::BotTemplateImport(..) => {
+                    result_type("bot_template_import")
+                        .expect("the map answers bot_template_import");
+                    "bot_template_import"
                 }
                 CommandCall::ChatList => {
                     result_type("chat_list").expect("the map answers chat_list");
@@ -5168,5 +5280,100 @@ mod tests {
         let old = json!({"bot": bot, "deleted": true, "user": user});
         let answer: BotDeleteResult = serde_json::from_value(old).expect("an older answer reads");
         assert_eq!(answer.boards, None);
+    }
+
+    #[test]
+    fn a_bot_template_result_reads_its_recorded_wire_shape() {
+        let scan = TemplateSecretHit {
+            path: "description".to_owned(),
+            severity: neha::template::TemplateSecretSeverity::SoftWarning,
+            rule: neha::template::TemplateSecretRule::Email,
+            snippet: "mail a@b.co".to_owned(),
+        };
+        let file = "a".repeat(64);
+        let plugin = BotTemplatePluginStatus {
+            plugin_id: "office".to_owned(),
+            name: "Office".to_owned(),
+            reason: "Spreadsheets.".to_owned(),
+            state: BotTemplatePluginState::Installed,
+            installed_plugin: None,
+            can_install: true,
+        };
+        let summary = BotTemplateSummary {
+            name: "Cart".to_owned(),
+            description: "A shopping assistant.".to_owned(),
+            picture: None,
+            guidelines: 2,
+            starter_prompts: 3,
+            skills: 1,
+            skill_scripts: 1,
+            plugins: 1,
+            setup_notes: 0,
+            soft_warnings: 1,
+        };
+        let preview = BotTemplatePreviewResult {
+            file: file.clone(),
+            size: 512,
+            template: summary,
+            plugins: vec![plugin],
+            can_install_plugins: false,
+            skills_instructions_only: true,
+            warnings: vec![scan.clone()],
+            hard_blocked: false,
+        };
+        validate_declared(
+            "bot_template_preview",
+            &serde_json::to_value(&preview).unwrap(),
+        );
+        assert_eq!(
+            result_type("bot_template_preview"),
+            Some(std::any::type_name::<BotTemplatePreviewResult>())
+        );
+        let export = BotTemplateExportResult {
+            file: file.clone(),
+            file_name: "Cart.neha-bot".to_owned(),
+            name: "Cart".to_owned(),
+            size: 512,
+            warnings: vec![scan.clone()],
+        };
+        validate_declared(
+            "bot_template_export",
+            &serde_json::to_value(&export).unwrap(),
+        );
+        assert_eq!(
+            result_type("bot_template_export"),
+            Some(std::any::type_name::<BotTemplateExportResult>())
+        );
+        let import = BotTemplateImportResult {
+            bot: Id::new(),
+            chat: Id::new(),
+            computer: Id::new(),
+            name: "Cart".to_owned(),
+            warnings: vec![scan],
+            enabled_plugins: vec!["office".to_owned()],
+            skipped_plugins: vec!["unknown".to_owned()],
+        };
+        validate_declared(
+            "bot_template_import",
+            &serde_json::to_value(&import).unwrap(),
+        );
+        assert_eq!(
+            result_type("bot_template_import"),
+            Some(std::any::type_name::<BotTemplateImportResult>())
+        );
+        // The plugin state's wire spelling is stable and the installed plugin
+        // is omitted when the Space has none.
+        assert_eq!(
+            serde_json::to_value(BotTemplatePluginState::Installed).unwrap(),
+            serde_json::json!("installed")
+        );
+        assert_eq!(
+            serde_json::to_value(BotTemplatePluginState::Available).unwrap(),
+            serde_json::json!("available")
+        );
+        assert_eq!(
+            serde_json::to_value(BotTemplatePluginState::Unknown).unwrap(),
+            serde_json::json!("unknown")
+        );
     }
 }

@@ -1,0 +1,385 @@
+// The template's readable contents, shared by the review drawer and the New Bot
+// import preview: instructions, guidelines, starter prompts, skills with their
+// source, recommended plugins, setup notes, and the secret-scan findings. The
+// caller owns what may be changed (checkboxes) and where the primary action is.
+
+import { For, Show } from "solid-js";
+import { t } from "@/shared/i18n";
+import Badge from "@/shared/ui/Badge";
+import Checkbox from "@/shared/ui/Checkbox";
+import Disclosure from "@/shared/ui/Disclosure";
+import Icon from "@/shared/ui/Icon";
+import {
+  type BotTemplate,
+  type BotTemplatePlugin,
+  type BotTemplatePluginStatus,
+  hardTemplateWarnings,
+  softTemplateWarnings,
+  type TemplateSecretHit,
+} from "../model/botTemplate";
+import "./BotTemplateDetails.css";
+
+export interface BotTemplateSectionsProps {
+  template: BotTemplate;
+  excludedGuidelines?: ReadonlySet<number>;
+  excludedSkills?: ReadonlySet<number>;
+  onToggleGuideline?: (index: number, checked: boolean) => void;
+  onToggleSkill?: (index: number, checked: boolean) => void;
+  disabled?: boolean;
+}
+
+// The template's text sections. When the caller passes a toggle the guideline
+// and skill rows carry a checkbox; without one they read as plain text, as in
+// the import preview where only plugin choices apply.
+export function BotTemplateSections(props: BotTemplateSectionsProps) {
+  const guidelines = () => props.template.guidelines ?? [];
+  const starters = () => props.template.starter_prompts ?? [];
+  const skills = () => props.template.skills ?? [];
+  const notes = () => props.template.setup_notes ?? [];
+  const instructions = () => {
+    const text = props.template.instructions ?? "";
+    return text.trim() === "" ? null : text;
+  };
+  return (
+    <div class="bot-template-sections">
+      <section class="bot-template-section">
+        <h3 class="bot-template-section__title">{t("bot.template.section.instructions")}</h3>
+        <Show
+          when={instructions()}
+          fallback={<p class="bot-template-section__empty">{t("bot.template.section.none")}</p>}
+        >
+          {(text) => <p class="bot-template-section__text">{text()}</p>}
+        </Show>
+      </section>
+
+      <Show when={guidelines().length > 0}>
+        <section class="bot-template-section">
+          <h3 class="bot-template-section__title">{t("bot.template.section.guidelines")}</h3>
+          <ul class="bot-template-section__list">
+            <For each={guidelines()}>
+              {(line, index) => (
+                <li class="bot-template-section__item">
+                  <Show
+                    when={props.onToggleGuideline}
+                    fallback={<p class="bot-template-section__text">{line}</p>}
+                  >
+                    <Checkbox
+                      class="bot-template-section__check"
+                      name={`template_guideline_${index()}`}
+                      checked={!props.excludedGuidelines?.has(index())}
+                      disabled={props.disabled}
+                      onChange={(checked) => props.onToggleGuideline?.(index(), checked)}
+                    >
+                      <span class="bot-template-section__text">{line}</span>
+                    </Checkbox>
+                  </Show>
+                </li>
+              )}
+            </For>
+          </ul>
+        </section>
+      </Show>
+
+      <Show when={starters().length > 0}>
+        <section class="bot-template-section">
+          <h3 class="bot-template-section__title">{t("bot.template.section.starters")}</h3>
+          <ul class="bot-template-section__list">
+            <For each={starters()}>
+              {(prompt) => (
+                <li class="bot-template-section__item">
+                  <p class="bot-template-section__text">{prompt}</p>
+                </li>
+              )}
+            </For>
+          </ul>
+        </section>
+      </Show>
+
+      <Show when={skills().length > 0}>
+        <section class="bot-template-section">
+          <h3 class="bot-template-section__title">{t("bot.template.section.skills")}</h3>
+          <ul class="bot-template-section__list">
+            <For each={skills()}>
+              {(skill, index) => (
+                <li class="bot-template-skill">
+                  <Show
+                    when={props.onToggleSkill}
+                    fallback={
+                      <div class="bot-template-skill__summary">
+                        <span class="bot-template-skill__name">{skill.name}</span>
+                        <span class="bot-template-skill__description">{skill.description}</span>
+                      </div>
+                    }
+                  >
+                    <Checkbox
+                      class="bot-template-section__check"
+                      name={`template_skill_${index()}`}
+                      checked={!props.excludedSkills?.has(index())}
+                      disabled={props.disabled}
+                      onChange={(checked) => props.onToggleSkill?.(index(), checked)}
+                    >
+                      <span class="bot-template-skill__summary">
+                        <span class="bot-template-skill__name">{skill.name}</span>
+                        <span class="bot-template-skill__description">{skill.description}</span>
+                      </span>
+                    </Checkbox>
+                  </Show>
+                  <Disclosure
+                    title={t("bot.template.drawer.skill.open", { name: skill.name })}
+                    class="bot-template-skill__details"
+                  >
+                    <div class="bot-template-skill__body">
+                      <p class="bot-template-section__text">{skill.body}</p>
+                      <Show when={(skill.references?.length ?? 0) > 0}>
+                        <h4 class="bot-template-skill__sub">
+                          {t("bot.template.drawer.skill.references", {
+                            count: skill.references?.length ?? 0,
+                          })}
+                        </h4>
+                        <For each={skill.references ?? []}>
+                          {(reference) => (
+                            <div class="bot-template-skill__file">
+                              <span class="bot-template-skill__file-name">{reference.name}</span>
+                              <pre class="bot-template-skill__code">{reference.content}</pre>
+                            </div>
+                          )}
+                        </For>
+                      </Show>
+                      <Show when={(skill.scripts?.length ?? 0) > 0}>
+                        <h4 class="bot-template-skill__sub">
+                          {t("bot.template.drawer.skill.scripts", {
+                            count: skill.scripts?.length ?? 0,
+                          })}
+                        </h4>
+                        <p class="bot-template-skill__warning" role="note">
+                          <Icon name="alert" size="sm" />
+                          <span>{t("bot.template.drawer.skill.scriptsWarning")}</span>
+                        </p>
+                        <For each={skill.scripts ?? []}>
+                          {(script) => (
+                            <div class="bot-template-skill__file">
+                              <span class="bot-template-skill__file-name">{script.name}</span>
+                              <pre class="bot-template-skill__code">{script.content}</pre>
+                            </div>
+                          )}
+                        </For>
+                      </Show>
+                    </div>
+                  </Disclosure>
+                </li>
+              )}
+            </For>
+          </ul>
+        </section>
+      </Show>
+
+      <Show when={notes().length > 0}>
+        <section class="bot-template-section">
+          <h3 class="bot-template-section__title">{t("bot.template.section.setupNotes")}</h3>
+          <ul class="bot-template-section__list">
+            <For each={notes()}>
+              {(note) => (
+                <li class="bot-template-section__item">
+                  <p class="bot-template-section__text">{note}</p>
+                </li>
+              )}
+            </For>
+          </ul>
+        </section>
+      </Show>
+    </div>
+  );
+}
+
+export interface BotTemplateRecommendedPluginsProps {
+  plugins: BotTemplatePlugin[];
+  excluded: ReadonlySet<string>;
+  onToggle: (pluginId: string, checked: boolean) => void;
+  disabled?: boolean;
+}
+
+// The draft's recommended plugins, each checkable so the reviewer can leave a
+// plugin out of the shared template. Installing one is never part of a draft.
+export function BotTemplateRecommendedPlugins(props: BotTemplateRecommendedPluginsProps) {
+  return (
+    <Show when={props.plugins.length > 0}>
+      <section class="bot-template-section">
+        <h3 class="bot-template-section__title">{t("bot.template.section.plugins")}</h3>
+        <ul class="bot-template-section__list">
+          <For each={props.plugins}>
+            {(plugin) => (
+              <li class="bot-template-section__item">
+                <Checkbox
+                  class="bot-template-section__check"
+                  name={`template_plugin_${plugin.plugin_id}`}
+                  checked={!props.excluded.has(plugin.plugin_id)}
+                  disabled={props.disabled}
+                  onChange={(checked) => props.onToggle(plugin.plugin_id, checked)}
+                >
+                  <span class="bot-template-plugin">
+                    <span class="bot-template-plugin__name">
+                      {plugin.name.trim() === "" ? plugin.plugin_id : plugin.name}
+                    </span>
+                    <Show when={plugin.reason.trim() !== ""}>
+                      <span class="bot-template-plugin__reason">{plugin.reason}</span>
+                    </Show>
+                  </span>
+                </Checkbox>
+              </li>
+            )}
+          </For>
+        </ul>
+      </section>
+    </Show>
+  );
+}
+
+export interface BotTemplateImportPluginsProps {
+  plugins: BotTemplatePluginStatus[];
+  canInstallPlugins: boolean;
+  selected: ReadonlySet<string>;
+  onToggle: (pluginId: string, checked: boolean) => void;
+  disabled?: boolean;
+}
+
+// The receiving Space's view of the recommended plugins. An installed plugin is
+// enabled by default; an available official plugin is installable by an Admin;
+// an unknown plugin stays visible with the reason the Bot is created without it.
+export function BotTemplateImportPlugins(props: BotTemplateImportPluginsProps) {
+  const selectable = (plugin: BotTemplatePluginStatus) =>
+    plugin.state === "installed" || (plugin.state === "available" && plugin.can_install);
+  const unavailableNote = () =>
+    !props.canInstallPlugins && props.plugins.some((plugin) => plugin.state !== "installed");
+  return (
+    <Show when={props.plugins.length > 0}>
+      <section class="bot-template-section">
+        <h3 class="bot-template-section__title">{t("bot.template.section.plugins")}</h3>
+        <ul class="bot-template-section__list">
+          <For each={props.plugins}>
+            {(plugin) => (
+              <li class="bot-template-section__item" data-plugin-state={plugin.state}>
+                <Checkbox
+                  class="bot-template-section__check"
+                  name={`import_plugin_${plugin.plugin_id}`}
+                  checked={props.selected.has(plugin.plugin_id)}
+                  disabled={props.disabled || !selectable(plugin)}
+                  onChange={(checked) => props.onToggle(plugin.plugin_id, checked)}
+                >
+                  <span class="bot-template-plugin">
+                    <span class="bot-template-plugin__head">
+                      <span class="bot-template-plugin__name">
+                        {plugin.name.trim() === "" ? plugin.plugin_id : plugin.name}
+                      </span>
+                      <Badge
+                        tone={
+                          plugin.state === "installed"
+                            ? "subtle"
+                            : plugin.state === "available"
+                              ? "accent"
+                              : "neutral"
+                        }
+                      >
+                        {t(`bot.template.plugin.state.${plugin.state}`)}
+                      </Badge>
+                    </span>
+                    <Show when={plugin.reason.trim() !== ""}>
+                      <span class="bot-template-plugin__reason">{plugin.reason}</span>
+                    </Show>
+                    <Show when={plugin.state === "available" && plugin.can_install}>
+                      <span class="bot-template-plugin__hint">
+                        {t("bot.template.plugin.installNote")}
+                      </span>
+                    </Show>
+                    <Show when={plugin.state === "available" && !plugin.can_install}>
+                      <span class="bot-template-plugin__hint">
+                        {t("bot.template.plugin.memberHint")}
+                      </span>
+                    </Show>
+                    <Show when={plugin.state === "unknown"}>
+                      <span class="bot-template-plugin__hint">
+                        {t("bot.template.plugin.unknownHint")}
+                      </span>
+                    </Show>
+                  </span>
+                </Checkbox>
+              </li>
+            )}
+          </For>
+        </ul>
+        <Show when={unavailableNote()}>
+          <p class="bot-template-section__note">{t("bot.template.plugin.unavailableNote")}</p>
+        </Show>
+      </section>
+    </Show>
+  );
+}
+
+// One scan finding as the reader sees it: the field path and the redacted
+// snippet, never a copyable secret.
+function WarningList(props: { hits: TemplateSecretHit[] }) {
+  return (
+    <ul class="bot-template-warnings__list">
+      <For each={props.hits}>
+        {(hit) => (
+          <li class="bot-template-warnings__item">
+            <code class="bot-template-warnings__path">{hit.path}</code>
+            <span class="bot-template-warnings__snippet">{hit.snippet}</span>
+          </li>
+        )}
+      </For>
+    </ul>
+  );
+}
+
+export function BotTemplateWarnings(props: {
+  warnings: TemplateSecretHit[];
+  hardBlocked?: boolean;
+}) {
+  const hard = () => hardTemplateWarnings(props.warnings);
+  const soft = () => softTemplateWarnings(props.warnings);
+  return (
+    <Show when={hard().length > 0 || soft().length > 0 || props.hardBlocked === true}>
+      <section class="bot-template-warnings" aria-label={t("bot.template.warnings.heading")}>
+        <h3 class="bot-template-section__title">{t("bot.template.warnings.heading")}</h3>
+        <Show when={hard().length > 0 || props.hardBlocked === true}>
+          <div class="bot-template-warnings__group" role="alert" data-template-hard-warnings>
+            <p class="bot-template-warnings__title">{t("bot.template.warnings.hardHeading")}</p>
+            <Show when={props.hardBlocked === true}>
+              <p class="bot-template-warnings__text">{t("bot.template.warnings.hardBlocked")}</p>
+            </Show>
+            <WarningList hits={hard()} />
+          </div>
+        </Show>
+        <Show when={soft().length > 0}>
+          <div class="bot-template-warnings__group" data-template-soft-warnings>
+            <p class="bot-template-warnings__title">{t("bot.template.warnings.softHeading")}</p>
+            <p class="bot-template-warnings__text">{t("bot.template.warnings.softNote")}</p>
+            <WarningList hits={soft()} />
+          </div>
+        </Show>
+      </section>
+    </Show>
+  );
+}
+
+// The quiet line that keeps script risk in view, used wherever a template with
+// scripts is shown before the reader chooses to share or import it.
+export function BotTemplateScriptWarning(props: { count: number }) {
+  return (
+    <Show when={props.count > 0}>
+      <p class="bot-template-script-note bot-template-script-note--warn" role="note">
+        <Icon name="alert" size="sm" />
+        <span>{t("bot.template.drawer.scriptsWarning")}</span>
+      </p>
+    </Show>
+  );
+}
+
+export function BotTemplateInstructionsOnlyNote() {
+  return (
+    <p class="bot-template-script-note" role="note">
+      <Icon name="info" size="sm" />
+      <span>{t("bot.template.drawer.instructionsOnly")}</span>
+    </p>
+  );
+}

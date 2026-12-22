@@ -1,7 +1,8 @@
-import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { Computer } from "@/shared/api";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { BotTemplatePreviewResult } from "@/pages/chat";
+import type { Commands, Computer } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import NewBotForm from "./NewBotForm";
 
@@ -35,19 +36,35 @@ const hostedDefault = computerOf({
   name: "Space Computer",
   space: true,
 });
+const DIGEST = "e".repeat(64);
+const originalFetch = globalThis.fetch;
 
 function renderForm(
   computers: Computer[] | (() => Computer[]),
-  options: { defaultPersonalModelLabel?: string } = {},
+  options: {
+    defaultPersonalModelLabel?: string;
+    commands?: Commands;
+    onCreateFromTemplate?: (
+      file: string,
+      name: string,
+      computer?: string,
+      plugins?: string[],
+    ) => Promise<string | null>;
+    onCreated?: () => void;
+  } = {},
 ) {
   const list = typeof computers === "function" ? computers : () => computers;
+  const commands =
+    options.commands ?? ({ command: vi.fn(async () => ({})) } as unknown as Commands);
   return render(() => (
     <NewBotForm
       computers={list()}
+      commands={commands}
       defaultPersonalModelLabel={options.defaultPersonalModelLabel}
       onCreate={async () => null}
+      onCreateFromTemplate={options.onCreateFromTemplate}
       onCancel={() => {}}
-      onCreated={() => {}}
+      onCreated={options.onCreated ?? (() => {})}
     />
   ));
 }
@@ -58,11 +75,150 @@ function computerSelect(): HTMLSelectElement {
   return select;
 }
 
+function confirmButton(): HTMLButtonElement {
+  const button = document.querySelector<HTMLButtonElement>(".roster-create__foot .btn--primary");
+  if (!button) throw new Error("no create button");
+  return button;
+}
+
+function click(element: Element | null): void {
+  if (!element) throw new Error("missing element to click");
+  flush(() => fireEvent.click(element));
+}
+
+function segmented(label: string): HTMLButtonElement {
+  const button = [...document.querySelectorAll<HTMLButtonElement>(".segmented__item")].find(
+    (candidate) => candidate.textContent === label,
+  );
+  if (!button) throw new Error(`no segmented item ${label}`);
+  return button;
+}
+
+const templateValue = {
+  format: "neha-bot-template",
+  version: 1,
+  name: "Cart",
+  description: "Keeps a shopping list.",
+  instructions: "Answer in Chinese.",
+  guidelines: ["Prefer Taobao."],
+  starter_prompts: ["Compare two headphones."],
+  skills: [
+    {
+      name: "price-check",
+      description: "Compare prices.",
+      body: "# Price Check",
+      scripts: [{ name: "parse.py", content: "print('hello')" }],
+    },
+  ],
+  recommended_plugins: [
+    { plugin_id: "office", name: "Office", reason: "For sheets." },
+    { plugin_id: "github", name: "GitHub", reason: "For repos." },
+    { plugin_id: "mystery", name: "Mystery", reason: "" },
+  ],
+  setup_notes: ["Connect email."],
+};
+
+function previewOf(overrides: Partial<BotTemplatePreviewResult> = {}): BotTemplatePreviewResult {
+  return {
+    file: DIGEST,
+    size: 256,
+    template: {
+      name: "Cart",
+      description: "Keeps a shopping list.",
+      guidelines: 1,
+      starter_prompts: 1,
+      skills: 1,
+      skill_scripts: 1,
+      plugins: 3,
+      setup_notes: 1,
+      soft_warnings: 0,
+    },
+    plugins: [
+      {
+        plugin_id: "office",
+        name: "Office",
+        reason: "For sheets.",
+        state: "installed",
+        installed_plugin: "pl-1",
+        can_install: false,
+      },
+      {
+        plugin_id: "github",
+        name: "GitHub",
+        reason: "For repos.",
+        state: "available",
+        installed_plugin: null,
+        can_install: true,
+      },
+      {
+        plugin_id: "mystery",
+        name: "Mystery",
+        reason: "",
+        state: "unknown",
+        installed_plugin: null,
+        can_install: false,
+      },
+    ],
+    can_install_plugins: true,
+    skills_instructions_only: false,
+    warnings: [],
+    hard_blocked: false,
+    ...overrides,
+  };
+}
+
+function commandsWithPreview(preview: BotTemplatePreviewResult) {
+  const calls: { name: string; args: unknown }[] = [];
+  const command = vi.fn(async (name: string, args: unknown) => {
+    calls.push({ name, args });
+    if (name === "bot_template_preview") return preview;
+    throw new Error(`unexpected command ${name}`);
+  });
+  return { commands: { command } as unknown as Commands, calls };
+}
+
+function stubUpload(digest = DIGEST) {
+  const calls: { url: string; method: string; body?: unknown }[] = [];
+  globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const method = init?.method ?? "GET";
+    calls.push({ url, method, body: init?.body });
+    if (url === "/api/bot-template/files" && method === "POST") {
+      const body = init?.body as Uint8Array;
+      return new Response(JSON.stringify({ file: digest, size: body.byteLength }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    throw new Error(`unexpected fetch ${method} ${url}`);
+  }) as unknown as typeof fetch;
+  return calls;
+}
+
+function templateFile(): File {
+  return new File([JSON.stringify(templateValue)], "cart.neha-bot", {
+    type: "application/vnd.neha.bot-template+json",
+  });
+}
+
+async function loadTemplate() {
+  click(segmented("From template"));
+  const input = document.querySelector<HTMLInputElement>('input[name="bot_template_file"]');
+  if (!input) throw new Error("no template file input");
+  flush(() => fireEvent.change(input, { target: { files: [templateFile()] } }));
+  await waitFor(() =>
+    expect(document.querySelector<HTMLInputElement>('input[name="bot_template_name"]')?.value).toBe(
+      "Cart",
+    ),
+  );
+}
+
 beforeEach(() => setLocale("en-US"));
 afterEach(() => {
   cleanup();
   document.body.replaceChildren();
   Reflect.deleteProperty(window, "nehaDesktop");
+  globalThis.fetch = originalFetch;
 });
 
 describe("NewBotForm Computer choice", () => {
@@ -139,5 +295,218 @@ describe("NewBotForm Personal Model note", () => {
   it("leaves the form unchanged when the Space has a default Model", () => {
     renderForm([hostedDefault]);
     expect(document.querySelector(".create-bot__model-note")).toBeNull();
+  });
+});
+
+describe("NewBotForm From template", () => {
+  it("uploads a .neha-bot file, previews it, and creates with the chosen options", async () => {
+    const preview = previewOf({
+      warnings: [
+        {
+          path: "instructions",
+          severity: "soft_warning",
+          rule: "email",
+          snippet: "a***@example.com",
+        },
+      ],
+    });
+    const { commands, calls } = commandsWithPreview(preview);
+    const uploads = stubUpload();
+    const onCreateFromTemplate = vi.fn(async () => null);
+    const onCreated = vi.fn();
+    renderForm([localOne], { commands, onCreateFromTemplate, onCreated });
+
+    expect(document.querySelector('input[name="bot_name"]')).not.toBeNull();
+    expect(
+      [...document.querySelectorAll(".segmented__item")].map((item) => item.textContent),
+    ).toEqual(["Blank", "From template"]);
+    click(segmented("From template"));
+    expect(document.querySelector('input[name="bot_name"]')).toBeNull();
+    expect(document.querySelector(".create-bot__template-drop")).not.toBeNull();
+
+    await loadTemplate();
+    expect(uploads).toHaveLength(1);
+    expect(uploads[0]).toMatchObject({ url: "/api/bot-template/files", method: "POST" });
+    expect(calls).toEqual([{ name: "bot_template_preview", args: { file: DIGEST } }]);
+
+    const root = document.body;
+    expect(
+      root.querySelector<HTMLInputElement>('input[name="bot_template_description"]')?.value,
+    ).toBe("Keeps a shopping list.");
+    expect(root.textContent).toContain("Answer in Chinese.");
+    expect(root.textContent).toContain("Prefer Taobao.");
+    expect(root.textContent).toContain("Compare two headphones.");
+    expect(root.textContent).toContain("Connect email.");
+    expect(root.textContent).toContain("This template includes skill scripts.");
+
+    // The skill's script source is folded behind its own disclosure.
+    const details = root.querySelector<HTMLDetailsElement>(".bot-template-skill__details");
+    expect(details?.open).toBe(false);
+    expect(root.textContent).toContain("print('hello')");
+    click(root.querySelector(".bot-template-skill__details summary"));
+    await waitFor(() => expect(details?.open).toBe(true));
+
+    // Plugin states: installed enabled, available installable by an Admin,
+    // unknown disabled; the installed plugin starts selected.
+    const installed = root.querySelector<HTMLInputElement>('input[name="import_plugin_office"]');
+    const available = root.querySelector<HTMLInputElement>('input[name="import_plugin_github"]');
+    const unknown = root.querySelector<HTMLInputElement>('input[name="import_plugin_mystery"]');
+    expect(installed?.checked).toBe(true);
+    expect(available?.checked).toBe(false);
+    expect(available?.disabled).toBe(false);
+    expect(unknown?.disabled).toBe(true);
+    expect(root.textContent).toContain("Installed");
+    expect(root.textContent).toContain("Available to install");
+    expect(root.textContent).toContain("Not available");
+    expect(root.textContent).toContain("Choosing an available plugin installs it");
+
+    // A soft warning keeps Create disabled until confirmed.
+    expect(root.textContent).toContain("a***@example.com");
+    expect(confirmButton().disabled).toBe(true);
+
+    flush(() =>
+      fireEvent.input(root.querySelector('input[name="bot_template_name"]') as HTMLInputElement, {
+        target: { value: "Cart Copy" },
+      }),
+    );
+    click(available);
+    click(installed);
+    flush(() =>
+      fireEvent.change(root.querySelector('select[name="bot_computer"]') as HTMLSelectElement, {
+        target: { value: "p1" },
+      }),
+    );
+    click(root.querySelector('input[name="template_confirm"]'));
+    await waitFor(() => expect(confirmButton().disabled).toBe(false));
+
+    click(confirmButton());
+    await waitFor(() =>
+      expect(onCreateFromTemplate).toHaveBeenCalledWith(DIGEST, "Cart Copy", "p1", ["github"]),
+    );
+    expect(onCreated).toHaveBeenCalled();
+  });
+
+  it("accepts a dropped .neha-bot file and shows the member plugin hint", async () => {
+    const preview = previewOf({
+      plugins: [
+        {
+          plugin_id: "office",
+          name: "Office",
+          reason: "For sheets.",
+          state: "installed",
+          installed_plugin: "pl-1",
+          can_install: false,
+        },
+        {
+          plugin_id: "github",
+          name: "GitHub",
+          reason: "For repos.",
+          state: "available",
+          installed_plugin: null,
+          can_install: false,
+        },
+      ],
+      can_install_plugins: false,
+      skills_instructions_only: true,
+    });
+    const { commands } = commandsWithPreview(preview);
+    stubUpload();
+    renderForm([localOne], { commands, onCreateFromTemplate: async () => null });
+
+    click(segmented("From template"));
+    const drop = document.querySelector(".create-bot__template-drop");
+    if (!drop) throw new Error("no template drop area");
+    flush(() => fireEvent.drop(drop, { dataTransfer: { files: [templateFile()] } }));
+    await waitFor(() =>
+      expect(
+        document.querySelector<HTMLInputElement>('input[name="bot_template_name"]')?.value,
+      ).toBe("Cart"),
+    );
+    const root = document.body;
+    expect(root.textContent).toContain(
+      "A Space Admin needs to install this plugin. You can still create the Bot.",
+    );
+    expect(root.textContent).toContain(
+      "Some plugins are not installed in this Space. Ask a Space Admin to install them; you can still create the Bot.",
+    );
+    expect(root.textContent).toContain(
+      "This Space keeps Skills as instructions only, so script source stays as text.",
+    );
+    expect(
+      root.querySelector<HTMLInputElement>('input[name="import_plugin_github"]')?.disabled,
+    ).toBe(true);
+    expect(
+      root.querySelector<HTMLInputElement>('input[name="import_plugin_office"]')?.checked,
+    ).toBe(true);
+    // No soft warning: Create is ready without any confirmation.
+    expect(confirmButton().disabled).toBe(false);
+  });
+
+  it("creates with an explicit empty plugin selection when all plugins are unchecked", async () => {
+    const preview = previewOf();
+    const { commands } = commandsWithPreview(preview);
+    stubUpload();
+    const onCreateFromTemplate = vi.fn(async () => null);
+    renderForm([localOne], { commands, onCreateFromTemplate });
+    await loadTemplate();
+
+    const installed = document.querySelector<HTMLInputElement>(
+      'input[name="import_plugin_office"]',
+    );
+    expect(installed?.checked).toBe(true);
+    click(installed);
+    expect(
+      document.querySelector<HTMLInputElement>('input[name="import_plugin_office"]')?.checked,
+    ).toBe(false);
+    expect(confirmButton().disabled).toBe(false);
+
+    click(confirmButton());
+    await waitFor(() =>
+      expect(onCreateFromTemplate).toHaveBeenCalledWith(DIGEST, "Cart", undefined, []),
+    );
+  });
+
+  it("disables Create on a hard block and shows the findings", async () => {
+    const preview = previewOf({
+      hard_blocked: true,
+      warnings: [
+        {
+          path: "skills[0].scripts[0].content",
+          severity: "hard_block",
+          rule: "api_key",
+          snippet: "sk-[redacted]",
+        },
+      ],
+    });
+    const { commands } = commandsWithPreview(preview);
+    stubUpload();
+    renderForm([localOne], { commands });
+    await loadTemplate();
+
+    const root = document.body;
+    expect(root.textContent).toContain("Credentials found");
+    expect(root.textContent).toContain("This template contains credentials");
+    expect(root.textContent).toContain("skills[0].scripts[0].content");
+    expect(confirmButton().disabled).toBe(true);
+  });
+
+  it("refuses a file that is not a .neha-bot without uploading it", async () => {
+    const { commands } = commandsWithPreview(previewOf());
+    const uploads = stubUpload();
+    renderForm([localOne], { commands });
+    click(segmented("From template"));
+    const input = document.querySelector<HTMLInputElement>('input[name="bot_template_file"]');
+    if (!input) throw new Error("no template file input");
+    flush(() =>
+      fireEvent.change(input, {
+        target: { files: [new File(["notes"], "notes.txt", { type: "text/plain" })] },
+      }),
+    );
+    await waitFor(() =>
+      expect(document.querySelector("[data-template-error]")?.textContent).toBe(
+        "Choose a .neha-bot file.",
+      ),
+    );
+    expect(uploads).toEqual([]);
   });
 });

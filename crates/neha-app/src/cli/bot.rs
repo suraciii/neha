@@ -25,6 +25,7 @@ use crate::client::Credential;
 mod access;
 mod memory;
 mod sharing;
+mod template;
 
 use access::{is_native_local, print_shown_access, write_access};
 use memory::{MemoryCommand, memory_rows};
@@ -32,6 +33,8 @@ use neha::memory::MemoryScope;
 use sharing::{
     named_sharing_access, shared_access, sharing_label, sharing_line, space_users, unshared_access,
 };
+use template::ImportTemplate;
+pub(super) use template::TemplateCommand;
 
 #[derive(Subcommand)]
 pub(super) enum BotCommand {
@@ -178,6 +181,26 @@ pub(super) enum BotCommand {
     Mcp {
         #[command(subcommand)]
         command: BotMcpCommand,
+    },
+    /// Export a Bot as a shareable `.neha-bot` template file.
+    Template {
+        #[command(subcommand)]
+        command: TemplateCommand,
+    },
+    /// Import a Bot from a `.neha-bot` template file.
+    Import {
+        /// The `.neha-bot` template file to import.
+        file: String,
+        /// The new Bot's name; defaults to the template's name.
+        #[arg(long, value_name = "NAME")]
+        name: Option<String>,
+        /// The Computer the new Bot works on (id or exact name); defaults to the
+        /// offered Computer, like `neha bot create`.
+        #[arg(long, value_name = "COMPUTER")]
+        computer: Option<String>,
+        /// Import without asking for confirmation.
+        #[arg(long)]
+        yes: bool,
     },
 }
 
@@ -374,6 +397,24 @@ pub(super) async fn run(command: BotCommand) -> Result<()> {
         BotCommand::List { json } => list(&credential, json).await?,
         BotCommand::Skill { command } => bot_skill(command).await?,
         BotCommand::Mcp { command } => bot_mcp(command).await?,
+        BotCommand::Template { command } => template::run(&credential, command).await?,
+        BotCommand::Import {
+            file,
+            name,
+            computer,
+            yes,
+        } => {
+            template::import(
+                &credential,
+                ImportTemplate {
+                    file,
+                    name,
+                    computer,
+                    yes,
+                },
+            )
+            .await?;
+        }
     }
 
     Ok(())

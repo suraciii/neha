@@ -9,6 +9,7 @@ import type { PathStyle } from "./folder";
 import type { ActionStatus, ApprovalMode, ApprovalReason, ApprovalScope, Author, BotAccess, Caution, GroupBotSubscription, GroupPrincipal, GroupRole, InFlightMode, McpScope, McpTransport, MemoryKind, MemoryScope, MemorySourceKind, NotificationScope, OAuthTokenAuthMethod, OutgoingDraft, OutgoingDraftValues, PageAccess, PlanEntry, QuestionDecision, RuleEffect, RunOrigin, RunStatus, SkillFile, SkillLibrary, SkillScript, StandingOutcome, TaskState, VaultBots, VaultKind, VaultSchema, VaultTemplate, VaultVariable } from "./record";
 import type { ApprovalAudienceView, ApprovalExceptionView, BotUsage, BotView, ChatView, ComputerAccess, ComputerMcpServerConfig, ComputerView, MessageView, QuestionView, RunWaitView, StandingWorkView, StepView, TaskView, UserView } from "./state";
 import type { BotPicture, BotResponseMode, FileSummary, LibraryPageCursor, LibraryPinKey, LibraryPinKind, McpOAuthClientSource, McpOAuthClientView, ModelFieldSources, ModelOverrides, ModelSource, PagePublicLinkView, PageSummary, ProviderDiscoveryMode, ProviderProtocol, Thinking, ThinkingLevel } from "./surface";
+import type { BotTemplateSummary, TemplateSecretHit } from "./template";
 import type { ModelPricing, ProviderScope, Usage } from "./usage";
 
 /**
@@ -908,6 +909,137 @@ name: string,
  * Whether the Bot has it enabled now.
  */
 enabled: boolean, };
+
+/**
+ * The answer of `bot_template_export`.
+ */
+export type BotTemplateExportResult = {
+/**
+ * The stored `.neha-bot` file's lowercase hex SHA-256 digest.
+ */
+file: string,
+/**
+ * A safe file name ending in `.neha-bot`.
+ */
+file_name: string,
+/**
+ * The template's name.
+ */
+name: string,
+/**
+ * The stored template's size in bytes.
+ */
+size: number,
+/**
+ * Every scan hit, both blocking and soft.
+ */
+warnings: Array<TemplateSecretHit>, };
+
+/**
+ * The answer of `bot_template_import`.
+ */
+export type BotTemplateImportResult = {
+/**
+ * The new Bot.
+ */
+bot: string,
+/**
+ * The new Bot's Chat with its owner.
+ */
+chat: string,
+/**
+ * The Computer the new Bot works on.
+ */
+computer: string,
+/**
+ * The name the new Bot was created with.
+ */
+name: string,
+/**
+ * Every scan hit, both blocking and soft.
+ */
+warnings: Array<TemplateSecretHit>,
+/**
+ * The recommended plugins the import enabled for the new Bot.
+ */
+enabled_plugins: Array<string>,
+/**
+ * The recommended plugins the import skipped.
+ */
+skipped_plugins: Array<string>, };
+
+/**
+ * How one recommended plugin of a template stands in this Space.
+ */
+export type BotTemplatePluginState = "installed" | "available" | "unknown";
+
+/**
+ * One recommended plugin of a template as `bot_template_preview` matches it.
+ */
+export type BotTemplatePluginStatus = {
+/**
+ * The plugin identifier the template recommends.
+ */
+plugin_id: string,
+/**
+ * The plugin's display name from the template.
+ */
+name: string,
+/**
+ * Why the template recommends the plugin.
+ */
+reason: string,
+/**
+ * Whether the Space has the plugin installed, can install it, or cannot
+ * resolve it.
+ */
+state: BotTemplatePluginState,
+/**
+ * The installed plugin a matching enabled or disabled plugin names.
+ */
+installed_plugin?: string | null,
+/**
+ * Whether the caller may enable or install the plugin now.
+ */
+can_install: boolean, };
+
+/**
+ * The answer of `bot_template_preview`.
+ */
+export type BotTemplatePreviewResult = {
+/**
+ * The template file's lowercase hex SHA-256 digest.
+ */
+file: string,
+/**
+ * The template file's size in bytes.
+ */
+size: number,
+/**
+ * The template's bounded summary and counts.
+ */
+template: BotTemplateSummary,
+/**
+ * Each recommended plugin's standing in this Space.
+ */
+plugins: Array<BotTemplatePluginStatus>,
+/**
+ * Whether the caller may install recommended plugins into the Space.
+ */
+can_install_plugins: boolean,
+/**
+ * Whether this Space keeps skills as instructions only and never runs
+ * their scripts.
+ */
+skills_instructions_only: boolean,
+/**
+ * Every scan hit, both blocking and soft.
+ */
+warnings: Array<TemplateSecretHit>,
+/**
+ * Whether a hard-blocked credential keeps the template from importing.
+ */
+hard_blocked: boolean, };
 
 /**
  * The Bot a `bot_update` changed.
@@ -4723,6 +4855,9 @@ export type CommandResultMap = {
   bot_move: BotMoveResult;
   bot_list: Array<BotListEntry>;
   bot_show: BotShowResult;
+  bot_template_export: BotTemplateExportResult;
+  bot_template_preview: BotTemplatePreviewResult;
+  bot_template_import: BotTemplateImportResult;
   chat_list: Array<ChatListEntry>;
   conversation_list: Array<ConversationView>;
   group_create: GroupCreateResult;

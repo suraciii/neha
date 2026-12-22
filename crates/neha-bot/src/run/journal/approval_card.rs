@@ -88,6 +88,12 @@ pub(super) async fn record_arguments<'a>(
     if server.is_some() {
         return Cow::Borrowed(arguments);
     }
+    // A Bot template call carries the whole curated document. Record only
+    // its credential-masked form: a hard-blocked key the template screen
+    // refuses never persists in the Run's history either.
+    if neha_loop::tools::is_bot_template(tool) {
+        return Cow::Owned(neha::template::scrub_template_arguments(arguments));
+    }
     if neha_loop::tools::is_present_card(tool) {
         let scrubbed = match redactor {
             Some(redactor) => redactor.scrub_present_card(arguments).await,

@@ -16,6 +16,12 @@ import { isWaitingApproval } from "@/shared/lib/chat";
 import { orderBots } from "@/shared/lib/domain";
 import { invalidArgumentReason, isInvalidArgument, messageFor } from "@/shared/lib/errors";
 import { modelUsable } from "@/shared/lib/models";
+import {
+  type BotTemplateImportArgs,
+  type BotTemplateImportResult,
+  botTemplateImport,
+  templateErrorText,
+} from "./botTemplate";
 import type { ChatRouteScreen, ChatView } from "./runtime";
 import type { RuntimeEpochs } from "./runtimeEpochs";
 import type { ChatState } from "./store";
@@ -87,6 +93,32 @@ export interface BotActionsDeps {
 }
 
 export function createBotActions(deps: BotActionsDeps) {
+  // Creates a Bot from a `.neha-bot` template digest the caller already
+  // uploaded and previewed. The Space validates, scans, and creates the Bot and
+  // its Chat atomically; the list is re-read so the new Bot and Chat exist in
+  // the shell before the Chat opens.
+  async function openImportedBot(result: BotTemplateImportResult): Promise<void> {
+    await refreshBots();
+    const imported = deps.chat.bots.find((known) => known.id === result.bot);
+    if (imported) await deps.openBotChat(imported);
+    else deps.setView("chats");
+  }
+
+  async function importBotTemplate(args: BotTemplateImportArgs): Promise<string | null> {
+    deps.updateShell({ busy: true, error: null });
+    let result: BotTemplateImportResult;
+    try {
+      result = await botTemplateImport(deps.commands, args);
+    } catch (reason) {
+      const said = templateErrorText(reason);
+      deps.updateShell({ busy: false, error: said });
+      return said;
+    }
+    await openImportedBot(result);
+    deps.updateShell({ busy: false });
+    return null;
+  }
+
   // A deleted Bot leaves no details or private Chat. Its Group Messages stay;
   // the refreshed Group projection carries the name tombstone that renders them.
   let deletedBotCleanup: { bot: string; promise: Promise<void> } | null = null;
@@ -380,6 +412,8 @@ export function createBotActions(deps: BotActionsDeps) {
   }
   return {
     createBot,
+    importBotTemplate,
+    openImportedBot,
     refreshBots,
     cleanupBotDeleted,
     landBotDeleted,

@@ -270,7 +270,8 @@ fn normalize_rule(
             || neha_loop::tools::is_plan(&tool)
             || neha_loop::tools::is_credential(&tool)
             || neha_loop::tools::is_present_action(&tool)
-            || neha_loop::tools::is_present_card(&tool))
+            || neha_loop::tools::is_present_card(&tool)
+            || neha_loop::tools::is_bot_template(&tool))
     {
         return Err(ApiError::invalid_argument(
             "a lasting rule names a Computer action, not a record tool",

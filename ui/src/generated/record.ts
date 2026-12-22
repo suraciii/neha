@@ -3,6 +3,7 @@ import type { LabsScope } from "./flags";
 import type { PathStyle } from "./folder";
 import type { Role } from "./identity";
 import type { BotPicture, BotResponseMode, ModelFieldSources, ModelOverrides, ModelSource, ProviderDiscoveryMode, Thinking, ThinkingLevel } from "./surface";
+import type { BotTemplateSummary } from "./template";
 import type { ModelPricing, Usage } from "./usage";
 
 /**
@@ -906,6 +907,45 @@ bot: string,
  * The skill it may use.
  */
 skill: string, };
+
+/**
+ * How a `bot_template` Card's template is meant to be used.
+ */
+export type BotTemplateCardMode = "draft" | "import";
+
+/**
+ * The input of a `bot_template` Card.
+ *
+ * The Card names the digest and summary of one stored `.neha-bot` file. It
+ * never carries the file bodies, a token, a URL, or a credential: the client
+ * reads the bytes through the template file download, and the Space checks
+ * them again on export and import.
+ */
+export type BotTemplateCardReference = {
+/**
+ * Whether the Card is a creator's draft or an incoming import.
+ */
+mode: BotTemplateCardMode,
+/**
+ * The bounded identity and counts the Card displays.
+ */
+summary: BotTemplateSummary,
+/**
+ * The lowercase hex SHA-256 of the canonical `.neha-bot` bytes.
+ */
+file: string,
+/**
+ * The canonical `.neha-bot` size in bytes.
+ */
+size: number,
+/**
+ * How many of the Bot's personal notes were left out of the template.
+ */
+excluded_notes: number,
+/**
+ * How many installed plugins were left out of the template.
+ */
+excluded_plugins: number, };
 
 /**
  * The data of `neha.bot.updated`.

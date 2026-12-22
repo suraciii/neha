@@ -77,6 +77,8 @@ type ComposerProps = Pick<
   | "commands"
   | "featureFlags"
   | "retiring"
+  | "templateShareHint"
+  | "onDismissTemplateShareHint"
 > & {
   identity: ChatIdentity;
   status: ChatStatusView;
@@ -1042,6 +1044,25 @@ export default function Composer(props: ComposerProps) {
             </Button>
           </Show>
         </div>
+      </Show>
+      <Show when={props.templateShareHint && !voiceOpen()}>
+        {(hint) => (
+          <div class="composer__status" data-template-share-hint>
+            <p class="composer__pending" role="status">
+              {hint()}
+            </p>
+            <Show when={props.onDismissTemplateShareHint}>
+              <Button
+                variant="link"
+                size="sm"
+                class="composer__switch-model"
+                onClick={() => props.onDismissTemplateShareHint?.()}
+              >
+                {t("bot.template.shareBlocked.dismiss")}
+              </Button>
+            </Show>
+          </div>
+        )}
       </Show>
       <Show when={statusLine() && !voiceOpen()}>
         <div class="composer__status">

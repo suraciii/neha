@@ -71,6 +71,16 @@ const MAX_DERIVED_NAME_BYTES: usize = 128;
 /// The prefix every public Page snapshot lives under.
 const PUBLIC_PAGES_PREFIX: &str = "public-pages/";
 
+/// The most bytes one Bot template file may hold.
+///
+/// A template is one UTF-8 JSON snapshot of a Bot; 2 MiB matches the public
+/// Page snapshot bound and keeps the prefix from becoming a store of arbitrary
+/// uploads.
+pub const MAX_BOT_TEMPLATE_BYTES: usize = 2 * 1024 * 1024;
+
+/// The prefix every Bot template file lives under.
+pub const BOT_TEMPLATES_PREFIX: &str = "bot-templates/";
+
 /// How long opening a new S3 connection may take before failing as unavailable.
 ///
 /// The per-operation timeout layer bounds the transfer itself; this bounds
@@ -778,6 +788,82 @@ impl Blobs {
         let entries = self
             .operator
             .list_with(PUBLIC_PAGES_PREFIX)
+            .recursive(true)
+            .await
+            .map_err(BlobsError::Backend)?;
+        for entry in entries {
+            if !entry.metadata().is_file() {
+                continue;
+            }
+            let key = entry.path().trim_start_matches('/').to_owned();
+            self.operator
+                .delete(&key)
+                .await
+                .map_err(BlobsError::Backend)?;
+        }
+
+        Ok(())
+    }
+
+    /// Stores one Bot template file under the digest of its bytes.
+    ///
+    /// The object is `bot-templates/<digest>.json`: content-addressed by the
+    /// file's SHA-256, so one digest always names the same bytes. The digest
+    /// must be 64 lowercase hex matching `sha256(bytes)` and the bytes at most
+    /// [`MAX_BOT_TEMPLATE_BYTES`]; both are checked before the store is
+    /// touched. Like a public Page snapshot, a local write renames a complete
+    /// scratch file into place and a remote write stores the object directly.
+    pub async fn put_bot_template(&self, digest: &str, bytes: &[u8]) -> Result<(), BlobsError> {
+        let key = bot_template_key(digest)?;
+        if bytes.len() > MAX_BOT_TEMPLATE_BYTES {
+            return Err(BlobsError::BotTemplateTooLarge);
+        }
+        if neha::blob::digest(bytes) != digest {
+            return Err(BlobsError::BotTemplateDigestMismatch);
+        }
+        match &self.backend {
+            Backend::Local { root, scratch } => {
+                local_replace(root, scratch, "bot-template", &key, bytes).await
+            }
+            Backend::Remote => self
+                .operator
+                .write(&key, Bytes::copy_from_slice(bytes))
+                .await
+                .map(|_| ())
+                .map_err(BlobsError::Backend),
+        }
+    }
+
+    /// Reads one Bot template file, answering `Ok(None)` when it is absent.
+    pub async fn get_bot_template(&self, digest: &str) -> Result<Option<Vec<u8>>, BlobsError> {
+        let key = bot_template_key(digest)?;
+        match self.operator.read(&key).await {
+            Ok(buffer) => Ok(Some(buffer.to_vec())),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(BlobsError::Backend(error)),
+        }
+    }
+
+    /// Deletes one Bot template file. An already absent object is the
+    /// requested state.
+    pub async fn delete_bot_template(&self, digest: &str) -> Result<(), BlobsError> {
+        let key = bot_template_key(digest)?;
+        match self.operator.delete(&key).await {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(BlobsError::Backend(error)),
+        }
+    }
+
+    /// Removes every Bot template file under `bot-templates/`.
+    ///
+    /// Each object is listed and deleted on its own, so the sweep works the
+    /// same on every S3-compatible store. Nothing outside the prefix is
+    /// touched, and an empty prefix is already the requested state.
+    pub async fn delete_all_bot_templates(&self) -> Result<(), BlobsError> {
+        let entries = self
+            .operator
+            .list_with(BOT_TEMPLATES_PREFIX)
             .recursive(true)
             .await
             .map_err(BlobsError::Backend)?;
@@ -1652,6 +1738,15 @@ fn public_page_key(token_hash: &str) -> Result<String, BlobsError> {
     Ok(format!("{PUBLIC_PAGES_PREFIX}{token_hash}.html"))
 }
 
+/// Returns where one Bot template file lives under its SHA-256 digest.
+fn bot_template_key(digest: &str) -> Result<String, BlobsError> {
+    if !is_sha256(digest) {
+        return Err(BlobsError::MalformedDigest(digest.to_owned()));
+    }
+
+    Ok(format!("{BOT_TEMPLATES_PREFIX}{digest}.json"))
+}
+
 /// Returns where an installed Plugin archive lives.
 fn plugin_key(digest: &str) -> Result<String, BlobsError> {
     if !is_sha256(digest) {
@@ -1703,6 +1798,12 @@ pub enum BlobsError {
     /// A public Page snapshot exceeds its fixed size limit.
     #[error("the public Page snapshot is larger than the allowed limit")]
     PublicPageTooLarge,
+    /// A Bot template file exceeds its fixed size limit.
+    #[error("the Bot template is larger than the allowed limit")]
+    BotTemplateTooLarge,
+    /// A Bot template file's bytes do not hash to its digest.
+    #[error("the Bot template does not match its digest")]
+    BotTemplateDigestMismatch,
     /// A remote archive ended before its advertised length.
     #[error("the installed package archive is incomplete")]
     PluginArchiveIncomplete,
@@ -1738,6 +1839,8 @@ impl BlobsError {
             Self::PluginArchiveTooLarge => "too_large",
             Self::FileTooLarge => "too_large",
             Self::PublicPageTooLarge => "too_large",
+            Self::BotTemplateTooLarge => "too_large",
+            Self::BotTemplateDigestMismatch => "digest_mismatch",
             Self::PluginArchiveIncomplete => "incomplete",
             Self::PresignUnsupported => "presign_unsupported",
             Self::ArchiveMissing => "archive_missing",
@@ -1760,6 +1863,8 @@ impl BlobsError {
             | Self::PluginArchiveTooLarge
             | Self::FileTooLarge
             | Self::PublicPageTooLarge
+            | Self::BotTemplateTooLarge
+            | Self::BotTemplateDigestMismatch
             | Self::PluginArchiveIncomplete
             | Self::PresignUnsupported
             | Self::ArchiveMissing
@@ -1793,7 +1898,10 @@ impl BlobsError {
     pub fn is_too_large(&self) -> bool {
         matches!(
             self,
-            Self::PluginArchiveTooLarge | Self::FileTooLarge | Self::PublicPageTooLarge
+            Self::PluginArchiveTooLarge
+                | Self::FileTooLarge
+                | Self::PublicPageTooLarge
+                | Self::BotTemplateTooLarge
         )
     }
 
@@ -3777,6 +3885,223 @@ mod tests {
                 "the sweep removes only the public-pages prefix"
             );
             blobs.delete_all_public_pages().await.unwrap();
+        });
+    }
+
+    #[tokio::test]
+    async fn bot_template_files_round_trip_under_their_prefix_and_verify_their_digest() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, blobs) = local_blobs(&dir);
+        let payload = b"{\"format\":\"neha-bot-template\"}";
+        let digest = neha::blob::digest(payload);
+        assert_eq!(blobs.get_bot_template(&digest).await.unwrap(), None);
+
+        blobs.put_bot_template(&digest, payload).await.unwrap();
+        assert_eq!(
+            blobs.get_bot_template(&digest).await.unwrap(),
+            Some(payload.to_vec())
+        );
+        let object = root.join("bot-templates").join(format!("{digest}.json"));
+        assert_eq!(std::fs::read(&object).unwrap(), payload);
+        // Storing the same bytes under their digest is idempotent and leaves
+        // no scratch file.
+        blobs.put_bot_template(&digest, payload).await.unwrap();
+        assert_eq!(
+            entries(&root.join("bot-templates")),
+            [std::ffi::OsStr::new(&format!("{digest}.json"))]
+        );
+        assert!(
+            std::fs::read_dir(root.join("tmp")).map_or(true, |mut names| names.next().is_none()),
+            "a stored template leaves no scratch file"
+        );
+
+        // A valid digest with different bytes is refused before anything is
+        // written: content addressing is what makes the object immutable.
+        let other = neha::blob::digest(b"one template");
+        let error = blobs
+            .put_bot_template(&other, b"another template")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, BlobsError::BotTemplateDigestMismatch),
+            "{error}"
+        );
+        assert!(!error.is_unavailable());
+        assert!(!error.is_too_large());
+        assert_eq!(blobs.get_bot_template(&other).await.unwrap(), None);
+
+        blobs.delete_bot_template(&digest).await.unwrap();
+        assert_eq!(blobs.get_bot_template(&digest).await.unwrap(), None);
+        blobs.delete_bot_template(&digest).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn bot_template_files_refuse_malformed_digests_and_oversized_bytes_before_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, blobs) = local_blobs(&dir);
+        for bad in [
+            String::new(),
+            "ab".to_owned(),
+            "AB".repeat(32),
+            "../x".to_owned(),
+            format!("{ABC}/x"),
+            format!("{ABC}.json"),
+        ] {
+            assert!(
+                matches!(
+                    blobs.put_bot_template(&bad, b"template").await,
+                    Err(BlobsError::MalformedDigest(_))
+                ),
+                "put {bad:?}"
+            );
+            assert!(
+                matches!(
+                    blobs.get_bot_template(&bad).await,
+                    Err(BlobsError::MalformedDigest(_))
+                ),
+                "get {bad:?}"
+            );
+            assert!(
+                matches!(
+                    blobs.delete_bot_template(&bad).await,
+                    Err(BlobsError::MalformedDigest(_))
+                ),
+                "delete {bad:?}"
+            );
+        }
+
+        let oversized = vec![b'x'; super::MAX_BOT_TEMPLATE_BYTES + 1];
+        let digest = neha::blob::digest(&oversized);
+        let error = blobs
+            .put_bot_template(&digest, &oversized)
+            .await
+            .expect_err("an oversized template is refused");
+        assert!(
+            matches!(error, BlobsError::BotTemplateTooLarge) && error.is_too_large(),
+            "{error}"
+        );
+        assert!(!error.is_unavailable());
+        assert!(
+            !root.join("bot-templates").exists(),
+            "a refused template writes nothing"
+        );
+
+        // Exactly the limit is accepted.
+        let largest = vec![b'y'; super::MAX_BOT_TEMPLATE_BYTES];
+        let digest = neha::blob::digest(&largest);
+        blobs.put_bot_template(&digest, &largest).await.unwrap();
+        assert_eq!(
+            blobs
+                .get_bot_template(&digest)
+                .await
+                .unwrap()
+                .map(|bytes| bytes.len()),
+            Some(super::MAX_BOT_TEMPLATE_BYTES)
+        );
+    }
+
+    #[tokio::test]
+    async fn deleting_every_bot_template_leaves_the_rest_of_the_store_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, blobs) = local_blobs(&dir);
+        blobs.put_slice(b"abc").await.unwrap();
+        blobs
+            .put_derived(
+                DerivedKind::PagePreview,
+                "abc.png",
+                Bytes::from_static(b"png"),
+            )
+            .await
+            .unwrap();
+        blobs
+            .put_public_page(ABC, Bytes::from_static(b"<p>page</p>"))
+            .await
+            .unwrap();
+        let one = neha::blob::digest(b"one");
+        let two = neha::blob::digest(b"two");
+        blobs.put_bot_template(&one, b"one").await.unwrap();
+        blobs.put_bot_template(&two, b"two").await.unwrap();
+
+        blobs.delete_all_bot_templates().await.unwrap();
+
+        assert_eq!(blobs.get_bot_template(&one).await.unwrap(), None);
+        assert_eq!(blobs.get_bot_template(&two).await.unwrap(), None);
+        assert!(
+            root.join("bot-templates")
+                .read_dir()
+                .map_or(true, |mut entries| entries.next().is_none()),
+            "the sweep removes every template object"
+        );
+        assert_eq!(blobs.get(ABC).await.unwrap(), b"abc");
+        assert_eq!(
+            blobs
+                .get_derived(DerivedKind::PagePreview, "abc.png")
+                .await
+                .unwrap(),
+            Some(b"png".to_vec())
+        );
+        assert_eq!(
+            blobs.get_public_page(ABC).await.unwrap(),
+            Some(b"<p>page</p>".to_vec()),
+            "the sweep leaves public Page snapshots alone"
+        );
+        // An empty prefix is already the requested state.
+        blobs.delete_all_bot_templates().await.unwrap();
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn s3_bot_template_files_round_trip_and_the_sweep_spares_other_objects() {
+        test_s3::block_on(async {
+            let (_dir, blobs, store) = fake_s3_blobs("templates").await;
+            blobs.put_slice(b"abc").await.unwrap();
+            assert_eq!(blobs.get_bot_template(ABC).await.unwrap(), None);
+            assert!(matches!(
+                blobs.put_bot_template(ABC, b"wrong bytes").await,
+                Err(BlobsError::BotTemplateDigestMismatch)
+            ));
+            blobs
+                .put_public_page(ABC, Bytes::from_static(b"<p>page</p>"))
+                .await
+                .unwrap();
+            blobs.put_bot_template(ABC, b"abc").await.unwrap();
+            let other = neha::blob::digest(b"other template");
+            blobs
+                .put_bot_template(&other, b"other template")
+                .await
+                .unwrap();
+            assert_eq!(
+                blobs.get_bot_template(ABC).await.unwrap(),
+                Some(b"abc".to_vec())
+            );
+            assert_eq!(
+                blobs.get_bot_template(&other).await.unwrap(),
+                Some(b"other template".to_vec())
+            );
+            let mut expected = vec![
+                format!("templates/{}/{}", &ABC[..2], ABC),
+                format!("templates/bot-templates/{other}.json"),
+                format!("templates/bot-templates/{ABC}.json"),
+                format!("templates/public-pages/{ABC}.html"),
+            ];
+            expected.sort();
+            assert_eq!(store_keys(&store), expected);
+
+            blobs.delete_bot_template(&other).await.unwrap();
+            assert_eq!(blobs.get_bot_template(&other).await.unwrap(), None);
+            blobs.delete_all_bot_templates().await.unwrap();
+            assert_eq!(blobs.get_bot_template(ABC).await.unwrap(), None);
+            let mut expected = vec![
+                format!("templates/{}/{}", &ABC[..2], ABC),
+                format!("templates/public-pages/{ABC}.html"),
+            ];
+            expected.sort();
+            assert_eq!(
+                store_keys(&store),
+                expected,
+                "the sweep removes only the bot-templates prefix"
+            );
+            blobs.delete_all_bot_templates().await.unwrap();
         });
     }
 

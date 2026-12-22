@@ -243,6 +243,9 @@ interface BotPanelProps {
   onResponseMode: (mode: ResponseMode) => Promise<boolean>;
   onManagePlugins: () => void;
   onRequestDelete: () => void;
+  // Opens the Bot's 1:1 Chat and asks it for a clean template to share. Owner
+  // only, and absent for the Primary Bot.
+  onShareAsTemplate?: (bot: Bot) => void;
   onModel: (model: string | null, thinking: ThinkingLevel | null) => Promise<boolean>;
   // True while Settings covers the Chat; closing it re-reads the channel row.
   settingsOpen?: boolean;
@@ -1469,6 +1472,14 @@ export default function BotPanel(props: BotPanelProps) {
         onSelect: () => props.onOpenChannels?.(),
       });
     }
+    if (isOwner() && known.primary !== true && props.onShareAsTemplate) {
+      items.push({
+        label: t("bot.template.share"),
+        icon: "share",
+        disabled: props.busy,
+        onSelect: () => props.onShareAsTemplate?.(known),
+      });
+    }
     if (isOwner() && known.primary !== true) {
       items.push({
         label: t("bot.delete.action"),
@@ -1972,6 +1983,28 @@ export default function BotPanel(props: BotPanelProps) {
                         <span class="bot-settings__row-label">{t("bot.settings.access")}</span>
                         <span class="bot-settings__row-value">{accessRowLabel()}</span>
                         <Icon name="chevron-right" class="bot-settings__chevron" />
+                      </button>
+                    </div>
+                  </Show>
+
+                  {/* Sharing a static template is distinct from who may use
+                      this live Bot: the owner creates a clean copy others
+                      import as a new Bot, and the Primary Bot never offers it. */}
+                  <Show when={isOwner() && bot().primary !== true && props.onShareAsTemplate}>
+                    <div class="bot-settings__group">
+                      <button
+                        class="bot-settings__row"
+                        type="button"
+                        data-bot-share-template
+                        disabled={props.busy}
+                        onClick={() => props.onShareAsTemplate?.(bot())}
+                      >
+                        <Icon name="share" size="sm" />
+                        <span class="bot-settings__row-label">
+                          {t("bot.template.share")}
+                          <span class="bot-settings__row-note">{t("bot.template.shareHint")}</span>
+                        </span>
+                        <Icon name="chevron-right" size="sm" class="bot-settings__chevron" />
                       </button>
                     </div>
                   </Show>

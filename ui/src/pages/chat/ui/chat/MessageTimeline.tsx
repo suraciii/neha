@@ -82,6 +82,11 @@ import MessageFiles from "@/widgets/message-files";
 import { PageCard } from "@/widgets/page-viewer";
 import { VIEW_CARD_KIND, ViewCard } from "@/widgets/view-card";
 import { appContextKey } from "../../model/appContext";
+import {
+  BOT_TEMPLATE_CARD_KIND,
+  botTemplateCardReference,
+  latestDraftTemplateMessageId,
+} from "../../model/botTemplate";
 import { cardFile } from "../../model/cards";
 import { computerCanControl } from "../../model/computer";
 import { canPostGroup } from "../../model/groupAuthority";
@@ -89,6 +94,7 @@ import { messageFiles } from "../../model/messages";
 import ActivityCard from "../ActivityCard";
 import AppCard from "../AppCard";
 import TaskCard from "../TaskCard";
+import BotTemplateCard from "./BotTemplateCard";
 import ChatModelOnboarding from "./ChatModelOnboarding";
 import CreatedBotCard from "./CreatedBotCard";
 import { groupDocumentMessages } from "./fileGroups";
@@ -145,6 +151,8 @@ type MessageTimelineProps = Pick<
   | "submitting"
   | "draft"
   | "onCreatedBot"
+  | "onOpenTemplateCard"
+  | "onDownloadTemplateCard"
   | "onOpenRun"
   | "onOpenPlugins"
   | "onOpenModelsSettings"
@@ -490,6 +498,16 @@ function actionCount(summary: RunSummary) {
 export default function MessageTimeline(props: MessageTimelineProps) {
   const compactActions = createMediaQuery(`${NARROW_QUERY}, (hover: none), (pointer: coarse)`);
   const unavailable = () => props.chat?.bot_usable === false;
+  // The newest draft Bot template Card in the stream is the active one; every
+  // earlier draft Card in the same Chat reads as Replaced. Import Cards never
+  // take part in that rule. The derivation lives here because a Card's state is
+  // a projection of the Messages the reader can see, not a field the record
+  // rewrites when a newer draft arrives.
+  const latestDraftTemplateMessage = createMemo(() =>
+    latestDraftTemplateMessageId(
+      props.timeline.rows().map((row) => ({ id: row.message.id, card: row.message.card })),
+    ),
+  );
   // Three starting prompts open the empty Chat at once. The static copy
   // renders immediately; a Model's three suggestions replace it in place
   // when they arrive, unless the reader has already started drafting.
@@ -2008,6 +2026,45 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                               <ActionBarCard
                                 card={card()}
                                 onOpen={(target) => props.onOpenAction?.(target) ?? null}
+                              />
+                            </Match>
+                            <Match when={card().kind === BOT_TEMPLATE_CARD_KIND}>
+                              <BotTemplateCard
+                                card={card()}
+                                status={
+                                  botTemplateCardReference(card())?.mode === "import"
+                                    ? "import"
+                                    : latestDraftTemplateMessage() === message.id
+                                      ? "draft"
+                                      : "replaced"
+                                }
+                                onViewDetails={(reference) =>
+                                  props.onOpenTemplateCard?.(
+                                    reference,
+                                    message.author.kind === "bot"
+                                      ? message.author.id
+                                      : (props.bot?.id ?? ""),
+                                  )
+                                }
+                                onDownload={
+                                  props.onDownloadTemplateCard
+                                    ? (reference) =>
+                                        props.onDownloadTemplateCard?.(
+                                          reference,
+                                          message.author.kind === "bot"
+                                            ? message.author.id
+                                            : (props.bot?.id ?? ""),
+                                        ) ?? Promise.resolve(null)
+                                    : undefined
+                                }
+                                onImport={(reference) =>
+                                  props.onOpenTemplateCard?.(
+                                    reference,
+                                    message.author.kind === "bot"
+                                      ? message.author.id
+                                      : (props.bot?.id ?? ""),
+                                  )
+                                }
                               />
                             </Match>
                             <Match when={card().kind === VIEW_CARD_KIND}>

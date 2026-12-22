@@ -1321,6 +1321,9 @@ export class FakeCommands {
         // the assignment below fails to compile until the test either handles
         // it or names it explicitly here.
         type UnsupportedCommandName =
+          | "bot_template_export"
+          | "bot_template_preview"
+          | "bot_template_import"
           | "group_threads_list"
           | "group_canvas_save"
           | "space_info"
