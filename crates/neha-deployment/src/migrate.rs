@@ -4020,7 +4020,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn certified_v62_source_copies_directly_into_v64_and_resumes_on_expanded_62_target() {
+    async fn certified_v62_source_copies_directly_into_v64_and_resumes_on_expanded_63_target() {
         let Some(url) = neha_record_sql::postgres::test_database_url() else {
             return;
         };
@@ -4103,12 +4103,12 @@ mod tests {
             "a schema 62 source has no P2P peer rows to copy"
         );
 
-        // 2. Direct copy + `--resume` onto an expanded 62/62 PostgreSQL target
-        //    (schema 63/64 objects present while the physical version and
-        //    reader gate stay at 62).
+        // 2. Direct copy + `--resume` onto an expanded 63/63 PostgreSQL target
+        //    (schema 64 objects present while the physical version and reader
+        //    gate stay at 63, matching the pinned N-1 baseline).
         target.reset().await;
         let mut admin_conn = target.admin.acquire().await.unwrap();
-        sqlx::query("UPDATE neha_schema SET version = 62, min_reader_version = 62")
+        sqlx::query("UPDATE neha_schema SET version = 63, min_reader_version = 63")
             .execute(&mut *admin_conn)
             .await
             .unwrap();
