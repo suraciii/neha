@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::error::ApiError;
 use crate::identity::Account;
-use neha_bot::automation::StandingOps;
+use neha_bot::automation::{StandingOps, next_due_text};
 use neha_record::state::State;
 
 use crate::commands::{CommandContext, Outcome, json_error, read, replay_owned, store_error};
@@ -439,31 +439,51 @@ pub(crate) async fn tool(
                 .await?;
         }
         neha_loop::tools::StandingWorkCall::List => {
-            let state = log
-                .state()
-                .read()
-                .map_err(|_| ApiError::internal("state lock"))?;
-            let mut work: Vec<_> = state
-                .standing_work
-                .values()
-                .filter(|work| work.bot == bot)
-                .filter(|work| {
-                    work.creator == log.acting
-                        || state
-                            .bots
-                            .get(&work.bot)
-                            .is_some_and(|bot| bot.owner == log.acting)
-                        || state.owned_chat(work.conversation, log.acting).is_some()
-                        || state.reads_group(work.conversation, log.acting).is_some()
-                })
-                .cloned()
-                .map(|mut work| {
-                    neha_record::state::schedule::fill_workday_calendar_known(&mut work);
-                    work
-                })
-                .collect();
+            let (mut work, space_paused) = {
+                let state = log
+                    .state()
+                    .read()
+                    .map_err(|_| ApiError::internal("state lock"))?;
+                let work: Vec<_> = state
+                    .standing_work
+                    .values()
+                    .filter(|work| work.bot == bot)
+                    .filter(|work| {
+                        work.creator == log.acting
+                            || state
+                                .bots
+                                .get(&work.bot)
+                                .is_some_and(|bot| bot.owner == log.acting)
+                            || state.owned_chat(work.conversation, log.acting).is_some()
+                            || state.reads_group(work.conversation, log.acting).is_some()
+                    })
+                    .cloned()
+                    .map(|mut work| {
+                        neha_record::state::schedule::fill_workday_calendar_known(&mut work);
+                        work
+                    })
+                    .collect();
+                (work, state.standing_work_paused)
+            };
             work.sort_by_key(|work| work.seq);
-            return Ok(json!({"work": work}));
+            let mut values = Vec::with_capacity(work.len());
+            for work in work {
+                let next_text = if space_paused {
+                    None
+                } else {
+                    next_due_text(work.next_due, &work.time_zone)
+                };
+                let mut value = serde_json::to_value(&work).map_err(json_error)?;
+                if let Some(next_text) = next_text {
+                    value["next_due_text"] = json!(next_text);
+                }
+                values.push(value);
+            }
+            let mut result = json!({"work": values});
+            if space_paused {
+                result["space_paused"] = json!(true);
+            }
+            return Ok(result);
         }
         neha_loop::tools::StandingWorkCall::Update(arguments) => {
             operations

@@ -1067,22 +1067,23 @@ mod standing_work {
             quota: None,
         };
         let command = Id::new();
-        ops.create(
-            command,
-            "create:local-weekday".to_owned(),
-            bot,
-            chat,
-            user,
-            "lesson reminder".to_owned(),
-            StandingTrigger::Schedule(StandingSchedule {
-                at: Some("2026-12-21T23:30:00Z".parse::<Timestamp>().unwrap()),
-                ..StandingSchedule::default()
-            }),
-            "Prepare the lesson.".to_owned(),
-            "Asia/Shanghai".to_owned(),
-        )
-        .await
-        .unwrap();
+        let created = ops
+            .create(
+                command,
+                "create:local-weekday".to_owned(),
+                bot,
+                chat,
+                user,
+                "lesson reminder".to_owned(),
+                StandingTrigger::Schedule(StandingSchedule {
+                    at: Some("2026-12-21T23:30:00Z".parse::<Timestamp>().unwrap()),
+                    ..StandingSchedule::default()
+                }),
+                "Prepare the lesson.".to_owned(),
+                "Asia/Shanghai".to_owned(),
+            )
+            .await
+            .unwrap();
         let result = store
             .command(command)
             .await
@@ -1097,6 +1098,61 @@ mod standing_work {
                 "Saved; it will run automatically on Tuesday, 2026-12-22 at 07:30 (Asia/Shanghai)."
             )
         );
+        let updated_command = Id::new();
+        ops.update(
+            user,
+            updated_command,
+            "update:local-weekday".to_owned(),
+            neha::record::StandingWorkUpdate {
+                work: created.work,
+                name: None,
+                trigger: Some(StandingTrigger::Schedule(StandingSchedule {
+                    at: Some("2026-12-23T23:30:00Z".parse::<Timestamp>().unwrap()),
+                    ..StandingSchedule::default()
+                })),
+                prompt: None,
+                paused: None,
+            },
+        )
+        .await
+        .unwrap();
+        let updated = store
+            .command(updated_command)
+            .await
+            .unwrap()
+            .unwrap()
+            .result
+            .unwrap();
+        assert_eq!(updated["work"]["next_due"], json!("2026-12-23T23:30:00Z"));
+        assert_eq!(
+            updated["message"],
+            json!(
+                "Updated; it will run automatically on Thursday, 2026-12-24 at 07:30 (Asia/Shanghai)."
+            )
+        );
+        let paused_command = Id::new();
+        ops.update(
+            user,
+            paused_command,
+            "pause:local-weekday".to_owned(),
+            neha::record::StandingWorkUpdate {
+                work: created.work,
+                name: None,
+                trigger: None,
+                prompt: None,
+                paused: Some(true),
+            },
+        )
+        .await
+        .unwrap();
+        let paused = store
+            .command(paused_command)
+            .await
+            .unwrap()
+            .unwrap()
+            .result
+            .unwrap();
+        assert_eq!(paused["message"], json!("Updated; it is paused."));
     }
 
     #[tokio::test]
