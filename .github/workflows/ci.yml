@@ -129,6 +129,7 @@ jobs:
         if: steps.classify.outputs.e2e == 'true'
         run: |
           node --check scripts/e2e/smoke.mjs
+          node --check scripts/e2e/board-lanes.mjs
           node --check .agents/skills/verify-neha/control-neha.mjs
 
       - name: Preserve verification evidence
@@ -303,6 +304,16 @@ jobs:
 
       - name: Run UI checks with evidence
         run: just verify "$RUNNER_TEMP/verification" ui-check
+
+      - name: Install Chromium for the Board lanes gate
+        run: |
+          pnpm --dir scripts/e2e install --frozen-lockfile
+          pnpm --dir scripts/e2e exec playwright install --with-deps chromium
+
+      - name: Run Board lanes browser gate with evidence
+        env:
+          NEHA_BROWSER_GATE_OUT: ${{ runner.temp }}/verification/board-lanes
+        run: just ui-browser-check
 
       - name: Preserve verification evidence
         if: always()

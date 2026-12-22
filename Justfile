@@ -106,6 +106,14 @@ ui-check: ui-deps
     pnpm --dir ui run fsd
     pnpm --dir ui run build
 
+# Install the browser gate's locked dependencies and run its deterministic
+# real-Chromium Board lanes matrix. Kept out of `ui-check` / `ci` so a local
+# default gate does not require a Playwright browser download.
+[group('check')]
+ui-browser-check: ui-deps
+    pnpm --dir scripts/e2e install --frozen-lockfile
+    node scripts/e2e/board-lanes.mjs
+
 # Install the desktop shell's locked dependencies.
 [group('check')]
 desktop-deps:

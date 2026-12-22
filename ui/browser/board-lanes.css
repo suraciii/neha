@@ -1,0 +1,31 @@
+@layer shell {
+  /* The fixture isolates the task area's content measure. Production keeps its
+     thin scrollbar; hiding it here makes 927/928px viewports exactly 879/880px
+     of lane content with the production 24px page gutters. */
+  body {
+    overflow: hidden;
+  }
+
+  .app {
+    --roster-width: 0px;
+  }
+
+  /* Production places the roster before .main. The fixture omits that empty
+     first grid item, so keep .main in the wide shell's second column. */
+  @media (min-width: 901px) {
+    .main {
+      grid-column: 2;
+    }
+  }
+
+  .board-view__body,
+  .all-tasks__body {
+    scrollbar-width: none;
+  }
+
+  .board-view__body::-webkit-scrollbar,
+  .all-tasks__body::-webkit-scrollbar {
+    width: 0;
+    height: 0;
+  }
+}

@@ -95,6 +95,42 @@ the tool-call, hover-menu, restart, and backup/restore paths stay in
 footer below 560px (`SearchDialog.css`); the matrix records that as
 `search.footer-visibility` and still checks the result highlight and Kbd nodes.
 
+## Board lanes layout, scroll, and focus gate
+
+`board-lanes.mjs` is the lightweight PR gate for the stacked Board reader. It
+builds the real `BoardView` and `AllTasksView` with a deterministic in-memory
+`commands.command` fixture, then drives them in headless Chromium. No `neha`
+binary, database, model, account, or external network is used. Unknown commands
+are recorded and fail the gate so a future page read cannot silently render an
+empty fixture.
+
+```bash
+just ui-browser-check
+# Or choose one combination/view and keep evidence outside the repository:
+node scripts/e2e/board-lanes.mjs \
+  --combo 320-zh-light-reduce --view board --scenario mixed \
+  --out /data/workspaces/neha-project-context/evidence/<run-dir>
+```
+
+The matrix covers `320x720`, `390x844`, and `1440x900` across English/Chinese,
+light/dark, and reduced/default motion, plus exact 879px/880px lane-content
+boundaries. Both real page views run the mixed fixture; the first stacked
+combination also checks a single static group, canceled-only auto-expansion, and
+a filtered empty state. Assertions cover sticky-bar frame geometry, wheel and
+native smooth-scroll jumps, long canceled lists, menu/focus return, compact-row
+inset focus rings, wide four-column state, overflow, page errors, and unknown
+commands.
+
+`--combo`, `--view`, `--scenario`, `--workers`, and `--fail-fast` keep local
+iterations small. Two contexts run concurrently by default; use `--workers 1`
+for a serial diagnostic pass.
+`--baseline` overlays `BoardLanes` from `NEHA_BROWSER_GATE_BASELINE_REF`
+(default `HEAD`) without changing production files; the proof records the
+resolved commit. After this branch is committed or merged, set it to the
+pre-PR2 base (for example `715a88eab`) to reproduce the expected-red DOM and
+geometry failures. Evidence defaults to an OS temporary directory and `--out`
+refuses repository paths.
+
 ## Computer Use screen/MCP smoke
 
 `smoke-screen.mjs` is the offline, container-free smoke for the Computer Use
@@ -116,9 +152,10 @@ a failure).
 
 ## Where it runs
 
-Pull-request CI (`ci.yml`) does not install Playwright or build the release
-binary; the unit and static gates cover the same code there. The release
-workflow's `linux` job packages the Linux tarball, unpacks that artifact, and
-runs this smoke against the unpacked `neha` and `ui/` before `publish`, so a
-tag or a `workflow_dispatch` rehearsal on a temporary tag covers the browser
-path end to end.
+The release smoke still runs only in the release workflow: pull-request CI
+does not build the release binary for it. The Board lanes gate is different:
+the **UI checks** job installs Playwright Chromium and runs
+`just ui-browser-check`, preserving its `proof.json` and screenshots in the
+`verification-ui` artifact. The release workflow's `linux` job packages the
+Linux tarball, unpacks that artifact, and runs the release smoke against the
+unpacked `neha` and `ui/` before `publish`.
