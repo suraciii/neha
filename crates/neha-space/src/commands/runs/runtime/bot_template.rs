@@ -136,7 +136,10 @@ impl RedactingRuntime<'_> {
             if refusal.is_some() {
                 (refusal, None, None)
             } else {
-                let hot = neha_record::state::taint::run_taint_hot(&state, self.run);
+                let hot = state
+                    .runs
+                    .get(&self.run)
+                    .and_then(|view| neha_record::state::taint::known_run_taint(&state, view));
                 let snapshot = hot.is_none().then(|| State::clone(&state));
                 (None, hot, snapshot)
             }
@@ -1666,8 +1669,9 @@ mod tests {
             .await;
         {
             let state = harness.space.plane.state.read().unwrap();
+            let view = state.runs.get(&harness.run).expect("the Run is hot");
             assert!(
-                neha_record::state::taint::run_taint_hot(&state, harness.run).is_none(),
+                neha_record::state::taint::known_run_taint(&state, view).is_none(),
                 "a transfer leaves Hot taint undecided"
             );
         }

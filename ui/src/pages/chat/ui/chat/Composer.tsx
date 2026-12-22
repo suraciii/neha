@@ -1045,7 +1045,7 @@ export default function Composer(props: ComposerProps) {
           </Show>
         </div>
       </Show>
-      <Show when={props.templateShareHint && !voiceOpen()}>
+      <Show when={voiceOpen() ? null : (props.templateShareHint ?? null)}>
         {(hint) => (
           <div class="composer__status" data-template-share-hint>
             <p class="composer__pending" role="status">

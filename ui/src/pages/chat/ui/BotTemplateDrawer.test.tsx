@@ -1,13 +1,14 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Commands, Computer } from "@/shared/api";
+import { ApiError, type BotTemplateStatusResult, type Commands, type Computer } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import type {
   BotTemplateCardReference,
   BotTemplateExportResult,
   BotTemplateImportResult,
   BotTemplatePreviewResult,
+  BotTemplatePublishResult,
   TemplateSecretHit,
 } from "../model/botTemplate";
 import BotTemplateDrawer from "./BotTemplateDrawer";
@@ -15,6 +16,7 @@ import BotTemplateDrawer from "./BotTemplateDrawer";
 const FILE_DIGEST = "a".repeat(64);
 const UPLOAD_DIGEST = "b".repeat(64);
 const EXPORT_DIGEST = "c".repeat(64);
+const OTHER_DIGEST = "d".repeat(64);
 
 const templateValue = {
   format: "neha-bot-template",
@@ -88,6 +90,26 @@ function referenceOf(overrides: Partial<BotTemplateCardReference> = {}): BotTemp
   };
 }
 
+function activeStatus(overrides: Partial<BotTemplateStatusResult> = {}): BotTemplateStatusResult {
+  return {
+    bot: "b1",
+    url: "https://pages.example/t/token-1",
+    published_at: "2026-01-02T03:04:00.000Z",
+    updated_at: "2026-01-02T03:04:00.000Z",
+    snapshot: EXPORT_DIGEST,
+    ...overrides,
+  };
+}
+
+function revokedStatus(): BotTemplateStatusResult {
+  return {
+    bot: "b1",
+    published_at: "2026-01-02T03:04:00.000Z",
+    updated_at: "2026-01-03T03:04:00.000Z",
+    revoked_at: "2026-01-03T03:04:00.000Z",
+  };
+}
+
 function localComputer(overrides: Partial<Computer> = {}): Computer {
   return {
     id: "p1",
@@ -119,6 +141,8 @@ interface FetchPlan {
   exportResult?: BotTemplateExportResult;
   exportBytes?: Uint8Array;
   importResult?: BotTemplateImportResult;
+  publishResult?: BotTemplatePublishResult;
+  publishError?: unknown;
 }
 
 function installFetch(plan: FetchPlan = {}) {
@@ -190,6 +214,10 @@ function commandsFor(plan: FetchPlan = {}) {
         }
       );
     }
+    if (name === "bot_template_publish") {
+      if (plan.publishError !== undefined) throw plan.publishError;
+      return plan.publishResult ?? { bot: String(args.bot) };
+    }
     throw new Error(`unexpected command ${name}`);
   });
   return { command, calls, commands: { command } as unknown as Commands };
@@ -255,6 +283,9 @@ function mountDrawer(options: {
   plan?: FetchPlan;
   commands?: ReturnType<typeof commandsFor>["commands"];
   computers?: Computer[];
+  publicPagesEnabled?: boolean;
+  templateLink?: BotTemplateStatusResult | null | (() => BotTemplateStatusResult | null);
+  onPublished?: () => Promise<void>;
   onClose?: () => void;
   onImported?: (result: BotTemplateImportResult) => void;
 }) {
@@ -263,17 +294,22 @@ function mountDrawer(options: {
   const commands = options.commands ?? commandsFor(plan).commands;
   const onClose = options.onClose ?? vi.fn();
   const onImported = options.onImported ?? vi.fn();
+  const source = options.templateLink;
+  const link = typeof source === "function" ? source : () => source ?? null;
   const view = render(() => (
     <BotTemplateDrawer
       reference={options.reference ?? referenceOf()}
       bot="b1"
       commands={commands}
       computers={options.computers ?? []}
+      publicPagesEnabled={options.publicPagesEnabled}
+      templateLink={link()}
+      onPublished={options.onPublished}
       onClose={onClose}
       onImported={onImported}
     />
   ));
-  return { view, ...fetchState, onClose, onImported };
+  return { view, ...fetchState, onClose, onImported, onPublished: options.onPublished };
 }
 
 async function waitForLoaded(view: { baseElement: HTMLElement }) {
@@ -560,6 +596,282 @@ describe("BotTemplateDrawer in draft mode", () => {
     click(primaryButton());
     expect(calls.filter((call) => call.method === "POST")).toEqual([]);
     expect(commands.calls.some((call) => call.name === "bot_template_export")).toBe(false);
+  });
+});
+
+describe("BotTemplateDrawer public template link", () => {
+  const cleanExport: BotTemplateExportResult = {
+    file: EXPORT_DIGEST,
+    file_name: "Cart.neha-bot",
+    name: "Cart",
+    size: 22,
+    warnings: [],
+  };
+
+  function mountHosted(
+    options: {
+      link?: BotTemplateStatusResult | null;
+      exportResult?: BotTemplateExportResult;
+      plan?: FetchPlan;
+      publishError?: unknown;
+      afterPublish?: (setLink: (value: BotTemplateStatusResult | null) => void) => void;
+      onPublishedError?: unknown;
+    } = {},
+  ) {
+    const [link, setLink] = createSignal<BotTemplateStatusResult | null>(
+      options.link ?? { bot: "b1" },
+    );
+    const plan: FetchPlan = {
+      ...options.plan,
+      exportResult: options.exportResult ?? cleanExport,
+      publishError: options.publishError,
+    };
+    const commands = commandsFor(plan);
+    const onPublished = vi.fn(async () => {
+      if (options.onPublishedError !== undefined) throw options.onPublishedError;
+      options.afterPublish?.(setLink);
+    });
+    const mounted = mountDrawer({
+      plan,
+      commands: commands.commands,
+      publicPagesEnabled: true,
+      templateLink: () => link(),
+      onPublished,
+    });
+    return { ...mounted, commands, onPublished, link, setLink };
+  }
+
+  it("publishes a hosted draft after the export scan and shows the live link", async () => {
+    const harness = mountHosted({
+      afterPublish: (setLink) => setLink(activeStatus()),
+    });
+    await waitForLoaded(harness.view);
+    const root = harness.view.baseElement;
+    expect(primaryButton().textContent).toBe("Publish");
+    expect(root.querySelector("[data-template-publish-hint]")?.textContent).toContain(
+      "Publishing creates a public link anyone can import from",
+    );
+    expect(root.querySelector(".bot-template-drawer__secondary .btn")?.textContent).toBe(
+      "Download .neha-bot",
+    );
+
+    click(primaryButton());
+    await waitFor(() => expect(harness.onPublished).toHaveBeenCalled());
+    expect(harness.commands.calls.map((call) => call.name)).toEqual([
+      "bot_template_preview",
+      "bot_template_export",
+      "bot_template_publish",
+    ]);
+    expect(harness.commands.calls[2]?.args).toEqual({ bot: "b1", file: EXPORT_DIGEST });
+    const upload = harness.calls.find((call) => call.method === "POST");
+    expect(upload?.url).toBe("/api/bot-template/files");
+
+    await waitFor(() => expect(primaryButton().textContent).toBe("Download .neha-bot"));
+    expect(root.textContent).toContain("Published. The link now shows this template.");
+    const link = root.querySelector<HTMLElement>('[data-template-link="active"]');
+    expect(link?.querySelector(".bot-template-link__address")?.textContent).toBe(
+      "https://pages.example/t/token-1",
+    );
+    expect(link?.querySelector(".bot-template-link__qr")).toBeTruthy();
+    expect(harness.onClose).not.toHaveBeenCalled();
+
+    // The published view no longer publishes; its main action downloads.
+    click(primaryButton());
+    await waitFor(() => expect(anchorClicks).toHaveLength(1));
+    expect(
+      harness.commands.calls.filter((call) => call.name === "bot_template_publish"),
+    ).toHaveLength(1);
+  });
+
+  it("updates an active link whose snapshot differs and keeps the address", async () => {
+    const harness = mountHosted({
+      link: activeStatus({ snapshot: OTHER_DIGEST }),
+      afterPublish: (setLink) => setLink(activeStatus({ snapshot: EXPORT_DIGEST })),
+    });
+    await waitForLoaded(harness.view);
+    const root = harness.view.baseElement;
+    expect(primaryButton().textContent).toBe("Update link");
+    expect(root.querySelector("[data-template-publish-hint]")?.textContent).toBe(
+      "Updating replaces what the link shows. The link address stays the same.",
+    );
+    expect(
+      root.querySelector('[data-template-link="active"] .bot-template-link__address')?.textContent,
+    ).toBe("https://pages.example/t/token-1");
+
+    click(primaryButton());
+    await waitFor(() => expect(harness.onPublished).toHaveBeenCalled());
+    expect(
+      harness.commands.calls.find((call) => call.name === "bot_template_publish")?.args,
+    ).toEqual({ bot: "b1", file: EXPORT_DIGEST });
+    await waitFor(() => expect(primaryButton().textContent).toBe("Download .neha-bot"));
+    expect(
+      root.querySelector('[data-template-link="active"] .bot-template-link__address')?.textContent,
+    ).toBe("https://pages.example/t/token-1");
+  });
+
+  it("waits for the export scan's soft-warning confirmation before publishing", async () => {
+    const harness = mountHosted({
+      exportResult: { ...cleanExport, warnings: [softWarning()] },
+      afterPublish: (setLink) => setLink(activeStatus()),
+    });
+    await waitForLoaded(harness.view);
+
+    click(primaryButton());
+    await waitFor(() =>
+      expect(harness.view.baseElement.textContent).toContain("Possible personal details"),
+    );
+    expect(confirmCheckbox(harness.view)?.checked).toBe(false);
+    expect(primaryButton().disabled).toBe(true);
+    expect(harness.commands.calls.some((call) => call.name === "bot_template_publish")).toBe(false);
+    expect(
+      harness.commands.calls.filter((call) => call.name === "bot_template_export"),
+    ).toHaveLength(1);
+
+    click(confirmCheckbox(harness.view));
+    await waitFor(() => expect(primaryButton().disabled).toBe(false));
+    click(primaryButton());
+    await waitFor(() => expect(harness.onPublished).toHaveBeenCalled());
+    expect(
+      harness.commands.calls.filter((call) => call.name === "bot_template_export"),
+    ).toHaveLength(2);
+    expect(
+      harness.commands.calls.filter((call) => call.name === "bot_template_publish"),
+    ).toHaveLength(1);
+    expect(harness.view.baseElement.textContent).toContain(
+      "Published. The link now shows this template.",
+    );
+  });
+
+  it("shows a publish refusal and stays open with the draft", async () => {
+    const harness = mountHosted({
+      publishError: new ApiError(
+        400,
+        "invalid_argument",
+        "the template carries credentials at instructions",
+      ),
+    });
+    await waitForLoaded(harness.view);
+    click(primaryButton());
+    await waitFor(() =>
+      expect(
+        harness.view.baseElement.querySelector("[data-template-action-error]")?.textContent,
+      ).toBe("the template carries credentials at instructions"),
+    );
+    expect(harness.onPublished).not.toHaveBeenCalled();
+    expect(harness.view.baseElement.querySelector(".bot-template-drawer")).not.toBeNull();
+    expect(primaryButton().textContent).toBe("Publish");
+    expect(harness.view.baseElement.querySelector("[data-template-published]")).toBeNull();
+  });
+
+  it("shows an upload refusal and publishes nothing", async () => {
+    const harness = mountHosted({
+      plan: {
+        uploadError: {
+          status: 400,
+          code: "invalid_argument",
+          message: "the template carries credentials at description",
+        },
+      },
+    });
+    await waitForLoaded(harness.view);
+    click(primaryButton());
+    await waitFor(() =>
+      expect(
+        harness.view.baseElement.querySelector("[data-template-action-error]")?.textContent,
+      ).toBe("the template carries credentials at description"),
+    );
+    expect(harness.commands.calls.some((call) => call.name === "bot_template_publish")).toBe(false);
+    expect(primaryButton().textContent).toBe("Publish");
+  });
+
+  it("reports a failed status read after publishing and stays open", async () => {
+    const harness = mountHosted({
+      onPublishedError: new ApiError(503, "unavailable", "status unavailable"),
+    });
+    await waitForLoaded(harness.view);
+    click(primaryButton());
+    await waitFor(() =>
+      expect(
+        harness.view.baseElement.querySelector("[data-template-action-error]")?.textContent,
+      ).toBeTruthy(),
+    );
+    expect(harness.commands.calls.some((call) => call.name === "bot_template_publish")).toBe(true);
+    expect(primaryButton().textContent).toBe("Publish");
+    expect(harness.view.baseElement.querySelector("[data-template-published]")).toBeNull();
+  });
+
+  it("keeps the offline download as a secondary action on a hosted draft", async () => {
+    const harness = mountHosted();
+    await waitForLoaded(harness.view);
+    const secondary = harness.view.baseElement.querySelector<HTMLButtonElement>(
+      ".bot-template-drawer__secondary .btn",
+    );
+    expect(secondary?.textContent).toBe("Download .neha-bot");
+    click(secondary ?? null);
+    await waitFor(() => expect(anchorClicks).toHaveLength(1));
+    expect(harness.commands.calls.some((call) => call.name === "bot_template_publish")).toBe(false);
+  });
+
+  it("shows the published state without Publish or Update and keeps Download available", async () => {
+    const harness = mountDrawer({
+      commands: commandsFor({}).commands,
+      publicPagesEnabled: true,
+      templateLink: activeStatus({ snapshot: FILE_DIGEST }),
+    });
+    await waitForLoaded(harness.view);
+    const root = harness.view.baseElement;
+    const link = root.querySelector<HTMLElement>('[data-template-link="active"]');
+    expect(link?.querySelector(".bot-template-link__address")?.textContent).toBe(
+      "https://pages.example/t/token-1",
+    );
+    expect(link?.querySelector(".bot-template-link__qr")).toBeTruthy();
+    expect(root.querySelector("[data-template-publish-hint]")).toBeNull();
+    expect(root.textContent).not.toContain("Update link");
+    expect(primaryButton().textContent).toBe("Download .neha-bot");
+    const footer = [...root.querySelectorAll<HTMLButtonElement>(".dialog__foot .btn")].map(
+      (button) => button.textContent,
+    );
+    expect(footer).toEqual(["Close", "Download .neha-bot"]);
+
+    click(primaryButton());
+    await waitFor(() => expect(anchorClicks).toHaveLength(1));
+  });
+
+  it("keeps the offline download when the Space does not serve public links", async () => {
+    const commands = commandsFor({});
+    const harness = mountDrawer({
+      commands: commands.commands,
+      publicPagesEnabled: false,
+      templateLink: activeStatus(),
+    });
+    await waitForLoaded(harness.view);
+    expect(harness.view.baseElement.querySelector("[data-template-link]")).toBeNull();
+    expect(primaryButton().textContent).toBe("Download .neha-bot");
+    fireEvent.click(primaryButton());
+    await waitFor(() => expect(anchorClicks).toHaveLength(1));
+    expect(commands.calls.some((call) => call.name === "bot_template_publish")).toBe(false);
+  });
+
+  it("offers Publish again after a revoked link and shows the revoked state", async () => {
+    const [link, setLink] = createSignal<BotTemplateStatusResult | null>(revokedStatus());
+    const commands = commandsFor({});
+    const harness = mountDrawer({
+      commands: commands.commands,
+      publicPagesEnabled: true,
+      templateLink: () => link(),
+      onPublished: async () => {
+        setLink(activeStatus());
+      },
+    });
+    await waitForLoaded(harness.view);
+    const root = harness.view.baseElement;
+    expect(primaryButton().textContent).toBe("Publish");
+    expect(root.querySelector('[data-template-link="revoked"]')?.textContent).toContain("Revoked");
+    expect(root.querySelector(".bot-template-link")).toBeNull();
+
+    fireEvent.click(primaryButton());
+    await waitFor(() => expect(primaryButton().textContent).toBe("Download .neha-bot"));
+    expect(root.querySelector("[data-template-published]")).toBeTruthy();
   });
 });
 

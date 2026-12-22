@@ -30,16 +30,30 @@ export function suggestionIcon(index: number, live: boolean): IconName {
 }
 
 /**
- * Reads three Model-generated suggestions from one `chat_suggestions` answer.
+ * Reads suggestions from one `chat_suggestions` answer.
  *
- * A fallback answer (`from_model` absent or false), a malformed shape, or an
- * empty item answers `null`, so the caller keeps its static copy untouched.
+ * A fallback answer (`from_model` absent or false and `from_template` absent
+ * or false), a malformed shape, or an empty item answers `null`, so the caller
+ * keeps its static copy untouched. A Model answer (`from_model: true`) always
+ * carries three suggestions; an imported Bot's own starter prompts
+ * (`from_template: true`) carry one to three and replace the static copy
+ * without a Model call.
  */
 export function liveSuggestionsFrom(answer: unknown): string[] | null {
   if (typeof answer !== "object" || answer === null) return null;
-  const record = answer as { suggestions?: unknown; from_model?: unknown };
-  if (record.from_model !== true) return null;
-  if (!Array.isArray(record.suggestions) || record.suggestions.length !== SUGGESTION_COUNT) {
+  const record = answer as {
+    suggestions?: unknown;
+    from_model?: unknown;
+    from_template?: unknown;
+  };
+  const fromTemplate = record.from_template === true;
+  const fromModel = record.from_model === true;
+  if (!fromTemplate && !fromModel) return null;
+  if (!Array.isArray(record.suggestions)) return null;
+  const count = record.suggestions.length;
+  if (fromTemplate) {
+    if (count < 1 || count > SUGGESTION_COUNT) return null;
+  } else if (count !== SUGGESTION_COUNT) {
     return null;
   }
   const suggestions = record.suggestions.map((item) =>
@@ -47,4 +61,20 @@ export function liveSuggestionsFrom(answer: unknown): string[] | null {
   );
   if (suggestions.some((item) => item === "")) return null;
   return suggestions;
+}
+
+/**
+ * Reads a Bot's own starter prompts for its empty Chat: one to three non-empty
+ * prompts in their original order, trimmed. Absent or blank prompts answer
+ * `null` so the Chat keeps its static copy and the Model's suggestions path.
+ */
+export function templateSuggestionsFrom(
+  starterPrompts: readonly string[] | null | undefined,
+): string[] | null {
+  if (!Array.isArray(starterPrompts)) return null;
+  const prompts = starterPrompts
+    .map((item) => (typeof item === "string" ? item.trim() : ""))
+    .filter((item) => item !== "")
+    .slice(0, SUGGESTION_COUNT);
+  return prompts.length > 0 ? prompts : null;
 }

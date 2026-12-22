@@ -63,6 +63,7 @@ import {
   type ChatShellPorts,
   type ChatState,
   createChatRuntime,
+  createTemplateLinks,
   DeleteBotDialog,
   emptyChatState,
   RunDetailsView,
@@ -189,6 +190,15 @@ export default function App() {
     sharedSettingsReads,
   } = reads;
   const pushSync = createPushSyncCoordinator();
+  // One shared read of every owned Bot's public template link: the Chat card,
+  // the review drawer, and the Bot settings panel all read this map and refresh
+  // it after a publish or revoke. A Local or non-serving Space reads nothing.
+  const templateLinks = createTemplateLinks({
+    commands,
+    account: () => shellState.account,
+    publicPagesEnabled,
+    bots: () => chatState.bots,
+  });
 
   let chatRuntime!: ReturnType<typeof createChatRuntime>;
   let recordFeed!: ReturnType<typeof createRecordFeed>;
@@ -566,6 +576,17 @@ export default function App() {
       chatRuntime.recordHooks.applyRecordEvent(event);
       if (event.kind.startsWith("neha.standing_work.") || event.kind === "neha.run.finished") {
         setAutomationEvents((count) => count + 1);
+      }
+      // A link published or revoked on this or another client changes what
+      // the Card and the Bot settings panel show. A deleted Bot drops its
+      // entry at once instead of waiting for the list read.
+      if (
+        event.kind === "neha.bot.template_link_published" ||
+        event.kind === "neha.bot.template_link_revoked"
+      ) {
+        void templateLinks.refresh(event.data.bot).catch(() => {});
+      } else if (event.kind === "neha.bot.deleted") {
+        templateLinks.forget(event.data.bot);
       }
     },
     updateFlags: updateShell,
@@ -1325,6 +1346,10 @@ export default function App() {
     return {
       soloLocal,
       publicPagesEnabled,
+      templateLinks: {
+        statusOf: templateLinks.statusOf,
+        refresh: templateLinks.refresh,
+      },
       featureFlags: () => shellState.featureFlags,
       session: { account },
       workspace: {
@@ -1774,6 +1799,7 @@ export default function App() {
                                   initialTab={botEntry()}
                                   soloLocal={soloLocal()}
                                   mobile={isMobile()}
+                                  publicPagesEnabled={publicPagesEnabled()}
                                   account={account()}
                                   boards={[...boards.active(), ...boards.archived()]}
                                   commands={commands}
@@ -1816,6 +1842,12 @@ export default function App() {
                                   onResponseMode={(mode) => setResponseMode(mode)}
                                   onManagePlugins={() => openPluginsTab("added")}
                                   onShareAsTemplate={shareAsTemplate}
+                                  templateLink={
+                                    chatState.pageBot === null
+                                      ? null
+                                      : (templateLinks.statusOf(chatState.pageBot.id) ?? null)
+                                  }
+                                  onTemplateLinkChanged={(bot) => templateLinks.refresh(bot)}
                                   onOpenChannels={() => {
                                     openSettings();
                                     chooseSettingsSection("channels");

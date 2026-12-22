@@ -529,6 +529,16 @@ fn draft(kind: EventKind) -> EventDraft {
             Author::User(user),
             serde_json::json!({"page": Id::new(), "token_hash": "ab".repeat(32)}),
         ),
+        EventKind::BotTemplateLinkPublished => EventDraft::new(
+            kind,
+            Author::User(user),
+            serde_json::json!({"bot": Id::new(), "token_hash": "ab".repeat(32)}),
+        ),
+        EventKind::BotTemplateLinkRevoked => EventDraft::new(
+            kind,
+            Author::User(user),
+            serde_json::json!({"bot": Id::new()}),
+        ),
         EventKind::RunQueued => EventDraft::new(
             kind,
             Author::Bot(Id::new()),

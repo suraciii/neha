@@ -1,0 +1,17 @@
+@layer primitives {
+  /* The code is optical data, not chrome: its ground and modules stay fixed
+     so a scanner reads the same contrast in either theme. Callers size it. */
+  .link-qr {
+    display: block;
+    flex: none;
+    border-radius: var(--r-sm);
+  }
+
+  .link-qr__ground {
+    fill: var(--qr-ground);
+  }
+
+  .link-qr__modules {
+    fill: var(--qr-modules);
+  }
+}

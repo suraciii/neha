@@ -470,6 +470,7 @@ async fn fixture() -> Fixture {
             "skills_json": "[]",
             "mcps_json": "[]",
             "response_mode": "mentions",
+            "starter_prompts_json": "[\"Plan the week\"]",
         }));
     }
     fixture.push_row(
@@ -1172,7 +1173,7 @@ async fn import_sqlite_archive_round_trip_sanitizes_and_verifies() {
     );
     assert_eq!(
         meta.get("min_reader_version").map(String::as_str),
-        Some("64")
+        Some("65")
     );
     assert_eq!(
         meta.get("space_scope").map(String::as_str),
@@ -1462,6 +1463,18 @@ async fn import_sqlite_archive_round_trip_sanitizes_and_verifies() {
         assert_eq!(read_grants, "[]");
         assert_eq!(computer_access, "{}");
     }
+    let starter_prompts: Vec<Option<String>> =
+        sqlx::query_scalar("SELECT starter_prompts_json FROM bots ORDER BY bot_id")
+            .fetch_all(&mut conn)
+            .await
+            .unwrap();
+    assert_eq!(starter_prompts.len(), 2);
+    assert!(
+        starter_prompts
+            .iter()
+            .all(|prompts| prompts.as_deref() == Some("[\"Plan the week\"]")),
+        "starter prompts travel with each Bot row: {starter_prompts:?}"
+    );
 
     let order: String = sqlx::query_scalar("SELECT computer_order_json FROM space_settings")
         .fetch_one(&mut conn)

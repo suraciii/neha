@@ -4,6 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import type {
   Bot,
   BotAccess,
+  BotTemplateStatusResult,
   Commands,
   Computer,
   MemoryList,
@@ -15,6 +16,7 @@ import { ProtocolError } from "@/shared/api";
 import { botVoiceChoice, SPEECH_VOICES, setBotVoiceChoice } from "@/shared/audio";
 import { setLocale, t } from "@/shared/i18n";
 import type { WriteOutcome } from "@/shared/lib/errors";
+import { dateTimeLabel } from "@/shared/lib/format";
 import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/interaction";
 import { FakeCommands, space } from "@/test/fakeSpace";
 import { emptyStandingWork } from "../../model/standing";
@@ -42,7 +44,34 @@ interface Options {
   onOpenComputerSettings?: (computer: string) => void;
   onResponseMode?: (mode: ResponseMode) => Promise<boolean>;
   onShareAsTemplate?: (bot: Bot) => void;
+  publicPagesEnabled?: boolean;
+  templateLink?: BotTemplateStatusResult | null | (() => BotTemplateStatusResult | null);
+  onTemplateLinkChanged?: (bot: string) => Promise<void> | void;
   standingSupported?: boolean;
+}
+
+const TEMPLATE_FILE = "a".repeat(64);
+
+function activeTemplateLink(
+  overrides: Partial<BotTemplateStatusResult> = {},
+): BotTemplateStatusResult {
+  return {
+    bot: space.bot.id,
+    url: "https://pages.example/t/token-1",
+    published_at: "2026-01-02T03:04:00.000Z",
+    updated_at: "2026-01-02T03:04:00.000Z",
+    snapshot: TEMPLATE_FILE,
+    ...overrides,
+  };
+}
+
+function revokedTemplateLink(): BotTemplateStatusResult {
+  return {
+    bot: space.bot.id,
+    published_at: "2026-01-02T03:04:00.000Z",
+    updated_at: "2026-01-03T03:04:00.000Z",
+    revoked_at: "2026-01-03T03:04:00.000Z",
+  };
 }
 
 function renderPanel(options: Options = {}) {
@@ -53,6 +82,8 @@ function renderPanel(options: Options = {}) {
   standing.supported = options.standingSupported ?? true;
   const bot = () => (options.getBot ? options.getBot() : (options.bot ?? space.bot));
   const users = () => (options.getUsers ? options.getUsers() : (options.users ?? []));
+  const sourceLink = options.templateLink;
+  const templateLink = typeof sourceLink === "function" ? sourceLink : () => sourceLink ?? null;
   return render(() => (
     <BotPanel
       initialTab={options.initialTab}
@@ -87,6 +118,9 @@ function renderPanel(options: Options = {}) {
       onOpenComputerSettings={options.onOpenComputerSettings}
       onRequestDelete={options.onRequestDelete ?? (() => {})}
       onShareAsTemplate={options.onShareAsTemplate}
+      publicPagesEnabled={options.publicPagesEnabled}
+      templateLink={templateLink()}
+      onTemplateLinkChanged={options.onTemplateLinkChanged}
       onModel={answer}
       onGrantAdd={() => {}}
       onGrantRemove={() => {}}
@@ -797,6 +831,195 @@ describe("the Bot settings home", () => {
       (item) => item.textContent,
     );
     expect(primaryLabels).not.toContain("Share as template");
+  });
+
+  it("shows the public template link with copy, QR, publish time, and update for the owner", async () => {
+    const onShareAsTemplate = vi.fn();
+    const view = renderPanel({
+      publicPagesEnabled: true,
+      templateLink: activeTemplateLink(),
+      onShareAsTemplate,
+    });
+    const section = view.container.querySelector<HTMLElement>("[data-bot-template-link]");
+    if (!section) throw new Error("no public template link section");
+    expect(section.getAttribute("data-bot-template-link")).toBe("active");
+    expect(section.querySelector(".bot-template-link__address")?.textContent).toBe(
+      "https://pages.example/t/token-1",
+    );
+    expect(section.querySelector(".bot-template-link__qr")).toBeTruthy();
+    expect(section.querySelector(".bot-template-link__qr")?.getAttribute("aria-label")).toBe(
+      "QR code for the public template link",
+    );
+    expect(section.querySelector(".copy-button")?.getAttribute("aria-label")).toBe("Copy link");
+    expect(section.textContent).toContain("Public template link");
+    expect(section.textContent).toContain(
+      "Anyone with the link can view this template and import it as a new Bot.",
+    );
+    expect(section.textContent).toContain(`Published ${dateTimeLabel("2026-01-02T03:04:00.000Z")}`);
+    // The section follows Share as template, which stays the curation entry.
+    const share = view.container.querySelector("[data-bot-share-template]");
+    expect(share).toBeTruthy();
+    expect(
+      (share?.compareDocumentPosition(section) ?? 0) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    const update = [...section.querySelectorAll<HTMLButtonElement>("button")].find(
+      (button) => button.textContent === "Update template",
+    );
+    if (!update) throw new Error("no Update template action");
+    flush(() => fireEvent.click(update));
+    expect(onShareAsTemplate).toHaveBeenCalledWith(space.bot);
+  });
+
+  it("revokes the public template link after a two-step confirmation", async () => {
+    const [link, setLink] = createSignal<BotTemplateStatusResult | null>(activeTemplateLink());
+    const onTemplateLinkChanged = vi.fn(async () => {
+      setLink(revokedTemplateLink());
+    });
+    const view = renderPanel({
+      publicPagesEnabled: true,
+      templateLink: () => link(),
+      onShareAsTemplate: vi.fn(),
+      onTemplateLinkChanged,
+    });
+    const section = () => view.container.querySelector<HTMLElement>("[data-bot-template-link]");
+    const revokeTrigger = () =>
+      [...(section()?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find(
+        (button) => button.textContent === "Revoke link",
+      );
+    const trigger = revokeTrigger();
+    if (!trigger) throw new Error("no Revoke link action");
+    flush(() => fireEvent.click(trigger));
+
+    const confirmation = view.container.querySelector<HTMLFieldSetElement>(".inline-confirm");
+    if (!confirmation) throw new Error("no revoke confirmation");
+    expect(confirmation.querySelector("legend")?.textContent).toBe(
+      "The link stops working for anyone who has it. The Bot and its template draft stay.",
+    );
+    const buttons = [...confirmation.querySelectorAll<HTMLButtonElement>("button")];
+    expect(buttons.map((button) => button.textContent)).toEqual(["Cancel", "Revoke link"]);
+    await waitFor(() => expect(document.activeElement).toBe(buttons[0]));
+
+    // Cancel leaves the link alone and returns the trigger.
+    flush(() => fireEvent.click(buttons[0] as HTMLButtonElement));
+    expect(view.container.querySelector(".inline-confirm")).toBeNull();
+    expect(space.templateLinkRevokes).toEqual([]);
+    expect(onTemplateLinkChanged).not.toHaveBeenCalled();
+
+    const again = revokeTrigger();
+    if (!again) throw new Error("no Revoke link action after Cancel");
+    flush(() => fireEvent.click(again));
+    const armed = view.container.querySelector<HTMLFieldSetElement>(".inline-confirm");
+    const confirm = [...(armed?.querySelectorAll<HTMLButtonElement>("button") ?? [])].pop();
+    if (!confirm) throw new Error("no confirm action");
+    flush(() => fireEvent.click(confirm));
+
+    await waitFor(() => expect(onTemplateLinkChanged).toHaveBeenCalledWith(space.bot.id));
+    expect(space.asked).toContain("bot_template_revoke");
+    expect(space.templateLinkRevokes).toEqual([space.bot.id]);
+    await waitFor(() => expect(section()?.getAttribute("data-bot-template-link")).toBe("revoked"));
+    expect(section()?.querySelector(".bot-template-link__address")).toBeNull();
+    expect(section()?.querySelector(".bot-template-link__qr")).toBeNull();
+    expect(section()?.querySelector(".copy-button")).toBeNull();
+    expect(section()?.textContent).toContain("Revoked");
+    expect(section()?.textContent).toContain(
+      "This Bot's public template link was revoked. Share it as a template again to publish a new link.",
+    );
+    // The Share as template row remains the way to publish again.
+    expect(view.container.querySelector("[data-bot-share-template]")).toBeTruthy();
+  });
+
+  it("reports a failed revoke on the link row and keeps the link", async () => {
+    space.refuse.bot_template_revoke = new Error("refused");
+    const onTemplateLinkChanged = vi.fn();
+    const view = renderPanel({
+      publicPagesEnabled: true,
+      templateLink: activeTemplateLink(),
+      onShareAsTemplate: vi.fn(),
+      onTemplateLinkChanged,
+    });
+    const trigger = [...view.container.querySelectorAll<HTMLButtonElement>("button")].find(
+      (button) => button.textContent === "Revoke link",
+    );
+    if (!trigger) throw new Error("no Revoke link action");
+    flush(() => fireEvent.click(trigger));
+    const confirm = [
+      ...(view.container.querySelectorAll<HTMLButtonElement>(".inline-confirm button") ?? []),
+    ].find((button) => button.textContent === "Revoke link");
+    if (!confirm) throw new Error("no confirm action");
+    flush(() => fireEvent.click(confirm));
+
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-template-link-error]")?.textContent).toBe(
+        "The public link could not be revoked.",
+      ),
+    );
+    expect(onTemplateLinkChanged).not.toHaveBeenCalled();
+    expect(
+      view.container
+        .querySelector("[data-bot-template-link]")
+        ?.getAttribute("data-bot-template-link"),
+    ).toBe("active");
+    expect(view.container.querySelector(".bot-template-link__qr")).toBeTruthy();
+  });
+
+  it("shows a revoked link without its old URL, QR, copy, or revoke", () => {
+    const view = renderPanel({
+      publicPagesEnabled: true,
+      templateLink: revokedTemplateLink(),
+      onShareAsTemplate: vi.fn(),
+    });
+    const section = view.container.querySelector<HTMLElement>("[data-bot-template-link]");
+    if (!section) throw new Error("no revoked template link section");
+    expect(section.getAttribute("data-bot-template-link")).toBe("revoked");
+    expect(section.textContent).toContain("Revoked");
+    expect(section.querySelector(".bot-template-link__address")).toBeNull();
+    expect(section.querySelector(".bot-template-link__qr")).toBeNull();
+    expect(section.querySelector(".copy-button")).toBeNull();
+    expect(section.querySelector(".inline-confirm")).toBeNull();
+    expect(section.textContent).not.toContain("Revoke link");
+    expect(view.container.querySelector("[data-bot-share-template]")).toBeTruthy();
+  });
+
+  it("shows no link section before the first publish", () => {
+    const view = renderPanel({
+      publicPagesEnabled: true,
+      templateLink: { bot: space.bot.id },
+      onShareAsTemplate: vi.fn(),
+    });
+    expect(view.container.querySelector("[data-bot-template-link]")).toBeNull();
+    expect(view.container.querySelector("[data-bot-share-template]")).toBeTruthy();
+  });
+
+  it("hides the link section on a Local Space, for the Primary Bot, and for another reader", () => {
+    const onShareAsTemplate = vi.fn();
+    const local = renderPanel({
+      publicPagesEnabled: false,
+      templateLink: activeTemplateLink(),
+      onShareAsTemplate,
+    });
+    expect(local.container.querySelector("[data-bot-template-link]")).toBeNull();
+    expect(local.container.querySelector(".bot-template-link__qr")).toBeNull();
+    expect(local.container.textContent).not.toContain("Revoke link");
+    expect(local.container.textContent).not.toContain("Update template");
+    cleanup();
+
+    const primary = renderPanel({
+      bot: { ...space.bot, primary: true },
+      publicPagesEnabled: true,
+      templateLink: activeTemplateLink(),
+      onShareAsTemplate,
+    });
+    expect(primary.container.querySelector("[data-bot-template-link]")).toBeNull();
+    cleanup();
+
+    const other = renderPanel({
+      bot: { ...space.bot, owner: "u2" },
+      publicPagesEnabled: true,
+      templateLink: activeTemplateLink(),
+      onShareAsTemplate,
+    });
+    expect(other.container.querySelector("[data-bot-template-link]")).toBeNull();
   });
 
   it("offers to take back an earlier share on the Primary Bot in one press", async () => {

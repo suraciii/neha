@@ -395,6 +395,8 @@ pub fn of(kind: EventKind) -> Kind {
         // Everything else belongs to its author and the User a Bot acts for,
         // after the shared Conversation and Run gates.
         EventKind::BotCreated
+        | EventKind::BotTemplateLinkPublished
+        | EventKind::BotTemplateLinkRevoked
         | EventKind::ComputerCreated
         | EventKind::ComputerUpdated
         | EventKind::ComputerRenamed

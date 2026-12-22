@@ -17,6 +17,8 @@ import type {
   Approval,
   ApprovalAudienceView,
   BotPicture,
+  BotTemplateStatusResult,
+  Card,
   Commands,
   GroupApproval,
   Message,
@@ -85,6 +87,7 @@ import { appContextKey } from "../../model/appContext";
 import {
   BOT_TEMPLATE_CARD_KIND,
   botTemplateCardReference,
+  deriveBotTemplateCardState,
   latestDraftTemplateMessageId,
 } from "../../model/botTemplate";
 import { cardFile } from "../../model/cards";
@@ -103,7 +106,12 @@ import type { ChatIdentity } from "./identity";
 import type { ChatViewProps } from "./props";
 import { startsAuthorRun, startsDay, startsTimeGroup } from "./rows";
 import type { ChatStatusView } from "./status";
-import { liveSuggestionsFrom, STATIC_SUGGESTION_KEYS, suggestionIcon } from "./suggestions";
+import {
+  liveSuggestionsFrom,
+  STATIC_SUGGESTION_KEYS,
+  suggestionIcon,
+  templateSuggestionsFrom,
+} from "./suggestions";
 import type { MessageTimelineController } from "./useMessageTimeline";
 
 type MessageTimelineProps = Pick<
@@ -153,6 +161,8 @@ type MessageTimelineProps = Pick<
   | "onCreatedBot"
   | "onOpenTemplateCard"
   | "onDownloadTemplateCard"
+  | "publicPagesEnabled"
+  | "templateLinkOf"
   | "onOpenRun"
   | "onOpenPlugins"
   | "onOpenModelsSettings"
@@ -508,6 +518,36 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       props.timeline.rows().map((row) => ({ id: row.message.id, card: row.message.card })),
     ),
   );
+  // A draft Card's public-link state reads the one shared status map the shell
+  // owns. Only the Bot's owner on a deployment that serves public links sees a
+  // link; every other Card keeps its PR1 offline download.
+  function templateLinkStateFor(message: Message): {
+    owned: boolean;
+    link: BotTemplateStatusResult | undefined;
+  } {
+    if (props.publicPagesEnabled !== true || message.author.kind !== "bot") {
+      return { owned: false, link: undefined };
+    }
+    const botId = message.author.id;
+    const bot =
+      props.bots?.find((known) => known.id === botId) ??
+      (props.bot?.id === botId ? props.bot : undefined);
+    const owned = bot !== undefined && bot.owner === props.account.id && bot.primary !== true;
+    return { owned, link: owned ? props.templateLinkOf?.(botId) : undefined };
+  }
+
+  function templateCardState(message: Message, card: Card) {
+    const reference = botTemplateCardReference(card);
+    if (reference === null) return { status: "draft" as const, action: "download" as const };
+    const { owned, link } = templateLinkStateFor(message);
+    return deriveBotTemplateCardState({
+      reference,
+      latest: latestDraftTemplateMessage() === message.id,
+      publicPagesEnabled: props.publicPagesEnabled === true,
+      owned,
+      link,
+    });
+  }
   // Three starting prompts open the empty Chat at once. The static copy
   // renders immediately; a Model's three suggestions replace it in place
   // when they arrive, unless the reader has already started drafting.
@@ -555,6 +595,19 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       if (hasDraft) draftTouched = true;
     },
   );
+  // An imported Bot's own starter prompts are local Bot data: they need no
+  // Model, no Model list, and no command, and they show at once in an empty
+  // Chat whose draft is untouched. A Bot without starter prompts keeps the
+  // static fallback and the Model's suggestions path.
+  const localSuggestions = () => templateSuggestionsFrom(props.bot?.starter_prompts);
+  const localPromptsVisible = () =>
+    props.conversationLoaded &&
+    props.group == null &&
+    !unavailable() &&
+    props.bot != null &&
+    props.draft === "" &&
+    props.onSuggest !== undefined &&
+    localSuggestions() !== null;
   // The effect's source is one stable primitive string, so a Bot or Chat
   // reference refresh or a WS reconnect with the same answer never re-runs
   // the body: the live suggestions stay put, the draft is untouched, and no
@@ -570,6 +623,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     const compatible = props.commands.supportsChatSuggestions?.() ?? true;
     const modelReady = props.modelReadiness === undefined || props.modelReadiness === "ready";
     const modelsLoaded = props.modelsLoaded ?? true;
+    const template = localSuggestions() !== null;
     const blocked =
       props.group != null ||
       unavailable() ||
@@ -578,14 +632,23 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       !compatible ||
       untrack(() => !props.onSuggest);
     const empty = props.conversationLoaded && untrack(() => props.messages.length === 0);
-    return `${botId}|${conversation}|${language}|${blocked ? "1" : "0"}|${empty ? "1" : "0"}`;
+    return `${botId}|${conversation}|${language}|${blocked ? "1" : "0"}|${empty ? "1" : "0"}|${
+      template ? "1" : "0"
+    }`;
   };
   const suggestionKeyMemo = createMemo(suggestionKey);
   createEffect(suggestionKeyMemo, (key) => {
-    const [botId = "", conversation = "", language = "en", blockedFlag = "0", emptyFlag = "0"] =
-      key.split("|");
+    const [
+      botId = "",
+      conversation = "",
+      language = "en",
+      blockedFlag = "0",
+      emptyFlag = "0",
+      templateFlag = "0",
+    ] = key.split("|");
     const blocked = blockedFlag === "1";
     const empty = emptyFlag === "1";
+    const template = templateFlag === "1";
     // Reading the draft untracked keeps typing from cancelling or restarting
     // an in-flight request; the response itself decides whether to apply.
     draftTouched = untrack(() => props.draft !== "");
@@ -593,6 +656,9 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     rememberSuggestionFocus();
     setLiveSuggestions(null);
     restoreSuggestionFocus();
+    // Sweeping the old live answer is enough for a template Bot: its own
+    // starter prompts are already at hand and no Model call may leave.
+    if (template) return;
     // An empty Chat that already holds a draft, or a Model list that is not
     // loaded yet, would spend a Model call nobody can see: skip it.
     if (!botId || !conversation || blocked || !empty || untrack(() => props.draft !== "")) return;
@@ -623,7 +689,8 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       });
   });
   const staticSuggestions = () => STATIC_SUGGESTION_KEYS.map((key) => t(key));
-  const shownSuggestions = () => liveSuggestions() ?? staticSuggestions();
+  const suggestionsLive = () => localSuggestions() !== null || liveSuggestions() !== null;
+  const shownSuggestions = () => localSuggestions() ?? liveSuggestions() ?? staticSuggestions();
   const canControl = () =>
     computerCanControl(props.computer, props.bot, props.account.id, props.localComputerId);
   // The Chat's Home Computer is this machine. The unpaired Local Space record
@@ -1512,6 +1579,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               !props.group &&
               !unavailable() &&
               props.bot &&
+              !localPromptsVisible() &&
               props.modelReadiness !== undefined &&
               props.modelReadiness !== "ready" &&
               // Another Model is ready to pick: the composer's own capsule is
@@ -1582,7 +1650,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                     ref={(element) => {
                       suggestionsBox = element;
                     }}
-                    class={`chat__suggestions${liveSuggestions() !== null ? " chat__suggestions--live" : ""}`}
+                    class={`chat__suggestions${suggestionsLive() ? " chat__suggestions--live" : ""}`}
                   >
                     <For each={shownSuggestions()}>
                       {(text, index) => (
@@ -1592,7 +1660,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                           onClick={() => props.onSuggest?.(text)}
                         >
                           <Icon
-                            name={suggestionIcon(index(), liveSuggestions() !== null)}
+                            name={suggestionIcon(index(), suggestionsLive())}
                             size="lg"
                             class="chat__suggestion-icon"
                           />
@@ -2031,13 +2099,9 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                             <Match when={card().kind === BOT_TEMPLATE_CARD_KIND}>
                               <BotTemplateCard
                                 card={card()}
-                                status={
-                                  botTemplateCardReference(card())?.mode === "import"
-                                    ? "import"
-                                    : latestDraftTemplateMessage() === message.id
-                                      ? "draft"
-                                      : "replaced"
-                                }
+                                status={templateCardState(message, card()).status}
+                                action={templateCardState(message, card()).action}
+                                templateLink={templateLinkStateFor(message).link}
                                 onViewDetails={(reference) =>
                                   props.onOpenTemplateCard?.(
                                     reference,

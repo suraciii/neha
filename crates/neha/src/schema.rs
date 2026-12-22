@@ -6,7 +6,7 @@
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 64;
+pub const SCHEMA_VERSION: i64 = 65;
 
 /// Space schema version that introduced `cluster_nodes.compute_pool` and pool isolation.
 ///
@@ -39,10 +39,20 @@ pub const DIGEST_WATERMARKS_SCHEMA_VERSION: i64 = 63;
 /// the table on this version, and an offline restore clears it.
 pub const P2P_PEERS_SCHEMA_VERSION: i64 = 64;
 
+/// Space schema version that added the `bot_template_links` projection table
+/// and the `bots.starter_prompts_json` column.
+///
+/// The link table is projected from the Bot template link events, while the
+/// starter prompts column is additive and nullable so older Bots read as an
+/// empty prompt list. Offline migration gates copying the table on this
+/// version.
+pub const BOT_TEMPLATE_LINKS_SCHEMA_VERSION: i64 = 65;
+
 const _: () = assert!(COMPUTE_POOLS_SPACE_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(EVENT_RETENTION_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(DIGEST_WATERMARKS_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(P2P_PEERS_SCHEMA_VERSION <= SCHEMA_VERSION);
+const _: () = assert!(BOT_TEMPLATE_LINKS_SCHEMA_VERSION <= SCHEMA_VERSION);
 
 /// Returns the PostgreSQL schema version this process presents during a
 /// mixed-version rollout. Production builds always present [`SCHEMA_VERSION`].

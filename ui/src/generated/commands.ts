@@ -607,6 +607,10 @@ name: string,
  */
 description?: string | null,
 /**
+ * The starter prompts shown on its empty Chat; absent means none.
+ */
+starter_prompts?: Array<string>,
+/**
  * The lasting instructions its owner gave it; absent means none.
  */
 instructions?: string | null,
@@ -778,6 +782,10 @@ name: string,
  * A one-line description of what it does; absent means none.
  */
 description?: string | null,
+/**
+ * The starter prompts shown on its empty Chat; absent means none.
+ */
+starter_prompts?: Array<string>,
 /**
  * The lasting instructions its owner gave it; absent means none.
  */
@@ -1042,6 +1050,67 @@ warnings: Array<TemplateSecretHit>,
 hard_blocked: boolean, };
 
 /**
+ * The answer of `bot_template_publish`.
+ *
+ * The raw bearer token and the public URL stay out of the command result and
+ * its recorded copy; the owner reads the link through `bot_template_status`.
+ */
+export type BotTemplatePublishResult = {
+/**
+ * The Bot whose public template link was published.
+ */
+bot: string, };
+
+/**
+ * The answer of `bot_template_revoke`.
+ */
+export type BotTemplateRevokeResult = {
+/**
+ * The Bot whose public template link was revoked.
+ */
+bot: string,
+/**
+ * Whether an active link was revoked; `false` when none was active.
+ */
+revoked: boolean, };
+
+/**
+ * The answer of `bot_template_status`.
+ *
+ * Only the Bot's owner may read it. Every field but `bot` is absent when the
+ * Bot never published a link; a revoked link keeps its timestamps but no URL
+ * or snapshot digest.
+ */
+export type BotTemplateStatusResult = {
+/**
+ * The Bot whose public template link was read.
+ */
+bot: string,
+/**
+ * The public link URL while the link is active and the deployment serves
+ * public template links.
+ */
+url?: string,
+/**
+ * When the Bot first published its link, kept across updates.
+ */
+published_at?: string,
+/**
+ * When the link last changed, or `None` when it was never published.
+ */
+updated_at?: string,
+/**
+ * When the owner revoked the link, or `None` while it is active or was
+ * never published.
+ */
+revoked_at?: string,
+/**
+ * The lowercase hex SHA-256 of the published snapshot bytes, when one is
+ * stored.
+ */
+snapshot?: string, };
+
+/**
  * The Bot a `bot_update` changed.
  */
 export type BotUpdateResult = {
@@ -1077,6 +1146,10 @@ name: string,
  * A one-line description of what it does; absent means none.
  */
 description?: string | null,
+/**
+ * The starter prompts shown on its empty Chat; absent means none.
+ */
+starter_prompts?: Array<string>,
 /**
  * The lasting instructions its owner gave it; absent means none.
  */
@@ -1327,7 +1400,14 @@ suggestions: Array<string>,
  * optional: an older or fallback answer leaves it out and reads as
  * `false`, so the client keeps its static fallback copy.
  */
-from_model?: boolean, };
+from_model?: boolean,
+/**
+ * Whether the Bot's own starter prompts supplied the suggestions.
+ *
+ * The client accepts these even though no Model generated them; an
+ * older Space never sends the field and reads it as `false`.
+ */
+from_template?: boolean, };
 
 /**
  * One Bot row of a managed Computer.
@@ -4858,6 +4938,9 @@ export type CommandResultMap = {
   bot_template_export: BotTemplateExportResult;
   bot_template_preview: BotTemplatePreviewResult;
   bot_template_import: BotTemplateImportResult;
+  bot_template_publish: BotTemplatePublishResult;
+  bot_template_status: BotTemplateStatusResult;
+  bot_template_revoke: BotTemplateRevokeResult;
   chat_list: Array<ChatListEntry>;
   conversation_list: Array<ConversationView>;
   group_create: GroupCreateResult;

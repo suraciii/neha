@@ -107,6 +107,31 @@ pub struct PagePublicLinkRow {
     pub seq: Seq,
 }
 
+/// One Bot's public template link as the projection holds it, active or
+/// tombstoned.
+///
+/// The record keeps only the digest of the token the link carries, so this
+/// row never holds a usable link: the Space derives the URL from its
+/// configured public-pages origin and the secret it sealed beside the digest.
+/// A revoked link keeps its row with `token_hash` cleared and `revoked_at`
+/// set, so a client can show its persistent revoked state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BotTemplateLinkRow {
+    /// The Bot the template link publishes.
+    pub bot: Id,
+    /// The lowercase hex SHA-256 of the token the active link carries;
+    /// `None` on a tombstone.
+    pub token_hash: Option<String>,
+    /// When the owner first published the link.
+    pub published_at: Timestamp,
+    /// When the link last changed.
+    pub updated_at: Timestamp,
+    /// When the owner revoked the link; `None` while it is active.
+    pub revoked_at: Option<Timestamp>,
+    /// The cursor of the latest event that wrote the row.
+    pub seq: Seq,
+}
+
 /// One User's Attention Digest watermark as the store keeps it beside the
 /// record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1660,6 +1685,9 @@ pub enum ReadRequest {
         page: Id,
     },
     PagePublicLinks,
+    BotTemplateLink {
+        bot: Id,
+    },
     DigestWatermark {
         user: Id,
     },
@@ -1914,6 +1942,7 @@ pub enum ReadResponse {
     PageWindow(PageWindow),
     PagePublicLink(Option<PagePublicLinkRow>),
     PagePublicLinks(Vec<PagePublicLinkRow>),
+    BotTemplateLink(Option<BotTemplateLinkRow>),
     DigestWatermark(Option<DigestWatermark>),
     LibraryPins(Vec<neha::surface::LibraryPinKey>),
     PageLibrary(PageLibraryRows),
@@ -2017,6 +2046,13 @@ impl ReadResponse {
         match self {
             Self::PagePublicLinks(links) => Ok(links),
             _ => Err(Self::wrong_response("page public links")),
+        }
+    }
+
+    pub fn bot_template_link(self) -> Result<Option<BotTemplateLinkRow>, StoreError> {
+        match self {
+            Self::BotTemplateLink(link) => Ok(link),
+            _ => Err(Self::wrong_response("bot template link")),
         }
     }
 
@@ -3119,6 +3155,27 @@ impl PagePublicLinkRow {
             page: id(page_id)?,
             token_hash,
             enabled_at: timestamp(enabled_at)?,
+            seq: seq(seq_value)?,
+        })
+    }
+}
+
+impl BotTemplateLinkRow {
+    /// Decodes one `bot_template_links` projection row.
+    pub fn from_parts(
+        bot_id: String,
+        token_hash: Option<String>,
+        published_at: i64,
+        updated_at: i64,
+        revoked_at: Option<i64>,
+        seq_value: i64,
+    ) -> Result<Self, StoreError> {
+        Ok(Self {
+            bot: id(bot_id)?,
+            token_hash,
+            published_at: timestamp(published_at)?,
+            updated_at: timestamp(updated_at)?,
+            revoked_at: revoked_at.map(timestamp).transpose()?,
             seq: seq(seq_value)?,
         })
     }

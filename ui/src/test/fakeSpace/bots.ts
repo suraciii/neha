@@ -274,6 +274,9 @@ export function botsCommand(ctx: FakeContext, name: string, args: unknown): unkn
       space.extraBots = space.extraBots.filter((bot) => bot.id !== asked.bot);
       if (space.primaryBot === asked.bot) space.primaryBot = null;
       space.pages = space.pages.filter((page) => page.bot !== asked.bot);
+      // A deleted Bot takes its public template link with it; no tombstone is
+      // kept for a Bot that no longer exists.
+      delete space.templateLinks[asked.bot];
       const groups = space.groups.filter((group) =>
         group.members.some(
           (member) => member.member.kind === "bot" && member.member.id === asked.bot,

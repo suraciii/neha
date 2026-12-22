@@ -83,7 +83,9 @@ pub(crate) mod authority;
 mod billing;
 mod board;
 mod bot_template;
+pub(crate) mod bot_template_fetch;
 mod bot_template_import;
+mod bot_template_link;
 pub(crate) mod bots;
 pub(crate) use board::{DeliveryDecision, claim_cascade_drafts, resolve_claim};
 pub(crate) mod bot_ports;
@@ -835,6 +837,36 @@ async fn execute_inner(
         }
         CommandCall::BotTemplateImport(arguments) => {
             bot_template_import::bot_template_import(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                arguments,
+            )
+            .await
+        }
+        CommandCall::BotTemplatePublish(arguments) => {
+            bot_template_link::bot_template_publish(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                arguments,
+            )
+            .await
+        }
+        CommandCall::BotTemplateStatus(arguments) => {
+            bot_template_link::bot_template_status(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                arguments,
+            )
+            .await
+        }
+        CommandCall::BotTemplateRevoke(arguments) => {
+            bot_template_link::bot_template_revoke(
                 context,
                 account,
                 command_id,

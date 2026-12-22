@@ -768,11 +768,48 @@ impl PublicPagesConfig {
         address_mode: &AddressMode,
         space_id: &str,
     ) -> String {
+        let space_scoped = Self::link_is_space_scoped(deployment, address_mode);
+        Self::snapshot_link_url(origin, "p", token, space_scoped, space_id)
+    }
+
+    /// Builds the public Bot template link for one token, or returns `None`
+    /// when this configuration names no public origin.
+    ///
+    /// The link uses the same public origin and route shape as a Page
+    /// snapshot, only under the `/t/` prefix: `/t/<token>` on a Standalone
+    /// SingleOrigin deployment, or `/t/<space_id>/<token>` when the deployment
+    /// scopes links by Space id. Callers still apply [`Self::enabled`] for the
+    /// deployment before returning the link.
+    #[must_use]
+    pub fn public_template_link(
+        &self,
+        space_scoped: bool,
+        space_id: &str,
+        token: &str,
+    ) -> Option<String> {
+        let origin = self.origin.as_deref()?;
+        Some(Self::snapshot_link_url(
+            origin,
+            "t",
+            token,
+            space_scoped,
+            space_id,
+        ))
+    }
+
+    /// Puts one token under a public snapshot route prefix and Space scope.
+    fn snapshot_link_url(
+        origin: &str,
+        route: &str,
+        token: &str,
+        space_scoped: bool,
+        space_id: &str,
+    ) -> String {
         let origin = origin.trim_end_matches('/');
-        if Self::link_is_space_scoped(deployment, address_mode) {
-            format!("{origin}/p/{space_id}/{token}")
+        if space_scoped {
+            format!("{origin}/{route}/{space_id}/{token}")
         } else {
-            format!("{origin}/p/{token}")
+            format!("{origin}/{route}/{token}")
         }
     }
 
@@ -1300,6 +1337,32 @@ mod tests {
                 "{deployment:?} {address_mode:?} routes by Space id"
             );
         }
+    }
+
+    #[test]
+    fn public_template_links_share_the_public_origin_and_route_shape() {
+        use super::PublicPagesConfig;
+
+        let space_id = "01890a5d-ac96-774b-bcce-b302099a8057";
+        let config = PublicPagesConfig {
+            origin: Some("https://pages.example.com/".to_owned()),
+            allow_public_page_links: true,
+        };
+        assert_eq!(
+            config
+                .public_template_link(false, "ignored", "tok")
+                .as_deref(),
+            Some("https://pages.example.com/t/tok")
+        );
+        assert_eq!(
+            config.public_template_link(true, space_id, "tok"),
+            Some(format!("https://pages.example.com/t/{space_id}/tok"))
+        );
+        assert_eq!(
+            PublicPagesConfig::default().public_template_link(false, space_id, "tok"),
+            None,
+            "a deployment without a public origin has no template link"
+        );
     }
 
     #[test]

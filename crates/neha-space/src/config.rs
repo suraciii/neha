@@ -122,6 +122,30 @@ impl SpaceConfig {
             space_id,
         ))
     }
+
+    /// Builds the public read-only link for one published Bot template, or
+    /// returns `None` when this Space cannot serve public links in
+    /// `deployment`.
+    ///
+    /// The gate and route shape match [`Self::public_pages_link`]: a
+    /// Standalone SingleOrigin link is `/t/<token>`, while a Subdomain or
+    /// Cluster deployment scopes the link by the immutable Space id,
+    /// `/t/<space_id>/<token>`.
+    #[must_use]
+    pub fn public_template_link(
+        &self,
+        deployment: DeploymentMode,
+        space_id: &str,
+        token: &str,
+    ) -> Option<String> {
+        if !self.public_pages_enabled(deployment) {
+            return None;
+        }
+        let space_scoped =
+            PublicPagesConfig::link_is_space_scoped(deployment, &self.policy.address_mode);
+        self.public_pages
+            .public_template_link(space_scoped, space_id, token)
+    }
 }
 
 fn utf8_env(

@@ -113,8 +113,9 @@ async fn serve_public_page(server: Arc<SpaceServer>, headers: &HeaderMap, token:
     response
 }
 
-/// Returns the lowercase hex SHA-256 of one well-formed 32-byte bearer token.
-fn token_hash(token: &str) -> Option<String> {
+/// Returns the lowercase hex SHA-256 of one well-formed 32-byte bearer token,
+/// shared by public Page and public Bot template links.
+pub(super) fn token_hash(token: &str) -> Option<String> {
     if token.len() != 43
         || !token
             .bytes()

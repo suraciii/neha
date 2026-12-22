@@ -1,10 +1,10 @@
 use super::{
     BotComputer, BotCreate, BotPicture, BotPictureColour, BotTemplateExport, BotTemplateImport,
-    BotTemplatePreview, BotUpdate, CatCoatsId, CatEarsId, ClientFrame, CommandCall, GrokbotGaze,
-    GrokbotShape, GummyMaterial, McpAdd, MessageSend, PixelGuildCompanion, PixelGuildVariant,
-    ProcessSessionInspect, ProcessSessionList, ProcessSessionStop, ProviderProtocol, ServerFrame,
-    Thinking, ThinkingApi, ThinkingLevel, VaultSecret, VaultSet, VaultSubmission, VaultUpdate,
-    parse_client_frame,
+    BotTemplatePreview, BotTemplatePublish, BotTemplateRevoke, BotTemplateStatus, BotUpdate,
+    CatCoatsId, CatEarsId, ClientFrame, CommandCall, GrokbotGaze, GrokbotShape, GummyMaterial,
+    McpAdd, MessageSend, PixelGuildCompanion, PixelGuildVariant, ProcessSessionInspect,
+    ProcessSessionList, ProcessSessionStop, ProviderProtocol, ServerFrame, Thinking, ThinkingApi,
+    ThinkingLevel, VaultSecret, VaultSet, VaultSubmission, VaultUpdate, parse_client_frame,
 };
 use crate::id::Id;
 
@@ -248,14 +248,60 @@ fn bot_template_commands_round_trip_their_strict_payloads() {
     }
 
     let preview = CommandCall::BotTemplatePreview(BotTemplatePreview {
-        file: "b".repeat(64),
+        file: Some("b".repeat(64)),
+        url: None,
     });
     let text = serde_json::to_string(&preview).unwrap();
     assert!(text.contains("\"name\":\"bot_template_preview\""), "{text}");
     assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), preview);
+    // The older file-only payload still parses as a stored file.
+    assert_eq!(
+        serde_json::from_value::<CommandCall>(serde_json::json!({
+            "name": "bot_template_preview",
+            "args": {"file": "b".repeat(64)},
+        }))
+        .unwrap(),
+        preview
+    );
+    let preview_url = CommandCall::BotTemplatePreview(BotTemplatePreview {
+        file: None,
+        url: Some("https://pages.example.com/t/token".to_owned()),
+    });
+    let text = serde_json::to_string(&preview_url).unwrap();
+    assert!(
+        text.contains("\"url\":\"https://pages.example.com/t/token\""),
+        "{text}"
+    );
+    assert!(!text.contains("\"file\""), "an absent file is omitted");
+    assert_eq!(
+        serde_json::from_str::<CommandCall>(&text).unwrap(),
+        preview_url
+    );
+    assert_eq!(
+        serde_json::from_value::<CommandCall>(serde_json::json!({
+            "name": "bot_template_preview",
+            "args": {"file": null, "url": "https://pages.example.com/t/token"},
+        }))
+        .unwrap(),
+        preview_url,
+        "an explicit null file is absent"
+    );
+    assert_eq!(
+        serde_json::from_value::<CommandCall>(serde_json::json!({
+            "name": "bot_template_preview",
+            "args": {},
+        }))
+        .unwrap(),
+        CommandCall::BotTemplatePreview(BotTemplatePreview {
+            file: None,
+            url: None,
+        }),
+        "the command handler decides that neither source is set"
+    );
 
     let import = CommandCall::BotTemplateImport(BotTemplateImport {
-        file: "c".repeat(64),
+        file: Some("c".repeat(64)),
+        url: None,
         name: Some("Cart".to_owned()),
         computer: Some(computer),
         plugins: Some(vec!["office".to_owned()]),
@@ -270,14 +316,16 @@ fn bot_template_commands_round_trip_their_strict_payloads() {
         }))
         .unwrap(),
         CommandCall::BotTemplateImport(BotTemplateImport {
-            file: "c".repeat(64),
+            file: Some("c".repeat(64)),
+            url: None,
             name: None,
             computer: None,
             plugins: None,
         })
     );
     let minimal = serde_json::to_string(&CommandCall::BotTemplateImport(BotTemplateImport {
-        file: "c".repeat(64),
+        file: Some("c".repeat(64)),
+        url: None,
         name: None,
         computer: None,
         plugins: None,
@@ -301,7 +349,8 @@ fn bot_template_commands_round_trip_their_strict_payloads() {
     assert_eq!(
         empty_plugins,
         CommandCall::BotTemplateImport(BotTemplateImport {
-            file: "c".repeat(64),
+            file: Some("c".repeat(64)),
+            url: None,
             name: None,
             computer: None,
             plugins: Some(Vec::new()),
@@ -316,11 +365,35 @@ fn bot_template_commands_round_trip_their_strict_payloads() {
     assert_ne!(
         empty_plugins,
         CommandCall::BotTemplateImport(BotTemplateImport {
-            file: "c".repeat(64),
+            file: Some("c".repeat(64)),
+            url: None,
             name: None,
             computer: None,
             plugins: None,
         })
+    );
+    let import_url = CommandCall::BotTemplateImport(BotTemplateImport {
+        file: None,
+        url: Some("https://pages.example.com/t/token".to_owned()),
+        name: None,
+        computer: None,
+        plugins: None,
+    });
+    let text = serde_json::to_string(&import_url).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        value["args"]
+            .as_object()
+            .expect("the import args object")
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["url"],
+        "a URL-only import omits the absent file"
+    );
+    assert_eq!(
+        serde_json::from_str::<CommandCall>(&text).unwrap(),
+        import_url
     );
 
     // Unknown fields and wrong types are refused, never ignored.
@@ -334,8 +407,17 @@ fn bot_template_commands_round_trip_their_strict_payloads() {
             serde_json::json!({"file": "x", "extra": true}),
         ),
         (
+            "bot_template_preview",
+            serde_json::json!({"url": "https://pages.example.com/t/token", "extra": true}),
+        ),
+        ("bot_template_preview", serde_json::json!({"file": 7})),
+        (
             "bot_template_import",
             serde_json::json!({"file": "x", "raw": true}),
+        ),
+        (
+            "bot_template_import",
+            serde_json::json!({"url": "https://pages.example.com/t/token", "extra": true}),
         ),
         (
             "bot_template_import",
@@ -355,6 +437,69 @@ fn bot_template_commands_round_trip_their_strict_payloads() {
             "{name} {args}"
         );
     }
+}
+
+#[test]
+fn bot_template_link_commands_round_trip_their_strict_payloads() {
+    let bot = Id::new();
+    let file = "a".repeat(64);
+
+    let publish = CommandCall::BotTemplatePublish(BotTemplatePublish {
+        bot,
+        file: file.clone(),
+    });
+    let text = serde_json::to_string(&publish).unwrap();
+    assert!(text.contains("\"name\":\"bot_template_publish\""), "{text}");
+    assert!(text.contains(&format!("\"file\":\"{file}\"")), "{text}");
+    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), publish);
+
+    let status = CommandCall::BotTemplateStatus(BotTemplateStatus { bot });
+    let text = serde_json::to_string(&status).unwrap();
+    assert!(text.contains("\"name\":\"bot_template_status\""), "{text}");
+    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), status);
+
+    let revoke = CommandCall::BotTemplateRevoke(BotTemplateRevoke { bot });
+    let text = serde_json::to_string(&revoke).unwrap();
+    assert!(text.contains("\"name\":\"bot_template_revoke\""), "{text}");
+    assert_eq!(serde_json::from_str::<CommandCall>(&text).unwrap(), revoke);
+
+    // Unknown, missing, and wrongly typed fields are refused.
+    for (name, args) in [
+        (
+            "bot_template_publish",
+            serde_json::json!({"bot": bot, "file": file, "url": "https://x"}),
+        ),
+        ("bot_template_publish", serde_json::json!({"bot": bot})),
+        ("bot_template_publish", serde_json::json!({"file": file})),
+        (
+            "bot_template_publish",
+            serde_json::json!({"bot": "not-an-id", "file": file}),
+        ),
+        (
+            "bot_template_status",
+            serde_json::json!({"bot": bot, "extra": true}),
+        ),
+        ("bot_template_status", serde_json::json!({})),
+        (
+            "bot_template_revoke",
+            serde_json::json!({"bot": bot, "now": true}),
+        ),
+        ("bot_template_revoke", serde_json::json!({})),
+    ] {
+        assert!(
+            serde_json::from_value::<CommandCall>(serde_json::json!({
+                "name": name,
+                "args": args,
+            }))
+            .is_err(),
+            "{name} {args}"
+        );
+    }
+    // A link command always carries its arguments object.
+    assert!(
+        serde_json::from_str::<CommandCall>(r#"{"name":"bot_template_status"}"#).is_err(),
+        "a link command without args is refused"
+    );
 }
 
 #[test]

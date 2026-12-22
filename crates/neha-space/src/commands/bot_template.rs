@@ -13,11 +13,11 @@ use neha::record::{BOT_TEMPLATE_CARD_KIND, BotTemplateCardMode, BotTemplateCardR
 use neha::seq::Seq;
 use neha::surface::{BotTemplateExport, BotTemplatePreview};
 use neha::template::{
-    BOT_TEMPLATE_FILE_SUFFIX, BOT_TEMPLATE_FORMAT, BOT_TEMPLATE_VERSION, BotTemplate,
-    BotTemplatePlugin, BotTemplateReference, BotTemplateSkill, BotTemplateSkillScript,
-    BotTemplateSummary, MAX_TEMPLATE_PLUGIN_REASON_CHARS, MAX_TEMPLATE_SKILL_FILE_BYTES,
-    TemplateSecretHit, TemplateSecretScan, TemplateSecretSeverity, mask_template_credentials,
-    parse_bot_template, scan_template_secrets,
+    BOT_TEMPLATE_FORMAT, BOT_TEMPLATE_VERSION, BotTemplate, BotTemplatePlugin,
+    BotTemplateReference, BotTemplateSkill, BotTemplateSkillScript, BotTemplateSummary,
+    MAX_TEMPLATE_PLUGIN_REASON_CHARS, MAX_TEMPLATE_SKILL_FILE_BYTES, TemplateSecretHit,
+    TemplateSecretScan, TemplateSecretSeverity, mask_template_credentials, parse_bot_template,
+    scan_template_secrets, template_file_name,
 };
 
 use crate::commands::responses::{
@@ -27,6 +27,7 @@ use crate::commands::responses::{
 use crate::error::ApiError;
 use crate::identity::Account;
 
+use super::bot_template_fetch::{TemplateFetchError, fetch_template_url};
 use super::{CommandContext, Outcome, json_error, store_error};
 
 /// Exports one owned Bot as a `.neha-bot` template file.
@@ -74,7 +75,8 @@ pub(super) async fn bot_template_export(
     export_draft(context, account, arguments.bot).await
 }
 
-/// Previews one uploaded template file against what the caller's Space holds.
+/// Previews one stored template file or public template link against what the
+/// caller's Space holds.
 ///
 /// The preview never refuses hard-blocked credentials: it reports them with
 /// `hard_blocked` so the client can show where they are and disable import.
@@ -85,10 +87,30 @@ pub(super) async fn bot_template_preview(
     _fingerprint: String,
     arguments: BotTemplatePreview,
 ) -> Result<Outcome, ApiError> {
-    let (template, bytes) = read_template_file(context, &arguments.file).await?;
+    let source = template_source(arguments.file, arguments.url)?;
+    let (template, file, size, canonical) = match source {
+        TemplateSource::File(file) => {
+            let (template, bytes) = read_template_file(context, &file).await?;
+            (template, file, bytes.len() as u64, None)
+        }
+        TemplateSource::Url(url) => {
+            let (template, canonical) = read_template_link(context, &url).await?;
+            let digest = neha::blob::digest(&canonical);
+            let size = canonical.len() as u64;
+            (template, digest, size, Some(canonical))
+        }
+    };
     let scan = scan_template_secrets(&template);
     let summary = BotTemplateSummary::of(&template, &scan);
     let hard_blocked = scan.hard_blocked();
+    // A URL preview stores only a clean template: a hard-blocked one still
+    // reports its masked summary and scan hits, but its bytes never become
+    // downloadable from this Space.
+    if let Some(canonical) = canonical
+        && !hard_blocked
+    {
+        context.blobs.put_bot_template(&file, &canonical).await?;
+    }
     let plugins = {
         let state = context
             .state
@@ -127,8 +149,8 @@ pub(super) async fn bot_template_preview(
             .collect::<Vec<_>>()
     };
     let result = BotTemplatePreviewResult {
-        file: arguments.file,
-        size: bytes.len() as u64,
+        file,
+        size,
         template: summary,
         plugins,
         can_install_plugins: account.is_admin,
@@ -137,6 +159,68 @@ pub(super) async fn bot_template_preview(
         hard_blocked,
     };
     read_outcome(result)
+}
+
+/// One template input source a preview or import names.
+pub(super) enum TemplateSource {
+    /// A stored canonical template named by its digest.
+    File(String),
+    /// A public template link to fetch under the Space's outbound policy.
+    Url(String),
+}
+
+/// Reads exactly one non-empty template source from the two optional fields.
+///
+/// A request naming both a file and a URL, neither, or a blank value is
+/// refused before anything is read or fetched.
+pub(super) fn template_source(
+    file: Option<String>,
+    url: Option<String>,
+) -> Result<TemplateSource, ApiError> {
+    let file = file
+        .map(|file| file.trim().to_owned())
+        .filter(|file| !file.is_empty());
+    let url = url
+        .map(|url| url.trim().to_owned())
+        .filter(|url| !url.is_empty());
+    match (file, url) {
+        (Some(file), None) => Ok(TemplateSource::File(file)),
+        (None, Some(url)) => Ok(TemplateSource::Url(url)),
+        (Some(_), Some(_)) => Err(ApiError::invalid_argument(
+            "a template request takes either a file or a URL, not both",
+        )),
+        (None, None) => Err(ApiError::invalid_argument(
+            "a template request needs either a file or a URL",
+        )),
+    }
+}
+
+/// Fetches one public template link under the Space's outbound access policy.
+///
+/// A link answering 404 or 410 is gone; every other fetch refusal gets the one
+/// sentence that tells the caller to download the file and upload it instead.
+async fn fetch_template_link(context: &CommandContext<'_>, url: &str) -> Result<Vec<u8>, ApiError> {
+    match fetch_template_url(&context.config.policy.security, url).await {
+        Ok(bytes) => Ok(bytes),
+        Err(TemplateFetchError::Unavailable) => Err(ApiError::not_found(
+            "This template link is no longer available.",
+        )),
+        Err(TemplateFetchError::Unreachable) => Err(ApiError::invalid_argument(
+            "This link cannot be fetched from this Space. Open it in a browser, download the .neha-bot file, and upload it here instead.",
+        )),
+    }
+}
+
+/// Fetches and validates one public template link into its template and
+/// canonical bytes.
+pub(super) async fn read_template_link(
+    context: &CommandContext<'_>,
+    url: &str,
+) -> Result<(BotTemplate, Vec<u8>), ApiError> {
+    let bytes = fetch_template_link(context, url).await?;
+    let template = parse_bot_template(&bytes).map_err(template_invalid)?;
+    let canonical = template.to_canonical_bytes().map_err(template_invalid)?;
+    Ok((template, canonical))
 }
 
 /// Masks credentials in one template-derived plugin string and bounds it.
@@ -432,40 +516,6 @@ fn plugin_reason(plugin_id: &str) -> String {
                 .collect()
         })
         .unwrap_or_default()
-}
-
-/// Builds one safe `.neha-bot` file name from a template name.
-///
-/// ASCII letters, digits, `-`, and `_` stay; each run of other characters
-/// folds to one `-`. An empty stem becomes `bot-template`, and the whole name
-/// stays within 120 characters including the suffix.
-fn template_file_name(name: &str) -> String {
-    const MAX_FILE_NAME_CHARS: usize = 120;
-    let mut stem = String::new();
-    for character in name.trim().chars() {
-        if character.is_ascii_alphanumeric() || character == '-' || character == '_' {
-            stem.push(character);
-        } else if !stem.is_empty() && !stem.ends_with('-') {
-            stem.push('-');
-        }
-    }
-    let trimmed = stem.trim_matches('-');
-    let mut stem = if trimmed.is_empty() {
-        "bot-template".to_owned()
-    } else {
-        trimmed.to_owned()
-    };
-    let max_stem = MAX_FILE_NAME_CHARS.saturating_sub(BOT_TEMPLATE_FILE_SUFFIX.len());
-    if stem.len() > max_stem {
-        stem.truncate(max_stem);
-        let trimmed = stem.trim_end_matches('-');
-        stem = if trimmed.is_empty() {
-            "bot-template".to_owned()
-        } else {
-            trimmed.to_owned()
-        };
-    }
-    format!("{stem}{BOT_TEMPLATE_FILE_SUFFIX}")
 }
 
 /// Builds the export answer for one validated and scanned template.

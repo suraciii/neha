@@ -4,6 +4,7 @@ import type {
   ApprovalAudienceView,
   BoardView,
   Bot,
+  BotTemplateStatusResult,
   CatalogVendor,
   Chat,
   ChatStatus,
@@ -85,6 +86,10 @@ export interface ChatViewProps {
   // Whether the Space serves public Pages, so the Page viewer may offer an
   // owner a public read-only link.
   publicPagesEnabled?: boolean;
+  // One Bot's shared public template link status, as the shell last read it.
+  // Absent on a Local or non-serving Space and for a reader who does not own
+  // the Bot; a draft Card then keeps its offline download.
+  templateLinkOf?: (bot: string) => BotTemplateStatusResult | undefined;
   // Evaluated feature flags for the signed-in Account.
   featureFlags?: Record<string, boolean>;
   // The command transport the Chat's Page Cards and Page viewer read through.

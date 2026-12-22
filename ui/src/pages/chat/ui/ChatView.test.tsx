@@ -2908,6 +2908,109 @@ describe("ChatView", () => {
     expect(onSend).not.toHaveBeenCalled();
   });
 
+  it("shows a template Bot's starter prompts without a Model or a suggestion command", async () => {
+    const command = vi.fn(async () => ({}));
+    const [models, setModels] = createSignal<Model[] | undefined>(undefined);
+    const [providers, setProviders] = createSignal<Provider[]>([]);
+    const prompts = ["Compare two headphones.", "Check prices daily."];
+    const screen = view({
+      bot: { ...bot, starter_prompts: prompts },
+      models,
+      providers,
+      commands: { command } as unknown as Commands,
+    });
+    const labels = () =>
+      [...screen.container.querySelectorAll(".chat__suggestion")].map((node) =>
+        node.textContent?.trim(),
+      );
+
+    // The Model list has not loaded, and then the Space has no default Model:
+    // the template's own prompts stay in place without onboarding or a request.
+    expect(labels()).toEqual(prompts);
+    expect(screen.container.querySelector("[data-chat-onboarding]")).toBeNull();
+    expect(screen.container.querySelector(".chat__suggestions--live")).toBeTruthy();
+    expect(
+      [...screen.container.querySelectorAll(".chat__suggestion-icon use")].map((node) =>
+        node.getAttribute("href"),
+      ),
+    ).toEqual(["/sprite.svg#i-message", "/sprite.svg#i-book"]);
+    await Promise.resolve();
+    expect(command).not.toHaveBeenCalledWith("chat_suggestions", expect.anything());
+
+    flush(() => setModels([]));
+    await waitFor(() =>
+      expect(screen.container.querySelector("[data-chat-onboarding]")).toBeNull(),
+    );
+    expect(labels()).toEqual(prompts);
+    await Promise.resolve();
+    expect(command).not.toHaveBeenCalledWith("chat_suggestions", expect.anything());
+
+    const input = element<HTMLTextAreaElement>(screen.container, ".composer__input");
+    flush(() => fireEvent.click(screen.getByRole("button", { name: prompts[0] })));
+    expect(input.value).toBe(prompts[0]);
+  });
+
+  it("keeps the Model onboarding path for an empty Chat whose Bot has no starter prompts", async () => {
+    const command = vi.fn(async () => ({}));
+    const screen = view({
+      bot: { ...bot, starter_prompts: [] },
+      models: [],
+      providers: [],
+      commands: { command } as unknown as Commands,
+    });
+    await waitFor(() =>
+      expect(screen.container.querySelector('[data-chat-onboarding="needs_setup"]')).toBeTruthy(),
+    );
+    expect(screen.container.querySelector(".chat__suggestion")).toBeNull();
+    expect(command).not.toHaveBeenCalledWith("chat_suggestions", expect.anything());
+  });
+
+  it("clears template prompts on drafts and messages and follows Bot changes", async () => {
+    const command = vi.fn(async (name: string) =>
+      name === "chat_suggestions"
+        ? { suggestions: ["Model one", "Model two", "Model three"], from_model: true }
+        : {},
+    );
+    const starterBot = { ...bot, starter_prompts: ["Template one", "Template two"] };
+    const plainBot = { ...bot, starter_prompts: [] };
+    const [activeBot, setActiveBot] = createSignal<Bot>(starterBot);
+    const [messages, setMessages] = createSignal<Message[]>([]);
+    const screen = view({
+      bot: activeBot,
+      messages,
+      commands: { command } as unknown as Commands,
+    });
+    const labels = () =>
+      [...screen.container.querySelectorAll(".chat__suggestion")].map((node) =>
+        node.textContent?.trim(),
+      );
+    expect(labels()).toEqual(["Template one", "Template two"]);
+    expect(command).not.toHaveBeenCalledWith("chat_suggestions", expect.anything());
+
+    const input = element<HTMLTextAreaElement>(screen.container, ".composer__input");
+    flush(() => fireEvent.input(input, { target: { value: "My draft" } }));
+    expect(screen.container.querySelector(".chat__suggestion")).toBeNull();
+    flush(() => fireEvent.input(input, { target: { value: "" } }));
+    expect(labels()).toEqual(["Template one", "Template two"]);
+
+    flush(() => setMessages([message("Earlier", "user", "2026-01-01T00:00:00.000Z", "m1")]));
+    await waitFor(() => expect(screen.container.textContent).toContain("Earlier"));
+    expect(screen.container.querySelector(".chat__suggestion")).toBeNull();
+    flush(() => setMessages([]));
+    await waitFor(() => expect(labels()).toEqual(["Template one", "Template two"]));
+
+    flush(() => setActiveBot(plainBot));
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("chat_suggestions", { bot: "b1", locale: "en" }),
+    );
+    await waitFor(() => expect(labels()).toEqual(["Model one", "Model two", "Model three"]));
+
+    const calls = command.mock.calls.filter(([name]) => name === "chat_suggestions").length;
+    flush(() => setActiveBot(starterBot));
+    await waitFor(() => expect(labels()).toEqual(["Template one", "Template two"]));
+    expect(command.mock.calls.filter(([name]) => name === "chat_suggestions")).toHaveLength(calls);
+  });
+
   it("opens the empty chat at once and discards suggestions that arrive after a draft", async () => {
     let resolveAnswer: (value: unknown) => void = () => undefined;
     const command = vi.fn((name: string) => {

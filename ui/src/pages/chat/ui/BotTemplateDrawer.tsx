@@ -1,7 +1,8 @@
 import { createEffect, createSignal, createUniqueId, For, onCleanup, Show } from "solid-js";
-import type { Commands, Computer } from "@/shared/api";
+import type { BotTemplateStatusResult, Commands, Computer } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { isCurrentComputer } from "@/shared/lib/computers";
+import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
 import DialogShell from "@/shared/ui/DialogShell";
 import { Field, Input, Select } from "@/shared/ui/Field";
@@ -12,6 +13,7 @@ import {
   type BotTemplatePreviewResult,
   botTemplateExport,
   botTemplateImport,
+  botTemplatePublish,
   buildEditedBotTemplate,
   countTemplateScripts,
   downloadBotTemplateBytes,
@@ -23,6 +25,8 @@ import {
   softTemplateWarnings,
   type TemplateSecretHit,
   templateErrorText,
+  templateLinkIsActive,
+  templateLinkIsRevoked,
   uploadBotTemplateBytes,
 } from "../model/botTemplate";
 import { computerIsOwnMachine, computerLabel } from "../model/computer";
@@ -34,6 +38,7 @@ import {
   BotTemplateSections,
   BotTemplateWarnings,
 } from "./BotTemplateDetails";
+import BotTemplateLink from "./BotTemplateLink";
 import "./BotTemplateDrawer.css";
 
 // The template review surface. In a draft, the owner edits the name and
@@ -48,8 +53,17 @@ export interface BotTemplateDrawerProps {
   commands: Commands;
   // The receiver's own Computers, so a new Bot may land on another one.
   computers?: Computer[];
+  // Whether the Space serves public template links. A Local or non-serving
+  // Space keeps the PR1 offline download and never renders a publish action.
+  publicPagesEnabled?: boolean;
+  // The owner's shared link status for this Bot, or null when it is not loaded
+  // or this reader is not the owner.
+  templateLink?: BotTemplateStatusResult | null;
   onClose: () => void;
   onImported?: (result: BotTemplateImportResult) => void;
+  // Re-reads the shared link status after a publish. A rejected read keeps the
+  // drawer open with the failure instead of reporting a link it cannot show.
+  onPublished?: () => Promise<void>;
 }
 
 function toggleKey<T>(current: ReadonlySet<T>, key: T, checked: boolean): ReadonlySet<T> {
@@ -93,8 +107,11 @@ export default function BotTemplateDrawer(props: BotTemplateDrawerProps) {
   const [revision, setRevision] = createSignal(0);
   const [confirmedRevision, setConfirmedRevision] = createSignal<number | null>(null);
   const [working, setWorking] = createSignal(false);
+  const [publishing, setPublishing] = createSignal(false);
+  const [publishingUpdate, setPublishingUpdate] = createSignal(false);
   const [actionError, setActionError] = createSignal<string | null>(null);
   const [downloadedName, setDownloadedName] = createSignal<string | null>(null);
+  const [publishedDigest, setPublishedDigest] = createSignal<string | null>(null);
   const [computer, setComputer] = createSignal("");
   const nameId = createUniqueId();
   const descriptionId = createUniqueId();
@@ -122,7 +139,10 @@ export default function BotTemplateDrawer(props: BotTemplateDrawerProps) {
       setConfirmedRevision(null);
       setActionError(null);
       setDownloadedName(null);
+      setPublishedDigest(null);
       setWorking(false);
+      setPublishing(false);
+      setPublishingUpdate(false);
       setExcludedGuidelines(new Set<number>());
       setExcludedSkills(new Set<number>());
       setExcludedPlugins(new Set<string>());
@@ -179,6 +199,30 @@ export default function BotTemplateDrawer(props: BotTemplateDrawerProps) {
   // findings and blocked state alone.
   const visibleTemplate = () => (rawBlocked() ? null : template());
   const softWarnings = () => softTemplateWarnings(warnings());
+  const link = () => props.templateLink ?? null;
+  // The publish flow exists only for a draft on a deployment that serves public
+  // links and whose shared status was read for this owner.
+  const linkLoaded = () =>
+    mode() === "draft" && props.publicPagesEnabled === true && link() !== null;
+  const activeLink = () => {
+    const current = link();
+    return linkLoaded() && current !== null && templateLinkIsActive(current) ? current : null;
+  };
+  const publishedForDraft = () => {
+    const current = activeLink();
+    if (current === null) return false;
+    const digest = publishedDigest();
+    return (
+      current.snapshot === props.reference.file || (digest !== null && current.snapshot === digest)
+    );
+  };
+  // A draft with no live snapshot matching it: Publish when no active link
+  // exists, Update link when an active link serves a different snapshot.
+  const showPublish = () => linkLoaded() && !publishedForDraft();
+  const revokedLink = () => {
+    const current = link();
+    return linkLoaded() && current !== null && templateLinkIsRevoked(current) ? current : null;
+  };
 
   // Any edit invalidates the scan and any earlier confirmation: the download
   // flow uploads and exports again so the Space's scan is authoritative for the
@@ -281,6 +325,52 @@ export default function BotTemplateDrawer(props: BotTemplateDrawerProps) {
     }
   }
 
+  async function runPublish(): Promise<void> {
+    const current = editedTemplate();
+    if (current === null || working()) return;
+    const attemptRevision = revision();
+    setPublishingUpdate(activeLink() !== null);
+    setWorking(true);
+    setPublishing(true);
+    setActionError(null);
+    setDownloadedName(null);
+    try {
+      // The upload validates and scans the edited template; the export answer
+      // is the authoritative scan for this exact revision before publishing.
+      const uploaded = await uploadBotTemplateBytes(serializeBotTemplate(current));
+      const exported = await botTemplateExport(props.commands, {
+        bot: props.bot,
+        file: uploaded.file,
+      });
+      if (attemptRevision !== revision()) return;
+      setWarnings(exported.warnings);
+      if (hardTemplateWarnings(exported.warnings).length > 0) {
+        setActionError(t("bot.template.warnings.hardBlocked"));
+        return;
+      }
+      if (
+        softTemplateWarnings(exported.warnings).length > 0 &&
+        confirmedRevision() !== attemptRevision
+      ) {
+        // Show the new findings and wait for confirmation of this revision;
+        // nothing publishes on this press.
+        return;
+      }
+      await botTemplatePublish(props.commands, { bot: props.bot, file: exported.file });
+      // The publish answer names no URL: read the shared status again so the
+      // drawer, the Card, and the Bot panel show the live link together.
+      await props.onPublished?.();
+      if (attemptRevision !== revision()) return;
+      setPublishedDigest(exported.file);
+    } catch (reason) {
+      setActionError(templateErrorText(reason));
+    } finally {
+      setPublishing(false);
+      setPublishingUpdate(false);
+      setWorking(false);
+    }
+  }
+
   async function runImport(): Promise<void> {
     if (working() || preview() === null) return;
     setWorking(true);
@@ -304,6 +394,7 @@ export default function BotTemplateDrawer(props: BotTemplateDrawerProps) {
   function submit(): void {
     if (!canSubmit()) return;
     if (mode() === "import") void runImport();
+    else if (showPublish()) void runPublish();
     else void runDownload();
   }
 
@@ -314,6 +405,16 @@ export default function BotTemplateDrawer(props: BotTemplateDrawerProps) {
   const confirmLabel = () => {
     if (mode() === "import") {
       return working() ? t("bot.template.drawer.importing") : t("bot.template.drawer.importAction");
+    }
+    if (publishing()) {
+      return publishingUpdate()
+        ? t("bot.template.drawer.updating")
+        : t("bot.template.drawer.publishing");
+    }
+    if (showPublish()) {
+      return activeLink() !== null
+        ? t("bot.template.card.updateLink")
+        : t("bot.template.card.publish");
     }
     return working() ? t("bot.template.drawer.downloading") : t("bot.template.card.download");
   };
@@ -350,6 +451,33 @@ export default function BotTemplateDrawer(props: BotTemplateDrawerProps) {
       </Show>
       <Show when={rawBlocked()}>
         <BotTemplateWarnings warnings={warnings()} hardBlocked={true} />
+      </Show>
+      <Show when={mode() === "draft" && linkLoaded()}>
+        <Show when={activeLink()}>
+          {(current) => (
+            <section class="bot-template-drawer__link" data-template-link="active">
+              <h3 class="bot-template-drawer__link-title">{t("bot.template.link.title")}</h3>
+              <BotTemplateLink url={current().url ?? ""} publishedAt={current().published_at} />
+            </section>
+          )}
+        </Show>
+        <Show when={revokedLink()}>
+          <section
+            class="bot-template-drawer__link bot-template-drawer__link--revoked"
+            data-template-link="revoked"
+          >
+            <h3 class="bot-template-drawer__link-title">{t("bot.template.link.title")}</h3>
+            <p class="bot-template-drawer__link-status">{t("bot.template.link.revoked")}</p>
+            <p class="bot-template-drawer__hint">{t("bot.template.link.revokedHint")}</p>
+          </section>
+        </Show>
+        <Show when={showPublish()}>
+          <p class="bot-template-drawer__hint" data-template-publish-hint>
+            {activeLink() !== null
+              ? t("bot.template.drawer.updateHint")
+              : t("bot.template.drawer.publishHint")}
+          </p>
+        </Show>
       </Show>
       <Show when={visibleTemplate()}>
         {(current) => (
@@ -481,6 +609,21 @@ export default function BotTemplateDrawer(props: BotTemplateDrawerProps) {
                 <span>{t("bot.template.warnings.confirm")}</span>
               </Checkbox>
             </Show>
+            <Show when={mode() === "draft" && showPublish()}>
+              <div class="bot-template-drawer__secondary">
+                <Button
+                  variant="quiet"
+                  size="sm"
+                  icon="download"
+                  disabled={!canSubmit()}
+                  onClick={() => void runDownload()}
+                >
+                  {working() && !publishing()
+                    ? t("bot.template.drawer.downloading")
+                    : t("bot.template.card.download")}
+                </Button>
+              </div>
+            </Show>
             <Show when={actionError()}>
               {(message) => (
                 <p class="field__error" role="alert" data-template-action-error>
@@ -494,6 +637,11 @@ export default function BotTemplateDrawer(props: BotTemplateDrawerProps) {
                   {t("bot.template.drawer.downloaded", { name: fileName() })}
                 </p>
               )}
+            </Show>
+            <Show when={publishedDigest() !== null && activeLink() !== null}>
+              <p class="bot-template-drawer__done" role="status" data-template-published>
+                {t("bot.template.drawer.published")}
+              </p>
             </Show>
           </>
         )}

@@ -251,6 +251,9 @@ pub struct BotView {
     /// A one-line description of what it does; absent means none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// The starter prompts shown on its empty Chat; absent means none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub starter_prompts: Vec<String>,
     /// The lasting instructions its owner gave it; absent means none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,

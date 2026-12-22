@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BotTemplatePreviewResult } from "@/pages/chat";
-import type { Commands, Computer } from "@/shared/api";
+import { ApiError, type Commands, type Computer } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import NewBotForm from "./NewBotForm";
 
@@ -212,6 +212,36 @@ function stubUploadRefused(message: string) {
   return calls;
 }
 
+const TEMPLATE_URL = "https://pages.example/t/token-1";
+
+function stubTemplateFetch(digest = DIGEST) {
+  const calls: { url: string; method: string }[] = [];
+  globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const method = init?.method ?? "GET";
+    calls.push({ url, method });
+    if (method === "GET" && url === `/api/bot-template/files/${digest}`) {
+      const bytes = new TextEncoder().encode(JSON.stringify(templateValue));
+      return new Response(bytes as unknown as BodyInit, { status: 200 });
+    }
+    return new Response(JSON.stringify({ code: "not_found", message: "missing" }), {
+      status: 404,
+      headers: { "content-type": "application/json" },
+    });
+  }) as unknown as typeof fetch;
+  return calls;
+}
+
+function commandsWithPreviewError(error: unknown) {
+  const calls: { name: string; args: unknown }[] = [];
+  const command = vi.fn(async (name: string, args: unknown) => {
+    calls.push({ name, args });
+    if (name === "bot_template_preview") throw error;
+    throw new Error(`unexpected command ${name}`);
+  });
+  return { commands: { command } as unknown as Commands, calls };
+}
+
 function templateFile(): File {
   return new File([JSON.stringify(templateValue)], "cart.neha-bot", {
     type: "application/vnd.neha.bot-template+json",
@@ -223,6 +253,33 @@ function pickTemplateFile(): void {
   const input = document.querySelector<HTMLInputElement>('input[name="bot_template_file"]');
   if (!input) throw new Error("no template file input");
   flush(() => fireEvent.change(input, { target: { files: [templateFile()] } }));
+}
+
+function openLinkPicker(): HTMLInputElement {
+  click(segmented("From template"));
+  click(segmented("Paste link"));
+  const input = document.querySelector<HTMLInputElement>('input[name="bot_template_url"]');
+  if (!input) throw new Error("no template URL input");
+  return input;
+}
+
+function typeUrl(value: string): void {
+  const input =
+    document.querySelector<HTMLInputElement>('input[name="bot_template_url"]') ?? openLinkPicker();
+  flush(() => fireEvent.input(input, { target: { value } }));
+}
+
+function checkLinkButton(): HTMLButtonElement {
+  const button = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+    (known) => known.textContent?.trim() === "Check link",
+  );
+  if (!button) throw new Error("no Check link button");
+  return button;
+}
+
+async function checkLink(value: string): Promise<void> {
+  typeUrl(value);
+  click(checkLinkButton());
 }
 
 async function loadTemplate() {
@@ -579,5 +636,255 @@ describe("NewBotForm From template", () => {
       ),
     );
     expect(uploads).toEqual([]);
+  });
+});
+
+describe("NewBotForm From template link", () => {
+  const softWarnings = [
+    {
+      path: "instructions",
+      severity: "soft_warning" as const,
+      rule: "email" as const,
+      snippet: "a***@example.com",
+    },
+  ];
+
+  it("previews a public template link and creates from its file digest after confirming warnings", async () => {
+    const preview = previewOf({ warnings: softWarnings });
+    const { commands, calls } = commandsWithPreview(preview);
+    const fetches = stubTemplateFetch();
+    const onCreateFromTemplate = vi.fn(async () => null);
+    const onCreated = vi.fn();
+    renderForm([localOne], { commands, onCreateFromTemplate, onCreated });
+
+    typeUrl(TEMPLATE_URL);
+    const input = document.querySelector<HTMLInputElement>('input[name="bot_template_url"]');
+    flush(() => fireEvent.keyDown(input as HTMLInputElement, { key: "Enter" }));
+    await waitFor(() =>
+      expect(
+        document.querySelector<HTMLInputElement>('input[name="bot_template_name"]')?.value,
+      ).toBe("Cart"),
+    );
+    expect(calls).toEqual([{ name: "bot_template_preview", args: { url: TEMPLATE_URL } }]);
+    expect(fetches).toEqual([{ url: `/api/bot-template/files/${DIGEST}`, method: "GET" }]);
+
+    const root = document.body;
+    expect(
+      root.querySelector<HTMLInputElement>('input[name="bot_template_description"]')?.value,
+    ).toBe("Keeps a shopping list.");
+    expect(root.textContent).toContain("Answer in Chinese.");
+    expect(root.textContent).toContain("Prefer Taobao.");
+    expect(root.textContent).toContain("Compare two headphones.");
+    expect(root.textContent).toContain("Connect email.");
+    expect(root.textContent).toContain("This template includes skill scripts.");
+    expect(root.textContent).toContain("a***@example.com");
+    expect(confirmButton().disabled).toBe(true);
+
+    const installed = root.querySelector<HTMLInputElement>('input[name="import_plugin_office"]');
+    const available = root.querySelector<HTMLInputElement>('input[name="import_plugin_github"]');
+    expect(installed?.checked).toBe(true);
+    expect(available?.checked).toBe(false);
+    flush(() =>
+      fireEvent.input(root.querySelector('input[name="bot_template_name"]') as HTMLInputElement, {
+        target: { value: "Cart Copy" },
+      }),
+    );
+    click(available);
+    click(installed);
+    click(root.querySelector('input[name="template_confirm"]'));
+    await waitFor(() => expect(confirmButton().disabled).toBe(false));
+
+    click(confirmButton());
+    await waitFor(() =>
+      expect(onCreateFromTemplate).toHaveBeenCalledWith(DIGEST, "Cart Copy", undefined, ["github"]),
+    );
+    expect(onCreated).toHaveBeenCalled();
+  });
+
+  it("does not fetch or render a hard-blocked link preview", async () => {
+    const preview = previewOf({
+      hard_blocked: true,
+      warnings: [
+        {
+          path: "skills[0].scripts[0].content",
+          severity: "hard_block",
+          rule: "api_key",
+          snippet: "sk-[redacted]",
+        },
+      ],
+    });
+    const { commands } = commandsWithPreview(preview);
+    const fetches = stubTemplateFetch();
+    renderForm([localOne], { commands });
+    typeUrl(TEMPLATE_URL);
+    click(checkLinkButton());
+    await waitFor(() =>
+      expect(document.querySelector("[data-template-hard-warnings]")?.textContent).toContain(
+        "Credentials found",
+      ),
+    );
+
+    const root = document.body;
+    expect(fetches).toEqual([]);
+    expect(root.textContent).toContain("This template contains credentials");
+    expect(root.textContent).toContain("skills[0].scripts[0].content");
+    expect(root.textContent).toContain("sk-[redacted]");
+    expect(root.textContent).not.toContain("Answer in Chinese.");
+    expect(root.textContent).not.toContain("Keeps a shopping list.");
+    expect(root.textContent).not.toContain("Prefer Taobao.");
+    expect(root.textContent).not.toContain("Compare two headphones.");
+    expect(document.querySelector('input[name="bot_template_name"]')).toBeNull();
+    expect(document.querySelector('input[name="bot_template_description"]')).toBeNull();
+    expect(document.querySelector('input[name="import_plugin_office"]')).toBeNull();
+    expect(document.querySelector('input[name="template_confirm"]')).toBeNull();
+    expect(confirmButton().disabled).toBe(true);
+    expect(document.querySelector<HTMLInputElement>('input[name="bot_template_url"]')?.value).toBe(
+      TEMPLATE_URL,
+    );
+  });
+
+  it("maps a gone link and every other fetch failure, keeping the link for correction", async () => {
+    const cases = [
+      {
+        error: new ApiError(404, "not_found", "This template link is no longer available."),
+        expected: "This template link is no longer available.",
+      },
+      {
+        error: new ApiError(400, "invalid_argument", "upstream refused"),
+        expected:
+          "This link cannot be fetched from this Space. Open it in a browser, download the .neha-bot file, and upload it here instead.",
+      },
+    ];
+    for (const entry of cases) {
+      const { commands, calls } = commandsWithPreviewError(entry.error);
+      const fetches = stubTemplateFetch();
+      renderForm([localOne], { commands });
+      typeUrl(TEMPLATE_URL);
+      click(checkLinkButton());
+      await waitFor(() =>
+        expect(document.querySelector("[data-template-error]")?.textContent).toBe(entry.expected),
+      );
+      expect(calls).toEqual([{ name: "bot_template_preview", args: { url: TEMPLATE_URL } }]);
+      expect(fetches).toEqual([]);
+      expect(document.querySelector('input[name="bot_template_name"]')).toBeNull();
+      expect(
+        document.querySelector<HTMLInputElement>('input[name="bot_template_url"]')?.value,
+      ).toBe(TEMPLATE_URL);
+      expect(confirmButton().disabled).toBe(true);
+      cleanup();
+      document.body.replaceChildren();
+    }
+  });
+
+  it("shows the Space's sanitized refusal for a link whose template is invalid", async () => {
+    const messages = [
+      "the template carries credentials at guidelines[0]",
+      "the template is not valid: name is required",
+    ];
+    for (const message of messages) {
+      const { commands } = commandsWithPreviewError(new ApiError(400, "invalid_argument", message));
+      stubTemplateFetch();
+      renderForm([localOne], { commands });
+      typeUrl(TEMPLATE_URL);
+      click(checkLinkButton());
+      await waitFor(() =>
+        expect(document.querySelector("[data-template-error]")?.textContent).toBe(message),
+      );
+      expect(document.querySelector('input[name="bot_template_name"]')).toBeNull();
+      expect(document.querySelector('input[name="import_plugin_office"]')).toBeNull();
+      expect(confirmButton().disabled).toBe(true);
+      cleanup();
+      document.body.replaceChildren();
+    }
+  });
+
+  it("shows an inline hint for an empty or non-https link without a request", async () => {
+    const { commands, calls } = commandsWithPreview(previewOf());
+    const fetches = stubTemplateFetch();
+    renderForm([localOne], { commands });
+    typeUrl("");
+    click(checkLinkButton());
+    await waitFor(() =>
+      expect(document.querySelector("[data-template-error]")?.textContent).toBe(
+        "Paste a public template link first.",
+      ),
+    );
+    expect(calls).toEqual([]);
+    expect(fetches).toEqual([]);
+
+    typeUrl("http://pages.example/t/token-1");
+    expect(document.querySelector("[data-template-error]")).toBeNull();
+    click(checkLinkButton());
+    await waitFor(() =>
+      expect(document.querySelector("[data-template-error]")?.textContent).toBe(
+        "Enter a public template link that starts with https://.",
+      ),
+    );
+    expect(calls).toEqual([]);
+    expect(fetches).toEqual([]);
+    expect(confirmButton().disabled).toBe(true);
+  });
+
+  it("accepts a loopback http link for a local Hosted verification", async () => {
+    const loopback = "http://127.0.0.1:38128/t/token-1";
+    const { commands, calls } = commandsWithPreview(previewOf());
+    const fetches = stubTemplateFetch();
+    renderForm([localOne], { commands });
+    typeUrl(loopback);
+    click(checkLinkButton());
+    await waitFor(() =>
+      expect(
+        document.querySelector<HTMLInputElement>('input[name="bot_template_name"]')?.value,
+      ).toBe("Cart"),
+    );
+    expect(calls).toEqual([{ name: "bot_template_preview", args: { url: loopback } }]);
+    expect(fetches).toEqual([{ url: `/api/bot-template/files/${DIGEST}`, method: "GET" }]);
+  });
+
+  it("clears the old file preview, confirmation, and error when switching source", async () => {
+    const preview = previewOf({ warnings: softWarnings });
+    const { commands } = commandsWithPreview(preview);
+    stubUpload();
+    renderForm([localOne], { commands });
+    await loadTemplate();
+    expect(document.querySelector('input[name="template_confirm"]')).not.toBeNull();
+
+    click(segmented("Paste link"));
+    expect(document.querySelector('input[name="bot_template_name"]')).toBeNull();
+    expect(document.querySelector('input[name="template_confirm"]')).toBeNull();
+    expect(document.querySelector('input[name="bot_template_file"]')).toBeNull();
+    expect(document.querySelector("[data-template-error]")).toBeNull();
+
+    typeUrl("http://pages.example/t/token-1");
+    click(checkLinkButton());
+    await waitFor(() =>
+      expect(document.querySelector("[data-template-error]")?.textContent).toBe(
+        "Enter a public template link that starts with https://.",
+      ),
+    );
+    click(segmented("Upload file"));
+    expect(document.querySelector("[data-template-error]")).toBeNull();
+    expect(document.querySelector('input[name="bot_template_file"]')).not.toBeNull();
+    expect(document.querySelector('input[name="bot_template_url"]')).toBeNull();
+    expect(document.querySelector('input[name="bot_template_name"]')).toBeNull();
+  });
+
+  it("clears a loaded link preview and its confirmation when the link text changes", async () => {
+    const preview = previewOf({ warnings: softWarnings });
+    const { commands, calls } = commandsWithPreview(preview);
+    stubTemplateFetch();
+    renderForm([localOne], { commands });
+    typeUrl(TEMPLATE_URL);
+    click(checkLinkButton());
+    await waitFor(() =>
+      expect(document.querySelector('input[name="bot_template_name"]')).not.toBeNull(),
+    );
+    expect(document.querySelector('input[name="template_confirm"]')).not.toBeNull();
+
+    typeUrl(`${TEMPLATE_URL}?edited=1`);
+    expect(document.querySelector('input[name="bot_template_name"]')).toBeNull();
+    expect(document.querySelector('input[name="template_confirm"]')).toBeNull();
+    expect(document.querySelector("[data-template-error]")).toBeNull();
+    expect(calls).toHaveLength(1);
   });
 });

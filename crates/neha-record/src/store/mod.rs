@@ -35,7 +35,8 @@ pub mod rows;
 pub use p2p::{P2pPeer, P2pPeerKind};
 pub use projected::{CommitReactor, EventPublisher, ProjectedStore};
 pub use read::{
-    DigestWatermark, FileSearchMatch, PageLibraryRows, PagePublicLinkRow, ThreadSnapshot,
+    BotTemplateLinkRow, DigestWatermark, FileSearchMatch, PageLibraryRows, PagePublicLinkRow,
+    ThreadSnapshot,
 };
 
 pub use crate::state::Projection;
@@ -2236,6 +2237,20 @@ impl StoreReader {
             .projection_read(read::ReadRequest::PagePublicLinks)
             .await?
             .page_public_links()
+    }
+
+    /// Reads one Bot's public template link, active or tombstoned.
+    ///
+    /// The caller checks the Bot's ownership before using the digest: the row
+    /// itself names no reader.
+    pub async fn bot_template_link(
+        &self,
+        bot: Id,
+    ) -> Result<Option<read::BotTemplateLinkRow>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::BotTemplateLink { bot })
+            .await?
+            .bot_template_link()
     }
 
     /// Reads one User's pins in one Library scope, most recently pinned first,

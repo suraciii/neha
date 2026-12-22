@@ -130,6 +130,12 @@ struct ParityIds {
     /// The Pages whose public links the corpus enables, replaces, revokes,
     /// and cascades away: `[delete, transfer, archive]`.
     public_link_pages: [Id; 3],
+    /// The Bot whose template link is published and updated across batches.
+    template_link_bot: Id,
+    /// The Bot whose template link ends tombstoned.
+    template_link_tombstone_bot: Id,
+    /// The Bot whose template link is removed by its deletion cascade.
+    template_link_deleted_bot: Id,
 }
 
 /// A lowercase hex SHA-256-shaped public-link token digest for the corpus.
@@ -257,6 +263,9 @@ fn parity_corpus() -> (Vec<Vec<EventDraft>>, ParityIds) {
         vault,
         replacement_vault,
         public_link_pages: [delete_page, transfer_page, archive_page],
+        template_link_bot: bot,
+        template_link_tombstone_bot: approval_b,
+        template_link_deleted_bot: approval_a,
     };
 
     let mut setup = vec![
@@ -475,6 +484,23 @@ fn parity_corpus() -> (Vec<Vec<EventDraft>>, ParityIds) {
             .acting(acting),
         );
     }
+    setup.extend([
+        EventDraft::new(
+            EventKind::BotTemplateLinkPublished,
+            Author::User(owner),
+            json!({"bot": bot, "token_hash": public_link_token(5)}),
+        ),
+        EventDraft::new(
+            EventKind::BotTemplateLinkPublished,
+            Author::User(owner),
+            json!({"bot": approval_a, "token_hash": public_link_token(6)}),
+        ),
+        EventDraft::new(
+            EventKind::BotTemplateLinkPublished,
+            Author::User(owner),
+            json!({"bot": approval_b, "token_hash": public_link_token(8)}),
+        ),
+    ]);
 
     let mut lifecycle = run_start(parent_run, group, bot, root, owner);
     lifecycle.extend([
@@ -765,6 +791,16 @@ fn parity_corpus() -> (Vec<Vec<EventDraft>>, ParityIds) {
     ];
 
     let mut cascades = vec![
+        EventDraft::new(
+            EventKind::BotTemplateLinkPublished,
+            Author::User(owner),
+            json!({"bot": bot, "token_hash": public_link_token(7)}),
+        ),
+        EventDraft::new(
+            EventKind::BotTemplateLinkRevoked,
+            Author::User(owner),
+            json!({"bot": approval_b}),
+        ),
         // The archive Page's owner revokes its current link; the transfer
         // Page's owner replaces its link and then revokes the token an earlier
         // enable already retired, which leaves the new link alone. The delete
@@ -1609,6 +1645,7 @@ async fn sqlite_run_scope_cascades_match_a_rebuild_and_leave_no_orphans() {
     .unwrap();
     assert_eq!(orphan_actions, 0, "an action outlived its run");
     assert_public_links_follow_their_events(&pool, &ids).await;
+    assert_bot_template_links_follow_their_events(&pool, &ids).await;
     let status: String =
         sqlx::query_scalar("SELECT last_run_status FROM threads WHERE thread_id = ?")
             .bind(ids.root.to_string())
@@ -1652,6 +1689,43 @@ async fn assert_public_links_follow_their_events(pool: &sqlx::SqlitePool, ids: &
     .await
     .unwrap();
     assert_eq!(orphans, 0, "a public link outlived its Page");
+}
+
+/// The `bot_template_links` rows the corpus leaves: the updated Bot keeps its
+/// active link, the revoked Bot keeps its tombstone, and the deleted Bot's row
+/// is gone.
+async fn assert_bot_template_links_follow_their_events(pool: &sqlx::SqlitePool, ids: &ParityIds) {
+    let links: Vec<(String, Option<String>, i64)> = sqlx::query_as(
+        "SELECT bot_id, token_hash, revoked_at IS NOT NULL \
+         FROM bot_template_links ORDER BY bot_id",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    let mut expected = vec![
+        (
+            ids.template_link_bot.to_string(),
+            Some(public_link_token(7)),
+            0,
+        ),
+        (ids.template_link_tombstone_bot.to_string(), None, 1),
+    ];
+    expected.sort_by(|left, right| left.0.cmp(&right.0));
+    assert_eq!(links, expected);
+    assert!(
+        !links
+            .iter()
+            .any(|(bot, _, _)| bot == &ids.template_link_deleted_bot.to_string()),
+        "the deleted Bot's template link row is gone"
+    );
+    let orphans: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM bot_template_links l \
+         WHERE NOT EXISTS (SELECT 1 FROM bots b WHERE b.bot_id = l.bot_id)",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(orphans, 0, "a template link outlived its Bot");
 }
 
 #[tokio::test]
@@ -2169,6 +2243,27 @@ async fn assert_postgres_run_scope_rows_are_gone(pool: &sqlx::PgPool, space: Id,
         links,
         vec![(ids.public_link_pages[1].to_string(), public_link_token(4))],
         "only the transfer Page keeps a public link after the cascades"
+    );
+    let template_links: Vec<(String, Option<String>, bool)> = sqlx::query_as(
+        "SELECT bot_id, token_hash, revoked_at IS NOT NULL \
+         FROM bot_template_links WHERE space_id = $1 ORDER BY bot_id",
+    )
+    .bind(*space.as_uuid())
+    .fetch_all(tx.conn_mut())
+    .await
+    .unwrap();
+    let mut expected_template_links = vec![
+        (
+            ids.template_link_bot.to_string(),
+            Some(public_link_token(7)),
+            false,
+        ),
+        (ids.template_link_tombstone_bot.to_string(), None, true),
+    ];
+    expected_template_links.sort_by(|left, right| left.0.cmp(&right.0));
+    assert_eq!(
+        template_links, expected_template_links,
+        "only the updated and revoked Bots keep template link rows after the cascades"
     );
     let status: String = sqlx::query_scalar(
         "SELECT last_run_status FROM threads WHERE space_id = $1 AND thread_id = $2",

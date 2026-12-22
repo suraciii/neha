@@ -12,6 +12,7 @@ import type {
 } from "@/shared/api";
 import { boardState, resetBoardTask } from "./boards";
 import { botsState, resetBots } from "./bots";
+import { botTemplatesState, resetBotTemplates } from "./botTemplates";
 import { chatsState, resetChats } from "./chats";
 import { computersState, resetComputers } from "./computers";
 import {
@@ -54,6 +55,7 @@ export const space = {
   ...emptyVaultState(),
   ...computersState(),
   ...botsState(),
+  ...botTemplatesState(),
   ...chatsState(),
   ...pagesState(),
   ...messagesState(),
@@ -123,6 +125,7 @@ export const space = {
     space.releaseMemories();
     resetComputers(space);
     resetBots(space);
+    resetBotTemplates(space);
     space.asked = [];
     space.frames = [];
     space.sent = [];
@@ -429,6 +432,25 @@ export const space = {
       run: null,
       file: null,
       card: { kind: "page", input: { page: reference.page, version: reference.version } },
+    };
+    space.messages = [...space.messages, message];
+    return message;
+  },
+  // A Bot Message that carries a Bot template Card, as the Space records a
+  // curated draft or an import prompt. The Card holds only a reference; a test
+  // registers the template bytes under the reference's digest when needed.
+  showBotTemplateCard(reference: unknown): Message {
+    const message: Message = {
+      id: `template${space.messages.length + 1}`,
+      chat: space.chat.id,
+      author: { kind: "bot", id: bot.id },
+      acting: "u1",
+      text: "",
+      at: "2026-01-01T00:00:01.000Z",
+      seq: String(space.messages.length + 2),
+      run: null,
+      file: null,
+      card: { kind: "bot_template", input: reference },
     };
     space.messages = [...space.messages, message];
     return message;

@@ -10,6 +10,7 @@ import {
   botTemplateCardReference,
   canShareTemplateNow,
   downloadBotTemplateFile,
+  latestDraftTemplateIsPublished,
   templateErrorText,
 } from "../model/botTemplate";
 import { computerCanControl } from "../model/computer";
@@ -173,6 +174,21 @@ export default function ChatPage(props: ChatPageProps) {
     () => {
       const request = props.shell.navigate.templateSharePrompt();
       const active = chat.activeChat;
+      const publicPagesEnabled = props.shell.publicPagesEnabled();
+      const templateLink =
+        request === null ? undefined : props.shell.templateLinks.statusOf(request.bot);
+      const messages = chat.messages;
+      const draftTemplateExists = messages.some(
+        (message) => botTemplateCardReference(message.card)?.mode === "draft",
+      );
+      // The newest draft that is already the live public snapshot does not
+      // block a fresh curation: the owner is updating the same link. Every
+      // unpublished, revoked, or out-of-date draft keeps the PR1 guard.
+      const draftPublished = latestDraftTemplateIsPublished({
+        messages,
+        publicPagesEnabled,
+        link: templateLink,
+      });
       return {
         request,
         activeId: active?.id ?? null,
@@ -180,8 +196,12 @@ export default function ChatPage(props: ChatPageProps) {
         group: chat.activeGroup !== null,
         loaded: chat.conversationLoaded,
         draft: request === null ? "" : (chat.drafts[request.chat] ?? ""),
-        messages: chat.messages,
         busy: busyChat(),
+        hasDraftTemplate: draftTemplateExists && !draftPublished,
+        // Read the copy in the tracking scope so a language change re-renders
+        // the hint and the effect never reads a signal in its callback.
+        sharePrompt: t("bot.template.sharePrompt"),
+        shareBlocked: t("bot.template.shareBlocked"),
       };
     },
     (state) => {
@@ -194,24 +214,21 @@ export default function ChatPage(props: ChatPageProps) {
         return;
       }
       if (!state.loaded) return;
-      const hasDraftTemplate = state.messages.some(
-        (message) => botTemplateCardReference(message.card)?.mode === "draft",
-      );
       props.shell.navigate.clearTemplateSharePrompt();
       if (
         canShareTemplateNow({
           draft: state.draft,
           busy: state.busy,
-          hasDraftCard: hasDraftTemplate,
+          hasDraftCard: state.hasDraftTemplate,
         })
       ) {
         setTemplateHint(null);
         queueMicrotask(() => {
-          void sendMessage(t("bot.template.sharePrompt"), [], undefined, undefined);
+          void sendMessage(state.sharePrompt, [], undefined, undefined);
         });
         return;
       }
-      setTemplateHint({ chat: request.chat, text: t("bot.template.shareBlocked") });
+      setTemplateHint({ chat: request.chat, text: state.shareBlocked });
     },
   );
 
@@ -706,6 +723,7 @@ export default function ChatPage(props: ChatPageProps) {
                 conversationId={pane.id}
                 soloLocal={soloLocal()}
                 publicPagesEnabled={props.shell.publicPagesEnabled()}
+                templateLinkOf={props.shell.templateLinks.statusOf}
                 featureFlags={props.shell.featureFlags?.()}
                 conversationLoaded={retiring() || chat.conversationLoaded}
                 hasEarlierMessages={!retiring() && chat.hasEarlierMessages}
@@ -1065,6 +1083,9 @@ export default function ChatPage(props: ChatPageProps) {
             bot={open().bot}
             commands={commands}
             computers={chat.computers}
+            publicPagesEnabled={props.shell.publicPagesEnabled()}
+            templateLink={props.shell.templateLinks.statusOf(open().bot) ?? null}
+            onPublished={() => props.shell.templateLinks.refresh(open().bot)}
             onClose={() => setTemplateDrawer(null)}
             onImported={(result) => {
               setTemplateDrawer(null);

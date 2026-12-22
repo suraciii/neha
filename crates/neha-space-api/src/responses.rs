@@ -123,6 +123,9 @@ macro_rules! with_command_results {
             "bot_template_export" => $crate::responses::BotTemplateExportResult,
             "bot_template_preview" => $crate::responses::BotTemplatePreviewResult,
             "bot_template_import" => $crate::responses::BotTemplateImportResult,
+            "bot_template_publish" => $crate::responses::BotTemplatePublishResult,
+            "bot_template_status" => $crate::responses::BotTemplateStatusResult,
+            "bot_template_revoke" => $crate::responses::BotTemplateRevokeResult,
             "chat_list" => ::std::vec::Vec<$crate::state::ChatListEntry>,
             "conversation_list" => ::std::vec::Vec<$crate::state::ConversationView>,
             "group_create" => $crate::responses::GroupCreateResult,
@@ -1575,6 +1578,12 @@ pub struct ChatSuggestionsResult {
     /// `false`, so the client keeps its static fallback copy.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub from_model: bool,
+    /// Whether the Bot's own starter prompts supplied the suggestions.
+    ///
+    /// The client accepts these even though no Model generated them; an
+    /// older Space never sends the field and reads it as `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_template: bool,
 }
 
 /// What an Always allow would cover, as an old Space spells it.
@@ -3927,6 +3936,62 @@ pub struct BotTemplateImportResult {
     pub skipped_plugins: Vec<String>,
 }
 
+/// The answer of `bot_template_publish`.
+///
+/// The raw bearer token and the public URL stay out of the command result and
+/// its recorded copy; the owner reads the link through `bot_template_status`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct BotTemplatePublishResult {
+    /// The Bot whose public template link was published.
+    pub bot: Id,
+}
+
+/// The answer of `bot_template_status`.
+///
+/// Only the Bot's owner may read it. Every field but `bot` is absent when the
+/// Bot never published a link; a revoked link keeps its timestamps but no URL
+/// or snapshot digest.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct BotTemplateStatusResult {
+    /// The Bot whose public template link was read.
+    pub bot: Id,
+    /// The public link URL while the link is active and the deployment serves
+    /// public template links.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub url: Option<String>,
+    /// When the Bot first published its link, kept across updates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub published_at: Option<Timestamp>,
+    /// When the link last changed, or `None` when it was never published.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub updated_at: Option<Timestamp>,
+    /// When the owner revoked the link, or `None` while it is active or was
+    /// never published.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub revoked_at: Option<Timestamp>,
+    /// The lowercase hex SHA-256 of the published snapshot bytes, when one is
+    /// stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub snapshot: Option<String>,
+}
+
+/// The answer of `bot_template_revoke`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct BotTemplateRevokeResult {
+    /// The Bot whose public template link was revoked.
+    pub bot: Id,
+    /// Whether an active link was revoked; `false` when none was active.
+    pub revoked: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -4267,6 +4332,21 @@ mod tests {
                     result_type("bot_template_import")
                         .expect("the map answers bot_template_import");
                     "bot_template_import"
+                }
+                CommandCall::BotTemplatePublish(..) => {
+                    result_type("bot_template_publish")
+                        .expect("the map answers bot_template_publish");
+                    "bot_template_publish"
+                }
+                CommandCall::BotTemplateStatus(..) => {
+                    result_type("bot_template_status")
+                        .expect("the map answers bot_template_status");
+                    "bot_template_status"
+                }
+                CommandCall::BotTemplateRevoke(..) => {
+                    result_type("bot_template_revoke")
+                        .expect("the map answers bot_template_revoke");
+                    "bot_template_revoke"
                 }
                 CommandCall::ChatList => {
                     result_type("chat_list").expect("the map answers chat_list");
@@ -5238,6 +5318,59 @@ mod tests {
         assert_eq!(
             result_type("bot_template_import"),
             Some(std::any::type_name::<BotTemplateImportResult>())
+        );
+        let publish = BotTemplatePublishResult { bot: Id::new() };
+        validate_declared(
+            "bot_template_publish",
+            &serde_json::to_value(&publish).unwrap(),
+        );
+        assert_eq!(
+            result_type("bot_template_publish"),
+            Some(std::any::type_name::<BotTemplatePublishResult>())
+        );
+        let status_bot = Id::new();
+        let status = BotTemplateStatusResult {
+            bot: status_bot,
+            url: Some("https://pages.example.com/t/link".to_owned()),
+            published_at: Some(Timestamp::from_microseconds(1_000).unwrap()),
+            updated_at: Some(Timestamp::from_microseconds(2_000).unwrap()),
+            revoked_at: None,
+            snapshot: Some(file.clone()),
+        };
+        let status_json = serde_json::to_value(&status).unwrap();
+        assert!(status_json.get("revoked_at").is_none());
+        validate_declared("bot_template_status", &status_json);
+        assert_eq!(
+            result_type("bot_template_status"),
+            Some(std::any::type_name::<BotTemplateStatusResult>())
+        );
+        let never_published = BotTemplateStatusResult {
+            bot: status_bot,
+            url: None,
+            published_at: None,
+            updated_at: None,
+            revoked_at: None,
+            snapshot: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&never_published).unwrap(),
+            json!({"bot": status_bot})
+        );
+        validate_declared(
+            "bot_template_status",
+            &serde_json::to_value(&never_published).unwrap(),
+        );
+        let revoke = BotTemplateRevokeResult {
+            bot: Id::new(),
+            revoked: true,
+        };
+        validate_declared(
+            "bot_template_revoke",
+            &serde_json::to_value(&revoke).unwrap(),
+        );
+        assert_eq!(
+            result_type("bot_template_revoke"),
+            Some(std::any::type_name::<BotTemplateRevokeResult>())
         );
         // The plugin state's wire spelling is stable and the installed plugin
         // is omitted when the Space has none.

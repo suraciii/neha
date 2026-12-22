@@ -148,7 +148,7 @@ async fn authenticated_pwa_space_name(server: &SpaceServer, headers: &HeaderMap)
 }
 
 /// Escapes a value for both HTML text and a double-quoted attribute.
-fn escape_html(value: &str) -> String {
+pub(super) fn escape_html(value: &str) -> String {
     let mut escaped = String::with_capacity(value.len());
     for character in value.chars() {
         match character {

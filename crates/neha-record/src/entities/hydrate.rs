@@ -875,6 +875,20 @@ fn hydrate_hot_projections(
             &row.response_mode,
         ))
         .map_err(|error| invalid("bots", &row.bot_id, format!("response_mode: {error}")))?;
+        let starter_prompts = row
+            .starter_prompts_json
+            .as_deref()
+            .map(|text| {
+                serde_json::from_str::<Vec<String>>(text).map_err(|error| {
+                    invalid(
+                        "bots",
+                        &row.bot_id,
+                        format!("starter_prompts_json: {error}"),
+                    )
+                })
+            })
+            .transpose()?
+            .unwrap_or_default();
         let view = BotView {
             id,
             owner,
@@ -884,6 +898,7 @@ fn hydrate_hot_projections(
             manage_bots: parse_bool("bots", &row.bot_id, "manage_bots", row.manage_bots)?,
             name: row.name.clone(),
             description: row.description.clone(),
+            starter_prompts,
             instructions: row.instructions.clone(),
             workspace_dir: row.workspace_dir.clone(),
             computer,

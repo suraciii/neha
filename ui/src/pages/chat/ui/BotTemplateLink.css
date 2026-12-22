@@ -1,0 +1,38 @@
+@layer pages {
+  .bot-template-link {
+    display: grid;
+    gap: var(--gap-item);
+    min-width: 0;
+  }
+
+  .bot-template-link__url {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
+  .bot-template-link__address {
+    flex: 1;
+    min-width: 0;
+    padding: var(--sp-1) var(--sp-2);
+    border-radius: var(--r-sm);
+    background: var(--sunken);
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    overflow-wrap: anywhere;
+  }
+
+  .bot-template-link__qr {
+    width: 120px;
+    height: 120px;
+  }
+
+  .bot-template-link__meta {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+}

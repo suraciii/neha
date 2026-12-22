@@ -1908,8 +1908,9 @@ async fn handle(
     let host = single_host(request.headers());
     let hostname = host.as_deref().ok().and_then(authority_host);
     // The public Pages origin sits outside the deployment domain and serves
-    // only Space-scoped snapshot links, routed by the immutable Space id
-    // through the directory. Every other path on that origin is a 404.
+    // only Space-scoped Page and Bot template snapshot links, routed by the
+    // immutable Space id through the directory. Every other path on that
+    // origin is a 404.
     if let Some(origin) = state.config.public_pages_origin.as_deref()
         && hostname
             .as_deref()
@@ -2029,11 +2030,13 @@ enum RouteKind {
 impl State {
     /// Routes one request on the dedicated public Pages origin.
     ///
-    /// That origin answers only `/p/<space_id>/<token>`; every other path is
-    /// the same 404 a Space's public route gives. The immutable Space id is
-    /// looked up through the directory, and a disabled or deleted Space
-    /// answers 404 even though the id lookup itself keeps it visible for
-    /// Owner control.
+    /// That origin answers only the Space-scoped `/p/<space_id>/<token>` and
+    /// `/t/<space_id>/<token>` links (and the template `/download` suffix),
+    /// preserving the exact path; every other path, including a single-token
+    /// `/p/<token>` or `/t/<token>` link, is the same 404 a Space's public
+    /// route gives. The immutable Space id is looked up through the
+    /// directory, and a disabled or deleted Space answers 404 even though the
+    /// id lookup itself keeps it visible for Owner control.
     async fn public_page(&self, request: Request<Body>, peer: SocketAddr) -> Response {
         let Some(neha::routing::PublicSnapshotPath::Space { space_id, .. }) =
             neha::routing::classify_public_snapshot_path(request.uri().path())

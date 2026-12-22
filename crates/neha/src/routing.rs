@@ -104,41 +104,137 @@ pub fn is_space_api_path(path: &str) -> bool {
     path == "/api" || path.starts_with("/api/") || is_space_well_known_path(path)
 }
 
-/// One public read-only Page snapshot path.
+/// Which family of public read-only snapshot a path names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PublicSnapshotKind {
+    /// A read-only Page snapshot under `/p/`.
+    Page,
+    /// A published Bot template under `/t/`.
+    Template,
+}
+
+/// One public read-only snapshot path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PublicSnapshotPath<'a> {
-    /// The Standalone SingleOrigin link `/p/<token>`: the single default
-    /// Space is implicit.
-    Token(&'a str),
-    /// The Space-scoped link `/p/<space_id>/<token>` that a multi-Space
-    /// Subdomain or Cluster deployment routes through its Space directory.
+    /// The Standalone SingleOrigin link `/p/<token>` or `/t/<token>`: the
+    /// single default Space is implicit.
+    Token {
+        /// Whether the link names a Page or a Bot template.
+        kind: PublicSnapshotKind,
+        /// The opaque bearer token segment.
+        token: &'a str,
+        /// Whether the path carries the template `/download` suffix.
+        download: bool,
+    },
+    /// The Space-scoped link `/p/<space_id>/<token>` or
+    /// `/t/<space_id>/<token>` that a multi-Space Subdomain or Cluster
+    /// deployment routes through its Space directory.
     Space {
+        /// Whether the link names a Page or a Bot template.
+        kind: PublicSnapshotKind,
         /// The immutable Space identifier named by the link.
         space_id: Id,
         /// The opaque bearer token segment.
         token: &'a str,
+        /// Whether the path carries the template `/download` suffix.
+        download: bool,
     },
 }
 
-/// Parses a public Page snapshot path, or returns `None` for every other
-/// shape.
+impl<'a> PublicSnapshotPath<'a> {
+    /// Whether the path names a Page or a Bot template.
+    #[must_use]
+    pub fn kind(&self) -> PublicSnapshotKind {
+        match self {
+            Self::Token { kind, .. } | Self::Space { kind, .. } => *kind,
+        }
+    }
+
+    /// The opaque bearer token segment.
+    #[must_use]
+    pub fn token(&self) -> &'a str {
+        match self {
+            Self::Token { token, .. } | Self::Space { token, .. } => token,
+        }
+    }
+
+    /// The immutable Space identifier, when the path is Space-scoped.
+    #[must_use]
+    pub fn space_id(&self) -> Option<Id> {
+        match self {
+            Self::Token { .. } => None,
+            Self::Space { space_id, .. } => Some(*space_id),
+        }
+    }
+
+    /// Whether the path carries the template `/download` suffix.
+    #[must_use]
+    pub fn download(&self) -> bool {
+        match self {
+            Self::Token { download, .. } | Self::Space { download, .. } => *download,
+        }
+    }
+}
+
+/// Parses a public snapshot path, or returns `None` for every other shape.
 ///
-/// A path is either the single-Space `/p/<token>` or the Space-scoped
-/// `/p/<space_id>/<token>` whose first segment is a canonical Space id. The
-/// token is only checked as one non-empty segment here; the snapshot handler
-/// owns its exact 32-byte encoding and every malformed or unknown link answers
-/// the same 404.
+/// A path is one of:
+/// - `/p/<token>` or `/p/<space_id>/<token>` for a Page snapshot;
+/// - `/t/<token>` or `/t/<space_id>/<token>` for a published Bot template;
+/// - `/t/<token>/download` or `/t/<space_id>/<token>/download` for the
+///   template's downloadable `.neha-bot` bytes.
+///
+/// The token is only checked as one non-empty segment here; the snapshot
+/// handler owns its exact 32-byte encoding and every malformed or unknown link
+/// answers the same 404. The `/download` suffix belongs only to template
+/// links, and every extra segment is refused.
 #[must_use]
 pub fn classify_public_snapshot_path(path: &str) -> Option<PublicSnapshotPath<'_>> {
-    let rest = path.strip_prefix("/p/")?;
+    let (kind, rest) = if let Some(rest) = path.strip_prefix("/p/") {
+        (PublicSnapshotKind::Page, rest)
+    } else {
+        (PublicSnapshotKind::Template, path.strip_prefix("/t/")?)
+    };
     let mut segments = rest.split('/');
     let first = segments.next().filter(|segment| !segment.is_empty())?;
-    match (segments.next(), segments.next()) {
-        (None, _) => Some(PublicSnapshotPath::Token(first)),
-        (Some(token), None) if !token.is_empty() => Some(PublicSnapshotPath::Space {
-            space_id: first.parse::<Id>().ok()?,
-            token,
+    let second = segments.next();
+    let third = segments.next();
+    if segments.next().is_some() {
+        return None;
+    }
+    match (second, third) {
+        (None, None) => Some(PublicSnapshotPath::Token {
+            kind,
+            token: first,
+            download: false,
         }),
+        (Some(second), None) if !second.is_empty() => {
+            if kind == PublicSnapshotKind::Template && second == "download" {
+                return Some(PublicSnapshotPath::Token {
+                    kind,
+                    token: first,
+                    download: true,
+                });
+            }
+            Some(PublicSnapshotPath::Space {
+                kind,
+                space_id: first.parse::<Id>().ok()?,
+                token: second,
+                download: false,
+            })
+        }
+        (Some(second), Some(third))
+            if kind == PublicSnapshotKind::Template
+                && !second.is_empty()
+                && third == "download" =>
+        {
+            Some(PublicSnapshotPath::Space {
+                kind,
+                space_id: first.parse::<Id>().ok()?,
+                token: second,
+                download: true,
+            })
+        }
         _ => None,
     }
 }
@@ -296,10 +392,10 @@ fn strip_domain_suffix<'a>(host: &'a str, domain: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::{
-        PublicSnapshotPath, RequestTarget, RoutingTopology, classify_public_snapshot_path,
-        classify_request, classify_single_origin_path, is_console_path, is_host_api_path,
-        is_internal_path, is_ip_authority, is_probe_path, is_space_api_path,
-        is_space_well_known_path, normalize_domain, valid_subdomain_label,
+        PublicSnapshotKind, PublicSnapshotPath, RequestTarget, RoutingTopology,
+        classify_public_snapshot_path, classify_request, classify_single_origin_path,
+        is_console_path, is_host_api_path, is_internal_path, is_ip_authority, is_probe_path,
+        is_space_api_path, is_space_well_known_path, normalize_domain, valid_subdomain_label,
     };
     use crate::id::Id;
 
@@ -489,13 +585,19 @@ mod tests {
         let space = space_id.to_string();
         assert_eq!(
             classify_public_snapshot_path("/p/token-value"),
-            Some(PublicSnapshotPath::Token("token-value"))
+            Some(PublicSnapshotPath::Token {
+                kind: PublicSnapshotKind::Page,
+                token: "token-value",
+                download: false,
+            })
         );
         assert_eq!(
             classify_public_snapshot_path(&format!("/p/{space}/token-value")),
             Some(PublicSnapshotPath::Space {
+                kind: PublicSnapshotKind::Page,
                 space_id,
                 token: "token-value",
+                download: false,
             })
         );
         for rejected in [
@@ -503,15 +605,102 @@ mod tests {
             "/p/",
             "/p//token",
             "/p/token/",
+            "/p/token/download",
             "/p/token/extra",
             &format!("/p/{space}/"),
             &format!("/p/{space}/tok/extra"),
+            &format!("/p/{space}/tok/download"),
             "/p/not-an-id/token",
             "/p/01890a5d-ac96-474b-bcce-b302099a8057/token",
             "/pages/token",
         ] {
             assert_eq!(
                 classify_public_snapshot_path(rejected),
+                None,
+                "{rejected:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn public_template_paths_support_both_scopes_and_the_download_suffix() {
+        let space_id = Id::new();
+        let space = space_id.to_string();
+        for (path, expected) in [
+            (
+                "/t/token-value".to_owned(),
+                PublicSnapshotPath::Token {
+                    kind: PublicSnapshotKind::Template,
+                    token: "token-value",
+                    download: false,
+                },
+            ),
+            (
+                "/t/token-value/download".to_owned(),
+                PublicSnapshotPath::Token {
+                    kind: PublicSnapshotKind::Template,
+                    token: "token-value",
+                    download: true,
+                },
+            ),
+            (
+                format!("/t/{space}/token-value"),
+                PublicSnapshotPath::Space {
+                    kind: PublicSnapshotKind::Template,
+                    space_id,
+                    token: "token-value",
+                    download: false,
+                },
+            ),
+            (
+                format!("/t/{space}/token-value/download"),
+                PublicSnapshotPath::Space {
+                    kind: PublicSnapshotKind::Template,
+                    space_id,
+                    token: "token-value",
+                    download: true,
+                },
+            ),
+        ] {
+            let classified = classify_public_snapshot_path(&path).expect(&path);
+            assert_eq!(classified, expected, "{path}");
+            assert_eq!(classified.kind(), PublicSnapshotKind::Template, "{path}");
+            assert_eq!(classified.token(), expected.token(), "{path}");
+            assert_eq!(classified.space_id(), expected.space_id(), "{path}");
+            assert_eq!(classified.download(), expected.download(), "{path}");
+        }
+
+        // A canonical Space id under a two-segment template path is a token
+        // form: the handler's 43-character token check still refuses it.
+        assert_eq!(
+            classify_public_snapshot_path(&format!("/t/{space}/download")),
+            Some(PublicSnapshotPath::Token {
+                kind: PublicSnapshotKind::Template,
+                token: &space,
+                download: true,
+            })
+        );
+
+        for rejected in [
+            "/t".to_owned(),
+            "/t/".to_owned(),
+            "/t//token".to_owned(),
+            "/t/token/".to_owned(),
+            "/t/token/extra".to_owned(),
+            "/t/token/download/extra".to_owned(),
+            "/t/token/downloads".to_owned(),
+            "/t//download".to_owned(),
+            "/t/token//download".to_owned(),
+            "/t/token/download/".to_owned(),
+            format!("/t/{space}/"),
+            format!("/t/{space}/token/extra"),
+            format!("/t/{space}/token/download/extra"),
+            "/t/not-an-id/token".to_owned(),
+            "/t/not-an-id/token/download".to_owned(),
+            "/templates/token".to_owned(),
+        ] {
+            assert_eq!(
+                classify_public_snapshot_path(&rejected),
                 None,
                 "{rejected:?}"
             );

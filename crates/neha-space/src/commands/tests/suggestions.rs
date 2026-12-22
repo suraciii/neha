@@ -484,6 +484,44 @@ async fn result_of(space: &TestSpace, owner: &Account, call: CommandCall) -> Cha
     serde_json::from_value(outcome.result).expect("the answer fits its declared type")
 }
 
+#[tokio::test]
+async fn starter_prompts_answer_in_order_without_a_model_call_or_cache() {
+    let (space, owner, bot, provider, _computer) = rich_space(true, true).await;
+    let prompts = vec![
+        "帮我对比三款 500 元以内的降噪耳机".to_owned(),
+        "每天早上 9 点帮我检查清单里的商品有没有降价".to_owned(),
+        "整理一份秋季露营装备购物清单".to_owned(),
+    ];
+    space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .bots
+        .get_mut(&bot)
+        .unwrap()
+        .starter_prompts = prompts.clone();
+
+    for locale in ["zh", "en"] {
+        let result = result_of(&space, &owner, command(bot, locale)).await;
+        assert_eq!(result.suggestions, prompts);
+        assert!(!result.from_model, "starter prompts are not a Model answer");
+        assert!(
+            result.from_template,
+            "the client recognises owner starter prompts"
+        );
+    }
+    assert!(
+        provider.bodies.lock().unwrap().is_empty(),
+        "starter prompts never call the Model"
+    );
+    assert_eq!(
+        space.plane.suggestions.len(),
+        0,
+        "starter prompts never enter the suggestion cache"
+    );
+}
+
 fn context_of(body: &Value) -> Value {
     let input = body["messages"][1]["content"]
         .as_str()
@@ -1460,6 +1498,7 @@ fn the_suggestion_wire_shape_is_additive_and_tolerant() {
         serde_json::to_value(ChatSuggestionsResult {
             suggestions: vec!["a".to_owned()],
             from_model: false,
+            from_template: false,
         })
         .unwrap(),
         json!({"suggestions": ["a"]}),

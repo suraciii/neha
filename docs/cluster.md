@@ -996,17 +996,18 @@ on every Host and Space process, or set the shared `NEHA_PUBLIC_PAGES_ORIGIN`
 on all of them. The Gateway falls back to the shared variable when its own is
 unset.
 
-Every Cluster link is `/p/<space_id>/<token>`, where `<space_id>` is the
-immutable Space id from `host_spaces`; a Single-Space Cluster uses the same
-shape. The Gateway resolves the id through the Cluster directory, answers
-`404` for a disabled, deleted, or unknown Space, and forwards an active Space
-to its Owner Pod. The ingress and TLS certificate for the public origin must
-point at the `neha-gateway` Service; the public origin must not be the
-deployment domain or any `<address>.<domain>` host, and startup refuses one
-that is. The public origin serves only `/p/...`, never the Console, a Space
-API, or session cookies. [Pages](pages.md#public-read-only-link) and
-[Storage](storage.md#public-page-origin) cover the link and configuration
-rules.
+Every Cluster Page link is `/p/<space_id>/<token>`, and a public Bot template
+link is `/t/<space_id>/<token>`, where `<space_id>` is the immutable Space id
+from `host_spaces`; a Single-Space Cluster uses the same shape. The Gateway
+resolves the id through the Cluster directory, answers `404` for a disabled,
+deleted, or unknown Space, and forwards an active Space to its Owner Pod. The
+ingress and TLS certificate for the public origin must point at the
+`neha-gateway` Service; the public origin must not be the deployment domain or
+any `<address>.<domain>` host, and startup refuses one that is. The public
+origin serves only `/p/...` and `/t/...`, never the Console, a Space API, or
+session cookies. [Pages](pages.md#public-read-only-link),
+[Bot templates](bot-templates.md), and [Storage](storage.md#public-page-origin)
+cover the links and configuration rules.
 
 ## Run more than one compute pool
 

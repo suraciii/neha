@@ -921,7 +921,7 @@ impl DeploymentRuntime {
                     event = "hosting.space.purge_public_pages_failed",
                     space = %id,
                     error_kind = error.kind(),
-                    "an expired Space's public Page snapshots and Bot template files could not be purged before its database"
+                    "an expired Space's public snapshots and Bot template files could not be purged before its database"
                 );
                 continue;
             }
@@ -991,8 +991,8 @@ impl DeploymentRuntime {
         }
     }
 
-    /// Removes anonymous Page snapshots and Bot template files before the
-    /// Space Record can disappear.
+    /// Removes anonymous Page and Bot template snapshots plus Bot template
+    /// files before the Space Record can disappear.
     async fn purge_public_blobs(&self, id: Id) -> Result<(), neha_blob::blobs::BlobsError> {
         let storage = self.cp.storage.for_space(id);
         if matches!(storage, Storage::Local) {
@@ -1002,7 +1002,8 @@ impl DeploymentRuntime {
         }
         let blobs = neha_blob::blobs::Blobs::open(&self.space_path(id).join("blobs"), &storage)?;
         blobs.delete_all_public_pages().await?;
-        blobs.delete_all_bot_templates().await
+        blobs.delete_all_bot_templates().await?;
+        blobs.delete_all_public_templates().await
     }
 
     /// Checks that one cold Space directory stays inside the Spaces root.

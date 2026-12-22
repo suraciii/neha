@@ -81,6 +81,7 @@ where
             picture: data.picture,
             response_mode: data.response_mode,
             description: data.description,
+            starter_prompts: data.starter_prompts,
             usage: Default::default(),
         },
     );

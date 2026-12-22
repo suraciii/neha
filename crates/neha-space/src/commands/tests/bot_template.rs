@@ -156,14 +156,25 @@ async fn space_with_bot() -> Fixture {
 }
 
 async fn preview(space: &TestSpace, account: &Account, file: &str) -> Result<Outcome, ApiError> {
+    preview_payload(space, account, Some(file.to_owned()), None).await
+}
+
+async fn preview_url(space: &TestSpace, account: &Account, url: &str) -> Result<Outcome, ApiError> {
+    preview_payload(space, account, None, Some(url.to_owned())).await
+}
+
+async fn preview_payload(
+    space: &TestSpace,
+    account: &Account,
+    file: Option<String>,
+    url: Option<String>,
+) -> Result<Outcome, ApiError> {
     execute(
         &space.context(),
         account,
         &session(),
         Id::new(),
-        CommandCall::BotTemplatePreview(BotTemplatePreview {
-            file: file.to_owned(),
-        }),
+        CommandCall::BotTemplatePreview(BotTemplatePreview { file, url }),
     )
     .await
 }
@@ -1426,4 +1437,217 @@ async fn export_file_names_are_safe_and_bounded() {
         result.file_name.chars().count(),
         result.file_name
     );
+}
+
+/// Opens a Space with one Owner for the public-link preview tests.
+async fn preview_url_space() -> (TestSpace, Account) {
+    let mut space = TestSpace::open().await;
+    let owner = account(true);
+    space
+        .record(
+            Id::new(),
+            "preview-url-user",
+            vec![EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(owner.id),
+                json!({"display_name": "Ada", "is_admin": true}),
+            )],
+            json!({}),
+        )
+        .await;
+    allow_loopback_template_fetch(&mut space);
+    (space, owner)
+}
+
+#[tokio::test]
+async fn preview_from_a_public_template_link_stores_and_returns_the_canonical_digest() {
+    let (space, owner) = preview_url_space().await;
+    let template = template_json("Cart", "Shopping helper.", "Find the best price.");
+    let bytes = serde_json::to_vec(&template).unwrap();
+    let canonical = parse_bot_template(&bytes)
+        .unwrap()
+        .to_canonical_bytes()
+        .unwrap();
+    let digest = neha::blob::digest(&canonical);
+    let server = FakeTemplateOrigin::serving(bytes).await;
+    let url = format!("{}/t/token-value", server.origin);
+
+    let outcome = preview_url(&space, &owner, &url).await.unwrap();
+
+    assert!(outcome.committed.is_none() && outcome.events.is_empty());
+    let raw = outcome.result.clone();
+    let result: BotTemplatePreviewResult = serde_json::from_value(raw).unwrap();
+    assert_eq!(result.file, digest);
+    assert_eq!(result.size, canonical.len() as u64);
+    assert_eq!(result.template.name, "Cart");
+    assert_eq!(result.template.description, "Shopping helper.");
+    assert!(result.can_install_plugins);
+    assert!(!result.hard_blocked);
+    assert!(result.warnings.is_empty());
+    assert_eq!(
+        space
+            .plane
+            .blobs
+            .get_bot_template(&digest)
+            .await
+            .unwrap()
+            .expect("a clean preview stores the canonical bytes"),
+        canonical
+    );
+    assert_eq!(
+        stored_bot_templates(&space),
+        [format!("{digest}.json")],
+        "one canonical template object is stored"
+    );
+    assert_eq!(server.requests(), ["/t/token-value"]);
+}
+
+#[tokio::test]
+async fn preview_from_a_public_template_link_never_stores_a_hard_blocked_template() {
+    let (space, owner) = preview_url_space().await;
+    let secret = "sk-live-ABCDEFGH12345678";
+    let template = json!({
+        "format": BOT_TEMPLATE_FORMAT,
+        "version": BOT_TEMPLATE_VERSION,
+        "name": format!("Cart {secret}"),
+        "description": format!("A helper for {secret}."),
+        "instructions": format!("Use {secret} for the API."),
+        "recommended_plugins": [{
+            "plugin_id": format!("office-{secret}"),
+            "name": format!("Office {secret}"),
+            "reason": format!("Recommended by {secret}."),
+        }],
+    });
+    let bytes = serde_json::to_vec(&template).unwrap();
+    let canonical = parse_bot_template(&bytes)
+        .unwrap()
+        .to_canonical_bytes()
+        .unwrap();
+    let digest = neha::blob::digest(&canonical);
+    let server = FakeTemplateOrigin::serving(bytes).await;
+    let url = format!("{}/t/token-value", server.origin);
+
+    let outcome = preview_url(&space, &owner, &url).await.unwrap();
+
+    let raw = outcome.result.to_string();
+    assert!(
+        !raw.contains(secret),
+        "preview echoed the credential: {raw}"
+    );
+    assert!(raw.contains("[redacted]"), "{raw}");
+    let result: BotTemplatePreviewResult = serde_json::from_value(outcome.result).unwrap();
+    assert!(result.hard_blocked);
+    assert_eq!(result.file, digest, "the answer names the canonical digest");
+    assert_eq!(
+        result.size,
+        canonical.len() as u64,
+        "the answer names the canonical size"
+    );
+    assert!(!result.template.name.contains(secret));
+    assert!(!result.template.description.contains(secret));
+    assert!(result.template.validate().is_ok());
+    for plugin in &result.plugins {
+        assert!(!plugin.plugin_id.contains(secret), "{}", plugin.plugin_id);
+        assert!(!plugin.name.contains(secret), "{}", plugin.name);
+        assert!(!plugin.reason.contains(secret), "{}", plugin.reason);
+    }
+    assert!(
+        result.warnings.iter().any(
+            |hit| matches!(hit.severity, TemplateSecretSeverity::HardBlock)
+                && hit.path == "instructions"
+        ),
+        "{:?}",
+        result.warnings
+    );
+    assert_eq!(
+        space.plane.blobs.get_bot_template(&digest).await.unwrap(),
+        None,
+        "a hard-blocked preview leaves no downloadable bytes"
+    );
+    assert!(
+        stored_bot_templates(&space).is_empty(),
+        "no bot-templates object is stored for a hard-blocked preview"
+    );
+    assert_eq!(server.requests(), ["/t/token-value"]);
+}
+
+#[tokio::test]
+async fn preview_from_a_public_template_link_maps_fetch_and_template_failures() {
+    let (space, owner) = preview_url_space().await;
+    let unreachable = "This link cannot be fetched from this Space. Open it in a browser, download the .neha-bot file, and upload it here instead.";
+    for status in [404, 410] {
+        let server = FakeTemplateOrigin::status(status).await;
+        let url = format!("{}/t/token-value", server.origin);
+        let error = refused(preview_url(&space, &owner, &url).await);
+        assert_eq!(error.code(), ErrorCode::NotFound, "status {status}");
+        assert_eq!(
+            error.message(),
+            "This template link is no longer available."
+        );
+        assert_eq!(server.requests(), ["/t/token-value"]);
+    }
+    for server in [
+        FakeTemplateOrigin::status(500).await,
+        FakeTemplateOrigin::closing().await,
+    ] {
+        let url = format!("{}/t/token-value", server.origin);
+        let error = refused(preview_url(&space, &owner, &url).await);
+        assert_eq!(error.code(), ErrorCode::InvalidArgument);
+        assert_eq!(error.message(), unreachable);
+        assert_eq!(server.requests(), ["/t/token-value"]);
+    }
+
+    let secret = "sk-proj-Abc123defGHI456jkl";
+    let invalid = format!("not a template {secret}").into_bytes();
+    let server = FakeTemplateOrigin::serving(invalid).await;
+    let url = format!("{}/t/token-value", server.origin);
+    let error = refused(preview_url(&space, &owner, &url).await);
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert!(error.message().starts_with("the template is not valid:"));
+    assert!(!error.message().contains(secret));
+    assert_eq!(server.requests(), ["/t/token-value"]);
+    assert!(stored_bot_templates(&space).is_empty());
+
+    let untouched = FakeTemplateOrigin::serving(
+        serde_json::to_vec(&template_json("Cart", "Helper.", "Help.")).unwrap(),
+    )
+    .await;
+    for url in ["not a url", "ftp://pages.example.com/t/token"] {
+        let error = refused(preview_url(&space, &owner, url).await);
+        assert_eq!(error.code(), ErrorCode::InvalidArgument, "{url}");
+        assert_eq!(error.message(), unreachable, "{url}");
+    }
+    assert!(
+        untouched.requests().is_empty(),
+        "a malformed or unsupported link never reaches an origin: {:?}",
+        untouched.requests()
+    );
+}
+
+#[tokio::test]
+async fn preview_refuses_requests_without_exactly_one_template_source() {
+    let (space, owner) = preview_url_space().await;
+    let needs_one = "a template request needs either a file or a URL";
+    let both = "a template request takes either a file or a URL, not both";
+    for (file, url) in [
+        (None, None),
+        (Some(String::new()), None),
+        (None, Some("   ".to_owned())),
+    ] {
+        let error = refused(preview_payload(&space, &owner, file, url).await);
+        assert_eq!(error.code(), ErrorCode::InvalidArgument);
+        assert_eq!(error.message(), needs_one);
+    }
+    let error = refused(
+        preview_payload(
+            &space,
+            &owner,
+            Some("a".repeat(64)),
+            Some("https://pages.example.com/t/token".to_owned()),
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert_eq!(error.message(), both);
+    assert!(stored_bot_templates(&space).is_empty());
 }

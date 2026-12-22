@@ -5,18 +5,19 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use neha::id::Id;
 use neha::record::{
-    Author, Event, PageDeleted, PagePublicLinkEnabled, PagePublicLinkRevoked, PageSaved,
-    StandingOutcome,
+    Author, BotDeleted, BotTemplateLinkPublished, BotTemplateLinkRevoked, Event, PageDeleted,
+    PagePublicLinkEnabled, PagePublicLinkRevoked, PageSaved, StandingOutcome,
 };
 use neha::seq::Seq;
+use neha::time::Timestamp;
 
 use crate::entities::dto::{AccessDto, ApprovalCardDto, StepDto};
 use crate::projection::{
-    ActionRow, ApprovalRow, CompactionRow, FileRow, FileScopeRow, GroupBotActivityRow, MemoryRow,
-    MessageRow, PagePublicLinkProjectionRow, PageRow, PageVersionRow, ProjectionBase,
-    ProjectionMaterializeError, ProjectionMutation, QuestionRow, RunRow, RunScope,
-    StandingFiringRow, TaskRow, ThreadRow, VaultRequestRow, VaultUseRow, encode_sorted_json,
-    folded,
+    ActionRow, ApprovalRow, BotTemplateLinkProjectionRow, CompactionRow, FileRow, FileScopeRow,
+    GroupBotActivityRow, MemoryRow, MessageRow, PagePublicLinkProjectionRow, PageRow,
+    PageVersionRow, ProjectionBase, ProjectionMaterializeError, ProjectionMutation, QuestionRow,
+    RunRow, RunScope, StandingFiringRow, TaskRow, ThreadRow, VaultRequestRow, VaultUseRow,
+    encode_sorted_json, folded,
 };
 use crate::state::{
     ActionView, ApprovalView, Change, ColdDelta, ColdSnapshot, CompactionView, FileView,
@@ -55,6 +56,7 @@ pub(super) fn collect(
     collect_messages(cold_delta, output)?;
     collect_files(cold_delta, output)?;
     collect_pages(cold_delta, events, output)?;
+    collect_bot_template_links(events, output)?;
     collect_runs(
         base, cold_base, delta, cold_delta, event_rows, scopes, output,
     )?;
@@ -135,6 +137,203 @@ pub(super) fn collect(
     collect_memories(cold_delta, output)?;
     collect_vault_requests(cold_delta, output)?;
     collect_vault_uses(cold_delta, output)?;
+    Ok(())
+}
+
+/// The state of one Bot's template link after the events of a batch.
+///
+/// `preserve_published_at` records whether the first publish in the batch can
+/// land on an already active stored row: a publish that follows a revoke in
+/// the same batch starts from a tombstone or no row, so it always resets the
+/// publication time.
+enum BotTemplateLinkChange {
+    /// No link event named this Bot.
+    None,
+    /// Only revokes named this Bot; the update preserves `published_at` and
+    /// creates no row.
+    RevokeOnly {
+        revoked_at: Timestamp,
+        updated_at: Timestamp,
+        seq: Seq,
+    },
+    /// The link ends active after the batch.
+    Active {
+        preserve_published_at: bool,
+        published_at: Timestamp,
+        token_hash: String,
+        updated_at: Timestamp,
+        seq: Seq,
+    },
+    /// The link ends tombstoned after the batch.
+    Tombstone {
+        preserve_published_at: bool,
+        published_at: Timestamp,
+        revoked_at: Timestamp,
+        updated_at: Timestamp,
+        seq: Seq,
+    },
+    /// The Bot is deleted in this batch, so its link row goes away.
+    Deleted,
+}
+
+/// Collects the Bot template link rows derived from link and Bot deletion
+/// events in record order.
+fn collect_bot_template_links(
+    events: &[neha::record::Event],
+    output: &mut MutationSet,
+) -> Result<(), ProjectionMaterializeError> {
+    let mut states: BTreeMap<Id, BotTemplateLinkChange> = BTreeMap::new();
+    for event in events {
+        match event.kind {
+            neha::record::EventKind::BotTemplateLinkPublished => {
+                let published: BotTemplateLinkPublished = decode(event)?;
+                let state = states
+                    .entry(published.bot)
+                    .or_insert(BotTemplateLinkChange::None);
+                let current = std::mem::replace(state, BotTemplateLinkChange::None);
+                *state = match current {
+                    BotTemplateLinkChange::None => BotTemplateLinkChange::Active {
+                        preserve_published_at: true,
+                        published_at: event.at,
+                        token_hash: published.token_hash,
+                        updated_at: event.at,
+                        seq: event.seq,
+                    },
+                    BotTemplateLinkChange::RevokeOnly { .. } => BotTemplateLinkChange::Active {
+                        preserve_published_at: false,
+                        published_at: event.at,
+                        token_hash: published.token_hash,
+                        updated_at: event.at,
+                        seq: event.seq,
+                    },
+                    BotTemplateLinkChange::Active {
+                        preserve_published_at,
+                        published_at,
+                        ..
+                    } => BotTemplateLinkChange::Active {
+                        preserve_published_at,
+                        published_at,
+                        token_hash: published.token_hash,
+                        updated_at: event.at,
+                        seq: event.seq,
+                    },
+                    BotTemplateLinkChange::Tombstone { .. } => BotTemplateLinkChange::Active {
+                        preserve_published_at: false,
+                        published_at: event.at,
+                        token_hash: published.token_hash,
+                        updated_at: event.at,
+                        seq: event.seq,
+                    },
+                    BotTemplateLinkChange::Deleted => BotTemplateLinkChange::Deleted,
+                };
+            }
+            neha::record::EventKind::BotTemplateLinkRevoked => {
+                let revoked: BotTemplateLinkRevoked = decode(event)?;
+                let state = states
+                    .entry(revoked.bot)
+                    .or_insert(BotTemplateLinkChange::None);
+                let current = std::mem::replace(state, BotTemplateLinkChange::None);
+                *state = match current {
+                    BotTemplateLinkChange::None => BotTemplateLinkChange::RevokeOnly {
+                        revoked_at: event.at,
+                        updated_at: event.at,
+                        seq: event.seq,
+                    },
+                    BotTemplateLinkChange::RevokeOnly { .. } => BotTemplateLinkChange::RevokeOnly {
+                        revoked_at: event.at,
+                        updated_at: event.at,
+                        seq: event.seq,
+                    },
+                    BotTemplateLinkChange::Active {
+                        preserve_published_at,
+                        published_at,
+                        ..
+                    } => BotTemplateLinkChange::Tombstone {
+                        preserve_published_at,
+                        published_at,
+                        revoked_at: event.at,
+                        updated_at: event.at,
+                        seq: event.seq,
+                    },
+                    BotTemplateLinkChange::Tombstone {
+                        preserve_published_at,
+                        published_at,
+                        ..
+                    } => BotTemplateLinkChange::Tombstone {
+                        preserve_published_at,
+                        published_at,
+                        revoked_at: event.at,
+                        updated_at: event.at,
+                        seq: event.seq,
+                    },
+                    BotTemplateLinkChange::Deleted => BotTemplateLinkChange::Deleted,
+                };
+            }
+            neha::record::EventKind::BotDeleted => {
+                let deleted: BotDeleted = decode(event)?;
+                states.insert(deleted.bot, BotTemplateLinkChange::Deleted);
+            }
+            _ => {}
+        }
+    }
+    for (bot, change) in states {
+        match change {
+            BotTemplateLinkChange::None => {}
+            BotTemplateLinkChange::RevokeOnly {
+                revoked_at,
+                updated_at,
+                seq,
+            } => {
+                output.insert(ProjectionMutation::BotTemplateLinkRevoke {
+                    bot,
+                    revoked_at,
+                    updated_at,
+                    seq,
+                });
+            }
+            BotTemplateLinkChange::Active {
+                preserve_published_at,
+                published_at,
+                token_hash,
+                updated_at,
+                seq,
+            } => {
+                output.insert(ProjectionMutation::BotTemplateLinkUpsert {
+                    row: Box::new(BotTemplateLinkProjectionRow {
+                        bot_id: bot.to_string(),
+                        token_hash: Some(token_hash),
+                        published_at: published_at.as_microseconds(),
+                        updated_at: updated_at.as_microseconds(),
+                        revoked_at: None,
+                        seq: seq.as_i64(),
+                    }),
+                    preserve_published_at,
+                });
+            }
+            BotTemplateLinkChange::Tombstone {
+                preserve_published_at,
+                published_at,
+                revoked_at,
+                updated_at,
+                seq,
+            } => {
+                output.insert(ProjectionMutation::BotTemplateLinkUpsert {
+                    row: Box::new(BotTemplateLinkProjectionRow {
+                        bot_id: bot.to_string(),
+                        token_hash: None,
+                        published_at: published_at.as_microseconds(),
+                        updated_at: updated_at.as_microseconds(),
+                        revoked_at: Some(revoked_at.as_microseconds()),
+                        seq: seq.as_i64(),
+                    }),
+                    preserve_published_at,
+                });
+            }
+            BotTemplateLinkChange::Deleted => {
+                output.delete(ProjectionMutation::BotTemplateLinkDelete(bot));
+            }
+        }
+    }
     Ok(())
 }
 

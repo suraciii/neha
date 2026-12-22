@@ -3605,6 +3605,8 @@ fn every_event_kind_enforces_its_author_boundary() {
         | EventKind::BotRenamed
         | EventKind::BotAccessChanged
         | EventKind::BotDeleted
+        | EventKind::BotTemplateLinkPublished
+        | EventKind::BotTemplateLinkRevoked
         | EventKind::ComputerCreated
         | EventKind::ComputerUpdated
         | EventKind::ComputerRenamed

@@ -19,8 +19,10 @@ import {
   BotTemplateScriptWarning,
   BotTemplateSections,
   BotTemplateWarnings,
+  botTemplateUrlError,
   computerIsOwnMachine,
   computerLabel,
+  downloadBotTemplateBytes,
   hardTemplateWarnings,
   MAX_BOT_TEMPLATE_BYTES,
   parseBotTemplateBytes,
@@ -40,6 +42,16 @@ import Icon from "@/shared/ui/Icon";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import "./NewBotForm.css";
 
+// The words a failed URL-mode preview shows: a link that is gone, a template
+// the Space refused for its own contents (its sanitized sentence), or any
+// other fetch failure.
+function urlPreviewErrorText(reason: unknown): string {
+  const failure = botTemplateUrlError(reason);
+  if (failure.kind === "unavailable") return t("bot.template.url.unavailable");
+  if (failure.kind === "invalid") return failure.message;
+  return t("bot.template.url.unreachable");
+}
+
 // Naming a Bot and choosing its picture in the standard dialog. The form opens
 // on a fresh random picture from the user's preferred avatar engine and lets
 // name edits derive an untouched coat colour; once the User picks a colour,
@@ -48,8 +60,9 @@ import "./NewBotForm.css";
 // its way cannot be taken back.
 //
 // A blank Bot and one created from an uploaded `.neha-bot` share this dialog:
-// the template mode reads and uploads the file, previews what will land, and
-// lets the owner adjust the name, Computer, and plugin choices before create.
+// the template mode reads and uploads the file or fetches a public template
+// link, previews what will land, and lets the owner adjust the name, Computer,
+// and plugin choices before create.
 //
 // The wide viewport centres the dialog over the client. On a phone the same
 // dialog rises from the bottom as a sheet: the fields scroll on their own, and
@@ -81,6 +94,7 @@ export default function NewBotForm(props: {
   onCreated: () => void;
 }) {
   const [mode, setMode] = createSignal<"blank" | "template">("blank");
+  const [templateSource, setTemplateSource] = createSignal<"file" | "url">("file");
   const [name, setName] = createSignal("");
   let nameInput: HTMLInputElement | undefined;
   let templateNameInput: HTMLInputElement | undefined;
@@ -105,6 +119,7 @@ export default function NewBotForm(props: {
   const templateDescriptionId = createUniqueId();
   const templateComputerId = createUniqueId();
   const templateComputerHintId = createUniqueId();
+  const templateUrlId = createUniqueId();
 
   // The uploaded template for this dialog: the digest the Space answered, the
   // template its bytes held, and the preview its Space returned.
@@ -116,6 +131,7 @@ export default function NewBotForm(props: {
     preview: BotTemplatePreviewResult;
   } | null>(null);
   const [templateName, setTemplateName] = createSignal("");
+  const [templateUrl, setTemplateUrl] = createSignal("");
   const [templateError, setTemplateError] = createSignal<string | null>(null);
   const [templateBusy, setTemplateBusy] = createSignal(false);
   const [selectedPlugins, setSelectedPlugins] = createSignal<ReadonlySet<string>>(
@@ -174,6 +190,14 @@ export default function NewBotForm(props: {
     setTemplateBusy(false);
     setSelectedPlugins(new Set<string>());
     setConfirmed(false);
+  }
+
+  function changeTemplateSource(next: "file" | "url"): void {
+    if (next === templateSource()) return;
+    setRefused(null);
+    setNameError(null);
+    setTemplateSource(next);
+    resetTemplate();
   }
 
   function resetBlank(): void {
@@ -309,6 +333,92 @@ export default function NewBotForm(props: {
         return;
       }
       setLoadedTemplate({ digest, template: parsed, preview: checked });
+      setTemplateName(parsed.name);
+      setSelectedPlugins(
+        new Set<string>(
+          checked.plugins
+            .filter((plugin) => plugin.state === "installed")
+            .map((plugin) => plugin.plugin_id),
+        ),
+      );
+      setConfirmed(false);
+    } finally {
+      if (current === uploadGeneration) setTemplateBusy(false);
+    }
+  }
+
+  // Checks a public template link: the Space fetches and scans it, and a clean
+  // preview's canonical bytes are read back for the full contents. A blocked
+  // preview never fetches the bytes and keeps every raw field out of the DOM.
+  async function previewTemplateUrl(): Promise<void> {
+    if (sending() || templateBusy()) return;
+    const sourceUrl = templateUrl().trim();
+    const current = ++uploadGeneration;
+    setTemplateError(null);
+    setRefused(null);
+    setNameError(null);
+    setLoadedTemplate(null);
+    setTemplateName("");
+    setTemplateBusy(false);
+    setConfirmed(false);
+    setSelectedPlugins(new Set<string>());
+    if (sourceUrl === "") {
+      setTemplateError(t("bots.new.template.urlRequired"));
+      return;
+    }
+    // The Space enforces the outbound policy: `https` everywhere, plus plain
+    // `http` only for a loopback address when the deployment opted in to
+    // private endpoints (the local Hosted verification setup). Let that
+    // explicit server policy decide instead of refusing the loopback case
+    // here; any other `http` link is refused before a request is made.
+    const loopbackHttp = /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(
+      sourceUrl,
+    );
+    if (!/^https:\/\//i.test(sourceUrl) && !loopbackHttp) {
+      setTemplateError(t("bots.new.template.urlInvalid"));
+      return;
+    }
+    if (props.commands === undefined) {
+      setTemplateError(t("bots.new.template.previewFailed"));
+      return;
+    }
+    const checkCommands = props.commands;
+    setTemplateBusy(true);
+    try {
+      let checked: BotTemplatePreviewResult;
+      try {
+        checked = await previewBotTemplate(checkCommands, { url: sourceUrl });
+      } catch (reason) {
+        if (current !== uploadGeneration) return;
+        setTemplateError(urlPreviewErrorText(reason));
+        return;
+      }
+      if (current !== uploadGeneration) return;
+      const blocked = checked.hard_blocked || hardTemplateWarnings(checked.warnings).length > 0;
+      if (blocked) {
+        // A blocked link preview stored no bytes and its raw fields never
+        // render; only the masked findings and blocked state stay visible.
+        setLoadedTemplate({ digest: checked.file, template: null, preview: checked });
+        setTemplateName("");
+        setSelectedPlugins(new Set<string>());
+        setConfirmed(false);
+        return;
+      }
+      let bytes: Uint8Array;
+      try {
+        bytes = await downloadBotTemplateBytes(checked.file);
+      } catch {
+        if (current !== uploadGeneration) return;
+        setTemplateError(t("bots.new.template.loadFailed"));
+        return;
+      }
+      if (current !== uploadGeneration) return;
+      const parsed = parseBotTemplateBytes(bytes);
+      if (parsed === null) {
+        setTemplateError(t("bots.new.template.loadFailed"));
+        return;
+      }
+      setLoadedTemplate({ digest: checked.file, template: parsed, preview: checked });
       setTemplateName(parsed.name);
       setSelectedPlugins(
         new Set<string>(
@@ -495,49 +605,104 @@ export default function NewBotForm(props: {
 
   const templateFields = () => {
     const current = () => loadedTemplate();
-    return (
-      <>
-        <fieldset
-          class="create-bot__template-drop"
-          onDragOver={(event) => {
-            event.preventDefault();
-          }}
-          onDrop={(event) => {
-            event.preventDefault();
-            if (sending() || templateBusy()) return;
-            const file = event.dataTransfer?.files?.[0];
-            if (file) void readTemplateFile(file);
-          }}
+    const urlPicker = () => (
+      <div class="create-bot__template-url">
+        <Field
+          forId={templateUrlId}
+          label={t("bots.new.template.urlLabel")}
+          hint={t("bots.new.template.urlHint")}
         >
-          <legend class="sr-only">{t("bots.new.template.choose")}</legend>
-          <Icon name="file" size="md" />
-          <p class="create-bot__template-drop-text">{t("bots.new.template.drop")}</p>
-          <Button
-            variant="quiet"
-            size="sm"
-            icon="file"
+          <Input
+            id={templateUrlId}
+            name="bot_template_url"
+            type="url"
+            inputmode="url"
+            autocomplete="off"
+            spellcheck={false}
+            value={templateUrl()}
+            placeholder="https://"
             disabled={sending() || templateBusy()}
-            onClick={() => templateFileInput?.click()}
-          >
-            {current() === null ? t("bots.new.template.choose") : t("bots.new.template.replace")}
-          </Button>
-          <input
-            ref={(element) => {
-              templateFileInput = element;
+            onInput={(event) => {
+              setTemplateUrl(event.currentTarget.value);
+              setRefused(null);
+              resetTemplate();
             }}
-            class="create-bot__template-input"
-            type="file"
-            name="bot_template_file"
-            accept={`.neha-bot,${BOT_TEMPLATE_MEDIA_TYPE}`}
-            aria-label={t("bots.new.template.choose")}
-            disabled={sending() || templateBusy()}
-            onChange={(event) => {
-              const file = event.currentTarget.files?.[0];
-              event.currentTarget.value = "";
-              if (file) void readTemplateFile(file);
+            onKeyDown={(event) => {
+              if (event.isComposing || event.keyCode === 229) return;
+              if (event.key === "Enter") {
+                event.preventDefault();
+                void previewTemplateUrl();
+              }
             }}
           />
-        </fieldset>
+        </Field>
+        <Button
+          variant="quiet"
+          size="sm"
+          icon="link"
+          disabled={sending() || templateBusy()}
+          onClick={() => void previewTemplateUrl()}
+        >
+          {t("bots.new.template.checkLink")}
+        </Button>
+      </div>
+    );
+    return (
+      <>
+        <SegmentedControl<"file" | "url">
+          class="create-bot__template-source"
+          label={t("bots.new.template.source")}
+          value={templateSource()}
+          disabled={sending() || templateBusy()}
+          items={[
+            { value: "file", label: t("bots.new.template.uploadFile") },
+            { value: "url", label: t("bots.new.template.pasteLink") },
+          ]}
+          onChange={changeTemplateSource}
+        />
+        <Show when={templateSource() === "file"} fallback={urlPicker()}>
+          <fieldset
+            class="create-bot__template-drop"
+            onDragOver={(event) => {
+              event.preventDefault();
+            }}
+            onDrop={(event) => {
+              event.preventDefault();
+              if (sending() || templateBusy()) return;
+              const file = event.dataTransfer?.files?.[0];
+              if (file) void readTemplateFile(file);
+            }}
+          >
+            <legend class="sr-only">{t("bots.new.template.choose")}</legend>
+            <Icon name="file" size="md" />
+            <p class="create-bot__template-drop-text">{t("bots.new.template.drop")}</p>
+            <Button
+              variant="quiet"
+              size="sm"
+              icon="file"
+              disabled={sending() || templateBusy()}
+              onClick={() => templateFileInput?.click()}
+            >
+              {current() === null ? t("bots.new.template.choose") : t("bots.new.template.replace")}
+            </Button>
+            <input
+              ref={(element) => {
+                templateFileInput = element;
+              }}
+              class="create-bot__template-input"
+              type="file"
+              name="bot_template_file"
+              accept={`.neha-bot,${BOT_TEMPLATE_MEDIA_TYPE}`}
+              aria-label={t("bots.new.template.choose")}
+              disabled={sending() || templateBusy()}
+              onChange={(event) => {
+                const file = event.currentTarget.files?.[0];
+                event.currentTarget.value = "";
+                if (file) void readTemplateFile(file);
+              }}
+            />
+          </fieldset>
+        </Show>
         <Show when={templateBusy()}>
           <p class="create-bot__template-status" role="status">
             {t("bots.new.template.reading")}

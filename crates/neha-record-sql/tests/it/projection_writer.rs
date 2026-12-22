@@ -24,7 +24,7 @@ use neha_record_sql::store::{AppendRequest, ProjectedStore, Store};
 
 use neha_record::projection::*;
 
-const PROJECTION_TABLES: [&str; 47] = [
+const PROJECTION_TABLES: [&str; 48] = [
     "messages",
     "threads",
     "files",
@@ -72,6 +72,7 @@ const PROJECTION_TABLES: [&str; 47] = [
     "active_runs",
     "active_run_entries",
     "page_public_links",
+    "bot_template_links",
 ];
 
 #[test]
@@ -3969,6 +3970,11 @@ fn late_warmup_drafts(private: &PrivateIds, group: &GroupIds) -> Vec<EventDraft>
             EventKind::PagePublicLinkEnabled,
             Author::User(private.owner),
             json!({"page": private.page, "token_hash": "a".repeat(64)}),
+        ),
+        EventDraft::new(
+            EventKind::BotTemplateLinkPublished,
+            Author::User(private.owner),
+            json!({"bot": private.bot, "token_hash": "c".repeat(64)}),
         ),
     ]
 }

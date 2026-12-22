@@ -2182,6 +2182,11 @@ async fn a_failed_database_purge_has_already_removed_public_page_snapshots() {
         .put_public_page(&hash, bytes::Bytes::from_static(b"public snapshot"))
         .await
         .unwrap();
+    let template_hash = neha::blob::digest(b"public template snapshot");
+    blobs
+        .put_public_template(&template_hash, b"public template snapshot")
+        .await
+        .unwrap();
     let file_hash = blobs.put_slice(b"ordinary File").await.unwrap();
     assert_eq!(
         fixture
@@ -2206,6 +2211,14 @@ async fn a_failed_database_purge_has_already_removed_public_page_snapshots() {
     assert!(
         blobs.get_public_page(&hash).await.unwrap().is_none(),
         "public snapshots are removed before the database purge can fail"
+    );
+    assert!(
+        blobs
+            .get_public_template(&template_hash)
+            .await
+            .unwrap()
+            .is_none(),
+        "public template snapshots are removed before the database purge can fail"
     );
     assert!(
         !blobs.get(&file_hash).await.unwrap().is_empty(),
@@ -2233,6 +2246,13 @@ async fn a_failed_database_purge_has_already_removed_public_page_snapshots() {
         vec![(id, address)]
     );
     assert!(blobs.get_public_page(&hash).await.unwrap().is_none());
+    assert!(
+        blobs
+            .get_public_template(&template_hash)
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert!(blobs.get(&file_hash).await.is_err());
     assert!(
         fixture

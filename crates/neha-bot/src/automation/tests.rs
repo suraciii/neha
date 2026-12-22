@@ -206,6 +206,7 @@ fn base_state() -> (neha_record::state::SharedState, Id, Id, Id) {
             name: "Scout".to_owned(),
             computer: Id::new(),
             chat,
+            starter_prompts: Vec::new(),
             created: Timestamp::UNIX_EPOCH,
             full_access: false,
             grants: Vec::new(),

@@ -184,10 +184,11 @@ impl DeploymentRuntime {
         .flatten();
         let is_ip_host = is_ip_authority(&host);
 
-        // A Space-scoped public Page link (`/p/<space_id>/<token>`) names its
-        // Space by immutable id, so the Hosting directory resolves it in every
-        // non-Local topology, including Cluster SingleOrigin. The Space's own
-        // configuration still decides whether this Host is its public origin.
+        // A Space-scoped public snapshot link (`/p/<space_id>/<token>` or
+        // `/t/<space_id>/<token>`) names its Space by immutable id, so the
+        // Hosting directory resolves it in every non-Local topology,
+        // including Cluster SingleOrigin. The Space's own configuration still
+        // decides whether this Host is its public origin.
         let public_space = match neha::routing::classify_public_snapshot_path(path) {
             Some(neha::routing::PublicSnapshotPath::Space { space_id, .. }) => Some(space_id),
             _ => None,
@@ -212,15 +213,15 @@ impl DeploymentRuntime {
                 return hosting.pod_health_response(readiness, is_head);
             }
             if !matches_origin {
-                // A public Pages snapshot lives on its own configured origin,
-                // not the signed-in Space origin. Only `/p/` reaches the
+                // A public snapshot lives on its own configured origin, not
+                // the signed-in Space origin. Only `/p/` and `/t/` reach the
                 // Space; its guard still requires the exact shared Host and
                 // refuses every other route on that origin.
                 // The single-token link belongs to a Standalone SingleOrigin
                 // deployment. A Cluster uses the Space-scoped link handled
                 // above, so its public origin never answers an ambiguous
-                // `/p/<token>` path to the default Space.
-                if path.starts_with("/p/")
+                // `/p/<token>` or `/t/<token>` path to the default Space.
+                if (path.starts_with("/p/") || path.starts_with("/t/"))
                     && hosting.placement.hosts_spaces()
                     && !hosting.cp.proxy.deployment().is_cluster()
                 {
@@ -556,8 +557,9 @@ impl DeploymentRuntime {
             .await
     }
 
-    /// Dispatches one Space-scoped public Page request
-    /// (`/p/<space_id>/<token>`) to the Space that id names in the
+    /// Dispatches one Space-scoped public snapshot request
+    /// (`/p/<space_id>/<token>` or `/t/<space_id>/<token>`, optionally with
+    /// the template `/download` suffix) to the Space that id names in the
     /// `host_spaces` directory.
     ///
     /// A disabled, deleted, or unknown Space, a Host that is not that Space's
@@ -601,11 +603,12 @@ impl DeploymentRuntime {
         self.oneshot_space(Some(space.id), &runtime, request).await
     }
 
-    /// Checks the public Page Host against the cold Space's own configuration.
+    /// Checks the public snapshot Host against the cold Space's own
+    /// configuration.
     ///
     /// This reads only `config.toml`; it never opens the Record, starts the
     /// runtime, or populates the serving map. Unknown Hosts therefore cannot
-    /// turn a `/p/` probe into a cold-Space wake.
+    /// turn a `/p/` or `/t/` probe into a cold-Space wake.
     async fn public_pages_host_matches(&self, space_id: Id, host: &str) -> bool {
         let Ok(config) = neha_space::config::Config::load_with_storage_at(
             &self.space_path(space_id),
@@ -1011,8 +1014,18 @@ mod public_pages_route_tests {
         }
     }
 
+    fn deployment_template_bytes() -> Vec<u8> {
+        neha::template::parse_bot_template(
+            br#"{"format":"neha-bot-template","version":1,"name":"Deployment helper","description":"A hosted helper template."}"#,
+        )
+        .expect("a valid template")
+        .to_canonical_bytes()
+        .expect("canonical template bytes")
+    }
+
     /// Builds one active Space whose `config.toml` names `PUBLIC_ORIGIN` and
-    /// whose blobs hold one public snapshot named by `token`.
+    /// whose blobs hold one public Page snapshot and one public template
+    /// snapshot named by `token`.
     async fn hosting_with_public_space(
         directory: &Path,
         deployment: DeploymentMode,
@@ -1075,6 +1088,10 @@ mod public_pages_route_tests {
             )
             .await
             .expect("the public snapshot");
+        blobs
+            .put_public_template(&neha::blob::digest(&raw), &deployment_template_bytes())
+            .await
+            .expect("the public template snapshot");
         hosting
             .cp
             .store
@@ -1084,12 +1101,17 @@ mod public_pages_route_tests {
         (hosting, space)
     }
 
-    async fn send(hosting: &Arc<DeploymentRuntime>, host: &str, path: &str) -> StatusCode {
-        let mut request = Request::builder()
-            .uri(path)
-            .header(HOST, host)
-            .body(Body::empty())
-            .expect("the request");
+    async fn send_request(
+        hosting: &Arc<DeploymentRuntime>,
+        host: &str,
+        path: &str,
+        accept: Option<&str>,
+    ) -> Response {
+        let mut builder = Request::builder().uri(path).header(HOST, host);
+        if let Some(accept) = accept {
+            builder = builder.header("accept", accept);
+        }
+        let mut request = builder.body(Body::empty()).expect("the request");
         request
             .extensions_mut()
             .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40_002))));
@@ -1098,7 +1120,10 @@ mod public_pages_route_tests {
             .oneshot(request)
             .await
             .expect("the router answers")
-            .status()
+    }
+
+    async fn send(hosting: &Arc<DeploymentRuntime>, host: &str, path: &str) -> StatusCode {
+        send_request(hosting, host, path, None).await.status()
     }
 
     #[tokio::test]
@@ -1132,6 +1157,45 @@ mod public_pages_route_tests {
                 StatusCode::OK,
                 "{label}"
             );
+            // Template links use the same immutable Space routing, and
+            // `/download` reaches the handler with the exact path.
+            let page = send_request(
+                &hosting,
+                "pages.example.net",
+                &format!("/t/{}/{token}", space.id),
+                Some("text/html"),
+            )
+            .await;
+            assert_eq!(page.status(), StatusCode::OK, "{label}");
+            let page_body = to_bytes(page.into_body(), 256 * 1024)
+                .await
+                .expect("the template preview body");
+            assert!(
+                std::str::from_utf8(&page_body)
+                    .expect("UTF-8 preview")
+                    .contains("Deployment helper"),
+                "{label}"
+            );
+            let download = send_request(
+                &hosting,
+                "pages.example.net",
+                &format!("/t/{}/{token}/download", space.id),
+                Some("text/html"),
+            )
+            .await;
+            assert_eq!(download.status(), StatusCode::OK, "{label}");
+            assert_eq!(
+                download.headers()["content-type"],
+                neha::template::BOT_TEMPLATE_MEDIA_TYPE
+            );
+            let download_body = to_bytes(download.into_body(), 256 * 1024)
+                .await
+                .expect("the template download body");
+            assert_eq!(
+                download_body.as_ref(),
+                deployment_template_bytes(),
+                "{label}"
+            );
             // Another Space's id, an unknown id, and the legacy single-token
             // link never resolve on the public origin.
             let other = Id::new();
@@ -1146,6 +1210,9 @@ mod public_pages_route_tests {
                 format!("/p/{other}/{token}"),
                 format!("/p/{}/{token}", pending.id),
                 format!("/p/{token}"),
+                format!("/t/{other}/{token}"),
+                format!("/t/{}/{token}", pending.id),
+                format!("/t/{token}"),
             ] {
                 assert_eq!(
                     send(&hosting, "pages.example.net", &path).await,
@@ -1164,6 +1231,11 @@ mod public_pages_route_tests {
                     send(&hosting, &host, &format!("/p/{}/{token}", space.id)).await,
                     StatusCode::NOT_FOUND,
                     "{label} {host}"
+                );
+                assert_eq!(
+                    send(&hosting, &host, &format!("/t/{}/{token}", space.id)).await,
+                    StatusCode::NOT_FOUND,
+                    "{label} {host} template"
                 );
             }
         }

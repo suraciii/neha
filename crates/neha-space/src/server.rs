@@ -151,6 +151,7 @@ mod pair_token;
 mod pairing;
 mod proxy;
 mod public_pages;
+mod public_templates;
 mod push;
 mod sessions;
 mod sign_in;

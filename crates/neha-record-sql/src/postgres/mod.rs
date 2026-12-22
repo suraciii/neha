@@ -28,7 +28,7 @@ pub use schema::initialize;
 pub use schema::{RETIRED_SPACE_TABLES, SPACE_TABLES, existing_tables};
 pub use schema::{
     baseline_space_catalog_present, clean_space_indexes_valid, space_tables_present,
-    v63_schema_present, v64_schema_present,
+    v63_schema_present, v64_schema_present, v65_schema_present,
 };
 
 #[cfg(any(test, feature = "test-support"))]
@@ -211,11 +211,12 @@ pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> 
         }
         if !schema::v63_schema_present(&mut connection).await?
             || !schema::v64_schema_present(&mut connection).await?
+            || !schema::v65_schema_present(&mut connection).await?
             || !schema::clean_space_indexes_valid(&mut connection).await?
         {
             return Err(PostgresError::Config(
-                "the PostgreSQL schema is missing schema 63/64 objects or valid clean indexes; run migrate-schema --expand before startup"
-                .to_owned(),
+                "the PostgreSQL schema is missing schema 63/64/65 objects or valid clean indexes; run migrate-schema --expand before startup"
+                    .to_owned(),
             ));
         }
         // Resolve every event-delete guard function in the active schema, not

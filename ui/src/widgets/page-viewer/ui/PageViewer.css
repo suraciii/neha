@@ -753,19 +753,8 @@
   /* The code is optical data, not chrome: its ground and modules stay fixed
      so a scanner reads the same contrast in either theme. */
   .page-link__qr {
-    display: block;
-    flex: none;
     width: 120px;
     height: 120px;
-    border-radius: var(--r-sm);
-  }
-
-  .page-link__qr-ground {
-    fill: var(--qr-ground);
-  }
-
-  .page-link__qr-modules {
-    fill: var(--qr-modules);
   }
 
   .page-link__revoke {

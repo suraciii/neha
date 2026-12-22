@@ -538,6 +538,12 @@ pub enum CommandCall {
     BotTemplatePreview(BotTemplatePreview),
     /// Creates a Bot from one `.neha-bot` template.
     BotTemplateImport(BotTemplateImport),
+    /// Publishes or updates the public read-only link for a Bot's template.
+    BotTemplatePublish(BotTemplatePublish),
+    /// Shows one Bot's public template link state to its owner.
+    BotTemplateStatus(BotTemplateStatus),
+    /// Revokes one Bot's public template link.
+    BotTemplateRevoke(BotTemplateRevoke),
     /// Lists the caller's Chats.
     ChatList,
     /// Lists the caller's Chats and Groups.
@@ -3183,7 +3189,17 @@ pub struct BotTemplateExport {
 #[serde(deny_unknown_fields)]
 pub struct BotTemplatePreview {
     /// The digest of the stored `.neha-bot` template to preview.
-    pub file: String,
+    ///
+    /// Exactly one of `file` or `url` must name a non-empty value; the
+    /// command refuses both absent, both set, or an empty value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// The public template link to fetch before previewing.
+    ///
+    /// Exactly one of `file` or `url` must name a non-empty value; the
+    /// command refuses both absent, both set, or an empty value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 /// The parameters of `bot_template_import`.
@@ -3192,7 +3208,17 @@ pub struct BotTemplatePreview {
 #[serde(deny_unknown_fields)]
 pub struct BotTemplateImport {
     /// The digest of the stored `.neha-bot` template to import.
-    pub file: String,
+    ///
+    /// Exactly one of `file` or `url` must name a non-empty value; the
+    /// command refuses both absent, both set, or an empty value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// The public template link to fetch before importing.
+    ///
+    /// Exactly one of `file` or `url` must name a non-empty value; the
+    /// command refuses both absent, both set, or an empty value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
     /// The name for the new Bot; absent uses the template's own name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -3206,6 +3232,39 @@ pub struct BotTemplateImport {
     /// unchecks every plugin keeps the Space from enabling any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugins: Option<Vec<String>>,
+}
+
+/// The parameters of `bot_template_publish`.
+///
+/// The caller names one owned Bot and the stored canonical template to serve
+/// as its public snapshot. The link's URL is read back through
+/// `bot_template_status`; the published command result never carries it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields)]
+pub struct BotTemplatePublish {
+    /// The Bot whose public template link is published.
+    pub bot: Id,
+    /// The lowercase hex SHA-256 digest of the stored canonical template.
+    pub file: String,
+}
+
+/// The parameters of `bot_template_status`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields)]
+pub struct BotTemplateStatus {
+    /// The Bot whose public template link is read.
+    pub bot: Id,
+}
+
+/// The parameters of `bot_template_revoke`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(deny_unknown_fields)]
+pub struct BotTemplateRevoke {
+    /// The Bot whose public template link is revoked.
+    pub bot: Id,
 }
 
 /// The Computer a `bot_create` asks for.

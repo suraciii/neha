@@ -566,3 +566,244 @@ async fn chat_send_uses_the_primary_bot_and_refuses_an_ambiguous_target() {
     );
     space.abort();
 }
+
+/// A URL import maps only the preview fetch failures; an import that fails
+/// after a successful preview keeps the Space's own error.
+#[tokio::test(flavor = "multi_thread")]
+async fn bot_import_from_a_url_maps_only_the_preview_fetch_errors() {
+    use neha::surface::CommandCall;
+
+    let digest = "a".repeat(64);
+    let preview = {
+        let digest = digest.clone();
+        move |hard_blocked: bool, warnings: serde_json::Value| {
+            json!({
+                "file": digest.clone(),
+                "size": 128,
+                "template": {
+                    "name": "Cart",
+                    "description": "Shopping helper.",
+                    "picture": null,
+                    "guidelines": 1,
+                    "starter_prompts": 0,
+                    "skills": 0,
+                    "skill_scripts": 0,
+                    "plugins": 0,
+                    "setup_notes": 0,
+                    "soft_warnings": 0,
+                },
+                "plugins": [],
+                "can_install_plugins": false,
+                "skills_instructions_only": false,
+                "warnings": warnings,
+                "hard_blocked": hard_blocked,
+            })
+        }
+    };
+    let import_digest = digest.clone();
+    let (url, commands, space) = fake_space(move |command| match command {
+        CommandCall::BotTemplatePreview(request) => {
+            assert_eq!(request.file, None, "a URL preview sends no stored file");
+            let url = request.url.expect("the CLI names the URL");
+            if url.ends_with("/missing") {
+                Err((
+                    neha::error::ErrorCode::NotFound,
+                    "This template link is no longer available.".to_owned(),
+                ))
+            } else if url.ends_with("/unreachable") {
+                Err((
+                    neha::error::ErrorCode::InvalidArgument,
+                    "the Space could not reach the remote host".to_owned(),
+                ))
+            } else if url.ends_with("/invalid-template") {
+                Err((
+                    neha::error::ErrorCode::InvalidArgument,
+                    "the template is not valid: bad format".to_owned(),
+                ))
+            } else if url.ends_with("/hard-blocked") {
+                Ok(preview(
+                    true,
+                    json!([{
+                        "path": "guidelines[0]",
+                        "severity": "hard_block",
+                        "rule": "api_key",
+                        "snippet": "sk-[redacted]",
+                    }]),
+                ))
+            } else {
+                Ok(preview(false, json!([])))
+            }
+        }
+        CommandCall::BotTemplateImport(request) => {
+            assert_eq!(request.file.as_deref(), Some(import_digest.as_str()));
+            assert_eq!(
+                request.url, None,
+                "the import after a preview uses the previewed file"
+            );
+            if request.name.as_deref() == Some("   ") {
+                Err((
+                    neha::error::ErrorCode::InvalidArgument,
+                    "a Bot needs a name".to_owned(),
+                ))
+            } else {
+                Err((
+                    neha::error::ErrorCode::InvalidArgument,
+                    format!("the fake Space did not expect {request:?}"),
+                ))
+            }
+        }
+        other => Err((
+            neha::error::ErrorCode::InvalidArgument,
+            format!("the fake Space did not expect {other:?}"),
+        )),
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = fake_credential(directory.path(), &url);
+
+    // Preview success, then the import command fails on its own argument:
+    // the Space's error is shown unchanged, not as a fetch failure.
+    let output = cli(
+        &home,
+        &credential,
+        &[
+            "bot",
+            "import",
+            "https://pages.example.com/t/valid",
+            "--name",
+            "   ",
+            "--yes",
+        ],
+    );
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("the Space refused (invalid_argument): a Bot needs a name"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("This link cannot be fetched"), "{stderr}");
+    {
+        let recorded = commands.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 2, "{recorded:?}");
+        assert!(matches!(recorded[0], CommandCall::BotTemplatePreview(_)));
+        assert!(matches!(recorded[1], CommandCall::BotTemplateImport(_)));
+    }
+    commands.lock().unwrap().clear();
+
+    // A gone link keeps its unavailable sentence.
+    let output = cli(
+        &home,
+        &credential,
+        &[
+            "bot",
+            "import",
+            "https://pages.example.com/t/missing",
+            "--yes",
+        ],
+    );
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("This template link is no longer available."),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("This link cannot be fetched"), "{stderr}");
+    {
+        let recorded = commands.lock().unwrap().clone();
+        assert!(
+            matches!(recorded.as_slice(), [CommandCall::BotTemplatePreview(_)]),
+            "{recorded:?}"
+        );
+    }
+    commands.lock().unwrap().clear();
+
+    // A preview fetch refusal maps to the generic unreachable sentence.
+    let output = cli(
+        &home,
+        &credential,
+        &[
+            "bot",
+            "import",
+            "https://pages.example.com/t/unreachable",
+            "--yes",
+        ],
+    );
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("This link cannot be fetched from this Space."),
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains("the Space could not reach the remote host"),
+        "{stderr}"
+    );
+    {
+        let recorded = commands.lock().unwrap().clone();
+        assert!(
+            matches!(recorded.as_slice(), [CommandCall::BotTemplatePreview(_)]),
+            "{recorded:?}"
+        );
+    }
+    commands.lock().unwrap().clear();
+
+    // A template validation refusal keeps the Space's masked message.
+    let output = cli(
+        &home,
+        &credential,
+        &[
+            "bot",
+            "import",
+            "https://pages.example.com/t/invalid-template",
+            "--yes",
+        ],
+    );
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("the template is not valid: bad format"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("This link cannot be fetched"), "{stderr}");
+    {
+        let recorded = commands.lock().unwrap().clone();
+        assert!(
+            matches!(recorded.as_slice(), [CommandCall::BotTemplatePreview(_)]),
+            "{recorded:?}"
+        );
+    }
+    commands.lock().unwrap().clear();
+
+    // A hard-blocked preview prints only masked findings and never imports.
+    let output = cli(
+        &home,
+        &credential,
+        &[
+            "bot",
+            "import",
+            "https://pages.example.com/t/hard-blocked",
+            "--yes",
+        ],
+    );
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("the template contains credentials at guidelines[0]"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("This link cannot be fetched"), "{stderr}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("blocked API key at guidelines[0]"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("sk-live"), "{stdout}");
+    {
+        let recorded = commands.lock().unwrap().clone();
+        assert!(
+            matches!(recorded.as_slice(), [CommandCall::BotTemplatePreview(_)]),
+            "{recorded:?}"
+        );
+    }
+    space.abort();
+}

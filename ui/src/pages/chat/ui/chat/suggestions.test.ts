@@ -4,7 +4,12 @@ import { resolve } from "node:path";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it } from "vitest";
 import { setLocale, t } from "@/shared/i18n";
-import { liveSuggestionsFrom, STATIC_SUGGESTION_KEYS, suggestionIcon } from "./suggestions";
+import {
+  liveSuggestionsFrom,
+  STATIC_SUGGESTION_KEYS,
+  suggestionIcon,
+  templateSuggestionsFrom,
+} from "./suggestions";
 
 afterEach(() => flush(() => setLocale("en-US")));
 
@@ -36,7 +41,7 @@ describe("empty-chat suggestions", () => {
     }
   });
 
-  it("accepts only a Model answer with three non-empty suggestions", () => {
+  it("accepts a Model answer with three suggestions and a template answer with one to three", () => {
     expect(
       liveSuggestionsFrom({
         suggestions: ["Plan the launch checklist", "Tidy the local files", "Set a weekly check-in"],
@@ -47,11 +52,57 @@ describe("empty-chat suggestions", () => {
     // copy untouched.
     expect(liveSuggestionsFrom({ suggestions: ["a", "b", "c"] })).toBeNull();
     expect(liveSuggestionsFrom({ suggestions: ["a", "b", "c"], from_model: false })).toBeNull();
+    expect(
+      liveSuggestionsFrom({
+        suggestions: ["Plan the launch checklist", "Tidy the local files", "Set a weekly check-in"],
+        from_model: false,
+        from_template: true,
+      }),
+    ).toEqual(["Plan the launch checklist", "Tidy the local files", "Set a weekly check-in"]);
+    // An imported Bot's starter prompts may carry one or two entries.
+    expect(liveSuggestionsFrom({ suggestions: ["Only one"], from_template: true })).toEqual([
+      "Only one",
+    ]);
+    expect(liveSuggestionsFrom({ suggestions: ["First", "Second"], from_template: true })).toEqual([
+      "First",
+      "Second",
+    ]);
+    expect(
+      liveSuggestionsFrom({
+        suggestions: ["  First  ", " Second "],
+        from_template: true,
+      }),
+    ).toEqual(["First", "Second"]);
+    expect(liveSuggestionsFrom({ suggestions: [], from_template: true })).toBeNull();
+    expect(
+      liveSuggestionsFrom({ suggestions: ["a", "b", "c", "d"], from_template: true }),
+    ).toBeNull();
+    expect(liveSuggestionsFrom({ suggestions: ["", "Second"], from_template: true })).toBeNull();
     expect(liveSuggestionsFrom({ suggestions: ["a", "b"], from_model: true })).toBeNull();
+    expect(liveSuggestionsFrom({ suggestions: ["a"], from_model: true })).toBeNull();
+    expect(liveSuggestionsFrom({ suggestions: ["a", "b", "c", "d"], from_model: true })).toBeNull();
     expect(liveSuggestionsFrom({ suggestions: ["a", "", "c"], from_model: true })).toBeNull();
     expect(liveSuggestionsFrom({ suggestions: ["a", 2, "c"], from_model: true })).toBeNull();
     expect(liveSuggestionsFrom(null)).toBeNull();
     expect(liveSuggestionsFrom("not an answer")).toBeNull();
+  });
+
+  it("reads a Bot's own starter prompts in order, trimmed, within one to three", () => {
+    expect(templateSuggestionsFrom([" Only one "])).toEqual(["Only one"]);
+    expect(templateSuggestionsFrom(["First", " Second "])).toEqual(["First", "Second"]);
+    expect(templateSuggestionsFrom(["First", "Second", "Third"])).toEqual([
+      "First",
+      "Second",
+      "Third",
+    ]);
+    expect(templateSuggestionsFrom([])).toBeNull();
+    expect(templateSuggestionsFrom(["", "  "])).toBeNull();
+    expect(templateSuggestionsFrom(undefined)).toBeNull();
+    expect(templateSuggestionsFrom(["First", "Second", "Third", "Fourth"])).toEqual([
+      "First",
+      "Second",
+      "Third",
+    ]);
   });
 
   it("leads each starting prompt with the icon for its kind or position", () => {

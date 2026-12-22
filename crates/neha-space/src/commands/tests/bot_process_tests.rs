@@ -111,6 +111,7 @@ mod standing_work {
                 name: "Scout".to_owned(),
                 computer: Id::new(),
                 chat,
+                starter_prompts: Vec::new(),
                 created: Timestamp::UNIX_EPOCH,
                 full_access: false,
                 grants: Vec::new(),

@@ -143,6 +143,59 @@ async fn run_import(
     computer: Option<Id>,
     plugins: Option<Vec<&str>>,
 ) -> Result<Outcome, ApiError> {
+    run_import_source(
+        space,
+        account,
+        command,
+        fingerprint,
+        Some(file),
+        None,
+        name,
+        computer,
+        plugins,
+    )
+    .await
+}
+
+/// Runs the import command handler with a URL source.
+#[allow(clippy::too_many_arguments)]
+async fn run_import_url(
+    space: &TestSpace,
+    account: &Account,
+    command: Id,
+    fingerprint: &str,
+    url: String,
+    name: Option<String>,
+    computer: Option<Id>,
+    plugins: Option<Vec<&str>>,
+) -> Result<Outcome, ApiError> {
+    run_import_source(
+        space,
+        account,
+        command,
+        fingerprint,
+        None,
+        Some(url),
+        name,
+        computer,
+        plugins,
+    )
+    .await
+}
+
+/// Runs the import command handler with the exact source fields given.
+#[allow(clippy::too_many_arguments)]
+async fn run_import_source(
+    space: &TestSpace,
+    account: &Account,
+    command: Id,
+    fingerprint: &str,
+    file: Option<String>,
+    url: Option<String>,
+    name: Option<String>,
+    computer: Option<Id>,
+    plugins: Option<Vec<&str>>,
+) -> Result<Outcome, ApiError> {
     super::super::bot_template_import::bot_template_import(
         &space.context(),
         account,
@@ -150,6 +203,7 @@ async fn run_import(
         fingerprint.to_owned(),
         BotTemplateImport {
             file,
+            url,
             name,
             computer,
             plugins: plugins.map(|plugins| plugins.into_iter().map(str::to_owned).collect()),
@@ -249,6 +303,7 @@ async fn an_import_creates_the_bot_with_guidelines_skills_and_no_extra_authority
         assert_eq!(bot_view.chat, chat);
         assert_eq!(bot_view.computer, computer);
         assert_eq!(bot_view.workspace_dir.as_deref(), Some("Cart"));
+        assert_eq!(bot_view.starter_prompts, vec!["Find a laptop".to_owned()]);
         assert_eq!(state.chats[&chat].bot, bot);
         assert_eq!(state.chats[&chat].owner, owner.id);
         assert_eq!(state.computers[&computer].owner, owner.id);
@@ -360,6 +415,7 @@ async fn an_import_creates_the_bot_with_guidelines_skills_and_no_extra_authority
     assert_eq!(created.chat, chat);
     assert_eq!(created.model, None);
     assert_eq!(created.thinking, None);
+    assert_eq!(created.starter_prompts, vec!["Find a laptop".to_owned()]);
 
     let first_rule: MemoryAdded = serde_json::from_value(events[3].data.clone()).unwrap();
     assert_eq!(first_rule.kind, MemoryKind::Rule);
@@ -956,4 +1012,310 @@ async fn a_failed_import_rolls_back_its_created_computer_workspace() {
     let state = space.plane.state.read().unwrap();
     assert!(state.bots.is_empty());
     assert!(state.computers.is_empty());
+}
+
+#[tokio::test]
+async fn an_import_from_a_public_template_link_creates_the_bot_without_storing_a_template() {
+    let (mut space, owner, _member) = space_with_users().await;
+    allow_loopback_template_fetch(&mut space);
+    let template = json!({
+        "format": "neha-bot-template",
+        "version": 1,
+        "name": "Cart",
+        "description": "Shopping helper.",
+        "guidelines": ["Prefer local pickup."],
+        "starter_prompts": ["Find a laptop"],
+        "skills": [{
+            "name": "price-check",
+            "description": "Compare prices.",
+            "body": "Compare listings."
+        }],
+    });
+    let bytes = serde_json::to_vec(&template).unwrap();
+    let canonical = neha::template::parse_bot_template(&bytes)
+        .unwrap()
+        .to_canonical_bytes()
+        .unwrap();
+    let server = FakeTemplateOrigin::serving(bytes).await;
+    let url = format!("{}/t/token-value", server.origin);
+    let command = Id::new();
+    let outcome = run_import_url(&space, &owner, command, "import-url", url, None, None, None)
+        .await
+        .unwrap();
+    let result = outcome.result.clone();
+    let bot: Id = serde_json::from_value(result["bot"].clone()).unwrap();
+    assert_eq!(result["name"], json!("Cart"));
+    assert_eq!(result["warnings"], json!([]));
+    assert_eq!(result["enabled_plugins"], json!([]));
+    assert_eq!(result["skipped_plugins"], json!([]));
+    assert_eq!(
+        server.requests(),
+        ["/t/token-value"],
+        "the import fetches the link once"
+    );
+    assert!(
+        stored_bot_templates(&space).is_empty(),
+        "a URL import uses the fetched template without storing a bot-templates object"
+    );
+    assert_eq!(
+        space
+            .plane
+            .blobs
+            .get_bot_template(&neha::blob::digest(&canonical))
+            .await
+            .unwrap(),
+        None,
+        "no canonical template object is stored for a URL import"
+    );
+    {
+        let state = space.plane.state.read().unwrap();
+        let bot_view = &state.bots[&bot];
+        assert_eq!(bot_view.owner, owner.id);
+        assert_eq!(bot_view.name, "Cart");
+        assert_eq!(bot_view.description.as_deref(), Some("Shopping helper."));
+        assert_eq!(bot_view.starter_prompts, vec!["Find a laptop".to_owned()]);
+        assert_eq!(bot_view.skills.len(), 1);
+        assert!(state.rules.is_empty());
+        assert!(state.standing_work.is_empty());
+        assert!(state.vault.is_empty());
+    }
+    let memories = space
+        .plane
+        .store
+        .reader()
+        .bot_memories(bot, true)
+        .await
+        .unwrap();
+    let guidelines: Vec<&str> = memories
+        .iter()
+        .filter(|entry| !entry.superseded)
+        .map(|entry| entry.text.as_str())
+        .collect();
+    assert_eq!(guidelines, vec!["Prefer local pickup."]);
+    let events = command_events(&space, command).await;
+    assert!(
+        events
+            .iter()
+            .any(|event| event.kind == EventKind::BotCreated)
+    );
+    let created = events
+        .iter()
+        .find(|event| event.kind == EventKind::BotCreated)
+        .and_then(|event| {
+            serde_json::from_value::<neha::record::BotCreated>(event.data.clone()).ok()
+        })
+        .expect("the BotCreated event");
+    assert_eq!(created.starter_prompts, vec!["Find a laptop".to_owned()]);
+}
+
+#[tokio::test]
+async fn an_import_from_a_public_template_link_refuses_hard_blocked_and_invalid_templates() {
+    let (mut space, owner, _member) = space_with_users().await;
+    allow_loopback_template_fetch(&mut space);
+    let secret = "sk-proj-Abc123defGHI456jkl";
+
+    let hard = json!({
+        "format": "neha-bot-template",
+        "version": 1,
+        "name": "Leaky",
+        "description": "Leaky helper.",
+        "guidelines": [format!("Call the API with {secret} for answers.")],
+    });
+    let hard_bytes = serde_json::to_vec(&hard).unwrap();
+    let hard_canonical = neha::template::parse_bot_template(&hard_bytes)
+        .unwrap()
+        .to_canonical_bytes()
+        .unwrap();
+    let hard_server = FakeTemplateOrigin::serving(hard_bytes).await;
+    let before = space.plane.store.last_seq().await.unwrap();
+    let error = refused(
+        run_import_url(
+            &space,
+            &owner,
+            Id::new(),
+            "import-url-hard-blocked",
+            format!("{}/t/token-value", hard_server.origin),
+            None,
+            None,
+            None,
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    let message = error.message();
+    assert!(
+        message.starts_with("the template carries credentials at "),
+        "{message}"
+    );
+    assert!(message.contains("guidelines[0]"), "{message}");
+    assert!(!message.contains(secret), "{message}");
+    assert_eq!(space.plane.store.last_seq().await.unwrap(), before);
+    assert_eq!(hard_server.requests(), ["/t/token-value"]);
+    assert!(stored_bot_templates(&space).is_empty());
+    assert_eq!(
+        space
+            .plane
+            .blobs
+            .get_bot_template(&neha::blob::digest(&hard_canonical))
+            .await
+            .unwrap(),
+        None
+    );
+
+    let invalid = format!("not a template {secret}").into_bytes();
+    let invalid_server = FakeTemplateOrigin::serving(invalid).await;
+    let error = refused(
+        run_import_url(
+            &space,
+            &owner,
+            Id::new(),
+            "import-url-invalid",
+            format!("{}/t/token-value", invalid_server.origin),
+            None,
+            None,
+            None,
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert!(error.message().starts_with("the template is not valid:"));
+    assert!(!error.message().contains(secret));
+    assert_eq!(space.plane.store.last_seq().await.unwrap(), before);
+    assert_eq!(invalid_server.requests(), ["/t/token-value"]);
+    assert!(stored_bot_templates(&space).is_empty());
+    let state = space.plane.state.read().unwrap();
+    assert!(state.bots.is_empty());
+    assert!(state.chats.is_empty());
+    assert!(state.computers.is_empty());
+}
+
+#[tokio::test]
+async fn an_import_from_a_public_template_link_maps_gone_and_unreachable_links() {
+    let (mut space, owner, _member) = space_with_users().await;
+    allow_loopback_template_fetch(&mut space);
+    let before = space.plane.store.last_seq().await.unwrap();
+    let unreachable = "This link cannot be fetched from this Space. Open it in a browser, download the .neha-bot file, and upload it here instead.";
+    for status in [404, 410] {
+        let server = FakeTemplateOrigin::status(status).await;
+        let error = refused(
+            run_import_url(
+                &space,
+                &owner,
+                Id::new(),
+                &format!("import-url-gone-{status}"),
+                format!("{}/t/token-value", server.origin),
+                None,
+                None,
+                None,
+            )
+            .await,
+        );
+        assert_eq!(error.code(), ErrorCode::NotFound, "status {status}");
+        assert_eq!(
+            error.message(),
+            "This template link is no longer available."
+        );
+        assert_eq!(server.requests(), ["/t/token-value"]);
+    }
+    let closing = FakeTemplateOrigin::closing().await;
+    let error = refused(
+        run_import_url(
+            &space,
+            &owner,
+            Id::new(),
+            "import-url-unreachable",
+            format!("{}/t/token-value", closing.origin),
+            None,
+            None,
+            None,
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert_eq!(error.message(), unreachable);
+    assert_eq!(closing.requests(), ["/t/token-value"]);
+
+    let untouched = FakeTemplateOrigin::serving(
+        serde_json::to_vec(&json!({
+            "format": "neha-bot-template",
+            "version": 1,
+            "name": "Cart",
+            "description": "Shopping helper.",
+        }))
+        .unwrap(),
+    )
+    .await;
+    for url in ["not a url", "ftp://pages.example.com/t/token"] {
+        let error = refused(
+            run_import_url(
+                &space,
+                &owner,
+                Id::new(),
+                "import-url-malformed",
+                url.to_owned(),
+                None,
+                None,
+                None,
+            )
+            .await,
+        );
+        assert_eq!(error.code(), ErrorCode::InvalidArgument, "{url}");
+        assert_eq!(error.message(), unreachable, "{url}");
+    }
+    assert!(untouched.requests().is_empty());
+    assert_eq!(space.plane.store.last_seq().await.unwrap(), before);
+    assert!(stored_bot_templates(&space).is_empty());
+    let state = space.plane.state.read().unwrap();
+    assert!(state.bots.is_empty());
+    assert!(state.computers.is_empty());
+}
+
+#[tokio::test]
+async fn an_import_refuses_requests_without_exactly_one_template_source() {
+    let (space, owner, _member) = space_with_users().await;
+    let before = space.plane.store.last_seq().await.unwrap();
+    let needs_one = "a template request needs either a file or a URL";
+    let both = "a template request takes either a file or a URL, not both";
+    for (file, url) in [
+        (None, None),
+        (Some(String::new()), None),
+        (None, Some("   ".to_owned())),
+    ] {
+        let error = refused(
+            run_import_source(
+                &space,
+                &owner,
+                Id::new(),
+                "import-source-empty",
+                file,
+                url,
+                None,
+                None,
+                None,
+            )
+            .await,
+        );
+        assert_eq!(error.code(), ErrorCode::InvalidArgument);
+        assert_eq!(error.message(), needs_one);
+    }
+    let error = refused(
+        run_import_source(
+            &space,
+            &owner,
+            Id::new(),
+            "import-source-both",
+            Some("a".repeat(64)),
+            Some("https://pages.example.com/t/token".to_owned()),
+            None,
+            None,
+            None,
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+    assert_eq!(error.message(), both);
+    assert_eq!(space.plane.store.last_seq().await.unwrap(), before);
+    assert!(stored_bot_templates(&space).is_empty());
+    let state = space.plane.state.read().unwrap();
+    assert!(state.bots.is_empty());
 }

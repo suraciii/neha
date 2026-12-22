@@ -1,16 +1,26 @@
 import { describe, expect, it, vi } from "vitest";
-import type { Card, Commands } from "@/shared/api";
+import { ApiError, type Card, type Commands } from "@/shared/api";
 import {
   BOT_TEMPLATE_CARD_KIND,
   type BotTemplate,
   botTemplateCardReference,
   botTemplateImport,
+  botTemplatePublish,
+  botTemplateRevoke,
+  botTemplateStatus,
+  botTemplateUrlError,
   buildEditedBotTemplate,
   canShareTemplateNow,
+  deriveBotTemplateCardState,
+  latestDraftTemplateIsPublished,
   latestDraftTemplateMessageId,
   parseBotTemplateBytes,
   parseBotTemplateValue,
+  previewBotTemplate,
   serializeBotTemplate,
+  templateLinkIsActive,
+  templateLinkIsRevoked,
+  templateLinkKind,
 } from "./botTemplate";
 
 const DIGEST = "a".repeat(64);
@@ -189,6 +199,227 @@ describe("template commands", () => {
         plugins: ["office"],
       },
     });
+  });
+
+  it("sends one explicit preview source and keeps the string form as a file", async () => {
+    const calls: { name: string; args: Record<string, unknown> }[] = [];
+    const command = vi.fn(async (name: string, args: Record<string, unknown>) => {
+      calls.push({ name, args });
+      return { file: DIGEST };
+    });
+    const commands = { command } as unknown as Commands;
+    const url = "https://pages.example/t/token-1";
+
+    await previewBotTemplate(commands, DIGEST);
+    await previewBotTemplate(commands, { file: DIGEST });
+    await previewBotTemplate(commands, { url });
+
+    expect(calls).toEqual([
+      { name: "bot_template_preview", args: { file: DIGEST } },
+      { name: "bot_template_preview", args: { file: DIGEST } },
+      { name: "bot_template_preview", args: { url } },
+    ]);
+  });
+
+  it("sends an explicit url in an import payload", async () => {
+    const calls: { name: string; args: Record<string, unknown> }[] = [];
+    const command = vi.fn(async (name: string, args: Record<string, unknown>) => {
+      calls.push({ name, args });
+      return {
+        bot: "b1",
+        chat: "h1",
+        computer: "p1",
+        name: "Cart",
+        warnings: [],
+        enabled_plugins: [],
+        skipped_plugins: [],
+      };
+    });
+    const commands = { command } as unknown as Commands;
+
+    await botTemplateImport(commands, {
+      url: "https://pages.example/t/token-1",
+      name: "Cart Copy",
+      plugins: [],
+    });
+
+    expect(calls[0]).toEqual({
+      name: "bot_template_import",
+      args: {
+        url: "https://pages.example/t/token-1",
+        name: "Cart Copy",
+        plugins: [],
+      },
+    });
+  });
+});
+
+describe("URL preview failures", () => {
+  it("maps a gone link, sanitized template refusals, and every other failure", () => {
+    expect(botTemplateUrlError(new ApiError(404, "not_found", "gone"))).toEqual({
+      kind: "unavailable",
+    });
+    expect(
+      botTemplateUrlError(
+        new ApiError(400, "invalid_argument", "the template carries credentials at guidelines[0]"),
+      ),
+    ).toEqual({
+      kind: "invalid",
+      message: "the template carries credentials at guidelines[0]",
+    });
+    expect(
+      botTemplateUrlError(
+        new ApiError(400, "invalid_argument", "the template is not valid: name is required"),
+      ),
+    ).toEqual({ kind: "invalid", message: "the template is not valid: name is required" });
+    expect(
+      botTemplateUrlError(
+        new ApiError(
+          400,
+          "invalid_argument",
+          "This link cannot be fetched from this Space. Open it in a browser, download the .neha-bot file, and upload it here instead.",
+        ),
+      ),
+    ).toEqual({ kind: "unreachable" });
+    expect(botTemplateUrlError(new ApiError(403, "forbidden", "no"))).toEqual({
+      kind: "unreachable",
+    });
+    expect(botTemplateUrlError(new Error("offline"))).toEqual({ kind: "unreachable" });
+  });
+});
+
+describe("public template link state", () => {
+  const terminal = {
+    mode: "draft" as const,
+    summary: reference().summary,
+    file: DIGEST,
+    size: 2048,
+    excluded_notes: 0,
+    excluded_plugins: 0,
+  };
+  const active = {
+    bot: "b1",
+    url: "https://pages.example/t/token-1",
+    published_at: "2026-01-02T03:04:00.000Z",
+    updated_at: "2026-01-02T03:04:00.000Z",
+    snapshot: DIGEST,
+  };
+  const otherSnapshot = { ...active, snapshot: "b".repeat(64) };
+  const revoked = {
+    bot: "b1",
+    published_at: "2026-01-02T03:04:00.000Z",
+    updated_at: "2026-01-03T03:04:00.000Z",
+    revoked_at: "2026-01-03T03:04:00.000Z",
+  };
+  const never = { bot: "b1" };
+
+  it("classifies status answers into active, revoked, never-published, and unknown", () => {
+    expect(templateLinkKind(active)).toBe("active");
+    expect(templateLinkKind(revoked)).toBe("revoked");
+    expect(templateLinkKind(never)).toBe("none");
+    expect(templateLinkKind(undefined)).toBe("unknown");
+    expect(templateLinkKind(null)).toBe("unknown");
+    expect(templateLinkIsActive(active)).toBe(true);
+    expect(templateLinkIsRevoked(revoked)).toBe(true);
+    expect(templateLinkIsActive(revoked)).toBe(false);
+    expect(templateLinkIsRevoked(active)).toBe(false);
+  });
+
+  it("derives the Card state from the shared status, ownership, and serving flag", () => {
+    const base = {
+      reference: terminal,
+      latest: true,
+      publicPagesEnabled: true,
+      owned: true,
+    };
+    expect(deriveBotTemplateCardState({ ...base, link: never })).toEqual({
+      status: "draft",
+      action: "publish",
+    });
+    expect(deriveBotTemplateCardState({ ...base, link: active })).toEqual({
+      status: "published",
+      action: "download",
+    });
+    expect(deriveBotTemplateCardState({ ...base, link: otherSnapshot })).toEqual({
+      status: "draft",
+      action: "update",
+    });
+    expect(deriveBotTemplateCardState({ ...base, link: revoked })).toEqual({
+      status: "revoked",
+      action: "download",
+    });
+    // A Local or non-serving Space, another reader, a missing status, and an
+    // older draft keep the PR1 reading whatever the link says.
+    for (const fallback of [
+      { ...base, publicPagesEnabled: false, link: active },
+      { ...base, owned: false, link: active },
+      { ...base, link: undefined },
+      { ...base, latest: false, link: active },
+    ]) {
+      expect(deriveBotTemplateCardState(fallback)).toEqual({
+        status: fallback.latest === false ? "replaced" : "draft",
+        action: "download",
+      });
+    }
+    expect(
+      deriveBotTemplateCardState({
+        ...base,
+        reference: { ...terminal, mode: "import" },
+        link: active,
+      }),
+    ).toEqual({ status: "import", action: "download" });
+  });
+
+  it("treats only a published newest draft as free to re-curate", () => {
+    const draft = { id: "m1", card: cardOf(reference({ file: DIGEST })) };
+    const newer = { id: "m2", card: cardOf(reference({ file: "b".repeat(64) })) };
+    const base = { publicPagesEnabled: true, link: active };
+    expect(latestDraftTemplateIsPublished({ ...base, messages: [draft] })).toBe(true);
+    expect(
+      latestDraftTemplateIsPublished({ ...base, publicPagesEnabled: false, messages: [draft] }),
+    ).toBe(false);
+    expect(
+      latestDraftTemplateIsPublished({ ...base, link: otherSnapshot, messages: [draft] }),
+    ).toBe(false);
+    expect(latestDraftTemplateIsPublished({ ...base, link: revoked, messages: [draft] })).toBe(
+      false,
+    );
+    expect(latestDraftTemplateIsPublished({ ...base, link: undefined, messages: [draft] })).toBe(
+      false,
+    );
+    // The newest draft decides: a newer unpublished draft blocks even while an
+    // older draft matches the live snapshot.
+    expect(latestDraftTemplateIsPublished({ ...base, messages: [draft, newer] })).toBe(false);
+    // An import Card is not a draft and never takes part in the rule.
+    expect(
+      latestDraftTemplateIsPublished({
+        ...base,
+        messages: [{ id: "m3", card: cardOf(reference({ mode: "import" })) }],
+      }),
+    ).toBe(false);
+  });
+});
+
+describe("public template link commands", () => {
+  it("sends explicit publish, status, and revoke payloads", async () => {
+    const calls: { name: string; args: Record<string, unknown> }[] = [];
+    const command = vi.fn(async (name: string, args: Record<string, unknown>) => {
+      calls.push({ name, args });
+      if (name === "bot_template_publish") return { bot: "b1" };
+      if (name === "bot_template_status") return { bot: "b1" };
+      return { bot: "b1", revoked: true };
+    });
+    const commands = { command } as unknown as Commands;
+
+    await botTemplatePublish(commands, { bot: "b1", file: DIGEST });
+    await botTemplateStatus(commands, { bot: "b1" });
+    await botTemplateRevoke(commands, { bot: "b1" });
+
+    expect(calls).toEqual([
+      { name: "bot_template_publish", args: { bot: "b1", file: DIGEST } },
+      { name: "bot_template_status", args: { bot: "b1" } },
+      { name: "bot_template_revoke", args: { bot: "b1" } },
+    ]);
   });
 });
 
