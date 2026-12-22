@@ -132,13 +132,28 @@ pub(crate) async fn apply_invitation_landing(
                 Grant::Board
             }
             LANDING_KIND_GROUP => {
-                if !state.groups.contains_key(&id) {
+                let Some(group) = state.groups.get(&id) else {
                     return Ok(());
-                }
+                };
                 let manages = state
                     .group_role(id, inviter.id)
                     .is_some_and(|role| role.includes(GroupRole::Manage));
-                if !manages || state.group_role(id, invitee.id).is_some() {
+                if !manages {
+                    return Ok(());
+                }
+                // An explicit membership record is the Group's own answer and an
+                // invitation never rewrites or widens it, so an existing Read
+                // Grant stays Read. Only someone with no explicit record and no
+                // Post through Everyone (or a private Group's None) receives the
+                // minimal Post Grant here.
+                let holds_explicit = group
+                    .members
+                    .iter()
+                    .any(|member| member.member == GroupMemberRef::User { id: invitee.id });
+                let reaches_post = state
+                    .group_role(id, invitee.id)
+                    .is_some_and(|role| role.includes(GroupRole::Post));
+                if holds_explicit || reaches_post {
                     return Ok(());
                 }
                 Grant::Group

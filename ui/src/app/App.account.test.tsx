@@ -367,8 +367,12 @@ describe("Settings Account", () => {
     expect(within(sessionRow(view, "Firefox")).queryByRole("button")).toBeNull();
     expect(sessionsPanel(view).querySelector("#settings-account-current-session")).toBeTruthy();
     await waitFor(() =>
-      expect(element(view, ".dialog__note").textContent).toBe("Session signed out"),
+      expect(within(sessionsPanel(view)).getByRole("status").textContent).toBe(
+        "Signed out Firefox 1",
+      ),
     );
+    // The success lives beside the Sessions list, not in the dialog's own note.
+    expect(view.baseElement.querySelector(".dialog__note")).toBeNull();
   });
 
   it("keeps a session and explains when its sign-out is refused", async () => {

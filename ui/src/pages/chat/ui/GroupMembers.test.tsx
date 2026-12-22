@@ -112,6 +112,10 @@ function renderLiveMembers(
     soloLocal?: boolean;
     onChange?: (member: Group["members"][number]["member"], add: boolean) => Promise<string | null>;
     onChangeGrant?: (principal: GroupPrincipal, role: GroupRole | null) => Promise<string | null>;
+    onChangeSubscription?: (
+      bot: string,
+      subscription: "mentions" | "new_threads",
+    ) => Promise<string | null>;
   } = {},
 ) {
   const [group, setGroup] = createSignal(initial);
@@ -123,7 +127,12 @@ function renderLiveMembers(
     async (_principal: GroupPrincipal, _role: GroupRole | null) => null as string | null,
   );
   if (options.onChangeGrant) onChangeGrant.mockImplementation(options.onChangeGrant);
-  const onChangeSubscription = vi.fn(async () => null as string | null);
+  const onChangeSubscription = vi.fn(
+    async (_bot: string, _subscription: "mentions" | "new_threads") => null as string | null,
+  );
+  if (options.onChangeSubscription) {
+    onChangeSubscription.mockImplementation(options.onChangeSubscription);
+  }
   const view = render(() => (
     <GroupMembers
       account={options.viewer ?? account}
@@ -148,6 +157,14 @@ function deferred<T>() {
     resolve = done;
   });
   return { promise, resolve };
+}
+
+// Lets the sheet's one deferred focus return run before a focus assertion.
+function nextFrame(): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => resolve());
+    else setTimeout(resolve, 0);
+  });
 }
 
 describe("GroupMembers", () => {
@@ -1317,5 +1334,202 @@ describe("GroupMembers", () => {
     expect(trigger.isConnected).toBe(true);
     await waitFor(() => expect(trigger.disabled).toBe(false));
     expect(onChangeGrant).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns focus to the refreshed role trigger after a successful role change", async () => {
+    const initial: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Design",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "manage" },
+        { member: { kind: "user", id: "u2" }, role: "read" },
+      ],
+      status: "idle",
+      active_runs: [],
+    } as Group;
+    const { setGroup, onChangeGrant, view } = renderLiveMembers(initial, {
+      users: [users[0]!, grace],
+      onChangeGrant: async (principal, role) => {
+        if (principal.kind === "user" && principal.id === "u2" && role === "manage") {
+          setGroup((known) => ({
+            ...known,
+            members: known.members.map((member) =>
+              member.member.kind === "user" && member.member.id === "u2"
+                ? { ...member, role: "manage" }
+                : member,
+            ),
+          }));
+        }
+        return null;
+      },
+    });
+    const before = within(document.body).getByRole<HTMLButtonElement>("button", {
+      name: t("group.members.roleFor", { name: "Grace" }),
+    });
+    expect(before.textContent).toContain(t("group.role.read"));
+    before.focus();
+    flush(() => fireEvent.click(before));
+    const manage = await waitFor(() =>
+      within(document.body).getByRole("menuitem", {
+        name: new RegExp(`^${t("group.role.manage")}`),
+      }),
+    );
+    flush(() => fireEvent.click(manage));
+    await waitFor(() =>
+      expect(onChangeGrant).toHaveBeenCalledWith({ kind: "user", id: "u2" }, "manage"),
+    );
+    let after: HTMLButtonElement | undefined;
+    await waitFor(() => {
+      after = within(document.body).getByRole<HTMLButtonElement>("button", {
+        name: t("group.members.roleFor", { name: "Grace" }),
+      });
+      expect(after).not.toBe(before);
+      expect(after.textContent).toContain(t("group.role.manage"));
+    });
+    await waitFor(() => expect(document.activeElement).toBe(after));
+    expect(before.isConnected).toBe(false);
+    view.unmount();
+  });
+
+  it("returns focus to the refreshed Bot subscription select after a successful change", async () => {
+    const scout = botOf("bot-1", "Scout");
+    const initial: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Design",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "manage" },
+        {
+          member: { kind: "bot", id: "bot-1" },
+          role: "post",
+          added_by: "u1",
+          subscription: "mentions",
+        },
+      ],
+      status: "idle",
+      active_runs: [],
+    } as Group;
+    const { setGroup, onChangeSubscription, view } = renderLiveMembers(initial, {
+      users: [users[0]!],
+      bots: [scout],
+      onChangeSubscription: async (bot, subscription) => {
+        if (bot === "bot-1" && subscription === "new_threads") {
+          setGroup((known) => ({
+            ...known,
+            members: known.members.map((member) =>
+              member.member.kind === "bot" && member.member.id === "bot-1"
+                ? { ...member, subscription: "new_threads" }
+                : member,
+            ),
+          }));
+        }
+        return null;
+      },
+    });
+    const before = within(document.body).getByRole<HTMLSelectElement>("combobox", {
+      name: t("group.members.subscriptionFor", { name: "Scout" }),
+    });
+    expect(before.value).toBe("mentions");
+    before.focus();
+    flush(() => fireEvent.change(before, { target: { value: "new_threads" } }));
+    await waitFor(() => expect(onChangeSubscription).toHaveBeenCalledWith("bot-1", "new_threads"));
+    let after: HTMLSelectElement | undefined;
+    await waitFor(() => {
+      after = within(document.body).getByRole<HTMLSelectElement>("combobox", {
+        name: t("group.members.subscriptionFor", { name: "Scout" }),
+      });
+      expect(after).not.toBe(before);
+      expect(after.value).toBe("new_threads");
+    });
+    await waitFor(() => expect(document.activeElement).toBe(after));
+    expect(before.isConnected).toBe(false);
+    view.unmount();
+  });
+
+  it("does not pull focus back when a subscription or role change is refused", async () => {
+    const subscription = deferred<string | null>();
+    const role = deferred<string | null>();
+    const scout = botOf("bot-1", "Scout");
+    const initial: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Design",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "manage" },
+        { member: { kind: "user", id: "u2" }, role: "read" },
+        {
+          member: { kind: "bot", id: "bot-1" },
+          role: "post",
+          added_by: "u1",
+          subscription: "mentions",
+        },
+      ],
+      status: "idle",
+      active_runs: [],
+    } as Group;
+    const { onChangeGrant, onChangeSubscription, view } = renderLiveMembers(initial, {
+      users: [users[0]!, grace],
+      bots: [scout],
+      onChangeGrant: async () => role.promise,
+      onChangeSubscription: async () => subscription.promise,
+    });
+    const threads = within(document.body).getByRole<HTMLButtonElement>("button", {
+      name: t("group.threads.label"),
+    });
+
+    // A refused Bot subscription keeps the reader's moved keyboard.
+    const select = within(document.body).getByRole<HTMLSelectElement>("combobox", {
+      name: t("group.members.subscriptionFor", { name: "Scout" }),
+    });
+    select.focus();
+    flush(() => fireEvent.change(select, { target: { value: "new_threads" } }));
+    await waitFor(() => expect(onChangeSubscription).toHaveBeenCalledWith("bot-1", "new_threads"));
+    await waitFor(() => expect(select.disabled).toBe(true));
+    threads.focus();
+    expect(document.activeElement).toBe(threads);
+    subscription.resolve("Only a Group manager sets a subscription.");
+    await waitFor(() =>
+      expect(document.querySelector(".group-sheet [role=alert]")?.textContent).toBe(
+        "Only a Group manager sets a subscription.",
+      ),
+    );
+    await waitFor(() => expect(select.disabled).toBe(false));
+    await nextFrame();
+    expect(document.activeElement).toBe(threads);
+    expect(select.value).toBe("mentions");
+
+    // A refused role change from the menu likewise leaves the keyboard there.
+    const trigger = within(document.body).getByRole<HTMLButtonElement>("button", {
+      name: t("group.members.roleFor", { name: "Grace" }),
+    });
+    trigger.focus();
+    flush(() => fireEvent.click(trigger));
+    const manage = await waitFor(() =>
+      within(document.body).getByRole("menuitem", {
+        name: new RegExp(`^${t("group.role.manage")}`),
+      }),
+    );
+    flush(() => fireEvent.click(manage));
+    await waitFor(() =>
+      expect(onChangeGrant).toHaveBeenCalledWith({ kind: "user", id: "u2" }, "manage"),
+    );
+    await waitFor(() => expect(trigger.disabled).toBe(true));
+    threads.focus();
+    expect(document.activeElement).toBe(threads);
+    role.resolve("Only a Group manager sets a role.");
+    await waitFor(() =>
+      expect(document.querySelector(".group-sheet [role=alert]")?.textContent).toBe(
+        "Only a Group manager sets a role.",
+      ),
+    );
+    await waitFor(() => expect(trigger.disabled).toBe(false));
+    await nextFrame();
+    expect(document.activeElement).toBe(threads);
+    expect(trigger.textContent).toContain(t("group.role.read"));
+    view.unmount();
   });
 });

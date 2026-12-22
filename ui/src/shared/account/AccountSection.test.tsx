@@ -1243,6 +1243,7 @@ describe("AccountSection sessions", () => {
     busy?: boolean;
     surface?: "console" | "local-space";
     soloLocal?: boolean;
+    sessionError?: string | null;
     onRevokeSession?: (session: string) => Promise<boolean>;
     onRevokeOtherSessions?: () => Promise<boolean>;
   }) {
@@ -1282,6 +1283,7 @@ describe("AccountSection sessions", () => {
         sessionsStatus={status()}
         busy={options.busy ?? false}
         error={null}
+        sessionError={options.sessionError ?? null}
         hostIdentity={identity}
         lockedOutIfSignedOut={false}
         onAuthenticatorStart={async () => null}
@@ -1448,29 +1450,32 @@ describe("AccountSection sessions", () => {
     await waitFor(() => expect(onRevokeSession).toHaveBeenCalledWith("other-1"));
   });
 
-  it("numbers identical sessions in sign-in order, avoids a literal collision, and revokes by id", async () => {
-    const { view, onRevokeSession } = renderSessions({
+  it("keeps identical session numbers stable after one signs out, avoids a literal collision, and revokes by id", async () => {
+    const current = currentFixture({
+      name: "Mac Chrome",
+      createdAt: SIGNED_IN - 2_000_000,
+      lastSeen: LAST_SEEN - 2_000_000,
+    });
+    const older = otherSession("old-2", 1, {
+      name: "Mac Chrome",
+      createdAt: SIGNED_IN - 3_000_000,
+      lastSeen: LAST_SEEN - 3_000_000,
+    });
+    const literal = otherSession("literal", 2, {
+      name: "Mac Chrome 1",
+      createdAt: SIGNED_IN - 1_000_000,
+      lastSeen: LAST_SEEN - 1_000_000,
+    });
+    const { view, setSessions, onRevokeSession } = renderSessions({
       sessions: [
         otherSession("old-1", 0, {
           name: "Mac Chrome",
           createdAt: SIGNED_IN - 4_000_000,
           lastSeen: LAST_SEEN - 4_000_000,
         }),
-        otherSession("old-2", 1, {
-          name: "Mac Chrome",
-          createdAt: SIGNED_IN - 3_000_000,
-          lastSeen: LAST_SEEN - 3_000_000,
-        }),
-        currentFixture({
-          name: "Mac Chrome",
-          createdAt: SIGNED_IN - 2_000_000,
-          lastSeen: LAST_SEEN - 2_000_000,
-        }),
-        otherSession("literal", 2, {
-          name: "Mac Chrome 1",
-          createdAt: SIGNED_IN - 1_000_000,
-          lastSeen: LAST_SEEN - 1_000_000,
-        }),
+        older,
+        current,
+        literal,
       ],
     });
     const group = sessionsGroup(view);
@@ -1497,14 +1502,123 @@ describe("AccountSection sessions", () => {
 
     await waitFor(() => expect(onRevokeSession).toHaveBeenCalledWith("old-1"));
     await waitFor(() => expect(otherRows(view)).toHaveLength(2));
+    // Ending Mac Chrome 2 leaves Mac Chrome 3 where it was; the vacated number
+    // is not handed to a remaining row.
     expect(
-      within(group).queryByRole("button", { name: "Session actions for Mac Chrome 3" }),
+      within(group).getByRole("button", { name: "Session actions for Mac Chrome 3" }),
+    ).toBeTruthy();
+    expect(
+      within(group).queryByRole("button", { name: "Session actions for Mac Chrome 2" }),
     ).toBeNull();
     expect(currentRow(view)?.textContent).toContain("Mac Chrome");
+    expect(within(group).getByRole("status").textContent).toBe("Signed out Mac Chrome 2");
+
+    // A duplicate that joins later receives a fresh number, never the vacated one.
+    flush(() =>
+      setSessions([
+        older,
+        current,
+        literal,
+        otherSession("old-3", 3, {
+          name: "Mac Chrome",
+          createdAt: SIGNED_IN - 5_000_000,
+          lastSeen: LAST_SEEN - 5_000_000,
+        }),
+      ]),
+    );
+    await waitFor(() =>
+      expect(
+        within(group).getByRole("button", { name: "Session actions for Mac Chrome 4" }),
+      ).toBeTruthy(),
+    );
+    expect(
+      within(group).getByRole("button", { name: "Session actions for Mac Chrome 3" }),
+    ).toBeTruthy();
+    expect(
+      within(group).queryByRole("button", { name: "Session actions for Mac Chrome 2" }),
+    ).toBeNull();
+  });
+
+  it("lays identical session numbers out again from the current list on a fresh mount", () => {
+    const current = currentFixture({
+      name: "Mac Chrome",
+      createdAt: SIGNED_IN - 2_000_000,
+      lastSeen: LAST_SEEN - 2_000_000,
+    });
+    const older = otherSession("old-2", 1, {
+      name: "Mac Chrome",
+      createdAt: SIGNED_IN - 3_000_000,
+      lastSeen: LAST_SEEN - 3_000_000,
+    });
+    const literal = otherSession("literal", 2, {
+      name: "Mac Chrome 1",
+      createdAt: SIGNED_IN - 1_000_000,
+      lastSeen: LAST_SEEN - 1_000_000,
+    });
+    const first = renderSessions({
+      sessions: [
+        otherSession("old-1", 0, {
+          name: "Mac Chrome",
+          createdAt: SIGNED_IN - 4_000_000,
+          lastSeen: LAST_SEEN - 4_000_000,
+        }),
+        older,
+        current,
+        literal,
+      ],
+    });
+    const group = sessionsGroup(first.view);
+    expect(
+      within(group).getByRole("button", { name: "Session actions for Mac Chrome 3" }),
+    ).toBeTruthy();
+    first.view.unmount();
+
+    // Reopening the Account page starts from the list then present, so the
+    // remaining duplicate closes the gap the ended session left.
+    const second = renderSessions({ sessions: [older, current, literal] });
+    const next = sessionsGroup(second.view);
+    expect(
+      within(next).getByRole("button", { name: "Session actions for Mac Chrome 2" }),
+    ).toBeTruthy();
+    expect(
+      within(next).queryByRole("button", { name: "Session actions for Mac Chrome 3" }),
+    ).toBeNull();
+  });
+
+  it("keeps unnamed duplicate numbers when the language changes", () => {
+    const { view } = renderSessions({
+      sessions: [
+        currentFixture({ name: "This browser" }),
+        otherSession("browser-1", 0, { name: "", kind: "browser" }),
+        otherSession("browser-2", 1, { name: "", kind: "browser" }),
+      ],
+    });
+    const group = sessionsGroup(view);
+
+    expect(
+      within(group).getByRole("button", { name: "Session actions for Browser 1" }),
+    ).toBeTruthy();
+    expect(
+      within(group).getByRole("button", { name: "Session actions for Browser 2" }),
+    ).toBeTruthy();
+    flush(() => setLocale("zh-CN"));
+    expect(within(group).getByRole("button", { name: "管理 浏览器 1 的会话" })).toBeTruthy();
+    expect(within(group).getByRole("button", { name: "管理 浏览器 2 的会话" })).toBeTruthy();
+    expect(within(group).queryByRole("button", { name: "管理 浏览器 3 的会话" })).toBeNull();
+    flush(() => setLocale("en-US"));
+    expect(
+      within(group).getByRole("button", { name: "Session actions for Browser 1" }),
+    ).toBeTruthy();
+    expect(
+      within(group).getByRole("button", { name: "Session actions for Browser 2" }),
+    ).toBeTruthy();
+    expect(
+      within(group).queryByRole("button", { name: "Session actions for Browser 3" }),
+    ).toBeNull();
   });
 
   it("ends only the chosen other session from its menu with no second confirmation", async () => {
-    const { view, onRevokeSession, onNote } = renderSessions({
+    const { view, setStatus, onRevokeSession, onNote } = renderSessions({
       sessions: [
         currentFixture(),
         otherSession("other-1", 0, { name: "laptop", kind: "cli" }),
@@ -1525,9 +1639,20 @@ describe("AccountSection sessions", () => {
     expect(otherRows(view)[0]?.textContent).toContain("Work desktop");
     expect(currentRow(view)?.textContent).toContain("iPhone Safari");
     expect(screen.queryByRole("button", { name: "Sign out others" })).toBeNull();
+    const group = sessionsGroup(view);
     await waitFor(() =>
-      expect(onNote).toHaveBeenLastCalledWith("settings.account.session.signOut.done"),
+      expect(within(group).getByRole("status").textContent).toBe("Signed out laptop"),
     );
+    expect(onNote).toHaveBeenCalledWith(null);
+    expect(onNote).not.toHaveBeenCalledWith("settings.account.session.signOut.done");
+    // The success belongs to the action, not to the list's loading state.
+    flush(() => setStatus("loading"));
+    expect(within(group).getByText("Signed out laptop")).toBeTruthy();
+    flush(() => setStatus("ready"));
+    expect(within(group).getByRole("status").textContent).toBe("Signed out laptop");
+    // A newer error replaces the success.
+    flush(() => setStatus("error"));
+    expect(within(group).queryByText("Signed out laptop")).toBeNull();
   });
 
   it("keeps the session and reports no success when its sign-out fails", async () => {
@@ -1549,6 +1674,7 @@ describe("AccountSection sessions", () => {
     expect(otherRows(view)).toHaveLength(1);
     expect(onNote).toHaveBeenCalledWith(null);
     expect(onNote).not.toHaveBeenCalledWith("settings.account.session.signOut.done");
+    expect(within(sessionsGroup(view)).queryByRole("status")).toBeNull();
   });
 
   it("requires confirmation to sign out two other sessions and keeps the current one", async () => {
@@ -1582,8 +1708,10 @@ describe("AccountSection sessions", () => {
     expect(currentRow(view)?.textContent).toContain("iPhone Safari");
     expect(within(group).getByText("No other sessions.")).toBeTruthy();
     await waitFor(() =>
-      expect(onNote).toHaveBeenLastCalledWith("settings.account.signOut.others.done"),
+      expect(within(group).getByRole("status").textContent).toBe("Signed out 2 other sessions"),
     );
+    expect(onNote).toHaveBeenCalledWith(null);
+    expect(onNote).not.toHaveBeenCalledWith("settings.account.signOut.others.done");
   });
 
   it("keeps the list and the confirmation when signing out other sessions is refused", async () => {
@@ -1604,6 +1732,21 @@ describe("AccountSection sessions", () => {
     expect(otherRows(view)).toHaveLength(2);
     expect(within(group).getByRole("button", { name: "Sign out others" })).toBeTruthy();
     expect(onNote).not.toHaveBeenCalledWith("settings.account.signOut.others.done");
+    expect(within(group).queryByRole("status")).toBeNull();
+  });
+
+  it("shows a session action failure inside the sessions group without claiming success", () => {
+    const { view } = renderSessions({
+      sessions: [currentFixture(), otherSession("other-1", 0, { name: "laptop", kind: "cli" })],
+      sessionError: "The Space cannot complete this request.",
+    });
+    const group = sessionsGroup(view);
+
+    expect(within(group).getByRole("alert").textContent).toBe(
+      "The Space cannot complete this request.",
+    );
+    expect(within(group).queryByRole("status")).toBeNull();
+    expect(within(group).getByRole("button", { name: "Session actions for laptop" })).toBeTruthy();
   });
 
   it("re-checks the count and eligibility while the other-session confirmation is open", async () => {

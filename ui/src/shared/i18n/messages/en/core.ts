@@ -786,7 +786,7 @@ const core = {
   "settings.account.session.lastSeen": "Last seen {time}",
   "settings.account.session.others": "Other sessions",
   "settings.account.session.signOut": "Sign out",
-  "settings.account.session.signOut.done": "Session signed out",
+  "settings.account.session.signOut.done": "Signed out {name}",
   "settings.account.session.signedIn": "Signed in {time}",
   "settings.account.sessions": "Sessions",
   "settings.account.sessions.empty": "No other sessions.",
@@ -804,7 +804,7 @@ const core = {
     "Set a password or passkey under Password & sign-in before signing out this client.",
   "settings.account.signOut.others": "Sign out other sessions",
   "settings.account.signOut.others.confirm": "Sign out others",
-  "settings.account.signOut.others.done": "Other sessions signed out",
+  "settings.account.signOut.others.done": "Signed out {count} other sessions",
   "settings.account.signOut.others.hint":
     "Sign out all {count} other sessions across Spaces? You’ll stay signed in here.",
   "settings.accountDevices": "Devices & security",

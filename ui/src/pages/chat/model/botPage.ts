@@ -240,7 +240,9 @@ export function createBotPage(deps: BotPageDeps) {
 
   // Changes who else may use the Bot. Only the owner's page offers this, and
   // the Space answers with the Bot as its owner sees it, so the page reads the
-  // Bot and the roster again.
+  // Bot and the roster again. The acknowledged command is the save result; a
+  // read an event overtook, a failed read, or a read for a page the User left
+  // never turns the save into a refusal.
   async function updateBotAccess(access: BotAccess): Promise<boolean> {
     const id = pageBot()?.id;
     if (!id) return false;
@@ -248,18 +250,34 @@ export function createBotPage(deps: BotPageDeps) {
     updateSettings({ managing: true, manageError: null });
     try {
       await commands.write("bot_sharing", { bot: id, access });
-      if (gen !== pageGen) return false;
-      const readGen = ++pageReads;
-      const read = await readPage(id);
-      if (gen !== pageGen || readGen !== pageReads) return false;
-      adopt(read, "page");
-      await refreshBots();
-      return true;
     } catch (reason) {
       if (gen !== pageGen) return false;
       updateSettings({ manageError: reason, managing: false });
       return false;
     }
+    // The write landed. The read that follows keeps the sharing answer's
+    // Models on the page; a newer read owns the page when an event overtook it.
+    if (gen === pageGen) {
+      const readGen = ++pageReads;
+      try {
+        const read = await readPage(id);
+        if (gen === pageGen && readGen === pageReads) adopt(read, "page");
+      } catch (reason) {
+        if (gen === pageGen && readGen === pageReads) {
+          updateSettings({ manageError: reason, managing: false });
+        }
+      }
+      if (gen === pageGen) {
+        try {
+          await refreshBots();
+        } catch (reason) {
+          // The write already landed; a failed roster read leaves its note
+          // without turning the accepted save into a refusal.
+          if (gen === pageGen) updateSettings({ manageError: reason });
+        }
+      }
+    }
+    return true;
   }
 
   async function moveBotTo(computer: string) {

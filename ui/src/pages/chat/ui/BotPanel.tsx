@@ -454,10 +454,11 @@ export default function BotPanel(props: BotPanelProps) {
   // the Bot's own id moves the draft and the page: a Bot the Space read again
   // keeps what the User has typed since.
   let shown = untrack(() => props.bot?.id ?? null);
-  // What the Space last confirmed for this Bot. The draft may run ahead of it;
-  // these marks are what a fresh read is compared against, so a server change
-  // (a revoke, another client's save, a reload) moves a clean draft while a
-  // selection the owner has changed stays theirs.
+  // What the Space last confirmed (or this page's last accepted save) for this
+  // Bot. The draft may run ahead of it; these marks are what a fresh read is
+  // compared against, so a server change (a revoke, another client's save, a
+  // reload) moves a clean draft while a selection the owner has changed stays
+  // theirs.
   let accessBaseline: BotAccess = untrack(() =>
     cloneBotAccess(props.bot?.access ?? { kind: "owner_only" as const }),
   );
@@ -473,6 +474,11 @@ export default function BotPanel(props: BotPanelProps) {
   let responseRequest = 0;
   const [accessError, setAccessError] = createSignal(false);
   const [accessPending, setAccessPending] = createSignal(false);
+  // The range the Space accepted from this page's last save. The write is the
+  // save result; the page read that follows may lose to an event or fail, and
+  // the owner still saved. Cleared by a new save, another Bot, or a Space range
+  // that moved elsewhere.
+  const [savedAccess, setSavedAccess] = createSignal<BotAccess | null>(null);
   const [responsePending, setResponsePending] = createSignal(false);
   const [pickerOpen, setPickerOpen] = createSignal(false);
   const [pickerQuery, setPickerQuery] = createSignal("");
@@ -492,6 +498,7 @@ export default function BotPanel(props: BotPanelProps) {
     setAccessPending(false);
     setResponsePending(false);
     setAccessError(false);
+    setSavedAccess(null);
     setPickerOpen(false);
     setPickerQuery("");
     setPickerSelected([]);
@@ -781,6 +788,29 @@ export default function BotPanel(props: BotPanelProps) {
     return !sameBotAccess(chosenAccess(), held, props.bot?.owner);
   }
 
+  // Whether the draft is still the range the Space accepted from this page and
+  // the Space has not moved to another one since.
+  function accessSavedShown(): boolean {
+    const saved = savedAccess();
+    if (saved === null) return false;
+    return sameBotAccess(chosenAccess(), saved, props.bot?.owner);
+  }
+
+  // What the saved status says, in the range the Space accepted. The names are
+  // the ones the owner picked, as the picker showed them.
+  function accessSavedNotice(): string {
+    const saved = savedAccess();
+    if (saved === null) return "";
+    if (saved.kind === "everyone") return t("bot.access.saved.everyone");
+    if (saved.kind === "owner_only") return t("bot.access.saved.ownerOnly");
+    return t("bot.access.saved.named", {
+      names: saved.users.map(userName).join(", "),
+    });
+  }
+
+  // A save request or a page read keeps the loading label until it lands.
+  const accessSaving = () => props.busy || accessPending();
+
   const personalModelInUse = () => {
     const selectedId = draft().model;
     if (selectedId === "") {
@@ -899,14 +929,25 @@ export default function BotPanel(props: BotPanelProps) {
   }
 
   async function saveAccess() {
-    if (props.busy || accessPending() || !accessChanged() || personalModelConflict()) return;
+    if (
+      props.busy ||
+      accessPending() ||
+      !accessChanged() ||
+      accessSavedShown() ||
+      personalModelConflict()
+    ) {
+      return;
+    }
     const access = chosenAccess();
     // A named access that names nobody is the same as the owner alone, and the
     // Space refuses it: the control asks for a name instead.
     if (access.kind === "named" && access.users.length === 0) return;
+    const owner = props.bot?.owner;
+    const heldBefore = cloneBotAccess(props.bot?.access ?? { kind: "owner_only" as const });
     const botId = props.bot?.id;
     const request = ++accessRequest;
     setAccessError(false);
+    setSavedAccess(null);
     setAccessPending(true);
     let saved = false;
     try {
@@ -918,6 +959,21 @@ export default function BotPanel(props: BotPanelProps) {
     setAccessPending(false);
     if (props.bot?.id !== botId) return;
     setAccessError(!saved);
+    if (!saved) return;
+    // The write is the save result, but the page may already show another
+    // range: an event read can have moved the Space while the save was on its
+    // way. Only the range saved or a range the page knew before the save can
+    // have the read that follows the write still on its way or failed.
+    const held = props.bot?.access ?? { kind: "owner_only" as const };
+    if (!sameBotAccess(held, access, owner) && !sameBotAccess(held, heldBefore, owner)) {
+      setSavedAccess(null);
+      return;
+    }
+    // The read after an accepted write may lose to an event or fail. Mark the
+    // accepted range as confirmed so a later read of any earlier range is
+    // recognized as the Space moving, rather than matching the baseline.
+    accessBaseline = cloneBotAccess(access);
+    setSavedAccess(cloneBotAccess(access));
   }
 
   // A Member who leaves the Space, or a fresh Users read, recalculates a named
@@ -974,6 +1030,9 @@ export default function BotPanel(props: BotPanelProps) {
           patch({ access: cloneBotAccess(access) });
         }
         if (error) setAccessError(false);
+        // A range the Space moved to elsewhere is no longer the saved one.
+        const saved = untrack(savedAccess);
+        if (saved !== null && !sameBotAccess(access, saved, owner)) setSavedAccess(null);
       }
       if (responseMode !== responseBaseline) {
         const previous = responseBaseline;
@@ -2068,24 +2127,39 @@ export default function BotPanel(props: BotPanelProps) {
                               })}
                             </p>
                           </Show>
+                          <Show when={accessSavedShown()}>
+                            <p
+                              class="bot-access__saved"
+                              role="status"
+                              aria-live="polite"
+                              data-bot-access-saved
+                            >
+                              <Icon name="check" size="sm" />
+                              {accessSavedNotice()}
+                            </p>
+                          </Show>
                           <div class="bot-section__foot">
                             <Button
                               variant="primary"
                               data-bot-access-save
+                              icon={accessSavedShown() && !accessSaving() ? "check" : undefined}
                               disabled={
                                 props.busy ||
                                 accessPending() ||
                                 !accessChanged() ||
+                                accessSavedShown() ||
                                 personalModelConflict() ||
                                 (draft().access.kind === "named" && namedUsers().length === 0)
                               }
                               onClick={() => void saveAccess()}
                             >
-                              {props.busy || accessPending()
+                              {accessSaving()
                                 ? t("bot.access.saving")
-                                : accessError()
-                                  ? t("bot.access.save.retry")
-                                  : t("bot.access.save")}
+                                : accessSavedShown()
+                                  ? t("bot.access.saved")
+                                  : accessError()
+                                    ? t("bot.access.save.retry")
+                                    : t("bot.access.save")}
                             </Button>
                           </div>
                         </div>

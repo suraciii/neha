@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostAccount, Session } from "@/shared/api";
@@ -153,10 +153,21 @@ function mockLifecycle(options: {
   logoutStatus?: number;
   /** The Sessions the Account page lists; revocations update this list. */
   sessions?: Session[];
+  /** Delays the nth Sessions read, or resolves at once when it returns undefined. */
+  sessionsGate?: (read: number) => Promise<void> | undefined;
+  /** Overrides the Sessions the nth read answers with; defaults to its starting list. */
+  sessionsAnswer?: (read: number, sessions: Session[]) => Session[] | undefined;
+  /** The answer the nth Sessions read gives; 200 by default. */
+  sessionsReadStatus?: (read: number) => number | undefined;
+  /** The answer a Sessions write gives; 204 by default. */
+  sessionsWriteStatus?: (write: "session" | "others", id?: string) => number | undefined;
+  /** The answer an Authenticator enrollment start gives; unset leaves the route unanswered. */
+  authenticatorStartStatus?: number;
 }) {
   let current = options.current;
   let initialized = options.initialized ?? true;
   let sessions = (options.sessions ?? []).map((session) => ({ ...session }));
+  let sessionsReads = 0;
   const pending = options.pending ?? (() => 0);
   let configReads = 0;
   let spacesReads = 0;
@@ -229,14 +240,42 @@ function mockLifecycle(options: {
       });
     }
     if (path === "/api/host/sessions" && method === "GET") {
-      return jsonAnswer(sessions);
+      sessionsReads += 1;
+      const read = sessionsReads;
+      const snapshot = sessions.map((session) => ({ ...session }));
+      const answer = options.sessionsAnswer?.(read, snapshot) ?? snapshot;
+      await options.sessionsGate?.(read);
+      const status = options.sessionsReadStatus?.(read) ?? 200;
+      if (status !== 200) {
+        return jsonAnswer({ code: "internal", message: "the sessions could not be read" }, status);
+      }
+      return jsonAnswer(answer);
+    }
+    if (path === "/api/host/authenticator/start" && method === "POST") {
+      if (options.authenticatorStartStatus !== undefined) {
+        return jsonAnswer(
+          { code: "rate_limited", message: "too many authentication attempts" },
+          options.authenticatorStartStatus,
+        );
+      }
     }
     if (path === "/api/host/sessions/revoke-others" && method === "POST") {
+      const status = options.sessionsWriteStatus?.("others") ?? 204;
+      if (status !== 204) {
+        return jsonAnswer(
+          { code: "internal", message: "the other sessions could not be ended" },
+          status,
+        );
+      }
       sessions = sessions.filter((session) => session.current);
       return new Response(null, { status: 204 });
     }
     if (path.startsWith("/api/host/sessions/") && method === "DELETE") {
       const id = decodeURIComponent(path.slice("/api/host/sessions/".length));
+      const status = options.sessionsWriteStatus?.("session", id) ?? 204;
+      if (status !== 204) {
+        return jsonAnswer({ code: "internal", message: "the session could not be ended" }, status);
+      }
       sessions = sessions.filter((session) => session.id !== id);
       return new Response(null, { status: 204 });
     }
@@ -317,6 +356,14 @@ async function verifyEmailOnAccountPage(view: ReturnType<typeof render>): Promis
   const codeInput = await waitFor(() => view.getByLabelText("Verification code"));
   flush(() => fireEvent.input(codeInput, { target: { value: "123456" } }));
   flush(() => fireEvent.click(view.getByRole("button", { name: "Verify" })));
+}
+
+function sessionsGroup(view: ReturnType<typeof render>): HTMLElement {
+  const group = view.container.querySelector<HTMLElement>(
+    'section[aria-labelledby="settings-account-sessions"]',
+  );
+  if (!group) throw new Error("no Sessions group in the view");
+  return group;
 }
 
 beforeEach(() => {
@@ -429,6 +476,11 @@ describe("ConsoleApp account lifecycle", () => {
       expect(view.queryByRole("button", { name: "Session actions for Mac Chrome 1" })).toBeNull();
       expect(view.getByRole("button", { name: "Session actions for studio" })).toBeTruthy();
     });
+    await waitFor(() =>
+      expect(within(sessionsGroup(view)).getByRole("status").textContent).toBe(
+        "Signed out Mac Chrome 1",
+      ),
+    );
     expect(
       fetchSpy.mock.calls.some(
         ([url, init]) =>
@@ -470,9 +522,344 @@ describe("ConsoleApp account lifecycle", () => {
       ).toBe(true),
     );
     await waitFor(() => expect(view.getByText("No other sessions.")).toBeTruthy());
+    await waitFor(() =>
+      expect(within(sessionsGroup(view)).getByRole("status").textContent).toBe(
+        "Signed out 2 other sessions",
+      ),
+    );
     expect(view.queryByRole("button", { name: /^Session actions for / })).toBeNull();
     expect(view.queryByRole("button", { name: "Sign out other sessions" })).toBeNull();
     expect(view.getByText("Current session")).toBeTruthy();
+  });
+
+  it("shows a failed sign-out of other Hosted sessions beside the sessions list", async () => {
+    window.history.replaceState(null, "", "/console/account");
+    mockLifecycle({
+      current: member,
+      sessions: [
+        sessionFixture("host-current", { name: "This browser", current: true }),
+        sessionFixture("host-other", { name: "laptop", kind: "cli" }),
+        sessionFixture("host-other-2", { name: "Work desktop", kind: "desktop" }),
+      ],
+      sessionsWriteStatus: (write) => (write === "others" ? 500 : undefined),
+    });
+    const view = render(() => <ConsoleApp />);
+    const group = await waitFor(() => sessionsGroup(view));
+
+    const trigger = await within(group).findByRole("button", { name: "Sign out other sessions" });
+    flush(() => fireEvent.click(trigger));
+    const confirm = await within(group).findByRole("button", { name: "Sign out others" });
+    flush(() => fireEvent.click(confirm));
+
+    await waitFor(() =>
+      expect(within(group).getByRole("alert").textContent).toBe(
+        "The Space cannot complete this request.",
+      ),
+    );
+    expect(view.getAllByRole("alert")).toHaveLength(1);
+    expect(within(group).queryByRole("status")).toBeNull();
+    expect(within(group).getByRole("button", { name: "Session actions for laptop" })).toBeTruthy();
+    expect(within(group).getByRole("button", { name: "Sign out others" })).toBeTruthy();
+  });
+
+  it("clears the page error after a Sessions read retry succeeds", async () => {
+    window.history.replaceState(null, "", "/console/account");
+    mockLifecycle({
+      current: member,
+      sessions: [
+        sessionFixture("host-current", { name: "This browser", current: true }),
+        sessionFixture("host-laptop", { name: "laptop", kind: "cli" }),
+      ],
+      sessionsReadStatus: (read) => (read === 1 ? 500 : undefined),
+    });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() => expect(view.getByText("Sessions could not be read.")).toBeTruthy());
+    expect(view.getByText("The Space cannot complete this request.")).toBeTruthy();
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Try again" })));
+
+    await waitFor(() =>
+      expect(view.getByRole("button", { name: "Session actions for laptop" })).toBeTruthy(),
+    );
+    expect(view.queryByText("Sessions could not be read.")).toBeNull();
+    expect(view.queryByText("The Space cannot complete this request.")).toBeNull();
+    expect(view.getByText("Current session")).toBeTruthy();
+  });
+
+  it("keeps a failed Hosted session sign-out beside the sessions list and clears it on success", async () => {
+    window.history.replaceState(null, "", "/console/account");
+    let refuseLaptop = false;
+    mockLifecycle({
+      current: member,
+      sessions: [
+        sessionFixture("host-current", { name: "This browser", current: true }),
+        sessionFixture("host-laptop", { name: "laptop", kind: "cli" }),
+        sessionFixture("host-studio", { name: "studio", kind: "cli" }),
+      ],
+      sessionsWriteStatus: (write, id) =>
+        write === "session" && id === "host-laptop" && refuseLaptop ? 500 : undefined,
+    });
+    const view = render(() => <ConsoleApp />);
+    const group = await waitFor(() => sessionsGroup(view));
+
+    // Ending studio succeeds and reports success beside the Sessions list.
+    const studio = await waitFor(() =>
+      view.getByRole("button", { name: "Session actions for studio" }),
+    );
+    flush(() => fireEvent.click(studio));
+    const studioItem = await screen.findByRole("menuitem", { name: "Sign out studio" });
+    flush(() => fireEvent.click(studioItem));
+    await waitFor(() =>
+      expect(within(group).getByRole("status").textContent).toBe("Signed out studio"),
+    );
+    expect(view.queryByRole("button", { name: "Session actions for studio" })).toBeNull();
+
+    // A refused sign-out keeps its row, stays beside the list, and replaces the
+    // success instead of falling to the page banner below the section.
+    refuseLaptop = true;
+    const laptop = await waitFor(() =>
+      view.getByRole("button", { name: "Session actions for laptop" }),
+    );
+    flush(() => fireEvent.click(laptop));
+    const laptopItem = await screen.findByRole("menuitem", { name: "Sign out laptop" });
+    flush(() => fireEvent.click(laptopItem));
+    await waitFor(() =>
+      expect(within(group).getByRole("alert").textContent).toBe(
+        "The Space cannot complete this request.",
+      ),
+    );
+    expect(view.getAllByRole("alert")).toHaveLength(1);
+    expect(within(group).queryByRole("status")).toBeNull();
+    expect(view.getByRole("button", { name: "Session actions for laptop" })).toBeTruthy();
+
+    // Retrying the same session succeeds, clears the error, and reports success.
+    refuseLaptop = false;
+    flush(() =>
+      fireEvent.click(within(group).getByRole("button", { name: "Session actions for laptop" })),
+    );
+    const retried = await screen.findByRole("menuitem", { name: "Sign out laptop" });
+    flush(() => fireEvent.click(retried));
+    await waitFor(() => expect(view.getByText("No other sessions.")).toBeTruthy());
+    await waitFor(() =>
+      expect(within(group).getByRole("status").textContent).toBe("Signed out laptop"),
+    );
+    expect(within(group).queryByRole("alert")).toBeNull();
+  });
+
+  it("renders a Hosted session action failure in the language in effect", async () => {
+    window.history.replaceState(null, "", "/console/account");
+    mockLifecycle({
+      current: member,
+      sessions: [
+        sessionFixture("host-current", { name: "This browser", current: true }),
+        sessionFixture("host-laptop", { name: "laptop", kind: "cli" }),
+      ],
+      sessionsWriteStatus: (write) => (write === "session" ? 500 : undefined),
+    });
+    const view = render(() => <ConsoleApp />);
+    const group = await waitFor(() => sessionsGroup(view));
+    const laptop = await waitFor(() =>
+      within(group).getByRole("button", { name: "Session actions for laptop" }),
+    );
+    flush(() => fireEvent.click(laptop));
+    const item = await screen.findByRole("menuitem", { name: "Sign out laptop" });
+    flush(() => fireEvent.click(item));
+    await waitFor(() =>
+      expect(within(group).getByRole("alert").textContent).toBe(
+        "The Space cannot complete this request.",
+      ),
+    );
+
+    flush(() => setLocale("zh-CN"));
+    await waitFor(() =>
+      expect(within(group).getByRole("alert").textContent).toBe("Space 无法完成这个请求。"),
+    );
+    flush(() => setLocale("en-US"));
+    await waitFor(() =>
+      expect(within(group).getByRole("alert").textContent).toBe(
+        "The Space cannot complete this request.",
+      ),
+    );
+    expect(view.getAllByRole("alert")).toHaveLength(1);
+  });
+
+  it("clears a stale Hosted session error after a successful Sessions refresh", async () => {
+    window.history.replaceState(null, "", "/console/account");
+    mockLifecycle({
+      current: member,
+      sessions: [
+        sessionFixture("host-current", { name: "This browser", current: true }),
+        sessionFixture("host-laptop", { name: "laptop", kind: "cli" }),
+      ],
+      sessionsWriteStatus: (write) => (write === "session" ? 500 : undefined),
+    });
+    const view = render(() => <ConsoleApp />);
+    const group = await waitFor(() => sessionsGroup(view));
+    const laptop = await waitFor(() =>
+      within(group).getByRole("button", { name: "Session actions for laptop" }),
+    );
+    flush(() => fireEvent.click(laptop));
+    const item = await screen.findByRole("menuitem", { name: "Sign out laptop" });
+    flush(() => fireEvent.click(item));
+    await waitFor(() => expect(within(group).getByRole("alert")).toBeTruthy());
+
+    // Changing the email reads the Sessions again without touching the
+    // Session action error; the newer list makes that failure stale.
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Change email" })));
+    const email = await waitFor(() => view.getByLabelText("New email"));
+    flush(() => fireEvent.input(email, { target: { value: "new@example.test" } }));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Change email" })));
+    await waitFor(() => expect(view.getByText("Email changed.")).toBeTruthy());
+    await waitFor(() => expect(within(group).queryByRole("alert")).toBeNull());
+    expect(view.queryAllByRole("alert")).toHaveLength(0);
+    expect(within(group).getByRole("button", { name: "Session actions for laptop" })).toBeTruthy();
+  });
+
+  it("clears a stale Hosted session error when a newer page-level error is shown", async () => {
+    window.history.replaceState(null, "", "/console/account");
+    mockLifecycle({
+      current: member,
+      sessions: [
+        sessionFixture("host-current", { name: "This browser", current: true }),
+        sessionFixture("host-laptop", { name: "laptop", kind: "cli" }),
+      ],
+      sessionsWriteStatus: (write) => (write === "session" ? 500 : undefined),
+      authenticatorStartStatus: 429,
+    });
+    const view = render(() => <ConsoleApp />);
+    const group = await waitFor(() => sessionsGroup(view));
+    const laptop = await waitFor(() =>
+      within(group).getByRole("button", { name: "Session actions for laptop" }),
+    );
+    flush(() => fireEvent.click(laptop));
+    const item = await screen.findByRole("menuitem", { name: "Sign out laptop" });
+    flush(() => fireEvent.click(item));
+    await waitFor(() => expect(within(group).getByRole("alert")).toBeTruthy());
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Add an Authenticator" })));
+    await waitFor(() =>
+      expect(view.getByText("Too many sign-in attempts. Wait a few minutes.")).toBeTruthy(),
+    );
+    expect(within(group).queryByRole("alert")).toBeNull();
+  });
+
+  it("ignores a late Sessions read failure that answers after a newer read", async () => {
+    window.history.replaceState(null, "", "/console/account");
+    const gate = deferred();
+    mockLifecycle({
+      current: member,
+      sessions: [
+        sessionFixture("host-current", { name: "This browser", current: true }),
+        sessionFixture("host-laptop", { name: "laptop", kind: "cli" }),
+        sessionFixture("host-studio", { name: "studio", kind: "cli" }),
+      ],
+      sessionsGate: (read) => (read === 2 ? gate.promise : undefined),
+      sessionsReadStatus: (read) => (read === 2 ? 500 : undefined),
+    });
+    const view = render(() => <ConsoleApp />);
+    const group = await waitFor(() => sessionsGroup(view));
+    const studio = await waitFor(() =>
+      within(group).getByRole("button", { name: "Session actions for studio" }),
+    );
+    flush(() => fireEvent.click(studio));
+    const item = await screen.findByRole("menuitem", { name: "Sign out studio" });
+    flush(() => fireEvent.click(item));
+    await waitFor(() => expect(within(group).getByText("Loading sessions…")).toBeTruthy());
+
+    // Another account change starts a newer read, which answers first.
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Change email" })));
+    const email = await waitFor(() => view.getByLabelText("New email"));
+    flush(() => fireEvent.input(email, { target: { value: "new@example.test" } }));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Change email" })));
+    await waitFor(() =>
+      expect(
+        within(group).getByRole("button", { name: "Session actions for laptop" }),
+      ).toBeTruthy(),
+    );
+
+    // The older read now fails, after the newer one already set the list.
+    gate.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    flush();
+    expect(within(group).queryByText("Loading sessions…")).toBeNull();
+    expect(within(group).queryByText("Sessions could not be read.")).toBeNull();
+    expect(view.queryByText("The Space cannot complete this request.")).toBeNull();
+    expect(within(group).getByRole("button", { name: "Session actions for laptop" })).toBeTruthy();
+    expect(within(group).queryByRole("button", { name: "Session actions for studio" })).toBeNull();
+  });
+
+  it("ignores a late Sessions response that answers after a newer read", async () => {
+    window.history.replaceState(null, "", "/console/account");
+    const gate = deferred();
+    const stale = [
+      sessionFixture("host-current", { name: "This browser", current: true }),
+      sessionFixture("host-laptop", { name: "laptop", kind: "cli" }),
+      sessionFixture("host-studio", { name: "studio", kind: "cli" }),
+    ];
+    mockLifecycle({
+      current: member,
+      sessions: stale,
+      sessionsGate: (read) => (read === 2 ? gate.promise : undefined),
+      sessionsAnswer: (read) => (read === 2 ? stale : undefined),
+    });
+    const view = render(() => <ConsoleApp />);
+    const group = await waitFor(() => sessionsGroup(view));
+    const studio = await waitFor(() =>
+      within(group).getByRole("button", { name: "Session actions for studio" }),
+    );
+    flush(() => fireEvent.click(studio));
+    const item = await screen.findByRole("menuitem", { name: "Sign out studio" });
+    flush(() => fireEvent.click(item));
+    await waitFor(() => expect(within(group).getByText("Loading sessions…")).toBeTruthy());
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Change email" })));
+    const email = await waitFor(() => view.getByLabelText("New email"));
+    flush(() => fireEvent.input(email, { target: { value: "new@example.test" } }));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Change email" })));
+    await waitFor(() =>
+      expect(
+        within(group).getByRole("button", { name: "Session actions for laptop" }),
+      ).toBeTruthy(),
+    );
+
+    gate.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    flush();
+    expect(within(group).queryByRole("button", { name: "Session actions for studio" })).toBeNull();
+    expect(within(group).getByRole("button", { name: "Session actions for laptop" })).toBeTruthy();
+    expect(within(group).queryByText("Loading sessions…")).toBeNull();
+    expect(view.queryByText("The Space cannot complete this request.")).toBeNull();
+  });
+
+  it("keeps a newer page error when a Sessions retry succeeds", async () => {
+    window.history.replaceState(null, "", "/console/account");
+    mockLifecycle({
+      current: member,
+      sessions: [
+        sessionFixture("host-current", { name: "This browser", current: true }),
+        sessionFixture("host-laptop", { name: "laptop", kind: "cli" }),
+      ],
+      sessionsReadStatus: (read) => (read === 1 ? 500 : undefined),
+      authenticatorStartStatus: 429,
+    });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() => expect(view.getByText("Sessions could not be read.")).toBeTruthy());
+    await waitFor(() =>
+      expect(view.getByText("The Space cannot complete this request.")).toBeTruthy(),
+    );
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Add an Authenticator" })));
+    await waitFor(() =>
+      expect(view.getByText("Too many sign-in attempts. Wait a few minutes.")).toBeTruthy(),
+    );
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Try again" })));
+    await waitFor(() =>
+      expect(view.getByRole("button", { name: "Session actions for laptop" })).toBeTruthy(),
+    );
+    expect(view.queryByText("Sessions could not be read.")).toBeNull();
+    expect(view.getByText("Too many sign-in attempts. Wait a few minutes.")).toBeTruthy();
+    expect(view.queryByText("The Space cannot complete this request.")).toBeNull();
   });
 
   it("signs out only this Hosted client", async () => {

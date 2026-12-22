@@ -202,7 +202,16 @@ describe("BoardLanes stylesheet", () => {
       ruleFor(stackedRules, '.board-lanes__lane[data-lane="done"] .board-lanes__person'),
     );
     expect(compactPerson.get("min-width")).toBe("0");
-    expect(compactPerson.get("max-width")).toBeUndefined();
+    // The executor stays inside its own track, so a long nowrap name shortens
+    // there instead of pressing the title beside it or cutting the avatar. The
+    // compact rows apply under `board-lanes (width < 880px)`, which covers both
+    // the 320px and 390px phones.
+    expect(compactPerson.get("max-width")).toBe("100%");
+    expect(
+      declarationsOf(ruleFor(stackedRules, ".board-lanes__canceled .board-lanes__person")).get(
+        "max-width",
+      ),
+    ).toBe("100%");
     const separator = stackedRules.find((rule) =>
       rule.selectors.some((selector) => selector.includes("li + li::before")),
     );

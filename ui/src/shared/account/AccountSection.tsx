@@ -53,6 +53,19 @@ function sessionLabel(session: Session): string {
   return session.name.trim() || kind;
 }
 
+// What numbers duplicate Sessions by: a client's own name does not change
+// with the interface language, and an unnamed client is its kind rather than
+// the word the current language calls that kind.
+function sessionIdentity(session: Session): string {
+  const name = session.name.trim();
+  return name !== "" ? `name:${sessionNameKey(name)}` : `kind:${sessionNameKey(session.kind)}`;
+}
+
+// The same client name in any spacing, width, or case names the same row.
+function sessionNameKey(name: string): string {
+  return name.normalize("NFKC").replace(/\s+/gu, " ").toLowerCase();
+}
+
 // When a session signed in or last used it, in the reader's language. The Space
 // states microseconds since the epoch.
 function sessionStamp(microseconds: number): string {
@@ -102,6 +115,9 @@ export default function AccountSection(props: {
   sessionsStatus: SessionsStatus;
   busy: boolean;
   error: string | null;
+  // A failed Session action, shown beside the Sessions list instead of the
+  // page-level error. The owner of the action tracks what wrote it.
+  sessionError?: string | null;
   onAuthenticatorStart: () => Promise<AuthenticatorSetup | null>;
   onAuthenticatorConfirm: (code: string) => Promise<boolean>;
   onAuthenticatorRemove: (code: string) => Promise<boolean>;
@@ -291,6 +307,16 @@ export default function AccountSection(props: {
   const [openPanel, setOpenPanel] = createSignal<"passkeys" | "password" | null>(null);
   const [otherSessionsOpen, setOtherSessionsOpen] = createSignal(false);
   const [armedOthers, setArmedOthers] = createSignal(false);
+  // What the last successful Session action said, beside the Sessions list.
+  // A newer action replaces it; a list refresh does not.
+  const [sessionsNote, setSessionsNote] = createSignal<string | null>(null);
+  // A newer Session error replaces the success; a list reload does not.
+  createEffect(
+    () => (props.sessionError ?? null) !== null || props.sessionsStatus === "error",
+    (failed) => {
+      if (failed) setSessionsNote(null);
+    },
+  );
   // A Hosted Deployment names its Accounts by email, so this is where the
   // address changes. A Local Deployment has no address.
   const canChangeEmail = () =>
@@ -531,25 +557,25 @@ export default function AccountSection(props: {
   }
   // Use the ID shown on this row, never its position after a refresh.
   async function revokeSession(session: string) {
-    if (
-      props.busy ||
-      props.sessionsStatus !== "ready" ||
-      !otherSessions().some((known) => known.id === session)
-    )
-      return;
+    const target = otherSessions().find((known) => known.id === session);
+    if (props.busy || props.sessionsStatus !== "ready" || !target) return;
+    const name = sessionNames().get(session) ?? sessionLabel(target);
     props.onNote(null);
+    setSessionsNote(null);
     if (await props.onRevokeSession(session)) {
-      props.onNote("settings.account.session.signOut.done");
+      setSessionsNote(t("settings.account.session.signOut.done", { name }));
     }
   }
 
   async function revokeOthers() {
     if (props.busy || !canRevokeOthers()) return;
+    const count = otherSessions().length;
     props.onNote(null);
+    setSessionsNote(null);
     if (await props.onRevokeOtherSessions()) {
       setArmedOthers(false);
       setOtherSessionsOpen(false);
-      props.onNote("settings.account.signOut.others.done");
+      setSessionsNote(t("settings.account.signOut.others.done", { count }));
     }
   }
 
@@ -557,6 +583,7 @@ export default function AccountSection(props: {
   async function signOutEverywhere() {
     if (props.busy) return;
     props.onNote(null);
+    setSessionsNote(null);
     if (await props.onSignOutEverywhere()) setArmedSignOutEverywhere(false);
   }
 
@@ -599,26 +626,77 @@ export default function AccountSection(props: {
   });
   // Number identical clients in sign-in order, not by recent activity. A
   // client may supply any name, including one that looks like a numbered row.
+  // A Session that has appeared keeps its label while this section is mounted:
+  // ending a duplicate must not renumber the others or let them take its
+  // number, and a new Session gets the next label that collides with nothing.
+  // A fresh mount lays the list out again from the sessions then present.
+  // The assignment keeps the stable identity and number, not the displayed
+  // word, so changing language renames an unnamed client without renumbering.
+  const sessionAssignments = new Map<string, { identity: string; number: number | null }>();
+  const sessionNumbers = new Map<string, number>();
   const sessionNames = createMemo(() => {
     const clients = props.sessions.map((session) => {
       const name = sessionLabel(session);
-      return { session, name, key: name.normalize("NFKC").replace(/\s+/gu, " ").toLowerCase() };
+      return {
+        session,
+        name,
+        key: sessionNameKey(name),
+        identity: sessionIdentity(session),
+      };
     });
     const counts = new Map<string, number>();
     for (const { key } of clients) counts.set(key, (counts.get(key) ?? 0) + 1);
-    const used = new Set(clients.map(({ key }) => key));
+    // The current Session shows its plain name, and a client may name itself
+    // like a numbered row: both kinds of label are taken before numbering.
+    const currentKeys = new Set(
+      clients.filter(({ session }) => session.current).map(({ key }) => key),
+    );
+    const literalKeys = new Set(clients.map(({ key }) => key));
+    const occupied = new Set(currentKeys);
+    const kept = new Map<string, number | null>();
+    for (const { session, name, identity } of clients) {
+      if (session.current) continue;
+      const known = sessionAssignments.get(session.id);
+      if (!known || known.identity !== identity) continue;
+      const label = known.number === null ? name : `${name} ${known.number}`;
+      const labelKey = sessionNameKey(label);
+      if (occupied.has(labelKey)) continue;
+      if (known.number !== null && literalKeys.has(labelKey)) continue;
+      kept.set(session.id, known.number);
+      occupied.add(labelKey);
+    }
     const names = new Map<string, string>();
-    const order = new Map<string, number>();
-    for (const { session, name, key } of clients) {
-      if (session.current || counts.get(key) === 1) {
-        names.set(session.id, name);
-        continue;
+    for (const { session, name, key, identity } of clients) {
+      const keptLabel = kept.get(session.id);
+      let number: number | null = null;
+      let label: string;
+      if (session.current) {
+        label = name;
+      } else if (keptLabel !== undefined) {
+        number = keptLabel;
+        label = number === null ? name : `${name} ${number}`;
+      } else if ((counts.get(key) ?? 0) > 1 || occupied.has(key) || currentKeys.has(key)) {
+        let next = sessionNumbers.get(identity) ?? 0;
+        let candidate = "";
+        let candidateKey = "";
+        do {
+          next += 1;
+          candidate = `${name} ${next}`;
+          candidateKey = sessionNameKey(candidate);
+        } while (
+          literalKeys.has(candidateKey) ||
+          occupied.has(candidateKey) ||
+          currentKeys.has(candidateKey)
+        );
+        sessionNumbers.set(identity, next);
+        number = next;
+        label = candidate;
+      } else {
+        label = name;
       }
-      let number = (order.get(key) ?? 0) + 1;
-      while (used.has(`${key} ${number}`)) number++;
-      order.set(key, number);
-      used.add(`${key} ${number}`);
-      names.set(session.id, `${name} ${number}`);
+      sessionAssignments.set(session.id, { identity, number });
+      occupied.add(sessionNameKey(label));
+      names.set(session.id, label);
     }
     return names;
   });
@@ -1180,6 +1258,14 @@ export default function AccountSection(props: {
                     : "false"
                 }
               >
+                <Show when={props.sessionError}>
+                  <Banner tone="error">{props.sessionError}</Banner>
+                </Show>
+                <Show when={sessionsNote()}>
+                  <Banner tone="success" role="status">
+                    {sessionsNote()}
+                  </Banner>
+                </Show>
                 <Show when={props.sessionsStatus === "idle" || props.sessionsStatus === "loading"}>
                   <LoadingState label={t("settings.account.sessions.loading")} />
                 </Show>

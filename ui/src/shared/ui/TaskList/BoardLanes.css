@@ -678,6 +678,7 @@
       align-self: center;
       justify-self: end;
       min-width: 0;
+      max-width: 100%;
     }
 
     .board-lanes__lane[data-lane="done"] .board-lanes__attachment,
