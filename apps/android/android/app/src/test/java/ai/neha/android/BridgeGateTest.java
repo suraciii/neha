@@ -209,4 +209,59 @@ public final class BridgeGateTest {
         assertTrue(BridgeGate.clearAll(DirectTargetTest.bridge(), null, forgotten));
         assertEquals(3, forgotten.headers.size());
     }
+    @Test
+    public void hostPrefixedSessionCookiesCarrySecureAndClearWithSecure() {
+        RecordingJar jar = new RecordingJar();
+        DirectRecord record = new DirectRecord(
+            DirectTargetTest.TOKEN,
+            "__Host-neha_host",
+            DirectTargetTest.target()
+        );
+        assertTrue(BridgeGate.install(DirectTargetTest.bridge(), record, jar));
+        assertEquals(2, jar.headers.size());
+        assertEquals(
+            "_neha_bridge_gate=" + SECRET + "; Path=/; HttpOnly; SameSite=Strict",
+            jar.headers.get(0)
+        );
+        assertEquals(
+            "__Host-neha_host=" + DirectTargetTest.TOKEN
+                + "; Path=/; HttpOnly; SameSite=Strict; Secure; Max-Age=34560000",
+            jar.headers.get(1)
+        );
+
+        RecordingJar cleared = new RecordingJar();
+        assertTrue(BridgeGate.clearAll(DirectTargetTest.bridge(), record, cleared));
+        assertEquals("_neha_bridge_gate=; Path=/; Max-Age=0", cleared.headers.get(0));
+        assertEquals(
+            "__Host-neha_host=; Path=/; Max-Age=0; Secure",
+            cleared.headers.get(1)
+        );
+    }
+
+    @Test
+    public void forgettingClearsTheSessionEvenAfterTheBridgeStopped() {
+        RecordingJar jar = new RecordingJar();
+        assertTrue(BridgeGate.clearSessionForPeer(
+            DirectTargetTest.PEER_ORIGIN,
+            DirectTargetTest.record(),
+            jar
+        ));
+        assertEquals(1, jar.urls.size());
+        assertEquals("http://neha-peer-27loajpwfzhrnydt.localhost/", jar.urls.get(0));
+        assertEquals("neha_host=; Path=/; Max-Age=0", jar.headers.get(0));
+
+        RecordingJar host = new RecordingJar();
+        DirectRecord prefixed = new DirectRecord(
+            DirectTargetTest.TOKEN,
+            "__Host-neha_host",
+            DirectTargetTest.target()
+        );
+        assertTrue(BridgeGate.clearSessionForPeer(DirectTargetTest.PEER_ORIGIN, prefixed, host));
+        assertEquals("__Host-neha_host=; Path=/; Max-Age=0; Secure", host.headers.get(0));
+
+        RecordingJar refused = new RecordingJar();
+        assertFalse(BridgeGate.clearSessionForPeer("https://evil.example", prefixed, refused));
+        assertTrue(refused.urls.isEmpty());
+    }
+
 }

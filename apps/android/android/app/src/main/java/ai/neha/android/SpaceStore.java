@@ -183,25 +183,36 @@ final class SpaceStore {
     /** Drops every direct record whose Space is no longer saved. */
     boolean pruneDirectRecords() {
         synchronized (LOCK) {
-            List<String> saved = read().origins();
+            SpaceList stored = readSaved();
+            if (stored == null) {
+                // A damaged/oversized/non-string Space list is not an empty
+                // list: keep every direct pairing for repair instead of
+                // cascading the damage into neha.direct.
+                return false;
+            }
             Map<String, DirectRecord> records = readDirect();
-            boolean changed = records.keySet().retainAll(saved);
+            boolean changed = records.keySet().retainAll(stored.origins());
             if (changed) writeDirect(records);
             return changed;
         }
     }
 
     private SpaceList read() {
-        String saved = safeString(KEY_SPACES);
-        if (saved != null && saved.length() <= MAX_JSON_LENGTH) {
-            try {
-                return SpaceList.fromJson(saved);
-            } catch (IllegalArgumentException ignored) {
-                // A damaged value reads as an empty list rather than crashing
-                // on launch.
-            }
+        SpaceList stored = readSaved();
+        return stored == null ? new SpaceList() : stored;
+    }
+
+    /** The stored list; null when damaged/unreadable, empty when absent. */
+    private SpaceList readSaved() {
+        Object value;
+        boolean present;
+        try {
+            present = preferences.contains(KEY_SPACES);
+            value = present ? preferences.getAll().get(KEY_SPACES) : null;
+        } catch (RuntimeException unreadable) {
+            return null;
         }
-        return new SpaceList();
+        return SpaceStoreRead.decode(value, present, MAX_JSON_LENGTH);
     }
 
     /** Records keyed by peer origin; a damaged file reads as none. */

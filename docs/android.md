@@ -65,9 +65,11 @@ When the computer also has a web address, its code can be a mixed link such as
 `https://home.example.com/connect?pair=…#p2p=…`. Neha reads the fragment and uses
 the direct connection; a phone browser ignores the fragment and opens the web
 connection page. The address form accepts the same mixed link when you paste it.
-Android uses the relay credential carried by the connect code; this version has
-no separate relay-token field. A relay that requires a static token must issue a
-code with a bootstrap ticket instead.
+Android uses the relay credential carried in the connect code (`signed_ticket`
+relays carry a short-lived bootstrap ticket, and a completed pair receives a
+30-day grant). This version has no relay-token field and does not join a
+static-`token` relay; use a `signed_ticket` relay for direct access away from
+home.
 
 A direct Space is saved under its own name and reconnects when you open it. The
 Space page still runs in the plain, bridge-free WebView: it never receives the

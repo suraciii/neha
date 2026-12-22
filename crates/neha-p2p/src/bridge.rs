@@ -56,6 +56,8 @@ pub const MAX_REQUEST_HEAD_BYTES: usize = 32 * 1024;
 pub const MAX_RESPONSE_HEAD_BYTES: usize = 64 * 1024;
 /// The local bridge must receive a complete request head within this time.
 pub const REQUEST_HEAD_TIMEOUT: Duration = Duration::from_secs(10);
+/// Time allowed for the peer to answer a WebSocket upgrade request.
+const UPGRADE_RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Inserted into every request forwarded from a remote peer, so local-only
 /// endpoints can reject it. Re-exported from `neha_net::peer` so the Space can
@@ -305,6 +307,15 @@ pub fn check_and_rewrite_request_head(
     head: &[u8],
     gate: &BridgeGate,
 ) -> Result<Vec<u8>, BridgeReject> {
+    check_and_rewrite_request_head_with_kind(head, gate).map(|(head, _)| head)
+}
+
+/// Validates and rewrites a request head, reporting whether it is an accepted
+/// WebSocket upgrade (and therefore may become a raw bidirectional tunnel).
+fn check_and_rewrite_request_head_with_kind(
+    head: &[u8],
+    gate: &BridgeGate,
+) -> Result<(Vec<u8>, bool), BridgeReject> {
     if head.len() > MAX_REQUEST_HEAD_BYTES {
         return Err(BridgeReject::HeadTooLarge);
     }
@@ -494,7 +505,7 @@ pub fn check_and_rewrite_request_head(
         }
     }
     out.push_str("\r\n");
-    Ok(out.into_bytes())
+    Ok((out.into_bytes(), websocket_upgrade))
 }
 
 /// A running local loopback bridge for one peer.
@@ -732,13 +743,14 @@ async fn handle_local_connection(
             return Ok(());
         }
     };
-    let rewritten = match check_and_rewrite_request_head(&head, &gate) {
-        Ok(rewritten) => rewritten,
-        Err(reject) => {
-            write_http_error(&mut tcp, 403, "Forbidden", &reject.to_string()).await;
-            return Ok(());
-        }
-    };
+    let (rewritten, websocket_upgrade) =
+        match check_and_rewrite_request_head_with_kind(&head, &gate) {
+            Ok(rewritten) => rewritten,
+            Err(reject) => {
+                write_http_error(&mut tcp, 403, "Forbidden", &reject.to_string()).await;
+                return Ok(());
+            }
+        };
     let (send, recv) = match client.open_bi(remote_addr, alpn).await {
         Ok(halves) => halves,
         Err(error) => {
@@ -753,6 +765,9 @@ async fn handle_local_connection(
             return Ok(());
         }
     };
+    if websocket_upgrade {
+        return bridge_websocket_upgrade(&mut tcp, send, recv, &rewritten, &leftover, &gate).await;
+    }
     let mut tunnel = BridgeTunnel::new(send, recv, gate);
     tunnel.write_all(&rewritten).await?;
     if !leftover.is_empty() {
@@ -761,6 +776,180 @@ async fn handle_local_connection(
     tunnel.flush().await?;
     tokio::io::copy_bidirectional(&mut tcp, &mut tunnel).await?;
     Ok(())
+}
+
+/// Completes a WebSocket handshake before any raw tunnel is exposed.
+///
+/// Only a real `101 Switching Protocols` response enters the bidirectional
+/// tunnel. Any other answer (for example a 404 to an unknown path) is
+/// forwarded to the browser and the local connection closes, so a client can
+/// never reuse it to send a second ungated request.
+async fn bridge_websocket_upgrade(
+    tcp: &mut TcpStream,
+    mut send: SendStream,
+    mut recv: RecvStream,
+    rewritten: &[u8],
+    leftover: &[u8],
+    gate: &BridgeGate,
+) -> Result<(), BridgeError> {
+    tokio::io::AsyncWriteExt::write_all(&mut send, rewritten).await?;
+    if !leftover.is_empty() {
+        tokio::io::AsyncWriteExt::write_all(&mut send, leftover).await?;
+    }
+    tokio::io::AsyncWriteExt::flush(&mut send).await?;
+
+    let mut received = Vec::new();
+    let head_end = loop {
+        if let Some(end) = find_head_end(&received) {
+            break end;
+        }
+        if received.len() > MAX_RESPONSE_HEAD_BYTES {
+            return Err(BridgeError::Io(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the peer's upgrade response head is too large",
+            )));
+        }
+        let mut chunk = [0_u8; 4096];
+        let read = tokio::time::timeout(
+            UPGRADE_RESPONSE_TIMEOUT,
+            tokio::io::AsyncReadExt::read(&mut recv, &mut chunk),
+        )
+        .await
+        .map_err(|_| {
+            BridgeError::Io(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "upgrade response timed out",
+            ))
+        })??;
+        if read == 0 {
+            // The peer closed before answering; close the local side too.
+            return Ok(());
+        }
+        received.extend_from_slice(&chunk[..read]);
+    };
+    let status = response_status(&received[..head_end]).ok_or_else(|| {
+        BridgeError::Io(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the peer sent a malformed upgrade response",
+        ))
+    })?;
+    if status == 101 {
+        tcp.write_all(&received).await?;
+        tcp.flush().await?;
+        // `received` may already contain the first WebSocket frames; they
+        // were written above, so the raw tunnel starts at the next peer bytes.
+        let mut raw = RawTunnel { send, recv };
+        tokio::io::copy_bidirectional(tcp, &mut raw).await?;
+        return Ok(());
+    }
+    forward_rejected_upgrade(tcp, &mut recv, &received, head_end, gate).await
+}
+
+/// Forwards a non-101 answer to a WebSocket handshake and closes the local
+/// connection; a rejected handshake is never a raw tunnel.
+async fn forward_rejected_upgrade(
+    tcp: &mut TcpStream,
+    recv: &mut RecvStream,
+    received: &[u8],
+    head_end: usize,
+    gate: &BridgeGate,
+) -> Result<(), BridgeError> {
+    let original_head = &received[..head_end];
+    let rewritten_head = match rewrite_response_head(original_head, gate) {
+        Some((head, _)) => head,
+        None => original_head.to_vec(),
+    };
+    let head = String::from_utf8_lossy(original_head);
+    let content_length = head.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        if name.trim().eq_ignore_ascii_case("content-length") {
+            value.trim().parse::<usize>().ok()
+        } else {
+            None
+        }
+    });
+    tcp.write_all(&rewritten_head).await?;
+    if let Some(length) = content_length {
+        let mut body = received[head_end..].to_vec();
+        body.truncate(length);
+        while body.len() < length {
+            let mut chunk = vec![0_u8; (length - body.len()).min(4096)];
+            let read = tokio::time::timeout(
+                UPGRADE_RESPONSE_TIMEOUT,
+                tokio::io::AsyncReadExt::read(recv, &mut chunk),
+            )
+            .await
+            .map_err(|_| {
+                BridgeError::Io(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "rejected upgrade body timed out",
+                ))
+            })??;
+            if read == 0 {
+                break;
+            }
+            body.extend_from_slice(&chunk[..read]);
+        }
+        tcp.write_all(&body).await?;
+    } else {
+        // Chunked or close-delimited refusals (and any body the first read
+        // already carried) are forwarded one way only, until the peer closes
+        // or the response budget expires. Never pipe client bytes back into
+        // the peer here: a rejected handshake must not become a raw tunnel.
+        let already = &received[head_end..];
+        if !already.is_empty() {
+            tcp.write_all(already).await?;
+        }
+        let _ = tokio::time::timeout(UPGRADE_RESPONSE_TIMEOUT, tokio::io::copy(recv, tcp)).await;
+    }
+    tcp.flush().await?;
+    let _ = tcp.shutdown().await;
+    Ok(())
+}
+
+/// The final status code of one HTTP/1.x response head.
+fn response_status(head: &[u8]) -> Option<u16> {
+    let text = std::str::from_utf8(head).ok()?;
+    let status_line = text.strip_suffix("\r\n\r\n")?.split("\r\n").next()?;
+    let mut parts = status_line.split(' ');
+    let version = parts.next()?;
+    let status = parts.next()?.parse::<u16>().ok()?;
+    (version.starts_with("HTTP/1.") && (100..600).contains(&status)).then_some(status)
+}
+
+/// The tunnel after a successful upgrade: writes go to the peer, reads come
+/// straight from the peer.
+struct RawTunnel {
+    send: SendStream,
+    recv: RecvStream,
+}
+
+impl AsyncRead for RawTunnel {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        AsyncRead::poll_read(Pin::new(&mut self.recv), cx, buf)
+    }
+}
+
+impl AsyncWrite for RawTunnel {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        AsyncWrite::poll_write(Pin::new(&mut self.send), cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        AsyncWrite::poll_flush(Pin::new(&mut self.send), cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        AsyncWrite::poll_shutdown(Pin::new(&mut self.send), cx)
+    }
 }
 
 /// The tunnel viewed as an AsyncRead+AsyncWrite stream: writes go straight to

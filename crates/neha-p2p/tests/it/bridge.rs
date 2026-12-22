@@ -370,6 +370,55 @@ async fn bridge_forwards_rewrites_location_and_reuses_one_connection() -> Result
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn bridge_closes_a_rejected_websocket_upgrade_and_rewrites_its_redirect() -> Result<()> {
+    let fx = Fixture::start(17, 18).await?;
+    let host = fx.bridge.expected_host.clone();
+    let local_origin = format!("http://{host}");
+    let canonical_origin = format!("https://{}.p2p.neha.invalid", fx.slug);
+
+    // A valid WebSocket handshake to an unknown path gets the Space's 404.
+    // The bridge must forward that response and close the local socket, never
+    // expose the raw tunnel the browser would only enter after a 101.
+    let mut tcp = TcpStream::connect(("127.0.0.1", fx.port)).await?;
+    let request = format!(
+        "GET /missing HTTP/1.1\r\nHost: {host}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nCookie: {BRIDGE_GATE_COOKIE}={}\r\n\r\n",
+        fx.secret
+    );
+    tcp.write_all(request.as_bytes()).await?;
+    let mut response = Vec::new();
+    timeout(Duration::from_secs(5), tcp.read_to_end(&mut response)).await??;
+    let text = String::from_utf8_lossy(&response);
+    assert!(text.starts_with("HTTP/1.1 404"), "{text}");
+    assert!(!text.contains("bridge-hello"), "{text}");
+    assert_eq!(fx.hits.load(Ordering::Relaxed), 0);
+    // The socket is already closed: a second request cannot ride the tunnel.
+    let mut extra = [0_u8; 1];
+    assert_eq!(tcp.read(&mut extra).await?, 0);
+
+    // A non-101 redirect from a WebSocket attempt still gets Location mapped
+    // back to the local bridge origin, and then closes the same way.
+    let mut tcp = TcpStream::connect(("127.0.0.1", fx.port)).await?;
+    let request = format!(
+        "GET /redirect HTTP/1.1\r\nHost: {host}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nCookie: {BRIDGE_GATE_COOKIE}={}\r\n\r\n",
+        fx.secret
+    );
+    tcp.write_all(request.as_bytes()).await?;
+    let mut response = Vec::new();
+    timeout(Duration::from_secs(5), tcp.read_to_end(&mut response)).await??;
+    let text = String::from_utf8_lossy(&response);
+    assert!(text.starts_with("HTTP/1.1 302"), "{text}");
+    assert!(
+        text.to_ascii_lowercase()
+            .contains(&format!("location: {local_origin}/next?x=1")),
+        "Location was not rewritten: {text}"
+    );
+    assert!(!text.contains(&canonical_origin), "{text}");
+    assert_eq!(fx.hits.load(Ordering::Relaxed), 1);
+
+    fx.finish().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn bridge_forwards_websocket_upgrades() -> Result<()> {
     let fx = Fixture::start(15, 16).await?;
     let tcp = TcpStream::connect(("127.0.0.1", fx.port)).await?;

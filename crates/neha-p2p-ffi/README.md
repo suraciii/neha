@@ -172,6 +172,14 @@ cp crates/neha-p2p-ffi/android/kotlin/ai/neha/android/p2p/neha_p2p_ffi.kt \
 - The library does not persist direct targets, reconnect automatically, or run
   a background service. The shell owns saved Spaces and process lifecycle.
 - A 30-day relay grant cannot be renewed locally; pair again after expiry.
+- The Android shell currently passes no static relay token. Connect codes carry
+  a bootstrap ticket only for a `signed_ticket` relay, so a static-`token`
+  relay is not supported on Android until the shell exposes a token entry or
+  the Space issues a ticket-bearing code.
+- The local bridge serves one ordinary HTTP/1.1 request per local connection
+  (`connection: close`) so every request is gated and rewritten; only a real
+  WebSocket upgrade that receives `101 Switching Protocols` becomes a raw
+  tunnel. Browsers that reuse a connection simply open a new one.
 - Only `arm64-v8a` and `x86_64` native libraries are built and packaged.
 - The size-optimized profile uses `panic = "abort"`: expected failures cross
   UniFFI as errors, but an unexpected Rust panic terminates the process.

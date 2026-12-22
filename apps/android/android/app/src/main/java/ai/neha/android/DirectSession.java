@@ -280,9 +280,14 @@ final class DirectSession implements DirectLifecycle.Host {
      * the pairings lived under. The bridge cookies go with the Space.
      */
     void forget(String peerOrigin, Runnable done) {
+        DirectRecord forgotten = peerOrigin == null ? null : store.directRecord(peerOrigin);
         if (peerOrigin != null && peerOrigin.equals(activeOrigin)) {
             expireActive(true);
             lifecycle.leave();
+        } else if (peerOrigin != null && BridgeGate.clearSessionForPeer(peerOrigin, forgotten, jar)) {
+            // The bridge may already be stopped (chooser leave clears only its
+            // gate). Cookies are host-scoped, so clear the session by peer too.
+            CookieManager.getInstance().flush();
         }
         io.execute(
             () -> {

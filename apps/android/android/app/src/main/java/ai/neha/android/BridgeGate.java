@@ -31,6 +31,8 @@ final class BridgeGate {
     private static final Pattern GATE_SET_COOKIE =
         Pattern.compile("^_neha_bridge_gate=([A-Za-z0-9_-]{43}); Path=/; HttpOnly; SameSite=Strict$");
     private static final Pattern SESSION_COOKIE = Pattern.compile("^([A-Za-z0-9_-]{1,128})=([A-Za-z0-9_-]{1,8192})$");
+    private static final Pattern PEER_ORIGIN =
+        Pattern.compile("^https://([a-z2-7]{16})\\.p2p\\.neha\\.invalid$");
 
     private BridgeGate() {}
 
@@ -86,7 +88,21 @@ final class BridgeGate {
     static String sessionSetCookieHeader(DirectRecord record) {
         String header = record == null ? null : record.sessionCookieHeader();
         if (header == null) return null;
-        return header + "; Path=/; HttpOnly; SameSite=Strict; Max-Age=" + SESSION_MAX_AGE_SECONDS;
+        String name = header.substring(0, header.indexOf('='));
+        String secure = requiresSecure(name) ? "; Secure" : "";
+        return header + "; Path=/; HttpOnly; SameSite=Strict" + secure
+            + "; Max-Age=" + SESSION_MAX_AGE_SECONDS;
+    }
+
+    /**
+     * Chromium rejects a {@code __Host-} or {@code __Secure-} cookie unless
+     * the Set-Cookie header carries {@code Secure} (and __Host also requires
+     * Path=/ with no Domain). The local bridge is a trustworthy loopback
+     * origin, so a Secure cookie is accepted and sent there; the bridge then
+     * forwards the original cookie name to the HTTPS peer origin.
+     */
+    private static boolean requiresSecure(String cookieName) {
+        return cookieName.startsWith("__Host-") || cookieName.startsWith("__Secure-");
     }
 
     /**
@@ -124,10 +140,32 @@ final class BridgeGate {
     /** Expires the gate and the paired session when the Space is forgotten. */
     static boolean clearAll(BridgeInfo bridge, DirectRecord record, CookieJar jar) {
         if (bridge == null || jar == null || !clearGate(bridge, jar)) return false;
-        String session = record == null ? null : record.sessionCookieHeader();
+        return clearSession(bridge.url(), record, jar);
+    }
+
+    /**
+     * Clears one peer's paired session cookie even when its bridge has already
+     * stopped. Cookies are scoped by host, not by the ephemeral bridge port,
+     * so a stop followed by forgetting the Space must still remove it.
+     */
+    static boolean clearSessionForPeer(String peerOrigin, DirectRecord record, CookieJar jar) {
+        if (jar == null) return false;
+        String slug = peerOrigin == null ? null : peerOrigin;
+        if (slug == null) return false;
+        Matcher matcher = PEER_ORIGIN.matcher(slug);
+        if (!matcher.matches()) return false;
+        return clearSession("http://" + HOST_PREFIX + matcher.group(1) + LOOPBACK_SUFFIX + "/", record, jar);
+    }
+
+    private static boolean clearSession(String url, DirectRecord record, CookieJar jar) {
+        if (record == null) return true;
+        String session = record.sessionCookieHeader();
         if (session == null) return true;
         int equals = session.indexOf('=');
-        return jar.setCookie(bridge.url(), session.substring(0, equals) + "=; Path=/; Max-Age=0");
+        if (equals <= 0) return false;
+        String name = session.substring(0, equals);
+        String header = name + "=; Path=/; Max-Age=0" + (requiresSecure(name) ? "; Secure" : "");
+        return jar.setCookie(url, header);
     }
 
     /**
