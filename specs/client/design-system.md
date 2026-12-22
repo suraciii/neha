@@ -6,7 +6,7 @@ Neha is a quiet daily workspace for non-technical users and builders alike—clo
 
 ## Why this way
 
-- **Monochrome chrome, restrained color**: Surfaces, controls, focus, and active selection stay neutral paper-and-ink. Color belongs strictly to the official vermilion Neha mark, Bot pictures, semantic status marks (success and danger), and multi-series data charts, never decoration.
+- **Monochrome chrome, restrained color**: Surfaces, controls, and selection stay neutral paper-and-ink; blue distinguishes keyboard focus. Other color belongs strictly to the official vermilion Neha mark, Bot pictures, semantic status marks (success and danger), and multi-series data charts, never decoration.
 - **Visual-first actions**: Express actions through visual hierarchy and iconography before adding words. Add text only where a symbol and its surrounding context cannot speak clearly on their own.
 - **One pattern per job**: Shared UI primitives cover badges, state pills, filter chips, tab bars, segmented controls, banners, empty states, and page headers. Reusing one primitive per job keeps every surface coherent across desktop, phone, and native shells.
 - **Human copy, zero internal leakage**: Every label, empty state, and error speaks plain User language—never exposing cookie names, storage paths, protocol diagnostics, or exclamation marks. Write calm, plain whole sentences as a gentle everyday presence; avoid comma-split slogan couplets (`A, B`), marketing buzzwords, and boastful claims.

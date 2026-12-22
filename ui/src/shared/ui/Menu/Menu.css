@@ -54,15 +54,12 @@
     font: inherit;
     font-size: var(--text-sm);
     text-align: left;
-    transition:
-      background-color var(--dur-fast) var(--ease-soft),
-      color var(--dur-fast) var(--ease-soft),
-      transform var(--dur-fast) var(--ease-soft);
   }
 
-  .action-menu__item:hover:not(:disabled):not([aria-disabled="true"]),
-  .action-menu__item:focus-visible {
-    background: var(--ink-hover-soft);
+  :where(html:not([data-touch]))
+    .action-menu__item:is(:hover, :active):not(:disabled, [aria-disabled="true"]),
+  .action-menu__item[data-touch-press]:not(:disabled, [aria-disabled="true"]) {
+    background: var(--item-feedback, var(--ink-hover-soft));
   }
 
   .action-menu__item:disabled,
@@ -76,10 +73,6 @@
       outline: none;
       box-shadow: var(--focus-ring);
     }
-  }
-
-  .action-menu__item:active:not(:disabled):not([aria-disabled="true"]) {
-    transform: translateY(1px);
   }
 
   .action-menu__count {
@@ -118,17 +111,13 @@
   }
 
   .action-menu__item--danger {
+    --item-feedback: var(--danger-soft);
     color: var(--danger);
-  }
-
-  .action-menu__item--danger:hover:not(:disabled):not([aria-disabled="true"]),
-  .action-menu__item--danger:focus-visible {
-    background: var(--danger-soft);
   }
 
   @media (max-width: 900px) {
     .action-menu__item {
-      min-height: var(--h-ctl-md);
+      min-height: var(--h-ctl-lg);
     }
   }
 

@@ -338,13 +338,43 @@ describe("the Bot settings home", () => {
     }
   });
 
+  it("keeps the home's labels, notes, and rows with the things they describe", async () => {
+    const view = renderPanel({ bot: { ...space.bot, primary: true } });
+
+    // The Primary note reads as part of the centred profile.
+    const who = view.container.querySelector<HTMLElement>(".bot-settings__who");
+    expect(who?.querySelector("[data-bot-primary-note]")?.textContent).toBe(t("bot.primary.note"));
+
+    // Both form labels use the shared label and sit in the form above the cards.
+    const form = view.container.querySelector<HTMLElement>(".bot-settings__form");
+    expect(
+      [...(form?.querySelectorAll(".field__label") ?? [])].map((label) => label.textContent),
+    ).toEqual([t("bot.settings.description"), t("bot.settings.instructions")]);
+
+    // The reading-voice explanation belongs to the voice row.
+    expect(
+      view.container.querySelector('[data-bot-row="voice"] [data-bot-voice-note]')?.textContent,
+    ).toBe(t("bot.settings.voice.note"));
+
+    // Tools & permissions is one full-width row in the same card as usage.
+    const advanced = view.container.querySelector<HTMLButtonElement>("[data-bot-advanced]");
+    if (!advanced) throw new Error("no tools disclosure");
+    const card = advanced.closest<HTMLElement>(".bot-settings__group");
+    expect(card?.querySelector('[data-bot-tab="activity"]')).toBeTruthy();
+    flush(() => fireEvent.click(advanced));
+    await waitFor(() => expect(card?.querySelector("[data-bot-advanced-panel]")).toBeTruthy());
+    expect(card?.querySelector('[data-bot-tab="activity"]')).toBeTruthy();
+  });
+
   it("hides who can use it and sends the access page home in a personal Local Deployment", () => {
     const view = renderPanel({ soloLocal: true, initialTab: "share" });
     expect(panel(view).getAttribute("data-bot-section")).toBe("info");
     expect(view.container.querySelector('[data-bot-tab="share"]')).toBeNull();
     expect(view.container.textContent).not.toContain("Who can use it");
-    // The Group response mode stays reachable on the settings home.
-    expect(view.container.querySelector('fieldset[aria-label="Group response mode"]')).toBeTruthy();
+    // Replies stay with notifications when there is no access page.
+    const notifications = view.container.querySelector('[name="bot_notifications"]');
+    const group = notifications?.closest(".bot-settings__group");
+    expect(group?.querySelector('fieldset[aria-label="Group response mode"]')).toBeTruthy();
     view.unmount();
 
     // A phone section recorded before this Deployment also falls back home.

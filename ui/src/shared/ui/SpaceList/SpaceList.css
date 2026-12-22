@@ -63,12 +63,10 @@
     padding: var(--sp-2);
     border-radius: var(--r-md);
     text-align: left;
-    transition:
-      background-color var(--dur-fast) var(--ease-soft),
-      transform var(--dur-fast) var(--ease-soft);
   }
 
-  .spacelist__open:hover {
+  :where(html:not([data-touch])) .spacelist__open:is(:hover, :active),
+  .spacelist__open[data-touch-press] {
     background: var(--ink-hover-soft);
   }
 
@@ -198,24 +196,17 @@
     height: var(--h-ctl-sm);
     border-radius: var(--r-sm);
     color: var(--ink-3);
-    transition:
-      background-color var(--dur-fast) var(--ease-soft),
-      color var(--dur-fast) var(--ease-soft),
-      transform var(--dur-fast) var(--ease-soft);
   }
 
-  .spacelist__action:hover:not(:disabled) {
-    background: var(--ink-hover-soft);
-    color: var(--ink);
+  .spacelist__action--danger {
+    --item-feedback: var(--danger-soft);
+    --item-ink: var(--danger);
   }
 
-  .spacelist__action:active:not(:disabled) {
-    transform: translateY(1px);
-  }
-
-  .spacelist__action--danger:hover:not(:disabled) {
-    background: var(--danger-soft);
-    color: var(--danger);
+  :where(html:not([data-touch])) .spacelist__action:is(:hover, :active):not(:disabled),
+  .spacelist__action[data-touch-press]:not(:disabled) {
+    background: var(--item-feedback, var(--ink-hover-soft));
+    color: var(--item-ink, var(--ink));
   }
 
   /* Renaming happens in the row it names: the field takes the row's width, and

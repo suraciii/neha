@@ -52,6 +52,7 @@
    laid on it rather than a second page of cards. */
 
   .bot-panel {
+    container-type: inline-size;
     flex: 1;
     min-height: 0;
     overflow: hidden;
@@ -65,7 +66,7 @@
   .bot-panel__head {
     flex: none;
     min-height: 64px;
-    padding: 0 max(var(--gutter-page), calc((100% - 642px) / 2));
+    padding: 0 max(var(--gutter-page), calc((100% - 640px) / 2));
     border-bottom: 0;
     background: var(--sidebar);
   }
@@ -75,7 +76,7 @@
     grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
     align-items: center;
     gap: var(--sp-3);
-    width: min(100%, 642px);
+    width: min(100%, 640px);
     margin-inline: auto;
   }
 
@@ -127,24 +128,48 @@
     border-color: var(--line-strong);
   }
 
-  /* The settings column is the page's one measure and the page's only scroll
-   container, so a deep page and the home share one scroll position owner. */
+  /* The panel beneath the head owns the scroll across its whole width, while
+   the settings themselves stay in one centred reading column. A deep page and
+   the home share that scroll position owner. */
 
   .bot-panel .page__body {
     display: block;
     flex: 1;
-    width: min(100% - 2 * var(--gutter-page), 642px);
+    width: 100%;
     min-height: 0;
-    margin: 0 auto;
-    padding: var(--sp-4) 0 var(--sp-8);
+    margin: 0;
+    padding: var(--sp-2) 0 var(--sp-6);
     overflow-y: auto;
     overscroll-behavior: contain;
+    scrollbar-gutter: stable both-edges;
+    scroll-padding-block: var(--sp-4);
+  }
+
+  /* Change only the colour, never the width or hit area of the native bar. */
+  @media (forced-colors: none) {
+    .bot-panel .page__body {
+      --thumb: transparent;
+      scrollbar-color: var(--thumb) transparent;
+      transition: scrollbar-color var(--dur-base) var(--ease-soft);
+    }
+
+    .bot-panel .page__body[data-show-thumb] {
+      --thumb: var(--control-line);
+      transition-duration: var(--dur-fast);
+    }
+
+    .bot-panel .page__body::-webkit-scrollbar-thumb {
+      background-color: var(--thumb);
+    }
   }
 
   .bot-settings {
     display: grid;
     align-content: start;
     gap: 0;
+    /* Count the scrollbar gutters as part of the same inset as the head. */
+    width: min(100%, 640px, 100cqi - 2 * var(--gutter-page));
+    margin-inline: auto;
     min-width: 0;
   }
 
@@ -155,17 +180,25 @@
   .bot-settings__who {
     display: grid;
     justify-items: center;
-    gap: 9px;
-    margin: 10px auto 28px;
+    gap: var(--sp-2);
+    margin: 0 auto var(--sp-6);
     max-width: 100%;
     border-radius: var(--r-xl);
     text-align: center;
   }
 
+  .bot-settings__primary-note {
+    max-width: 100%;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    text-wrap: balance;
+  }
+
   /* An unpaired Home Computer sits above the settings home with the one
      action that repairs it: moving the Bot through its Computer page. */
   .bot-settings__warning {
-    margin: 0 0 18px;
+    margin: 0 0 var(--sp-4);
   }
 
   .bot-settings__photo {
@@ -174,7 +207,7 @@
   }
 
   .bot-settings__avatar {
-    --bav-size: 84px;
+    --bav-size: 70px;
   }
 
   .bot-settings__edit-picture {
@@ -202,16 +235,16 @@
 
   .bot-settings__name,
   .bot-settings__name-text {
-    width: min(100%, 420px);
+    width: min(100%, 240px);
     margin: 0;
     padding: 2px 10px;
     border: 1px solid transparent;
     border-radius: var(--r-sm);
     background: transparent;
     color: var(--ink);
-    font-size: 21px;
+    font-size: 20px;
     font-weight: 600;
-    letter-spacing: var(--tracking-display);
+    letter-spacing: var(--tracking-tight);
     line-height: 1.35;
     text-align: center;
   }
@@ -222,25 +255,39 @@
       border-color var(--dur-fast) var(--ease-soft);
   }
 
-  .bot-settings__name:hover:not(:disabled) {
-    background: var(--ink-hover-soft);
+  @media (hover: hover) {
+    .bot-settings__name:hover:not(:disabled) {
+      border-color: var(--line);
+      background: var(--raised);
+    }
   }
 
   .bot-settings__name:focus {
     border-color: var(--line-strong);
     background: var(--raised);
-    outline: none;
-    box-shadow: none;
   }
 
   /* The optional one-line description sits between the identity and the
    instructions. A Bot without one leaves only the label and field, so the
    page never grows a blank card for it. */
 
+  .bot-settings__form {
+    display: grid;
+    gap: var(--sp-4);
+    margin-bottom: var(--sp-6);
+  }
+
   .bot-settings__about {
     display: grid;
-    gap: 6px;
-    margin: 0 0 22px;
+    gap: var(--sp-2);
+  }
+
+  .bot-settings__about .field {
+    gap: var(--gap-cluster);
+  }
+
+  .bot-settings__about .input {
+    height: var(--h-ctl-lg);
   }
 
   .bot-settings__about-read {
@@ -265,12 +312,6 @@
     justify-content: space-between;
     gap: var(--sp-3);
     min-height: 22px;
-    padding-inline: 14px;
-  }
-
-  .bot-settings__label {
-    color: var(--ink-3);
-    font-size: var(--text-md);
   }
 
   .bot-settings__feedback {
@@ -311,22 +352,32 @@
     display: flex;
     align-items: flex-start;
     gap: var(--sp-2);
-    padding: 14px 16px;
-    border: 1px solid var(--line);
-    border-radius: var(--r-xl);
+    padding: 11px 14px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-md);
     background: var(--raised);
     cursor: text;
     transition:
-      border-color var(--dur-base) var(--ease-soft),
-      box-shadow var(--dur-base) var(--ease-soft);
+      border-color var(--dur-fast) var(--ease-soft),
+      box-shadow var(--dur-fast) var(--ease-soft);
   }
 
-  .bot-settings__edit-note:hover {
-    border-color: var(--line-strong);
+  @media (hover: hover) {
+    .bot-settings__edit-note:hover {
+      border-color: var(--control-line);
+    }
   }
 
   .bot-settings__edit-note:focus-within {
-    border-color: var(--ink-3);
+    border-color: var(--ink);
+    box-shadow: var(--focus-ring);
+  }
+
+  @media (forced-colors: active) {
+    .bot-settings__edit-note:focus-within {
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
+    }
   }
 
   .bot-settings__instructions {
@@ -365,9 +416,9 @@
   }
 
   .bot-settings__read {
-    padding: 14px 16px;
-    border: 1px solid var(--line);
-    border-radius: var(--r-xl);
+    padding: 11px 14px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-md);
     background: var(--raised);
     color: var(--ink-2);
     font-size: var(--text-md);
@@ -376,48 +427,89 @@
     white-space: pre-wrap;
   }
 
-  /* One card of settings rows. The rows are hairlines inside it, never cards of
-   their own, and the whole row is the target where the row opens a page. */
+  /* One card of settings rows. The rows are hairlines inside it, never cards
+   of their own, and any full-width row is one target. */
 
   .bot-settings__group {
-    margin-top: 18px;
-    padding: 0 15px;
+    --bot-row-pad: 18px;
+    --bot-row-gap: var(--sp-3);
+    --bot-row-mark: 18px;
+    --bot-label-inset: calc(var(--bot-row-pad) + var(--bot-row-mark) + var(--bot-row-gap));
+    margin-top: var(--sp-5);
     border: 1px solid var(--line);
     border-radius: var(--r-xl);
     background: var(--raised);
   }
 
-  .bot-settings__group + .bot-settings__group {
-    margin-top: 16px;
+  .bot-settings__form + .bot-settings__group {
+    margin-top: 0;
   }
 
   .bot-settings__row {
+    position: relative;
     display: flex;
     align-items: center;
-    gap: var(--sp-3);
+    gap: var(--bot-row-gap);
     width: 100%;
     min-height: 56px;
-    padding: 8px 0;
+    padding: 8px var(--bot-row-pad);
     border: 0;
     background: transparent;
     color: var(--ink);
     font-size: 15px;
+    line-height: 22px;
     text-align: start;
   }
 
-  .bot-settings__row + .bot-settings__row {
-    border-top: 1px solid var(--line-soft);
+  /* A hairline starts at the label and stops at the right padding, keeping the
+     leading icon column clear. */
+
+  .bot-settings__group > .bot-settings__row ~ .bot-settings__row::before,
+  .bot-settings__sub > .bot-settings__row ~ .bot-settings__row::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: var(--bot-label-inset);
+    right: var(--bot-row-pad);
+    height: 1px;
+    background: var(--line-soft);
+    pointer-events: none;
+    z-index: 1;
   }
+
+  /* A full-width row gives one quiet pointer state and leaves the shared
+     keyboard ring untouched. */
 
   button.bot-settings__row {
-    border-radius: var(--r-sm);
-    transition:
-      background-color var(--dur-fast) var(--ease-soft),
-      color var(--dur-fast) var(--ease-soft);
+    border-radius: 0;
+    -webkit-tap-highlight-color: transparent;
   }
 
-  button.bot-settings__row:hover:not(:disabled) {
-    background: var(--ink-hover-soft);
+  :where(html:not([data-touch])) button.bot-settings__row:is(:hover, :active):not(:disabled),
+  button.bot-settings__row[data-touch-press]:not(:disabled) {
+    background: var(--accent-wash);
+  }
+
+  button.bot-settings__row:focus-visible {
+    box-shadow: none;
+    outline: 2px solid var(--focus);
+    outline-offset: -4px;
+  }
+
+  @media (forced-colors: active) {
+    button.bot-settings__row:focus-visible {
+      outline-color: Highlight;
+    }
+  }
+
+  .bot-settings__group > .bot-settings__row:first-child {
+    border-start-start-radius: var(--r-xl);
+    border-start-end-radius: var(--r-xl);
+  }
+
+  .bot-settings__group > .bot-settings__row:last-child {
+    border-end-start-radius: var(--r-xl);
+    border-end-end-radius: var(--r-xl);
   }
 
   .bot-settings__row > .icon:first-child {
@@ -429,7 +521,12 @@
     display: block;
     flex: 1;
     min-width: 0;
-    font-weight: 400;
+    font-weight: 500;
+    overflow-wrap: anywhere;
+  }
+
+  .bot-settings__stack .bot-settings__row-label {
+    flex: none;
   }
 
   label.bot-settings__row-label {
@@ -438,10 +535,12 @@
 
   .bot-settings__row-value {
     display: flex;
+    align-items: center;
     justify-content: flex-end;
+    gap: var(--sp-2);
     max-width: 55%;
     min-width: 0;
-    color: var(--ink-3);
+    color: var(--ink-4);
     font-size: var(--text-md);
     text-align: end;
   }
@@ -456,6 +555,39 @@
     flex: 0 1 auto;
   }
 
+  /* The reading voice and Group response rows stack their label and its one
+     explanation. The control stays at the row's end until the phone stacks it
+     beneath the label. */
+
+  .bot-settings__row--stack {
+    padding-block: var(--sp-3);
+  }
+
+  .bot-settings__row--response > .segmented {
+    width: 212px;
+    max-width: 100%;
+    height: var(--h-ctl-md);
+  }
+
+  .bot-settings__row--response .segmented__item:active {
+    transform: none;
+  }
+
+  .bot-settings__stack {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: var(--gap-detail);
+    min-width: 0;
+  }
+
+  .bot-settings__row-help {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+
   /* The reading voice is a compact select inside the preference row, so it
      never widens the row past the phone measure. */
 
@@ -464,10 +596,20 @@
     flex-wrap: wrap;
     justify-content: flex-end;
     gap: var(--sp-2);
+    max-width: 44%;
   }
 
   .bot-settings__voice .select,
   .bot-settings__voice .input {
+    max-width: 100%;
+  }
+
+  .bot-settings__custom {
+    padding: 0 var(--bot-row-pad) var(--sp-4)
+      calc(var(--bot-row-pad) + var(--bot-row-mark) + var(--bot-row-gap));
+  }
+
+  .bot-settings__custom .input {
     max-width: 100%;
   }
 
@@ -486,6 +628,8 @@
 
   .bot-settings__row-note {
     display: block;
+    flex: 1;
+    min-width: 0;
     color: var(--ink-4);
     font-size: var(--text-sm);
     line-height: 1.4;
@@ -497,6 +641,14 @@
     color: var(--ink-4);
   }
 
+  .bot-settings__row--fold .bot-settings__chevron {
+    transition: transform var(--dur-base) var(--ease-soft);
+  }
+
+  .bot-settings__row--fold[aria-expanded="true"] .bot-settings__chevron {
+    transform: rotate(180deg);
+  }
+
   .bot-settings__row--switch {
     cursor: default;
   }
@@ -505,51 +657,46 @@
     flex: none;
   }
 
-  .bot-settings__error,
-  .bot-settings__hint {
-    margin: 6px 4px 0;
-    padding-inline: 12px;
+  /* The rows behind Tools & permissions sit on a quieter ground, with their
+     own label inset, inside the same card. */
+
+  .bot-settings__sub {
+    position: relative;
+    background: var(--sidebar);
+  }
+
+  .bot-settings__sub::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: var(--bot-label-inset);
+    right: var(--bot-row-pad);
+    height: 1px;
+    background: var(--line-soft);
+    pointer-events: none;
+    z-index: 1;
+  }
+
+  .bot-settings__sub > .bot-settings__row {
+    padding-inline-start: var(--bot-label-inset);
+    font-size: var(--text-md);
+  }
+
+  .bot-settings__sub > .bot-settings__row ~ .bot-settings__row::before {
+    left: calc(var(--bot-label-inset) + 16px + var(--bot-row-gap));
+  }
+
+  .bot-settings__error {
+    margin: 0;
+    padding: 0 var(--bot-row-pad) var(--sp-3);
     font-size: var(--text-sm);
   }
 
   .bot-settings__hint {
+    margin: var(--sp-2) 0 0;
+    padding-inline: calc(var(--sp-4) + 18px + var(--sp-3));
     color: var(--ink-3);
-  }
-
-  /* Advanced settings: one quiet disclosure under the cards, opening the rows
-   the everyday owner rarely changes. */
-
-  .bot-settings__disclose {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    justify-self: start;
-    min-height: var(--h-ctl-md);
-    margin: 12px 0 0 8px;
-    padding: 4px 9px;
-    border-radius: var(--r-md);
-    color: var(--ink-3);
-    font-size: var(--text-md);
-    transition:
-      background-color var(--dur-fast) var(--ease-soft),
-      color var(--dur-fast) var(--ease-soft);
-  }
-
-  .bot-settings__disclose:hover {
-    background: var(--ink-hover-soft);
-    color: var(--ink);
-  }
-
-  .bot-settings__disclose .icon {
-    transition: transform var(--dur-base) var(--ease-soft);
-  }
-
-  .bot-settings__disclose[aria-expanded="true"] .icon {
-    transform: rotate(180deg);
-  }
-
-  .bot-settings__disclose + .bot-settings__group {
-    margin-top: var(--sp-1);
+    font-size: var(--text-sm);
   }
 
   /* A detail page states one thing. It keeps the components' own section
@@ -1181,40 +1328,31 @@
       border-bottom: 0;
       background: var(--sidebar);
     }
-    .bot-panel__head .page__head-inner {
-      width: 100%;
-    }
     .bot-panel__head .page__titles h1 {
       font-size: var(--text-lg);
     }
     .bot-panel__back {
-      width: var(--h-ctl-md);
-      height: var(--h-ctl-md);
+      width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
     }
     .bot-panel__head .page__actions .icon-btn {
-      width: var(--h-ctl-md);
-      height: var(--h-ctl-md);
+      width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
     }
-    .bot-panel .page__body {
-      width: 100%;
-      padding: 12px var(--gutter-page) var(--sp-8);
+    .bot-settings__row--response > .segmented {
+      height: calc(var(--h-ctl-lg) + var(--sp-1));
     }
-    .bot-settings__who {
-      margin: 6px auto 24px;
+    .bot-settings__row--response .segmented__item {
+      padding-inline: var(--sp-2);
     }
-    .bot-settings__avatar {
-      --bav-size: 78px;
-    }
-    .bot-settings__name,
-    .bot-settings__name-text {
-      font-size: 20px;
+    .bot-settings__row--switch .switch,
+    .bot-settings__row .bot-model__trigger,
+    .bot-settings__voice .select {
+      min-height: var(--h-ctl-lg);
     }
     .bot-settings__instructions {
       font-size: 16px;
       line-height: 1.6;
-    }
-    .bot-settings__disclose {
-      margin-left: 6px;
     }
     .bot-section__foot .btn {
       width: 100%;
@@ -1222,13 +1360,79 @@
   }
 
   @media (max-width: 560px) {
+    .bot-settings__who {
+      margin-bottom: var(--sp-5);
+    }
+    .bot-settings__avatar {
+      --bav-size: 64px;
+    }
+    .bot-settings__name,
+    .bot-settings__name-text {
+      font-size: 19px;
+    }
+    .bot-settings__form {
+      margin-bottom: var(--sp-5);
+    }
+    .bot-settings__group {
+      --bot-row-pad: 14px;
+      --bot-row-gap: 10px;
+      margin-top: var(--sp-4);
+    }
     .bot-settings__row-value {
       max-width: 48%;
       font-size: var(--text-sm);
     }
+    .bot-settings__row--voice {
+      display: grid;
+      grid-template-columns: var(--bot-row-mark) minmax(0, 1fr) auto;
+      align-items: center;
+      column-gap: var(--bot-row-gap);
+      row-gap: var(--sp-1);
+    }
+    .bot-settings__row--voice > .bot-settings__stack {
+      display: contents;
+    }
+    .bot-settings__row--voice > .bot-settings__stack > .bot-settings__row-label {
+      grid-area: 1 / 2;
+    }
+    .bot-settings__row--voice > .bot-settings__stack > .bot-settings__row-help {
+      grid-area: 2 / 2 / 3 / -1;
+    }
+    .bot-settings__row--voice > .bot-settings__row-value {
+      grid-area: 1 / 3;
+      /* Bound even a custom voice id without squeezing the label below a word. */
+      max-width: max(148px, 46cqi);
+      justify-self: end;
+    }
+    .bot-settings__row--voice > .icon:first-child {
+      grid-row: 1;
+      align-self: center;
+    }
+    .bot-settings__row--response {
+      display: grid;
+      grid-template-columns: var(--bot-row-mark) minmax(0, 1fr);
+      align-items: center;
+      column-gap: var(--bot-row-gap);
+      row-gap: var(--sp-2);
+    }
+    .bot-settings__row--response > .bot-settings__stack {
+      grid-column: 2;
+      grid-row: 1;
+    }
+    .bot-settings__row--response > .segmented {
+      grid-column: 2;
+      width: 100%;
+    }
+    .bot-settings__row--response > .icon:first-child {
+      grid-row: 1;
+      align-self: center;
+    }
     .bot-settings__edit-note {
-      padding: 13px 14px;
+      padding: 12px 14px;
       gap: 4px;
+    }
+    .bot-settings__custom {
+      padding-bottom: var(--sp-3);
     }
   }
 }

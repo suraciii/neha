@@ -22,6 +22,36 @@ const mount = root;
 
 registerServiceWorker();
 
+// On touch, :active can be delayed until release and :hover can stick. Keep
+// the native click and scroll gestures, but paint a row only while held. Use
+// the actual pointer on hybrid devices; portalled menus live outside #root.
+let held: Element | null = null;
+function release() {
+  held?.removeAttribute("data-touch-press");
+  held = null;
+}
+document.addEventListener(
+  "pointerover",
+  (event) => {
+    document.documentElement.toggleAttribute("data-touch", event.pointerType === "touch");
+  },
+  true,
+);
+document.addEventListener(
+  "pointerdown",
+  (event) => {
+    if (!event.isPrimary || event.pointerType !== "touch" || !(event.target instanceof Element))
+      return;
+    release();
+    held = event.target.closest("button, a");
+    held?.setAttribute("data-touch-press", "");
+  },
+  true,
+);
+document.addEventListener("pointerup", release, true);
+document.addEventListener("pointercancel", release, true);
+window.addEventListener("blur", release);
+
 // The entry stylesheets are deliberately non-blocking so index.html can paint
 // its loading surface on a slow connection. Activate them before the app takes
 // over, otherwise the first app paint would be an unstyled flash.
