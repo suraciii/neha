@@ -527,6 +527,9 @@ struct Conversation {
     /// still tracked for waits and barge-in, but their words cannot interleave
     /// with the reply the person is hearing.
     speak_run: Option<Id>,
+    /// Completed replies of eligible Runs that were not the speaker when they
+    /// finished; the scheduler replays them once their turn comes.
+    retired_replies: VecDeque<(Id, String)>,
     /// One entry per Run waiting on the screen; resolving one never hides
     /// another, and any remaining wait keeps voice replies and barge-in
     /// fail-closed.
@@ -587,6 +590,9 @@ struct RunTrack {
     quiet: bool,
     /// Whether this Run may be the conversation's one spoken lane.
     eligible: bool,
+    /// Completed text of an eligible Run that is not the current speaker; it
+    /// is replayed through the splitter when its turn to speak comes.
+    deferred_text: String,
 }
 
 impl RunTrack {
@@ -595,6 +601,7 @@ impl RunTrack {
             actions: 0,
             quiet,
             eligible,
+            deferred_text: String::new(),
         }
     }
 }
@@ -979,6 +986,7 @@ async fn serve(
         speech: Speech::new(),
         runs: HashMap::new(),
         speak_run: None,
+        retired_replies: VecDeque::new(),
         waiting: WaitSet::default(),
         run_outcome: None,
         pending_stops: Vec::new(),
@@ -1440,7 +1448,18 @@ impl Conversation {
         };
         let had_wait = !self.waiting.is_empty();
         let previous_speaker = self.speak_run;
-        let previous = std::mem::replace(&mut self.runs, runs);
+        let previous = std::mem::take(&mut self.runs);
+        let previous_ids: Vec<Id> = previous.keys().copied().collect();
+        let mut merged = runs;
+        for (run, old) in previous {
+            if let Some(current) = merged.get_mut(&run) {
+                current.actions = old.actions;
+                current.deferred_text = old.deferred_text;
+            } else if old.eligible && !old.quiet && !old.deferred_text.is_empty() {
+                self.retired_replies.push_back((run, old.deferred_text));
+            }
+        }
+        self.runs = merged;
         self.speak_run = self.choose_speaker(previous_speaker);
         if previous_speaker.is_some() && previous_speaker != self.speak_run {
             // The speaker ended while the bus was lagging; finish the
@@ -1449,7 +1468,7 @@ impl Conversation {
             self.flush_sentences();
             self.splitter.reset();
         }
-        let ended = previous.keys().any(|run| !self.runs.contains_key(run));
+        let ended = previous_ids.iter().any(|run| !self.runs.contains_key(run));
         let ended_speaker = previous_speaker.filter(|run| !self.runs.contains_key(run));
         let ended_outcome = match ended_speaker {
             Some(run) => self
@@ -1463,6 +1482,7 @@ impl Conversation {
         for (waiting, summary) in waits {
             self.waiting.insert(waiting, summary);
         }
+        self.promote_speaker();
         if !self.waiting.is_empty() {
             let frames: Vec<Value> = self
                 .waiting
@@ -1569,6 +1589,7 @@ impl Conversation {
                 frames.push(entry.frame());
             }
         }
+        self.promote_speaker();
         Some(frames)
     }
 
@@ -1576,6 +1597,78 @@ impl Conversation {
     /// lane. Quiet Watcher checks never hold the turn open.
     fn runs_hold(&self) -> bool {
         self.runs.values().any(|track| !track.quiet)
+    }
+
+    /// Gives the next eligible reply its turn on the shared sentence splitter.
+    ///
+    /// The current speaker keeps the lane while it is active and not waiting.
+    /// When it waits on the screen, or finishes and leaves, its partial
+    /// sentence is completed first. Replies that finished while another Run
+    /// spoke are replayed in completion order, then an active Run's buffered
+    /// text; nothing an eligible main-lane Run said is discarded.
+    fn promote_speaker(&mut self) {
+        if let Some(run) = self.speak_run {
+            if self.runs.contains_key(&run) {
+                if !self.waiting.entries.contains_key(&run) {
+                    return;
+                }
+                // A run waiting on the screen cannot stream; complete what it
+                // already said, then let another reply use the lane.
+                self.flush_sentences();
+                self.splitter.reset();
+                self.speak_run = None;
+            } else {
+                self.speak_run = None;
+            }
+        }
+        loop {
+            if let Some((_run, text)) = self.retired_replies.pop_front() {
+                if !text.trim().is_empty() {
+                    self.splitter.reset();
+                    let sentences = self.splitter.push(&text);
+                    for sentence in sentences {
+                        self.enqueue_sentence(sentence);
+                    }
+                    if let Some(rest) = self.splitter.finish() {
+                        self.enqueue_sentence(rest);
+                    }
+                    self.splitter.reset();
+                }
+                continue;
+            }
+            let next = self
+                .runs
+                .iter()
+                .find(|(_, track)| {
+                    track.eligible && !track.quiet && !track.deferred_text.is_empty()
+                })
+                .map(|(run, _)| *run);
+            let Some(next) = next else {
+                break;
+            };
+            let text = self
+                .runs
+                .get_mut(&next)
+                .map(|track| std::mem::take(&mut track.deferred_text))
+                .unwrap_or_default();
+            self.splitter.reset();
+            let sentences = self.splitter.push(&text);
+            for sentence in sentences {
+                self.enqueue_sentence(sentence);
+            }
+            self.speak_run = Some(next);
+            break;
+        }
+        self.pump();
+    }
+
+    /// Whether an eligible reply still waits in a per-Run buffer.
+    fn pending_replies(&self) -> bool {
+        !self.retired_replies.is_empty()
+            || self
+                .runs
+                .values()
+                .any(|track| track.eligible && !track.quiet && !track.deferred_text.is_empty())
     }
 
     /// Tells the listener the conversation's state even when it did not
@@ -1837,6 +1930,10 @@ impl Conversation {
         self.cancel_utterance();
         self.working_tool = None;
         self.run_outcome = None;
+        self.retired_replies.clear();
+        for track in self.runs.values_mut() {
+            track.deferred_text.clear();
+        }
         if self.waiting.is_empty() {
             // The Bot was speaking, thinking, or working: its Run ends as
             // cancelled, exactly as the Chat's Stop ends it.
@@ -2430,21 +2527,33 @@ impl Conversation {
     /// Feeds one text delta of a followed Run to the sentence splitter and
     /// queues what it completes.
     async fn on_delta(&mut self, run: Id, text: &str) {
-        if self.speak_run != Some(run) {
+        if self.speak_run == Some(run) {
+            self.working_tool = None;
+            let sentences = self.splitter.push(text);
+            for sentence in sentences {
+                self.enqueue_sentence(sentence);
+            }
+            self.pump();
+            self.promote_speaker();
             return;
         }
-        self.working_tool = None;
-        let sentences = self.splitter.push(text);
-        for sentence in sentences {
-            self.enqueue_sentence(sentence);
+        let Some(track) = self.runs.get_mut(&run) else {
+            return;
+        };
+        if !track.eligible || track.quiet {
+            return;
         }
-        self.pump();
+        track.deferred_text.push_str(text);
+        self.promote_speaker();
     }
 
     /// A restarted Provider attempt streamed text that is void: the sentence
     /// buffer and every unsent sentence go, while the head keeps playing.
     fn on_restart(&mut self, run: Id) {
         if self.speak_run != Some(run) {
+            if let Some(track) = self.runs.get_mut(&run) {
+                track.deferred_text.clear();
+            }
             return;
         }
         self.splitter.reset();
@@ -2668,7 +2777,8 @@ impl Conversation {
     /// Ends the turn once every followed Run finished and the speech
     /// drained: a failed Run is told, then `done` returns to listening.
     async fn settle(&mut self) {
-        if !self.speech.drained() || self.synthesizing > 0 {
+        self.promote_speaker();
+        if self.pending_replies() || !self.speech.drained() || self.synthesizing > 0 {
             return;
         }
         if let Some(outcome) = self.run_outcome.take() {
@@ -2813,6 +2923,14 @@ impl Conversation {
                         self.set_state("thinking", None).await;
                     }
                 }
+                if self.speak_run.is_none()
+                    && self
+                        .runs
+                        .get(&run)
+                        .is_some_and(|track| track.eligible && !track.quiet)
+                {
+                    self.speak_run = Some(run);
+                }
                 if self.waiting.is_empty() && self.run_outcome.is_some() {
                     self.settle().await;
                 }
@@ -2823,13 +2941,17 @@ impl Conversation {
                 self.flush_sentences();
             }
             EventKind::RunFinished => {
-                let Some(_track) = self.runs.remove(&run) else {
+                let Some(track) = self.runs.remove(&run) else {
                     return;
                 };
                 let was_speaker = self.speak_run == Some(run);
                 if was_speaker {
                     self.speak_run = None;
                     self.flush_sentences();
+                }
+                if track.eligible && !track.quiet && !track.deferred_text.is_empty() {
+                    self.retired_replies
+                        .push_back((run, track.deferred_text.clone()));
                 }
                 let status = serde_json::from_value::<RunStatus>(event.data["status"].clone()).ok();
                 if self.waiting.resolve(run).is_some() && self.state == Some("waiting") {
@@ -2841,35 +2963,53 @@ impl Conversation {
                         self.set_state("thinking", None).await;
                     }
                 }
-                if self.speak_run.is_none() {
-                    self.speak_run = self.choose_speaker(None);
-                }
+                self.promote_speaker();
                 if was_speaker {
                     self.working_tool = None;
                     match status {
                         // A stop from the Chat, or a barge-in that already
                         // said it: nothing to tell, back to listening.
                         Some(RunStatus::Cancelled) | None => {
-                            self.run_outcome = None;
                             if self.waiting.is_empty() {
-                                if self.runs_hold() {
+                                if self.runs_hold() || self.pending_replies() {
                                     self.set_state("thinking", None).await;
                                 } else {
                                     self.set_state("listening", None).await;
                                 }
                             }
                         }
-                        Some(status) => self.run_outcome = Some(status),
+                        Some(RunStatus::Failed) => self.run_outcome = Some(RunStatus::Failed),
+                        Some(status) => {
+                            if !matches!(self.run_outcome, Some(RunStatus::Failed)) {
+                                self.run_outcome = Some(status);
+                            }
+                        }
                     }
                     self.settle().await;
-                } else if self.run_outcome.is_some() {
-                    self.settle().await;
-                } else if self.speak_run.is_none()
-                    && self.waiting.is_empty()
-                    && !self.runs_hold()
-                    && self.state == Some("thinking")
-                {
-                    self.set_state("listening", None).await;
+                } else {
+                    if !track.quiet {
+                        match status {
+                            Some(RunStatus::Failed) => {
+                                self.run_outcome = Some(RunStatus::Failed);
+                            }
+                            Some(RunStatus::Cancelled) | None => {}
+                            Some(status) => {
+                                if !matches!(self.run_outcome, Some(RunStatus::Failed)) {
+                                    self.run_outcome = Some(status);
+                                }
+                            }
+                        }
+                    }
+                    if self.run_outcome.is_some() {
+                        self.settle().await;
+                    } else if self.speak_run.is_none()
+                        && self.waiting.is_empty()
+                        && !self.runs_hold()
+                        && !self.pending_replies()
+                        && self.state == Some("thinking")
+                    {
+                        self.set_state("listening", None).await;
+                    }
                 }
             }
             _ => {}
@@ -2885,6 +3025,7 @@ impl Conversation {
         self.waiting.insert(waiting, summary);
         self.send(text_frame(frame)).await;
         self.set_state("waiting", None).await;
+        self.promote_speaker();
     }
 
     /// A tool has run long enough: the listener hears the Bot is working,

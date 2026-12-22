@@ -1595,6 +1595,63 @@ async fn a_queued_approval_event_does_not_race_the_transcript() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_main_reply_spoken_while_another_run_waits_is_not_dropped() {
+    let (directory, running, _invite) = running().await;
+    let (mut local, _upstream) = local_fixture(
+        &running,
+        vec![
+            tool("shell", json!({"command": "pwd"})),
+            text("B finished while A waited."),
+            text("A is done."),
+        ],
+    )
+    .await;
+    let (mut voice, _) = open_voice(&running, &local.token, local.chat).await;
+
+    // Run A becomes the speaker, asks for an Approval, and waits.
+    voice.say(600).await;
+    voice.until("final_transcript").await;
+    let (waiting, _) = voice.until("waiting").await;
+    assert_eq!(waiting["kind"], json!("approval"), "{waiting}");
+
+    // Another main-lane Run B starts from a different client while A waits.
+    // Waiting does not hold the Chat's lane, and B's reply must be spoken,
+    // not dropped because A was the previously selected speaker.
+    submit(
+        &mut local.socket,
+        local.chat,
+        "Second request while the first waits.",
+        None,
+    )
+    .await;
+    let (speaking, _) = voice.until("speaking").await;
+    assert_eq!(
+        speaking["text"],
+        json!("B finished while A waited."),
+        "{speaking}"
+    );
+
+    // Resolving A's Approval returns the lane to A; its reply is spoken too.
+    allow_first_use(&mut local.socket, local.chat).await;
+    let action = answer_next_action(&mut local.device, "voice-proof").await;
+    assert_eq!(
+        action,
+        WireAction::Shell {
+            command: "pwd".to_owned()
+        }
+    );
+    let (speaking, _) = voice.until("speaking").await;
+    assert_eq!(speaking["text"], json!("A is done."), "{speaking}");
+    voice.until("done").await;
+    let messages = chat_messages(&mut local.socket, local.chat).await;
+    assert_eq!(user_messages(&messages).len(), 2, "{messages:?}");
+
+    voice.close().await;
+    shutdown_local(running, local).await;
+    drop(directory);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_sentence_that_fails_after_audio_reports_tts_failed() {
     let (directory, running, _invite) = running().await;
     let (local, upstream) = local_fixture(
