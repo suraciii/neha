@@ -111,7 +111,9 @@ function removalButton(view: View, name: RegExp): HTMLButtonElement {
 // is already on the page.
 function openAdd(view: View) {
   flush(() =>
-    fireEvent.click(within(view.baseElement).getByRole("button", { name: "Add a computer" })),
+    fireEvent.click(
+      within(view.baseElement).getByRole("button", { name: "Add your own computer" }),
+    ),
   );
 }
 
@@ -173,7 +175,7 @@ describe("App computer management", () => {
     expect(detailText(view)).toContain("Online");
     expect(detailText(view)).toContain("Local Computer · My Bots share it");
     expect(element(view, ".computer-bots__title").textContent).toBe(
-      "Bots that can use this computer",
+      "Which Bots can use this computer?",
     );
     expect(element(view, ".computer-bot__row").textContent).toContain("Scout");
     expect(element(view, ".computer-device__permission")).toBeTruthy();
@@ -430,7 +432,7 @@ describe("App computer management", () => {
     openAdd(view);
     expect(
       within(view.baseElement).getByRole("button", {
-        name: "Add another computer or server (command line)",
+        name: "Pair via command line",
       }),
     ).toBeTruthy();
     expect(
@@ -438,40 +440,13 @@ describe("App computer management", () => {
     ).toBeNull();
   });
 
-  it("leads a browser's Add page with the desktop app, then the command line", async () => {
-    const view = await openSettings("Personal Computers", "computers");
-    openAdd(view);
-
-    const options = [...view.baseElement.querySelectorAll(".computers-add__options > *")];
-    expect(options[0]?.classList.contains("computers-add__option--recommended")).toBe(true);
-    expect(view.baseElement.textContent).toContain("Add this computer (recommended)");
-    expect(view.baseElement.textContent).toContain("no command line needed");
-    const download = within(view.baseElement).getByRole("link", {
-      name: /Download Neha for desktop/,
-    });
-    expect(download.getAttribute("href")).toBe("https://github.com/suraciii/neha/releases");
-
-    flush(() =>
-      fireEvent.click(
-        within(view.baseElement).getByRole("button", {
-          name: "Add another computer or server (command line)",
-        }),
-      ),
-    );
-    expect(view.baseElement.querySelector(".command-snippet__code")?.textContent).toBe(
-      `neha computer pair --space ${location.origin}`,
-    );
-    expect(view.baseElement.textContent).toContain("neha computer service install");
-    expect(view.baseElement.textContent).toContain("neha computer run");
-  });
-
-  it("opens a newly paired Computer's details with its granted Bot and offline next step", async () => {
+  it("opens the new Computer without granting access to the Primary Bot", async () => {
     const view = await openSettings("Personal Computers", "computers");
     openAdd(view);
     flush(() =>
       fireEvent.click(
         within(view.baseElement).getByRole("button", {
-          name: "Add another computer or server (command line)",
+          name: "Pair via command line",
         }),
       ),
     );
@@ -482,12 +457,13 @@ describe("App computer management", () => {
     );
     press(view, "Add computer");
 
-    await waitFor(() => expect(space.computerAdds).toEqual([{ code: "ABCD-2345" }]));
+    await waitFor(() =>
+      expect(space.computerAdds).toEqual([{ code: "ABCD-2345", grant_primary: false }]),
+    );
     const detail = await waitFor(() => element<HTMLElement>(view, ".computers-detail"));
     expect(detail.querySelector(".computers-detail__name")?.textContent).toBe("Paired Computer");
-    expect(detail.textContent).toContain("This computer is offline. On that machine, run");
-    expect(detail.textContent).toContain("neha computer service install");
-    expect(detail.textContent).toContain("Scout");
+    expect(detail.textContent).toContain("Bring Paired Computer online");
+    expect(detail.querySelector(".computer-bot__row")).toBeNull();
     expect(element(view, ".dialog__note").textContent).toBe("Computer added");
   });
 

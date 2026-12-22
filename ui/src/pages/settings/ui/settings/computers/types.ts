@@ -89,6 +89,8 @@ export interface ComputersSectionProps extends SectionProps {
   onHead?: (head: SettingsSectionHead | null) => void;
   /** The name of the Space this page shows, when the Space has one. */
   spaceName?: string | null;
+  /** The Local Space's advertised HTTPS address, even on a loopback page. */
+  externalOrigin?: string;
   computers: Computer[];
   bots: Bot[];
   /** The signed-in Account, which owns the Local Computers it paired. */

@@ -288,8 +288,8 @@ test("Neha Dev isolates Workspace root, deep links, titles, menus, tray, icons, 
     "/Users/Neha/work",
   );
   assert.ok(pairDetail.includes("Working directory: /Users/Neha/work"));
-  assert.ok(pairDetail.includes("Neha Dev will run a Local Computer here."));
-  assert.ok(pairDetail.includes("by quitting Neha Dev."));
+  assert.ok(pairDetail.includes("Only Bots you allow"));
+  assert.ok(pairDetail.includes("Quitting Neha Dev takes this computer offline."));
 
   // Update menu version row carries the Dev brand too.
   const updateItems = vm.runInContext("desktopUpdateMenuItems()", main.context);

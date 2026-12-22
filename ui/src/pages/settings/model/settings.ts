@@ -1502,12 +1502,16 @@ export function createSettings(deps: SettingsDeps) {
   async function addComputer(code: string): Promise<string | null> {
     const fail = beginWrite();
     try {
-      const added = await commands.command("computer_add", { code });
+      // Pairing from Settings is separate from choosing a Bot in the detail view.
+      const added = await commands.command("computer_add", { code, grant_primary: false });
       await refreshComputerLists();
       patch({ managing: false });
       return typeof added.id === "string" && added.id !== "" ? added.id : null;
     } catch (reason) {
-      fail(reason);
+      // The code field (or native setup card) already explains a rejected
+      // code. Preserve the dialog's error for connectivity and other failures.
+      if (isInvalidArgument(reason)) patch({ managing: false });
+      else fail(reason);
       return null;
     }
   }

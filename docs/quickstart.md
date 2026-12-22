@@ -113,7 +113,9 @@ You can also share a Bot's setup offline as a `.neha-bot` template (excluding cr
 
 ## Let a Bot work on a Local Computer
 
-In Neha Desktop, your machine is paired automatically as a Local Computer. On Linux or a remote machine using the CLI:
+Neha Desktop pairs the computer running its Local Space automatically. For another computer, open **Settings → Computers** (or **Personal Computers**) and choose **Add your own computer** or **+**. In Neha Desktop on the computer you want to add, sign in to the same Space and confirm **Add this computer**. For a server, use [Pair via command line](computer.md#pair-another-machine). Pairing in Settings does not grant an existing Bot access; choose a Bot in the computer's details afterward.
+
+On Linux, pair with a Space running on the same machine and keep the terminal open:
 
 ```bash
 neha computer pair

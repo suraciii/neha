@@ -65,8 +65,8 @@ neha login --connect            # or: neha login --connect-stdin < code.txt
 This pairs this machine, saves the stable peer origin and its direct target,
 and every later CLI command starts a private local bridge automatically. To
 add a Remote Local Computer instead, generate a direct code with
-`neha computer pair-token --direct` (or **Generate direct code** in the Space's
-Add another computer page), then run `neha computer pair --connect` there; see
+`neha computer pair-token --direct` (or **Generate direct code** under
+**Add your own computer → Pair via command line**), then run `neha computer pair --connect` there; see
 [Run a Local Computer](computer.md#pair-over-encrypted-direct-access).
 
 ### Self-hosted relay for direct access

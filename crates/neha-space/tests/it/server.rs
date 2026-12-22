@@ -2885,6 +2885,7 @@ async fn poll_pairing(running: &Running, device: &str, secret: &str) -> reqwest:
 fn add_computer(code: &str) -> CommandCall {
     CommandCall::ComputerAdd {
         code: code.to_owned(),
+        grant_primary: None,
     }
 }
 

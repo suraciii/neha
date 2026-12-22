@@ -1617,6 +1617,44 @@ fn bot_and_computer_commands_carry_no_per_bot_working_folder() {
 }
 
 #[test]
+fn computer_add_keeps_its_legacy_wire_shape_and_reads_the_grant_choice() {
+    // A command recorded before `grant_primary` existed must deserialize,
+    // serialize back unchanged so its replay fingerprint is preserved, and
+    // mean the historical grant. An explicit false travels as written.
+    let legacy: CommandCall =
+        serde_json::from_str(r#"{"name":"computer_add","args":{"code":"ABCD-2345"}}"#).unwrap();
+    assert_eq!(
+        legacy,
+        CommandCall::ComputerAdd {
+            code: "ABCD-2345".to_owned(),
+            grant_primary: None,
+        }
+    );
+    assert_eq!(
+        serde_json::to_value(&legacy).unwrap(),
+        serde_json::json!({
+            "name": "computer_add",
+            "args": { "code": "ABCD-2345" },
+        })
+    );
+    let explicit: CommandCall = serde_json::from_str(
+        r#"{"name":"computer_add","args":{"code":"ABCD-2345","grant_primary":false}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        explicit,
+        CommandCall::ComputerAdd {
+            code: "ABCD-2345".to_owned(),
+            grant_primary: Some(false),
+        }
+    );
+    assert_eq!(
+        serde_json::to_value(&explicit).unwrap()["args"]["grant_primary"],
+        serde_json::json!(false)
+    );
+}
+
+#[test]
 fn credential_wire_values_zeroize_on_drop() {
     assert!(
         std::mem::needs_drop::<VaultSecret>(),

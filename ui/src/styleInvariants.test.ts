@@ -1688,14 +1688,6 @@ const HEIGHT_EXCEPTIONS: readonly HeightException[] = [
   },
   {
     path: "pages/settings/ui/settings/ComputersSection.css",
-    selector: ".computers-add__option",
-    prop: "min-height",
-    value: "60px",
-    media: ["", "(max-width: 900px)"],
-    reason: "add-computer option card hit area",
-  },
-  {
-    path: "pages/settings/ui/settings/ComputersSection.css",
     selector: ".computer-bot__row",
     prop: "min-height",
     value: "48px",

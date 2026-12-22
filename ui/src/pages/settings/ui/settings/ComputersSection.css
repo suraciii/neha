@@ -11,6 +11,26 @@
     flex: none;
   }
 
+  .computer-arrival:empty {
+    display: none;
+  }
+
+  .computer-arrival .btn {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .computers-add-row {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-item);
+    min-height: var(--h-ctl-lg);
+    padding-inline: var(--sp-2);
+    color: var(--ink);
+    font-size: var(--text-md);
+    font-weight: 500;
+  }
+
   .computer-device__head {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
@@ -693,65 +713,6 @@
     letter-spacing: var(--tracking-tight);
   }
 
-  .computers-add__options {
-    display: grid;
-    min-width: 0;
-  }
-
-  .computers-add__option {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    align-items: center;
-    gap: var(--sp-3);
-    width: 100%;
-    min-height: 60px;
-    padding: var(--sp-3) var(--sp-2);
-    border-bottom: 1px solid var(--line);
-    text-align: left;
-    transition: background-color var(--dur-fast) var(--ease-soft);
-  }
-
-  .computers-add__option--recommended {
-    align-items: start;
-  }
-
-  .computers-add__icon {
-    display: grid;
-    place-items: center;
-    width: 40px;
-    height: 40px;
-    border-radius: var(--r-md);
-    background: var(--accent-wash);
-    color: var(--ink-2);
-  }
-
-  .computers-add__option-text {
-    display: grid;
-    gap: 2px;
-    min-width: 0;
-  }
-
-  .computers-add__option-title {
-    font-size: var(--text-md);
-    font-weight: 500;
-    line-height: 1.35;
-  }
-
-  .computers-add__option-note {
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    line-height: 1.45;
-  }
-
-  .computers-add__download {
-    justify-self: start;
-    margin-top: var(--sp-1);
-  }
-
-  .computers-add__chevron {
-    color: var(--ink-4);
-  }
-
   .computers-add__stage {
     display: grid;
     gap: var(--sp-4);
@@ -766,10 +727,6 @@
 
     .computer-bot__row {
       min-height: 48px;
-    }
-
-    .computers-add__option {
-      min-height: 60px;
     }
 
     .computer-setup {
@@ -871,12 +828,6 @@
       padding-inline-start: calc(32px + var(--sp-2));
     }
 
-    .computers-add__option {
-      grid-template-columns: auto minmax(0, 1fr) auto;
-      gap: var(--sp-2);
-      padding-inline: 0;
-    }
-
     .computers-add__head {
       flex-wrap: nowrap;
       gap: var(--sp-1);
@@ -925,8 +876,8 @@
   }
 
   :where(html:not([data-touch]))
-    button:is(.computer-bot__row, .computers-add__option, .computers-row):is(:hover, :active),
-  button:is(.computer-bot__row, .computers-add__option, .computers-row)[data-touch-press] {
+    button:is(.computer-bot__row, .computers-add-row, .computers-row):is(:hover, :active),
+  button:is(.computer-bot__row, .computers-add-row, .computers-row)[data-touch-press] {
     background: var(--ink-hover-soft);
   }
 
@@ -1098,36 +1049,6 @@
 }
 
 @layer pages {
-  .computers-add__hint-link {
-    color: inherit;
-    text-decoration: underline;
-    text-underline-offset: 2px;
-  }
-
-  .computers-add__hint-link:hover {
-    color: var(--ink);
-  }
-
-  .computers-add__token-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--sp-2);
-    min-width: 0;
-  }
-
-  /* The 8-character code flow sits behind its own fold; the token flow above
-     it is the default way to add another computer. */
-  .computers-add__code {
-    border-top: 1px solid var(--line);
-    padding-top: var(--sp-1);
-  }
-
-  .computers-add__code > .disclosure__content {
-    display: grid;
-    gap: var(--sp-3);
-    min-width: 0;
-  }
-
   /* An SSH Computer's upgrade entry, its confirmation card, and the steps the
      Space reports while the machine is being upgraded. */
   .computer-ssh-upgrade {

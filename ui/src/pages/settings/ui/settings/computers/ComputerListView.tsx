@@ -2,15 +2,14 @@
 // This-computer setup card, and the list's loading, error, and empty states.
 // The section owns the page flow; the model owns each row's words and state.
 import { For, Show } from "solid-js";
-import { localSpacePage } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
-import Button from "@/shared/ui/Button";
 import EmptyState from "@/shared/ui/EmptyState";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import { kindOf, sharingOf } from "./presentation";
+import ThisComputerSetup from "./ThisComputerSetup";
 import type { ComputersViewContext } from "./types";
 
 export default function ComputerListView(props: { ctx: ComputersViewContext }) {
@@ -19,23 +18,22 @@ export default function ComputerListView(props: { ctx: ComputersViewContext }) {
   const { pairing, model } = ctx;
   const {
     showThisComputerSetup,
-    currentSpaceName,
     managed,
     displayName,
     statusTone,
     listStatusText,
     computeSupported,
   } = model;
-  const { isThisComputer, connecting, connectedHere, connectFailed, connectThisComputer } = pairing;
+  const { isThisComputer } = pairing;
 
   return (
     <>
-      <Show when={!sectionProps.onHead}>
+      <Show when={!sectionProps.mobile && !sectionProps.onHead}>
         <IconButton
           icon="plus"
           variant="quiet"
           class="computers-add-trigger"
-          label={t("settings.computers.add.title")}
+          label={t("settings.computers.add.own")}
           ref={(element) => ctx.setAddTrigger(element)}
           onClick={() => ctx.openAdd()}
         />
@@ -57,78 +55,7 @@ export default function ComputerListView(props: { ctx: ComputersViewContext }) {
         </Banner>
       </Show>
 
-      <Show when={showThisComputerSetup()}>
-        <section class="computer-setup" aria-labelledby="computer-setup-title">
-          <span class="computer-device__icon" aria-hidden="true">
-            <Icon name="monitor" size="lg" />
-          </span>
-          <div class="computer-setup__body">
-            <h3 class="computer-setup__title" id="computer-setup-title">
-              {t("settings.computers.setup.title")}
-            </h3>
-            <Show when={!localSpacePage() ? currentSpaceName() : null}>
-              {(space) => (
-                <p class="row__meta computer-setup__space">
-                  {t("settings.computers.setup.space", { space: space() })}
-                </p>
-              )}
-            </Show>
-            <Show when={connecting()}>
-              <span class="field__hint" role="status">
-                {t("settings.computers.connect.confirming")}
-              </span>
-            </Show>
-            <Show when={connectedHere()}>
-              <span class="field__hint" role="status">
-                {t("settings.computers.connect.done")}
-              </span>
-            </Show>
-            <Show when={connectFailed()}>
-              <span class="field__error" role="alert">
-                {t("settings.computers.connect.failed")}
-              </span>
-            </Show>
-          </div>
-          <Show when={!connectedHere() && !(localSpacePage() && pairing.pairedHereNow())}>
-            <Button
-              variant="primary"
-              class="computer-setup__action"
-              disabled={sectionProps.busy || connecting()}
-              ariaLabel={
-                connecting()
-                  ? t("settings.computers.connect.working")
-                  : localSpacePage()
-                    ? t("settings.computers.connect.action")
-                    : currentSpaceName() === null
-                      ? t("settings.computers.setup.add")
-                      : t("settings.computers.setup.addTo", {
-                          space: currentSpaceName() ?? "",
-                        })
-              }
-              onClick={() => void connectThisComputer()}
-            >
-              {connecting() ? (
-                t("settings.computers.connect.working")
-              ) : localSpacePage() ? (
-                t("settings.computers.connect.action")
-              ) : currentSpaceName() === null ? (
-                t("settings.computers.setup.add")
-              ) : (
-                <>
-                  <span class="computer-setup__action-full">
-                    {t("settings.computers.setup.addTo", {
-                      space: currentSpaceName() ?? "",
-                    })}
-                  </span>
-                  <span class="computer-setup__action-short">
-                    {t("settings.computers.setup.add")}
-                  </span>
-                </>
-              )}
-            </Button>
-          </Show>
-        </section>
-      </Show>
+      <ThisComputerSetup ctx={ctx} />
 
       <Show
         when={sectionProps.status === "ready" && managed().length === 0 && !showThisComputerSetup()}
@@ -189,6 +116,18 @@ export default function ComputerListView(props: { ctx: ComputersViewContext }) {
         >
           <p class="panel__note">{t("settings.computers.admin.alwaysOn")}</p>
         </Show>
+      </Show>
+
+      <Show when={sectionProps.mobile}>
+        <button
+          class="computers-add-trigger computers-add-row"
+          type="button"
+          ref={(element) => ctx.setAddTrigger(element)}
+          onClick={() => ctx.openAdd()}
+        >
+          <Icon name="plus" />
+          <span>{t("settings.computers.add.own")}</span>
+        </button>
       </Show>
     </>
   );

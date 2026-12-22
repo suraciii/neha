@@ -234,7 +234,7 @@ test("native pairing dialogs use Add wording in both locales", () => {
 
   const chinese = messages("zh-CN");
   assert.equal(chinese.pairConnect, "添加这台电脑");
-  assert.equal(chinese.pairMessage, "将这台电脑添加到这个 Space？");
+  assert.equal(chinese.pairMessage, "把这台电脑添加到当前空间？");
 });
 
 test("native dialog failures use calm user-facing copy", () => {

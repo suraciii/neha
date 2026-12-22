@@ -840,7 +840,7 @@ describe("the Settings dialog", () => {
     await waitFor(() => expect(panelText(view, "Personal Computers")).toBeTruthy());
 
     const settings = within(element<HTMLElement>(view, ".settings"));
-    flush(() => fireEvent.click(settings.getByRole("button", { name: "Add a computer" })));
+    flush(() => fireEvent.click(settings.getByRole("button", { name: "Add your own computer" })));
     flush(() =>
       fireEvent.click(settings.getByRole("button", { name: "Create a Hosted Computer" })),
     );

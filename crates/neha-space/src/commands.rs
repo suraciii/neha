@@ -733,8 +733,19 @@ async fn execute_inner(
             provider_preview(context, preview).await
         }
         CommandCall::ProviderTest(test) => provider_test(context, account, test).await,
-        CommandCall::ComputerAdd { code } => {
-            computer_add(context, account, command_id, fingerprint, code).await
+        CommandCall::ComputerAdd {
+            code,
+            grant_primary,
+        } => {
+            computer_add(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                code,
+                grant_primary.unwrap_or(true),
+            )
+            .await
         }
         CommandCall::ComputerList => list_computers(context, account.id).await,
         CommandCall::ProcessSessionList(filter) => {

@@ -777,7 +777,7 @@ describe("SettingsDialog section boundaries", () => {
   it("keeps Personal and Space Computer drafts separate and disarms both on navigation", () => {
     const view = renderDialog("computers", { state: { adminComputers: [adminComputer] } });
     const add = () =>
-      flush(() => fireEvent.click(screen.getByRole("button", { name: "Add a computer" })));
+      flush(() => fireEvent.click(screen.getByRole("button", { name: "Add your own computer" })));
     const select = (label: RegExp) =>
       flush(() => fireEvent.click(screen.getByRole("button", { name: label })));
     const previous = () =>
