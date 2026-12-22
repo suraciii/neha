@@ -91,10 +91,13 @@ module.exports = function createSpaceStore({ ctx, electron, lib }) {
 
   /**
    * The root under which every new Workspace lives. `NEHA_WORKSPACE_BASE` keeps
-   * tests and E2E runs out of the developer's own `~/.neha`.
+   * tests and E2E runs out of the developer's own `~/.neha` (or `~/.neha-dev`).
    */
   function workspaceBaseDir() {
-    return process.env.NEHA_WORKSPACE_BASE || path.join(os.homedir(), ".neha");
+    return (
+      process.env.NEHA_WORKSPACE_BASE ||
+      path.join(os.homedir(), ctx.appIdentity?.workspaceDirName ?? ".neha")
+    );
   }
 
   /**

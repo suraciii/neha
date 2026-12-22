@@ -233,7 +233,7 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
             ctx.installMenu();
             ctx.desktopUpdater?.start();
             ctx.spaceMonitor?.start();
-            const copy = desktopMessages(ctx.effectiveLocale());
+            const copy = desktopMessages(ctx.effectiveLocale(), ctx.appIdentity?.productName);
             dialog.showErrorBox(copy.quitFailedTitle, copy.quitFailedMessage);
             return;
           }
@@ -248,17 +248,27 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
         ctx.tray = null;
       });
 
-      if (process.env.NEHA_DESKTOP_HOME) {
-        fs.mkdirSync(process.env.NEHA_DESKTOP_HOME, { recursive: true });
-        app.setPath("userData", path.resolve(process.env.NEHA_DESKTOP_HOME));
-      }
-
       app
         .whenReady()
         .then(async () => {
           // Unpackaged runs do not have an installer that registered the scheme.
           if (!app.isPackaged && process.env.NEHA_DESKTOP_PROTOCOL === "1") {
-            app.setAsDefaultProtocolClient("neha");
+            app.setAsDefaultProtocolClient(ctx.DEEP_LINK_SCHEME);
+          }
+          // Unpackaged macOS runs show Electron's default Dock icon unless set.
+          if (
+            !app.isPackaged &&
+            process.platform === "darwin" &&
+            typeof app.dock?.setIcon === "function"
+          ) {
+            const dockIcon = path.join(
+              ctx.REPO_ROOT,
+              "apps",
+              "desktop",
+              ctx.appIdentity?.iconDir ?? "build",
+              "icon.png",
+            );
+            if (fs.existsSync(dockIcon)) app.dock.setIcon(dockIcon);
           }
           ctx.installUiProtocol();
           // Files left from an earlier run are temporary copies; clear them first.
@@ -274,6 +284,7 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
           ctx.desktopUpdater = updater.createDesktopUpdater({
             app,
             electron: electronModule,
+            identity: ctx.appIdentity,
             userDataDir: ctx.userDataDir,
             spaceHome: ctx.spaceHome,
             quiesce: ctx.quiesce,

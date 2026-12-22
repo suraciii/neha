@@ -1681,7 +1681,7 @@ function createComputer({ ctx, electron, lib }) {
       cancelled: false,
     };
     controller.pairingRequest = request;
-    const copy = desktopMessages(ctx.effectiveLocale());
+    const copy = desktopMessages(ctx.effectiveLocale(), ctx.appIdentity?.productName);
     const answer = await ctx.showMessageDialog({
       type: "question",
       buttons: [copy.cancel, copy.pairConnect],
@@ -2057,7 +2057,7 @@ function createComputer({ ctx, electron, lib }) {
     // A taken Remote Access port already showed its own actionable dialog,
     // which points at the setting that fixes it.
     if (failure?.portConflict === true) return;
-    const copy = desktopMessages(ctx.effectiveLocale());
+    const copy = desktopMessages(ctx.effectiveLocale(), ctx.appIdentity?.productName);
     const tail = logs.tail(app);
     // The log keeps the underlying error, log path, and tail; the native dialog
     // shows only the calm user-facing explanation.

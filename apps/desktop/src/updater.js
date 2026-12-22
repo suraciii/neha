@@ -136,9 +136,12 @@ function isNoPublishedRelease(error) {
 /**
  * @param {{ isPackaged?: boolean, getVersion?: () => string }} app
  * @param {NodeJS.ProcessEnv} env
+ * @param {{ isDev?: boolean } | null} [identity]
  */
-function buildSupport(app, env) {
-  if (app.isPackaged !== true) return { supported: false, reason: "development" };
+function buildSupport(app, env, identity = null) {
+  if (app.isPackaged !== true || identity?.isDev === true) {
+    return { supported: false, reason: "development" };
+  }
   const version = String(app.getVersion?.() ?? "0.0.0");
   const channel = String(env.NEHA_DESKTOP_UPDATE_CHANNEL ?? "").toLowerCase();
   // A channel nobody serves is not a test build and needs its own explanation.
@@ -200,7 +203,7 @@ function createUpdater(options) {
   const sleep =
     options.sleep ??
     ((milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)));
-  const support = options.support ?? buildSupport(app, env);
+  const support = options.support ?? buildSupport(app, env, options.identity ?? null);
   if (support.reason === "unsupported") {
     log("the desktop update channel is not supported:", support.channel);
   }
@@ -1197,7 +1200,7 @@ function createDesktopUpdater(options = {}) {
   const electronApi = () => (electron ??= require("electron"));
   const app = options.app ?? electronApi().app;
   const env = options.env ?? process.env;
-  const support = options.support ?? buildSupport(app, env);
+  const support = options.support ?? buildSupport(app, env, options.identity ?? null);
   const autoUpdater =
     options.autoUpdater !== undefined
       ? options.autoUpdater

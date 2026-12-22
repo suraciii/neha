@@ -668,16 +668,19 @@ function protectedRuntimeRoots(env, platform, home) {
     }
   }
   if (platform === "win32") {
-    if (typeof env.LOCALAPPDATA === "string" && env.LOCALAPPDATA.trim() !== "") {
-      roots.push(path.join(path.resolve(env.LOCALAPPDATA), "Neha"));
+    for (const appName of ["Neha", "Neha Dev"]) {
+      if (typeof env.LOCALAPPDATA === "string" && env.LOCALAPPDATA.trim() !== "") {
+        roots.push(path.join(path.resolve(env.LOCALAPPDATA), appName));
+      }
+      if (typeof env.APPDATA === "string" && env.APPDATA.trim() !== "") {
+        roots.push(path.join(path.resolve(env.APPDATA), appName));
+      }
+      roots.push(path.join(home, "AppData", "Local", appName));
+      roots.push(path.join(home, "AppData", "Roaming", appName));
     }
-    if (typeof env.APPDATA === "string" && env.APPDATA.trim() !== "") {
-      roots.push(path.join(path.resolve(env.APPDATA), "Neha"));
-    }
-    roots.push(path.join(home, "AppData", "Local", "Neha"));
-    roots.push(path.join(home, "AppData", "Roaming", "Neha"));
   } else if (platform === "darwin") {
     roots.push(path.join(home, "Library", "Application Support", "Neha"));
+    roots.push(path.join(home, "Library", "Application Support", "Neha Dev"));
   }
   if (platform !== "win32") {
     // Mirror `standard_config_directory`: an absolute XDG_CONFIG_HOME or
@@ -687,8 +690,9 @@ function protectedRuntimeRoots(env, platform, home) {
         ? path.resolve(env.XDG_CONFIG_HOME)
         : path.join(home, ".config");
     roots.push(path.join(config, "neha"));
-    // Also cover the Electron userData spelling on Linux/macOS.
+    // Also cover the Electron userData spellings on Linux/macOS.
     roots.push(path.join(config, "Neha"));
+    roots.push(path.join(config, "Neha Dev"));
   }
   return roots;
 }

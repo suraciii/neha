@@ -10,6 +10,7 @@ const { buildMenuTemplate, connectPhoneItem } = require("./menu");
  *   Tray: new (iconPath: string) => any,
  *   Menu: { buildFromTemplate(template: any[]): any },
  *   platform: string,
+ *   appName?: string,
  *   capture?: string,
  *   iconPath: string,
  *   locale?: unknown,
@@ -31,6 +32,7 @@ function createTray({
   Tray,
   Menu,
   platform,
+  appName = "Neha",
   capture,
   iconPath,
   locale = "en-US",
@@ -74,7 +76,7 @@ function createTray({
     if (next.quitOnClose !== undefined) currentQuitOnClose = next.quitOnClose === true;
     if (next.remoteAccess !== undefined) currentRemoteAccess = next.remoteAccess;
 
-    const copy = messages(currentLocale);
+    const copy = messages(currentLocale, appName);
     const displayStatus = formatComputerStatus(currentStatus, currentLocale);
     tray.setToolTip(copy.trayTooltip(displayStatus));
 
@@ -173,10 +175,11 @@ function createTrayShell({ ctx, electron, lib }) {
   // --------------------------------------------------------------------- picker ---
 
   function desktopUpdateMenuItems() {
-    const copy = desktopMessages(ctx.effectiveLocale());
+    const appName = ctx.appIdentity?.productName ?? "Neha";
+    const copy = desktopMessages(ctx.effectiveLocale(), appName);
     const state = ctx.desktopUpdater?.getState();
     const version = state?.currentVersion ?? app.getVersion?.() ?? "0.0.0";
-    const current = { label: `Neha v${version}`, enabled: false };
+    const current = { label: `${appName} v${version}`, enabled: false };
     if (!state) return [current, { label: copy.updateCheck, enabled: false }];
 
     /** @type {string} */
@@ -203,7 +206,7 @@ function createTrayShell({ ctx, electron, lib }) {
   }
 
   function desktopUpdateAvailableMenu() {
-    const copy = desktopMessages(ctx.effectiveLocale());
+    const copy = desktopMessages(ctx.effectiveLocale(), ctx.appIdentity?.productName);
     const state = ctx.desktopUpdater?.getState();
     if (!state) return [];
     if (state.availableVersion === state.dismissedVersion) return [];
@@ -253,7 +256,7 @@ function createTrayShell({ ctx, electron, lib }) {
 
   async function checkForUpdateFromMenu() {
     if (!ctx.desktopUpdater) return;
-    const copy = desktopMessages(ctx.effectiveLocale());
+    const copy = desktopMessages(ctx.effectiveLocale(), ctx.appIdentity?.productName);
     const result = await ctx.desktopUpdater.check({ manual: true });
     if (result.supported === false) {
       const answer = await ctx.showMessageDialog({
@@ -299,7 +302,7 @@ function createTrayShell({ ctx, electron, lib }) {
     try {
       await ctx.desktopUpdater.openReleaseNotes();
     } catch (error) {
-      const copy = desktopMessages(ctx.effectiveLocale());
+      const copy = desktopMessages(ctx.effectiveLocale(), ctx.appIdentity?.productName);
       ctx.log(
         "could not open the release notes:",
         /** @type {{ message?: string }} */ (error)?.message || String(error),
@@ -310,7 +313,7 @@ function createTrayShell({ ctx, electron, lib }) {
 
   async function installUpdateFromMenu() {
     if (!ctx.desktopUpdater || ctx.confirmingInstall) return;
-    const copy = desktopMessages(ctx.effectiveLocale());
+    const copy = desktopMessages(ctx.effectiveLocale(), ctx.appIdentity?.productName);
     const first = await ctx.desktopUpdater.install();
     if (!first.confirmationRequired) {
       if (!first.ok && first.error) {
@@ -346,7 +349,7 @@ function createTrayShell({ ctx, electron, lib }) {
     if (!ctx.desktopUpdater) return;
     const result = await ctx.desktopUpdater.download();
     if (!result.ok && result.error) {
-      const copy = desktopMessages(ctx.effectiveLocale());
+      const copy = desktopMessages(ctx.effectiveLocale(), ctx.appIdentity?.productName);
       ctx.log("the update could not be downloaded:", result.error);
       dialog.showErrorBox(copy.updateFailedTitle, copy.updateFailedMessage);
     }
@@ -354,7 +357,7 @@ function createTrayShell({ ctx, electron, lib }) {
 
   function installMenu() {
     const locale = ctx.effectiveLocale();
-    const copy = desktopMessages(locale);
+    const copy = desktopMessages(locale, ctx.appIdentity?.productName);
     const spaceItems = ctx.model.remotes.flatMap(
       (/** @type {{ url: string, label?: string, name?: string }} */ entry) => {
         const key = selection.originKey(entry.url);
@@ -420,6 +423,7 @@ function createTrayShell({ ctx, electron, lib }) {
     const computerStatus = ctx.aggregateComputerStatus();
     const template = buildMenuTemplate({
       platform: process.platform,
+      appName: ctx.appIdentity?.productName ?? "Neha",
       locale,
       quitOnClose: ctx.model.quitOnClose,
       driverState: ctx.aggregateDriverState(),
@@ -511,6 +515,7 @@ function createTrayShell({ ctx, electron, lib }) {
       Tray,
       Menu,
       platform: process.platform,
+      appName: ctx.appIdentity?.productName ?? "Neha",
       capture: process.env.NEHA_DESKTOP_CAPTURE,
       iconPath: trayIconPath(),
       locale: ctx.effectiveLocale(),
@@ -532,17 +537,18 @@ function createTrayShell({ ctx, electron, lib }) {
 
   /** The status-item icon each platform ships. */
   function trayIconPath() {
+    const iconDir = ctx.appIdentity?.iconDir ?? "build";
     if (process.platform === "darwin") {
       return app.isPackaged
         ? path.join(process.resourcesPath, "trayTemplate.png")
-        : path.join(ctx.REPO_ROOT, "apps", "desktop", "build", "trayTemplate.png");
+        : path.join(ctx.REPO_ROOT, "apps", "desktop", iconDir, "trayTemplate.png");
     }
     // Windows uses its application icon in both builds: the packaged resource
-    // copies build/icon.ico, and development reads the same .ico from the tree.
-    // Linux has no status item.
+    // copies build/icon.ico (or build/dev/icon.ico for Dev), and development
+    // reads the same .ico from the tree. Linux has no status item.
     return app.isPackaged
       ? path.join(process.resourcesPath, "icon.ico")
-      : path.join(ctx.REPO_ROOT, "apps", "desktop", "build", "icon.ico");
+      : path.join(ctx.REPO_ROOT, "apps", "desktop", iconDir, "icon.ico");
   }
 
   return {

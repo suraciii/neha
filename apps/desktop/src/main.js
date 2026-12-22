@@ -32,6 +32,7 @@ const path = require("node:path");
 const readline = require("node:readline");
 const { pathToFileURL } = require("node:url");
 
+const { applyAppIdentity, resolveAppIdentity } = require("./app-identity");
 const selection = require("./selection");
 const { probe, request: sendSpaceRequest, send } = require("./probe");
 const { parseSpaceTitle } = require("./title");
@@ -94,7 +95,12 @@ ctx.READY_GRACE_MS = 300;
 // short Actions keeps this on continuously and the window lapses soon after
 // the work stops.
 ctx.REMOTE_ACTION_ACTIVE_MS = 5_000;
+ctx.appIdentity = resolveAppIdentity({
+  isPackaged: app.isPackaged === true,
+  env: process.env,
+});
 ctx.UI_SCHEME = "neha";
+ctx.DEEP_LINK_SCHEME = ctx.appIdentity.deepLinkScheme;
 ctx.LAUNCHER_URL = `${ctx.UI_SCHEME}://ui/desktop.html`;
 ctx.SPACES_URL = `${ctx.UI_SCHEME}://ui/spaces.html`;
 ctx.LAUNCHER_KEY = "launcher";
@@ -178,6 +184,15 @@ ctx.removingSpaces = new Set();
 ctx.spaces = new Map();
 /** The saved list, read once and written back through `writeModel`. */
 ctx.model = selection.emptyModel();
+
+// Apply the shell's identity and `userData` path before configuring logs or
+// acquiring Electron's single-instance lock so `Neha` and `Neha Dev` (and any
+// explicit `NEHA_DESKTOP_HOME`) keep separate locks and log directories.
+applyAppIdentity(app, ctx.appIdentity, {
+  env: process.env,
+  platform: process.platform,
+  fs,
+});
 
 ctx.desktopLog = logs.configure(app);
 

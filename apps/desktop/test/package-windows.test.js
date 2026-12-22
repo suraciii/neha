@@ -115,3 +115,51 @@ test("checks all three signed Windows binaries and validates latest.yml version"
   assert.ok(cmd.includes("$($sig.Path)"));
   assert.equal(cmd.includes("for C:\\Users"), false);
 });
+
+test("supports side-by-side dev flavor packaging for Windows", async () => {
+  const library = await import("../scripts/package-library.mjs");
+  const pkg = require("../package.json");
+
+  assert.deepEqual(win.parseArgs([], {}), { flavor: "stable" });
+  assert.deepEqual(win.parseArgs([], { NEHA_DESKTOP_FLAVOR: "dev" }), { flavor: "dev" });
+  assert.deepEqual(win.parseArgs(["--", "--flavor", "dev"], {}), { flavor: "dev" });
+  assert.throws(() => win.parseArgs(["--flavor", "canary"], {}), /unknown --flavor/);
+  assert.throws(() => win.parseArgs(["--flavor", "   "], {}), /--flavor requires a value/);
+  assert.throws(() => win.parseArgs(["--unknown"], {}), /unknown argument/);
+
+  const devConfig = library.flavorBuilderConfig(pkg.build, library.identityForFlavor("dev"));
+  assert.equal(devConfig.appId, "ai.neha.desktop.dev");
+  assert.equal(devConfig.productName, "Neha Dev");
+  assert.equal(devConfig.extraMetadata.nehaFlavor, "dev");
+  assert.deepEqual(devConfig.protocols, [{ name: "Neha Dev", schemes: ["neha-dev"] }]);
+  assert.equal(devConfig.publish, null);
+  assert.equal(devConfig.win.icon, "build/dev/icon.ico");
+  assert.equal(devConfig.nsis.artifactName, "Neha-Dev-Setup-${version}.${ext}");
+  assert.ok(
+    devConfig.extraResources.some(
+      (entry) => entry.from === "build/dev/icon.png" && entry.to === "icon.png",
+    ),
+  );
+  assert.ok(
+    devConfig.win.extraResources.some(
+      (entry) => entry.from === "build/dev/icon.ico" && entry.to === "icon.ico",
+    ),
+  );
+
+  const dir = path.join("apps", "desktop", "dist");
+  assert.deepEqual(win.signedBinaryPaths(dir, "2026.12.1", "dev"), [
+    path.join(dir, "win-unpacked", "resources", "neha.exe"),
+    path.join(dir, "win-unpacked", "Neha Dev.exe"),
+    path.join(dir, "Neha-Dev-Setup-2026.12.1.exe"),
+  ]);
+  assert.deepEqual(win.electronBuilderArgs("2026.12.1", { signed: false }, "/tmp/dev.json"), [
+    "--win",
+    "nsis",
+    "--x64",
+    "--publish",
+    "never",
+    "--config",
+    "/tmp/dev.json",
+    "--config.extraMetadata.version=2026.12.1",
+  ]);
+});

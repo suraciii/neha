@@ -37,6 +37,13 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "..", "..", "..");
 const REPO_REAL = realpathSync(REPO_ROOT);
 const DEFAULT_STATE = join(tmpdir(), "neha-verify-state.json");
+const SCRUBBED_BOT_ENV = ["NEHA_BOT_TOKEN", "NEHA_SPACE_URL", "NEHA_CHAT", "NEHA_BOT_HOST"];
+
+function cleanChildEnv(overrides = {}) {
+  const env = { ...process.env, ...overrides };
+  for (const key of SCRUBBED_BOT_ENV) delete env[key];
+  return env;
+}
 
 function fail(message) {
   throw new Error(message);
@@ -191,8 +198,9 @@ async function stopPid(pid, label) {
 }
 
 function runCommand(command, args, options = {}) {
+  const { env = cleanChildEnv(), ...rest } = options;
   return new Promise((done, reject) => {
-    const child = spawn(command, args, { ...options, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(command, args, { ...rest, env, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
     child.stdout.setEncoding("utf8");
@@ -564,14 +572,13 @@ async function launchServeProcess({ binary, ui, home, logDir, port, hosted, data
   }
   const child = spawn(binary, ["serve", "--port", String(port), "--ui", ui], {
     detached: true,
-    env: {
-      ...process.env,
+    env: cleanChildEnv({
       NEHA_HOME: home,
       NEHA_ENV: "production",
       NEHA_LOG: "warn",
       NEHA_LOG_FORMAT: "text",
       ...hostedEnv,
-    },
+    }),
     stdio: ["ignore", outFd, errFd],
   });
   child.once("error", (err) => { spawnError = err; });
@@ -888,7 +895,7 @@ async function cmdCli(flags) {
     home = flags.home ? assertOutsideRepo(flags.home, "--home") : null;
   }
   if (!existsSync(binary)) fail(`neha binary not found: ${binary}`);
-  const env = { ...process.env, ...(home ? { NEHA_HOME: home } : {}) };
+  const env = cleanChildEnv(home ? { NEHA_HOME: home } : {});
   const result = await runCommand(binary, args, { env });
   process.stdout.write(`${JSON.stringify({
     ok: result.exitCode === 0,

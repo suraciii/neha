@@ -32,11 +32,12 @@ module.exports = function createDeepLink({ ctx, electron, lib }) {
     });
   }
 
-  /** Routes every `neha://` argument the OS handed this launch to the shell. */
+  /** Routes every OS invitation-link argument handed to this launch to the shell. */
   /** @param {unknown} argv */
   function handleDeepLinkArgv(argv) {
+    const prefix = `${(ctx.DEEP_LINK_SCHEME ?? "neha").toLowerCase()}://`;
     for (const argument of /** @type {unknown[]} */ (argv ?? [])) {
-      if (typeof argument === "string" && argument.startsWith("neha://")) {
+      if (typeof argument === "string" && argument.toLowerCase().startsWith(prefix)) {
         ctx.handleDesktopLink(argument);
       }
     }

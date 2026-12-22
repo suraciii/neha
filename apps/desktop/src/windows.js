@@ -7,6 +7,7 @@
 
 const { CHANNELS } = require("./ipc-channels");
 const { messages: desktopMessages, validLocale } = require("./i18n");
+const { formatSpaceTitle } = require("./title");
 
 /** The DOM event a Space page hears when the window hides to its tray or Dock. */
 const WINDOW_HIDDEN_EVENT = "neha:window-hidden";
@@ -240,7 +241,7 @@ function createWindows({ ctx, electron, lib }) {
     if (!contents || contents.isDestroyed?.()) return;
     // The fallback page itself must never trigger another fallback.
     if (String(failedUrl).startsWith("data:")) return;
-    const copy = desktopMessages(ctx.effectiveLocale());
+    const copy = desktopMessages(ctx.effectiveLocale(), ctx.appIdentity?.productName);
     const html = loadErrorPage(copy, nativeTheme?.shouldUseDarkColors === true);
     try {
       void Promise.resolve(contents.loadURL(`${ERROR_PAGE_URL}${encodeURIComponent(html)}`)).catch(
@@ -568,10 +569,16 @@ function createWindows({ ctx, electron, lib }) {
       // The window paints its own ground until the first view is attached; a
       // window that waited for a page's first paint would never show one.
       show: true,
-      title: "Neha",
+      title: ctx.appIdentity?.productName ?? "Neha",
       icon: app.isPackaged
         ? path.join(process.resourcesPath, "icon.png")
-        : path.join(ctx.REPO_ROOT, "apps", "desktop", "build", "icon.png"),
+        : path.join(
+            ctx.REPO_ROOT,
+            "apps",
+            "desktop",
+            ctx.appIdentity?.iconDir ?? "build",
+            "icon.png",
+          ),
       autoHideMenuBar: true,
       webPreferences: {
         contextIsolation: true,
@@ -629,7 +636,7 @@ function createWindows({ ctx, electron, lib }) {
     if (typeof Notification.isSupported === "function" && !Notification.isSupported()) return;
     if (ctx.model?.keepRunningNoticeSeen === true) return;
     if (typeof ctx.markKeepRunningNoticeSeen !== "function") return;
-    const copy = desktopMessages(ctx.effectiveLocale());
+    const copy = desktopMessages(ctx.effectiveLocale(), ctx.appIdentity?.productName);
     let notice;
     try {
       notice = new Notification({
@@ -1329,7 +1336,7 @@ function createWindows({ ctx, electron, lib }) {
     ctx.log("loading the Space chooser");
     ctx.attach(launcher);
     void launcher.webContents.loadURL(launcherPageUrl(false));
-    ctx.mainWindow.setTitle("Neha");
+    ctx.mainWindow.setTitle(ctx.appIdentity?.productName ?? "Neha");
     ctx.installMenu();
     ctx.maybeCapture();
   }
@@ -1361,7 +1368,7 @@ function createWindows({ ctx, electron, lib }) {
     ctx.log("loading the Space chooser at Remote Access settings");
     ctx.attach(launcher);
     void launcher.webContents.loadURL(launcherPageUrl(true, returnKey));
-    ctx.mainWindow.setTitle("Neha");
+    ctx.mainWindow.setTitle(ctx.appIdentity?.productName ?? "Neha");
     ctx.installMenu();
     ctx.maybeCapture();
   }
@@ -1780,25 +1787,24 @@ function createWindows({ ctx, electron, lib }) {
 
   function applyWindowTitle() {
     if (!ctx.mainWindow) return;
+    const appName = ctx.appIdentity?.productName ?? "Neha";
     if (ctx.rootActive) {
-      ctx.mainWindow.setTitle(desktopMessages(ctx.effectiveLocale()).windowRootTitle);
+      ctx.mainWindow.setTitle(desktopMessages(ctx.effectiveLocale(), appName).windowRootTitle);
       return;
     }
     if (ctx.activeKey === ctx.LAUNCHER_KEY) {
-      ctx.mainWindow.setTitle("Neha");
+      ctx.mainWindow.setTitle(appName);
       return;
     }
     const activeKey = ctx.activeKey;
     if (activeKey === null) {
-      ctx.mainWindow.setTitle("Neha");
+      ctx.mainWindow.setTitle(appName);
       return;
     }
     const entry = ctx.spaces.get(activeKey);
     const label = ctx.labelFor(activeKey);
     const waiting = entry?.waiting ?? 0;
-    ctx.mainWindow.setTitle(
-      label ? `${waiting > 0 ? `(${waiting}) ` : ""}${label} — Neha` : "Neha",
-    );
+    ctx.mainWindow.setTitle(label ? formatSpaceTitle(label, waiting, appName) : appName);
   }
 
   /** Safely updates the OS dock/taskbar badge count with total waiting Bots. */

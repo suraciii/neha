@@ -9,8 +9,9 @@
 //
 // `n` is the number of things in that Space waiting on the User.
 
-// The same suffix read back, tolerating the whitespace a title may carry.
-const SUFFIX_END = /\s*—\s*Neha$/;
+const DEFAULT_APP_NAME = "Neha";
+// Read back both the stable and dev suffixes, tolerating surrounding whitespace.
+const SUFFIX_END = /\s*—\s*Neha(?:\s+Dev)?$/;
 const PREFIX = /^\((\d+)\)\s+/;
 
 /** The page's title as the shell reads it, or null when it names no Space. */
@@ -30,4 +31,17 @@ function parseSpaceTitle(title) {
   return { label: rest, waiting: Number.isSafeInteger(waiting) ? waiting : 0 };
 }
 
-module.exports = { parseSpaceTitle };
+/** The title for one Space, in the shape `parseSpaceTitle` reads. */
+/**
+ * @param {unknown} label
+ * @param {unknown} waiting
+ * @param {string} [appName]
+ */
+function formatSpaceTitle(label, waiting, appName = DEFAULT_APP_NAME) {
+  const count = Math.max(0, Math.floor(Number(waiting) || 0));
+  const brand =
+    typeof appName === "string" && appName.trim() !== "" ? appName.trim() : DEFAULT_APP_NAME;
+  return `${count > 0 ? `(${count}) ` : ""}${label} — ${brand}`;
+}
+
+module.exports = { formatSpaceTitle, parseSpaceTitle };

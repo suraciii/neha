@@ -417,6 +417,12 @@ function createLocalSpace({ ctx, electron, lib }) {
     delete env.NEHA_RELAY_TOKEN;
     // The desktop-hosted sign-in channels belong to the Local Space child only.
     delete env.NEHA_DESKTOP_LOCAL_AUTH;
+    // A parent Bot shell's run credentials must never leak into a dev desktop's
+    // own Local Computer daemon.
+    delete env.NEHA_BOT_TOKEN;
+    delete env.NEHA_SPACE_URL;
+    delete env.NEHA_CHAT;
+    delete env.NEHA_BOT_HOST;
     return env;
   }
 
@@ -476,6 +482,12 @@ function createLocalSpace({ ctx, electron, lib }) {
     // a stale relay variable in the shell's environment never reaches a child.
     delete env.NEHA_RELAY_URL;
     delete env.NEHA_RELAY_TOKEN;
+    // A parent Bot shell's run credentials must never leak into a dev desktop's
+    // own Space process.
+    delete env.NEHA_BOT_TOKEN;
+    delete env.NEHA_SPACE_URL;
+    delete env.NEHA_CHAT;
+    delete env.NEHA_BOT_HOST;
     return env;
   }
 
@@ -684,7 +696,7 @@ function createLocalSpace({ ctx, electron, lib }) {
    * @param {number} port
    */
   function reportPortConflict(port) {
-    const copy = desktopMessages(ctx.effectiveLocale());
+    const copy = desktopMessages(ctx.effectiveLocale(), ctx.appIdentity?.productName);
     void ctx
       .showMessageDialog({
         type: "error",

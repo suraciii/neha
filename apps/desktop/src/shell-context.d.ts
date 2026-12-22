@@ -138,7 +138,9 @@ export interface ShellContext {
   SPACE_STOP_TIMEOUT_MS: number;
   READY_GRACE_MS: number;
   REMOTE_ACTION_ACTIVE_MS: number;
+  appIdentity: import("./app-identity").AppIdentity;
   UI_SCHEME: string;
+  DEEP_LINK_SCHEME: string;
   LAUNCHER_URL: string;
   SPACES_URL: string;
   LAUNCHER_KEY: string;

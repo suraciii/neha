@@ -529,7 +529,9 @@ test("window close and all-windows-closed rules cover their truth tables", () =>
   }
 });
 
-test("the Electron shell hides, restores, recreates, and cleans up its tray", async () => {
+test("the Electron shell hides, restores, recreates, and cleans up its tray", async (t) => {
+  const userData = fs.mkdtempSync(path.join(os.tmpdir(), "neha-macos-shell-"));
+  t.after(() => fs.rmSync(userData, { recursive: true, force: true }));
   const app = new EventEmitter();
   const windows = [];
   const createdViews = [];
@@ -545,7 +547,7 @@ test("the Electron shell hides, restores, recreates, and cleans up its tray", as
     getPreferredSystemLanguages: () => ["en-US"],
     // biome-ignore lint/suspicious/noThenProperty: test fake mirrors Electron's thenable whenReady.
     whenReady: () => ({ then: () => ({ catch() {} }) }),
-    getPath: () => os.tmpdir(),
+    getPath: () => userData,
     focus: (options) => focusCalls.push(options),
     quit: () => quitCalls++,
   });
@@ -653,7 +655,11 @@ test("the Electron shell hides, restores, recreates, and cleans up its tray", as
     __dirname: src,
     console: { error() {} },
     process: {
-      env: { NEHA_BIN: path.join(__dirname, "support", "fake-neha.js") },
+      env: {
+        NEHA_DESKTOP_FLAVOR: "stable",
+        NEHA_DESKTOP_HOME: userData,
+        NEHA_BIN: path.join(__dirname, "support", "fake-neha.js"),
+      },
       platform: "darwin",
       stdout: { write() {} },
       stderr: { write() {} },

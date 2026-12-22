@@ -5,11 +5,34 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { packageVersion } from "./package-library.mjs";
+import {
+  identityForFlavor,
+  packageVersion,
+  resolvePackageFlavor,
+  writeFlavorConfig,
+} from "./package-library.mjs";
 
 const desktop = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const repo = path.resolve(desktop, "../..");
 const resources = path.join(desktop, "resources");
+
+export function parseArgs(argv, env = process.env) {
+  const options = {};
+  let index = argv[0] === "--" ? 1 : 0;
+  for (; index < argv.length; index += 1) {
+    const flag = argv[index];
+    if (flag !== "--flavor") {
+      throw new Error(`unknown argument: ${flag}`);
+    }
+    const value = argv[index + 1];
+    if (!value || value.trim() === "" || value.startsWith("--")) {
+      throw new Error(`${flag} requires a value`);
+    }
+    index += 1;
+    options.flavor = identityForFlavor(value, "--flavor").id;
+  }
+  return { flavor: resolvePackageFlavor(options.flavor, env).id };
+}
 
 export function rustTarget(platform = process.platform) {
   return platform === "win32" ? "x86_64-pc-windows-msvc" : "x86_64-pc-windows-gnu";
@@ -74,13 +97,14 @@ export function packagingEnvironment(env, signing) {
 /**
  * Builds electron-builder CLI arguments for Windows NSIS packaging.
  */
-export function electronBuilderArgs(version, signing) {
+export function electronBuilderArgs(version, signing, configPath = null) {
   const args = [
     "--win",
     "nsis",
     "--x64",
     "--publish",
     "never",
+    ...(configPath ? ["--config", configPath] : []),
     `--config.extraMetadata.version=${version}`,
   ];
   if (signing.signed) {
@@ -93,16 +117,23 @@ export function electronBuilderArgs(version, signing) {
   return args;
 }
 
+/** The NSIS installer filename for one Windows build. */
+export function installerAssetName(version, flavor = "stable") {
+  const identity = identityForFlavor(flavor);
+  return `${identity.artifactPrefix}-Setup-${version}.exe`;
+}
+
 /**
  * Returns the binaries whose Authenticode signatures are verified on a signed
  * Windows build.
  */
-export function signedBinaryPaths(outputDir, version) {
+export function signedBinaryPaths(outputDir, version, flavor = "stable") {
+  const identity = identityForFlavor(flavor);
   const unpacked = path.join(outputDir, "win-unpacked");
   return [
     path.join(unpacked, "resources", "neha.exe"),
-    path.join(unpacked, "Neha.exe"),
-    path.join(outputDir, `Neha-Setup-${version}.exe`),
+    path.join(unpacked, `${identity.productName}.exe`),
+    path.join(outputDir, installerAssetName(version, flavor)),
   ];
 }
 
@@ -150,9 +181,9 @@ function run(command, args, env = process.env) {
   }
 }
 
-function verifyWindowsSignatures(outputDir, version) {
+function verifyWindowsSignatures(outputDir, version, flavor = "stable") {
   if (process.platform !== "win32") return;
-  for (const binary of signedBinaryPaths(outputDir, version)) {
+  for (const binary of signedBinaryPaths(outputDir, version, flavor)) {
     if (!fs.existsSync(binary)) {
       throw new Error(`missing signed Windows binary: ${binary}`);
     }
@@ -167,10 +198,19 @@ function verifyWindowsSignatures(outputDir, version) {
 }
 
 function main() {
+  const { flavor } = parseArgs(process.argv.slice(2), process.env);
+  const identity = identityForFlavor(flavor);
   const signing = windowsSigningConfiguration(process.env);
   const version = packageVersion(path.join(repo, "Cargo.toml"));
   const target = rustTarget(process.platform);
-  console.log(`Packaging Neha ${version} for Windows (${signing.signed ? "signed" : "unsigned"})`);
+  console.log(
+    `Packaging ${identity.productName} ${version} for Windows (${signing.signed ? "signed" : "unsigned"})`,
+  );
+
+  for (const icon of ["icon.png", "icon.ico"]) {
+    const iconPath = path.join(desktop, identity.iconDir, icon);
+    if (!fs.existsSync(iconPath)) throw new Error(`missing packaging icon: ${iconPath}`);
+  }
 
   run("cargo", ["build", "--locked", "--release", "--target", target, "-p", "neha-app"]);
   run(process.platform === "win32" ? "pnpm.cmd" : "pnpm", [
@@ -189,26 +229,36 @@ function main() {
   fs.copyFileSync(sidecar, path.join(resources, "neha.exe"));
   fs.cpSync(ui, path.join(resources, "ui"), { recursive: true });
 
-  run(
-    process.platform === "win32"
-      ? path.join(desktop, "node_modules", ".bin", "electron-builder.cmd")
-      : path.join(desktop, "node_modules", ".bin", "electron-builder"),
-    electronBuilderArgs(version, signing),
-    packagingEnvironment(process.env, signing),
-  );
+  const flavorConfig = identity.isDev ? writeFlavorConfig(desktop, identity) : null;
+  try {
+    run(
+      process.platform === "win32"
+        ? path.join(desktop, "node_modules", ".bin", "electron-builder.cmd")
+        : path.join(desktop, "node_modules", ".bin", "electron-builder"),
+      electronBuilderArgs(version, signing, flavorConfig?.path ?? null),
+      packagingEnvironment(process.env, signing),
+    );
+  } finally {
+    flavorConfig?.cleanup();
+  }
 
   const output = path.join(desktop, "dist");
-  const installer = `Neha-Setup-${version}.exe`;
-  for (const artifact of [installer, `${installer}.blockmap`, "latest.yml"]) {
+  const installer = installerAssetName(version, flavor);
+  const expectedArtifacts = identity.isDev
+    ? [installer, `${installer}.blockmap`]
+    : [installer, `${installer}.blockmap`, "latest.yml"];
+  for (const artifact of expectedArtifacts) {
     if (!fs.existsSync(path.join(output, artifact))) {
       throw new Error(`electron-builder did not produce ${path.join(output, artifact)}`);
     }
   }
-  const updateManifest = fs.readFileSync(path.join(output, "latest.yml"), "utf8");
-  assertWindowsUpdateManifest(updateManifest, version);
+  if (!identity.isDev) {
+    const updateManifest = fs.readFileSync(path.join(output, "latest.yml"), "utf8");
+    assertWindowsUpdateManifest(updateManifest, version);
+  }
 
   if (signing.signed) {
-    verifyWindowsSignatures(output, version);
+    verifyWindowsSignatures(output, version, flavor);
   }
 }
 
