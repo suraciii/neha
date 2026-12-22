@@ -732,6 +732,7 @@ impl HostStore {
             sessions
         };
         tx.commit().await?;
+        self.forget_touched_sessions(&sessions);
         Ok(sessions)
     }
 
@@ -1016,6 +1017,9 @@ impl HostStore {
             })
         };
         tx.commit().await?;
+        if let Some(revoked) = &revoked {
+            self.forget_touched_sessions(&revoked.sessions);
+        }
         Ok(revoked)
     }
 
@@ -1078,6 +1082,9 @@ impl HostStore {
             })
         };
         tx.commit().await?;
+        if let Some(revoked) = &revoked {
+            self.forget_touched_sessions(&revoked.sessions);
+        }
         Ok(revoked)
     }
 
@@ -1226,6 +1233,9 @@ impl HostStore {
             ))
         };
         tx.commit().await?;
+        if let Some((_, revoked)) = &answer {
+            self.forget_touched_sessions(&revoked.sessions);
+        }
         Ok(answer)
     }
 
@@ -1550,6 +1560,9 @@ impl HostStore {
             })
         };
         tx.commit().await?;
+        if let Some(recovery) = &recovery {
+            self.forget_touched_sessions(&recovery.revoked.sessions);
+        }
         Ok(recovery)
     }
 
@@ -1579,6 +1592,9 @@ impl HostStore {
             })
         };
         tx.commit().await?;
+        if let Some(recovery) = &recovery {
+            self.forget_touched_sessions(&recovery.revoked.sessions);
+        }
         Ok(recovery)
     }
 }

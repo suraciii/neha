@@ -126,6 +126,7 @@ pub struct ColdStore {
     pub(super) current_seq: Seq,
     pub(super) checkpoint: Option<Box<ColdStore>>,
     pub(super) cold_read: bool,
+    pub(super) event_checkpoints: bool,
 }
 
 impl PartialEq for ColdStore {
@@ -148,6 +149,7 @@ impl ColdStore {
             current_seq: Seq::ZERO,
             checkpoint: None,
             cold_read: false,
+            event_checkpoints: true,
         }
     }
 
@@ -175,7 +177,17 @@ impl ColdStore {
             current_seq: Seq::ZERO,
             checkpoint: None,
             cold_read: false,
+            event_checkpoints: true,
         }
+    }
+
+    /// Selects whether each event clones a checkpoint for
+    /// [`crate::state::ColdAccess::rollback_event`]. Defaults to `true`; a
+    /// caller that discards the whole store on rejection passes `false`.
+    #[must_use]
+    pub fn with_event_checkpoints(mut self, enabled: bool) -> Self {
+        self.event_checkpoints = enabled;
+        self
     }
 
     /// Returns a shared handle to the immutable snapshot this overlay reads.

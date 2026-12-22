@@ -43,9 +43,9 @@ pub(crate) async fn replay_events(
     let mut cursor = Seq::ZERO;
     loop {
         let page = super::reads::read_events_from(exec, cursor, PAGE_SIZE).await?;
-        for event in &page.events {
-            projection.apply(event).map_err(SqlError::Corrupt)?;
-        }
+        projection
+            .apply_batch(&page.events)
+            .map_err(SqlError::Corrupt)?;
         if page.next <= cursor {
             break;
         }

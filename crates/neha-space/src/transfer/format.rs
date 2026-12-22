@@ -797,7 +797,11 @@ const GZIP_HEADER: [u8; 10] = [0x1f, 0x8b, 0x08, 0x00, 0, 0, 0, 0, 0x00, 0xff];
 /// and [`Self::finish_entry`].
 pub struct ArchiveWriter<W> {
     out: W,
-    compressor: flate2::Compress,
+    compressor: Option<flate2::Compress>,
+    /// Reusable 64 KiB input staging for one compression step.
+    raw_in: Vec<u8>,
+    /// Reusable 64 KiB compressed output for one compression step.
+    raw_out: Vec<u8>,
     crc: flate2::Crc,
     isize_mod: u32,
     total_uncompressed: u64,
@@ -825,7 +829,9 @@ impl<W: AsyncWrite + Unpin> ArchiveWriter<W> {
     pub async fn new(out: W) -> Result<Self, TransferError> {
         let mut writer = Self {
             out,
-            compressor: flate2::Compress::new(flate2::Compression::default(), false),
+            compressor: Some(flate2::Compress::new(flate2::Compression::default(), false)),
+            raw_in: Vec::with_capacity(READ_CHUNK),
+            raw_out: Vec::with_capacity(READ_CHUNK),
             crc: flate2::Crc::new(),
             isize_mod: 0,
             total_uncompressed: 0,
@@ -867,23 +873,58 @@ impl<W: AsyncWrite + Unpin> ArchiveWriter<W> {
             return Ok(());
         }
         while !input.is_empty() {
-            let mut output = Vec::with_capacity(READ_CHUNK);
-            let before_in = self.compressor.total_in();
-            let status = self
-                .compressor
-                .compress_vec(input, &mut output, flate2::FlushCompress::None)
-                .map_err(|error| {
-                    TransferError::archive(format!("gzip compression failed: {error}"))
-                })?;
-            let consumed = usize::try_from(self.compressor.total_in() - before_in)
-                .map_err(|_| TransferError::archive("gzip input counter overflow"))?;
-            if output.is_empty() && consumed == 0 && status != flate2::Status::StreamEnd {
+            let take = input.len().min(READ_CHUNK);
+            let mut raw_in = std::mem::take(&mut self.raw_in);
+            raw_in.clear();
+            raw_in.extend_from_slice(&input[..take]);
+            self.raw_in = raw_in;
+            let (status, consumed) = self.compress_step(flate2::FlushCompress::None).await?;
+            if consumed > take {
+                return Err(TransferError::archive("gzip encoder consumed beyond input"));
+            }
+            if self.raw_out.is_empty() && consumed == 0 && status != flate2::Status::StreamEnd {
                 return Err(TransferError::archive("gzip encoder made no progress"));
             }
-            self.write_compressed(&output).await?;
+            let output = std::mem::take(&mut self.raw_out);
+            let result = self.write_compressed(&output).await;
+            self.raw_out = output;
+            result?;
             input = &input[consumed..];
         }
         Ok(())
+    }
+
+    /// Runs one compression step on the blocking pool with the shared 64 KiB
+    /// buffers, restoring the compressor and buffers before returning.
+    async fn compress_step(
+        &mut self,
+        flush: flate2::FlushCompress,
+    ) -> Result<(flate2::Status, usize), TransferError> {
+        let raw_in = std::mem::take(&mut self.raw_in);
+        let mut raw_out = std::mem::take(&mut self.raw_out);
+        raw_out.clear();
+        let compressor = self
+            .compressor
+            .take()
+            .ok_or_else(|| TransferError::archive("gzip compressor is unavailable"))?;
+        let joined = tokio::task::spawn_blocking(move || {
+            let mut compressor = compressor;
+            let before_in = compressor.total_in();
+            let result = compressor.compress_vec(&raw_in, &mut raw_out, flush);
+            let consumed = compressor.total_in().saturating_sub(before_in);
+            (compressor, raw_in, raw_out, result, consumed)
+        })
+        .await;
+        let (compressor, raw_in, raw_out, result, consumed) =
+            joined.map_err(|_| TransferError::archive("gzip compression task was interrupted"))?;
+        self.compressor = Some(compressor);
+        self.raw_in = raw_in;
+        self.raw_out = raw_out;
+        let status = result
+            .map_err(|error| TransferError::archive(format!("gzip compression failed: {error}")))?;
+        let consumed = usize::try_from(consumed)
+            .map_err(|_| TransferError::archive("gzip input counter overflow"))?;
+        Ok((status, consumed))
     }
 
     async fn write_uncompressed(&mut self, data: &[u8]) -> Result<(), TransferError> {
@@ -1048,20 +1089,18 @@ impl<W: AsyncWrite + Unpin> ArchiveWriter<W> {
         self.write_uncompressed(&end).await?;
         // Flush all pending deflate output.
         loop {
-            let mut output = Vec::with_capacity(READ_CHUNK);
-            let status = self
-                .compressor
-                .compress_vec(&[], &mut output, flate2::FlushCompress::Finish)
-                .map_err(|error| {
-                    TransferError::archive(format!("gzip compression failed: {error}"))
-                })?;
-            if !output.is_empty() {
-                self.write_compressed(&output).await?;
+            self.raw_in.clear();
+            let (status, _) = self.compress_step(flate2::FlushCompress::Finish).await?;
+            if !self.raw_out.is_empty() {
+                let output = std::mem::take(&mut self.raw_out);
+                let result = self.write_compressed(&output).await;
+                self.raw_out = output;
+                result?;
             }
             if status == flate2::Status::StreamEnd {
                 break;
             }
-            if output.is_empty() {
+            if self.raw_out.is_empty() {
                 return Err(TransferError::archive("gzip encoder did not finish"));
             }
         }
@@ -1105,7 +1144,7 @@ struct ReadEntryState {
 /// trailing data after either the tar end or the gzip stream.
 pub struct ArchiveReader<R> {
     inner: R,
-    decompressor: flate2::Decompress,
+    decompressor: Option<flate2::Decompress>,
     in_buf: Vec<u8>,
     in_pos: usize,
     in_len: usize,
@@ -1151,12 +1190,12 @@ impl<R: AsyncRead + Unpin> ArchiveReader<R> {
         }
         Ok(Self {
             inner,
-            decompressor: flate2::Decompress::new(false),
+            decompressor: Some(flate2::Decompress::new(false)),
             in_buf: vec![0_u8; READ_CHUNK],
             in_pos: 0,
             in_len: 0,
             input_eof: false,
-            out_buf: Vec::new(),
+            out_buf: Vec::with_capacity(READ_CHUNK),
             out_pos: 0,
             stream_end: false,
             trailer_checked: false,
@@ -1264,21 +1303,7 @@ impl<R: AsyncRead + Unpin> ArchiveReader<R> {
                 self.verify_trailer().await?;
                 return Ok(false);
             }
-            let mut output = Vec::with_capacity(READ_CHUNK);
-            let before_in = self.decompressor.total_in();
-            let (status, consumed) = {
-                let input = &self.in_buf[self.in_pos..self.in_len];
-                let status = self
-                    .decompressor
-                    .decompress_vec(input, &mut output, flate2::FlushDecompress::None)
-                    .map_err(|error| {
-                        TransferError::archive(format!("gzip decompression failed: {error}"))
-                    })?;
-                let consumed = self.decompressor.total_in() - before_in;
-                (status, consumed)
-            };
-            let consumed = usize::try_from(consumed)
-                .map_err(|_| TransferError::archive("gzip input counter overflow"))?;
+            let (status, consumed) = self.decompress_step().await?;
             if consumed > self.in_len - self.in_pos {
                 return Err(TransferError::archive("gzip decoder consumed beyond input"));
             }
@@ -1286,19 +1311,18 @@ impl<R: AsyncRead + Unpin> ArchiveReader<R> {
             if status == flate2::Status::StreamEnd {
                 self.stream_end = true;
             }
-            if !output.is_empty() {
+            if !self.out_buf.is_empty() {
                 self.total_decompressed = self
                     .total_decompressed
-                    .checked_add(output.len() as u64)
+                    .checked_add(self.out_buf.len() as u64)
                     .ok_or_else(|| TransferError::archive("archive size overflow"))?;
                 if self.total_decompressed > MAX_ARCHIVE_DECOMPRESSED_BYTES {
                     return Err(TransferError::archive(format!(
                         "archive exceeds {MAX_ARCHIVE_DECOMPRESSED_BYTES} decompressed bytes"
                     )));
                 }
-                self.crc.update(&output);
-                self.isize_mod = self.isize_mod.wrapping_add(output.len() as u32);
-                self.out_buf = output;
+                self.crc.update(&self.out_buf);
+                self.isize_mod = self.isize_mod.wrapping_add(self.out_buf.len() as u32);
                 return Ok(true);
             }
             if status == flate2::Status::StreamEnd {
@@ -1313,6 +1337,41 @@ impl<R: AsyncRead + Unpin> ArchiveReader<R> {
                 return Err(TransferError::archive("gzip decoder made no progress"));
             }
         }
+    }
+
+    /// Runs one decompression step on the blocking pool, reusing the 64 KiB
+    /// input and output buffers across calls.
+    async fn decompress_step(&mut self) -> Result<(flate2::Status, usize), TransferError> {
+        let decompressor = self
+            .decompressor
+            .take()
+            .ok_or_else(|| TransferError::archive("gzip decompressor is unavailable"))?;
+        let in_buf = std::mem::take(&mut self.in_buf);
+        let mut out_buf = std::mem::take(&mut self.out_buf);
+        out_buf.clear();
+        let in_pos = self.in_pos;
+        let in_len = self.in_len;
+        let joined = tokio::task::spawn_blocking(move || {
+            let mut decompressor = decompressor;
+            let before_in = decompressor.total_in();
+            let input = &in_buf[in_pos..in_len];
+            let result =
+                decompressor.decompress_vec(input, &mut out_buf, flate2::FlushDecompress::None);
+            let consumed = decompressor.total_in().saturating_sub(before_in);
+            (decompressor, in_buf, out_buf, result, consumed)
+        })
+        .await;
+        let (decompressor, in_buf, out_buf, result, consumed) = joined
+            .map_err(|_| TransferError::archive("gzip decompression task was interrupted"))?;
+        self.decompressor = Some(decompressor);
+        self.in_buf = in_buf;
+        self.out_buf = out_buf;
+        let status = result.map_err(|error| {
+            TransferError::archive(format!("gzip decompression failed: {error}"))
+        })?;
+        let consumed = usize::try_from(consumed)
+            .map_err(|_| TransferError::archive("gzip input counter overflow"))?;
+        Ok((status, consumed))
     }
 
     async fn read_exact_decompressed(&mut self, mut dst: &mut [u8]) -> Result<(), TransferError> {

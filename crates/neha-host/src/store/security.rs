@@ -256,11 +256,13 @@ impl HostStore {
             delete_space_sessions_for_hosts(&mut exec, &sessions).await?
         };
         tx.commit().await?;
-        Ok(Some(SessionRevocation {
+        let revoked = SessionRevocation {
             account_id: account,
             sessions,
             credentials,
-        }))
+        };
+        self.forget_touched_sessions(&revoked.sessions);
+        Ok(Some(revoked))
     }
 
     /// Re-reads and updates a verified credential while inserting its Session.

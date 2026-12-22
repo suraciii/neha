@@ -36,11 +36,13 @@ pub mod probes {
     thread_local! {
         static VEC_APPLY_CALLS: Cell<usize> = const { Cell::new(0) };
         static ORDER_APPLY_CALLS: Cell<usize> = const { Cell::new(0) };
+        static CHECKPOINT_CALLS: Cell<usize> = const { Cell::new(0) };
     }
 
     pub fn reset() {
         VEC_APPLY_CALLS.with(|count| count.set(0));
         ORDER_APPLY_CALLS.with(|count| count.set(0));
+        CHECKPOINT_CALLS.with(|count| count.set(0));
     }
 
     pub fn record_vec_apply() {
@@ -57,6 +59,14 @@ pub mod probes {
 
     pub fn order_apply_calls() -> usize {
         ORDER_APPLY_CALLS.with(Cell::get)
+    }
+
+    pub fn record_checkpoint() {
+        CHECKPOINT_CALLS.with(|count| count.set(count.get() + 1));
+    }
+
+    pub fn checkpoint_calls() -> usize {
+        CHECKPOINT_CALLS.with(Cell::get)
     }
 }
 

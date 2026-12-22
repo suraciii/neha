@@ -274,7 +274,11 @@ pub trait ColdAccess: Sized {
 impl ColdAccess for ColdStore {
     fn begin_event(&mut self, seq: Seq) {
         self.writes.revived.clear();
-        self.checkpoint = Some(Box::new(self.clone()));
+        if self.event_checkpoints {
+            #[cfg(test)]
+            crate::state::overlay::probes::record_checkpoint();
+            self.checkpoint = Some(Box::new(self.clone()));
+        }
         self.current_seq = seq;
     }
 

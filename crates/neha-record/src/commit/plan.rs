@@ -182,7 +182,17 @@ impl CommitPlan {
         wakeup: &WakeupState,
         now: Timestamp,
     ) -> Result<Self, CommitPlanError> {
-        Self::build_inner(base, expected_seq, events, wakeup, now, false, None, None)
+        Self::build_inner(
+            base,
+            expected_seq,
+            events,
+            wakeup,
+            now,
+            false,
+            None,
+            None,
+            true,
+        )
     }
 
     /// Validates a contiguous batch over a complete Hot State and an optional
@@ -204,6 +214,7 @@ impl CommitPlan {
             false,
             None,
             snapshot,
+            true,
         )
     }
 
@@ -218,7 +229,17 @@ impl CommitPlan {
         wakeup: &WakeupState,
         now: Timestamp,
     ) -> Result<Self, CommitPlanError> {
-        Self::build_inner(base, expected_seq, events, wakeup, now, true, None, None)
+        Self::build_inner(
+            base,
+            expected_seq,
+            events,
+            wakeup,
+            now,
+            true,
+            None,
+            None,
+            true,
+        )
     }
 
     /// Validates a replay batch over a cold-evicted Hot `State`, using one
@@ -241,6 +262,7 @@ impl CommitPlan {
             true,
             cold_read,
             None,
+            true,
         )
     }
 
@@ -269,6 +291,36 @@ impl CommitPlan {
             false,
             cold_read,
             None,
+            true,
+        )
+    }
+
+    /// Validates a production append batch for the store that owns the
+    /// open/repair lifecycle of the Bot folder maps.
+    ///
+    /// The completeness cursor always advances with the commit, while the
+    /// three maps are captured only when the store has not yet repaired them
+    /// after opening or the batch can move a reserved folder.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn build_live_with_cold_read(
+        base: &State,
+        expected_seq: Seq,
+        events: Vec<Event>,
+        wakeup: &WakeupState,
+        now: Timestamp,
+        cold_read: Option<ColdReadBatch>,
+        repair_workspace_dirs: bool,
+    ) -> Result<Self, CommitPlanError> {
+        Self::build_inner(
+            base,
+            expected_seq,
+            events,
+            wakeup,
+            now,
+            false,
+            cold_read,
+            None,
+            repair_workspace_dirs,
         )
     }
 
@@ -282,6 +334,7 @@ impl CommitPlan {
         replay: bool,
         cold_read: Option<ColdReadBatch>,
         snapshot: Option<ColdSnapshot>,
+        repair_workspace_dirs: bool,
     ) -> Result<Self, CommitPlanError> {
         if events.is_empty() {
             return Err(CommitPlanError::EmptyBatch);
@@ -343,12 +396,15 @@ impl CommitPlan {
                 cold_read: snapshot.watermark,
             });
         }
-        let mut overlay = OverlayState::new(base);
+        // A rejected batch discards the whole overlay and cold store, so the
+        // per-event rollback checkpoints would only clone the growing batch.
+        let mut overlay = OverlayState::new(base).with_event_checkpoints(false);
         let mut cold = match (has_cold_read, cold_snapshot) {
             (true, Some(snapshot)) => ColdStore::from_cold_read_snapshot(snapshot, read_set),
             (false, Some(snapshot)) => ColdStore::from_snapshot(snapshot, read_set),
             (_, None) => ColdStore::complete(),
-        };
+        }
+        .with_event_checkpoints(false);
         let mutates_wakeup = events
             .iter()
             .any(|event| WakeupState::affects_event(event.kind));
@@ -378,20 +434,41 @@ impl CommitPlan {
             .as_ref()
             .unwrap_or(wakeup)
             .next_wakeup_at(&overlay, now);
-        // Every planned append persists the folder maps and advances their
-        // completeness marker. A new Pod may follow an N-1 writer that only
-        // updated the flat list; writing the repaired maps and the new cursor
-        // in this same commit is what makes the next hydration trustworthy.
-        // The maps only name Bots' folders, so this stays small beside the
-        // projection rows and routing metadata the append already writes.
-        let used_bot_workspace_dirs = Some(
-            crate::state::StateCollections::used_bot_workspace_dirs(&overlay),
-        );
-        let used_bot_workspace_dirs_by_computer =
-            Some(crate::state::StateCollections::used_bot_workspace_dirs_by_computer(&overlay));
-        let used_bot_workspace_dir_owners_by_computer = Some(
-            crate::state::StateCollections::used_bot_workspace_dir_owners_by_computer(&overlay),
-        );
+        // A new Pod may follow an N-1 writer that only updated the flat list,
+        // so the first commit after opening repairs the maps and every commit
+        // advances the completeness cursor. Routine commits that cannot move
+        // a reserved folder leave the maps alone: cloning and re-serializing
+        // them on every Message or RunStep would buy nothing.
+        let capture_workspace_dirs = repair_workspace_dirs
+            || events.iter().any(|event| {
+                matches!(
+                    event.kind,
+                    EventKind::BotCreated
+                        | EventKind::BotUpdated
+                        | EventKind::BotMoved
+                        | EventKind::BotDeleted
+                        | EventKind::ComputerDeleted
+                )
+            });
+        let (
+            used_bot_workspace_dirs,
+            used_bot_workspace_dirs_by_computer,
+            used_bot_workspace_dir_owners_by_computer,
+        ) = if capture_workspace_dirs {
+            (
+                Some(crate::state::StateCollections::used_bot_workspace_dirs(
+                    &overlay,
+                )),
+                Some(crate::state::StateCollections::used_bot_workspace_dirs_by_computer(&overlay)),
+                Some(
+                    crate::state::StateCollections::used_bot_workspace_dir_owners_by_computer(
+                        &overlay,
+                    ),
+                ),
+            )
+        } else {
+            (None, None, None)
+        };
         let used_bot_workspace_dirs_complete_seq =
             Some(events.last().map_or(expected_seq, |event| event.seq));
         let state_delta = overlay.into_delta();
@@ -896,6 +973,7 @@ mod tests {
 
     use crate::projection::RunScope;
     use crate::state::cold_read::ColdReadRequest;
+    use crate::state::overlay::probes;
     use crate::state::{
         Change, ChatStatus, ChatView, ColdSnapshot, FileLog, FileView, RunStatus, StateCollections,
     };
@@ -3434,5 +3512,153 @@ mod tests {
                 .get(&to)
                 .is_some_and(|dirs| dirs.contains("scout"))
         );
+    }
+
+    #[test]
+    fn a_large_batch_clones_no_per_event_rollback_checkpoint() {
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let base = State::default();
+        let wakeup = WakeupState::from_state(&base, &crate::state::ColdStore::complete()).unwrap();
+        let setup = CommitPlan::build(
+            &base,
+            Seq::ZERO,
+            vec![
+                joined(owner, 1),
+                computer_created(owner, computer, 2),
+                bot_created(owner, bot, computer, chat, 3),
+                chat_created(owner, chat, owner, bot, 4),
+            ],
+            &wakeup,
+            Timestamp::UNIX_EPOCH,
+        )
+        .unwrap();
+        let mut state = base;
+        let mut wakeup = wakeup;
+        setup.apply(Seq::ZERO, &mut state, &mut wakeup).unwrap();
+        let events = (0..256)
+            .map(|index| message(owner, chat, None, None, 5 + index))
+            .collect::<Vec<_>>();
+        probes::reset();
+        let plan =
+            CommitPlan::build(&state, at(4), events, &wakeup, Timestamp::UNIX_EPOCH).unwrap();
+        assert_eq!(
+            probes::checkpoint_calls(),
+            0,
+            "a rejected batch discards the whole overlay and cold store, so per-event checkpoints only clone the growing batch"
+        );
+        assert_eq!(
+            plan.projection_mutations()
+                .iter()
+                .filter(|mutation| matches!(mutation, ProjectionMutation::MessageUpsert(_)))
+                .count(),
+            256
+        );
+    }
+
+    #[test]
+    fn a_live_plan_skips_folder_maps_on_a_routine_batch_and_captures_a_bot_move() {
+        let owner = Id::new();
+        let computer = Id::new();
+        let target = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let base = State::default();
+        let wakeup = WakeupState::from_state(&base, &crate::state::ColdStore::complete()).unwrap();
+        let setup = CommitPlan::build(
+            &base,
+            Seq::ZERO,
+            vec![
+                joined(owner, 1),
+                computer_created(owner, computer, 2),
+                computer_created(owner, target, 3),
+                event(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    4,
+                    serde_json::json!({
+                        "bot": bot,
+                        "owner": owner,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": chat,
+                        "workspace_dir": "Scout",
+                    }),
+                ),
+                chat_created(owner, chat, owner, bot, 5),
+            ],
+            &wakeup,
+            Timestamp::UNIX_EPOCH,
+        )
+        .unwrap();
+        let mut state = base;
+        let mut wakeup = wakeup;
+        setup.apply(Seq::ZERO, &mut state, &mut wakeup).unwrap();
+
+        let routine = CommitPlan::build_live_with_cold_read(
+            &state,
+            at(5),
+            vec![message(owner, chat, None, None, 6)],
+            &wakeup,
+            Timestamp::UNIX_EPOCH,
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            routine.used_bot_workspace_dirs(),
+            None,
+            "a Message commit cannot move a reserved folder"
+        );
+        assert_eq!(routine.used_bot_workspace_dirs_by_computer(), None);
+        assert_eq!(routine.used_bot_workspace_dir_owners_by_computer(), None);
+        assert_eq!(
+            routine.used_bot_workspace_dirs_complete_seq(),
+            Some(at(6)),
+            "every commit still advances the folder-map completeness cursor"
+        );
+
+        let repair = CommitPlan::build_live_with_cold_read(
+            &state,
+            at(5),
+            vec![message(owner, chat, None, None, 6)],
+            &wakeup,
+            Timestamp::UNIX_EPOCH,
+            None,
+            true,
+        )
+        .unwrap();
+        assert!(
+            repair.used_bot_workspace_dirs().is_some(),
+            "the first commit after open repairs the maps whatever the batch"
+        );
+
+        let moved = CommitPlan::build_live_with_cold_read(
+            &state,
+            at(5),
+            vec![event(
+                EventKind::BotMoved,
+                Author::User(owner),
+                6,
+                serde_json::json!({"bot": bot, "from": computer, "to": target}),
+            )],
+            &wakeup,
+            Timestamp::UNIX_EPOCH,
+            None,
+            false,
+        )
+        .unwrap();
+        let by_computer = moved
+            .used_bot_workspace_dirs_by_computer()
+            .expect("a Bot move captures the folder maps");
+        assert!(
+            by_computer
+                .get(&target)
+                .is_some_and(|directories| directories.contains("scout")),
+            "the target Computer reserves the moved Bot's folder"
+        );
+        assert_eq!(moved.used_bot_workspace_dirs_complete_seq(), Some(at(6)));
     }
 }

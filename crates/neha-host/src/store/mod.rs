@@ -975,6 +975,8 @@ pub struct HostStore {
     pub(crate) pool: StorePool,
     subject_key: RwLock<Option<[u8; 32]>>,
     schema_version: i64,
+    /// Bounded in-memory memo of recent Host Session touches.
+    touch_cache: std::sync::Mutex<sessions::TouchCache>,
 }
 
 /// Verifies the Host schema baseline version bounds before opening a store.
@@ -1108,6 +1110,7 @@ impl HostStore {
             },
             subject_key: RwLock::new(None),
             schema_version,
+            touch_cache: std::sync::Mutex::new(sessions::TouchCache::default()),
         })
     }
 
@@ -1157,6 +1160,7 @@ impl HostStore {
             pool: StorePool::Sqlite(pool),
             subject_key: RwLock::new(None),
             schema_version: SCHEMA_VERSION,
+            touch_cache: std::sync::Mutex::new(sessions::TouchCache::default()),
         })
     }
 
@@ -1172,6 +1176,7 @@ impl HostStore {
             pool: StorePool::Sqlite(pool),
             subject_key: RwLock::new(None),
             schema_version,
+            touch_cache: std::sync::Mutex::new(sessions::TouchCache::default()),
         })
     }
 

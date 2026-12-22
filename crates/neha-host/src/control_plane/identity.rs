@@ -26,12 +26,17 @@ impl ControlPlane {
         }
         let token_hash = store::hash_token(token);
         self.store.setup_ready(&token_hash).await?;
-        let _permit = self
-            .password_work
-            .acquire()
+        let password = password.to_owned();
+        let permit = Arc::clone(&self.password_work)
+            .acquire_owned()
             .await
             .map_err(|_| HostingError::Message("the deployment is shutting down".to_owned()))?;
-        let hash = crate::password::hash_password(password)?;
+        let hash = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            crate::password::hash_password(&password)
+        })
+        .await
+        .map_err(|_| HostingError::Message("password work was interrupted".to_owned()))??;
         let quota = if self.single_origin() { 1 } else { 3 };
         let account = if self.policy.security.require_email {
             let email = email.ok_or_else(|| HostError::InvalidEmail)?;
@@ -1105,36 +1110,46 @@ impl ControlPlane {
         let identifier = self.normalize_identifier(identifier)?;
         let client = Self::normalize_login_client(client)?;
         let budget = self.reserve_login_attempt(source, &identifier).await?;
-        let _permit = self
-            .password_work
-            .acquire()
-            .await
-            .map_err(|_| HostingError::Message("the deployment is shutting down".to_owned()))?;
         let found = if self.policy.security.require_email {
             self.store.account_by_email(&identifier).await?
         } else {
             self.store.account_by_username(&identifier).await?
         };
-        let (account, password_hash) = match found {
-            Some((account, hash)) => {
-                if hash.is_empty() {
-                    // Spend the same Argon2 work for passwordless Accounts as
-                    // unknown identifiers or wrong passwords.
-                    let _ = crate::password::password_matches(dummy_hash(), password);
-                    return Ok(None);
+        let password = password.to_owned();
+        let permit = Arc::clone(&self.password_work)
+            .acquire_owned()
+            .await
+            .map_err(|_| HostingError::Message("the deployment is shutting down".to_owned()))?;
+        let verified = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            match found {
+                Some((account, hash)) => {
+                    if hash.is_empty() {
+                        // Spend the same Argon2 work for passwordless Accounts as
+                        // unknown identifiers or wrong passwords. The dummy hash
+                        // is built here too, off the async worker.
+                        let _ = crate::password::password_matches(dummy_hash(), &password);
+                        None
+                    } else if crate::password::password_matches(&hash, &password)
+                        && account.status == "active"
+                    {
+                        Some((account, hash))
+                    } else {
+                        None
+                    }
                 }
-                if !crate::password::password_matches(&hash, password) || account.status != "active"
-                {
-                    return Ok(None);
+                None => {
+                    // Check a dummy hash so an unknown identifier costs the same work
+                    // as a wrong password.
+                    let _ = crate::password::password_matches(dummy_hash(), &password);
+                    None
                 }
-                (account, hash)
             }
-            None => {
-                // Check a dummy hash so an unknown identifier costs the same work
-                // as a wrong password.
-                let _ = crate::password::password_matches(dummy_hash(), password);
-                return Ok(None);
-            }
+        })
+        .await
+        .map_err(|_| HostingError::Message("password work was interrupted".to_owned()))?;
+        let Some((account, password_hash)) = verified else {
+            return Ok(None);
         };
         let expected_email = self
             .policy

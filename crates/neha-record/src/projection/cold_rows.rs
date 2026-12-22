@@ -3,11 +3,10 @@
 
 use neha::id::Id;
 use serde::Serialize;
-use serde_json::Value;
 
 use super::{
     ProjectionKey, ProjectionMaterializeError, ProjectionMutation, ProjectionRow, ProjectionRowKey,
-    ProjectionTable, ProjectionValue, encode_json, scalar_str,
+    ProjectionTable, ProjectionValue, ToProjectionValue, encode_json, scalar_str,
 };
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -277,7 +276,7 @@ projection_row!(
         input,
         result,
         delivered,
-        tainted,
+        tainted as taint_code,
         finished_at
     ]
 );
@@ -524,15 +523,22 @@ impl ProjectionRow for BotTemplateLinkProjectionRow {
         ]
     }
 
-    fn json_value(&self) -> Value {
-        serde_json::to_value(self).expect("projection rows serialize")
-    }
-
     fn key(&self) -> ProjectionRowKey {
         ProjectionRowKey {
             table: ProjectionTable::BotTemplateLinks,
             parts: vec![ProjectionKey::Text(self.bot_id.clone())],
         }
+    }
+
+    fn values(&self) -> Vec<ProjectionValue> {
+        vec![
+            self.bot_id.to_projection_value(),
+            self.token_hash.to_projection_value(),
+            self.published_at.to_projection_value(),
+            self.updated_at.to_projection_value(),
+            self.revoked_at.to_projection_value(),
+            self.seq.to_projection_value(),
+        ]
     }
 
     fn mutation(&self) -> ProjectionMutation {

@@ -35,10 +35,42 @@ const CHANNEL_INBOUND_BODY_LIMIT: usize = 1024 * 1024;
 impl DeploymentRuntime {
     /// Returns the root domain's router: Control Plane endpoints plus the
     /// Space-lifecycle endpoints that need this runtime.
+    ///
+    /// The router is built once and cloned per request (an `Arc` clone); its
+    /// handlers read live runtime and Control Plane state, so the cache stays
+    /// valid across configuration and Space changes. It holds `Arc<Self>`,
+    /// so teardown clears it through [`DeploymentRuntime::clear_host_router`].
     pub(crate) fn router(self: &Arc<Self>) -> Router {
-        space_routes::with_common_layers(
+        let cached = {
+            let slot = self
+                .host_router
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            slot.clone()
+        };
+        if let Some(router) = cached {
+            return router;
+        }
+        // Build under the write lock so a teardown that clears the cache and
+        // a request that builds one cannot interleave into a cache entry no
+        // clear ever observed.
+        let mut slot = self
+            .host_router
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(router) = slot.as_ref() {
+            return router.clone();
+        }
+        let router = space_routes::with_common_layers(
             routes::router(Arc::clone(&self.cp)).merge(space_routes::router(Arc::clone(self))),
-        )
+        );
+        // A request that raced shutdown must not recreate the cache the
+        // teardown just cleared.
+        if self.cp.is_shutting_down() {
+            return router;
+        }
+        slot.replace(router.clone());
+        router
     }
 
     /// Returns the router that dispatches the root domain and its Spaces.

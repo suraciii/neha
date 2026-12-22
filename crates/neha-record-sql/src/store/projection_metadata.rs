@@ -1560,17 +1560,13 @@ pub async fn write_rebuild_batch(
     plan: &CommitPlan,
 ) -> Result<(), StoreError> {
     writer::write_projections(exec, plan.projection_mutations()).await?;
-    if let Some(directories) = plan.used_bot_workspace_dirs() {
-        writer::write_used_bot_workspace_dirs(exec, directories).await?;
-    }
-    if let Some(directories) = plan.used_bot_workspace_dirs_by_computer() {
-        writer::write_used_bot_workspace_dirs_by_computer(exec, directories).await?;
-    }
-    if let Some(owners) = plan.used_bot_workspace_dir_owners_by_computer() {
-        writer::write_used_bot_workspace_dir_owners_by_computer(exec, owners).await?;
-    }
     if let Some(seq) = plan.used_bot_workspace_dirs_complete_seq() {
-        writer::write_used_bot_workspace_dirs_complete_seq(exec, seq).await?;
+        let workspace_dirs = writer::WorkspaceDirs {
+            directories: plan.used_bot_workspace_dirs(),
+            by_computer: plan.used_bot_workspace_dirs_by_computer(),
+            owners_by_computer: plan.used_bot_workspace_dir_owners_by_computer(),
+        };
+        writer::write_workspace_dirs_checkpoint(exec, seq, &workspace_dirs).await?;
     }
     Ok(())
 }
@@ -1642,19 +1638,12 @@ pub async fn finalize_rebuild_in_tx(
         )
         .await?;
     }
-    writer::write_marker(exec, last_seq).await?;
-    writer::write_used_bot_workspace_dirs(exec, &state.used_bot_workspace_dirs).await?;
-    writer::write_used_bot_workspace_dirs_by_computer(
-        exec,
-        &state.used_bot_workspace_dirs_by_computer,
-    )
-    .await?;
-    writer::write_used_bot_workspace_dir_owners_by_computer(
-        exec,
-        &state.used_bot_workspace_dir_owners_by_computer,
-    )
-    .await?;
-    writer::write_used_bot_workspace_dirs_complete_seq(exec, last_seq).await?;
+    let workspace_dirs = writer::WorkspaceDirs {
+        directories: Some(&state.used_bot_workspace_dirs),
+        by_computer: Some(&state.used_bot_workspace_dirs_by_computer),
+        owners_by_computer: Some(&state.used_bot_workspace_dir_owners_by_computer),
+    };
+    writer::write_marker_with_workspace_dirs(exec, last_seq, &workspace_dirs).await?;
     auxiliary::clear_rebuild_cursor(exec).await?;
     Ok(())
 }

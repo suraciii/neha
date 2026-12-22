@@ -1199,52 +1199,55 @@ impl<'a> StandingOps<'a> {
         Ok(count)
     }
 
-    async fn active_runs_for(
-        &self,
-        work: Option<Id>,
-    ) -> Result<Vec<neha_record::state::RunView>, BotError> {
+    /// Reads active (`queued`, `running`, `waiting`) Standing Work Run IDs,
+    /// optionally scoped to one Standing Work.
+    ///
+    /// The authoritative projection answers through `runs_standing_active`;
+    /// a bare recording store without projection reads falls back to Hot
+    /// state in `seq` order.
+    pub async fn active_standing_run_ids(&self, work: Option<Id>) -> Result<Vec<Id>, BotError> {
         if let Some(reader) = self.store.standing_reader() {
-            let ids = reader
+            return reader
                 .standing_active_runs(work)
                 .await
-                .map_err(BotError::from_store_error)?;
-            let state = self
-                .state
-                .read()
-                .map_err(|_| BotError::internal("state lock"))?;
-            return Ok(ids
-                .into_iter()
-                .filter_map(|id| state.runs.get(&id))
-                .filter(|run| {
-                    run.origin == RunOrigin::StandingWork
-                        && run.status.is_active()
-                        && work.is_none_or(|work| run.standing_work == Some(work))
-                })
-                .cloned()
-                .collect());
+                .map_err(BotError::from_store_error);
         }
         let state = self
             .state
             .read()
             .map_err(|_| BotError::internal("state lock"))?;
-        Ok(match work {
-            Some(work) => state
-                .standing_active_runs(work)
-                .into_iter()
-                .filter(|run| run.origin == RunOrigin::StandingWork)
-                .cloned()
-                .collect(),
-            None => {
-                let mut runs: Vec<neha_record::state::RunView> = state
-                    .runs
-                    .values()
-                    .filter(|run| run.origin == RunOrigin::StandingWork && run.status.is_active())
-                    .cloned()
-                    .collect();
-                runs.sort_by_key(|run| run.seq);
-                runs
-            }
-        })
+        let mut runs: Vec<&neha_record::state::RunView> = state
+            .runs
+            .values()
+            .filter(|run| {
+                run.origin == RunOrigin::StandingWork
+                    && run.status.is_active()
+                    && work.is_none_or(|work| run.standing_work == Some(work))
+            })
+            .collect();
+        runs.sort_by_key(|run| run.seq);
+        Ok(runs.into_iter().map(|run| run.id).collect())
+    }
+
+    async fn active_runs_for(
+        &self,
+        work: Option<Id>,
+    ) -> Result<Vec<neha_record::state::RunView>, BotError> {
+        let ids = self.active_standing_run_ids(work).await?;
+        let state = self
+            .state
+            .read()
+            .map_err(|_| BotError::internal("state lock"))?;
+        Ok(ids
+            .into_iter()
+            .filter_map(|id| state.runs.get(&id))
+            .filter(|run| {
+                run.origin == RunOrigin::StandingWork
+                    && run.status.is_active()
+                    && work.is_none_or(|work| run.standing_work == Some(work))
+            })
+            .cloned()
+            .collect())
     }
 
     /// Point-reads the firing and/or quiet check for one Standing Work
@@ -1571,16 +1574,26 @@ impl<'a> StandingOps<'a> {
 
     /// Ends queued Standing Work that never started within 24 hours.
     pub async fn scan_stale(&self) -> Result<(), BotError> {
+        let active_ids = self.active_standing_run_ids(None).await?;
+        self.scan_stale_with_ids(&active_ids).await
+    }
+
+    /// Ends queued Standing Work that never started within 24 hours, using
+    /// active Standing Work Run IDs the caller already read.
+    ///
+    /// The scheduler reads them once per tick and shares them with its wake
+    /// pass, so a tick issues one `runs_standing_active` query instead of two.
+    pub async fn scan_stale_with_ids(&self, active_ids: &[Id]) -> Result<(), BotError> {
         type StaleRun = (Id, Id, Id, Option<Timestamp>, bool, Option<bool>, bool);
         let now = self.expiry.clock().now();
-        let active_runs = self.active_runs_for(None).await?;
         let stale: Vec<StaleRun> = {
             let state = self
                 .state
                 .read()
                 .map_err(|_| BotError::internal("state lock"))?;
-            active_runs
-                .into_iter()
+            active_ids
+                .iter()
+                .filter_map(|id| state.runs.get(id))
                 .filter(|run| {
                     run.origin == RunOrigin::StandingWork
                         && run.status == RunStatus::Queued

@@ -225,24 +225,19 @@ pub async fn append_in_tx(
 
     if let Some(plan) = &plan {
         crate::projection::writer::write_projections(exec, plan.projection_mutations()).await?;
-        crate::projection::writer::write_marker(exec, last_seq).await?;
-        if let Some(directories) = plan.used_bot_workspace_dirs() {
-            crate::projection::writer::write_used_bot_workspace_dirs(exec, directories).await?;
-        }
-        if let Some(directories) = plan.used_bot_workspace_dirs_by_computer() {
-            crate::projection::writer::write_used_bot_workspace_dirs_by_computer(exec, directories)
-                .await?;
-        }
-        if let Some(owners) = plan.used_bot_workspace_dir_owners_by_computer() {
-            crate::projection::writer::write_used_bot_workspace_dir_owners_by_computer(
-                exec, owners,
-            )
-            .await?;
-        }
-        if let Some(seq) = plan.used_bot_workspace_dirs_complete_seq() {
-            crate::projection::writer::write_used_bot_workspace_dirs_complete_seq(exec, seq)
-                .await?;
-        }
+        // One multi-row `meta` upsert carries the trust marker, the folder-map
+        // completeness cursor, and any folder maps this commit changed.
+        let workspace_dirs = crate::projection::writer::WorkspaceDirs {
+            directories: plan.used_bot_workspace_dirs(),
+            by_computer: plan.used_bot_workspace_dirs_by_computer(),
+            owners_by_computer: plan.used_bot_workspace_dir_owners_by_computer(),
+        };
+        crate::projection::writer::write_marker_with_workspace_dirs(
+            exec,
+            last_seq,
+            &workspace_dirs,
+        )
+        .await?;
     } else {
         // Raw record appends remain available to fixtures, but they cannot
         // leave a trustworthy marker over events the projection writer did
