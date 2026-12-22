@@ -265,6 +265,14 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
             # release build and stays in the release workflow.
             domains["e2e"] = True
             domains["workflows"] = True
+            # The Board lanes gate is a UI checks step, not a release-only
+            # smoke. Its script and dependency manifest must select that job.
+            if path in {
+                "scripts/e2e/board-lanes.mjs",
+                "scripts/e2e/package.json",
+                "scripts/e2e/pnpm-lock.yaml",
+            }:
+                domains["ui"] = True
             continue
 
         if path == "eng/s3.sh":

@@ -42,6 +42,7 @@ just ci-changed           # run only the gate recipes affected by local changes 
 just fix                  # auto-format Rust and browser client sources
 just codegen              # regenerate ui/src/generated wire types and desktop preload channels
 just smoke                # build `neha` + UI and run the server-only end-to-end smoke check
+just ui-browser-check     # deterministic real-Chromium Board lanes layout/scroll/focus gate
 just checks               # the gate's fast half
 just ci                   # the full gate, including the browser client
 just verify ../neha-evidence   # run the gate and retain its evidence outside the repository
@@ -89,6 +90,16 @@ Chromium is installed (`pnpm --dir scripts/e2e exec playwright install chromium`
 just smoke                # server-only real entry point check
 just smoke-browser        # full Playwright browser check
 ```
+
+`just ui-browser-check` builds the real `BoardView` and `AllTasksView` against
+a static in-memory command fixture and runs the Board lanes matrix in headless
+Chromium. It needs the locked `ui/` and `scripts/e2e/` dependencies plus
+`pnpm --dir scripts/e2e exec playwright install chromium` (or
+`--with-deps chromium` on a fresh Linux host); a missing browser fails with
+that install command rather than skipping. The command is separate
+from `just ui-check` / `just ci` locally and runs in the CI **UI checks** job.
+Evidence defaults to an OS temporary directory; set `NEHA_BROWSER_GATE_OUT` to
+an outside-repository path to keep `proof.json` and screenshots.
 
 ## Package the desktop app for macOS
 

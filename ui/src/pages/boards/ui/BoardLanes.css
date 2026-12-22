@@ -13,6 +13,14 @@
     container-name: board-lanes;
   }
 
+  /* One sticky containing block covers the current-group bar, every lane,
+     and the Canceled fold. The existing lane/fold gaps stay on this wrapper. */
+  .board-lanes__reading {
+    display: grid;
+    gap: var(--sp-4);
+    min-width: 0;
+  }
+
   /* The filter panel and the active-filter summary live above the task scroll
      port, so a reader who scrolls the lanes can still see and clear them. */
   .task-filter {
@@ -168,17 +176,9 @@
     line-height: 1.4;
   }
 
-  .board-lanes__lane-title.is-current {
-    color: var(--ink);
-  }
-
   .board-lanes__lane-title .icon {
     flex: none;
     color: var(--ink-4);
-  }
-
-  .board-lanes__lane-title.is-current .icon {
-    color: var(--ink-3);
   }
 
   .board-lanes__lane[data-lane="attention"] .board-lanes__lane-title .icon:first-child {
@@ -187,6 +187,25 @@
 
   .board-lanes__lane[data-lane="done"] .board-lanes__lane-title .icon:first-child {
     color: var(--success);
+  }
+
+  /* The stacked list has one persistent current-group bar. It is ordinary
+     sticky positioning: no transform, measured shift, or per-lane pinning. */
+  .board-lanes__current {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    width: 100%;
+    height: 48px;
+    min-width: 0;
+    border-bottom: 1px solid var(--line);
+    background: var(--accent-wash);
+    color: var(--ink-2);
+    font-size: var(--text-lg);
+    font-weight: 600;
+    line-height: 1.4;
   }
 
   .board-lanes__lane-heading,
@@ -546,19 +565,49 @@
      width the ResizeObserver uses for lane order, so the cards never jump
      between a list and a card style when the viewport crosses 900px. */
   @container board-lanes (width < 880px) {
+    .board-lanes__lane,
+    .board-lanes__canceled {
+      scroll-margin-top: calc(48px + var(--sp-2));
+    }
+
     .board-lanes__lanes {
       grid-template-columns: minmax(0, 1fr);
       gap: var(--gap-group);
     }
 
     .board-lanes__lane-title {
+      position: static;
+      /* A flex item still honors z-index while static. Let the current bar
+         remain the top hit target as the next separator scrolls beneath it. */
+      z-index: auto;
       min-height: 52px;
       font-size: var(--text-title);
-      transform: translateY(var(--board-lane-shift, 0px));
+    }
+
+    /* The bar already names the first group. Keep its semantic heading and
+       section label without painting a duplicate title in the reading flow. */
+    .board-lanes__lane-title.sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      min-height: 0;
+      margin: -1px;
+      padding: 0;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+      border: 0;
+      background: transparent;
     }
 
     .board-lanes__jump-control {
       min-height: var(--h-ctl-md);
+    }
+
+    .board-lanes__current .board-lanes__jump-control,
+    .board-lanes__current-label {
+      width: 100%;
+      min-height: 100%;
     }
 
     .board-lanes__card {

@@ -213,6 +213,23 @@ def test_shells_deploy_and_auxiliary_workflows_stay_scoped() -> None:
     }
 
 
+def test_board_lanes_browser_gate_selects_ui_checks() -> None:
+    for path in ("ui/browser/board-lanes.tsx", "ui/vite.browser.config.ts"):
+        assert active(classify_paths([path])) == {"docs", "ui"}, path
+    for path in (
+        "scripts/e2e/board-lanes.mjs",
+        "scripts/e2e/package.json",
+        "scripts/e2e/pnpm-lock.yaml",
+    ):
+        assert active(classify_paths([path])) == {"docs", "workflows", "e2e", "ui"}, path
+    # The release smoke keeps its existing release-only scope.
+    assert active(classify_paths(["scripts/e2e/smoke.mjs"])) == {
+        "docs",
+        "workflows",
+        "e2e",
+    }
+
+
 def test_root_cargo_manifest_triggers_version_consumers() -> None:
     assert active(classify_paths(["Cargo.toml"])) == {
         "docs",
@@ -453,6 +470,7 @@ def main() -> int:
         test_platform_runtime_covers_the_neha_binary_and_probe,
         test_service_crate_changes_skip_the_platform_runtime_probe,
         test_shells_deploy_and_auxiliary_workflows_stay_scoped,
+        test_board_lanes_browser_gate_selects_ui_checks,
         test_root_cargo_manifest_triggers_version_consumers,
         test_ci_infrastructure_and_unknown_paths_fail_closed,
         test_platform_runtime_fails_closed_and_can_be_forced,
