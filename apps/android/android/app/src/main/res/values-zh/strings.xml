@@ -62,6 +62,19 @@
     <string name="deeplink_confirm_join">加入</string>
     <string name="deeplink_join_failed">该邀请链接已失效或无法兑现。</string>
 
+    <!-- 直连电脑上的 Space -->
+    <string name="direct_pair_title">连接到这个 Space？</string>
+    <string name="direct_pair_message">这个 Space 通过加密连接直接连到它的电脑。</string>
+    <string name="direct_pair_message_named">要通过加密连接直接访问 %1$s 的电脑吗？</string>
+    <string name="direct_pair_confirm">连接</string>
+    <string name="direct_pair_refused">该连接码已失效或被拒绝。</string>
+    <string name="direct_pair_failed">暂时无法连接该 Space。请确认运行它的电脑已唤醒且 Neha 已打开。</string>
+    <string name="direct_pair_unavailable">此版本的应用暂不支持直连。</string>
+    <string name="direct_pair_computer_code">该连接码用于连接电脑，而不是手机。</string>
+    <string name="direct_code_invalid">该链接不包含可用的连接码。</string>
+    <string name="download_saved">已将 %1$s 保存到下载</string>
+    <string name="download_failed">无法保存该文件。</string>
+
     <!-- Chrome Custom Tabs OIDC -->
     <string name="oidc_browser_unavailable">没有可用的浏览器来完成登录。</string>
     <string name="oidc_start_failed">无法发起登录，请重试。</string>

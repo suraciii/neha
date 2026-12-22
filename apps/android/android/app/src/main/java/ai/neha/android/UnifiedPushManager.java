@@ -92,6 +92,15 @@ final class UnifiedPushManager {
         }
     }
 
+    /** The authenticated HTTP path to one Space, either HTTPS or its foreground local bridge. */
+    interface Transport {
+        String cookieHeader();
+
+        HttpResult get(String path) throws IOException;
+
+        int json(String method, String path, String body) throws IOException;
+    }
+
     private static final class Record {
         final String origin;
         boolean enabled;
@@ -180,6 +189,19 @@ final class UnifiedPushManager {
         return true;
     }
 
+    /** Whether this device has any local UnifiedPush record for the Space. */
+    static boolean hasRecord(Context context, String origin) {
+        if (context == null || origin == null) return false;
+        try {
+            String normalized = SpaceAddress.parse(origin).origin();
+            synchronized (LOCK) {
+                return loadRecords(context).containsKey(normalized);
+            }
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
+    }
+
     /** Returns current push state for each saved Space origin. */
     static List<SpacePushState> statesForSpaces(Context context, List<String> origins) {
         Map<String, Record> records;
@@ -213,6 +235,11 @@ final class UnifiedPushManager {
      * message if registration cannot start.
      */
     static void enable(Context context, String origin, String distributorPkg) {
+        enable(context, origin, distributorPkg, null);
+    }
+
+    /** Enables push, using a short-lived bridge transport for a direct Space. */
+    static void enable(Context context, String origin, String distributorPkg, Transport directTransport) {
         String normalizedOrigin = SpaceAddress.parse(origin).origin();
         List<Distributor> installed = listDistributors(context);
         String chosen = distributorPkg;
@@ -232,14 +259,19 @@ final class UnifiedPushManager {
             );
         }
 
-        String cookieHeader = authCookiesFor(normalizedOrigin);
-        if (cookieHeader == null) {
+        Transport transport = transport(context, normalizedOrigin, directTransport);
+        if (transport == null) {
             throw new IllegalStateException(
                 context.getString(R.string.error_push_signin_required)
             );
         }
-
-        HttpResult statusResp = httpGet(normalizedOrigin + "/api/push", cookieHeader);
+        String cookieHeader = transport.cookieHeader();
+        HttpResult statusResp;
+        try {
+            statusResp = transport.get("/api/push");
+        } catch (IOException | RuntimeException failed) {
+            throw new IllegalStateException(context.getString(R.string.error_push_unavailable));
+        }
         if (statusResp.status == 401 || statusResp.status == 403) {
             throw new IllegalStateException(
                 context.getString(R.string.error_push_signin_required)
@@ -287,7 +319,15 @@ final class UnifiedPushManager {
         }
 
         if (previousEndpoint != null && !previousEndpoint.isEmpty()) {
-            unsubscribeOnSpace(normalizedOrigin, previousEndpoint, cookieHeader);
+            try {
+                transport.json(
+                    "DELETE",
+                    "/api/push/subscriptions",
+                    PushPayload.buildUnsubscribeBody(previousEndpoint)
+                );
+            } catch (IOException | RuntimeException ignored) {
+                // The replacement registration still proceeds; the old one expires on the Space.
+            }
         }
         if (previousDistributor != null && previousToken != null && !previousToken.isEmpty()) {
             sendUnregister(context, previousDistributor, previousToken);
@@ -308,6 +348,11 @@ final class UnifiedPushManager {
      * {@code UNREGISTER}, and wipes local keys.
      */
     static void cleanupForForget(Context context, String origin) {
+        cleanupForForget(context, origin, null);
+    }
+
+    /** Cleans local push state and, when a foreground bridge is available, the Space subscription. */
+    static void cleanupForForget(Context context, String origin, Transport directTransport) {
         if (origin == null) return;
         String normalizedOrigin;
         try {
@@ -323,9 +368,17 @@ final class UnifiedPushManager {
         }
         if (removed == null) return;
         if (removed.endpoint != null && !removed.endpoint.isEmpty()) {
-            String cookies = authCookiesFor(normalizedOrigin);
-            if (cookies != null) {
-                unsubscribeOnSpace(normalizedOrigin, removed.endpoint, cookies);
+            Transport transport = transport(context, normalizedOrigin, directTransport);
+            if (transport != null) {
+                try {
+                    transport.json(
+                        "DELETE",
+                        "/api/push/subscriptions",
+                        PushPayload.buildUnsubscribeBody(removed.endpoint)
+                    );
+                } catch (IOException | RuntimeException ignored) {
+                    // Local removal and distributor unregistration still finish.
+                }
             }
         }
         if (removed.distributor != null && removed.token != null && !removed.token.isEmpty()) {
@@ -339,6 +392,11 @@ final class UnifiedPushManager {
      * cookie changed (for example after re-login or session rotation).
      */
     static void syncSessionIfNeeded(Context context, String origin) {
+        syncSessionIfNeeded(context, origin, null);
+    }
+
+    /** Re-POSTs a saved subscription, using the direct Space's foreground bridge when supplied. */
+    static void syncSessionIfNeeded(Context context, String origin, Transport directTransport) {
         if (context == null || origin == null) return;
         String normalizedOrigin;
         try {
@@ -354,7 +412,9 @@ final class UnifiedPushManager {
             }
             snapshot = copyOf(record);
         }
-        String cookies = authCookiesFor(normalizedOrigin);
+        Transport transport = transport(context, normalizedOrigin, directTransport);
+        if (transport == null) return;
+        String cookies = transport.cookieHeader();
         if (cookies == null) return;
         String fingerprint = WebPushCrypto.sha256Hex(cookies);
         if (fingerprint.equals(snapshot.sessionFingerprint) && "active".equals(snapshot.status)) {
@@ -363,13 +423,17 @@ final class UnifiedPushManager {
         Context appContext = context.getApplicationContext();
         new Thread(
             () -> {
-                boolean ok = subscribeOnSpace(
-                    normalizedOrigin,
-                    snapshot.endpoint,
-                    snapshot.p256dh,
-                    snapshot.auth,
-                    cookies
-                );
+                boolean ok;
+                try {
+                    int status = transport.json(
+                        "POST",
+                        "/api/push/subscriptions",
+                        PushPayload.buildSubscribeBody(snapshot.endpoint, snapshot.p256dh, snapshot.auth)
+                    );
+                    ok = status >= 200 && status < 300;
+                } catch (IOException | RuntimeException failed) {
+                    return;
+                }
                 if (!ok) return;
                 synchronized (LOCK) {
                     Map<String, Record> records = loadRecords(appContext);
@@ -408,6 +472,21 @@ final class UnifiedPushManager {
             return;
         }
 
+        if (new SpaceStore(context).spaces().isDirect(matched.origin)) {
+            synchronized (LOCK) {
+                Map<String, Record> records = loadRecords(context);
+                Record current = findByToken(records, token);
+                if (current != null && current.enabled) {
+                    current.endpoint = endpoint;
+                    current.status = DirectPushState.afterEndpoint(true, false).name().toLowerCase(Locale.ROOT);
+                    current.sessionFingerprint = null;
+                    saveRecords(context, records);
+                }
+            }
+            notifyChanged();
+            return;
+        }
+
         String cookies = authCookiesFor(matched.origin);
         boolean subscribed = cookies != null
             && subscribeOnSpace(matched.origin, endpoint, matched.p256dh, matched.auth, cookies);
@@ -418,7 +497,7 @@ final class UnifiedPushManager {
             Record current = findByToken(records, token);
             if (current != null && current.enabled) {
                 current.endpoint = endpoint;
-                current.status = subscribed ? "active" : "failed";
+                current.status = DirectPushState.afterEndpoint(false, subscribed).name().toLowerCase(Locale.ROOT);
                 current.sessionFingerprint = fingerprint;
                 saveRecords(context, records);
             }
@@ -482,6 +561,12 @@ final class UnifiedPushManager {
         notifyChanged();
     }
 
+    /**
+     * Shows one notification; tapping it starts {@link MainActivity} with the
+     * Space's origin, which opens the Space exactly as the user would. A
+     * direct Space reconnects there, in the foreground; this receiver never
+     * starts a bridge or touches a direct Space's credentials itself.
+     */
     private static void showNotification(Context context, String spaceOrigin, PushPayload payload) {
         if (
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
@@ -607,6 +692,92 @@ final class UnifiedPushManager {
     private static void unsubscribeOnSpace(String origin, String endpoint, String cookieHeader) {
         String body = PushPayload.buildUnsubscribeBody(endpoint);
         httpJson("DELETE", origin + "/api/push/subscriptions", origin, cookieHeader, body);
+    }
+
+    /** A transport for one short-lived direct bridge; its cookie never leaves the shell. */
+    static Transport bridgeTransport(BridgeInfo bridge, String cookieHeader) {
+        if (bridge == null || cookieHeader == null) return null;
+        return new BridgeTransport(bridge, cookieHeader);
+    }
+
+    private static Transport transport(Context context, String origin, Transport directTransport) {
+        if (directTransport != null) return directTransport;
+        if (new SpaceStore(context).spaces().isDirect(origin)) return null;
+        String cookies = authCookiesFor(origin);
+        return cookies == null ? null : new HostTransport(origin, cookies);
+    }
+
+    private static final class HostTransport implements Transport {
+        private final String origin;
+        private final String cookies;
+
+        HostTransport(String origin, String cookies) {
+            this.origin = origin;
+            this.cookies = cookies;
+        }
+
+        @Override
+        public String cookieHeader() {
+            return cookies;
+        }
+
+        @Override
+        public HttpResult get(String path) {
+            return httpGet(origin + path, cookies);
+        }
+
+        @Override
+        public int json(String method, String path, String body) {
+            return httpJson(method, origin + path, origin, cookies, body);
+        }
+    }
+
+    private static final class BridgeTransport implements Transport {
+        private final BridgeInfo bridge;
+        private final String cookies;
+
+        BridgeTransport(BridgeInfo bridge, String cookies) {
+            this.bridge = bridge;
+            this.cookies = cookies;
+        }
+
+        @Override
+        public String cookieHeader() {
+            return cookies;
+        }
+
+        @Override
+        public HttpResult get(String path) throws IOException {
+            try (BridgeHttp.Response response = BridgeHttp.get(
+                bridge,
+                cookies,
+                path,
+                null,
+                BridgeHttp.loopbackOpener(),
+                NETWORK_TIMEOUT_MS
+            )) {
+                String body = response.ok() ? readBounded(response.body(), MAX_RESPONSE_BYTES) : null;
+                return new HttpResult(response.status, body);
+            }
+        }
+
+        @Override
+        public int json(String method, String path, String body) throws IOException {
+            try (BridgeHttp.Response response = BridgeHttp.request(
+                bridge,
+                cookies,
+                method,
+                path,
+                bridge.url(),
+                "application/json",
+                body.getBytes(StandardCharsets.UTF_8),
+                null,
+                BridgeHttp.loopbackOpener(),
+                NETWORK_TIMEOUT_MS
+            )) {
+                return response.status;
+            }
+        }
     }
 
     private static String authCookiesFor(String origin) {

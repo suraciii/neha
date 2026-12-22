@@ -1251,13 +1251,32 @@ jobs:
           sdkmanager="${ANDROID_HOME:?the runner has no Android SDK}/cmdline-tools/latest/bin/sdkmanager"
           test -x "$sdkmanager"
           yes | "$sdkmanager" --licenses >/dev/null || true
-          "$sdkmanager" "platform-tools" "platforms;android-37.0" "build-tools;36.0.0"
+          "$sdkmanager" "platform-tools" "platforms;android-37.0" "build-tools;36.0.0" "ndk;28.2.13676358"
 
       - name: Install the Android shell
         run: pnpm --dir apps/android install --frozen-lockfile
 
       - name: Test the Android shell
         run: pnpm --dir apps/android test
+
+      - name: Install just for the Android P2P build
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: just
+
+      - name: Install the Android P2P Rust targets and cargo-ndk
+        run: |
+          set -euo pipefail
+          rustup target add aarch64-linux-android x86_64-linux-android
+          cargo install cargo-ndk --locked --version 4.1.2
+
+      - name: Build the Android P2P native library
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/neha-android-ffi
+        run: |
+          set -euo pipefail
+          export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$ANDROID_HOME/ndk/28.2.13676358}"
+          just android-ffi
 
       - name: Package the signed Android release
         env:

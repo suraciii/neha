@@ -8,3 +8,8 @@
 *.tif binary
 *.tiff binary
 *.exr binary
+
+# UniFFI's generated Kotlin keeps generator formatting whitespace so the
+# committed copies remain byte-identical to a bindgen run.
+crates/neha-p2p-ffi/android/kotlin/**/*.kt whitespace=-trailing-space,-blank-at-eof
+apps/android/android/app/src/main/java/ai/neha/android/p2p/neha_p2p_ffi.kt whitespace=-trailing-space,-blank-at-eof

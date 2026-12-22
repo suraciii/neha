@@ -58,6 +58,8 @@
         confirmRemoveLabel: (label) => `确认移除并退出登录 ${label}`,
         confirmRemoveText: (label) =>
           `从 Neha 移除 ${label}？当该 Space 响应时，这会让此设备退出登录。这不会离开或删除该 Space。`,
+        confirmRemoveDirectText: (label) =>
+          `从 Neha 移除 ${label}？在你在电脑上移除此设备之前，电脑仍会把它记为已配对。这不会离开或删除该 Space。`,
         removing: "正在移除…",
         logoutUnconfirmed: "已从此设备移除，但无法确认退出登录。",
         refreshFailed: "Space 已移除，但无法刷新已保存的列表。",
@@ -71,6 +73,7 @@
         emptyAddress: "请输入你的 Space 地址。",
         connectFallback: "请在 Neha 应用中打开此页面以连接。",
         connectFailed: "该地址不是 Space。",
+        pairCancelled: "已取消连接。你仍可以输入地址或重新扫码。",
         webOnlyNote: "此页面在 Neha 应用内运行。",
         check: "检查更新",
         checking: "正在检查更新…",
@@ -110,6 +113,8 @@
         confirmRemoveLabel: (label) => `Confirm removing and signing out ${label}`,
         confirmRemoveText: (label) =>
           `Remove ${label} from Neha? This signs this device out when the Space answers. It does not leave or delete the Space.`,
+        confirmRemoveDirectText: (label) =>
+          `Remove ${label} from Neha? Its computer keeps this device paired until you remove it there. It does not leave or delete the Space.`,
         removing: "Removing…",
         logoutUnconfirmed: "Removed from this device, but sign-out could not be confirmed.",
         refreshFailed: "Space removed, but the saved list could not be refreshed.",
@@ -123,6 +128,7 @@
         emptyAddress: "Enter the address of your Space.",
         connectFallback: "Open this screen in the Neha app to connect.",
         connectFailed: "That address is not a Space.",
+        pairCancelled: "Connecting was cancelled. You can still type the address or scan again.",
         webOnlyNote: "This screen runs inside the Neha app.",
         check: "Check for updates",
         checking: "Checking for updates…",
@@ -207,6 +213,25 @@
     return typeof reason === "string" ? reason : reason?.message || fallback;
   }
 
+  /** A native refusal of a connect code, with its own words for a declined confirmation. */
+  function connectRefusal(reason, fallback) {
+    if (reason && reason.code === "DIRECT_PAIR_CANCELLED")
+      return { text: copy.pairCancelled, cancelled: true };
+    return { text: message(reason, fallback), cancelled: false };
+  }
+
+  /** Unlocks the form after a connect failed; a declined pairing is a note, not an error. */
+  function showConnectRefusal(reason) {
+    setFormBusy(false);
+    const refusal = connectRefusal(reason, copy.connectFailed);
+    if (refusal.cancelled) {
+      showNote(refusal.text);
+    } else {
+      showError(refusal.text, true);
+      input.focus();
+    }
+  }
+
   function showError(text, invalid = false) {
     error.textContent = text;
     error.hidden = false;
@@ -285,6 +310,7 @@
         origin: space.origin,
         label: space.label || labelFor(space.origin),
         active: space.origin === active,
+        direct: space.direct === true,
       }));
   }
 
@@ -305,7 +331,7 @@
     const describe = (list, current) =>
       JSON.stringify({
         active: current,
-        spaces: list.map((space) => [space.origin, space.label, space.active]),
+        spaces: list.map((space) => [space.origin, space.label, space.active, space.direct]),
       });
     return describe(spaces, active);
   }
@@ -569,7 +595,9 @@
     panel.setAttribute("role", "group");
     panel.setAttribute("aria-label", copy.confirmRemoveLabel(space.label));
     const text = document.createElement("p");
-    text.textContent = copy.confirmRemoveText(space.label);
+    text.textContent = space.direct
+      ? copy.confirmRemoveDirectText(space.label)
+      : copy.confirmRemoveText(space.label);
     const buttons = document.createElement("div");
     buttons.className = "confirm-actions";
     const cancelButton = control(copy.cancel, "quiet row-action", () => cancelConfirmation());
@@ -694,9 +722,7 @@
           connected = true;
           connectHandedOff = true;
         } catch (reason) {
-          setFormBusy(false);
-          showError(message(reason, copy.scanFailed), true);
-          input.focus();
+          showConnectRefusal(reason);
         }
       } else if (result?.cancelled) {
         showNote(copy.scanCancelled);
@@ -742,9 +768,7 @@
       await bridge.connect({ address });
       connectHandedOff = true;
     } catch (reason) {
-      setFormBusy(false);
-      showError(message(reason, copy.connectFailed), true);
-      input.focus();
+      showConnectRefusal(reason);
     }
   });
 

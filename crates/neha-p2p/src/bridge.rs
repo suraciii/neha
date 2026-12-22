@@ -11,11 +11,12 @@
 //! head against [`BridgeGate`] (exact `Host`, same-origin `Origin`/`Referer`
 //! and the constant-time `_neha_bridge_gate` cookie), strips the gate cookie,
 //! rewrites `Host`/`Origin`/`Referer` to the canonical peer origin, and pipes
-//! the raw HTTP/1.1 bytes through a reused iroh connection. WebSocket upgrades
-//! pass through untouched. The first response head on each tunnel rewrites an
-//! absolute `Location` that points at the canonical peer origin back to the
-//! local peer URL; later responses on the same keep-alive connection are
-//! forwarded unchanged.
+//! the raw HTTP/1.1 bytes through a reused iroh connection. Ordinary requests
+//! ask the peer to close after one response, so a browser never reuses a local
+//! connection whose later request would bypass the gate; WebSocket upgrades
+//! pass through untouched and remain a bidirectional tunnel. The first
+//! response head on each tunnel rewrites an absolute `Location` that points at
+//! the canonical peer origin back to the local peer URL.
 
 use std::{
     fmt, io,
@@ -55,6 +56,8 @@ pub const MAX_REQUEST_HEAD_BYTES: usize = 32 * 1024;
 pub const MAX_RESPONSE_HEAD_BYTES: usize = 64 * 1024;
 /// The local bridge must receive a complete request head within this time.
 pub const REQUEST_HEAD_TIMEOUT: Duration = Duration::from_secs(10);
+/// Time allowed for the peer to answer a WebSocket upgrade request.
+const UPGRADE_RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Inserted into every request forwarded from a remote peer, so local-only
 /// endpoints can reject it. Re-exported from `neha_net::peer` so the Space can
@@ -304,6 +307,15 @@ pub fn check_and_rewrite_request_head(
     head: &[u8],
     gate: &BridgeGate,
 ) -> Result<Vec<u8>, BridgeReject> {
+    check_and_rewrite_request_head_with_kind(head, gate).map(|(head, _)| head)
+}
+
+/// Validates and rewrites a request head, reporting whether it is an accepted
+/// WebSocket upgrade (and therefore may become a raw bidirectional tunnel).
+fn check_and_rewrite_request_head_with_kind(
+    head: &[u8],
+    gate: &BridgeGate,
+) -> Result<(Vec<u8>, bool), BridgeReject> {
     if head.len() > MAX_REQUEST_HEAD_BYTES {
         return Err(BridgeReject::HeadTooLarge);
     }
@@ -335,6 +347,10 @@ pub fn check_and_rewrite_request_head(
     let mut host_seen = false;
     let mut origin_seen = false;
     let mut gate_cookie_matches = false;
+    let mut connection: Option<String> = None;
+    let mut upgrade: Option<String> = None;
+    let mut websocket_key = false;
+    let mut websocket_version = false;
     for line in lines {
         if line.is_empty() || line.contains(['\r', '\n', '\0']) {
             return Err(BridgeReject::MalformedHeader);
@@ -385,6 +401,22 @@ pub fn check_and_rewrite_request_head(
                     }
                 }
             }
+            "connection" => {
+                // Replaced below: ordinary HTTP/1.1 requests are one request
+                // per local connection so every request is gated and rewritten.
+                if connection.replace(value.to_string()).is_some() {
+                    return Err(BridgeReject::MalformedHeader);
+                }
+                continue;
+            }
+            "upgrade" => {
+                if upgrade.replace(value.to_string()).is_some() {
+                    return Err(BridgeReject::MalformedHeader);
+                }
+                continue;
+            }
+            "sec-websocket-key" => websocket_key = !value.is_empty(),
+            "sec-websocket-version" => websocket_version = value.trim() == "13",
             _ => {}
         }
         headers.push((name, value.to_string()));
@@ -394,6 +426,34 @@ pub fn check_and_rewrite_request_head(
     }
     if !gate_cookie_matches {
         return Err(BridgeReject::InvalidGateCookie);
+    }
+    // Only a real WebSocket handshake may become a bidirectional tunnel.
+    // Anything else must close after this one gated request: a raw tunnel
+    // would forward later requests without Host/Origin rewriting or gate
+    // stripping.
+    let websocket_upgrade = method == "GET"
+        && connection.as_deref().is_some_and(|value| {
+            value
+                .split(',')
+                .any(|token| token.trim().eq_ignore_ascii_case("upgrade"))
+        })
+        && upgrade
+            .as_deref()
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("websocket"))
+        && websocket_key
+        && websocket_version;
+    if websocket_upgrade {
+        if let Some(connection) = connection {
+            headers.push(("connection".to_owned(), connection));
+        }
+        if let Some(upgrade) = upgrade {
+            headers.push(("upgrade".to_owned(), upgrade));
+        }
+    } else {
+        // A reused local connection would send its next request through the
+        // raw tunnel without Host/Origin rewriting or gate-cookie stripping,
+        // so the peer sees the local bridge origin and rightly refuses it.
+        headers.push(("connection".to_owned(), "close".to_owned()));
     }
 
     let peer_host = gate.peer_host();
@@ -445,7 +505,7 @@ pub fn check_and_rewrite_request_head(
         }
     }
     out.push_str("\r\n");
-    Ok(out.into_bytes())
+    Ok((out.into_bytes(), websocket_upgrade))
 }
 
 /// A running local loopback bridge for one peer.
@@ -683,13 +743,14 @@ async fn handle_local_connection(
             return Ok(());
         }
     };
-    let rewritten = match check_and_rewrite_request_head(&head, &gate) {
-        Ok(rewritten) => rewritten,
-        Err(reject) => {
-            write_http_error(&mut tcp, 403, "Forbidden", &reject.to_string()).await;
-            return Ok(());
-        }
-    };
+    let (rewritten, websocket_upgrade) =
+        match check_and_rewrite_request_head_with_kind(&head, &gate) {
+            Ok(rewritten) => rewritten,
+            Err(reject) => {
+                write_http_error(&mut tcp, 403, "Forbidden", &reject.to_string()).await;
+                return Ok(());
+            }
+        };
     let (send, recv) = match client.open_bi(remote_addr, alpn).await {
         Ok(halves) => halves,
         Err(error) => {
@@ -704,6 +765,9 @@ async fn handle_local_connection(
             return Ok(());
         }
     };
+    if websocket_upgrade {
+        return bridge_websocket_upgrade(&mut tcp, send, recv, &rewritten, &leftover, &gate).await;
+    }
     let mut tunnel = BridgeTunnel::new(send, recv, gate);
     tunnel.write_all(&rewritten).await?;
     if !leftover.is_empty() {
@@ -712,6 +776,180 @@ async fn handle_local_connection(
     tunnel.flush().await?;
     tokio::io::copy_bidirectional(&mut tcp, &mut tunnel).await?;
     Ok(())
+}
+
+/// Completes a WebSocket handshake before any raw tunnel is exposed.
+///
+/// Only a real `101 Switching Protocols` response enters the bidirectional
+/// tunnel. Any other answer (for example a 404 to an unknown path) is
+/// forwarded to the browser and the local connection closes, so a client can
+/// never reuse it to send a second ungated request.
+async fn bridge_websocket_upgrade(
+    tcp: &mut TcpStream,
+    mut send: SendStream,
+    mut recv: RecvStream,
+    rewritten: &[u8],
+    leftover: &[u8],
+    gate: &BridgeGate,
+) -> Result<(), BridgeError> {
+    tokio::io::AsyncWriteExt::write_all(&mut send, rewritten).await?;
+    if !leftover.is_empty() {
+        tokio::io::AsyncWriteExt::write_all(&mut send, leftover).await?;
+    }
+    tokio::io::AsyncWriteExt::flush(&mut send).await?;
+
+    let mut received = Vec::new();
+    let head_end = loop {
+        if let Some(end) = find_head_end(&received) {
+            break end;
+        }
+        if received.len() > MAX_RESPONSE_HEAD_BYTES {
+            return Err(BridgeError::Io(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the peer's upgrade response head is too large",
+            )));
+        }
+        let mut chunk = [0_u8; 4096];
+        let read = tokio::time::timeout(
+            UPGRADE_RESPONSE_TIMEOUT,
+            tokio::io::AsyncReadExt::read(&mut recv, &mut chunk),
+        )
+        .await
+        .map_err(|_| {
+            BridgeError::Io(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "upgrade response timed out",
+            ))
+        })??;
+        if read == 0 {
+            // The peer closed before answering; close the local side too.
+            return Ok(());
+        }
+        received.extend_from_slice(&chunk[..read]);
+    };
+    let status = response_status(&received[..head_end]).ok_or_else(|| {
+        BridgeError::Io(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the peer sent a malformed upgrade response",
+        ))
+    })?;
+    if status == 101 {
+        tcp.write_all(&received).await?;
+        tcp.flush().await?;
+        // `received` may already contain the first WebSocket frames; they
+        // were written above, so the raw tunnel starts at the next peer bytes.
+        let mut raw = RawTunnel { send, recv };
+        tokio::io::copy_bidirectional(tcp, &mut raw).await?;
+        return Ok(());
+    }
+    forward_rejected_upgrade(tcp, &mut recv, &received, head_end, gate).await
+}
+
+/// Forwards a non-101 answer to a WebSocket handshake and closes the local
+/// connection; a rejected handshake is never a raw tunnel.
+async fn forward_rejected_upgrade(
+    tcp: &mut TcpStream,
+    recv: &mut RecvStream,
+    received: &[u8],
+    head_end: usize,
+    gate: &BridgeGate,
+) -> Result<(), BridgeError> {
+    let original_head = &received[..head_end];
+    let rewritten_head = match rewrite_response_head(original_head, gate) {
+        Some((head, _)) => head,
+        None => original_head.to_vec(),
+    };
+    let head = String::from_utf8_lossy(original_head);
+    let content_length = head.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        if name.trim().eq_ignore_ascii_case("content-length") {
+            value.trim().parse::<usize>().ok()
+        } else {
+            None
+        }
+    });
+    tcp.write_all(&rewritten_head).await?;
+    if let Some(length) = content_length {
+        let mut body = received[head_end..].to_vec();
+        body.truncate(length);
+        while body.len() < length {
+            let mut chunk = vec![0_u8; (length - body.len()).min(4096)];
+            let read = tokio::time::timeout(
+                UPGRADE_RESPONSE_TIMEOUT,
+                tokio::io::AsyncReadExt::read(recv, &mut chunk),
+            )
+            .await
+            .map_err(|_| {
+                BridgeError::Io(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "rejected upgrade body timed out",
+                ))
+            })??;
+            if read == 0 {
+                break;
+            }
+            body.extend_from_slice(&chunk[..read]);
+        }
+        tcp.write_all(&body).await?;
+    } else {
+        // Chunked or close-delimited refusals (and any body the first read
+        // already carried) are forwarded one way only, until the peer closes
+        // or the response budget expires. Never pipe client bytes back into
+        // the peer here: a rejected handshake must not become a raw tunnel.
+        let already = &received[head_end..];
+        if !already.is_empty() {
+            tcp.write_all(already).await?;
+        }
+        let _ = tokio::time::timeout(UPGRADE_RESPONSE_TIMEOUT, tokio::io::copy(recv, tcp)).await;
+    }
+    tcp.flush().await?;
+    let _ = tcp.shutdown().await;
+    Ok(())
+}
+
+/// The final status code of one HTTP/1.x response head.
+fn response_status(head: &[u8]) -> Option<u16> {
+    let text = std::str::from_utf8(head).ok()?;
+    let status_line = text.strip_suffix("\r\n\r\n")?.split("\r\n").next()?;
+    let mut parts = status_line.split(' ');
+    let version = parts.next()?;
+    let status = parts.next()?.parse::<u16>().ok()?;
+    (version.starts_with("HTTP/1.") && (100..600).contains(&status)).then_some(status)
+}
+
+/// The tunnel after a successful upgrade: writes go to the peer, reads come
+/// straight from the peer.
+struct RawTunnel {
+    send: SendStream,
+    recv: RecvStream,
+}
+
+impl AsyncRead for RawTunnel {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        AsyncRead::poll_read(Pin::new(&mut self.recv), cx, buf)
+    }
+}
+
+impl AsyncWrite for RawTunnel {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        AsyncWrite::poll_write(Pin::new(&mut self.send), cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        AsyncWrite::poll_flush(Pin::new(&mut self.send), cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        AsyncWrite::poll_shutdown(Pin::new(&mut self.send), cx)
+    }
 }
 
 /// The tunnel viewed as an AsyncRead+AsyncWrite stream: writes go straight to
@@ -1095,16 +1333,52 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn location_on_a_later_keep_alive_response_is_left_unchanged() {
-        let first = b"HTTP/1.1 204 No Content\r\n\r\n";
-        let second = b"HTTP/1.1 302 Found\r\nLocation: https://27loajpwfzhrnydt.p2p.neha.invalid/late\r\nContent-Length: 0\r\n\r\n";
-        let out = rewrite_stream(&[first, second]).await;
-        let text = String::from_utf8(out).unwrap();
-        assert!(
-            text.contains("Location: https://27loajpwfzhrnydt.p2p.neha.invalid/late"),
-            "{text}"
-        );
-        assert!(!text.contains("localhost:54321"), "{text}");
+    #[test]
+    fn ordinary_requests_close_after_one_rewritten_response() {
+        let gate = gate();
+        let head = request(&format!(
+            "Host: {}\r\nOrigin: http://{}\r\nConnection: keep-alive\r\nCookie: {BRIDGE_GATE_COOKIE}={SECRET}\r\n",
+            gate.expected_host, gate.expected_host
+        ));
+        let rewritten = check_and_rewrite_request_head(&head, &gate).unwrap();
+        let text = String::from_utf8(rewritten).unwrap();
+        assert!(text.contains("connection: close\r\n"), "{text}");
+        assert!(!text.to_ascii_lowercase().contains("keep-alive"), "{text}");
+        assert_eq!(text.matches("connection:").count(), 1, "{text}");
+    }
+
+    #[test]
+    fn websocket_upgrade_keeps_its_upgrade_connection() {
+        let gate = gate();
+        let head = request(&format!(
+            "Host: {}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nCookie: {BRIDGE_GATE_COOKIE}={SECRET}\r\n",
+            gate.expected_host
+        ));
+        let rewritten = check_and_rewrite_request_head(&head, &gate).unwrap();
+        let text = String::from_utf8(rewritten).unwrap();
+        assert!(text.contains("connection: Upgrade\r\n"), "{text}");
+        assert!(text.contains("upgrade: websocket\r\n"), "{text}");
+        assert!(!text.contains("connection: close"), "{text}");
+    }
+
+    #[test]
+    fn an_incomplete_upgrade_is_treated_as_one_closed_request() {
+        let gate = gate();
+        for extra in [
+            "Connection: Upgrade",
+            "Upgrade: websocket",
+            "Connection: Upgrade\r\nUpgrade: h2c\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13",
+            "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13",
+            "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 8",
+        ] {
+            let head = request(&format!(
+                "Host: {}\r\n{extra}\r\nCookie: {BRIDGE_GATE_COOKIE}={SECRET}\r\n",
+                gate.expected_host
+            ));
+            let rewritten = check_and_rewrite_request_head(&head, &gate).unwrap();
+            let text = String::from_utf8(rewritten).unwrap();
+            assert!(text.contains("connection: close\r\n"), "{extra}: {text}");
+            assert!(!text.contains("upgrade:"), "{extra}: {text}");
+        }
     }
 }

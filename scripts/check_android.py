@@ -27,38 +27,59 @@ FONT_SIZE_PX_RE = re.compile(r"font-size\s*:\s*(\d+(?:\.\d+)?)px\b", re.IGNORECA
 JAVA_DIR = ANDROID / "android" / "app" / "src" / "main" / "java" / "ai" / "neha" / "android"
 JAVA_TEST_DIR = ANDROID / "android" / "app" / "src" / "test" / "java" / "ai" / "neha" / "android"
 JAVA_SOURCES = (
+    "BridgeGate.java",
+    "BridgeHttp.java",
+    "BridgeInfo.java",
+    "ConnectCode.java",
     "DataImageDownload.java",
     "DeepLink.java",
+    "DirectBridgeFacade.java",
+    "DirectLifecycle.java",
+    "DirectPairing.java",
+    "DirectPushState.java",
+    "DirectRecord.java",
+    "DirectTarget.java",
     "DownloadName.java",
     "InstallSessionRecord.java",
+    "JsonValues.java",
     "MediaPermissionPolicy.java",
+    "NativeDirectBridgeFacade.java",
     "OidcHandoff.java",
     "PushPayload.java",
     "SpaceAddress.java",
     "SpaceBootstrap.java",
     "SpaceCatalog.java",
     "SpaceList.java",
+    "SpaceStoreRead.java",
+    "UpdateCheckCallbacks.java",
+    "UpdateDialogLifecycle.java",
     "UpdateDialogSpec.java",
     "UpdateFailure.java",
     "UpdateManifest.java",
     "UpdatePolicy.java",
     "UpdateState.java",
-    "UpdateCheckCallbacks.java",
-    "UpdateDialogLifecycle.java",
     "WebPushCrypto.java",
 )
 JAVA_TESTS = (
+    "BridgeGateTest.java",
+    "BridgeHttpTest.java",
+    "ConnectCodeTest.java",
     "DataImageDownloadTest.java",
     "DeepLinkTest.java",
+    "DirectLifecycleTest.java",
+    "DirectPushStateTest.java",
+    "DirectTargetTest.java",
     "DownloadNameTest.java",
     "InstallSessionRecordTest.java",
     "MediaPermissionPolicyTest.java",
+    "NativeDirectBridgeFacadeTest.java",
     "OidcHandoffTest.java",
     "PushPayloadTest.java",
     "SpaceAddressTest.java",
     "SpaceBootstrapTest.java",
     "SpaceCatalogTest.java",
     "SpaceListTest.java",
+    "SpaceStoreReadTest.java",
     "UpdateCheckCallbacksTest.java",
     "UpdateDialogLifecycleTest.java",
     "UpdateDialogSpecTest.java",
@@ -206,6 +227,9 @@ def run(*command: str) -> None:
 
 
 def verify_registered_tests() -> None:
+    for label, names in (("JAVA_SOURCES", JAVA_SOURCES), ("JAVA_TESTS", JAVA_TESTS)):
+        if list(names) != sorted(names):
+            raise SystemExit(f"Android lint: {label} must stay alphabetically sorted")
     discovered = sorted(path.name for path in JAVA_TEST_DIR.glob("*Test.java"))
     registered = sorted(JAVA_TESTS)
     if discovered == registered:

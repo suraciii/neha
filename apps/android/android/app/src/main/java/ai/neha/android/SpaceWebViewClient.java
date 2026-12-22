@@ -122,8 +122,12 @@ final class SpaceWebViewClient extends WebViewClient {
         WebResourceResponse errorResponse
     ) {
         if (!request.isForMainFrame()) return;
-        if (errorResponse.getStatusCode() < 500) return;
-        if (!activity.isSpaceRequest(request.getUrl().toString())) return;
+        String url = request.getUrl().toString();
+        DirectSession direct = activity.directSession();
+        boolean directRefusal = errorResponse.getStatusCode() == 403
+            && direct != null && direct.isBridgePage(url, activity.activeSpaceOrigin());
+        if (errorResponse.getStatusCode() < 500 && !directRefusal) return;
+        if (!activity.isSpaceRequest(url)) return;
         failedMainFrame = true;
         activity.showError();
     }

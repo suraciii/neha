@@ -684,12 +684,27 @@ test("UnifiedPush renders distributor picker and per-Space toggle when a distrib
         status: "off",
         distributor: null,
       },
+      {
+        origin: "https://27loajpwfzhrnydt.p2p.neha.invalid",
+        label: "Home",
+        enabled: true,
+        status: "pending",
+        distributor: "io.heckel.ntfy",
+      },
     ],
   };
   const chooser = openChooser(undefined, {
     state: {
       origin: "https://a.example.com",
-      spaces: [{ origin: "https://a.example.com", label: "a.example.com", active: true }],
+      spaces: [
+        { origin: "https://a.example.com", label: "a.example.com", active: true },
+        {
+          origin: "https://27loajpwfzhrnydt.p2p.neha.invalid",
+          label: "Home",
+          active: false,
+          direct: true,
+        },
+      ],
       active: "https://a.example.com",
       limit: 20,
     },
@@ -702,6 +717,10 @@ test("UnifiedPush renders distributor picker and per-Space toggle when a distrib
   const select = chooser.element("push-distributor");
   assert.equal(select.children.length, 2);
   assert.equal(select.value, "io.heckel.ntfy");
+  assert.equal(chooser.element("push-spaces").children.length, 2);
+  const directPushRow = chooser.element("push-spaces").children[1];
+  assert.equal(directPushRow.children[0].children[1].textContent, "Home");
+  assert.equal(directPushRow.children[1].textContent, "Connecting…");
 
   const [row] = chooser.element("push-spaces").children;
   const toggle = row.children[0].children[0];
@@ -717,6 +736,16 @@ test("UnifiedPush renders distributor picker and per-Space toggle when a distrib
   ]);
   const [updatedRow] = chooser.element("push-spaces").children;
   assert.equal(updatedRow.children[1].textContent, "Connecting…");
+
+  const directToggle = chooser.element("push-spaces").children[1].children[0].children[0];
+  directToggle.checked = false;
+  directToggle.fire("change");
+  await settle();
+  assert.deepEqual(chooser.pushCalls[1], {
+    origin: "https://27loajpwfzhrnydt.p2p.neha.invalid",
+    enabled: false,
+    distributor: "io.heckel.ntfy",
+  });
 
   // Distributor NEW_ENDPOINT pushes active state via pushChanged.
   chooser.setPushState({
@@ -919,4 +948,99 @@ test("an older shell without catalog sync still loads the saved list", async () 
   assert.equal(chooser.syncCalls.length, 0);
   assert.equal(chooser.element("spaces").children.length, 1);
   assert.equal(chooser.element("error").hidden, true);
+});
+
+test("a scanned connect code and a mixed link reach the native connect flow verbatim", async () => {
+  const code = "neha-connect/1:AQDtSSjGKNHCxurpAziQWZVhKVknOlxj-TY2wUYUrIc30QE";
+  const mixed = `https://pc.ts.net/connect?pair=abc#p2p=${code}`;
+
+  const chooser = openChooser(undefined);
+  await settle();
+
+  // The chooser does not interpret the code: the native side confirms, pairs,
+  // and saves the direct Space. The exact text must arrive unchanged.
+  chooser.scan(async () => ({ value: code }));
+  chooser.element("scan").fire("click");
+  await settle();
+  assert.deepEqual(chooser.connectCalls, [code]);
+  assert.equal(chooser.element("address").value, code);
+  assert.equal(chooser.element("submit").textContent, "Connecting…");
+
+  // A mixed link keeps its fragment, which a browser would drop.
+  chooser.element("form").fire("submit", { preventDefault() {} });
+  await settle();
+  chooser.element("address").value = mixed;
+  chooser.element("form").fire("submit", { preventDefault() {} });
+  await settle();
+  assert.equal(chooser.connectCalls[chooser.connectCalls.length - 1], mixed);
+});
+
+test("a declined direct pairing is a note that unlocks the form, not an error", async () => {
+  const cancelled = new Error("");
+  cancelled.code = "DIRECT_PAIR_CANCELLED";
+  const chooser = openChooser(undefined, { connectError: cancelled });
+  await settle();
+
+  const address = chooser.element("address");
+  address.value = "neha-connect/1:AQDtSSjGKNHCxurpAziQWZVhKVknOlxj-TY2wUYUrIc30QE";
+  chooser.element("form").fire("submit", { preventDefault() {} });
+  await settle();
+
+  assert.equal(chooser.element("submit").disabled, false);
+  assert.equal(chooser.element("scan").disabled, false);
+  assert.equal(address.disabled, false);
+  assert.equal(chooser.element("submit").textContent, "Continue");
+  assert.equal(chooser.element("error").hidden, true);
+  assert.equal(chooser.element("note").hidden, false);
+  assert.match(chooser.element("note").textContent, /Connecting was cancelled/);
+
+  // A refused pairing keeps the native words as an error on the address field.
+  const refused = openChooser(undefined, {
+    connectError: new Error("That connect code is no longer valid or was refused."),
+  });
+  await settle();
+  refused.element("address").value =
+    "neha-connect/1:AQDtSSjGKNHCxurpAziQWZVhKVknOlxj-TY2wUYUrIc30QE";
+  refused.element("form").fire("submit", { preventDefault() {} });
+  await settle();
+  assert.equal(refused.element("submit").disabled, false);
+  assert.equal(refused.element("error").hidden, false);
+  assert.match(refused.element("error").textContent, /no longer valid/);
+});
+
+test("a direct Space confirms removal with direct wording and keeps its name", async () => {
+  const chooser = openChooser(undefined, {
+    locale: { language: "zh-CN", languages: ["zh-CN"] },
+    state: {
+      origin: "https://a.example.com",
+      spaces: [
+        { origin: "https://a.example.com", label: "a.example.com", active: true },
+        {
+          origin: "https://27loajpwfzhrnydt.p2p.neha.invalid",
+          label: "家里",
+          active: false,
+          direct: true,
+        },
+      ],
+      active: "https://a.example.com",
+      limit: 20,
+    },
+  });
+  await settle();
+
+  const directRow = chooser.element("spaces").children[1];
+  assert.equal(directRow.children[0].children[0].children[0].textContent, "家里");
+  const actions = directRow.children[1];
+  directRow.querySelector = (sel) => (sel === ".space-actions" ? actions : null);
+  actions.children[1].fire("click");
+  const panel = directRow.children[2];
+  assert.match(panel.children[0].textContent, /移除此设备之前，电脑仍会把它记为已配对/);
+  assert.doesNotMatch(panel.children[0].textContent, /退出登录/);
+
+  // An ordinary Space keeps the sign-out wording.
+  const webRow = chooser.element("spaces").children[0];
+  const webActions = webRow.children[1];
+  webRow.querySelector = (sel) => (sel === ".space-actions" ? webActions : null);
+  webActions.children[1].fire("click");
+  assert.match(webRow.children[2].children[0].textContent, /退出登录/);
 });

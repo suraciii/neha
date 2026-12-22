@@ -328,4 +328,63 @@ public class SpaceListTest {
         assertNull(list.bootstrapOf("http://neha-abc123.localhost:7612").rootOrigin());
         assertNull(list.addressModeOf("http://127.0.0.1:7612"));
     }
+
+    @Test
+    public void directSpacesPersistTheirNameApartFromHostedTopology() {
+        SpaceList list = new SpaceList();
+        String peer = "https://27loajpwfzhrnydt.p2p.neha.invalid";
+        assertTrue(list.add(peer));
+        assertTrue(list.setDirect(peer, "  Home  "));
+        assertTrue(list.isDirect(peer));
+        assertEquals("Home", list.directName(peer));
+        assertNull(list.addressModeOf(peer));
+        assertTrue(list.deploymentRoots().isEmpty());
+        assertFalse(list.isDirect("https://acme.example.com"));
+
+        // The saved JSON keeps only the name; no token or target travels in it.
+        String json = list.toJson();
+        assertTrue(json, json.contains("\"direct\":true,\"name\":\"Home\""));
+        assertFalse(json.contains("relay"));
+        SpaceList restored = SpaceList.fromJson(json);
+        assertTrue(restored.isDirect(peer));
+        assertEquals("Home", restored.directName(peer));
+        assertEquals(peer, restored.activeOrigin());
+
+        // Forgetting drops the direct marker with the origin.
+        assertTrue(restored.forget(peer));
+        assertFalse(restored.isDirect(peer));
+        assertNull(restored.directName(peer));
+        assertFalse(restored.toJson().contains("direct"));
+    }
+
+    @Test
+    public void directMarkersFollowTheRulesOfTheSavedList() {
+        SpaceList list = new SpaceList();
+        String peer = "https://27loajpwfzhrnydt.p2p.neha.invalid";
+        // An unsaved origin cannot be marked.
+        assertFalse(list.setDirect(peer, "Home"));
+        list.add(peer);
+        // A blank name is refused; a null name is the "unnamed" direct Space.
+        assertFalse(list.setDirect(peer, "   "));
+        assertTrue(list.setDirect(peer, null));
+        assertTrue(list.isDirect(peer));
+        assertNull(list.directName(peer));
+        assertTrue(list.toJson().contains("\"name\":null"));
+        assertFalse(list.setBootstrap(peer, SpaceBootstrap.of(peer, "single_origin", null)));
+        assertFalse(list.refreshCatalogMetadata(peer, SpaceBootstrap.of(peer, "single_origin", null)));
+        assertTrue(list.isDirect(peer));
+        // A Space with hosted topology is never also direct.
+        list.add("https://acme.example.com");
+        list.setBootstrap("https://acme.example.com", SpaceBootstrap.of("https://acme.example.com", "single_origin", null));
+        assertFalse(list.setDirect("https://acme.example.com", "Acme"));
+        // A saved list that claims both keeps the hosted topology only.
+        SpaceList damaged = SpaceList.fromJson(
+            "{\"origins\":[\"https://acme.example.com\"],\"metadata\":{\"https://acme.example.com\":" +
+                "{\"address_mode\":\"single_origin\",\"direct\":true,\"name\":\"Acme\"}}}"
+        );
+        assertEquals("single_origin", damaged.addressModeOf("https://acme.example.com"));
+        assertFalse(damaged.isDirect("https://acme.example.com"));
+        // The catalog sync never adds a direct Space and a direct marker never blocks one.
+        assertFalse(list.addCatalogSpace(peer, SpaceBootstrap.of(peer, "single_origin", null)));
+    }
 }

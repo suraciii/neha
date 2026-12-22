@@ -19,6 +19,18 @@ public class SpaceAddressTest {
     }
 
     @Test
+    public void directPeerOriginUsesTheOrdinaryHttpsRules() {
+        SpaceAddress address = SpaceAddress.parse(
+            "https://27loajpwfzhrnydt.p2p.neha.invalid/chats/1?tab=files"
+        );
+        assertEquals("https://27loajpwfzhrnydt.p2p.neha.invalid", address.origin());
+        assertEquals(
+            "https://27loajpwfzhrnydt.p2p.neha.invalid/chats/1?tab=files",
+            address.page()
+        );
+    }
+
+    @Test
     public void invitationKeepsItsPathQueryAndFragment() {
         SpaceAddress address = SpaceAddress.parse("https://space.example.com/invite?lang=zh#s3cret");
         assertEquals("https://space.example.com/invite?lang=zh#s3cret", address.page());

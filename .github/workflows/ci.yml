@@ -545,7 +545,9 @@ jobs:
     if: needs.preflight.outputs.rust == 'true'
     # Same runner policy as Rust lint and Rust build & docs.
     runs-on: ${{ github.event_name == 'push' && vars.CI_MAIN_SELF_HOSTED == 'true' && fromJSON('["self-hosted","linux","x64","neha-main"]') || 'ubuntu-24.04' }}
-    timeout-minutes: 20
+    # The Android FFI crate adds to the clean workspace compile; the 8813-test
+    # nextest pass itself completed in ~5 minutes before this head was cut off.
+    timeout-minutes: 30
     services:
       postgres:
         image: postgres:17-alpine

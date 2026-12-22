@@ -18,6 +18,11 @@ import java.util.Set;
  * the saved Space's identity because Android's CookieManager shares cookies
  * across ports and schemes. The full origin is retained for navigation; an
  * invitation page is opened once and never saved.
+ *
+ * <p>A direct Space is saved under its canonical peer origin,
+ * {@code https://<slug16>.p2p.neha.invalid}, with only its display name here.
+ * The pairing itself, the session token, and the dial target live in
+ * {@link SpaceStore}'s direct records, apart from this list's JSON.
  */
 final class SpaceList {
 
@@ -27,6 +32,7 @@ final class SpaceList {
 
     private final List<String> origins = new ArrayList<>();
     private final Map<String, SpaceBootstrap> metadata = new HashMap<>();
+    private final Map<String, String> directNames = new HashMap<>();
     private final Set<String> catalog = new HashSet<>();
     private final Set<String> dismissed = new LinkedHashSet<>();
     private String active;
@@ -70,11 +76,18 @@ final class SpaceList {
                 String origin = normalize(entry.getKey());
                 MetadataEntry fields = entry.getValue();
                 if (list.origins.contains(origin)) {
-                    SpaceBootstrap info =
-                        SpaceBootstrap.of(origin, fields.addressMode, fields.rootOrigin);
-                    if (info != null) {
-                        list.metadata.put(origin, info);
-                        if (fields.catalog) list.catalog.add(origin);
+                    if (fields.direct && fields.addressMode == null) {
+                        // A direct Space has no hosted topology; its name is
+                        // all this list keeps for it. An entry claiming both
+                        // keeps the hosted meaning, as before this field.
+                        list.directNames.put(origin, fields.directName);
+                    } else {
+                        SpaceBootstrap info =
+                            SpaceBootstrap.of(origin, fields.addressMode, fields.rootOrigin);
+                        if (info != null) {
+                            list.metadata.put(origin, info);
+                            if (fields.catalog) list.catalog.add(origin);
+                        }
                     }
                 } else if (fields.dismissed) {
                     // A dismissed catalog Space keeps its tombstone without
@@ -125,6 +138,7 @@ final class SpaceList {
         String origin = normalize(address);
         if (!origins.remove(origin)) return false;
         metadata.remove(origin);
+        directNames.remove(origin);
         catalog.remove(origin);
         dismissed.add(origin);
         if (origin.equals(active)) active = null;
@@ -149,10 +163,13 @@ final class SpaceList {
         if (targetIndex >= 0) {
             origins.remove(index);
             SpaceBootstrap previousMetadata = metadata.remove(from);
+            String previousDirectName = directNames.remove(from);
             boolean wasCatalog = catalog.remove(from);
             if (wasCatalog) catalog.add(to);
             if (dismissed.remove(from)) dismissed.add(to);
-            if (previousMetadata != null && !metadata.containsKey(to)) {
+            if (previousDirectName != null && !directNames.containsKey(to)) {
+                directNames.put(to, previousDirectName);
+            } else if (previousMetadata != null && !metadata.containsKey(to)) {
                 SpaceBootstrap migrated = SpaceBootstrap.of(
                     to,
                     previousMetadata.addressMode(),
@@ -166,10 +183,13 @@ final class SpaceList {
         if (indexOfHost(to) >= 0) return false;
         origins.set(index, to);
         SpaceBootstrap previousMetadata = metadata.remove(from);
+        String previousDirectName = directNames.remove(from);
         boolean wasCatalog = catalog.remove(from);
         if (wasCatalog) catalog.add(to);
         if (dismissed.remove(from)) dismissed.add(to);
-        if (previousMetadata != null) {
+        if (previousDirectName != null) {
+            directNames.put(to, previousDirectName);
+        } else if (previousMetadata != null) {
             SpaceBootstrap migrated = SpaceBootstrap.of(
                 to,
                 previousMetadata.addressMode(),
@@ -204,6 +224,37 @@ final class SpaceList {
         return active;
     }
 
+    /** Whether the saved Space is reached over a direct connection. */
+    boolean isDirect(String address) {
+        try {
+            return directNames.containsKey(normalize(address));
+        } catch (IllegalArgumentException ignored) {
+            return false;
+        }
+    }
+
+    /** The name a direct Space was saved under, or null. */
+    String directName(String address) {
+        try {
+            return directNames.get(normalize(address));
+        } catch (IllegalArgumentException ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * Records a direct Space's display name. The origin must already be
+     * saved, and a Space with hosted topology cannot also be direct.
+     */
+    boolean setDirect(String address, String name) {
+        String origin = normalize(address);
+        if (!origins.contains(origin) || metadata.containsKey(origin)) return false;
+        String clean = name == null ? null : name.trim();
+        if (clean != null && (clean.isEmpty() || clean.length() > 256)) return false;
+        directNames.put(origin, clean);
+        return true;
+    }
+
     SpaceBootstrap bootstrapOf(String address) {
         if (address == null) return null;
         String origin;
@@ -232,6 +283,7 @@ final class SpaceList {
             metadata.remove(origin);
             return true;
         }
+        if (directNames.containsKey(origin)) return false;
         SpaceBootstrap validated = SpaceBootstrap.of(
             origin,
             bootstrap.addressMode(),
@@ -326,7 +378,7 @@ final class SpaceList {
      */
     boolean refreshCatalogMetadata(String address, SpaceBootstrap bootstrap) {
         String origin = normalize(address);
-        if (!origins.contains(origin) || bootstrap == null) return false;
+        if (!origins.contains(origin) || bootstrap == null || directNames.containsKey(origin)) return false;
         SpaceBootstrap validated =
             SpaceBootstrap.of(origin, bootstrap.addressMode(), bootstrap.rootOrigin());
         if (validated == null) return false;
@@ -375,6 +427,7 @@ final class SpaceList {
     private boolean removeQuietly(String origin) {
         if (!origins.remove(origin)) return false;
         metadata.remove(origin);
+        directNames.remove(origin);
         catalog.remove(origin);
         if (origin.equals(active)) active = null;
         return true;
@@ -393,27 +446,37 @@ final class SpaceList {
         } else {
             quote(json, active);
         }
-        if (!metadata.isEmpty() || !catalog.isEmpty() || !dismissed.isEmpty()) {
+        if (!metadata.isEmpty() || !directNames.isEmpty() || !catalog.isEmpty() || !dismissed.isEmpty()) {
             json.append(",\"metadata\":{");
             boolean first = true;
             for (String origin : origins) {
                 SpaceBootstrap info = metadata.get(origin);
                 boolean isCatalog = catalog.contains(origin);
-                if (info == null && !isCatalog) continue;
+                boolean isDirect = directNames.containsKey(origin);
+                if (info == null && !isCatalog && !isDirect) continue;
                 if (!first) json.append(',');
                 first = false;
                 quote(json, origin);
                 json.append(":{\"address_mode\":");
-                if (info == null) {
+                if (info == null || isDirect) {
                     json.append("null");
                 } else {
                     quote(json, info.addressMode());
                 }
                 json.append(",\"root_origin\":");
-                if (info == null || info.rootOrigin() == null) {
+                if (info == null || isDirect || info.rootOrigin() == null) {
                     json.append("null");
                 } else {
                     quote(json, info.rootOrigin());
+                }
+                if (isDirect) {
+                    json.append(",\"direct\":true,\"name\":");
+                    String name = directNames.get(origin);
+                    if (name == null) {
+                        json.append("null");
+                    } else {
+                        quote(json, name);
+                    }
                 }
                 if (isCatalog) json.append(",\"catalog\":true");
                 json.append('}');
@@ -490,17 +553,23 @@ final class SpaceList {
         final String rootOrigin;
         final boolean catalog;
         final boolean dismissed;
+        final boolean direct;
+        final String directName;
 
         MetadataEntry(
             String addressMode,
             String rootOrigin,
             boolean catalog,
-            boolean dismissed
+            boolean dismissed,
+            boolean direct,
+            String directName
         ) {
             this.addressMode = addressMode;
             this.rootOrigin = rootOrigin;
             this.catalog = catalog;
             this.dismissed = dismissed;
+            this.direct = direct;
+            this.directName = directName;
         }
     }
 
@@ -641,6 +710,8 @@ final class SpaceList {
             String rootOrigin = null;
             boolean catalog = false;
             boolean dismissed = false;
+            boolean direct = false;
+            String directName = null;
             whitespace();
             if (!consume('}')) {
                 do {
@@ -654,13 +725,17 @@ final class SpaceList {
                         catalog = booleanValue();
                     } else if ("dismissed".equals(key)) {
                         dismissed = booleanValue();
+                    } else if ("direct".equals(key)) {
+                        direct = booleanValue();
+                    } else if ("name".equals(key)) {
+                        directName = nullableString();
                     } else {
                         skipValue(0);
                     }
                 } while (consume(','));
                 expect('}');
             }
-            return new MetadataEntry(addressMode, rootOrigin, catalog, dismissed);
+            return new MetadataEntry(addressMode, rootOrigin, catalog, dismissed, direct, directName);
         }
 
         private boolean booleanValue() {
